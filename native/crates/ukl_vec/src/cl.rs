@@ -2317,7 +2317,10 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// `a / x` or `a % x` (uniform values of `m`), the kernel failed on a divisor of 0 if `check` (else it is not 0).
     fn u_div(&mut self, op: Op, m: M, a: Value, x: Value, check: bool) -> Value {
-        if check {
+        // A constant divisor not 0: no check (a branch the optimizer cannot take away).
+        let nonzero = matches!(self.b.func.dfg.value_def(x), ir::ValueDef::Result(i, 0)
+            if matches!(self.b.func.dfg.insts[i], ir::InstructionData::UnaryImm { opcode: ir::Opcode::Iconst, imm } if imm.bits() != 0));
+        if check && !nonzero {
             let z = self.b.ins().icmp_imm(IntCC::Equal, x, 0);
             self.fail_if(z, if op == Op::Div { FAIL_DIV } else { FAIL_REM });
         }
@@ -3730,14 +3733,16 @@ impl<'a, 'b> Cg<'a, 'b> {
         let km = self.mask(mask);
         let any = self.any(&km);
         if let Rp::U(d) = self.vals[x as usize] {
-            // One divisor: one check.
-            let z = self.b.ins().icmp_imm(IntCC::Equal, d, 0);
-            let z = self.b.ins().uextend(I64, z);
-            let bad = self.b.ins().band(z, any);
-            self.fail_if(bad, what);
-            // A constant power of two: a mask or a shift of the lanes, unsigned.
+            // One divisor: one check, none for a constant not 0.
             let i = *self.f.inst(x);
             let k = (i.op == O::Const).then(|| u64::from(i.a) | u64::from(i.b) << 32);
+            if k.is_none_or(|k| m.bits() < 64 && k & ((1 << m.bits()) - 1) == 0 || k == 0) {
+                let z = self.b.ins().icmp_imm(IntCC::Equal, d, 0);
+                let z = self.b.ins().uextend(I64, z);
+                let bad = self.b.ins().band(z, any);
+                self.fail_if(bad, what);
+            }
+            // A constant power of two: a mask or a shift of the lanes, unsigned.
             if let Some(k) = k.filter(|&k| k.is_power_of_two() && !m.signed() && !wide(m) && !m.float() && self.w > 1) {
                 let r: Vec<Value> = pa
                     .iter()

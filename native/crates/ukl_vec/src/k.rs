@@ -113,7 +113,9 @@ pub enum Kind {
     Shared,
     /// `[type]`: the value at its child's address.
     Load,
-    /// `[type]`: its second child's value stored at its first's address; the value.
+    /// `[type, declares]`: its second child's value stored at its first's address; the value. `declares` 1 where it
+    /// is a variable's declaration's value, of the whole variable: no value of the variable before it is read after
+    /// it (in a lane not running it either, whose variable it is no longer, or not yet).
     Store,
     /// `[type, bytes]`: `bytes` zero bytes at its child's address.
     Zero,

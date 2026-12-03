@@ -197,8 +197,10 @@ impl<'a> S<'a> {
     }
 
     /// Value numbering: each operation of each lane's own that is the same as one before it (in a block that dominates
-    /// its own, or earlier in its own), its operands resolved, is that one. Not a load (a store may be between), a
-    /// cross-lane operation (of the lanes running it), nor `First` (any lane's).
+    /// its own, or earlier in its own), its operands resolved, is that one. Not a load (a store may be between), nor a
+    /// cross-lane operation (of the lanes running it). A `First` is, of the same value under the same lanes: its lane
+    /// any one of them, the same one in both (a uniform-pointer call's dispatch takes each pointer's first lane to
+    /// test, and its version the same one).
     fn number(&mut self) -> bool {
         let reach = self.live_blocks();
         let idom = crate::ssa::idoms(self.f);
@@ -223,7 +225,7 @@ impl<'a> S<'a> {
                 let mut i = self.f.insts[x as usize];
                 let numbered = matches!(
                     i.op,
-                    O::Bin | O::Un | O::Cast | O::Select | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Lane | O::Gid | O::Lid | O::GroupInfo | O::Global | O::Shared | O::FrameAddr | O::LaneOp
+                    O::Bin | O::Un | O::Cast | O::Select | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Lane | O::Gid | O::Lid | O::GroupInfo | O::Global | O::Shared | O::FrameAddr | O::LaneOp
                 );
                 if !numbered {
                     continue;

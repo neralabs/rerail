@@ -260,7 +260,7 @@ fn a_loop_inside_one_with_a_barrier_starts_no_region() {
 
 /// Kernel `t_rows` of body `body` over `rows` (64 rows of 12 words) and `out`, run by the interpreter and the
 /// compiled SSA at each width, which must agree; each width's code for a chunk whose lanes all run, to `code`.
-fn rows_kernel_runs(body: &str, code: &mut dyn FnMut(u32, &str)) {
+fn rows_kernel_runs(body: &str, code: &mut dyn FnMut(u32, &str)) -> super::ssa::Ssa {
     let text = format!(
         "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
 UKL_DEFINE_KERNEL(rule, t_rows,\n\
@@ -291,6 +291,70 @@ UKL_DEFINE_KERNEL(rule, t_rows,\n\
         let _ = at.cl.set(Ok(c));
         assert_eq!(run(&at, super::run::Exec::Ssa), want, "{body}: the compiled SSA at width {w}");
     }
+    ssa
+}
+
+/// The addresses of a lane's index scaled (AArch64's `LSL 2`, `UXTW 2`) in the code for a chunk whose lanes all run,
+/// at 4 lanes and more.
+fn scaled_addresses(w: u32, code: &str, counts: &mut Vec<usize>) {
+    if w >= 4 && cfg!(target_arch = "aarch64") {
+        counts.push(code.lines().filter(|l| l.contains("LSL 2") || l.contains("LSL #2") || l.contains("UXTW #2")).count());
+    }
+}
+
+/// A loop's loads and stores whose lanes are evenly apart, at its counter past each lane's row (`rows[lid * 12 + b]`):
+/// each lane's address one add of a constant to lane 0's, made once a pass (Cranelift's `((a + b) + c) + k` kept so,
+/// not `(a + b) + (c + k)`, a sum of its own at each lane). The second loop's counter, declared and stepped where only
+/// some lanes run (`lid < 40`), is one value for them (`ssa`'s `scoped`: no lane that has the counter keeps an old
+/// value), so its stores are evenly apart too, not each lane's index scaled.
+#[test]
+fn a_loops_rows_evenly_apart_are_each_one_add_past_the_first() {
+    let mut counts = Vec::new();
+    let ssa = rows_kernel_runs(
+        "    uint32_t s = 0u;\n    for (uint32_t b = 0u; b < 8u; b++)\n        s += rows[lid * 12u + b];\n    if (lid < 40u)\n        for (uint32_t b = 0u; b < 4u; b++)\n            rows[lid * 12u + 8u + b] = s + b;\n    out[lid] = s;",
+        &mut |w, code| scaled_addresses(w, code, &mut counts),
+    );
+    // The kernel's own such addresses (8 at 4 lanes), none more at more lanes (a lane's index scaled is one a lane).
+    assert!(counts.windows(2).all(|p| p[1] <= p[0]) && counts.iter().all(|&c| c <= 8), "addresses of a lane's index scaled at 4, 8, 16, 32 lanes: {counts:?}");
+    let selects = ssa.funcs[0].insts.iter().filter(|i| i.op == super::ssa::O::Select).count();
+    assert_eq!(selects, 0, "no loop counter kept in lanes:\n{}", ssa.listing());
+}
+
+/// The `any` tests of a kernel's SSA.
+fn anys(ssa: &super::ssa::Ssa) -> usize {
+    ssa.funcs[0].insts.iter().filter(|i| i.op == super::ssa::O::Any).count()
+}
+
+/// `if (c) continue;` whose lanes vary changes masks only: no branch around it on its own `any` of the lanes that
+/// leave (`ssa::Fb::only_exit`), as many tests as the same loop written `if (!c) ...`; and a variable declared in the
+/// loop's body, then set where some lanes run, is the lanes' new value or the declaration's, never the previous pass's
+/// (`Kind::Store`'s `declares`): no select of it carried round the loop.
+#[test]
+fn a_continue_alone_is_a_mask_and_a_declaration_drops_the_last_pass() {
+    let ssa = rows_kernel_runs(
+        "    uint32_t s = 0u;\n    for (uint32_t b = 0u; b < 8u; b++) {\n        uint32_t e = rows[lid * 12u + b];\n        if ((e & 3u) == 0u) continue;\n        uint32_t j = e >> 2;\n        if ((e & 4u) != 0u) j = e >> 3;\n        s += j;\n    }\n    out[lid] = s;",
+        &mut |_, _| {},
+    );
+    let plain = rows_kernel_runs(
+        "    uint32_t s = 0u;\n    for (uint32_t b = 0u; b < 8u; b++) {\n        uint32_t e = rows[lid * 12u + b];\n        if ((e & 3u) != 0u) {\n            uint32_t j = e >> 2;\n            if ((e & 4u) != 0u) j = e >> 3;\n            s += j;\n        }\n    }\n    out[lid] = s;",
+        &mut |_, _| {},
+    );
+    assert_eq!(anys(&ssa), anys(&plain), "as many tests of lanes as without the continue:\n{}", ssa.listing());
+    let f = &ssa.funcs[0];
+    let carried = f.insts.iter().filter(|i| i.op == super::ssa::O::Select && f.insts[i.c as usize].op == super::ssa::O::Param).count();
+    assert_eq!(carried, 1, "one select of a value carried round the loop, the sum's (`j`'s is not):\n{}", ssa.listing());
+}
+
+/// A division of lanes by a constant not 0, and of a uniform value by one: no test of the divisor for 0 (a branch to
+/// the kernel's failure, on a constant, that Cranelift's optimizer keeps). Each runs as interpreted.
+#[test]
+fn a_division_by_a_constant_tests_no_divisor() {
+    let mut fails = Vec::new();
+    rows_kernel_runs(
+        "    uint32_t x = rows[lid * 12u];\n    uint32_t k = rows[0] / 7u;\n    out[lid] = x / 32u + x % 12u + x / 12u + k;",
+        &mut |_, code| fails.push(code.lines().filter(|l| l.trim_start().starts_with("call") || l.trim_start().starts_with("blr")).map(str::to_string).collect::<Vec<_>>()),
+    );
+    assert!(fails.iter().all(Vec::is_empty), "calls of the failure at each width: {fails:?}");
 }
 
 /// Loads and stores whose lanes are evenly apart (each lane's row of 12 words), every lane's and a masked store:
@@ -303,9 +367,7 @@ fn loads_and_stores_evenly_apart_are_each_a_constant_past_the_first() {
     rows_kernel_runs(
         "    uint32_t s = rows[lid * 12u + 3u] * 3u + rows[lid * 12u + 7u];\n    rows[lid * 12u + 5u] = s;\n    if ((lid % 3u) != 0u)\n        rows[lid * 12u + 9u] = s;\n    out[lid] = s;",
         &mut |w, code| {
-            if w >= 4 && cfg!(target_arch = "aarch64") {
-                counts.push(code.lines().filter(|l| l.contains("LSL 2") || l.contains("LSL #2") || l.contains("UXTW #2")).count());
-            }
+            scaled_addresses(w, code, &mut counts);
         },
     );
     // The chunk's and its group's places: 5 (4 at 32 lanes, one chunk); a lane's index scaled is 1 to 3 a lane.
@@ -397,6 +459,10 @@ fn a_structure_copied_from_a_buffer_is_read_where_it_lies() {
         let copies: Vec<&super::ssa::Inst> = f.insts.iter().filter(|i| i.op == super::ssa::O::Copy).collect();
         assert!(copies.is_empty(), "rows[{pick}]: no copy of the row:\n{}", s.listing());
         assert!(s.versions.iter().enumerate().any(|(f, &o)| o as usize != f), "rows[{pick}]: a uniform-pointer version of pick_word:\n{}", s.listing());
+        // The version's call passes the first lanes its test took, not each taken again.
+        let firsts: Vec<(u32, u32)> = f.insts.iter().filter(|i| i.op == super::ssa::O::First).map(|i| (i.a, i.b)).collect();
+        let once: std::collections::HashSet<&(u32, u32)> = firsts.iter().collect();
+        assert_eq!(once.len(), firsts.len(), "rows[{pick}]: each first lane taken once:\n{}", s.listing());
     }
 }
 

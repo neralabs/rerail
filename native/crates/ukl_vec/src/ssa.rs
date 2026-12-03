@@ -734,6 +734,16 @@ struct Fb<'a, 't> {
     /// Whether the statement being built is followed by those its exits skip (`stmts`): its sides' ends may go
     /// past them (`dead`).
     skips: bool,
+    /// A declaration's value being written (`Kind::Store`'s `declares`): in every lane, unmasked.
+    declaring: bool,
+    /// The lanes running at each variable's declaration (by its key and its number in the tape), the lanes that
+    /// have it: a lane not among them reads none of its values.
+    decl_cur: HashMap<(u64, u32), V>,
+    /// The variable being written, of those (`decl_cur`'s key).
+    writing: Option<(u64, u32)>,
+    /// Each select of a variable's new value in the lanes running and its old in the others, and the lanes that
+    /// had the variable at its declaration: where the two are the same lanes, the select is its new value.
+    scoped: HashMap<V, V>,
 }
 
 impl<'a, 't> Fb<'a, 't> {
@@ -783,6 +793,10 @@ impl<'a, 't> Fb<'a, 't> {
             res: RESULT,
             dead: Vec::new(),
             skips: false,
+            declaring: false,
+            decl_cur: HashMap::new(),
+            writing: None,
+            scoped: HashMap::new(),
         }
     }
 
@@ -1426,7 +1440,7 @@ impl<'a, 't> Fb<'a, 't> {
     /// value).
     fn assign(&mut self, var: u64, x: V) {
         let old = self.read(var);
-        let full = self.full();
+        let full = self.full() || self.declaring;
         let undef = self.insts[old as usize].op == O::Undef;
         let y = if full || undef {
             x
@@ -1435,6 +1449,9 @@ impl<'a, 't> Fb<'a, 't> {
             let m = self.var_type(var);
             let s = self.ins(O::Select, m, c, x, old, 0);
             self.shaped(s, Shape::Lanes);
+            if let Some(d) = self.writing.and_then(|n| self.decl_cur.get(&n)) {
+                self.scoped.insert(s, *d);
+            }
             s
         };
         self.write(var, y);
@@ -1689,7 +1706,13 @@ impl<'a, 't> Fb<'a, 't> {
         }
         self.set_cur(t);
         self.skips = false;
-        self.guarded(|g| g.stmt(kids[1]))?;
+        // A side that only leaves (`if (c) continue;`) changes masks alone: no branch around it, whose test
+        // would be its own `any` of the lanes it takes.
+        if self.only_exit(kids[1]) {
+            self.stmt(kids[1])?;
+        } else {
+            self.guarded(|g| g.stmt(kids[1]))?;
+        }
         if kids.len() > 2 {
             self.set_cur(e);
             self.guarded(|g| g.stmt(kids[2]))?;
@@ -1700,6 +1723,19 @@ impl<'a, 't> Fb<'a, 't> {
             { let rv = self.rv; self.rejoin(c, &[BRK, CONT, rv, END]); }
         }
         Ok(())
+    }
+
+    /// Whether statement `n` is a `break` or `continue` alone (in blocks of one statement).
+    fn only_exit(&self, n: usize) -> bool {
+        let v = self.v;
+        match v.kind(n) {
+            Kind::Break | Kind::Continue => true,
+            Kind::Block => {
+                let mut kids = v.children(n);
+                matches!((kids.next(), kids.next()), (Some(k), None) if self.only_exit(k))
+            }
+            _ => false,
+        }
     }
 
     fn switch(&mut self, n: usize) -> R<()> {
@@ -2170,7 +2206,19 @@ impl<'a, 't> Fb<'a, 't> {
                 if let Some(var) = self.kept(kids[0]) {
                     let x = self.value(kids[1])?;
                     let x = self.fit(x, m);
+                    // A declaration's value: in every lane, none of the variable's earlier values kept (a lane not
+                    // running it reads none of them past it).
+                    let declares = p[1] != 0;
+                    let named = (var, v.w(kids[0], 3));
+                    if declares {
+                        let c = self.cur();
+                        self.decl_cur.insert(named, c);
+                    }
+                    let full = std::mem::replace(&mut self.declaring, declares);
+                    let outer = self.writing.replace(named);
                     self.write_var(var, m, x);
+                    self.declaring = full;
+                    self.writing = outer;
                     x
                 } else {
                     let a = self.address(kids[0])?;
@@ -2197,7 +2245,11 @@ impl<'a, 't> Fb<'a, 't> {
                 let r = self.bin(op, om, o, y);
                 let new = self.cast(r, om, lm);
                 match kept {
-                    Some(var) => self.write_var(var, lm, new),
+                    Some(var) => {
+                        let outer = self.writing.replace((var, v.w(kids[0], 3)));
+                        self.write_var(var, lm, new);
+                        self.writing = outer;
+                    }
                     None => self.store(lm, a, new),
                 }
                 if post { old } else { new }
@@ -2524,8 +2576,11 @@ impl<'a, 't> Fb<'a, 't> {
                 // version of the callee with them uniform, else the callee.
                 let s0 = self.cur();
                 let mut differ = None;
+                // The version's arguments: each pointer's first lane, the one its test made.
+                let mut ones = xs.clone();
                 for &a in &lanes {
                     let first = self.scalar(xs[a]);
+                    ones[a] = first;
                     let same = self.bin(Op::Eq, M::PTR, xs[a], first);
                     let same = self.mask_of(same);
                     let d = self.mask_op(O::MAndNot, s0, same);
@@ -2539,9 +2594,9 @@ impl<'a, 't> Fb<'a, 't> {
                 let var = (rm != M::VOID).then(|| self.temp(rm));
                 let (each, all) = self.br(any);
                 let join = self.block();
-                for (blk, f) in [(each, k), (all, one)] {
+                for (blk, f, args) in [(each, k, &xs), (all, one, &ones)] {
                     self.switch_to(blk);
-                    let r = self.call_to(f, &xs, rm, rs, advance);
+                    let r = self.call_to(f, args, rm, rs, advance);
                     if let Some(var) = var {
                         self.assign(var, r);
                     }
@@ -2728,6 +2783,9 @@ impl<'a, 't> Fb<'a, 't> {
                     O::MOr if no(i.a) => Some(i.b),
                     O::MAnd | O::MOr if i.a == i.b => Some(i.a),
                     O::Select if i.a == self.entry => Some(i.b),
+                    // Under the lanes that had the variable at its declaration (a loop's counter, declared and
+                    // stepped where the same lanes run): no lane that has it keeps its old value.
+                    O::Select if self.scoped.get(&x).is_some_and(|&d| self.resolve(d) == self.resolve(i.a)) => Some(i.b),
                     O::Select if self.insts[i.a as usize].op == O::NoLanes => Some(i.c),
                     O::Select if i.b == i.c => Some(i.b),
                     O::Select if self.insts[i.c as usize].op == O::Undef => Some(i.b),

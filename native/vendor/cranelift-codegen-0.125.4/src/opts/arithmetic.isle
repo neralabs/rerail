@@ -214,9 +214,12 @@
       (subsume (iadd ty (iadd ty a b) (iadd ty c d))))
 ;; Not where `c` is a constant (rerail's patch): `((a + b) + k) + d` is a sum
 ;; of `a + b + k`, made outside a loop, and `d`, made in it; `(a + b) + (k + d)`
-;; would make the constant's sum in the loop.
+;; would make the constant's sum in the loop. Nor where `d` is: `x + k` for
+;; several `k` of one sum `x` (a strided row's lanes) is one add each, where
+;; `(a + b) + (c + k)` is a sum of its own at each `k`.
 (rule (simplify (iadd ty (iadd ty (iadd ty a b) c) d))
       (if-let false (value_is_iconst c))
+      (if-let false (value_is_iconst d))
       (subsume (iadd ty (iadd ty a b) (iadd ty c d))))
 
 (rule (simplify (imul ty a (imul ty b (imul ty c d))))
