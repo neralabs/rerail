@@ -15,7 +15,7 @@ fn connection() -> Connection {
 }
 
 fn rel_of(rows: &[[i64; 2]]) -> InRel {
-    let mut r = Rel::new("x", b"ii");
+    let mut r = Rel::new("x", b"ii", &[0, 1]);
     for row in rows {
         r.push(row);
     }
@@ -81,7 +81,7 @@ fn a_head_made_of_rows_in_no_order_is_frozen_with_none_ordered_at_its_close() {
 fn a_reader_probing_the_columns_a_relation_lies_in_builds_nothing() {
     let db = connection();
     let (derived, _) = derived(&db, "open_lying", &shuffled());
-    let mut sorted = Rel::new("on_one", b"ii");
+    let mut sorted = Rel::new("on_one", b"ii", &[0, 1]);
     sorted.ordered = true;
     for i in 0..2000i64 {
         assert!(sorted.push(&[(i * 7919) % 1500, i / 3]));

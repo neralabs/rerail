@@ -6,7 +6,7 @@ use super::*;
 /// Another key of the relation (columns 0 and 2) is checked on its own.
 #[test]
 fn a_second_row_of_a_declared_key_breaks_it() {
-    let mut rel = Rel::new("t", b"iii");
+    let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
     rel.set_key(rerail_blocks::vector![1]).unwrap();
     rel.set_key(rerail_blocks::vector![0, 2]).unwrap();
     assert!(rel.push(&[1, 10, 0]) && rel.push(&[2, 20, 0]) && rel.push(&[3, 30, 1]));
@@ -33,7 +33,7 @@ fn a_second_row_of_a_declared_key_breaks_it() {
 /// while the relation has one row, a row repeated being none, and a second row breaks it.
 #[test]
 fn a_key_of_no_columns_is_one_row_at_most() {
-    let mut rel = Rel::new("t", b"i");
+    let mut rel = Rel::new("t", b"i", &[0]);
     rel.set_key(rerail_blocks::vector::Vector::new()).unwrap();
     assert!(rel.push(&[7]) && !rel.push(&[7]));
     assert!(rel.broke.is_empty() && rel.keyed.len() == 1, "one row keeps it");
@@ -45,11 +45,11 @@ fn a_key_of_no_columns_is_one_row_at_most() {
 /// (a maintained run's removal of a row, then the add of another of its key).
 #[test]
 fn a_declared_key_checks_the_rows_held_and_a_dead_rows_key_is_free() {
-    let mut rel = Rel::new("t", b"ii");
+    let mut rel = Rel::new("t", b"ii", &[0, 1]);
     assert!(rel.push(&[1, 10]) && rel.push(&[2, 10]));
     rel.set_key(rerail_blocks::vector![1]).unwrap();
     assert_eq!(rel.broke, vec![vec![1]], "the rows held break it as it is declared");
-    let mut rel = Rel::new("t", b"ii");
+    let mut rel = Rel::new("t", b"ii", &[0, 1]);
     rel.set_key(rerail_blocks::vector![1]).unwrap();
     assert!(rel.push(&[1, 10]));
     rel.dead = crate::code_rule_dsl::facts::rows::collect_in(None, [1u64]);
@@ -73,7 +73,7 @@ fn a_key_checked_where_its_rows_were_written_makes_its_probes_lookups() {
             assert!(rel.push(&[3, 7, 2]));
         }
     };
-    let mut held = Rel::new("held", b"iii");
+    let mut held = Rel::new("held", b"iii", &[0, 1, 2]);
     held.set_key(rerail_blocks::vector![0]).unwrap();
     rows(&mut held, false);
     let held = InRel::moved(held);
@@ -82,7 +82,7 @@ fn a_key_checked_where_its_rows_were_written_makes_its_probes_lookups() {
     assert!(held.index(&[0]).at_most_one(&held));
     assert!(held.index(&[0, 2]).at_most_one(&held), "a key among the columns");
     assert_eq!(KEYS_HELD_READ.load(AtomicOrdering::Relaxed), before + 2, "both read the key held");
-    let mut broke = Rel::new("broke", b"iii");
+    let mut broke = Rel::new("broke", b"iii", &[0, 1, 2]);
     broke.set_key(rerail_blocks::vector![0]).unwrap();
     rows(&mut broke, true);
     assert_eq!(broke.broke, vec![vec![0]]);
@@ -97,9 +97,9 @@ fn a_key_checked_where_its_rows_were_written_makes_its_probes_lookups() {
 #[test]
 fn a_key_broken_in_many_values_is_found_past_the_first_rows() {
     assert_eq!(key_check(), KeyChecking::Slice, "the default");
-    let mut good = Rel::new("good", b"ii");
+    let mut good = Rel::new("good", b"ii", &[0, 1]);
     good.set_key(rerail_blocks::vector![0]).unwrap();
-    let mut bad = Rel::new("bad", b"ii");
+    let mut bad = Rel::new("bad", b"ii", &[0, 1]);
     bad.set_key(rerail_blocks::vector![0]).unwrap();
     for i in 0..100_000i64 {
         assert!(good.push(&[i, 1]));

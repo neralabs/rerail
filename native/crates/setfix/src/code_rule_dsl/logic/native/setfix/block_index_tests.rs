@@ -90,7 +90,7 @@ fn a_relations_index_holds_no_table_of_its_own() {
 
 /// A relation `Rel` derived of `n` rows `(id % 7, id)`, asked for an order on column 1 too, frozen into an input.
 fn frozen(n: usize) -> std::sync::Arc<InRel> {
-    let mut rel = super::Rel::new("edge", b"ii");
+    let mut rel = super::Rel::new("edge", b"ii", &[0, 1]);
     rel.want(&[1]);
     for r in rows(n).as_chunks::<2>().0 {
         rel.push(r);
@@ -145,7 +145,7 @@ fn a_frozen_relations_known_sorted_ranges_are_in_its_block() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 4000;
-    let mut rel = super::Rel::new("edge", b"ii");
+    let mut rel = super::Rel::new("edge", b"ii", &[0, 1]);
     let cols = rel.idx[0].cols.clone();
     for id in 0..n as i64 {
         rel.push(&[0, id]);
@@ -169,7 +169,7 @@ fn a_frozen_relations_dead_rows_are_its_blocks_and_the_devices() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 1000;
-    let mut rel = super::Rel::new("edge", b"ii");
+    let mut rel = super::Rel::new("edge", b"ii", &[0, 1]);
     for r in rows(n).as_chunks::<2>().0 {
         rel.push(r);
     }

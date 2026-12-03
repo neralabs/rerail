@@ -13,7 +13,7 @@ fn connection() -> Connection {
 }
 
 fn rel_of(rows: &[&[i64]], types: &[u8]) -> InRel {
-    let mut r = Rel::new("x", types);
+    let mut r = Rel::new("x", types, &(0..types.len()).collect::<Vec<_>>());
     for row in rows {
         r.push(row);
     }

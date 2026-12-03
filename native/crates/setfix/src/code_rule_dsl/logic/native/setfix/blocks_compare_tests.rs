@@ -124,7 +124,7 @@ fn blocks_compare_baseline() {
     let mut m = Meter::new("baseline (setfix Rel → InRel)");
     let types = vec![b'i'; K];
     let kept = m.time("build: push + dedup at push", || {
-        let mut rel = Rel::new("edge", &types);
+        let mut rel = Rel::new("edge", &types, &(0..types.len()).collect::<Vec<_>>());
         rel.want(&[1]);
         rel.reserve(N);
         for r in flat.as_chunks::<K>().0 {
