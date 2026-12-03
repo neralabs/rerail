@@ -523,6 +523,12 @@ pub trait DeltaOp {
     /// given no bistates (`want` `None`; `In::changed` and `In::want_changed` size its work).
     const READS_STATES: bool = true;
 
+    /// Its ports: its port set's, unless its program asks more of their shapes (a join program's traces indexed by the
+    /// patterns its chains probe, `wave::Cross`). Its input and output traces are made with these shapes.
+    fn ports(&self) -> Ports {
+        Self::Ports::ports()
+    }
+
     /// L1: equal to `run` on both sides, diffed. P1: its work follows the deltas. `want` is the demand on its outputs
     /// (`None`: all of them); `asks` its demand on its inputs.
     fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, Self::Ports>, want: Option<&Bistate<View<'_>>>, cache: &mut CacheW<Self::Cache>, out: &mut Out<Self::Ports>, asks: &mut Asks<Self::Ports>) -> Result<Work, String>;
@@ -532,8 +538,8 @@ pub trait DeltaOp {
 }
 
 /// Operator `O`'s ports, declared, checked against its port set's counts.
-fn ports_of<O: DeltaOp>() -> Result<Ports, String> {
-    let p = O::Ports::ports();
+fn ports_of<O: DeltaOp>(op: &O) -> Result<Ports, String> {
+    let p = op.ports();
     if (p.ins.len(), p.globals.len(), p.outs.len()) != (O::Ports::INS, O::Ports::GLOBALS, O::Ports::OUTS) {
         return Err("a port set's ports are not its counts".into());
     }
@@ -597,8 +603,8 @@ type WantGiven = (Option<BlockId>, Vec<(usize, i64)>);
 pub type WantIn = Option<(Option<BlockId>, Option<BlockId>)>;
 
 impl Instance {
-    pub fn new<O: DeltaOp>(_: &O, dir: &mut Directory) -> Result<Instance, String> {
-        let ports = ports_of::<O>()?;
+    pub fn new<O: DeltaOp>(op: &O, dir: &mut Directory) -> Result<Instance, String> {
+        let ports = ports_of(op)?;
         let outs = ports.outs.iter().map(|p| Trace::new(&p.shape)).collect::<Result<_, _>>()?;
         // A requests trace is read as a chain, as the want is: the document set reads its change since it last let
         // documents go (`DocSet::forget_unasked`); rolled up at a run's end (`roll_up_asks`).
@@ -958,7 +964,7 @@ type ReadRows = fn(&Directory, &Trace, Option<BlockId>) -> Result<BTreeSet<Vec<i
 
 #[cfg(any(test, feature = "test-hooks"))]
 fn apply_read<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global], read: ReadRows) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
-    let ports = ports_of::<O>()?;
+    let ports = ports_of(op)?;
     let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
     let mut cap = vec![FIRST_RUNS; outs.len()];
     loop {
@@ -1036,7 +1042,7 @@ pub fn harness<O: DeltaOp>(op: &O, chain: &Chain, drop_at: usize) -> Result<(), 
 pub fn harness_under<O: DeltaOp>(op: &O, chain: &Chain, drop_at: usize, wants: Option<&Wants>) -> Result<(), Broken> {
     let setup = |e: String| Broken { law: "setup", step: 0, what: e };
     let mut bench = Bench::new().map_err(setup)?;
-    let (mut ins, heads) = inputs::<O>(&mut bench, chain).map_err(setup)?;
+    let (mut ins, heads) = inputs(op, &mut bench, chain).map_err(setup)?;
     let globals = vec![Vec::new(); heads.len()];
     harness_on(op, &mut bench, &mut ins, &heads, &globals, drop_at, wants)
 }
@@ -1056,7 +1062,7 @@ pub fn partition_work_on<O: DeltaOp>(bench: &mut Bench, op: &O, parts: i64, rows
     if !<O::Ports as PortSet>::PER_PARTITION {
         return Err("L7's work is of an operator declared per partition".into());
     }
-    let shapes: Vec<Shape> = ports_of::<O>()?.ins.into_iter().map(|p| p.shape).collect();
+    let shapes: Vec<Shape> = ports_of(op)?.ins.into_iter().map(|p| p.shape).collect();
     let cold: Vec<Vec<(Vec<i64>, i32)>> = (0..shapes.len()).map(|p| (0..parts).flat_map(|q| (0..rows).map(move |i| (row(p, q, i), 1))).collect()).collect();
     let edit: Vec<Vec<(Vec<i64>, i32)>> = (0..shapes.len()).map(|p| vec![(row(p, 0, 0), -1), (row(p, 0, rows), 1)]).collect();
     let (ins, heads) = inputs_of(bench, &shapes, &vec![cold, edit])?;
@@ -1109,7 +1115,7 @@ impl<'o, O: DeltaOp> Staged<'o, O> {
 #[cfg(any(test, feature = "test-hooks"))]
 impl<O: DeltaOp> Stage for Staged<'_, O> {
     fn ports(&self) -> Result<Ports, String> {
-        ports_of::<O>()
+        ports_of(self.op)
     }
 
     fn step(&mut self, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn]) -> Result<Work, String> {
@@ -1359,8 +1365,8 @@ impl Bench {
 /// The input traces of a chain of row changes, a trace a port, every state kept (a layer a step, none rolled up), and
 /// each step's heads.
 #[allow(clippy::type_complexity)]
-fn inputs<O: DeltaOp>(bench: &mut Bench, chain: &Chain) -> Result<Inputs, String> {
-    let shapes: Vec<Shape> = ports_of::<O>()?.ins.into_iter().map(|p| p.shape).collect();
+fn inputs<O: DeltaOp>(op: &O, bench: &mut Bench, chain: &Chain) -> Result<Inputs, String> {
+    let shapes: Vec<Shape> = ports_of(op)?.ins.into_iter().map(|p| p.shape).collect();
     inputs_of(bench, &shapes, chain)
 }
 
@@ -1437,7 +1443,7 @@ pub type Wants = [BTreeSet<(usize, i64)>];
 pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], drop_at: usize, wants: Option<&Wants>) -> Result<(), Broken> {
     let fail = |law, step, what: String| Broken { law, step, what };
     let setup = |e: String| fail("setup", 0, e);
-    let ports = ports_of::<O>().map_err(|e| fail("setup", 0, e))?;
+    let ports = ports_of(op).map_err(|e| fail("setup", 0, e))?;
     let ins: &[Trace] = ins;
     let mut cx = bench.cx();
     let at = |k: usize| -> Vec<(&Trace, Option<BlockId>)> { ins.iter().zip(&heads[k]).map(|(t, &h)| (t, h)).collect() };

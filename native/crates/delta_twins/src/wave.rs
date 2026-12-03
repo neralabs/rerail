@@ -793,9 +793,11 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
     let Some(e) = rel_find(env.rels, st.rel) else { return };
     let mut kv = [None; ch::MAX_ARITY];
     let (mut pc, mut pv, mut n) = ([ColumnIndex::new(0); ch::MAX_ARITY], [0i64; ch::MAX_ARITY], 0usize);
+    // Probed by its first two known columns that lie in the trace, as the device probes (`wv_xprobe`); the rest by
+    // `fits`.
     for (i, k) in kv.iter_mut().enumerate().take(st.arity) {
         *k = xknown(env, t, st, i);
-        if let (Some(v), Some(tc)) = (*k, env.probe_col(e, i)) {
+        if let (Some(v), Some(tc), true) = (*k, env.probe_col(e, i), n < 2) {
             (pc[n], pv[n]) = (ColumnIndex::new(tc as u16), v);
             n += 1;
         }
@@ -842,6 +844,10 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
         let gone = side == ch::SIDE_SIGNED && (t[T_SIGN] as i32) < 0;
         // The kept rows: the after state's, live in the before state too.
         let before = if side == ch::SIDE_KEPT { Some(env.state(e, rel(env.rels, e, RL_BEFORE))) } else { None };
+        // No before state: no row is kept, none probed (as the device: `wv_xwalk`).
+        if matches!(before, Some(None)) {
+            return;
+        }
         let kept = |id: RowId| match &before {
             None => true,
             Some(None) => false,
@@ -865,9 +871,13 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
     // the after state's members do not reach the before state's head, the before state's ids walked (−1).
     let (bh, ah) = (rel(env.rels, e, RL_BEFORE), rel(env.rels, e, RL_AFTER));
     let (before, after) = (env.state(e, bh), env.state(e, ah));
+    // Each sign only in the passes that take it (`Fix::wants`): none walked at all when neither does.
+    let up = if st.neg() { -1 } else { 1 };
+    let oc = own_set_chain(env, t[T_CHAIN]);
+    let (adds, goes) = (env.fix.wants(up, oc), env.fix.wants(-up, oc));
     let Some(a) = after else {
         // Every row gone: a probe of no key, every row walked.
-        if let Some(b) = before {
+        if let Some(b) = before.filter(|_| goes) {
             for id in Read::matching(&b, &[], &[]) {
                 if fits(&b, id) && !f(id.get(), -1) {
                     return;
@@ -877,14 +887,14 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
         return;
     };
     let bend = before.as_ref().map_or(0, |b| Read::end(b).get());
-    for id in bend..Read::end(&a).get() {
+    for id in bend..if adds { Read::end(&a).get() } else { bend } {
         env.table.walk(1);
         let id = RowId::new(id);
         if Read::live(&a, id) && fits(&a, id) && !f(id.get(), 1) {
             return;
         }
     }
-    let Some(b) = before else { return };
+    let Some(b) = before.filter(|_| goes) else { return };
     let arity = rel(env.rels, e, RL_ARITY) as usize;
     let chain = |h: Option<u32>| rerail_blocks::layer::State::chain(env.table, h, arity).expect("a bound relation's state, its layers reached by reference");
     let sa = chain(Some(ah));
@@ -965,15 +975,23 @@ fn each_run_match(env: &Env<'_>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_A
 }
 
 /// The lowest row of relation `e`'s state at `head` that agrees with row `id` of its state at `mine` on negated step
-/// `st`'s variables, and fits its constants and repeats (`None`: none, or the empty state).
+/// `st`'s variables, and fits its constants and repeats (`None`: none, or the empty state): probed by its key, its
+/// variables and its constants (a pattern of the chains'), its first two.
 fn key_lowest(env: &Env<'_>, st: &Step, e: usize, mine: &View<'_>, id: RowId, head: u32) -> Option<RowId> {
     let s = env.state(e, head)?;
     let (mut pc, mut pv, mut n) = ([ColumnIndex::new(0); ch::MAX_ARITY], [0i64; ch::MAX_ARITY], 0usize);
     let mut vars = [false; ch::MAX_ARITY];
     for (i, var) in vars.iter_mut().enumerate().take(st.arity) {
-        *var = st.col(env.chb, i).0 == ch::TAG_BIND;
-        if let (true, Some(tc)) = (*var, env.probe_col(e, i)) {
-            (pc[n], pv[n]) = (ColumnIndex::new(tc as u16), env.cell(e, mine, id, i));
+        let (tag, _, v) = st.col(env.chb, i);
+        *var = tag == ch::TAG_BIND;
+        let key = match tag {
+            ch::TAG_BIND => Some(env.cell(e, mine, id, i)),
+            ch::TAG_SYM | ch::TAG_NUM => Some(v),
+            _ => None,
+        };
+        // Its first two that lie in the trace, as the device probes (`wv_key_lowest`); the rest by `fits`.
+        if let (Some(k), Some(tc), true) = (key, env.probe_col(e, i), n < 2) {
+            (pc[n], pv[n]) = (ColumnIndex::new(tc as u16), k);
             n += 1;
         }
     }
@@ -1036,8 +1054,7 @@ pub fn xhead_row(env: &Env<'_>, t: &[u32], st: &Step) -> Row {
 /// The row of relation `e`'s before state that holds `row` (its every column), if any.
 pub fn held_before(env: &Env<'_>, e: usize, row: &[i64]) -> Option<RowId> {
     let s = env.state(e, rel(env.rels, e, RL_BEFORE))?;
-    let cols: [ColumnIndex; ch::MAX_ARITY] = core::array::from_fn(|c| ColumnIndex::new(c as u16));
-    Read::matching(&s, &cols[..row.len()], row).next()
+    held_in(&s, row)
 }
 
 /// A head row's place in the set's table: its output, its sign and its columns mixed.
@@ -1919,12 +1936,14 @@ fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 // A component's key once in the run (0364, Δfix): a row lost is a candidate when kept and its key not
                 // yet known; a row derived is written when not kept, or when gone for now and not levelled again (its
                 // entry the row gone).
+                // Whether the before state holds it, asked of every claimant (a probe, as the device asks it).
                 let entry = map_slot(&env, out, row).ok().map(|(_, x)| x);
+                let held = claimed && held();
                 claimed
                     && match (k.sign < 0, entry) {
-                        (true, None) => held(),
+                        (true, None) => held,
                         (true, Some(_)) => false,
-                        (false, None) => !held(),
+                        (false, None) => !held,
                         (false, Some(x)) => x & MAP_CAND == 0 && env.fix.runs(out as usize).expect("a row the map holds").diff((x & MAP_PLACE) as usize - 1) < 0,
                     }
             } else {
@@ -1940,8 +1959,15 @@ fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 /// A counted row's count in its counts' before state (0: none).
 pub fn count_before(env: &Env<'_>, ce: usize, row: &[i64]) -> i64 {
     let Some(s) = env.state(ce, rel(env.rels, ce, RL_BEFORE)) else { return 0 };
+    held_in(&s, row).map_or(0, |id| Read::get(&s, id, ColumnIndex::new(row.len() as u16)))
+}
+
+/// The row of state `s` whose first columns hold `row`: a probe by its first two columns, each candidate compared on
+/// all (as the device probes: `wv_held_at`).
+fn held_in(s: &View<'_>, row: &[i64]) -> Option<RowId> {
     let cols: [ColumnIndex; ch::MAX_ARITY] = core::array::from_fn(|c| ColumnIndex::new(c as u16));
-    Read::matching(&s, &cols[..row.len()], row).next().map_or(0, |id| Read::get(&s, id, ColumnIndex::new(row.len() as u16)))
+    let n = row.len().min(2);
+    Read::matching(s, &cols[..n], &row[..n]).find(|&id| (n..row.len()).all(|c| Read::get(s, id, cols[c]) == row[c]))
 }
 
 /// `settle`: a lane a claimant, once every sign is summed. A counted row: its count before, by one probe of its counts;
@@ -2177,10 +2203,10 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 i64::from(LEVEL_TOP - word::<u32>(set, slot_at(h, SET_LEVEL)))
             });
             let own = level.is_some() && env.fix.round != 0;
-            let (out, row, arity, place, sign, cand_row, counted): (u32, Row, usize, u32, i32, Option<Lost>, _) = if counts.is_some() {
+            let (out, row, arity, place, sign, cand_row, counted, e): (u32, Row, usize, u32, i32, Option<Lost>, _, _) = if counts.is_some() {
                 let Some((k, h, c0, c1)) = counted_claim(&env, rels, fin, set, i, w.p, w.group) else { continue };
                 let cplace = word::<u32>(set, slot_at(h, SET_CPLACE));
-                (out, k.row, k.arity, place, if c0 == 0 { 1 } else { -1 }, None, Some((k.counts.expect("counted").1, cplace, c0, c1)))
+                (out, k.row, k.arity, place, if c0 == 0 { 1 } else { -1 }, None, Some((k.counts.expect("counted").1, cplace, c0, c1)), None)
             } else {
                 if place == UNPLACED {
                     continue;
@@ -2199,10 +2225,17 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                     };
                     (e, id, lv)
                 });
-                (out, row, st.arity, place, sign, cand_row, None)
+                (out, row, st.arity, place, sign, cand_row, None, e)
             };
-            // A component's key: the map's slot it takes.
-            let slot = (own && counted.is_none()).then(|| map_place(&env, out, &row[..arity]));
+            // A component's key: the map's slot it takes. A row derived takes its key's entry when the before state
+            // holds it (a probe, as the device asks it: `wv_map_set`'s `known`), else an empty slot.
+            let slot = (own && counted.is_none()).then(|| {
+                if sign > 0 {
+                    let known = e.is_some_and(|e| held_before(&env, e, &row[..arity]).is_some());
+                    debug_assert_eq!(known, map_slot(&env, out, &row[..arity]).is_ok(), "a key the map holds is one the before state holds");
+                }
+                map_place(&env, out, &row[..arity])
+            });
             (out, row, arity, place, sign, cand_row, counted, (own, level), slot)
         };
         // The key's columns, then the level: what the runs hold (`arity` the key's, `row[..arity + 1]` written).

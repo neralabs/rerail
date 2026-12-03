@@ -813,7 +813,9 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             probes += n * (st >> 16) as usize;
         }
     }
-    let pcap = (2 * probes).max(16).next_power_of_two();
+    // Twice the patterns a program can insert (a probe a step, and a negation's key a chain), so the table keeps a
+    // free entry.
+    let pcap = (2 * (probes + chains)).max(16).next_power_of_two();
     let (ptable, dir, slist, first, end) = layout(rules, chains, words, pcap);
     if !c.reach(CHAIN_BLOCK, end) {
         return;
@@ -988,6 +990,12 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 for _ in 0..steps {
                     let (op, rel, arity, wh) = (word::<u32>(ch, s), word::<u32>(ch, s + 4), word::<u32>(ch, s + 8), word::<u32>(ch, s + 12));
                     if op != OP_FILTER && op != OP_GIVEN && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
+                        patterns += 1;
+                    }
+                    // A negation's change is a key's flip: its rows probed by the step's key, its variables and its
+                    // constants (`flips`).
+                    let vars = (0..arity as usize).filter(|&c| matches!(word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c)), TAG_BIND | TAG_SYM | TAG_NUM)).fold(0u32, |m, c| m | 1 << c);
+                    if op == OP_SOURCE && wh >> 16 & 1 != 0 && wh & 0xFF == WHERE_TRACE && vars != 0 && pattern_insert(ch, ptable, pcap, rel, arity | vars << 16) {
                         patterns += 1;
                     }
                     s += 4 * (STEP_WORDS + COL_WORDS * arity as usize);

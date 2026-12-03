@@ -1439,7 +1439,9 @@ fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: 
                 // phases' items and turns.
                 if let Some(w) = work {
                     let (reads, walked) = dir.work_word_reads(w)?;
-                    dir.account(sig.name, "reads", true, 0, reads, walked);
+                    // A launch run again at the capacity it needed: its rows walked the run's that completes (`drive`).
+                    let rerun = drove.as_ref().is_ok_and(|d| d.iter().any(|d| matches!(d, Drove::Rerun(_))));
+                    dir.account(sig.name, "reads", true, 0, reads, if rerun { 0 } else { walked });
                 }
                 drove?
             }
@@ -1968,6 +1970,8 @@ enum Drove {
 ///   refused, grown within its reservation and the phase run again, or the launch run again, as its capacity bound
 ///   says; a phase that runs again stops at its bound on turns, past which the launch fails.
 fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &[BlockId], r: &mut dyn Runs, first: bool) -> Result<Drove, String> {
+    // Each phase's rows walked in this run, taken back when it runs again from its first phase.
+    let mut walked_here: Vec<(&'static str, u64)> = Vec::new();
     let mut fixed = Vec::with_capacity(v.shape.len());
     for (k, p) in v.shape.iter().enumerate() {
         fixed.push(if p.found == Found::Fixed { Some(r.items(k)?) } else { None });
@@ -2010,8 +2014,13 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             }
             if dir.validating() {
                 let reads = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed) - read0;
-                let walked = dir.state_walked().load(std::sync::atomic::Ordering::Relaxed) - walked0;
+                // The rows walked are the run's that completes: a turn stopped at a slot's capacity, and run again over
+                // it grown (or the launch from its first phase), walked for the capacity's guess, not the program (a
+                // device runs its launch again where a twin grows in place: the count alike wherever it runs).
+                let stopped = r.meter().is_some_and(|m| !m.no_needs());
+                let walked = if stopped { 0 } else { dir.state_walked().load(std::sync::atomic::Ordering::Relaxed) - walked0 };
                 dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, n as u64, reads, walked);
+                walked_here.push((phase.name, walked));
             }
             if let Some(m) = r.meter()
                 && !m.no_needs()
@@ -2032,7 +2041,12 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
                         turn -= 1;
                         continue;
                     }
-                    Some(Over::Rerun) => return Ok(Drove::Rerun(needs)),
+                    Some(Over::Rerun) => {
+                        for &(p, w) in &walked_here {
+                            dir.unwalk(sig.name, p, w);
+                        }
+                        return Ok(Drove::Rerun(needs));
+                    }
                     Some(Over::Refuse) | None => {
                         return Err(format!(
                             "{}: phase {}: slot {s} ({}) needs a capacity of {need} bytes, and has {}: refused",

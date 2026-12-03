@@ -511,10 +511,10 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
         while (p->kind == PROBE_KEYED && p->i != 0u) {
             uint32_t k = p->i - 1u, id = p->l.start + k;
             p->i = U32(p->l.rows, p->kn + 4u * k);
-            // A key bucket holds other keys too (its table's load, not the state's rows): its key's walked.
+            // Walked: each live row of the key (`Probe`'s twin: a version killed above is read, not walked). A key
+            // bucket holds other keys too (its table's load, not the state's rows): its key's alone.
             if (probe_cmp(p, p->l, id, p->n) != 0) continue;
-            delta_walk(p->l.work, 1u);
-            if (own_live(p->t, p->head, p->own, p->l, id)) return id;
+            if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
         }
         while (p->i < p->end) {
             uint32_t id = p->kind == PROBE_BUCKET ? clif_rel_group_row(p->l.rows, 0u, p->x, p->i)
@@ -527,9 +527,9 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
                 p->i = p->end;
                 continue;
             }
-            delta_walk(p->l.work, 1u);
-            if (probe_cmp(p, p->l, id, p->n) != 0) continue;
-            if (own_live(p->t, p->head, p->own, p->l, id)) return id;
+            // Walked: each candidate not of the key (a scan's rows), and each live row of it.
+            if (probe_cmp(p, p->l, id, p->n) != 0) { delta_walk(p->l.work, 1u); continue; }
+            if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
         }
         if (p->next == NONE) return NONE;
         probe_open(p, p->next);

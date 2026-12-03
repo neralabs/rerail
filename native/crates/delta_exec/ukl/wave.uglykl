@@ -567,17 +567,19 @@ UKL_INLINE Probe wv_xprobe(Xt x, uint32_t s, uint32_t e, uint32_t h) {
 }
 
 // The lowest row of relation `e`'s state at `h` that agrees with row `id` of its state at `mine` on negated step `s`'s
-// variables, and fits its constants and repeats (NONE: none, or the empty state): a probe by its first two variables
-// that lie in its trace.
+// variables, and fits its constants and repeats (NONE: none, or the empty state): a probe by its key's (its variables
+// and its constants) first two columns that lie in its trace.
 UKL_INLINE uint32_t wv_key_lowest(Xt x, uint32_t s, uint32_t e, uint32_t mine, uint32_t id, uint32_t h) {
     if (h == NONE) return NONE;
     uint32_t n = 0u, c0 = 0u, c1 = 0u;
     int64_t v0 = 0, v1 = 0;
     for (uint32_t c = 0u; c < st_arity(x.ch, s) && n < 2u; c++) {
-        uint32_t tc = rl_col(x.rels, e, c);
-        if (tc == NONE || U32(x.ch, st_col(s, c)) != CH_TAG_BIND) continue;
-        if (n == 0u) { c0 = tc; v0 = rl_cell(x.t, x.rels, e, mine, id, c); }
-        else { c1 = tc; v1 = rl_cell(x.t, x.rels, e, mine, id, c); }
+        // Its key: its variables and its constants (a pattern of the chains').
+        uint32_t tc = rl_col(x.rels, e, c), tag = U32(x.ch, st_col(s, c));
+        if (tc == NONE || (tag != CH_TAG_BIND && tag != CH_TAG_SYM && tag != CH_TAG_NUM)) continue;
+        int64_t v = tag == CH_TAG_BIND ? rl_cell(x.t, x.rels, e, mine, id, c) : col_val(x.ch, st_col(s, c));
+        if (n == 0u) { c0 = tc; v0 = v; }
+        else { c1 = tc; v1 = v; }
         n++;
     }
     Probe p = probe_none(x.t, h);

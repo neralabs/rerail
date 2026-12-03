@@ -927,7 +927,10 @@ impl Iterator for ProbeIter<'_> {
             if let Some((l, ids)) = &mut self.inner {
                 let (cs, ks) = (&self.cs[..self.n], &self.k[..self.n]);
                 let span = self.chain.span(l);
-                // A delta's key bucket holds other keys too (its table's load, not the state's rows): its key's walked.
+                // Walked (P1's touched rows, C8's measure): each candidate not of the key (a scan's rows, past what an
+                // index excludes), and each live row of it. A delta's key bucket holds other keys too (its table's load,
+                // not the state's rows): its key's alone. A row of the key killed above is a version no fold has removed
+                // yet (the trace's layering, amortized by its folds), read (`touch`), not walked.
                 let keyed = matches!(ids, Candidates::Keyed { .. });
                 for id in ids.by_ref() {
                     self.chain.touch(1);
@@ -935,10 +938,11 @@ impl Iterator for ProbeIter<'_> {
                         continue;
                     }
                     let hit = l.cmp_key(id, cs, ks) == Ordering::Equal;
-                    if hit || !keyed {
+                    let live = hit && self.chain.holds(l, id) && !self.chain.killed_above(l, id);
+                    if live || (!hit && !keyed) {
                         self.chain.walk(1);
                     }
-                    if self.chain.holds(l, id) && hit && !self.chain.killed_above(l, id) {
+                    if live {
                         return Some(RowId::new(id));
                     }
                 }

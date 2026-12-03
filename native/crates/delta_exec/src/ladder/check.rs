@@ -11,7 +11,7 @@
 
 use super::draw::{Rng, states};
 use super::spec::Program;
-use super::{INPUTS, OUTPUTS, input_shapes};
+use super::{INPUTS, OUTPUTS};
 use crate::contract::{Bench, Chain, Instance, InPort, apply, harness_on, inputs_of};
 use crate::sym::Atoms;
 use std::collections::BTreeSet;
@@ -50,8 +50,9 @@ pub fn laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain, drop
 /// catch an engine that computes something else.
 pub fn laws_against(bench: &mut Bench, atoms: Atoms, engine: &Program, prog: &Program, chain: &Chain, drop_at: usize) -> Result<(), Broken> {
     let op = super::op(bench, atoms, engine).map_err(|e| broken("lowering", e))?;
+    let shapes = crate::contract::DeltaOp::ports(&op).ins.into_iter().map(|p| p.shape).collect::<Vec<_>>();
     for (id, chain) in [("C1-C5", chain.clone()), ("C6", super::draw::coalesced(chain))] {
-        let (mut ins, heads) = inputs_of(bench, &input_shapes(), &chain).map_err(|e| broken("setup", e))?;
+        let (mut ins, heads) = inputs_of(bench, &shapes, &chain).map_err(|e| broken("setup", e))?;
         // C1: the cold run at each state is the oracle's.
         for (k, live) in states(&chain).iter().enumerate() {
             let want = expected(prog, live).map_err(|e| broken("oracle", e))?;
@@ -148,12 +149,13 @@ pub type StepWork = (u64, u64, u64, u64, u64);
 /// runs (`one_line`), reading the host at most once. With whether C8 compared.
 pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, edits: &Chain) -> Result<(Vec<StepWork>, bool), Broken> {
     let op = super::op(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
+    let shapes = crate::contract::DeltaOp::ports(&op).ins.into_iter().map(|p| p.shape).collect::<Vec<_>>();
     let mut works: Vec<Vec<StepWork>> = Vec::new();
     let mut changes: Vec<Vec<usize>> = Vec::new();
     let mut ledgers: Vec<Vec<Vec<PhaseRow>>> = Vec::new();
     for chain in doubled(base, edits) {
         changes.push(output_changes(prog, &chain)?);
-        let (ins, heads) = inputs_of(bench, &input_shapes(), &chain).map_err(|e| broken("setup", e))?;
+        let (ins, heads) = inputs_of(bench, &shapes, &chain).map_err(|e| broken("setup", e))?;
         let mut inst = Instance::new(&op, &mut bench.dir).map_err(|e| broken("setup", e))?;
         let mut w = Vec::new();
         let mut phases = Vec::new();
@@ -273,7 +275,9 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
     let [ran, _] = doubled(&chain, &edits);
     let k = if prog.keyed() { k_of(&prog, &ran, &works)? } else { 0.0 };
     if k > K_PER_ATOM * prog.atoms() as f64 {
-        return Err(fail(broken("C8", format!("k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms", prog.atoms()))));
+        let m = measures(&prog, &ran)?;
+        let each: Vec<String> = works.iter().zip(&m).enumerate().skip(1).map(|(i, (w, m))| format!("edit {i}: {:?} over {m}", (w.0, w.1, w.2, w.4))).collect();
+        return Err(fail(broken("C8", format!("k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms; (rows read, probes, rows written, rows walked): {}", prog.atoms(), each.join("; ")))));
     }
     Ok((compared, k, prog.atoms()))
 }
@@ -327,7 +331,7 @@ fn levels_hold(prog: &Program, k: usize, live: &[Rows], whole: &[Vec<Rows>], pro
 fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain) -> Result<StagedWork, Broken> {
     let st = super::staged::<LV>(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
     let wide = staged_chain(chain);
-    let (ins, heads) = inputs_of(bench, &super::staged_shapes::<LV>(), &wide).map_err(|e| broken("setup", e))?;
+    let (ins, heads) = inputs_of(bench, &st.shapes, &wide).map_err(|e| broken("setup", e))?;
     let mut stages: Vec<Box<dyn crate::contract::Stage + '_>> = Vec::new();
     for w in &st.waves {
         stages.push(Box::new(crate::contract::Staged::new(w, &mut bench.dir).map_err(|e| broken("setup", e))?));
@@ -389,7 +393,13 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
             let at = |w: &StagedWork| w[k].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1, walked(&s.2))).collect::<Vec<_>>();
             let phases = |w: &StagedWork| w[k].iter().map(|s| s.2.clone()).collect::<Vec<_>>();
             if at(&works[0]) != at(&works[1]) || (!bench.ops.mixed_launches().is_some() && phases(&works[0]) != phases(&works[1])) {
-                return Err(broken("C8", format!("edit {k}'s work grew with the state: each stage's (rows read, probes, rows written, launches, rows walked) {:?} at N, {:?} at 2N", at(&works[0]), at(&works[1]))));
+                let diff: Vec<String> = phases(&works[0])
+                    .iter()
+                    .zip(&phases(&works[1]))
+                    .enumerate()
+                    .flat_map(|(s, (a, b))| a.iter().zip(b).filter(|(a, b)| a != b).map(move |(a, b)| format!("stage {s} {} (launches, items, walked) {:?} at N, {:?} at 2N", a.0, (a.1, a.2, a.3), (b.1, b.2, b.3))))
+                    .collect();
+                return Err(broken("C8", format!("edit {k}'s work grew with the state: each stage's (rows read, probes, rows written, launches, rows walked) {:?} at N, {:?} at 2N; {}", at(&works[0]), at(&works[1]), diff.join("; "))));
             }
         }
     }

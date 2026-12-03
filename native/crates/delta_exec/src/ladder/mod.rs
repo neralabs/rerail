@@ -142,6 +142,9 @@ pub struct Strata<const LV: bool = false> {
     pub wires: Vec<Vec<crate::contract::Wire>>,
     /// Each output's stage (`None`: no rule derives it).
     pub producer: [Option<usize>; OUTPUTS.len()],
+    /// The pipeline's input shapes (`staged_shapes`), each relation the program reads indexed by the patterns its
+    /// chains probe it by (`wave::indexed`).
+    pub shapes: Vec<Shape>,
 }
 
 /// The pipeline's input shapes: `INPUTS`, then an empty input of each of `Layered`'s input shapes.
@@ -195,8 +198,14 @@ pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Prog
         let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::<LV>::INS + j) }).collect();
         outs.extend([UNNAMED; 4]);
         let counts = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| (mine(j) && prog.counted(name)).then_some(OUTPUTS.len() + j)).collect();
-        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
+        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer, patterns: chains.patterns.clone() }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
         wires.push(w);
     }
-    Ok(Strata { waves, wires, producer })
+    let mut shapes = staged_shapes::<LV>();
+    for (i, &(name, _)) in INPUTS.iter().enumerate() {
+        if let Some(s) = sym(name) {
+            shapes[i] = crate::wave::indexed(shapes[i].clone(), s, &chains.patterns);
+        }
+    }
+    Ok(Strata { waves, wires, producer, shapes })
 }

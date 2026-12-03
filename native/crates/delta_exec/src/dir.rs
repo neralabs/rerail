@@ -416,6 +416,14 @@ impl Directory {
         w.walked += walked;
     }
 
+    /// Rows walked `walked` of a phase's run taken back from the ledger: a run stopped at a capacity and run again
+    /// (`op::drive`).
+    pub(crate) fn unwalk(&self, op: &'static str, phase: &'static str, walked: u64) {
+        if let Some(w) = self.work.ledger.borrow_mut().iter_mut().find(|w| w.op == op && w.phase == phase) {
+            w.walked -= walked;
+        }
+    }
+
     /// The work ledger since it was last taken, by operation and phase in the order first run; emptied.
     pub fn take_work(&self) -> Vec<PhaseWork> {
         std::mem::take(&mut *self.work.ledger.borrow_mut())

@@ -92,6 +92,9 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
 pub struct Chains {
     pub block: BlockId,
     pub answer: twin::Answer,
+    /// The patterns its chains probe their traces by, each its relation's symbol, its arity and its bound columns (a
+    /// bit a column): the indexes the traces need (the *Join Phase Build* page, §7), read once with the answer.
+    pub patterns: Vec<(u32, u32, u32)>,
 }
 
 /// The chain block's first room: its counters, and a guess of a program's items and chains (`count` and `scan` grow it
@@ -138,7 +141,8 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
     // with them written (`finish`): its refusal is named from them.
     let read = (|| {
         const { assert!(twin::CH_RULES_AT.is_multiple_of(8) && twin::CH_PATTERNS_AT == twin::CH_RULES_AT + 28 && twin::CH_UNPORTED_AT == twin::CH_RULES_AT + 60) };
-        let [rc, lr, wm, rp, _, _, ws, lu] = dir.words::<8>("chains", ch, twin::CH_RULES_AT)?;
+        const { assert!(twin::CH_PCAP_AT == twin::CH_RULES_AT + 32 && twin::CH_PTABLE_AT == twin::CH_PCAP_AT + 4) };
+        let [rc, lr, wm, rp, pt, _, ws, lu] = dir.words::<8>("chains", ch, twin::CH_RULES_AT)?;
         let lo = |x: u64| x as u32;
         let hi = |x: u64| (x >> 32) as u32;
         let why = lo(wm);
@@ -154,11 +158,19 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
         match (answer.first, ran) {
             (Some((m, r, why)), _) => Err(format!("chains refused: module {m} rule {r}: {why} ({} rules refused)", answer.refused)),
             (None, Err(e)) => Err(e),
-            (None, Ok(())) => Ok(answer),
+            (None, Ok(())) => {
+                // The patterns' table, its entries read once: each a relation's symbol (0: an empty entry), and its
+                // arity and bound columns.
+                let (pcap, ptable) = (lo(pt) as usize, hi(pt) as usize);
+                let t = dir.read_range("chains", ch, ptable, 8 * pcap)?;
+                let w = |at: usize| u32::from_le_bytes(t.bytes()[at..at + 4].try_into().expect("a word"));
+                let patterns = (0..pcap).map(|e| (w(8 * e), w(8 * e + 4))).filter(|&(r, _)| r != 0).map(|(r, am)| (r, am & 0xFFFF, am >> 16)).collect();
+                Ok((answer, patterns))
+            }
         }
     })();
     match read {
-        Ok(answer) => Ok(Chains { block: ch, answer }),
+        Ok((answer, patterns)) => Ok(Chains { block: ch, answer, patterns }),
         Err(e) => {
             dir.release(ch);
             Err(e)

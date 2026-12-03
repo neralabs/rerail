@@ -525,7 +525,9 @@ DELTA_ONE(chains_scan)
         probes += n * (st >> 16u);
     }
     uint32_t pcap = 16u;
-    while (pcap < 2u * probes) pcap *= 2u;
+    // Twice the patterns a program can insert (a probe a step, and a negation's key a chain), so the table keeps a
+    // free entry.
+    while (pcap < 2u * (probes + chains)) pcap *= 2u;
     uint32_t ptable = (CH_ITEMS_AT + CH_ITEM_BYTES * rules + 7u) & ~7u;
     uint32_t dir = ptable + 8u * pcap, slist = dir + 4u * chains, first = (slist + 4u * chains + 7u) & ~7u, end = first + 4u * words;
     if (!REACH(CH_SLOT_BLOCK, end)) return;
@@ -776,6 +778,14 @@ DELTA_ONE(chains_finish)
             for (uint32_t q = 0u; q < steps; q++) {
                 uint32_t op = U32(ch, s), rel = U32(ch, s + 4u), arity = U32(ch, s + 8u), wh = U32(ch, s + 12u), mask = U32(ch, s + 28u);
                 if (op != CH_OP_FILTER && op != CH_OP_GIVEN && (wh & 0xFFu) == CH_WHERE_TRACE && mask != 0u && ch_pattern_insert(ch, ptable, pcap, rel, arity | mask << 16u)) patterns++;
+                // A negation's change is a key's flip: its rows probed by the step's key, its variables and its
+                // constants (`wv_flips`).
+                uint32_t vars = 0u;
+                for (uint32_t c = 0u; c < arity; c++) {
+                    uint32_t tag = U32(ch, s + 4u * (CH_STEP_WORDS + CH_COL_WORDS * c));
+                    if (tag == CH_TAG_BIND || tag == CH_TAG_SYM || tag == CH_TAG_NUM) vars |= 1u << c;
+                }
+                if (op == CH_OP_SOURCE && (wh >> 16u & 1u) != 0u && (wh & 0xFFu) == CH_WHERE_TRACE && vars != 0u && ch_pattern_insert(ch, ptable, pcap, rel, arity | vars << 16u)) patterns++;
                 s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * arity);
             }
             // Past the steps, its head: counted when its relation is.

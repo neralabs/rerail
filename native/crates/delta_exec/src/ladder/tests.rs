@@ -256,7 +256,7 @@ fn r8_a_closure_over_a_40_edge_chain() {
     // its guard and its park's word, the run its words once at its end: the first edit's 40 rounds, the second's 2.
     let st = super::staged::<true>(&mut bench, atoms, &prog).unwrap();
     let wide: crate::contract::Chain = chain.iter().map(|s| s.iter().cloned().chain(std::iter::repeat_n(Vec::new(), super::OUTPUTS.len())).collect()).collect();
-    let (ins, heads) = crate::contract::inputs_of(&mut bench, &super::staged_shapes::<true>(), &wide).unwrap();
+    let (ins, heads) = crate::contract::inputs_of(&mut bench, &st.shapes, &wide).unwrap();
     let mut inst = crate::contract::Instance::new(&st.waves[0], &mut bench.dir).unwrap();
     let mut reads = Vec::new();
     for k in 0..chain.len() {

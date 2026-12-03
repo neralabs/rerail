@@ -540,16 +540,33 @@ pub struct Cross<P> {
     pub ports: core::marker::PhantomData<fn() -> P>,
 }
 
+/// `shape` with an index for each pattern of `patterns` (a chain block's: relation, arity, bound columns) that probes
+/// relation `sym` by columns its canonical order does not begin with: an `Order` on the pattern's columns (the *Join
+/// Phase Build* page, §7: every pattern a chain probes on a trace is an index of that trace's shape). So each probe of
+/// a pattern reads its key's rows through an index, never a scan of its layers.
+pub fn indexed(mut shape: rerail_blocks::layer::Shape, sym: u32, patterns: &[(u32, u32, u32)]) -> rerail_blocks::layer::Shape {
+    for &(r, _, mask) in patterns {
+        let key: Vec<u16> = (0..shape.columns.len() as u16).filter(|&c| r == sym && mask >> c & 1 != 0).collect();
+        let led = shape.order.get(..key.len()).is_some_and(|o| o == key.as_slice());
+        let has = shape.indexes.iter().any(|ix| matches!(ix, rerail_blocks::layer::IndexSpec::Order { key: k, .. } if *k == key));
+        if !key.is_empty() && !led && !has {
+            shape.indexes.push(rerail_blocks::layer::IndexSpec::Order { key, fences: false, prints: false });
+        }
+    }
+    shape
+}
+
 impl<P: crate::contract::PortSet> Cross<P> {
     /// Input port `p` bound between `before` and `after`.
     fn input(&self, cx: &crate::contract::Cx<'_>, p: usize, before: Option<BlockId>, after: Option<BlockId>) -> Bind {
-        let shape = &P::ports().ins[p].shape;
+        let ports = crate::contract::DeltaOp::ports(self);
+        let shape = &ports.ins[p].shape;
         Bind { sym: self.ins[p], arity: shape.columns.len(), before, after, out: None, docs: (self.docs == Some(p)).then(|| cx.blobs.head()).flatten(), counts: None }
     }
 
     /// The outputs bound after the inputs, each from its kept state, and their shapes.
     fn outputs(&self, kept: impl Fn(usize) -> Option<BlockId>) -> Result<(Vec<Bind>, Vec<ShapeW>), String> {
-        let ports = P::ports();
+        let ports = crate::contract::DeltaOp::ports(self);
         let mut binds = Vec::new();
         let mut shapes = Vec::new();
         for (k, port) in ports.outs.iter().enumerate() {
@@ -565,6 +582,21 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
     type Ports = P;
     type Cache = ();
     const READS_STATES: bool = false;
+
+    /// Its port set's ports, each relation's shape indexed by the patterns its chains probe it by (`indexed`; the
+    /// document set's port as it is: its columns are not the rule's).
+    fn ports(&self) -> crate::contract::Ports {
+        let mut p = P::ports();
+        for (k, port) in p.ins.iter_mut().enumerate() {
+            if self.docs != Some(k) {
+                port.shape = indexed(port.shape.clone(), self.ins[k], &self.chains.patterns);
+            }
+        }
+        for (k, port) in p.outs.iter_mut().enumerate() {
+            port.shape = indexed(port.shape.clone(), self.outs[k], &self.chains.patterns);
+        }
+        p
+    }
 
     fn delta(
         &self,
