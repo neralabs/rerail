@@ -844,7 +844,7 @@ export const operations: readonly Operation[] = [
           ruleId: z.string(),
           reason: z.string().describe("The one line the coding agent gave the person for not following the steer."),
           recordedAt: z.number().int(),
-          auditId: z.string().nullable().describe("The audit whose steer it declined: the latest in the session to steer the rule's violations and start at or before the note; null when none did."),
+          auditId: z.string().nullable().describe("The audit whose steer it declined: the latest in the session to steer the rule's violations and finish by the last steer of the rule that reached the agent at or before the note, or by the note's own time when no receipt names the rule; null when none did."),
         })).describe("Oldest first."),
       }).describe("Steers the coding agent declined, from the notes it recorded with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why."),
     }),
