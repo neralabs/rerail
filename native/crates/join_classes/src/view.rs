@@ -5,7 +5,7 @@
 //! at a time (`parts::kept`, `parts::give`).
 
 use crate::chunk::{CHUNK, Chunk, WORDS};
-use crate::parts::{Distinct, Flat, Lookups, Next, Program, Site, Source, Step, Val, give, kept};
+use crate::parts::{Distinct, Flat, Lookups, Program, Rest, Site, Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
 
@@ -271,7 +271,7 @@ pub struct ViewJoin<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let (mut pairs, mut table) = (s.pairs.borrow_mut(), s.table.borrow_mut());
         pairs.clear();
         table.clear();
@@ -284,13 +284,13 @@ impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
         give(&s.carry, s.plain.as_deref(), &s.prog, &Flat { t: &table, w: s.width() }, c, &pairs, &mut s.out.borrow_mut(), next);
     }
 
-    fn end(s: &ViewSetup<'_, S, D>, next: &mut Next<'_, S>) {
+    fn end<N: Rest<S>>(s: &ViewSetup<'_, S, D>, next: &mut N) {
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
         if o.n > 0 {
             let n = o.n;
             o.set_all_live(n);
-            next(o);
+            next.take(o);
             o.n = 0;
         }
     }
@@ -302,9 +302,9 @@ pub struct ViewSemi<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for ViewSemi<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, false);
-        next(c);
+        next.take(c);
     }
 }
 
@@ -314,9 +314,9 @@ pub struct ViewAnti<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for ViewAnti<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
-        next(c);
+        next.take(c);
     }
 }
 
@@ -326,7 +326,7 @@ pub struct ViewScan<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
-    fn each(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn each<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let kv = s.kv(c, 0);
         let w = s.width();
         // A chunk's rows: their columns, a row a match (`table`), then the program over them.
@@ -383,7 +383,7 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
         if o.n > 0 {
             let n = o.n;
             o.set_all_live(n);
-            next(o);
+            next.take(o);
             o.n = 0;
         }
     }
@@ -400,6 +400,8 @@ pub struct NodeText;
 pub enum NodeBytes<'a> {
     Lent(&'a [u8]),
     Made(Vec<u8>),
+    /// A value the source gives as it is, no text (a node's path word): the slot's value.
+    Value(i64),
 }
 
 pub struct NodeTextSetup<'a> {
@@ -416,12 +418,31 @@ pub struct NodeTextSetup<'a> {
     or_none: bool,
     /// Each node's value once found (none: no row), by a fast hash (SipHash's was a quarter of the step's CPU).
     by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>, foldhash::fast::FixedState>>,
+    /// The site's read ahead of a chunk's nodes not yet found (`ahead`), and its buffer.
+    ahead: Option<Box<dyn Fn(&[i64]) + 'a>>,
+    nodes: core::cell::RefCell<Vec<i64>>,
+    /// Each node read through `read` every time, no value kept (`unmemoized`): a source that keeps its own.
+    unmemoized: bool,
 }
 
 impl<'a> NodeTextSetup<'a> {
     /// A node's text of slot `from` into `to`, read by the site's `read`, its values in `book`.
     pub fn reading(read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default() }
+        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default(), ahead: None, nodes: Default::default(), unmemoized: false }
+    }
+
+    /// Each node read through its reader every time, none kept here: a source that keeps its values itself (a node's
+    /// path, `node_path`'s words), where a table of them a run was two lookups and an insert a row more than the walk's.
+    pub fn unmemoized(mut self) -> Self {
+        self.unmemoized = true;
+        self
+    }
+
+    /// Its chunk's nodes not yet found handed to `f` first, at once (two or more): a source that reads them together
+    /// (a node's path, its granules made at once).
+    pub fn ahead(mut self, f: Box<dyn Fn(&[i64]) + 'a>) -> Self {
+        self.ahead = Some(f);
+        self
     }
 
     /// Its node constant `node`, not a slot's.
@@ -464,25 +485,46 @@ impl<'a> NodeTextSetup<'a> {
 
     /// Its node's value: none where the source holds no text of it.
     fn value(&self, node: i64) -> Option<i64> {
+        if self.unmemoized {
+            return self.read_value(node);
+        }
         if let Some(&v) = self.by_node.borrow().get(&node) {
             return v;
         }
-        let v = match (self.read)(node) {
-            Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
-            Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
-            None => None,
-        };
+        let v = self.read_value(node);
         self.by_node.borrow_mut().insert(node, v);
         v
+    }
+
+    fn read_value(&self, node: i64) -> Option<i64> {
+        match (self.read)(node) {
+            Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
+            Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
+            Some(NodeBytes::Value(v)) => Some(v),
+            None => None,
+        }
     }
 }
 
 impl<const S: usize> Step<S> for NodeText {
     type Setup<'a> = NodeTextSetup<'a>;
     #[inline(never)]
-    fn run(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
+        if let (Some(ahead), None) = (&s.ahead, s.node) {
+            let mut nodes = s.nodes.borrow_mut();
+            nodes.clear();
+            if s.unmemoized {
+                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]));
+            } else {
+                let by_node = s.by_node.borrow();
+                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]).filter(|n| !by_node.contains_key(n)));
+            }
+            if nodes.len() >= 2 {
+                ahead(&nodes);
+            }
+        }
         for &r in &at[..n] {
             let r = r as usize;
             match s.value(s.node.unwrap_or(c.cols[s.from][r])) {
@@ -490,7 +532,7 @@ impl<const S: usize> Step<S> for NodeText {
                 None => c.live[r / 64] &= !(1 << (r % 64)),
             }
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -574,11 +616,11 @@ impl<'a, D: Site> WitnessSetup<'a, D> {
 
 impl<const S: usize, D: Site> Step<S> for Witness<D> {
     type Setup<'a> = WitnessSetup<'a, D>;
-    fn run(s: &WitnessSetup<'_, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &WitnessSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         if n == 0 {
-            next(c);
+            next.take(c);
             return;
         }
         // Each row's values of the slots the answer reads; the answer once for each distinct one, its counts added for
@@ -743,7 +785,7 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -829,10 +871,17 @@ mod tests {
             c.cols[0][r] = (r % 100) as i64;
         }
         c.cols[0][300] = 1_000;
-        let mut kept = vec![];
-        Witness::<Test>::run(&s, &mut c, &mut |c: &mut Chunk<1>| {
-            kept = (0..c.n).filter(|&r| c.is_live(r)).map(|r| c.cols[0][r]).collect();
-        });
+        // The chain's rest past the witness: each chunk it passes, its live rows kept.
+        struct Kept(Vec<i64>);
+        impl crate::parts::Rest<1> for Kept {
+            fn take(&mut self, c: &mut Chunk<1>) {
+                self.0 = (0..c.n).filter(|&r| c.is_live(r)).map(|r| c.cols[0][r]).collect();
+            }
+            fn ends(&mut self) {}
+        }
+        let mut rest = Kept(Vec::new());
+        Witness::<Test>::run(&s, &mut c, &mut rest);
+        let kept = rest.0;
         let mut want: Vec<i64> = (0..300).map(|r| r % 100).filter(|d| d % 5 >= 3).collect();
         want.push(1_000);
         assert_eq!(kept, want, "each key with a node x does not hold");

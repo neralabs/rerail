@@ -2,7 +2,7 @@
 //! classes on, at its component's close), read as the work of giving them classes: each rule's records merged (its
 //! components' and runs'), weighed by its CPU (the step profile's `work.tsv`, whose joins its `rule` names, else the
 //! walks' own CPU the dump kept), and grouped by why it walked and the shape of the step its chain refused at. A
-//! rule whose chain of parts has no generated class (it runs wired as it runs, `class::run_any`) is a chain for the
+//! rule whose chain of parts has no generated class (`class::built`: it walks) is a chain for the
 //! generator (`gen-classes --walked`); every other is a part or form to add, its steps and feedback the lab's start.
 
 use std::collections::BTreeMap;
@@ -189,7 +189,7 @@ mod tests {
         let rec = |runs: u64, out: u64| {
             serde_json::json!({"v": 1, "component": "c", "head": "r", "probe": "seed", "rule": "kind[..] , child[..]", "tail": 2,
                 "why": [{"reason": "a document read of a node cell", "runs": runs}], "refused_step": 1, "plan": null,
-                "chain": ["Scan", "Probe"], "chain_refused": null, "generated": false, "runs_any": true, "runs": runs, "walk_ns": 1_000_000 * runs,
+                "chain": ["Scan", "Probe"], "chain_refused": null, "generated": false, "runs": runs, "walk_ns": 1_000_000 * runs,
                 "head_ns": 0, "outside_ns": 0, "steps": [
                     {"named": "kind[..]", "shape": "in:scan:b2t0", "est": 10.0, "rows_in": runs, "rows_out": 10 * runs, "ns": 0, "lookups": []},
                     {"named": "child[..]", "shape": "in:probe1:b1t0", "est": 20.0, "rows_in": 10 * runs, "rows_out": out, "ns": 0, "lookups": []}]})

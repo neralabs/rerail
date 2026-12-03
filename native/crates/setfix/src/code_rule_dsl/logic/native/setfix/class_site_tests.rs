@@ -709,11 +709,11 @@ fn a_bounded_least_or_most_runs_by_its_class_and_gives_the_walks_rows() {
     }
 }
 
-/// A chain of parts the generator built no class of (`Scan, Anti, Anti, Anti`, one of the 236 the shipped rules' run
-/// asked for) runs by a class wired as it runs (`class::run_any`), not walked: the walk's rows. Before, every such
-/// rule walked ("no class of its parts built", 13 s of the run's 40 s of joins).
+/// A chain of parts the shipped rules' run asked for (`Scan, Anti, Anti, Anti`, one of the 236 that once walked: "no
+/// class of its parts built", 13 s of the run's 40 s of joins) runs by its generated class (`classes::BUILT`, no chain
+/// wired as it runs): the walk's rows.
 #[test]
-fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
+fn a_chain_of_three_antis_runs_by_its_generated_class() {
     let pairs: Vec<String> = (0..2_000i64).map(|i| format!("({i}, {})", (i * 37) % 500)).collect();
     let b: Vec<String> = (0..2_000i64).filter(|i| i % 3 == 0).map(|i| format!("({i})")).collect();
     let c: Vec<String> = (0..500i64).filter(|i| i % 5 == 0).map(|i| format!("({i})")).collect();
@@ -752,7 +752,7 @@ fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
     assert_eq!(walked.len(), want, "each pair none of b, c, e holds");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
     assert!(classes > 0, "the rule ran by its class");
-    assert!(!rerail_join_classes::class::generated(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built no class of");
+    assert!(rerail_join_classes::class::built(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built a class of");
 }
 
 /// `RERAIL_CLASS_DUMP` (`walked`): a join that walks with classes on is written at its component's close, with what
