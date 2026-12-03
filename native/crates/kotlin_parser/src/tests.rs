@@ -30,7 +30,16 @@ fn same(texts: &[&str]) {
         }
         let aot = aot_text(text).unwrap_or_else(|at| panic!("the parser as Rust refuses {text:?} at byte {at}"));
         assert_eq!(aot, want, "the parser as Rust, {text:?}");
+        assert!(aot_bytes_are_the_lean(text), "the parser as Rust's tape's bytes, {text:?}: a kind its text names alike (a keyword and the node of its name)");
     }
+}
+
+/// The parser as Rust's tape is the lean parser's byte for byte: a node's namedness is in its code, not in the
+/// tapes' text (`annotation`'s keyword and the `annotation` node print alike).
+fn aot_bytes_are_the_lean(text: &str) -> bool {
+    let lean = lean::tape(text.as_bytes()).expect("the lean parser's tape");
+    let aot = rerail_kotlin_aot::parse(text.as_bytes(), &mut lean::sink()).expect("a tape").expect("a tape");
+    aot.tape.as_bytes() == lean.tape.as_bytes()
 }
 
 /// Each of `texts` refused by the compiled grammar (to the lean parser), by tier 1 as Rust where
@@ -133,10 +142,10 @@ fn rust_is_current() {
     }
 }
 
-/// `text`'s tape by the compiled tier 2 over tier 1's run `run` (the interpreter's, or a device's records), in format
-/// 16: or why it refuses the file.
+/// `text`'s tape by the compiled tier 2 over tier 1's run `run` (the interpreter's, or a device's records), in the
+/// lean parser's format: or why it refuses the file.
 fn tape_over(c: &Compiled, text: &str, run: &rerail_compiler::block::BlockRun) -> Result<Tape, String> {
-    sixteen(c.parser.tier2.image16_on(text.as_bytes(), lean::TERMINATORS, run, lang(), c.numbers(), false)?)
+    c.parser.tier2.image16_on(text.as_bytes(), lean::TERMINATORS, run, lang(), c.numbers(), crate::format())
 }
 
 /// `text`'s tape from the parser as Rust (`rerail_kotlin_aot`: tier 1, then tier 2), as text.
@@ -244,6 +253,7 @@ fn declarations_are_the_lean_parsers() {
         "object O\n",
         "interface I\n",
         "data class P(private val a: List<String>, var b: Map<K, V>?)\n",
+        "annotation class Q\n",
         "abstract class Q<T : Any> : R<T>() {\n    abstract fun f(x: T): T\n    override fun g() {}\n}\n",
         "@Suppress(x) @A.B fun f() {}\n",
         "fun f(vararg xs: Int, g: (Int) -> Unit) {}\n",
@@ -1852,7 +1862,11 @@ fn corpus() {
         }
         // The parser as Rust: the lean parser's tape, or refused.
         match aot_text(&text) {
-            Ok(t) if t == want => aot.0 += 1,
+            Ok(t) if t == want && aot_bytes_are_the_lean(&text) => aot.0 += 1,
+            Ok(t) if t == want => {
+                aot.2 += 1;
+                eprintln!("the parser as Rust's tape's bytes differ, its text the same: {}", p.display());
+            }
             Ok(t) => {
                 aot.2 += 1;
                 // Where: the first line that differs, with the lines before it.

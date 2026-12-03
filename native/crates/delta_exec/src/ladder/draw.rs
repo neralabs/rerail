@@ -1,0 +1,451 @@
+//! The ladder's generators (the *Delta Join Ladder*, §2, §4): programs from the features of the rungs reached, facts
+//! over a small domain, and chains of edits drawn from the catalogue of edits that break delta engines. Fixed seeds:
+//! a failure is printed whole and runs again the same.
+
+use super::spec::{Lit, Op, Program, Rule, Term};
+use super::{INPUTS, OUTPUTS};
+use crate::contract::Chain;
+use std::collections::BTreeSet;
+
+/// The values facts and constants take: small, so rows join, repeat and form cycles.
+pub const DOMAIN: i64 = 5;
+
+/// A seeded stream of numbers.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1))
+    }
+
+    pub fn word(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        rerail_blocks::layer::mix(self.0)
+    }
+
+    /// A number below `n`.
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.word() % n.max(1) as u64) as usize
+    }
+
+    /// True `p` percent of the time.
+    pub fn odds(&mut self, p: u64) -> bool {
+        self.word() % 100 < p
+    }
+
+    pub fn value(&mut self) -> i64 {
+        self.below(DOMAIN as usize) as i64
+    }
+}
+
+/// What a rung's programs may use (the *Delta Join Ladder*, §5): each rung adds one.
+#[derive(Clone, Copy, Debug)]
+pub struct Features {
+    /// The most positive atoms that bind (R1: one; R2, R3: two; R4: four).
+    pub atoms: usize,
+    /// A relation read twice in a body (R4).
+    pub self_join: bool,
+    /// Comparisons and fully bound atoms (R3).
+    pub filters: bool,
+    /// Several rules of one head (R5).
+    pub unions: bool,
+    /// Negated atoms (R7).
+    pub neg: bool,
+    /// Bodies that read lower heads (R6): a rule of output `h` may read outputs before it.
+    pub strata: bool,
+    /// A linear recursion (R8): a head with a rule that reads it once.
+    pub recursion: bool,
+    /// Mutual and non-linear recursion (R10): two heads in one recursive part, and a recursive rule that reads its part
+    /// twice.
+    pub mutual: bool,
+    /// Recursion among strata (R11): a recursive part over a negated lower stratum, and a head above it that reads it
+    /// counted (a projection) or negated.
+    pub among: bool,
+    /// Documents (R12): edits of one document, a document gone, a row moving document.
+    pub docs: bool,
+}
+
+impl Features {
+    /// The features of every rung up to `rung`.
+    pub fn of(rung: u32) -> Features {
+        // R8's recursion only adds (its edits add rows): no negation, whose rows added take derivations away.
+        Features {
+            atoms: match rung { 0 | 1 => 1, 2 | 3 => 2, _ => 4 },
+            self_join: rung >= 4,
+            filters: rung >= 3,
+            unions: rung >= 5,
+            neg: rung == 7 || rung >= 9,
+            strata: rung >= 6,
+            recursion: rung >= 8,
+            mutual: rung >= 10,
+            among: rung >= 11,
+            docs: rung >= 12,
+        }
+    }
+}
+
+/// A program of one to three rules over the schema, drawn from `f`; with recursion, one head's base rule and its
+/// recursive rule besides. With R10's, the recursive rule may read its part twice, and its part may hold a second head
+/// (mutual recursion: the rule reads the second head, whose rule reads the first); a program that negates its own
+/// recursive part (not stratified, R11's refusal) is drawn again.
+pub fn program(rng: &mut Rng, f: Features) -> Program {
+    loop {
+        let p = program_once(rng, f);
+        if !f.mutual || stratified(&p) {
+            return p;
+        }
+    }
+}
+
+/// Whether no rule negates a relation of its own head's recursive part.
+fn stratified(p: &Program) -> bool {
+    p.strata().iter().all(|part| p.rules.iter().filter(|r| part.contains(&r.head)).all(|r| !r.body.iter().any(|l| matches!(l, Lit::Atom { rel, neg: true, .. } if part.contains(rel)))))
+}
+
+fn program_once(rng: &mut Rng, f: Features) -> Program {
+    let n = 1 + rng.below(3);
+    let mut rules = Vec::new();
+    let mut heads = BTreeSet::new();
+    if f.recursion {
+        // Among strata (R11): the part's head has an output below it and one above.
+        let h = if f.among { 1 + rng.below(OUTPUTS.len() - 2) } else { rng.below(OUTPUTS.len()) };
+        let low = f.among.then(|| rng.below(h));
+        if let Some(low) = low {
+            heads.insert(low);
+            rules.push(rule(rng, f, low, None));
+        }
+        heads.insert(h);
+        rules.push(rule(rng, f, h, None));
+        let (twice, mutual) = if f.mutual { (rng.odds(40), rng.odds(40)) } else { (false, false) };
+        if mutual {
+            let other = (h + 1 + rng.below(OUTPUTS.len() - 1)) % OUTPUTS.len();
+            heads.insert(other);
+            rules.push(rule(rng, f, h, Some((other, twice))));
+            rules.push(rule(rng, f, other, Some((h, false))));
+        } else {
+            rules.push(rule(rng, f, h, Some((h, twice))));
+        }
+        if let Some(low) = low {
+            // The part's recursive rule negates the lower stratum; a head above reads the part, counted or negated.
+            let at = rules.len() - 1;
+            let neg = negated(rng, &rules[at], low);
+            rules[at].body.push(neg);
+            let up = h + 1 + rng.below(OUTPUTS.len() - 1 - h);
+            heads.insert(up);
+            let mut r = rule(rng, f, up, None);
+            if rng.odds(50) {
+                let lit = negated(rng, &r, h);
+                r.body.push(lit);
+            } else {
+                // Read whole, its columns projected away: a counted head's derivations.
+                let args = (0..OUTPUTS[h].1).map(|i| if i == 0 { Term::Var("w0".into()) } else { Term::Wild }).collect();
+                r.body.insert(0, Lit::Atom { rel: OUTPUTS[h].0.into(), args, neg: false });
+            }
+            rules.push(r);
+        }
+    }
+    for _ in 0..n {
+        let free: Vec<usize> = (0..OUTPUTS.len()).filter(|h| f.unions || !heads.contains(h)).collect();
+        let Some(&h) = free.get(rng.below(free.len())) else { break };
+        heads.insert(h);
+        rules.push(rule(rng, f, h, None));
+    }
+    Program { rules }
+}
+
+/// A negation of output `out` in rule `r`: each argument a variable its atoms bind, a number or `_`.
+fn negated(rng: &mut Rng, r: &Rule, out: usize) -> Lit {
+    let bound: Vec<String> = r.body.iter().filter_map(|l| if let Lit::Atom { args, neg: false, .. } = l { Some(args) } else { None }).flatten().filter_map(|t| if let Term::Var(v) = t { Some(v.clone()) } else { None }).collect();
+    let args = (0..OUTPUTS[out].1)
+        .map(|_| if !bound.is_empty() && rng.odds(75) { Term::Var(bound[rng.below(bound.len())].clone()) } else if rng.odds(50) { Term::Wild } else { Term::Num(rng.value()) })
+        .collect();
+    Lit::Atom { rel: OUTPUTS[out].0.into(), args, neg: true }
+}
+
+/// A rule of output `head`; `own`, a recursive one: its first atom output `own.0`'s relation (its head's, or another of
+/// its part), read once (a linear recursion), or with `own.1` again at a later atom.
+fn rule(rng: &mut Rng, f: Features, head: usize, own: Option<(usize, bool)>) -> Rule {
+    let mut bound: Vec<String> = Vec::new();
+    let mut body = Vec::new();
+    let mut atoms = 1 + rng.below(f.atoms);
+    // A part read twice: at a later atom too.
+    let again = match own {
+        Some((_, true)) => {
+            atoms = atoms.max(2);
+            Some(1 + rng.below(atoms - 1))
+        }
+        _ => None,
+    };
+    let mut used = BTreeSet::new();
+    // The relations a body reads: the inputs, and with strata the outputs before its head's.
+    let rels: Vec<(&str, usize)> = INPUTS.iter().copied().chain(OUTPUTS[..if f.strata { head } else { 0 }].iter().copied()).collect();
+    for i in 0..atoms {
+        let choices: Vec<usize> = (0..rels.len()).filter(|r| f.self_join || !used.contains(r)).collect();
+        let r = if own.is_some() && (i == 0 || again == Some(i)) { usize::MAX } else { choices[rng.below(choices.len())] };
+        used.insert(r);
+        let (name, arity) = if r == usize::MAX { OUTPUTS[own.map_or(head, |o| o.0)] } else { rels[r] };
+        let mut args = Vec::new();
+        let mut here: Vec<String> = Vec::new();
+        for _ in 0..arity {
+            let t = if i > 0 && !bound.is_empty() && rng.odds(50) {
+                Term::Var(bound[rng.below(bound.len())].clone())
+            } else if !here.is_empty() && rng.odds(10) {
+                // A variable repeated in its atom.
+                Term::Var(here[rng.below(here.len())].clone())
+            } else if rng.odds(12) {
+                Term::Wild
+            } else if rng.odds(12) {
+                Term::Num(rng.value())
+            } else {
+                let v = format!("v{}", bound.len() + here.len());
+                here.push(v.clone());
+                Term::Var(v)
+            };
+            args.push(t);
+        }
+        bound.extend(here);
+        body.push(Lit::Atom { rel: name.into(), args, neg: false });
+    }
+    let pick = |rng: &mut Rng, bound: &[String]| -> Term {
+        if !bound.is_empty() && rng.odds(80) { Term::Var(bound[rng.below(bound.len())].clone()) } else { Term::Num(rng.value()) }
+    };
+    if f.filters {
+        for _ in 0..rng.below(3) {
+            if bound.is_empty() {
+                break;
+            }
+            let a = Term::Var(bound[rng.below(bound.len())].clone());
+            let b = pick(rng, &bound);
+            body.push(Lit::Cmp { a, op: Op::ALL[rng.below(6)], b });
+        }
+        if rng.odds(30) {
+            // A fully bound atom: a test.
+            let r = rng.below(INPUTS.len());
+            let args = (0..INPUTS[r].1).map(|_| pick(rng, &bound)).collect();
+            body.push(Lit::Atom { rel: INPUTS[r].0.into(), args, neg: false });
+        }
+    }
+    if f.neg {
+        for _ in 0..rng.below(3) {
+            let r = rng.below(rels.len());
+            let args = (0..rels[r].1).map(|_| if rng.odds(25) { Term::Wild } else { pick(rng, &bound) }).collect();
+            body.push(Lit::Atom { rel: rels[r].0.into(), args, neg: true });
+        }
+    }
+    let args = (0..OUTPUTS[head].1).map(|_| pick(rng, &bound)).collect();
+    Rule { head: OUTPUTS[head].0.into(), args, body }
+}
+
+/// An edit's kind (the *Delta Join Ladder*, §4), named in a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    FromEmpty,
+    Add,
+    Remove,
+    Both,
+    Identity,
+    ToEmpty,
+    Rewrite,
+    Undo,
+    /// A row's support taken while another derivation holds (R10): a live row `(a, b)` of a pair input gone, and a way
+    /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
+    /// higher level.
+    Support,
+    /// One document of many edited (R12): rows of one document, its first column's value, gone and added in every input.
+    Document,
+    /// A document gone (R12): every row of one document, in every input.
+    DocumentGone,
+    /// A row moves document (R12): a live row gone and the same row in another document added, so a head that projects
+    /// the document away keeps its row, its support moved.
+    Moves,
+}
+
+/// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from the rest; each a set
+/// change of the live rows.
+pub fn chain(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo])
+}
+
+/// A chain whose edits add, remove and take a row's support while another derivation holds (R10).
+pub fn supported(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support])
+}
+
+/// A chain whose edits are R10's and the documents' (R12): one edited, one gone, a row moved from one to another.
+pub fn documents(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    let kinds = [Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support, Kind::Document, Kind::DocumentGone, Kind::Moves];
+    chain_of(rng, steps, &kinds)
+}
+
+/// A chain whose edits only add (R8: Δfix's adds), the first from ∅.
+pub fn adding(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    chain_of(rng, steps, &[Kind::Add, Kind::Identity])
+}
+
+/// A chain whose steps after the first are of the kinds `draw`.
+pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>) {
+    let mut live: Vec<BTreeSet<Vec<i64>>> = vec![BTreeSet::new(); INPUTS.len()];
+    let mut chain: Chain = Vec::new();
+    let mut kinds = Vec::new();
+    let row = |rng: &mut Rng, p: usize| -> Vec<i64> { (0..INPUTS[p].1).map(|_| rng.value()).collect() };
+    for s in 0..steps {
+        let kind = if s == 0 { Kind::FromEmpty } else { draw[rng.below(draw.len())] };
+        let mut step: Vec<Vec<(Vec<i64>, i32)>> = vec![Vec::new(); INPUTS.len()];
+        let add = |rng: &mut Rng, live: &mut Vec<BTreeSet<Vec<i64>>>, step: &mut Vec<Vec<(Vec<i64>, i32)>>, p: usize, n: usize| {
+            for _ in 0..n {
+                let r = row(rng, p);
+                if !live[p].contains(&r) && !step[p].iter().any(|(x, _)| *x == r) {
+                    step[p].push((r, 1));
+                }
+            }
+        };
+        let remove = |rng: &mut Rng, live: &BTreeSet<Vec<i64>>, step: &mut Vec<(Vec<i64>, i32)>, n: usize| {
+            for r in live.iter().filter(|_| rng.below(live.len().max(1)) < n) {
+                step.push((r.clone(), -1));
+            }
+        };
+        match kind {
+            Kind::FromEmpty => {
+                for p in 0..INPUTS.len() {
+                    let n = 4 + rng.below(8);
+                    add(rng, &mut live, &mut step, p, n);
+                }
+            }
+            Kind::Add => {
+                let p = rng.below(INPUTS.len());
+                let n = 1 + rng.below(4);
+                add(rng, &mut live, &mut step, p, n);
+            }
+            Kind::Remove => {
+                let p = rng.below(INPUTS.len());
+                remove(rng, &live[p], &mut step[p], 2);
+            }
+            Kind::Both => {
+                let (a, b) = (rng.below(INPUTS.len()), rng.below(INPUTS.len()));
+                remove(rng, &live[a], &mut step[a], 1);
+                let n = 1 + rng.below(3);
+                add(rng, &mut live, &mut step, b, n);
+                add(rng, &mut live, &mut step, a, 1);
+            }
+            Kind::Identity => {}
+            Kind::ToEmpty => {
+                let p = rng.below(INPUTS.len());
+                step[p] = live[p].iter().map(|r| (r.clone(), -1)).collect();
+            }
+            Kind::Rewrite => {
+                // A live row gone and another on its first column added, in one step.
+                let p = rng.below(INPUTS.len());
+                if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    let mut n = r.clone();
+                    let last = n.len() - 1;
+                    n[last] = (n[last] + 1 + rng.value()) % DOMAIN;
+                    step[p].push((r, -1));
+                    if !live[p].contains(&n) {
+                        step[p].push((n, 1));
+                    }
+                }
+            }
+            Kind::Support => {
+                let p = rng.below(2);
+                if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    let c = rng.value();
+                    step[p].push((r.clone(), -1));
+                    for n in [vec![r[0], c], vec![c, r[1]]] {
+                        if n != r && !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
+                            step[p].push((n, 1));
+                        }
+                    }
+                }
+            }
+            Kind::Document => {
+                let d = rng.value();
+                for p in 0..INPUTS.len() {
+                    remove(rng, &live[p].iter().filter(|r| r[0] == d).cloned().collect(), &mut step[p], 1);
+                    for _ in 0..rng.below(3) {
+                        let mut r = row(rng, p);
+                        r[0] = d;
+                        if !live[p].contains(&r) && !step[p].iter().any(|(x, _)| *x == r) {
+                            step[p].push((r, 1));
+                        }
+                    }
+                }
+            }
+            Kind::DocumentGone => {
+                let docs: BTreeSet<i64> = live.iter().flatten().map(|r| r[0]).collect();
+                if let Some(&d) = docs.iter().nth(rng.below(docs.len().max(1))) {
+                    for p in 0..INPUTS.len() {
+                        step[p] = live[p].iter().filter(|r| r[0] == d).map(|r| (r.clone(), -1)).collect();
+                    }
+                }
+            }
+            Kind::Moves => {
+                let p = rng.below(INPUTS.len());
+                if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    let mut n = r.clone();
+                    n[0] = (r[0] + 1 + rng.below(DOMAIN as usize - 1) as i64) % DOMAIN;
+                    if !live[p].contains(&n) {
+                        step[p].push((r, -1));
+                        step[p].push((n, 1));
+                    }
+                }
+            }
+            Kind::Undo => {
+                if let Some(last) = chain.last() {
+                    step = last.iter().map(|rows| rows.iter().map(|(r, d)| (r.clone(), -d)).collect()).collect();
+                }
+            }
+        }
+        for (p, rows) in step.iter().enumerate() {
+            for (r, d) in rows {
+                if *d > 0 {
+                    live[p].insert(r.clone());
+                } else {
+                    live[p].remove(r);
+                }
+            }
+        }
+        chain.push(step);
+        kinds.push(kind);
+    }
+    (chain, kinds)
+}
+
+/// Each port's live rows at each state of `chain` (the first, ∅).
+pub fn states(chain: &Chain) -> Vec<Vec<BTreeSet<Vec<i64>>>> {
+    let ports = chain.first().map_or(INPUTS.len(), Vec::len);
+    let mut live = vec![BTreeSet::new(); ports];
+    let mut out = vec![live.clone()];
+    for step in chain {
+        for (p, rows) in step.iter().enumerate() {
+            for (r, d) in rows {
+                if *d > 0 {
+                    assert!(live[p].insert(r.clone()), "a chain adds a live row");
+                } else {
+                    assert!(live[p].remove(r), "a chain removes a row not live");
+                }
+            }
+        }
+        out.push(live.clone());
+    }
+    out
+}
+
+/// `chain` with each pair of steps from the first composed into one (L8): a pair that undoes itself is the identity.
+pub fn coalesced(chain: &Chain) -> Chain {
+    chain
+        .chunks(2)
+        .map(|pair| {
+            (0..pair[0].len())
+                .map(|p| {
+                    let mut sum: std::collections::BTreeMap<Vec<i64>, i32> = std::collections::BTreeMap::new();
+                    for step in pair {
+                        for (r, d) in &step[p] {
+                            *sum.entry(r.clone()).or_default() += d;
+                        }
+                    }
+                    sum.into_iter().filter(|(_, d)| *d != 0).collect()
+                })
+                .collect()
+        })
+        .collect()
+}

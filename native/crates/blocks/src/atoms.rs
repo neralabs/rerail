@@ -99,6 +99,96 @@ pub fn count_in(bytes: &[u8]) -> u32 {
     root_in(bytes).count.load(Acquire) as u32
 }
 
+/// An atoms block read by ranges: each read brings the bytes `at..at + len` of the block (a host read of a block a
+/// device may hold the latest of) and gives them where they lie in the block's own bytes. A lookup reads its root,
+/// the slots it probes, and the strings it compares, and no more of the block (AD-003: a host read moves only the
+/// bytes it reads).
+pub struct Ranged<R> {
+    read: R,
+    /// Its root's fields, and its regions' offsets in the block.
+    first: u32,
+    count: u32,
+    mask: u64,
+    ends: usize,
+    table: usize,
+    strings: usize,
+}
+
+impl<P: AsRef<[u8]>, R: FnMut(usize, usize) -> Result<P, String>> Ranged<R> {
+    /// The atoms block that `read` reads: its root read.
+    pub fn of(mut read: R) -> Result<Ranged<R>, String> {
+        let at = word_of(&read(std::mem::offset_of!(crate::block::Header, root), 8)?) as usize;
+        if at == 0 {
+            return Err("a block holding no atoms (`lay_out_in`)".into());
+        }
+        let p = read(at, size_of::<AtomsRoot>())?;
+        let bytes = p.as_ref();
+        // SAFETY: the root's bytes, read where they lie in the block: its spans' self-relative offsets resolve to the
+        // block's regions, whose offsets are taken here, and nothing is read through them.
+        let r = unsafe { &*(bytes.as_ptr() as *const AtomsRoot) };
+        let base = bytes.as_ptr() as usize - at;
+        let off = |p: usize| p.wrapping_sub(base);
+        let (first, count, mask) = (r.first as u32, r.count.load(Acquire) as u32, r.mask);
+        let (ends, table, strings) = (off(r.ends.as_ptr() as usize), off(r.table.as_ptr() as usize), off(r.strings.as_ptr() as usize));
+        drop(p);
+        Ok(Ranged { read, first, count, mask, ends, table, strings })
+    }
+
+    /// How many atoms it holds.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The string of `id`, as `name_in`.
+    pub fn name(&mut self, id: u32) -> Result<Option<String>, String> {
+        if id < self.first || id >= self.first + self.count {
+            return Ok(None);
+        }
+        let i = (id - self.first) as usize;
+        let (start, end) = self.span(i)?;
+        let p = (self.read)(self.strings + start, end - start)?;
+        Ok(Some(String::from_utf8_lossy(p.as_ref()).into_owned()))
+    }
+
+    /// The id of `s`, whose hash is `h`, as `find_in`: the slots probed and the strings compared, each read alone.
+    pub fn find(&mut self, s: &str, h: u64) -> Result<Option<u32>, String> {
+        let tag = h & 0xFFFF_FFFF_0000_0000;
+        let end = self.first + self.count;
+        let mut i = h & self.mask;
+        loop {
+            let v = word_of(&(self.read)(self.table + 8 * i as usize, 8)?);
+            if v == 0 {
+                return Ok(None);
+            }
+            if v & 0xFFFF_FFFF_0000_0000 == tag {
+                let id = (v as u32).wrapping_sub(1);
+                if id >= self.first && id < end {
+                    let (start, stop) = self.span((id - self.first) as usize)?;
+                    if stop - start == s.len() && (s.is_empty() || (self.read)(self.strings + start, s.len())?.as_ref() == s.as_bytes()) {
+                        return Ok(Some(id));
+                    }
+                }
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+
+    /// The `i`th atom's string's start and end in `strings`.
+    fn span(&mut self, i: usize) -> Result<(usize, usize), String> {
+        if i == 0 {
+            return Ok((0, word_of(&(self.read)(self.ends, 8)?) as usize));
+        }
+        let p = (self.read)(self.ends + 8 * (i - 1), 16)?;
+        let b = p.as_ref();
+        Ok((word_of(&&b[..8]) as usize, word_of(&&b[8..]) as usize))
+    }
+}
+
+/// The little-endian word of a read's 8 bytes.
+fn word_of(p: &impl AsRef<[u8]>) -> u64 {
+    u64::from_le_bytes(p.as_ref()[..8].try_into().expect("a word"))
+}
+
 /// Appends `s` (its hash `h`) to the atoms block `bytes`, held to write by its one writer: its id, or `None` when the
 /// block is full. As `AtomsW::append`.
 pub fn append_in(bytes: &mut [u8], s: &str, h: u64) -> Option<u32> {
@@ -378,7 +468,6 @@ impl AtomsW {
     }
 
     fn append_raw(r: &AtomsRoot, raw: &Raw, s: &str, h: u64) -> Option<u32> {
-        // copy: derived (an interned string, written once into the atoms)
         Self::append_raw_by(r, raw, s.len(), h, |to| to.copy_from_slice(s.as_bytes()))
     }
 
@@ -684,7 +773,7 @@ pub struct AtomsDir {
     block: Block,
 }
 
-// SAFETY: written once when made, before any reader is given it; read-only after.
+// SAFETY: written when made, before any reader is given it; after, only its runs' ends, which only grow (`grow`).
 unsafe impl Send for AtomsDir {}
 unsafe impl Sync for AtomsDir {}
 
@@ -719,6 +808,30 @@ impl AtomsDir {
     /// Its block (a device binds its wrap at `root`'s offset).
     pub fn block(&self) -> &Block {
         &self.block
+    }
+
+    /// Its runs' ends moved up to `runs`', where `runs` are its runs (each from the same first id, in the same block)
+    /// ending no earlier: true. Atoms are only appended, each written before its run's end passes it, so a reader of
+    /// it, before or after (a launch already running), finds every atom it found and those appended since, in the
+    /// blocks it binds already. Otherwise false, and it is as it was: a reader keeps a directory made apart.
+    /// A batch's stages each made a directory of their own as the store's atoms grew, a block each, which a program of
+    /// them all bound: 11 of a launch's 20 block slots, past them on the dead-code run (decision 0749).
+    pub fn grow(&self, runs: &[Run]) -> bool {
+        let root = self.block.root::<AtomsDirRoot>();
+        let entries = root.entries.as_ptr().cast_mut();
+        let same = root.n as usize == runs.len()
+            && runs.iter().enumerate().all(|(k, r)| {
+                // SAFETY: entry `k` of its `n`, written when it was made.
+                let e = unsafe { &*entries.add(k) };
+                e.first == r.first && e.end <= r.end && Some(e.run) == crate::descriptor::of_address(r.root as usize)
+            });
+        if same {
+            for (k, r) in runs.iter().enumerate() {
+                // SAFETY: entry `k`'s end, a word readers load as a whole; it only grows.
+                unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*entries.add(k)).end).store(r.end, std::sync::atomic::Ordering::Release) };
+            }
+        }
+        same
     }
 
     /// The root's offset in its block.
@@ -867,6 +980,63 @@ mod tests {
             assert_eq!(super::find_through(dir.root(), b"absent", k_hash("absent")), None);
             assert_eq!(super::find_through(dir.root(), b"w1", k_hash("w2z")), None, "another string's hash");
         }
+    }
+
+    /// AD-003: the atoms read by ranges find, name and count what the block read whole does, each lookup reading its
+    /// root, the slots it probes and the strings it compares, and no more.
+    #[test]
+    fn the_atoms_read_by_ranges_are_the_block_read_whole() {
+        use super::{AtomsW, Ranged, count_in, find_in, name_in};
+        let mut a = AtomsW::anon(1, 64, 4096);
+        let words: Vec<String> = (0..40).map(|k| format!("w{k}{}", "z".repeat(k % 7))).collect();
+        for w in &words {
+            a.append(w, k_hash(w)).unwrap();
+        }
+        let b = a.block().clone();
+        let whole = b.bytes(0, b.used());
+        let read = std::cell::Cell::new(0usize);
+        let mut r = Ranged::of(|at, len| {
+            read.set(read.get() + len);
+            Ok::<_, String>(b.bytes(at, at + len))
+        })
+        .unwrap();
+        assert_eq!(r.count(), count_in(whole));
+        for w in words.iter().map(String::as_str).chain(["absent", ""]) {
+            assert_eq!(r.find(w, k_hash(w)).unwrap(), find_in(whole, w, k_hash(w)), "{w:?}");
+        }
+        for id in 0..=42 {
+            assert_eq!(r.name(id).unwrap().as_deref(), name_in(whole, id), "id {id}");
+        }
+        assert!(read.get() < whole.len() / 4, "{} bytes read of {}", read.get(), whole.len());
+    }
+
+    /// A directory grown in place (`AtomsDir::grow`): its runs appended to read their new atoms through the same
+    /// root, which a launch already bound reads too; other runs (another block, another first id) are refused, and it
+    /// reads as it did.
+    #[test]
+    fn a_directory_grows_in_place_over_its_runs_appended_and_refuses_other_runs() {
+        use super::{AtomsDir, AtomsW, find_through, str_in};
+        let mut a = AtomsW::anon(1, 16, 1024);
+        a.append("one", k_hash("one")).unwrap();
+        let dir = AtomsDir::new(&[a.run_from(1)]);
+        let root = dir.root();
+        a.append("two", k_hash("two")).unwrap();
+        // SAFETY: a host directory over a block that lives here.
+        unsafe { assert_eq!(str_in(root, 2), None, "appended, not yet in the directory") };
+        assert!(dir.grow(&[a.run_from(1)]), "its own run, appended");
+        assert_eq!(dir.root(), root, "the same directory");
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(str_in(root, 2), Some(&b"two"[..]));
+            assert_eq!(find_through(root, b"two", k_hash("two")), Some(2));
+        }
+        let mut b = AtomsW::anon(3, 16, 1024);
+        b.append("three", k_hash("three")).unwrap();
+        assert!(!dir.grow(&[a.run_from(1), b.run_from(3)]), "a run more");
+        assert!(!dir.grow(&[b.run_from(3)]), "another block's run");
+        assert!(!dir.grow(&[a.run_from(2)]), "from another first id");
+        // SAFETY: as above.
+        unsafe { assert_eq!(str_in(root, 3), None, "refused: as it was") };
     }
 
     fn k_hash(s: &str) -> u64 {

@@ -4,8 +4,9 @@
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
-use crate::x86::avx512::*;
+use rerail_ukl_lanes::x86::avx512::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use rerail_ukl_lanes::x86::avx512_w16::*;
 use super::shared::*;
 
 /// The group `l.group`'s threads, 16 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
@@ -18,50 +19,50 @@ use super::shared::*;
 pub unsafe fn merge_place_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(n == 16 && l.block[0] == 16, "merge_place: a 1-D group of one SIMD group (16 threads)");
-	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
+	let tab: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
 	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
-	let x3: *const u8 = *argv.add(3);
+	let ph: &PhaseP = &(*argv.add(3) as *const PhaseP).read_unaligned();
 	let arg4: *const u8 = (*argv.add(4) as *const *const u8).read_unaligned();
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
-	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
-	let arg7: *const u8 = (*argv.add(7) as *const *const u8).read_unaligned();
-	let arg8: *const u8 = (*argv.add(8) as *const *const u8).read_unaligned();
-	let arg9: *const u8 = (*argv.add(9) as *const *const u8).read_unaligned();
-	let arg10: *const u8 = (*argv.add(10) as *const *const u8).read_unaligned();
-	let arg11: *const u8 = (*argv.add(11) as *const *const u8).read_unaligned();
-	let arg12: *const u8 = (*argv.add(12) as *const *const u8).read_unaligned();
-	let arg13: *const u8 = (*argv.add(13) as *const *const u8).read_unaligned();
-	let arg14: *const u8 = (*argv.add(14) as *const *const u8).read_unaligned();
-	let arg15: *const u8 = (*argv.add(15) as *const *const u8).read_unaligned();
-	let arg16: *const u8 = (*argv.add(16) as *const *const u8).read_unaligned();
-	let arg17: *const u8 = (*argv.add(17) as *const *const u8).read_unaligned();
-	let arg18: *const u8 = (*argv.add(18) as *const *const u8).read_unaligned();
-	let arg19: *const u8 = (*argv.add(19) as *const *const u8).read_unaligned();
-	let arg20: *const u8 = (*argv.add(20) as *const *const u8).read_unaligned();
-	let arg21: *const u8 = (*argv.add(21) as *const *const u8).read_unaligned();
-	let arg22: *const u8 = (*argv.add(22) as *const *const u8).read_unaligned();
-	let arg23: *const u8 = (*argv.add(23) as *const *const u8).read_unaligned();
-	let arg24: *const u8 = (*argv.add(24) as *const *const u8).read_unaligned();
-	let arg25: *const u8 = (*argv.add(25) as *const *const u8).read_unaligned();
-	let arg26: *const u8 = (*argv.add(26) as *const *const u8).read_unaligned();
-	let arg27: *const u8 = (*argv.add(27) as *const *const u8).read_unaligned();
-	let x28: u32 = (*argv.add(28) as *const u32).read_unaligned();
+	let blk0: *mut u8 = (*argv.add(6) as *const *mut u8).read_unaligned();
+	let blk1: *mut u8 = (*argv.add(7) as *const *mut u8).read_unaligned();
+	let blk2: *mut u8 = (*argv.add(8) as *const *mut u8).read_unaligned();
+	let blk3: *mut u8 = (*argv.add(9) as *const *mut u8).read_unaligned();
+	let blk4: *mut u8 = (*argv.add(10) as *const *mut u8).read_unaligned();
+	let blk5: *mut u8 = (*argv.add(11) as *const *mut u8).read_unaligned();
+	let blk6: *mut u8 = (*argv.add(12) as *const *mut u8).read_unaligned();
+	let blk7: *mut u8 = (*argv.add(13) as *const *mut u8).read_unaligned();
+	let blk8: *mut u8 = (*argv.add(14) as *const *mut u8).read_unaligned();
+	let blk9: *mut u8 = (*argv.add(15) as *const *mut u8).read_unaligned();
+	let blk10: *mut u8 = (*argv.add(16) as *const *mut u8).read_unaligned();
+	let blk11: *mut u8 = (*argv.add(17) as *const *mut u8).read_unaligned();
+	let blk12: *mut u8 = (*argv.add(18) as *const *mut u8).read_unaligned();
+	let blk13: *mut u8 = (*argv.add(19) as *const *mut u8).read_unaligned();
+	let blk14: *mut u8 = (*argv.add(20) as *const *mut u8).read_unaligned();
+	let blk15: *mut u8 = (*argv.add(21) as *const *mut u8).read_unaligned();
+	let blk16: *mut u8 = (*argv.add(22) as *const *mut u8).read_unaligned();
+	let blk17: *mut u8 = (*argv.add(23) as *const *mut u8).read_unaligned();
+	let blk18: *mut u8 = (*argv.add(24) as *const *mut u8).read_unaligned();
+	let blk19: *mut u8 = (*argv.add(25) as *const *mut u8).read_unaligned();
+	let blkd: *const u32 = (*argv.add(26) as *const *const u32).read_unaligned();
+	let __ukl_groups: *const u32 = (*argv.add(27) as *const *const u32).read_unaligned();
+	let __ukl_groups_at: u32 = (*argv.add(28) as *const u32).read_unaligned();
 	let mut tg = [0u64; 546];
-	let arg29: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t2807: bool = !arg27.is_null();
-	if t2807 {
-		let mut t2808: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t2808 {
-			t2808 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let shared: *const u8 = tg.as_mut_ptr() as *const u8;
+	let mut t3611: bool = !__ukl_groups.is_null();
+	if t3611 {
+		let mut t3612: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t3612 {
+			t3612 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t2809: bool = t2808;
-		if !t2809 {
-			t2809 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t3613: bool = t3612;
+		if !t3613 {
+			t3613 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t2807 = t2809;
+		t3611 = t3613;
 	}
-	if t2807 {
+	if t3611 {
 		return;
 	}
 	{
@@ -69,7 +70,7 @@ pub unsafe fn merge_place_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i76fb03b849c6e2d3(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, arg29, arg29.wrapping_add(272), l.group[0], lid0, l.block[0]);
+			ib1cf2a1a5247c319(l, lid0, tab, arg1, arg2, ph, arg4, arg5, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd, shared, shared.wrapping_add(272), l.group[0], lid0, l.block[0]);
 		}
 	}
 }

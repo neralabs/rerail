@@ -3346,6 +3346,21 @@ fn program_order(path: &Path) -> Result<(Vec<PathBuf>, Vec<LibraryFile>), Error>
     Ok((order, files))
 }
 
+/// The files of each program of `paths` (canonical), each once, includes first (the program last), as `program_order`
+/// gives them, of their graphs found in one call; `None` for one whose graph is not found.
+fn included_first(paths: &[PathBuf]) -> Vec<Option<Vec<PathBuf>>> {
+    use super::plan::corpus::phase0;
+    let seeds: Vec<phase0::Seed> = paths.iter().map(|p| phase0::Seed::File(p.clone())).collect();
+    let Ok(graphs) = phase0::graphs(&seeds) else { return vec![None; paths.len()] };
+    paths.iter().zip(graphs).map(|(path, g)| {
+        let mut order = Vec::new();
+        g.order(&path.to_string_lossy(), &mut order).ok()?;
+        order.retain(|p| p != path);
+        order.push(path.clone());
+        Some(order)
+    }).collect()
+}
+
 /// Index authored clause heads for the current CLI profile. Shared library names survive
 /// combination; private heads also have the policy prefix assigned by the combiner.
 pub fn profile_join_sources(paths: &[&Path]) -> Option<super::profile::author_joins::Sources> {
@@ -3353,12 +3368,17 @@ pub fn profile_join_sources(paths: &[&Path]) -> Option<super::profile::author_jo
     if !super::profile::on() { return None; }
     let mut locations = Locations::default();
     let mut indexed = BTreeSet::new();
-    for (i, root) in paths.iter().enumerate() {
-        if root.extension().is_some_and(|e| e == "json") { continue; }
-        let own = root.canonical().unwrap_or_else(|_| root.to_path_buf());
-        let files = program_order(&own).map(|(order, _)| order).unwrap_or_else(|_| vec![own.clone()]);
+    // Each program's files in reading order, of the programs' graphs found in one call (`phase0::graphs`, each file
+    // looked at once): asked a program at a time (`program_order`, with its read record), every program's graph had
+    // each of its files looked at again, 0.67 s of a 317-file pack's profiled edit.
+    let owns: Vec<Option<PathBuf>> = paths.iter().map(|root| (!root.extension().is_some_and(|e| e == "json")).then(|| root.canonical().unwrap_or_else(|_| root.to_path_buf()))).collect();
+    let orders = included_first(&owns.iter().flatten().cloned().collect::<Vec<_>>());
+    let mut orders = orders.into_iter();
+    for (i, own) in owns.iter().enumerate() {
+        let Some(own) = own else { continue };
+        let files = orders.next().flatten().unwrap_or_else(|| vec![own.clone()]);
         for file in files {
-            if file != own && !indexed.insert(file.clone()) { continue; }
+            if file != *own && !indexed.insert(file.clone()) { continue; }
             let Ok((rr_file, _)) = read_shared(&file) else { continue };
             for s in rr_file.statements() {
                 if s.what() != Some(S::Clause) || !s.has_body() { continue; }
@@ -3367,7 +3387,7 @@ pub fn profile_join_sources(paths: &[&Path]) -> Option<super::profile::author_jo
                 check::clause_reads(&rr_file, &check::clause_body(&rr_file, s.node()), &mut reads);
                 for name in s.heads() {
                     let name = &name.to_owned();
-                    let key = if file == own && paths.len() > 1 { format!("p{i}_{name}") } else { name.clone() };
+                    let key = if file == *own && paths.len() > 1 { format!("p{i}_{name}") } else { name.clone() };
                     for read in &reads {
                         locations.reads.entry((key.clone(), read.clone())).or_default().insert((file.clone(), line));
                     }

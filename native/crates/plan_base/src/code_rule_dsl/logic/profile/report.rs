@@ -289,7 +289,7 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
     }
     std::fs::write(dir.join("native.tsv"), native_tsv)?;
     // Per join and step, its `Rows::each` calls' shapes (`setfix::SHAPES`), where counted.
-    let mut shapes_tsv = String::from("span\tjoin\tstep\tcalls_gather\tcalls_walk\tcalls_list0\tcands_gather\tcands_walk\tcands_list0\trange\tslice\towned\tshared\truns\tpending\tread\tstream\tn0\tn1\tn2_3\tn4_15\tn16_255\tn256_\tm0\tm1\tm2_\tdirect\tto_head\tto_lookup\tto_other\tr_other\tr_view\tr_derived_part_key\tr_derived_no_index\n");
+    let mut shapes_tsv = String::from("span\tjoin\tstep\tcalls_gather\tcalls_walk\tcalls_list0\tcands_gather\tcands_walk\tcands_list0\trange\tslice\towned\tshared\truns\tpending\tread\tstream\tn0\tn1\tn2_3\tn4_15\tn16_255\tn256_\tm0\tm1\tm2_\tdirect\tto_head\tto_lookup\tto_other\tr_other\tr_view\tr_derived_part_key\tr_derived_no_index\tasks_new\tasks_adjacent\tasks_spread\tasks_earlier_run\tcands_new\tcands_adjacent\tcands_spread\tcands_earlier_run\tasks_chunk_shared\tfactored\tstep_ns\n");
     for ((p, join), steps) in &state.native_shapes {
         for (i, c) in steps.iter().enumerate() {
             if c.iter().all(|&x| x == 0) {
@@ -434,6 +434,7 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
 
     r.push_str(&crate::code_rule_dsl::logic::lanes::prof::report());
     copies(&mut r);
+    kept_writes(&mut r);
     stages(&mut r);
     let _ = writeln!(r, "\n== Device (Metal): per span and kernel; GPU = command buffers' GPU time, wait = host wall time");
     if state.devices.is_empty() {
@@ -629,6 +630,121 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
     }
     r.insert_str(header.len(), &super::life::section(&life, &after));
     std::fs::write(dir.join("profile.txt"), r)
+}
+
+/// The kept facts the run wrote (`rerail_prof::kept_writes`), by relation: puts, rows given and packed, bytes, bytes a
+/// row and a value, and the time a row of each part of packing (the sort column's range, the sort and distinct, the
+/// plan, the placing) and of the whole put, in ns from the tick counter; with `RERAIL_KEPT_CLOCK=thread`, a row's
+/// cycles and instructions too. Then the content written under more than one name: puts of the same digest, arity,
+/// rows and packed bytes whose relations differ, with the rows and bytes the copies after the first cost.
+fn kept_writes(r: &mut String) {
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+    let all = rerail_prof::kept_writes::all();
+    let ns = 1e9 / rerail_prof::kept_writes::ticks_per_second();
+    #[derive(Default)]
+    struct By { puts: u64, arity: u32, rows_in: u64, rows: u64, bytes: u64, ticks: [u64; 6], counts: [u64; 2], pool: [u64; 2] }
+    let mut by: BTreeMap<&str, By> = BTreeMap::new();
+    for w in &all {
+        let b = by.entry(w.rel.as_str()).or_default();
+        b.puts += 1;
+        b.arity = w.arity;
+        b.rows_in += w.rows_in;
+        b.rows += w.rows;
+        b.bytes += w.bytes;
+        for (t, x) in b.ticks.iter_mut().zip(w.ticks) { *t += x; }
+        for (c, x) in b.counts.iter_mut().zip(w.counts) { *c += x; }
+        for (c, x) in b.pool.iter_mut().zip(w.pool) { *c += x; }
+    }
+    let total = by.values().fold(By::default(), |mut t, b| {
+        t.puts += b.puts; t.rows_in += b.rows_in; t.rows += b.rows; t.bytes += b.bytes;
+        for (x, y) in t.ticks.iter_mut().zip(b.ticks) { *x += y; }
+        for (x, y) in t.counts.iter_mut().zip(b.counts) { *x += y; }
+        for (x, y) in t.pool.iter_mut().zip(b.pool) { *x += y; }
+        t
+    });
+    let clock = total.counts[1] > 0;
+    let _ = writeln!(r, "\n== Kept facts written: {} puts, {} rows ({} given), {:.1} MB, {:.1} ms of puts ({:.0} ns a row){}",
+        total.puts, total.rows, total.rows_in, total.bytes as f64 / 1e6, total.ticks[5] as f64 * ns / 1e6,
+        total.ticks[5] as f64 * ns / total.rows_in.max(1) as f64,
+        if clock {
+            let a = |x: u64| x as f64 / total.rows_in.max(1) as f64;
+            format!(", {:.0} cycles and {:.0} instructions a row ({:.0} and {:.0} of them on other threads)", a(total.counts[1]), a(total.counts[0]), a(total.pool[1]), a(total.pool[0]))
+        } else {
+            String::new()
+        });
+    if all.is_empty() {
+        r.push_str("(none)\n");
+        return;
+    }
+    {
+        let per = |t: u64| t as f64 * ns / total.rows_in.max(1) as f64;
+        let _ = writeln!(r, "  parts, ns a row given: decode {:.1}, range {:.1}, distinct {:.1}, plan {:.1}, place {:.1}, rest {:.1}, whole {:.1}",
+            per(total.ticks[0]), per(total.ticks[1]), per(total.ticks[2]), per(total.ticks[3]), per(total.ticks[4]),
+            per(total.ticks[5].saturating_sub(total.ticks[..5].iter().sum())), per(total.ticks[5]));
+        // Puts by their rows: what a put costs whatever its rows, and what a row costs.
+        let mut b = [(0u64, 0u64, 0u64, [0u64; 2], 0u64); 6];
+        for w in &all {
+            let k = match w.rows_in { 0..=15 => 0, 16..=255 => 1, 256..=4095 => 2, 4096..=65535 => 3, 65536..=1048575 => 4, _ => 5 };
+            b[k].0 += 1;
+            b[k].1 += w.rows_in;
+            b[k].2 += w.ticks[5];
+            b[k].3[0] += w.counts[0];
+            b[k].3[1] += w.counts[1];
+            b[k].4 += w.pool[1];
+        }
+        for (k, name) in ["<16", "16-255", "256-4K", "4K-64K", "64K-1M", ">=1M"].iter().enumerate() {
+            let (n, rows, t, c, pool) = b[k];
+            if n > 0 {
+                let _ = writeln!(r, "  puts of {name:>7} rows: {n:>6} puts, {rows:>9} rows, {:>7.1} ms, {:>8.0} ns a put, {:>6.1} ns a row{}", t as f64 * ns / 1e6, t as f64 * ns / n as f64, t as f64 * ns / rows.max(1) as f64,
+                    if c[1] > 0 { format!(", {:.0} cycles a row ({:.0} on other threads), {:.0} a put", c[1] as f64 / rows.max(1) as f64, pool as f64 / rows.max(1) as f64, c[1] as f64 / n as f64) } else { String::new() });
+            }
+        }
+    }
+    let _ = writeln!(r, "  ns a row given: decode = decoded whole (a tape view's rows), range = the order checked and ranges read, distinct = sorted and made distinct, plan = the packing planned, place = placed in the file, whole = the put{}",
+        if clock { "; cyc/ins = cycles and instructions a row, the put's thread's and its jobs' on other threads (RERAIL_KEPT_CLOCK=thread)" } else { " (RERAIL_KEPT_CLOCK=thread adds cycles and instructions a row)" });
+    let _ = writeln!(r, "  {:>8} {:>5} {:>10} {:>10} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>8}{}  relation",
+        "MB", "puts", "rows in", "rows", "B/row", "B/val", "decode", "range", "dist", "plan", "place", "whole", "ms", if clock { format!(" {:>6} {:>6}", "cyc", "ins") } else { String::new() });
+    let mut rows: Vec<(&str, &By)> = by.iter().map(|(k, v)| (*k, v)).collect();
+    rows.sort_by(|a, b| b.1.ticks[5].cmp(&a.1.ticks[5]));
+    for (rel, b) in rows.iter().take(40) {
+        let per = |t: u64| t as f64 * ns / b.rows_in.max(1) as f64;
+        let _ = writeln!(r, "  {:>8.2} {:>5} {:>10} {:>10} {:>6.1} {:>6.2} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>7.0} {:>8.1}{}  {rel}",
+            b.bytes as f64 / 1e6, b.puts, b.rows_in, b.rows, b.bytes as f64 / b.rows.max(1) as f64,
+            b.bytes as f64 / (b.rows.max(1) * u64::from(b.arity.max(1))) as f64,
+            per(b.ticks[0]), per(b.ticks[1]), per(b.ticks[2]), per(b.ticks[3]), per(b.ticks[4]), per(b.ticks[5]), b.ticks[5] as f64 * ns / 1e6,
+            if clock { format!(" {:>6.0} {:>6.0}", b.counts[1] as f64 / b.rows_in.max(1) as f64, b.counts[0] as f64 / b.rows_in.max(1) as f64) } else { String::new() });
+    }
+    if rows.len() > 40 {
+        let _ = writeln!(r, "  ... {} more relations", rows.len() - 40);
+    }
+    // The same content under several names: a put's digest, arity, rows and packed bytes, its relations' names.
+    let mut same: BTreeMap<(u64, u32, u64, u64), Vec<&rerail_prof::kept_writes::Write>> = BTreeMap::new();
+    for w in all.iter().filter(|w| w.rows > 0) {
+        same.entry((w.digest, w.arity, w.rows, w.bytes)).or_default().push(w);
+    }
+    let mut dup: BTreeMap<Vec<&str>, (u64, u64, u64, u64)> = BTreeMap::new();
+    for ws in same.values() {
+        let mut names: Vec<&str> = ws.iter().map(|w| w.rel.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        if names.len() < 2 {
+            continue;
+        }
+        let e = dup.entry(names).or_default();
+        let extra = ws.len() as u64 - 1;
+        e.0 += 1;
+        e.1 += extra * ws[0].rows;
+        e.2 += extra * ws[0].bytes;
+        e.3 += ws.iter().skip(1).map(|w| w.ticks[5]).sum::<u64>();
+    }
+    let (rows_dup, bytes_dup, ticks_dup) = dup.values().fold((0, 0, 0), |(a, b, c), d| (a + d.1, b + d.2, c + d.3));
+    let _ = writeln!(r, "  the same content under several names: {} sets, {} rows, {:.1} MB, {:.1} ms written again", dup.len(), rows_dup, bytes_dup as f64 / 1e6, ticks_dup as f64 * ns / 1e6);
+    let mut dups: Vec<_> = dup.into_iter().collect();
+    dups.sort_by(|a, b| b.1.2.cmp(&a.1.2));
+    for (names, (n, rows, bytes, ticks)) in dups.iter().take(20) {
+        let _ = writeln!(r, "    {:>8.2} MB again {:>9} rows {:>7.1} ms  {} puts of the same content: {}", *bytes as f64 / 1e6, rows, *ticks as f64 * ns / 1e6, n, names.join(" = "));
+    }
 }
 
 /// The copies decision 0353 still lists (`rerail_prof::copies`), by its table's row: the bytes each site copied, its

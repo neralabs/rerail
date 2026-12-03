@@ -23,6 +23,26 @@ impl<'a> Rows<'a> {
     /// A probe read as found (`Cands::Stream`) gives each match to `f` as the source finds it, and keeps the matches in
     /// the step's list (`last`) for its next probe of the same key; where the source refuses the read, its ids.
     pub(super) fn each(self, cands: Cands<'_>, need: u64, last: &mut LastProbe, mut f: impl FnMut(u32, RowRef<'a>) -> bool) -> bool {
+        if last.keys_seen.is_none() {
+            return self.each_found(cands, need, last, f);
+        }
+        // Measured (`repeats_on`): the candidates the ask read, for its class.
+        let mut n = 0u64;
+        let scan = last.keys_seen.as_deref().is_some_and(|ks| ks.scan);
+        let mut ids: Vec<u32> = Vec::new();
+        let r = self.each_found(cands, need, last, |id, row| {
+            n += 1;
+            if scan { ids.push(id) }
+            f(id, row)
+        });
+        note_cands(Some(&mut *last), n);
+        if let Some(ks) = last.keys_seen.as_deref_mut() {
+            for id in ids { ks.row(id) }
+        }
+        r
+    }
+
+    fn each_found(self, cands: Cands<'_>, need: u64, last: &mut LastProbe, mut f: impl FnMut(u32, RowRef<'a>) -> bool) -> bool {
         if let Cands::Stream(s) = cands {
             // A lone match is kept as itself; the step's list (the probe before's, where nothing holds it now) from
             // a second match on, as `View::find_read` keeps them.
@@ -108,7 +128,6 @@ fn stream_probe<'a>(v: &'a View, cols: &'a [usize], lead: usize, key: &[i64], la
     match &mut last.memo {
         Some((mk, q)) => {
             mk.clear();
-            // copy: not block data (a probe key's values, kept to compare the next probe with)
             mk.extend_from_slice(key);
             Probed::put(q, Probed::Pending, &mut last.spare_ids);
         }
@@ -132,6 +151,10 @@ pub(super) fn exact_cols(j: &JoinRule, src: &Src, membership: bool) -> u64 {
     // A probe by value (`candidates`) gives the key's rows alone.
     if ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
         return 1 << ix.cols[0];
+    }
+    // The bitmap form's candidates hold each bitmapped column's value.
+    if !ix.value_bits.is_empty() {
+        return ix.value_bits.iter().fold(0, |m, &(at, _)| m | 1 << ix.cols[at]);
     }
     if let Some(index) = ix.runs(rel) {
         return index.key_cols()[..index.served(|c| ix.cols.contains(c))].iter().fold(0, |m, &c| m | 1 << c);
@@ -271,6 +294,17 @@ pub(super) fn filter_rejects(j: &JoinRule, src: &Src, keys: &[(usize, Key)], tes
 #[allow(clippy::too_many_arguments)]
 pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
     let _kind = rerail_prof::work::doing(rerail_prof::work::PROBE);
+    // Measured (`repeats_on`): the ask's key against the step's earlier ones; a range's bounds are part of it. A scan
+    // (no key), within a range or not, is classed by the rows it reads (`KeysSeen::row`): its runs read other rows.
+    if let Some(ks) = last.keys_seen.as_deref_mut() {
+        match within {
+            Some((c, lo, hi)) if !key.is_empty() => {
+                let w = [c as i64, lo.map_or(i64::MIN, |x| x.0), lo.map_or(0, |x| x.1 as i64), hi.map_or(i64::MAX, |x| x.0), hi.map_or(0, |x| x.1 as i64)];
+                ks.key(&key.iter().copied().chain(w).collect::<Vec<i64>>());
+            }
+            _ => ks.key(key),
+        }
+    }
     match src {
         Src::In(rel, ix) => {
             let (rel, ix) = j.src_in(rel, ix);
@@ -294,6 +328,14 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                 && let Some(ids) = ix.by_value(rel, key[0], &mut hints[0])
             {
                 (Rows::In(rel), Cands::Slice(ids))
+            }
+            // The bitmap form: the rows holding each bitmapped column's value, the other key columns checked by the step.
+            else if !ix.value_bits.is_empty() {
+                let mut keyed = [(&*ix.value_bits[0].1, 0i64); MAX_KEY];
+                for (j, (at, b)) in ix.value_bits.iter().enumerate() {
+                    keyed[j] = (&**b, key[*at]);
+                }
+                (Rows::In(rel), Cands::Bits(bitmaps::holding(&keyed[..ix.value_bits.len()])))
             }
             else if let Some(index) = ix.runs(rel) {
                 // An order answering the key's columns, or leading with some of them (`chain_lead`: every key
@@ -385,7 +427,6 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                         match &mut last.memo {
                             Some((k, q)) => {
                                 k.clear();
-                                // copy: not block data (a probe key's values, kept to compare the next probe with)
                                 k.extend_from_slice(key);
                                 Probed::put(q, p.clone(), &mut last.spare_ids);
                             }
@@ -462,6 +503,19 @@ pub(super) struct Asked {
     bits: Option<Option<crate::code_rule_dsl::facts::vtab::ValueBits>>,
     hints: [u32; runs::HINTS],
     last: LastProbe,
+    /// Measured (`repeats_on`): its step's asks against its earlier ones (`KeysSeen`).
+    keys_seen: Option<Box<KeysSeen>>,
+}
+
+impl Asked {
+    /// Measured (`repeats_on`): its step's `KeysSeen`, made at its first ask (`step`, one of `j`'s steps).
+    fn measured(&mut self, j: &JoinRule, step: &Step) -> Option<&mut KeysSeen> {
+        if !repeats_on() { return None }
+        if self.keys_seen.is_none() {
+            self.keys_seen = j.steps.iter().position(|s| std::ptr::eq(s, step)).and_then(|at| KeysSeen::of(j, at));
+        }
+        self.keys_seen.as_deref_mut()
+    }
 }
 
 /// A test (an atom of an input that binds nothing) asked as the index's probe alone, `slots` the row's values: whether
@@ -480,6 +534,11 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
     }
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
+    if repeats_on() {
+        let key = std::mem::take(&mut asked.key);
+        if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
+        asked.key = key;
+    }
     if let Some(found) = node_bits_test(j, src, keys, tests, asked.key.first().copied().unwrap_or(0), &mut asked.hints[0]) {
         return found;
     }
@@ -520,6 +579,7 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
 /// step has no such read: the caller asks row by row.
 pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>, asked: &mut Asked) -> Option<(u64, u64)> {
     let Step::Atom { src: Src::In(rel, ix), keys, tests, binds, neg } = step else { return None };
+    asked.measured(j, step);
     // A test of a bound node against a constant (`kind(n, K)`) over a view: its bit in the bits the source built
     // ahead, as a row's test reads it (`value_bits_test`, decision 0723 step 1), no row of the view read.
     if j.src_in(rel, ix).0.view.is_some()
@@ -534,7 +594,7 @@ pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: 
     };
     let (rel0, ix0) = j.src_in(rel, ix);
     let _kind = rerail_prof::work::doing(rerail_prof::work::DERIVED);
-    let Some((col, s)) = one_key else { return ask_derived_chunk(rel0, ix0, step, test, chunk) };
+    let Some((col, s)) = one_key else { return ask_derived_chunk(rel0, ix0, step, test, chunk, asked.keys_seen.as_deref_mut()) };
     // The key's values: a column of the chunk (a test fused so reads the row, `rowcode::fused`).
     let kc = test.slots.iter().find_map(|&(x, b)| match b { rowcode::Bind::Column(k) if x == *s => Some(k), _ => None })?;
     let (rel, ix) = j.src_in(rel, ix);
@@ -543,12 +603,14 @@ pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: 
     let (n, verdict, looks) = (chunk.rows, chunk.verdict, chunk.looks);
     let (mut none, mut one) = (0u64, 0u64);
     // Each alive row's verdict from `found(v)`, its look columns from `got` (input column `c`'s value).
-    let mut each = |columns: &mut [Vector<i64>], alive: &mut [u64], found: &mut dyn FnMut(i64, &mut [i64; super::READ]) -> bool| {
+    let mut each = |columns: &mut [Vector<i64>], alive: &mut [u64], seen: Option<&mut KeysSeen>, found: &mut dyn FnMut(i64, &mut [i64; super::READ]) -> bool| {
         let mut got = [0i64; super::READ];
+        let mut seen = seen;
         for r in 0..n {
             if alive[r / 64] >> (r % 64) & 1 == 0 {
                 continue;
             }
+            if let Some(ks) = seen.as_deref_mut() { ks.key(&[columns[kc][r]]) }
             let hit = found(columns[kc][r], &mut got);
             if hit { one += 1 } else { none += 1 }
             if hit != *neg {
@@ -562,20 +624,20 @@ pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: 
         }
     };
     match &rel.view {
-        None if ix.cols.len() != 1 || ix.cols[0] != *col => return ask_derived_chunk(rel, ix, step, test, chunk),
+        None if ix.cols.len() != 1 || ix.cols[0] != *col => return ask_derived_chunk(rel, ix, step, test, chunk, asked.keys_seen.as_deref_mut()),
         None if !lookup => {
             if ix.node_bits_has(rel, 0, &mut 0).is_none() {
-                return ask_derived_chunk(rel, ix, step, test, chunk);
+                return ask_derived_chunk(rel, ix, step, test, chunk, asked.keys_seen.as_deref_mut());
             }
             run_counts().chunk_asks[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            each(chunk.columns, chunk.alive, &mut |v, _| ix.node_bits_has(rel, v, hint).unwrap_or(false));
+            each(chunk.columns, chunk.alive, asked.keys_seen.as_deref_mut(), &mut |v, _| ix.node_bits_has(rel, v, hint).unwrap_or(false));
         }
         None => {
             if rel.k > super::READ || !ix.by_value_kind() || ix.by_value(rel, 0, &mut 0).is_none() {
-                return ask_derived_chunk(rel, ix, step, test, chunk);
+                return ask_derived_chunk(rel, ix, step, test, chunk, asked.keys_seen.as_deref_mut());
             }
             run_counts().chunk_asks[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            each(chunk.columns, chunk.alive, &mut |v, got| {
+            each(chunk.columns, chunk.alive, asked.keys_seen.as_deref_mut(), &mut |v, got| {
                 let Some(&id) = ix.by_value(rel, v, hint).and_then(|ids| ids.first()) else { return false };
                 let row = rel.at(id as usize);
                 for (c, o) in got.iter_mut().enumerate().take(rel.k) {
@@ -603,7 +665,7 @@ fn chunk_rows_only(alive: &mut [u64], n: usize) {
 /// parameters or constants): its keys hashed, a pass over each word of the chunk; their candidates found at once, by
 /// the input's sorted hash (`SortedHash::candidates_word`, the index a walk's test reads) or by its block's hashed
 /// index (`Relation::group`); each candidate checked against its row, a lookup's values written from it.
-fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>) -> Option<(u64, u64)> {
+fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>, mut seen: Option<&mut KeysSeen>) -> Option<(u64, u64)> {
     let _kind = rerail_prof::work::doing(rerail_prof::work::DERIVED);
     let Step::Atom { keys, tests, binds, neg, .. } = step else { return None };
     let (neg, lookup) = (*neg, !binds.is_empty());
@@ -661,6 +723,10 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
                 (None, Some((ib, i))) => ib.relation().group(*i, hs[b]),
                 (None, None) => &[],
             };
+            if let Some(ks) = seen.as_deref_mut() {
+                ks.hashed(hs[b]);
+                ks.cands(cands.len() as u64);
+            }
             let hit = cands.iter().copied().find(|&id| {
                 if is_dead(&rel.dead, id) {
                     return false;
@@ -765,6 +831,11 @@ pub(super) fn look(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], aske
     };
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
+    if repeats_on() {
+        let key = std::mem::take(&mut asked.key);
+        if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
+        asked.key = key;
+    }
     let need = binds.iter().fold(0u64, |m, &(c, _)| m | 1 << c) | keys.iter().fold(0u64, |m, &(c, _)| m | 1 << c) | tests.iter().fold(0u64, |m, &(c, c0)| m | 1 << c | 1 << c0);
     if let Src::In(rel, _) = src && j.bound(rel).view.is_some() {
         super::run_counts().keyed_looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

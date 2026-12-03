@@ -10,7 +10,7 @@
 //! - **The driver** is the system's OpenCL library, loaded when the device is first asked for (macOS's framework,
 //!   else `libOpenCL.so.1`): no link dependency, and without it no OpenCL device.
 //! - **The device** is the first GPU of the first platform that has one (`RERAIL_OPENCL_DEVICE=k`: the k-th GPU
-//!   over all platforms). A buffer is host memory the device reads in place (`CL_MEM_USE_HOST_PTR`). A driver
+//!   over all platforms). Apple's is refused (decision 0752): Apple's GPUs run on Metal. A buffer is host memory the device reads in place (`CL_MEM_USE_HOST_PTR`). A driver
 //!   that holds its own image of it (a discrete device's memory, or NVIDIA's on a GB10) is made current at each
 //!   submission's edges by a map and unmap (`DeviceInner::synced`): the device's memory holding what it reads
 //!   while it computes is not a copy (decision 0353).
@@ -48,6 +48,7 @@ type Ptr = *mut c_void;
 const CL_SUCCESS: ClInt = 0;
 const CL_DEVICE_TYPE_GPU: u64 = 1 << 2;
 const CL_DEVICE_NAME: ClUint = 0x102B;
+const CL_DEVICE_VENDOR: ClUint = 0x102C;
 const CL_DEVICE_VERSION: ClUint = 0x102F;
 const CL_DEVICE_MAX_WORK_GROUP_SIZE: ClUint = 0x1004;
 const CL_DEVICE_MAX_COMPUTE_UNITS: ClUint = 0x1002;
@@ -580,6 +581,12 @@ impl ClDevice {
         }
         let k: usize = std::env::var("RERAIL_OPENCL_DEVICE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         let (platform, device) = *gpus.get(k).ok_or_else(|| format!("no OpenCL GPU {k} ({} found)", gpus.len()))?;
+        // Apple's OpenCL is not supported (decision 0752): its emulated sub-groups see no other group's writes in a
+        // dispatch, and its compiler miswalks the tape on the M1. Apple's GPUs run on Metal.
+        let vendor = device_info_string(a, device, CL_DEVICE_VENDOR);
+        if vendor.starts_with("Apple") {
+            return Err(format!("{} ({vendor}): Apple's OpenCL is not supported (decision 0752): run on Metal", device_info_string(a, device, CL_DEVICE_NAME)));
+        }
         let name = format!("{} ({})", device_info_string(a, device, CL_DEVICE_NAME), device_info_string(a, device, CL_DEVICE_VERSION));
         let unified = device_info_bytes(a, device, CL_DEVICE_HOST_UNIFIED_MEMORY);
         let unified = unified.len() >= 4 && u32::from_ne_bytes(unified[..4].try_into().unwrap()) != 0;
@@ -604,7 +611,11 @@ impl ClDevice {
         // itself (NVIDIA's on a GB10): kernels read and write the host's pages there, and no image is made. Its image
         // was a second copy of a block, written back whole at each submission's end over what the host wrote meanwhile
         // (a relation's descriptor, decision 0731). `RERAIL_OPENCL_HOST_ADDRESSES=0` keeps the images.
+        // Only a device sharing the host's memory is asked: a discrete GPU's (the V100's) write through a host address
+        // faults, and NVIDIA's driver then failed the device's own context too (every build after it, -9999), though
+        // the probe's context is its own.
         let host = synced
+            && unified
             && !forced
             && std::env::var("RERAIL_OPENCL_HOST_ADDRESSES").map_or(true, |v| v != "0")
             && match follows_host_addresses(a, device) {
@@ -1237,7 +1248,7 @@ impl ClComputeFunctionLibrary {
                 && let Mem::Cl(m) = out.mem()
             {
                 let mut c = Enqueue { a, usm: None, q, kernels: Vec::new() };
-                c.sync(&[(m, out.length() as usize)], CL_MAP_READ)?;
+                c.sync(&[(m, 0, out.length() as usize)], CL_MAP_READ)?;
             }
             check("clFinish", unsafe { (a.finish)(q) })
         })();
@@ -1504,12 +1515,13 @@ impl Enqueue<'_> {
         Ok(())
     }
 
-    /// A map and unmap of each of `buffers` (an OpenCL buffer and its length), in the queue's order: with
-    /// `CL_MAP_WRITE_INVALIDATE_REGION` the driver's image takes the host's pages, with `CL_MAP_READ` they take it.
-    fn sync(&mut self, buffers: &[(usize, usize)], flags: u64) -> Result<(), String> {
-        for &(m, n) in buffers {
+    /// A map and unmap of each of `ranges` (an OpenCL buffer, an offset in it and a length), in the queue's order:
+    /// with `CL_MAP_WRITE_INVALIDATE_REGION` the driver's image takes the host's pages, with `CL_MAP_READ` they take
+    /// it.
+    fn sync(&mut self, ranges: &[(usize, usize, usize)], flags: u64) -> Result<(), String> {
+        for &(m, at, n) in ranges {
             let mut e = 0;
-            let p = unsafe { (self.a.enqueue_map_buffer)(self.q, m as Ptr, CL_FALSE, flags, 0, n, 0, std::ptr::null(), std::ptr::null_mut(), &mut e) };
+            let p = unsafe { (self.a.enqueue_map_buffer)(self.q, m as Ptr, CL_FALSE, flags, at, n, 0, std::ptr::null(), std::ptr::null_mut(), &mut e) };
             check("clEnqueueMapBuffer", e)?;
             self.command(format!("a sync of {n} bytes"), "clEnqueueUnmapMemObject", |a, q, ev| unsafe { (a.enqueue_unmap_mem_object)(q, m as Ptr, p, 0, std::ptr::null(), ev) })?;
         }
@@ -1580,13 +1592,22 @@ pub struct ClComputeQueue {
     root: ClQueueRoot,
     ops: RefCell<Vec<Op>>,
     keep: RefCell<Vec<Box<dyn std::any::Any + Send>>>,
-    /// The OpenCL buffers its work names, with their lengths: what a `synced` device's map makes current.
-    touched: RefCell<Vec<(usize, usize)>>,
+    /// The OpenCL buffers its work names, with their lengths and their host pages' addresses: what a `synced`
+    /// device's map makes current.
+    touched: RefCell<Vec<(usize, usize, usize)>>,
+    /// What its work writes of a buffer's memory (`Watch::written`): all a `synced` device's map at the work's end
+    /// writes back (decision 0751). None: the whole buffer.
+    watch: RefCell<Option<Arc<dyn crate::device::Watch>>>,
 }
 
 impl ClComputeQueue {
     pub fn new(root: &ClQueueRoot) -> Self {
-        ClComputeQueue { root: root.clone(), ops: Default::default(), keep: Default::default(), touched: Default::default() }
+        ClComputeQueue { root: root.clone(), ops: Default::default(), keep: Default::default(), touched: Default::default(), watch: Default::default() }
+    }
+
+    /// What tells it the ranges its work writes (`ComputeQueue::watched`).
+    pub(crate) fn set_watch(&self, watch: Arc<dyn crate::device::Watch>) {
+        *self.watch.borrow_mut() = Some(watch);
     }
 
     pub fn new_bind_context<'a>(&'a self, function: &'a ClComputeFunction) -> ClBindContext<'a> {
@@ -1623,7 +1644,7 @@ impl ClComputeQueue {
     /// one buffer (`set_buffer_at`), mapped once, so no two maps overlap (OpenCL leaves overlapping maps undefined).
     fn keep_buffer(&self, b: &ClBuffer) {
         if let Mem::Cl(m) = b.mem() {
-            self.touched.borrow_mut().push((m, b.length() as usize));
+            self.touched.borrow_mut().push((m, b.length() as usize, b.contents() as usize));
         }
         self.keep(b.clone());
     }
@@ -1744,10 +1765,74 @@ impl ClComputeQueue {
             touched.sort_unstable();
             touched.dedup();
             // The host's pages into the driver's image first (a host write since the last submission), and the
-            // device's writes back into them last, as the work's last commands, before its marker.
-            let first = touched.clone();
+            // device's writes back into them last, as the work's last commands, before its marker: only what the work
+            // writes (`Watch::written`, decision 0751). Written back whole, the image put back what the host wrote
+            // meanwhile in the same block, another relation's descriptor (Q265 on the V100).
+            let watch = self.watch.borrow().clone();
+            let first: Vec<(usize, usize, usize)> = touched.iter().map(|&(m, n, _)| (m, 0, n)).collect();
+            let back: Vec<(usize, usize, usize)> = touched
+                .iter()
+                .flat_map(|&(m, n, at)| match watch.as_ref().filter(|_| at != 0).and_then(|w| w.written(at, at + n)) {
+                    Some(ranges) => ranges.into_iter().map(|(a, l)| (m, a - at, l)).collect::<Vec<_>>(),
+                    None => vec![(m, 0, n)],
+                })
+                .collect();
             ops.push_front(Op::Run(Box::new(move |c| c.sync(&first, CL_MAP_WRITE_INVALIDATE_REGION))));
-            ops.push_back(Op::Run(Box::new(move |c| c.sync(&touched, CL_MAP_READ))));
+            if std::env::var_os("RERAIL_OPENCL_CHECK_WRITES").is_some() {
+                // The proof of the footprint (decision 0751 §4): the host's bytes kept as the work starts and as it
+                // ends, the image written back whole, and each byte the device changed outside what the work declared
+                // it writes reported, with the memory holding it; and each byte the host changed meanwhile that the
+                // work declared it writes (a conflict admission lets through).
+                let whole: Vec<(usize, usize, usize)> = touched.iter().map(|&(m, n, _)| (m, 0, n)).collect();
+                let held: Vec<(usize, usize, usize)> = touched.clone();
+                let snap = |held: &[(usize, usize, usize)]| -> Vec<Vec<u8>> {
+                    // A diagnostic's snapshot of the host's bytes, compared once and dropped.
+                    held.iter().map(|&(_, n, at)| if at == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec() }).collect()
+                };
+                let started: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+                let (s2, h2) = (started.clone(), held.clone());
+                // After the host's pages went into the image (`first`, pushed to the front above), before any kernel.
+                let first_op = ops.pop_front().expect("the first sync");
+                ops.push_front(Op::Run(Box::new(move |_| {
+                    *s2.lock().unwrap() = snap(&h2);
+                    Ok(())
+                })));
+                ops.push_front(first_op);
+                ops.push_back(Op::Run(Box::new(move |c| {
+                    let ended = snap(&held);
+                    c.sync(&whole, CL_MAP_READ)?;
+                    let started = started.lock().unwrap();
+                    for (k, &(m, n, at)) in held.iter().enumerate() {
+                        if at == 0 {
+                            continue;
+                        }
+                        let (s, h) = (&started[k], &ended[k]);
+                        let now = unsafe { std::slice::from_raw_parts(at as *const u8, n) };
+                        let declared = |i: usize| back.iter().any(|&(bm, o, l)| bm == m && o <= i && i < o + l);
+                        let mut report = |what: &str, bad: &dyn Fn(usize) -> bool| {
+                            let mut i = 0;
+                            while i < n {
+                                if bad(i) {
+                                    let start = i;
+                                    while i < n && bad(i) {
+                                        i += 1;
+                                    }
+                                    let place = watch.as_ref().map_or(String::new(), |w| w.describe(at + start));
+                                    let below = back.iter().filter(|b| b.0 == m && b.1 <= start).max_by_key(|b| b.1).map(|b| (b.1, b.2));
+                                    let above = back.iter().filter(|b| b.0 == m && b.1 > start).min_by_key(|b| b.1).map(|b| (b.1, b.2));
+                                    eprintln!("RERAIL_OPENCL_CHECK_WRITES: {what}: {} bytes: {place}; addr {:#x}; buffer +{start}; declared below {below:?}, above {above:?}", i - start, at + start);
+                                }
+                                i += 1;
+                            }
+                        };
+                        report("the device wrote undeclared", &|i| now[i] != s[i] && !declared(i));
+                        report("the host wrote what the work writes", &|i| h[i] != s[i] && declared(i));
+                    }
+                    Ok(())
+                })));
+            } else {
+                ops.push_back(Op::Run(Box::new(move |c| c.sync(&back, CL_MAP_READ))));
+            }
         }
         self.root.0.lock().unwrap().backlog.push_back(Pending { ops, kernels: Vec::new(), error: None, done: done.clone() });
         self.root.drive();

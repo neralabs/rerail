@@ -248,7 +248,7 @@ UKL_INLINE void ukl_ring_put_mask(UKL_LOCAL uint32_t* ring, uint32_t q, uint32_t
 // lane's with a record first too. A warp of one lane finds none.
 UKL_INLINE void ukl_w_put_long(UKL_GLOBAL uint32_t* blk, uint32_t st, uint32_t base, uint64_t rec, uint32_t lane) {}
 UKL_INLINE void ukl_ring_put_long(UKL_LOCAL uint32_t* ring, uint32_t st, uint32_t base, uint64_t rec, uint32_t lane) {}
-UKL_INLINE void ukl_g_put_long(UKL_GLOBAL uint32_t* blk, uint32_t st, uint32_t base, uint64_t rec, uint32_t lane, UKL_LOCAL uint32_t* gst)
+UKL_INLINE void ukl_g_put_long(UKL_GLOBAL uint32_t* blk, uint32_t st, uint32_t base, uint64_t rec, uint32_t lane, UKL_LOCAL uint32_t* gst __UKL_PARAMS)
 {
     if (UKL_T1_SHAPE != 2 || st == 0u)
         return;

@@ -127,6 +127,8 @@ rerail-context = { path = "../context" }
 rerail-join-classes = { path = "../join_classes" }
 # A class run's signature (`class_site::signature`): its parts' forms and its head's write, the profile's chain lines.
 rerail-join-forms = { path = "../join_forms" }
+# The packed key sort's lanes (`keysort`): std::simd's interface on stable Rust.
+rerail-simd = { path = "../simd" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-jit = { version = "=0.125.4", features = ["selinux-fix"] }

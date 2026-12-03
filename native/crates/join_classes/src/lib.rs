@@ -33,6 +33,6 @@ pub mod view {
     pub use rerail_jp_nodes::*;
 }
 
-pub use chunk::{CHUNK, Chunk};
+pub use chunk::{Boxed, CHUNK, Chunk};
 pub use parts::{Anti, At, Emit, Filter, Map, Pass, Join, Probe, ProbeSetup, Probed, STEPS_MOST, Scan, Semi, Source, Step, TextLen, Val};
 pub use text::{SubText, TextIs};

@@ -78,6 +78,9 @@ pub struct LayerHead {
     pub pad: u32,
     /// The sum of its partitions' digests.
     pub digest: u64,
+    /// The state's digest at this layer (AD-003 B3): its own digest plus the layer below's state digest, written by
+    /// its writer's seal; a reader of the state's digest reads this one word of its head.
+    pub state_digest: u64,
     /// Its own rows in its shape's encoding (P§12; not Open): the `packed::Packed` or `ranged::Columns`'s offset in
     /// the block, which its readers read in place (`OwnRows`); 0 when Open, its rows its relation's.
     pub enc: u64,
@@ -86,7 +89,7 @@ pub struct LayerHead {
     pub shape: ShapeW,
 }
 
-crate::pod_struct!(LayerHead { len, magic, state, rows, parts, gone, added, ngone, nparts, pad, digest, enc, blooms, shape });
+crate::pod_struct!(LayerHead { len, magic, state, rows, parts, gone, added, ngone, nparts, pad, digest, state_digest, enc, blooms, shape });
 
 impl LayerHead {
     /// A layer's header as its writer lays it out at `BODY_AT`, before its rows: open, its three relations' offsets.
@@ -103,6 +106,7 @@ impl LayerHead {
             nparts: 0,
             pad: 0,
             digest: 0,
+            state_digest: 0,
             enc: 0,
             blooms: [0; MAX_IX],
             shape,

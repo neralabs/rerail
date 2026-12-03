@@ -908,6 +908,12 @@ enum OperandConstraint {
 
     /// This operand is `ctrlType.wider()`.
     Wider,
+
+    /// This operand is `ctrlType.half_vector()` (rerail's patch).
+    HalfVector,
+
+    /// This operand is `ctrlType.double_vector()` (rerail's patch).
+    DoubleVector,
 }
 
 impl OperandConstraint {
@@ -971,6 +977,8 @@ impl OperandConstraint {
                     .dynamic_to_vector()
                     .expect("invalid type for dynamic_to_vector"),
             ),
+            HalfVector => Bound(ctrl_type.half_vector().expect("invalid type for half_vector")),
+            DoubleVector => Bound(ctrl_type.double_vector().expect("invalid type for double_vector")),
             Narrower => {
                 let ctrl_type_bits = ctrl_type.log2_lane_bits();
                 let mut tys = ValueTypeSet::default();

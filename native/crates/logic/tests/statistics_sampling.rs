@@ -4,7 +4,7 @@
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Synthetic { reads: AtomicUsize, known: bool }
         impl Source for Synthetic {
-            // Row r is (r, 7): ascending (stated, not read: the test counts the reads).
+            // Row r holds (r, 7): in order on both columns, stated without a read (reads are counted).
             fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::one(1_000_000, rerail_blocks::order::Order::every(2)) }
             fn columns(&self) -> Vec<String> { vec!["n".into(), "kind".into()] }
             fn len(&self) -> usize { 1_000_000 }

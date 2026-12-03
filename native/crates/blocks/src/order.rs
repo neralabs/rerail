@@ -124,15 +124,16 @@ impl Laid {
     }
 
     /// Rows `len()..len() + n` in `order`: joined to the last run where it is in the same order and `joins` (its
-    /// last row is not past the first of these).
-    pub fn push_joined(&mut self, n: u32, order: Order, joins: bool) {
+    /// last row is not past the first of these). The order is copied only where it starts a run: callers push a row
+    /// at a time.
+    pub fn push_joined(&mut self, n: u32, order: &Order, joins: bool) {
         if n == 0 {
             return;
         }
         let end = self.len() + n;
         match self.runs.last_mut() {
-            Some((e, o)) if joins && *o == order => *e = end,
-            _ => self.runs.push((end, order)),
+            Some((e, o)) if joins && o == order => *e = end,
+            _ => self.runs.push((end, order.clone())),
         }
     }
 
@@ -142,14 +143,16 @@ impl Laid {
         let mut l = Laid::no_rows();
         for r in 0..n {
             let joins = r > 0 && order.le(&|c| value(r - 1, c), &|c| value(r, c));
-            l.push_joined(1, order.clone(), joins);
+            l.push_joined(1, &order, joins);
         }
         l
     }
 
     /// Rows `len()..len() + n`, a run in `order`.
     pub fn push(&mut self, n: u32, order: Order) {
-        self.push_joined(n, order, false);
+        if n > 0 {
+            self.runs.push((self.len() + n, order));
+        }
     }
 
     /// Rows `lo..hi`, numbered from 0, as they lie: its runs cut to them.
@@ -175,13 +178,22 @@ impl Laid {
     /// Its rows `ids`, in turn, numbered from 0: each in its run's order, joined to the row before where that row is
     /// of the same run and lay before it.
     pub fn picked(&self, ids: &[u32]) -> Laid {
+        // Rising ids (a relation's live rows): each run's are its rows picked, together, so counted a run at a time.
+        if ids.is_sorted_by(|a, b| a < b) {
+            let mut l = Laid::no_rows();
+            for (a, b, o) in self.runs() {
+                let k = ids.partition_point(|&i| i < b) - ids.partition_point(|&i| i < a);
+                l.push(k as u32, o.clone());
+            }
+            return l;
+        }
         let ends: Vec<u32> = self.runs.iter().map(|r| r.0).collect();
         let mut l = Laid::no_rows();
         let mut last: Option<(usize, u32)> = None;
         for &id in ids {
             let r = ends.partition_point(|&e| e <= id);
             let joins = last.is_some_and(|(lr, lid)| lr == r && lid < id);
-            l.push_joined(1, self.runs[r].1.clone(), joins);
+            l.push_joined(1, &self.runs[r].1, joins);
             last = Some((r, id));
         }
         l
@@ -231,9 +243,24 @@ impl Laid {
 mod tests {
     use super::*;
 
-    /// An order of runs of equal keys, searched by fences alone and by fences and prints, finds each key's span as a
-    /// scan does, for keys present and absent, and keys whose rows cross fences: by its first column (printed on it),
-    /// and by both columns (printed on the first alone, or on both).
+    /// Rising ids keep each run's rows picked as one run of its order, runs with none picked gone; ids out of order
+    /// split where one falls behind the one before.
+    #[test]
+    fn picked_rows_keep_their_runs() {
+        let mut l = Laid::no_rows();
+        l.push(4, Order::on(0, &[]));
+        l.push(3, Order::on(1, &[]));
+        l.push(5, Order::on(0, &[]));
+        let runs = |l: &Laid| l.runs().map(|(a, b, o)| (a, b, o.clone())).collect::<Vec<_>>();
+        assert_eq!(runs(&l.picked(&[0, 2, 3, 8, 9, 11])), vec![(0, 3, Order::on(0, &[])), (3, 6, Order::on(0, &[]))]);
+        assert_eq!(runs(&l.picked(&[1, 5, 6, 7])), vec![(0, 1, Order::on(0, &[])), (1, 3, Order::on(1, &[])), (3, 4, Order::on(0, &[]))]);
+        assert_eq!(runs(&l.picked(&[3, 1, 2])), vec![(0, 1, Order::on(0, &[])), (1, 3, Order::on(0, &[]))]);
+    }
+
+    /// An order of runs of equal keys, searched by fences alone, by fences and prints, and with no fences (AD-005: an
+    /// `Order` index may keep none), finds each key's span as a scan does, for keys present and absent, and keys whose
+    /// rows cross fences: by its first column (printed on it), and by both columns (printed on the first alone, or on
+    /// both).
     #[test]
     fn an_orders_search_finds_a_scans_span() {
         // Rows (3k, j): each lead 3k held k % 5 + 1 times (150 more for some, crossing fences), j its place among them.
@@ -256,6 +283,8 @@ mod tests {
         for lead_key in -2..1210i64 {
             let key = [lead_key];
             assert_eq!(find(n, &fences, &[], 0, &key, cmp(&key)), span(&key), "fences, key {key:?}");
+            assert_eq!(find(n, &[], &[], 0, &key, cmp(&key)), span(&key), "no fences, key {key:?}");
+            same(find(n, &[], &lead, 1, &key, cmp(&key)), span(&key), &format!("no fences, printed on the lead, key {key:?}"));
             same(find(n, &fences, &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
             same(find(n, &fences, &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, a lead key {key:?} (bisected)"));
             for j in [-1, 0, 2, 7, 160] {
@@ -264,6 +293,25 @@ mod tests {
                 same(find(n, &fences, &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
                 same(find(n, &fences, &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, key {key:?}"));
             }
+        }
+    }
+    /// A span longer than `PRINTED_SPAN_MOST` (an order whose lead holds one value for most of its rows) is bisected, not
+    /// read print by print, and finds what a scan finds: each key's span, present or absent, printed on both columns.
+    #[test]
+    fn a_long_span_is_bisected_to_a_scans_span() {
+        // Rows (1, j / 3) for 18,000 rows: one lead, a span of nearly the whole order; then (2, 0).
+        let mut rows: Vec<[i64; 2]> = (0..18_000i64).map(|j| [1, j / 3]).collect();
+        rows.push([2, 0]);
+        let n = rows.len();
+        assert!(n > PRINTED_SPAN_MOST);
+        let fences: Vec<i64> = rows.iter().step_by(FENCE).map(|r| r[0]).collect();
+        let both: Vec<u8> = rows.iter().map(|r| print_vals(r.iter().copied())).collect();
+        let held = &rows;
+        let cmp = |key: &[i64]| { let key = key.to_vec(); move |i: usize, m: usize| held[i][..m].cmp(&key[..m]) };
+        let span = |key: &[i64]| (rows.partition_point(|r| r[..key.len()] < *key), rows.partition_point(|r| r[..key.len()] <= *key));
+        for key in [[1, 0], [1, 1], [1, 2999], [1, 5999], [1, 6000], [1, -1], [2, 0], [0, 0]] {
+            let (got, want) = (find(n, &fences, &both, 2, &key, cmp(&key)), span(&key));
+            if want.0 == want.1 { assert_eq!(got.0, got.1, "key {key:?} (absent)") } else { assert_eq!(got, want, "key {key:?}") }
         }
     }
 }

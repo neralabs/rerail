@@ -536,6 +536,10 @@ pub fn helper_name(prefix: &str, rel: &str, content: &str, existing: impl Fn(&st
 const FACTOR_RULES: usize = 4;
 const FACTOR_COPIES: usize = 8;
 
+/// The prefix of an existence read's relation (`phases::existence_reads`: `rr_any_imp_at_1(q) :- imp_at(_, q)`): each
+/// file's rows of the relation read at `_`, its placing columns dropped there.
+pub const ANY: &str = rerail_rr_syntax::code_rule_dsl::logic::front::ast::ANY_READ;
+
 /// The qualifier of a cross-file relation, declared (`.decl r(...) cross_file`, decisions 0652, 0729): the split holds
 /// it cross-file, unless it is `staged`.
 pub const CROSS_FILE: &str = "cross_file";

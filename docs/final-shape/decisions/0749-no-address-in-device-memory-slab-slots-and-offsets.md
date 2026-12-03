@@ -1,6 +1,7 @@
 # 0749: No address in device memory: slab slots and offsets
 
-Status: in progress (2026-11-30). Enforces decision 0260 §1 and 0266 §3 on every backend.
+Status: built (2026-12-01): steps 1 to 6; the Radeon not run (its host resets under load). Enforces decision 0260 §1
+and 0266 §3 on every backend.
 
 ## Intro
 
@@ -52,6 +53,10 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
 2. **A launch binds its slabs as slots.** The slabs a launch reads are its arguments, a slot each, in a fixed number
    per kernel; slot 0 is the launch's own block. A batch whose level reads more slabs than a kernel's slots is split
    into levels that fit: scheduling, not a fallback.
+   In the delta executor, a wide launch past the slots runs as two narrower ones (`op::execute`, `op::queue`), and
+   L1's K0 pass, one instance whose reach grows with its documents (each document's symbols are a block of their own,
+   a pure answer kept by key), runs over halves of its documents, each halved again while it does (`k0_pass`,
+   `DocsIn::halves`): a cold step over 5 documents reached 21 blocks (`the_work_ledger_holds_p1_on_the_device`).
 3. **`SlabRef`** is one 64-bit word: the slot in its top 8 bits, the offset in the slab below; 0 is none. A
    `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and `source_high` the
    same for its source. The reads (CLIF, written once, decision 0310) resolve a view against the slot table they are
@@ -267,10 +272,11 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    OpenCL's `AddressProbe`, `ClBuffer::address`, its launch's list of host allocations reached by address
    (`CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`) and the test of a kernel writing through a table of addresses. Intel's
    unified shared memory stays a kind of allocation, checked at the opening by a kernel writing to one it is passed
-   (`writes_host_allocations`). An OpenCL reservation is the host's pages wrapped where the device follows the
-   host's addresses (a larger wrap is the same mapping there), and elsewhere a fixed allocation of its first bytes: a
-   wrap there is an OpenCL buffer of its own, a second image of the pages, which a launch binding the first cannot
-   also bind. The views are read in place on every device: a tape's home names its
+   (`writes_host_allocations`). An OpenCL reservation is the host's pages wrapped, each `map` a larger wrap (as
+   0731 made it): where the device follows the host's addresses a larger wrap is the same mapping; elsewhere it is an
+   OpenCL buffer of its own, as macOS 15's Metal's is, and a launch binds the last (`Reserved::buffer`, a program's
+   kit bound again by `Binds::rewrap`), never two. Step 5 first made it a fixed allocation of its first bytes there,
+   and a program's arena could not grow (`a_program_cut_from_one_that_parks_reads_its_rows`, step 6). The views are read in place on every device: a tape's home names its
    slab's buffer, the codes' directory and the 16z cache need no address, and the tests that expected no in-place
    reads where buffers had no address (`views_read_on_the_device_are_the_hosts_rows`, the slab batches') expect them
    everywhere. The fused joins and the views' batches run on any device (`Fused::can`, `DocTable::new`).
@@ -279,8 +285,8 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    Tests: the join program's, the node texts' and the views read in place (19) on the CPU device; on the M3's
    Metal with the slab batches, the pools' and the fused joins'.
 6. Verified: every backend's tests; Apple's OpenCL under 10 concurrent processes; the Radeon; the GB10; CUDA.
-   The GB10 (after step 5): the join program's, the node texts', the views read in place and the fused joins' (28)
-   pass. Not yet: Apple's OpenCL under 10 processes, the Radeon, a discrete CUDA device.
+   The GB10 after step 5: a run first counted here as its pass (28) ran on this Mac instead, its host not taking the
+   command; its own runs follow below.
    Binding whole blocks (2026-12-01). A launch binds a block as its whole buffer: a lease's slot is its region's
    buffer, its offset in `blkd` the region's from the block's first byte (`Binds::new`, `bound_blocks`); a block
    reached through two wraps where neither holds the other is refused. OpenCL binds a row as two arguments, the
@@ -304,5 +310,103 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    (045ab9b237) runs no join program on OpenCL (`UnsupportedBackend`). The merge brought 0740's references, which
    the join program then resolved through a table of base addresses in device memory (`JB[r >> 32].p`), meaningless
    to Apple's OpenCL. Step 3'b replaced the table with the bound blocks, and the failures stayed: every reference a
-   job record holds names a block the launch binds (`Binds::new`, which would refuse one), so what is left is in
-   the kernel's reads on that driver. Apple's OpenCL prints nothing from a kernel's `printf`.
+   job record holds names a block the launch binds (`Binds::new`, which would refuse one).
+   The cause (read back from the device, as Apple's OpenCL prints nothing from a kernel's `printf`): the merge also
+   brought the chain (decision 0674, `ukl/chain.h`), whose finisher runs the next phase itself where it is light
+   (`prog_finish`, `JOIN_INLINE`). An index's keys phase wrote its keys (its first thread read its write back), and
+   the level sort's first histogram, run by that phase's finisher in the same dispatch, read zeros there: the sort
+   ran on stale keys, and the keys reached memory after it, over its output. Apple's OpenCL does not show a group
+   the plain writes of another group of its dispatch, fenced or `volatile`; OpenCL 1.2 promises it nowhere, and
+   NVIDIA's and AMD's give it. Such a device (one whose sub-groups the shim emulates) is `UKL_DISPATCH_INCOHERENT`
+   (`ukl/backend.h`), and there the program runs one phase a dispatch (`JOIN_INLINE` 1): the next is the next
+   dispatch's, which sees every write before it. The program's Rust keeps 256 (the host's groups see each other's
+   writes); its digests are the source's again. Not the cause, measured: the radix tiles over `volatile` memory,
+   the groups past a sort's tiles, the aliasing of the kit's buffers and the blocks' slots (all ranges of one
+   buffer).
+   The GB10's OpenCL: the join program faulted (`-36`, then `-9999`) in 15 of its 16 tests, from before step 6
+   (d314279eef the same) and with or without host addresses (`RERAIL_OPENCL_HOST_ADDRESSES=0`). At step 2 the join
+   was `join_phase`; `join_run`, the chained program the merge brought, had not run there. Its arguments were sound
+   (each row a range of the kit or a block, the chain's counts at their word), and an unbound reference was ruled
+   out (none found, read with the fault avoided). It is NVIDIA's OpenCL compiler (the driver's of 580.95.05), as
+   decision 0731 met on the join program before: with the optimizer off (`-cl-opt-disable`) the 16 pass; with
+   ptxas's optimization alone off it faults; with the scans' and sorts' code left out it faults, and with the
+   stages' left out; registers capped at 128 fault too, and a kernel of a private frame up to 8 KB runs there, so
+   neither registers nor the stack. Not the SIMD groups: NVIDIA's warps not inlined fail the same, and so does the
+   emulation (`RERAIL_OPENCL_SUBGROUPS=0`). The same source passes under NVIDIA's CUDA compiler on the GB10, and
+   on Apple's OpenCL. Found by halves (2026-12-01, the optimizer on): the size scripts' items alone (the other kinds
+   passed over) fault (every kind passed over, no fault: its tests fail for the work not done); `size_one` inlined, its
+   division guarded, or it alone not optimized (`optnone`) fault; `phase_light` a call faults. `prog_finish` alone not
+   optimized passes the 16, and so does `phase_enter` alone a call, optimized: the fault is the optimizer's on
+   `phase_enter` inlined into `prog_finish` (the loop over phases passed over as empty, `phase_reset`'s and
+   `phase_after`'s atomics). Nothing there is undefined in C that was found. So `phase_enter` is a call on NVIDIA's
+   OpenCL alone (`UKL_OPENCL_NV_APART`, ukl/backend.h; inlined elsewhere), and `join_run` is built optimized there as
+   everywhere. (Before, `join_run` was built without the optimizer there, `-cl-opt-disable`.) On the way, `ukl_ref` no
+   longer adds an offset to no block (0), which C leaves undefined: alone it did not fix the fault.
+   The V100's OpenCL (a measurement beside the step, its CUDA being the discrete device's backend): its warp probe
+   faulted and its compiler failed to build `join_run` (`-9999`). The probe of whether kernels follow the host's
+   addresses (`follows_host_addresses`) faulted first, in a context of its own, and NVIDIA's driver then failed the
+   device's own context too: a device not sharing the host's memory is no longer asked. Then its warps are the shim's,
+   `join_run` builds, and the join program's 16 tests pass but two (2026-12-01):
+   `an_index_past_a_full_directory_goes_in_a_block_beside` and `the_device_reads_a_fork_through_its_base`, a relation's
+   descriptor overwritten while its index was built (Q265). The V100's OpenCL buffers are `synced`: the driver's image
+   of each block the work names is written back whole into the host's pages at the submission's end, over a word of a
+   descriptor the host wrote meanwhile (decision 0731's fault, which the GB10 left by its kernels following the host's
+   addresses). A discrete device's OpenCL has no such way out, so this stays open there. (Closed by decision 0751: a
+   submission writes back only what its work declared; both pass on the V100's OpenCL since, 2026-12-02.)
+   After these (2026-12-01), the step's set (the join program's, the node texts', the views read in place, the slab
+   batches', the fused joins', the levels', the pools', the device layer's and OpenCL's own, and the join program's
+   digest; 46) passes on each: the GB10's OpenCL and its CUDA, the CPU device, the M3's Metal, and Apple's OpenCL on
+   the M1 Max at 10 tests at once. The V100's CUDA: the join program's, the node texts' and the views read in place
+   (19) pass. Not run: the Radeon, its host unreachable (two runs lost with it).
+
+## Amended 2026-12-02: a program cut at its blocks, one atoms directory a batch, fewer atoms blocks
+
+The dead-code run on `all` bound by `logic --metal` stopped at "a program reaches 39 blocks, past the 20 a launch
+binds", before and after the sealing changes of 0622 (41 blocks before them; 21 with every relation sealed). Its
+blocks, by kind: eleven atoms directories of 80 KB, one a stage; five pending atoms blocks; the rest chunks, facts,
+scratch and leases. Three changes, each a cause:
+
+- A batch's atoms directory grows in place (`AtomsDir::grow`, `DevAtoms::grow`): the store's atoms appended to the
+  same runs move its entries' ends, and every job of the batch, queued or launched, reads the one directory. Before,
+  each stage that read symbols after an atom was interned made a directory of its own, a block each.
+- The pending atoms start at 8,192 and each next block has four times the last's room (`PENDING_GROWTH`; 0478 step
+  2a, twice the last before): five blocks on this run become three. Their pages are taken as atoms are appended.
+- A job whose blocks would take its program past the 20 slots, with the most blocks a program's own buffers have
+  taken (`OWN_BLOCKS`, at least 8), cuts the program (`Batch::cut`): the work encoded so far launches on its own,
+  as a cut at a grown wrap does. A program of rounds (`again_on_rewrap`) is one launch and is not cut; with the two
+  changes above its largest bound 20. The run cut 5 programs.
+
+The run completes on Metal. Its findings are not the CPU's (16,042 against 14,668), and differ from run to run on a
+subset of `all` (3,893 and 5,462 against the CPU's 3,662) with the binary from before these changes as well, which
+gave 3,893 where it did not stop at the slots: the device's waves (`RERAIL_DEVICE_WAVES=off` gives the CPU's rows;
+`RERAIL_DEVICE_JOINS=off` does not), not the blocks.
+
+## Amended 2026-12-02: the delta executor's blocks in regions
+
+Ported from the abstraction-design branch, the delta executor (AD-001 to AD-016) binds its blocks under the same
+20 slots. Its wave's first launch (`wave_source`) reached 27 blocks, and the ladder's `k0_pass` 33: each block of its
+directory was memory of its own, a descriptor each. The user chose 3'a's answer for it: "the directory places small
+blocks (scratch, runs, symbols) in a few shared regions, so many blocks are one descriptor".
+
+- A directory made `with_regions` (every run's, `Bench::on`, and every check's) makes each block of at most a
+  quarter of a region as a chunk of one (`dir::DirRegion`: a block of 64 MB, 16 MB where the directory keeps copies
+  in a device's domain, with a free list). The chunk's block is `Block::over` a backing that names its region
+  (`Backing::outer`): its ledger is named by the region's (`Ledger::named`), and a device binds the region's buffer,
+  made once, at the chunk's offset (`Block::device_buffer`), never a wrap of the chunk's own pages.
+- A block let go gives its chunk back to its region, for the next block of its size, and a new block takes the first
+  room in the oldest region. Without that, a trace's long-lived layers lay in the regions of the times each was made:
+  the ladder's `k0_pass` reached 29 chunks, made from the bench's first blocks to its last, and 4 blocks of their own.
+- That was not enough: a trace's layers outlive the blocks made beside them, so each kept a region of its own era
+  alive, and the ladder's `docs_of` (R12's documents) still reached 28 chunks in more than 20 regions. The blocks
+  that become traces' layers (a trace's runs, `consolidate`'s and a fold's outputs) are made in regions of their own
+  (`dir::LAYERS`, `Directory::set_group`), apart from the blocks an operation makes and lets go. A group a trace
+  was tried first: the wave's first launch writes the runs of 8 traces, which then took 8 regions.
+- In a device's domain a region has one copy (`Directory::copy_for`, the device's `replica` of the region's bytes),
+  and a chunk's copy is its range of it (`region::MirrorRange`, `Mirror::upload_at`).
+- A slot binds a buffer whole, at the offset of the whole buffer's first byte in its descriptor (`DeviceSlots::bind`):
+  every block of the descriptor resolves within it, whichever was bound first.
+- A new block over a backing that may hold earlier bytes is made zero where it does (`Directory::adopt_new`, as
+  `grow_body` was): the runs index reads its empty slots as zero.
+
+Each operation's twin check, the boot runs on the device's memory and on replicas within a 192 MB budget, and the
+ladder on the device and mixed pass with every launch at 20 blocks or fewer.

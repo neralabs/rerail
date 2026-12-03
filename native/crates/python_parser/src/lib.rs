@@ -114,10 +114,18 @@ const OWN_IDS: u16 = 0x4000;
 const SUPERTYPES: &[&str] = &["expression", "primary_expression", "pattern", "parameter"];
 const SUPERTYPE_IDS: u16 = 0x3000;
 
-/// A kind's id: the lean parser's, named first, then anonymous; a supertype's own.
+/// The grammar's keywords named apart from a node of their name (`"yield" -> yield_keyword`), each the lean parser's
+/// anonymous kind of that name: a kind found by its name alone is the node's (named first).
+const KEYWORD_KINDS: &[(&str, &str)] = &[("yield_keyword", "yield")];
+
+/// A kind's id: the lean parser's, named first, then anonymous (a keyword of `KEYWORD_KINDS` its anonymous one); a
+/// supertype's own.
 fn lean_kind(name: &str) -> Option<u16> {
     if name == "ERROR" {
         return Some(u16::MAX);
+    }
+    if let Some(&(_, kind)) = KEYWORD_KINDS.iter().find(|k| k.0 == name) {
+        return lean::KINDS.iter().position(|&(n, m)| n == kind && !m).map(|i| i as u16);
     }
     if let Some(i) = SUPERTYPES.iter().position(|&s| s == name) {
         return Some(SUPERTYPE_IDS + i as u16);
@@ -284,7 +292,7 @@ impl Compiled {
 
     /// `src`'s tape in format 16 as tier 2 writes it, or why the grammar refuses the file.
     pub fn tape(&self, src: &str) -> Result<Tape, String> {
-        self.parser.image16(src.as_bytes(), lean::TERMINATORS, lang(), self.numbers(), false)
+        self.parser.image16(src.as_bytes(), lean::TERMINATORS, lang(), self.numbers(), rerail_tape_format::Format::from_env())
     }
 
     /// `src`'s tape, or `None` where the grammar refuses the file.
@@ -296,7 +304,7 @@ impl Compiled {
     pub fn interpreted(&self, src: &str) -> Result<Tape, String> {
         let run = self.program.block_programs[0].run(src.as_bytes());
         let nodes = rerail_compiler::stream::run(&self.program, src.as_bytes(), &run).map_err(|why| format!("{why:?}"))?;
-        rerail_compiler::stream::image16_by(&nodes, &self.program.readings.extras, &number, rerail_compiler::stream::Form16 { lang: lang(), terminators: lean::TERMINATORS, tag: TAG, z: false }, src.as_bytes())
+        rerail_compiler::stream::image16_by(&nodes, &self.program.readings.extras, &number, rerail_compiler::stream::Form16 { lang: lang(), terminators: lean::TERMINATORS, tag: TAG, format: rerail_tape_format::Format::from_env() }, src.as_bytes())
     }
 }
 

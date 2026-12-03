@@ -30,7 +30,7 @@ use rerail_blocks::gens::{BODY_AT, Id, Table, set_word, word, words, words_mut};
 use rerail_blocks::layer::OwnRowsIn;
 use rerail_blocks::layer::{
     ENC_OPEN, IX_BLOOM, IX_FENCES, IX_ORDER, IX_PERM, IX_PRINTS, LAYER_BODY, Layer, LayerHead, MAX_COLS, MAX_IX, MAX_LAYERS, NONE, OwnRows, Runs, ShapeW, State,
-    bloom_key, bloom_words,
+    Member, bloom_key, bloom_words,
 };
 use rerail_blocks::order::{FENCE, print_vals};
 use rerail_blocks::relation::RelationW;
@@ -42,7 +42,8 @@ crate::params! {
     /// `consolidate`'s params: the trace's newest layer, which the new one goes over (`NONE` for the first).
     pub struct ConsolidateP {
         pub below: u32,
-        pub pad: u32,
+        /// Where in `below` the new layer refers to: its body (`BODY_AT`). The reference its header phase writes.
+        pub below_at: u32,
     }
 }
 
@@ -53,7 +54,8 @@ crate::params! {
         pub head: u32,
         pub count: u32,
         pub below: u32,
-        pub pad: u32,
+        /// Where in `below` the merged layer refers to: its body (`BODY_AT`).
+        pub below_at: u32,
     }
 }
 
@@ -82,18 +84,30 @@ pub const REFUSED_ADDED: u64 = 3;
 /// A recursive relation's key live at two levels after the change (0364: a rewrite kills the old level's row).
 pub const REFUSED_LEVELS: u64 = 4;
 
-/// Control's words: the refusal, the new layer's rows, its rows added and gone, and the newest layers due to merge.
-pub const CONTROL_BYTES: usize = 48;
+/// `consolidate`'s runs claimed past their room (a writer counted the pairs it needed): the run's change is not all
+/// there, and the run is redone at the room it needed (AD-003 B1).
+pub const REFUSED_OUTGREW: u64 = 5;
+
+/// Control's words: the refusal, the new layer's rows, its rows added and gone, the newest layers due to merge, and
+/// the pairs the commit took in.
+pub const CONTROL_BYTES: usize = 56;
+/// The pairs a commit took in: its runs' (AD-003 B1: the count of what its writers pushed, the commit's answer).
+pub const PAIRS_AT: usize = BODY_AT + 48;
 
 // ---- the source ---------------------------------------------------------------------------------------------------
 
-/// The rows a layer is made from: a run's δ runs, or the layers merged (newest first: each one's own rows, then its
-/// kills): the state they end, each merged layer's header read where it lies, and its first item (`off`, the items'
-/// end past the last). One a phase's call, on its stack.
+/// The rows a layer is made from: a run's δ runs, or the members merged (newest first: a layer's own rows, then its
+/// kills; a delta's pairs, each with its diff, AD-004): the state they end, each merged member's header read where it
+/// lies, and its first item (`off`, the items' end past the last). One a phase's call, on its stack.
 #[allow(clippy::large_enum_variant)]
 enum Src<'a> {
     Runs(Runs<'a>),
-    Layers { chain: State<'a>, layers: [Option<Layer<'a>>; MAX_LAYERS], off: [usize; MAX_LAYERS + 1], k: usize },
+    Layers { chain: State<'a>, layers: [Option<Member<'a>>; MAX_LAYERS], off: [usize; MAX_LAYERS + 1], k: usize },
+}
+
+/// A merged member's kills: a layer's; a delta has none (its pairs carry their diffs).
+fn kills_of<'a>(m: &Member<'a>) -> &'a [u32] {
+    m.layer().map_or(&[], |l| l.kills())
 }
 
 impl<'a> Src<'a> {
@@ -107,15 +121,15 @@ impl<'a> Src<'a> {
     fn shape(&self) -> ShapeW {
         match self {
             Src::Runs(r) => r.head.shape,
-            Src::Layers { layers, .. } => layers[0].expect("a merged layer").head.shape,
+            Src::Layers { layers, .. } => layers[0].expect("a merged member").shape(),
         }
     }
 
-    /// A merged item's layer, and its place in it: an own row's id, or a kill's place in its kills.
-    fn at(&self, i: usize) -> (Layer<'a>, Result<u32, usize>) {
+    /// A merged item's member, and its place in it: an own row's (or pair's) id, or a kill's place in its kills.
+    fn at(&self, i: usize) -> (Member<'a>, Result<u32, usize>) {
         let Src::Layers { layers, off, k, .. } = self else { unreachable!("a merge's source") };
         let j = off[..=*k].partition_point(|&o| o <= i) - 1;
-        let (l, local) = (layers[j].expect("a merged layer"), i - off[j]);
+        let (l, local) = (layers[j].expect("a merged member"), i - off[j]);
         (l, if local < l.n() { Ok(l.start() + local as u32) } else { Err(local - l.n()) })
     }
 
@@ -124,21 +138,20 @@ impl<'a> Src<'a> {
             Src::Runs(r) => r.get(i, c),
             Src::Layers { chain, .. } => match self.at(i) {
                 (l, Ok(id)) => l.get(id, c),
-                (l, Err(k)) => chain.get(l.kills()[k], c),
+                (l, Err(k)) => chain.get(kills_of(&l)[k], c),
             },
         }
     }
 
+    /// An item's diff: a layer's own row +1, its kill -1; a delta's pair, its own.
     fn diff(&self, i: usize) -> i32 {
         match self {
             Src::Runs(r) => r.diff(i),
-            Src::Layers { .. } => {
-                if self.at(i).1.is_ok() {
-                    1
-                } else {
-                    -1
-                }
-            }
+            Src::Layers { .. } => match self.at(i) {
+                (Member::Delta(d), Ok(id)) => d.runs.diff((id - d.start) as usize),
+                (_, Ok(_)) => 1,
+                (_, Err(_)) => -1,
+            },
         }
     }
 
@@ -180,18 +193,18 @@ impl Op for Merge {
         assert!(p.count >= 1 && p.count as usize <= MAX_LAYERS, "a merge of one layer or more, and at most a state's MAX_LAYERS");
         let mut layers = [None; MAX_LAYERS];
         let mut off = [0usize; MAX_LAYERS + 1];
-        let mut l = Layer::new(src).expect("the newest merged layer, committed");
-        let arity = l.head.shape.arity();
-        for k in 0..p.count as usize {
-            layers[k] = Some(l);
-            off[k + 1] = off[k] + l.n() + l.kills().len();
-            if k + 1 < p.count as usize {
-                let (below, _) = l.below().expect("as many layers as merged");
-                l = Layer::new(table.block(below).expect("a merged layer reached by reference")).expect("committed");
-            }
+        // The newest member's arity: a layer's, or a delta's (AD-004).
+        let arity = Runs::of(src).map_or_else(|| Layer::new(src).expect("the newest merged layer, committed").head.shape.arity(), |r| r.head.shape.arity());
+        let chain = State::chain(table, Some(p.head), arity).expect("the merged members and those below, reached");
+        let mut below = None;
+        for (k, (_, m)) in chain.members().take(p.count as usize).enumerate() {
+            layers[k] = Some(m);
+            off[k + 1] = off[k] + m.n() + kills_of(&m).len();
+            below = Some(m.below());
         }
-        assert_eq!(l.below().map_or(NONE, |(b, _)| b), p.below, "the merged layers lie over the layer below them");
-        let chain = State::chain(table, Some(p.head), arity).expect("the merged layers and those below, reached");
+        assert!(layers[p.count as usize - 1].is_some(), "as many members as merged");
+        // A fold takes every delta: the member below is a layer (AD-004, a chain's deltas lie above its layers).
+        assert_eq!(below.flatten().unwrap_or(NONE), p.below, "the merged members lie over the layer below them");
         Src::Layers { chain, layers, off, k: p.count as usize }
     }
     fn below(params: &[u8]) -> u32 {
@@ -1011,6 +1024,8 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let blooms: [u64; MAX_IX] = core::array::from_fn(|x| v.word(W_BLOOM + 8 * x));
         (v.word(W_REFUSED), v.n_out() as u64, blooms)
     };
+    // Runs a writer claimed past their room: the change is not all there (AD-003 B1: the refusal is the commit's).
+    let refused = if refused == 0 && O::CONTROL && Runs::new(c.read(SRC)).needed() > 0 { REFUSED_OUTGREW } else { refused };
     let (mut added, mut gone) = (0u64, 0u64);
     if refused == 0 {
         let (block, mut head) = out_block(c);
@@ -1019,22 +1034,33 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         head.ngone = rel(block, head.gone).rows.len();
         head.nparts = pr.rows.len();
         head.digest = pr.ids().fold(0u64, |d, id| d.wrapping_add(pr.own(id, 1) as u64));
+        // The state's digest (B3): its own plus the layer below's, read from that layer's header where it lies.
+        let below = O::below(c.params);
+        let below_digest = if below == NONE { 0 } else { Layer::new(c.table.block(below).expect("the layer below, reached")).expect("a layer").head.state_digest };
+        head.state_digest = head.digest.wrapping_add(below_digest);
         head.blooms = blooms;
         (added, gone) = (u64::from(head.added), u64::from(head.ngone));
+        let len = head.len as usize;
         head.commit(c.pin_mut(OUT).bytes_mut().expect("a write pin"));
+        // The layer's body, which its freeze keeps (AD-003 A4: the operation says what it used).
+        c.seal(OUT, len);
     }
     if O::CONTROL {
+        let due = if refused == 0 { due_to_merge(c.table, O::below(c.params), added + gone) } else { 0 };
+        let pairs = Runs::new(c.read(SRC)).len() as u64;
         let ([], [ctl]) = c.views([], [CTL]);
         set_word::<u64>(ctl, BODY_AT, CONTROL_BYTES as u64);
         set_word::<u64>(ctl, BODY_AT + 8, refused);
         set_word::<u64>(ctl, BODY_AT + 16, n_out);
         set_word::<u64>(ctl, BODY_AT + 24, added);
         set_word::<u64>(ctl, BODY_AT + 32, gone);
-        let due = if refused == 0 { due_to_merge(c.table, O::below(c.params), added + gone) } else { 0 };
-        let ([], [ctl]) = c.views([], [CTL]);
         set_word::<u64>(ctl, BODY_AT + 40, due);
+        set_word::<u64>(ctl, PAIRS_AT, pairs);
     } else {
         assert_eq!(refused, 0, "a merge of committed layers refuses nothing");
+    }
+    if refused != 0 {
+        c.meter.fault.get_or_insert(crate::Fault::Refused(refused as u32));
     }
 }
 
@@ -1056,6 +1082,12 @@ pub fn due_to_merge(table: &Table<'_>, below: u32, size: u64) -> u64 {
         id = l.below().map_or(NONE, |(b, _)| b);
     }
     k
+}
+
+/// The pairs a commit took in (AD-003 B1: the count is the writers' own, answered by `consolidate`): what the run's
+/// writes pushed into its runs.
+pub fn pairs_taken(control: &[u8]) -> u64 {
+    word::<u64>(control, PAIRS_AT)
 }
 
 /// The newest layers due to merge, in control after `consolidate` (`due_to_merge`).
@@ -1112,3 +1144,86 @@ macro_rules! pipeline {
 
 pipeline!(CONSOLIDATE, Cons);
 pipeline!(MERGE, Merge);
+
+/// A layer's facts by meaning (F1), each a tagged row: its rows (id, values), its kills, its partitions' change, its
+/// kills by partition, each index (an order's ids, fences and prints by its key; a Bloom filter's words), an encoded
+/// layer's form (its columns', ranges' and permutation indexes' encodings, an index's values), each column's
+/// statistics, its counts and the layer below; a control block's words; a block holding no committed layer, that
+/// alone. Where the block put each structure is not a fact.
+#[cfg(feature = "facts")]
+pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
+    if slot == 2 {
+        return alloc::vec![(0..5).map(|i| word::<u64>(bytes, BODY_AT + 8 + 8 * i) as i64).collect()];
+    }
+    // A launch that refused its data (AD-002) commits no layer: that it holds none is its fact.
+    let Ok(l) = Layer::new(bytes) else { return alloc::vec![alloc::vec![-1]] };
+    let a = l.head.shape.arity();
+    let mut out = alloc::vec::Vec::new();
+    for id in l.own.ids() {
+        let mut r = alloc::vec![0, i64::from(id)];
+        r.extend((0..a).map(|c| l.get(id, c)));
+        out.push(r);
+    }
+    out.extend(l.kills().iter().map(|&k| alloc::vec![1, i64::from(k)]));
+    for id in l.parts.ids() {
+        out.push(alloc::vec![2, l.parts.own(id, 0), l.parts.own(id, 1), l.parts.own(id, 2), l.parts.own(id, 3)]);
+    }
+    for id in l.gone.ids() {
+        out.push(alloc::vec![3, l.gone.own(id, 0), l.gone.own(id, 1)]);
+    }
+    let s = &l.head.shape;
+    for x in 0..s.nidx as usize {
+        if let Some(b) = l.bloom(x) {
+            out.extend((0..b.len()).map(|i| alloc::vec![4, x as i64, i as i64, b.word(i) as i64]));
+            continue;
+        }
+        let cols: alloc::vec::Vec<u16> = s.index_key(x).iter().map(|&c| u16::from(c)).collect();
+        let Some(o) = l.rows.find_order(&cols, l.n() as u32) else { continue };
+        let ix = l.rows.index_at(o);
+        out.extend(ix.rows.as_slice().iter().enumerate().map(|(i, &id)| alloc::vec![5, x as i64, i as i64, i64::from(id)]));
+        out.extend(ix.fences.as_slice().iter().enumerate().map(|(i, &f)| alloc::vec![6, x as i64, i as i64, f]));
+        out.extend(ix.prints.as_slice().iter().enumerate().map(|(i, &p)| alloc::vec![7, x as i64, i as i64, i64::from(p)]));
+    }
+    // An encoded layer's form (AD-005 step 4): each column's split and relative flags and its parts' fields, each
+    // range's, each permutation index's fields and values. Its words follow from the fields and the rows.
+    let fields = |c: &rerail_blocks::col::IntCol| [i64::from(c.tag), i64::from(c.bits), i64::from(c.n), i64::from(c.rbits), i64::from(c.nruns), c.base, c.slope, c.rmin];
+    match l.own {
+        OwnRows::Packed { p, .. } => {
+            for (c, pc) in p.cols.as_slice().iter().enumerate() {
+                let mut f = alloc::vec![10, c as i64, i64::from(pc.split), i64::from(pc.rel)];
+                f.extend(fields(&pc.hi));
+                if pc.split > 0 {
+                    f.extend(fields(&pc.lo));
+                }
+                out.push(f);
+            }
+            for (x, ix) in p.indexes.as_slice().iter().enumerate() {
+                for (k, part) in [&ix.keys, &ix.starts, &ix.perm].into_iter().enumerate() {
+                    let mut f = alloc::vec![11, x as i64, i64::from(ix.col), k as i64];
+                    f.extend(fields(part));
+                    out.push(f);
+                    out.extend((0..part.len()).map(|i| alloc::vec![12, x as i64, k as i64, i as i64, part.get(i)]));
+                }
+            }
+        }
+        OwnRows::Ranged { cols, .. } => {
+            for c in 0..a {
+                let rc = cols.col(c);
+                for (k, r) in rc.ranges.as_slice().iter().enumerate() {
+                    let mut f = alloc::vec![13, c as i64, i64::from(rc.split), i64::from(rc.parts), k as i64];
+                    f.extend(fields(r));
+                    out.push(f);
+                }
+            }
+        }
+        OwnRows::Open(_) => {}
+    }
+    for c in 0..a {
+        let r = l.reading(c).unwrap_or_default();
+        out.push(alloc::vec![8, c as i64, r.rows as i64, r.ndv as i64, r.sq as i64]);
+    }
+    let h = l.head;
+    out.push(alloc::vec![9, i64::from(l.start()), i64::from(h.added), i64::from(h.ngone), i64::from(h.nparts), h.digest as i64, l.below().map_or(-1, |(b, _)| i64::from(b))]);
+    out
+}
+

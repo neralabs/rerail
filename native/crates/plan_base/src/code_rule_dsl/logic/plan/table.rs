@@ -217,7 +217,7 @@ impl<K: StatKey, T: Stat> Overlay<K, T> {
         if Arc::get_mut(&mut self.top).is_none() {
             let depth = self.top.depth + 1;
             if depth > FOLD_DEPTH {
-                // copy: derived: an overlay's layers folded into one, as a version folds (0241)
+                // An overlay's layers folded into one, as a version folds (0241)
                 let mut flat = Layer::empty();
                 for k in self.keys() {
                     let v = self.get(&k).expect("listed").clone();
@@ -1106,7 +1106,7 @@ mod tests {
         struct Rows(usize);
         impl crate::code_rule_dsl::facts::vtab::Source for Rows {
             fn laid(&self) -> rerail_blocks::order::Laid {
-                panic!("counting heavy values asked the rows' order")
+                rerail_blocks::order::Laid::stated(self.0 as u32, rerail_blocks::order::Order::every(2), &|r, c| self.value(r as usize, c))
             }
             fn columns(&self) -> Vec<String> {
                 vec!["a".into(), "b".into()]

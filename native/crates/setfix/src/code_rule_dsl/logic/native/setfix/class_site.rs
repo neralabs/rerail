@@ -612,7 +612,12 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let mut made_head: Vec<usize> = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
     made_head.extend(cat_head.iter().map(|&(_, s)| s));
     let c = if let Some((p, w)) = witness {
-        // Its part's slots bound before it, its first step (the rest its probes), no program.
+        // Its part's slots bound before it, its first step (the rest its probes), no program. A part between the
+        // tail and it that makes more than a row a binding (an atom that binds) makes the same head row again for
+        // each: the walk's one witness starts at the tail. Such a class has no cut (`cut` none), as below: offering, it
+        // runs its whole chain, and the head's dedup drops the rows made again (`Plan::kinds`). The data layer's
+        // `demand_p50_rr_h_cover`, a probe of `p50_reset` past its tail, made 1,810 rows for the walk's 844.
+        let more = spans[..p].iter().zip(&kinds[..p]).any(|(&(i, _), k)| i >= cut && matches!(k, Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin));
         let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
         if !whole {
             before.truncate(p + 1);
@@ -623,7 +628,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             fuseds.push(None);
             texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
+        Chain { kinds: whole.then_some(kinds), cut: (!more).then_some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate, a lookup), so the walk's first row made ends nothing they would make; a last step there that
@@ -655,10 +660,13 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
 
 /// Whether `j`'s steps from `i` are one witness as the device stages them (`device::witness_stage`, decision 0277),
 /// `bound` the slots bound before `i`: past the tail (`tail`), an atom over an input that binds slots, then at most
-/// `WITNESS_PROBES` atoms (or negated atoms) over inputs, keyed by slots bound before `i`, constants or the first
-/// atom's columns; none with a fused program, each within a stage's keys and tests, each read where the device reads
-/// it (`device_readable`). `cut`: the rule's tail (`tail`), asked once by the chain, not a step (its head's slots
-/// listed again each time: a third of the chain's cost, made for each rule run).
+/// `WITNESS_PROBES` atoms (or negated atoms), keyed by slots bound before `i`, constants or the first atom's columns;
+/// none with a fused program, each within a stage's keys and tests, an input read where the device reads it
+/// (`device_readable`). A probe may read a relation of the component (a delta, or its rows so far): the class reads it
+/// by its key-led order as any probe does (`witness_read`'s `key_led`), and the device's class has no witness part.
+/// The dead-code program's `flow0(m)` past its tail binds `$pn` by `dead_traits`, then tests `flow_dispatch`, a
+/// relation of its own recursion. `cut`: the rule's tail (`tail`), asked once by the chain, not a step (its head's
+/// slots listed again each time: a third of the chain's cost, made for each rule run).
 fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
     if i < cut {
         return false;
@@ -672,11 +680,14 @@ fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
         return false;
     }
     rest.iter().enumerate().all(|(m, st)| {
-        let Step::Atom { src: Src::In(r, rx), keys: bk, tests: bt, .. } = st else { return false };
+        let Step::Atom { src: ps, keys: bk, tests: bt, .. } = st else { return false };
         j.device_fused_at(i + 1 + m).is_none()
             && bk.len() <= super::STAGE_KEYS
             && bt.len() <= super::STAGE_TESTS
-            && super::device_readable(j.src_in(r, rx).0, bk.len(), false).is_ok()
+            && match ps {
+                Src::In(r, rx) => super::device_readable(j.src_in(r, rx).0, bk.len(), false).is_ok(),
+                Src::Delta(_) | Src::Full(_) | Src::FullMulti(..) => true,
+            }
             && bk.iter().all(|&(_, k)| match k {
                 Key::Slot(x) => bound.contains(&x) || binds.iter().any(|&(_, b)| b == x),
                 Key::Const(_) => true,
@@ -1460,9 +1471,9 @@ pub(super) struct Made {
     pub repeats: u64,
     /// Whether a sum passed 64 bits (`AggSetup::over`): its binding's rows not made, the walk's to make.
     pub over: bool,
-    /// Whether it ran every row for a walk that offers with no cut (`Plan::kinds`): a head row made more times than
-    /// the walk's first witness makes it, its steps past the tail counting more.
-    pub uncut: bool,
+    /// Where it ran every row for a walk that offers with no cut (`Plan::kinds`), the rule's tail (`tail`): the walk's
+    /// steps from it end at the first head row a binding makes, the class's take every row, so their counts there differ.
+    pub uncut: Option<usize>,
     /// Whether its chain had no signature (`Unfit`): it ran nothing, the walk's to run.
     pub unfit: bool,
     /// A check's (`Mode::Check`): its signature and the layouts its atoms read, as a difference from the walk names them.
@@ -1481,6 +1492,7 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
     }
     j.class_runs.add(1);
     j.class_work.add(made.work);
+    j.class_repeats.add(made.repeats);
     for (c, m) in j.counts.iter().zip(&made.counts) {
         c[0].add(m[0]);
         c[1].add(m[1]);
@@ -1553,7 +1565,7 @@ fn unfit(j: &JoinRule, store: &Store, why: &str) -> Result<Made> {
     if crate::code_rule_dsl::prof::on() {
         crate::code_rule_dsl::prof::count_named_args(format_args!("{}{why} :: {}", rerail_join_classes::class::UNFIT, super::spec_line(j, store)), 1);
     }
-    Ok(Made { n: 0, counts: Vec::new(), work: 0, aside: None, ends: Vec::new(), spent: None, repeats: 0, over: false, uncut: false, unfit: true, diag: String::new() })
+    Ok(Made { n: 0, counts: Vec::new(), work: 0, aside: None, ends: Vec::new(), spent: None, repeats: 0, over: false, uncut: None, unfit: true, diag: String::new() })
 }
 
 /// Whether a row program reads a document (`Read::doc`): a based cell's document is its chunk's cells', which no
@@ -2028,7 +2040,7 @@ fn emit_of(order: Option<&HeadOrder>, collects: bool, lattice: bool) -> Emit {
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
-    let uncut = !collecting && plan.cut.is_none();
+    let uncut = (!collecting && plan.cut.is_none()).then(|| super::tail(j));
     // A walk for each value's slots (`ys`), and a batch's values, `n` bindings of them (`Drive`).
     let (ys, all): (&[usize], Option<(&[i64], u64)>) = match &drive {
         Drive::Once => (&[], None),
@@ -2478,6 +2490,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             l.counting();
         }
     }
+    // Measured (`RERAIL_REPEATS`): each part's lookups noted (`Lookups::noting`, plain data its parts write), taken
+    // into its step's repeats after the run as the walk's asks (`KeysSeen`).
+    let measured = !aside && super::repeats_on();
+    if measured {
+        for l in parts.iter().flat_map(Part::lookups) {
+            l.noting();
+        }
+    }
     drop(setup);
     let out = Collect::default();
     // The head's lot's parts: its rows (where the class writes them) and its runs (where this run records them).
@@ -2627,6 +2647,32 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
         }
         *j.class_parts.lock().unwrap() = kinds.iter().zip(&spans).map(|(k, &(i, n))| (k.name(), i, n)).collect();
+    }
+    // Measured: each part's noted lookups into its step's repeats, in the order made (`KeysSeen`): each distinct key of
+    // a chunk an ask, with the candidates it read; the rows that shared a key their chunk asked for another row apart
+    // (`KeysSeen::shared`). A first scan of a source's rows (not its bindings') each row by its id, as the walk's
+    // (`KeysSeen::row`).
+    if measured {
+        for (p, &(i, _)) in spans.iter().enumerate() {
+            for (q, l) in parts[p].lookups().into_iter().enumerate() {
+                let notes = l.take_notes();
+                let Some(mut ks) = super::KeysSeen::of(j, i + q) else { continue };
+                for (k, &read) in notes.read.iter().enumerate() {
+                    ks.key(&notes.vals[k * notes.width..(k + 1) * notes.width]);
+                    ks.cands(read);
+                }
+                ks.shared(notes.shared);
+            }
+        }
+        if (listed.is_some() || scan.filter(|_| !bindings_first).is_some())
+            && let Some(&(i, _)) = spans.first()
+            && let Some(mut ks) = super::KeysSeen::of(j, i)
+        {
+            ks.key(&[]);
+            for p in 0..if cut { at } else { total } {
+                ks.row(listed.map_or(base + p, |ids| ids[p as usize]));
+            }
+        }
     }
     let spent = (budget != u64::MAX).then(|| {
         let Some((lo, hi, src)) = scan.filter(|_| !bindings_first) else {
@@ -2940,22 +2986,25 @@ impl Check {
             return;
         }
         let w = j.out.len().max(1);
-        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times, and one that ran
-        // every row of an offering walk with no cut (`Made::uncut`) more: its distinct rows the walk's, its counts
-        // otherwise.
-        let repeats = class.repeats > 0 || class.uncut;
+        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times: its distinct rows the
+        // walk's, its counts past them fewer.
+        let repeats = class.repeats > 0;
+        // An offering class with no cut (`Made::uncut`) made a binding's rows past the tail again (the head's dedup
+        // drops them): its distinct rows the walk's, its counts the walk's before the tail.
+        let uncut = class.uncut;
         let sorted = |v: &[i64]| {
             let mut rows: Vec<&[i64]> = v.chunks(w).collect();
             rows.sort_unstable();
-            if repeats {
+            if repeats || uncut.is_some() {
                 rows.dedup();
             }
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
         let rows = class.aside.as_deref().unwrap_or(&[]);
+        // An uncut class makes a binding's head row again for each row past the tail: at least the walk's.
         assert!(
-            repeats || class.n == n,
+            repeats || if uncut.is_some() { class.n >= n } else { class.n == n },
             "a class made other rows than the walk ({shape}): {} against {n}; its steps' counts {:?} against {counts:?}, {}; {}; {}\n{}",
             class.n,
             class.counts,
@@ -2975,7 +3024,8 @@ impl Check {
             assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values", c.len(), wk.len());
             (c0, w0) = (c1, w1);
         }
-        assert!(repeats || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}\n{}\nparts: {}\ncells: {}", class.counts, super::rule_detail(j), j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| p.parts().to_string()), j.cells.is_some());
+        let upto = uncut.map_or(counts.len(), |t| t.min(counts.len()));
+        assert!(repeats || class.counts.get(..upto) == counts.get(..upto), "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}\n{}\nparts: {}\ncells: {}", class.counts, super::rule_detail(j), j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| p.parts().to_string()), j.cells.is_some());
 
         j.class_runs.add(1);
         if crate::code_rule_dsl::prof::on() {

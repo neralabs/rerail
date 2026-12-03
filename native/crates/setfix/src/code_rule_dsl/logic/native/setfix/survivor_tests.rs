@@ -30,7 +30,7 @@ fn a_maintained_relation_starts_from_its_kept_rows_without_copying_them() {
     open(&db, &format!("name gun8_kept\nrel gun8_kept ii empty\nseed 0 {}", hex(&seed))).unwrap();
     run(&db, "gun8_kept", 0).unwrap();
     close(&db, "gun8_kept").unwrap();
-    let old = super::on(&db).derived.lock().get("gun8_kept").cloned().expect("the kept relation");
+    let old = super::on(&db).derived.read().get("gun8_kept").cloned().expect("the kept relation");
     assert_eq!(old.n, n as usize);
     open(&db, &format!("name gun8_next\nrel gun8_next ii base {} -", hex("gun8_kept"))).unwrap();
     let comp = super::on(&db).components.lock().get("gun8_next").cloned().expect("the maintained component");

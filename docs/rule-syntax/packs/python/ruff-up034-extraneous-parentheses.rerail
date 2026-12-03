@@ -24,15 +24,21 @@ UP034(n) :- double(m, n), redundant(n), !scanned(m).
 // The tape leaves parentheses out where the grammar implies them (decision 0161), so the source around n says where
 // they stand: before m's first child n, `(` and blanks; after it, blanks and m's `)`.
 .decl attempt(m: node, n: node)
-attempt(m, n) :- bracket(m), child(m, n, 0), inner(n), structural_before(n, s), match("\\(\\s*", s).
+// From the inner pairs (1 node in 100), each to its parent by its place: a node is the first child of one node.
+attempt(m, n) :- inner(n), child(m, n, 0), bracket(m), structural_before(n, s), match("\\(\\s*", s).
 .decl double(m: node, n: node)
 double(m, n) :- attempt(m, n), structural_after(n, s), match("\\s*\\)", s).
 .decl bracket(m: node)  // nodes whose first token may be a `(` of their own
-bracket(m) :- kind(m, k), (k = "argument_list" ; k = "parenthesized_expression" ; k = "tuple" ;
-    k = "generator_expression" ; k = "parameters" ; k = "tuple_pattern").
+// The kinds are facts, not a disjunction: a disjunction of kinds is a copy of each rule reading it for each kind,
+// and `attempt` read both, 6 by 3: 18 joins, each over every first child (about half the nodes).
+bracket(m) :- kind(m, k), bracket_kind(k).
+.decl bracket_kind(k: symbol)
+bracket_kind("argument_list"). bracket_kind("parenthesized_expression"). bracket_kind("tuple").
+bracket_kind("generator_expression"). bracket_kind("parameters"). bracket_kind("tuple_pattern").
 .decl inner(n: node)  // a node that is a pair of parentheses and what they hold
-inner(n) :- kind(n, k), (k = "parenthesized_expression" ; k = "tuple" ; k = "generator_expression"),
-    prefix("(", n).
+inner(n) :- kind(n, k), inner_kind(k), prefix("(", n).
+.decl inner_kind(k: symbol)
+inner_kind("parenthesized_expression"). inner_kind("tuple"). inner_kind("generator_expression").
 // redundant(n): removing n's parentheses keeps the meaning: not a tuple, not `(yield …)`.
 .decl redundant(n: node)
 redundant(n) :- inner(n), !kind(n, "tuple"), !yield_pair(n).

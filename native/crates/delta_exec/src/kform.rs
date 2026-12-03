@@ -32,7 +32,7 @@ pub fn shape(i: usize) -> rerail_blocks::layer::Shape {
     use rerail_blocks::layer::{ColType, Shape};
     let (name, arity) = RELATIONS[i];
     let columns = (0..arity).map(|c| if name == "k_num" && c == 2 { ColType::I64 } else { ColType::I32 }).collect();
-    let local: Vec<u16> = ID_COLS[i].iter().map(|&c| c as u16).collect(); // copy: not block data (the shape's columns)
+    let local: Vec<u16> = ID_COLS[i].iter().map(|&c| c as u16).collect();
     Shape::run(columns, (0..arity as u16).collect(), Some(0)).with_local(&local)
 }
 
@@ -61,7 +61,6 @@ pub const ID_COLS: [&[usize]; 8] = [&[1], &[1], &[1, 5], &[1], &[1], &[1], &[1],
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn by_value(rows: &[std::collections::BTreeSet<Vec<i64>>]) -> Vec<std::collections::BTreeSet<Vec<i64>>> {
     use std::collections::{BTreeMap, BTreeSet};
-    // copy: derived (a test's reading of the rows)
     let mut ids: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     for (k, rel) in rows.iter().enumerate() {
         for r in rel {

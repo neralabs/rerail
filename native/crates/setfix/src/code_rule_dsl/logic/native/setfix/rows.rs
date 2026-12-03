@@ -53,7 +53,6 @@ mod tests {
 
     fn some_rows() -> Rows {
         let mut r = Rows::new(2);
-        // copy: not block data (a test's literal rows)
         r.extend_from_slice(&[1, 2, 3, 4]);
         r
     }
@@ -86,7 +85,6 @@ mod tests {
         let cpu = placement::set_binding(placement::Binding::Cpu);
         let r = in_chunk(|| {
             let mut r = Rows::new(2);
-            // copy: not block data (a test's literal rows)
             r.extend_from_slice(&[1, 2, 3, 4]);
             r
         });

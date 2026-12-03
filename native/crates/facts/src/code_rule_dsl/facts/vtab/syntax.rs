@@ -885,13 +885,47 @@ fn as_source(name: &str, rows: Arc<dyn Source>, batch: &Arc<Batch>) -> Arc<dyn S
 
 /// The batch's relations, each over its groups (`made::MadeRows`, decision 0494), but those of the batch's own the
 /// program derives (`Projection::derived`): each name, whether it is one of the batch's own, and its source.
-/// Relation `name`'s columns that hold a node of the row's document (`MadeRows::col_kind`): a node's cell follows its
-/// batch's making order (decision 0724 §9), so rows of two batches compare located (`Cells::located`), as they leave
-/// the chunk. None for a relation the batch does not make.
+/// Relation `name`'s columns that hold a node of the row's document (`MadeRows::col_kind`, a view's `Viewed::col_kind`,
+/// a tape rows view's): a node's cell follows its batch's making order (decision 0724 §9), so rows of two batches
+/// compare located (`Cells::located`), as they leave the chunk. None for a relation the batch neither makes nor views.
 pub fn node_columns(batch: &Arc<Batch>, name: &str) -> Vec<usize> {
-    let Some(rel) = batch.rows.names.iter().position(|n| n == name) else { return Vec::new() };
+    let Some(rel) = batch.rows.names.iter().position(|n| n == name) else {
+        // A view's (`Viewed::col_kind`): a node, or a node or none (-1), as its cell, and those of no kind said that
+        // are nodes or -1: its parent (`tape`'s, -1 at its root) and `def_unit`'s unit. Not `node_order`'s order key,
+        // which is its document's key above its tape position already (`Projected::local_of_order`).
+        let Some((_, view)) = named_views(batch.projection.shape).into_iter().find(|(n, _)| *n == name) else {
+            return tape_rows::node_columns(name).unwrap_or_default();
+        };
+        return (0..Viewed::columns(view).len())
+            .filter(|&c| {
+                !(matches!(view, View::Order) && c == 1)
+                    && (Viewed::parent_of(view) == Some(c)
+                        || matches!(view, View::Unit) && c == 1
+                        || matches!(Viewed::kind_of(view, c), Some(made::ColKind::Node | made::ColKind::NodeOrNone)))
+            })
+            .collect();
+    };
     let made = made::MadeRows { batch: Arc::clone(batch), rel, sampled: OnceLock::new() };
     (0..batch.rows.template[rel].columns().len()).filter(|&c| matches!(made.col_kind(c), Some(made::ColKind::Node))).collect()
+}
+
+/// Source `source`'s columns of relation `name` that hold a node's or a token's cell, of the row's document: a token
+/// read's tokens (`core::TYPED_READS`: a token's id is a cell as a node's is, a line's and a match's are numbers in
+/// their document), its batch's (`node_columns`), else the column a batch routes such a relation's rows by
+/// (`made::ByDocument::of`: a first column `n`).
+pub fn source_node_columns(name: &str, source: &dyn Source) -> Vec<usize> {
+    if let Some((crate::code_rule_dsl::facts::core::PlaceType::Token, counterpart)) = crate::code_rule_dsl::facts::core::typed(name) {
+        // `token_previous(t, p)`, `token_next(t, n)`: two tokens, as their counterparts' node and token.
+        return if matches!(counterpart, "token_before" | "token_after") { vec![0, 1] } else { vec![0] };
+    }
+    let made = source.python_batch().map(|b| node_columns(&b, name)).unwrap_or_default();
+    if !made.is_empty() {
+        return made;
+    }
+    match made::ByDocument::of(name, &source.columns()) {
+        made::ByDocument::Id(c) => vec![c],
+        _ => Vec::new(),
+    }
 }
 
 pub fn made_sources(batch: &Arc<Batch>) -> Vec<(&str, Option<&'static str>, Arc<dyn Source>)> {
@@ -2984,10 +3018,10 @@ pub struct Batch {
     /// The documents by their paths' root text (`path_root`), for a path read back.
     path_roots: OnceLock<HashMap<String, usize>>,
     /// Each node path read back (`path_at`): its document and node, decoded the first time a rule reads it.
-    path_words: parking_lot::Mutex<rustc_hash::FxHashMap<u64, Option<(usize, u32)>>>,
+    path_words: Shards<u64, Option<(usize, u32)>>,
     /// Each node's path (`node_path`), made the first time a rule asks: a rule asks in every derivation that reaches
     /// the node, and its steps from its granule's start and its base's atom are the same each time.
-    node_words: parking_lot::Mutex<rustc_hash::FxHashMap<i64, Option<i64>>>,
+    node_words: Shards<i64, Option<i64>>,
     /// Its documents' keys by their `doc` rows' modules' atoms (`keys_of_modules`), once a read by a module asked.
     by_module: OnceLock<Option<HashMap<i64, Vec<u32>>>>,
     /// Each host's guests' keys (`Batch::guests_of`), once a read by a host's node asked.
@@ -3222,7 +3256,6 @@ fn single_by_grammar(f: i64) -> bool {
 /// `items`, written once into `block`: an index made where it is computed (decision 0353: an index in its block).
 fn in_block<T: cells::Cell>(block: &Arc<Block>, items: &[T]) -> Cells<T> {
     Cells::build(block, items.len(), |cells| {
-        // copy: derived (an index, sorted in scratch where it is computed, written once into its block)
         cells[..items.len()].copy_from_slice(items);
         items.len()
     })
@@ -3273,11 +3306,11 @@ impl Batch {
     /// Node `n`'s path (`@node_path`, decision 0722): its granule's key atom, then its steps. None for a span, an
     /// extra or a node of a document not in the batch.
     pub fn node_path(&self, n: i64) -> Option<i64> {
-        if let Some(&word) = self.node_words.lock().get(&n) {
+        if let Some(word) = self.node_words.get(&n) {
             return word;
         }
         let word = self.node_path_made(n);
-        self.node_words.lock().insert(n, word);
+        self.node_words.insert(n, word);
         word
     }
 
@@ -3285,10 +3318,7 @@ impl Batch {
     /// placed, the new bases of all of them interned in one batch (one take of the atoms' lease, not one each: the
     /// dead-code program's threads queued 10.7 K samples on it), and each word kept for `node_path`.
     pub fn node_paths_ahead(&self, ns: &[i64]) {
-        let mut todo: Vec<i64> = {
-            let words = self.node_words.lock();
-            ns.iter().copied().filter(|n| !words.contains_key(n)).collect()
-        };
+        let mut todo: Vec<i64> = ns.iter().copied().filter(|n| !self.node_words.contains(n)).collect();
         todo.sort_unstable();
         todo.dedup();
         if todo.len() < 2 {
@@ -3332,10 +3362,7 @@ impl Batch {
         }
         #[cfg(any(test, feature = "test-hooks"))]
         NODE_PATHS_AHEAD.fetch_add(done.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let mut words = self.node_words.lock();
-        for (n, w) in done {
-            words.insert(n, w);
-        }
+        self.node_words.insert_all(done);
     }
 
     /// `node_path`'s word, made: node `n` found by its located key and low bits (no id is decoded by a shift).
@@ -3352,7 +3379,7 @@ impl Batch {
     /// The node path `w` names (`@path_node`): its document is the one of the batch whose root text its base starts
     /// with; none for another's, or one whose granule or steps the tape no longer has.
     pub fn path_node(&self, w: i64) -> Option<i64> {
-        let known = self.path_words.lock().get(&(w as u64)).copied();
+        let known = self.path_words.get(&(w as u64));
         let (i, x) = known.unwrap_or_else(|| self.path_at(w).map(|(i, _, x)| (i, x)))?;
         let p = &self.docs[i];
         let local = p.local_of_node(x);
@@ -3361,12 +3388,12 @@ impl Batch {
 
     /// The node path `w` decoded: its document's index, its paths and its node there (in their projection's ids).
     fn path_at(&self, w: i64) -> Option<(usize, Arc<NodePaths>, u32)> {
-        if let Some(&at) = self.path_words.lock().get(&(w as u64)) {
+        if let Some(at) = self.path_words.get(&(w as u64)) {
             let (i, x) = at?;
             return Some((i, self.node_paths(i)?, x));
         }
         let at = self.path_decoded(w);
-        self.path_words.lock().insert(w as u64, at.as_ref().map(|(i, _, x)| (*i, *x)));
+        self.path_words.insert(w as u64, at.as_ref().map(|(i, _, x)| (*i, *x)));
         at
     }
 
@@ -5178,7 +5205,7 @@ impl Batch {
             if d.facts.has_syntax_error() {
                 errors.push(key);
             }
-// copy (0353 step 3): core.rerail's per-node rows. Tape answers become tape views, and derived values become
+// Core.rerail's per-node rows. Tape answers become tape views, and derived values become
 // rules computed on demand, written once (decision 0353).
             let nodes_span = crate::code_rule_dsl::logic::profile::span(|| "node rows".into());
             const NODE_ROWS: rerail_prof::copies::Site = rerail_prof::copies::Site::new(7, "3", "core.rerail's and the vtab's per-node rows (node rows)");
@@ -5295,7 +5322,6 @@ impl Batch {
         let mut sorted = met;
         sorted.sort_unstable();
         if keeps {
-            // copy: derived (the atoms the group's rows used, which a renewed batch's vocabulary is: decision 0616)
             used.extend_from_slice(&sorted);
         }
         for a in sorted {
@@ -5697,7 +5723,6 @@ impl Batch {
         let (pk, pv, ps, pt) = (block.alloc_t::<i64>(kinds.len().max(1)), block.alloc_t::<u32>(vstart.len()), block.alloc_t::<KindSeg>(segs.len().max(1)), block.alloc_t::<KindTable>(1));
         // SAFETY: each just allocated in the block, as many as written.
         unsafe {
-            // copy: derived (the table of where each kind's runs of the batches' lists lie, written once)
             std::ptr::copy_nonoverlapping(kinds.as_ptr(), pk, kinds.len());
             std::ptr::copy_nonoverlapping(vstart.as_ptr(), pv, vstart.len());
             std::ptr::copy_nonoverlapping(segs.as_ptr(), ps, segs.len());
@@ -5859,6 +5884,13 @@ struct Viewed {
     /// 3): made the first time it is read there. `None` inside when no block could be had.
     home: std::sync::OnceLock<Option<crate::code_rule_dsl::facts::rows::Part>>,
 }
+/// Whether a base relation's column of this name holds a node, as the batch's makers name them (`n`, `p`, `c`, `a`,
+/// `b`: `intval(n, v)`, `child(p, c, i)`; a tape's parent `par`, -1 at a root), where no declaration says
+/// (`place_type::base_node_column`).
+pub fn node_column_name(column: &str) -> bool {
+    matches!(column, "n" | "p" | "c" | "a" | "b" | "par")
+}
+
 impl Viewed {
     fn columns(view: View) -> &'static [&'static str] {
         match view {
@@ -5887,8 +5919,12 @@ impl Viewed {
     /// position is a `u32` offset in a text of at most `u32::MAX` bytes, so a column is at most `u32::MAX - 1`). Not
     /// known: `tape`'s parent (its root's is `-1`).
     pub(super) fn col_kind(&self, column: usize) -> Option<made::ColKind> {
+        Self::kind_of(self.view, column)
+    }
+    /// `col_kind` of view `view`'s column `column`.
+    fn kind_of(view: View, column: usize) -> Option<made::ColKind> {
         use made::ColKind;
-        match (self.view, *Self::columns(self.view).get(column)?) {
+        match (view, *Self::columns(view).get(column)?) {
             (View::Tape, "par") => None,
             (View::Node | View::Core | View::Loc(Place::Docof | Place::TokenDocof), "d") => Some(ColKind::Key),
             (View::Loc(Place::Col | Place::TokenCol), "c") => Some(ColKind::U32),
@@ -5896,7 +5932,8 @@ impl Viewed {
             (View::Sibling, "a") | (View::End, "p") => Some(ColKind::NodeOrNone),
             // A text's atom (`Projected::text_atom`), an anonymous child's name's (`ViewDoc::names`).
             (View::Text | View::Op, "s") => Some(ColKind::Atom),
-            (View::Order, "k") | (_, "n" | "p" | "c" | "a" | "b") => Some(ColKind::Node),
+            (View::Order, "k") => Some(ColKind::Node),
+            (_, c) if node_column_name(c) => Some(ColKind::Node),
             (View::Node, "kind" | "start" | "end_")
             | (View::Child, "idx")
             | (View::Field, "f")
@@ -5921,9 +5958,10 @@ impl Viewed {
         let walk = |laid: &mut rerail_blocks::order::Laid, lo: u32, hi: u32| {
             let p = &self.batch.docs[doc];
             let mut last: Option<i64> = None;
+            let lead = on(0, &[]);
             for i in lo..hi {
                 let v = self.value_at(p, i as usize, 0);
-                laid.push_joined(1, on(0, &[]), last.is_some_and(|l| l <= v));
+                laid.push_joined(1, &lead, last.is_some_and(|l| l <= v));
                 last = Some(v);
             }
         };
@@ -5969,7 +6007,11 @@ impl Viewed {
     }
     /// The column holding the row's parent, looked up through the children lists.
     fn parent(&self) -> Option<usize> {
-        match self.view {
+        Self::parent_of(self.view)
+    }
+    /// `parent` of view `view`.
+    fn parent_of(view: View) -> Option<usize> {
+        match view {
             View::Child | View::Field => Some(0),
             View::Tape => Some(1),
             View::Node | View::Line | View::Core | View::Depth | View::Order | View::Sibling | View::Unit | View::Op | View::End | View::Spread | View::Loc(_) | View::Text => None,
@@ -6266,16 +6308,20 @@ impl Source for Viewed {
         let shared = cursor.node.clone();
         let node: &std::cell::Cell<super::NodeMemo> = shared.as_deref().unwrap_or(&own);
         let k = reads.len();
-        let mut at = [(0usize, 0u32, 0u32, 0usize); B];
+        // Each value's place, written for the chunk's values before any is read: not zeroed (6 KB a call, for a
+        // probe of a few values more than its reads).
+        let mut at = [const { std::mem::MaybeUninit::<(usize, u32, u32, usize)>::uninit() }; B];
         for (c, vs) in values.chunks(B).enumerate() {
             // Every node of the chunk found, then every one's columns read.
             for (&v, f) in vs.iter().zip(at.iter_mut()) {
-                *f = b
+                f.write(b
                     .node_hint(v, &mut cursor.hint[0], &mut cursor.near[0], node)
                     .and_then(|(doc, local, x)| Some((doc, local, x, if x != NONE { b.row_of_node(view, doc, local, x) } else { b.row(view, doc, local) }?)))
-                    .unwrap_or((usize::MAX, 0, 0, 0));
+                    .unwrap_or((usize::MAX, 0, 0, 0)));
             }
-            for (j, (&v, &(doc, local, x, row))) in vs.iter().zip(at.iter()).enumerate() {
+            // SAFETY: the loop above wrote the first `vs.len()` entries.
+            let found_at = unsafe { std::slice::from_raw_parts(at.as_ptr().cast::<(usize, u32, u32, usize)>(), vs.len()) };
+            for (j, (&v, &(doc, local, x, row))) in vs.iter().zip(found_at.iter()).enumerate() {
                 let r = c * B + j;
                 found[r] = u8::from(doc != usize::MAX);
                 if doc == usize::MAX {
@@ -8566,3 +8612,52 @@ pub mod tree;
 // cratify: `python_core` is rerail-lang-python's (it mounts it)
 // cratify: `ecma_core` is rerail-lang-ecma's (it mounts it)
 // cratify: `rr_core` is rerail-logic's (it mounts it)
+
+/// A memo the batch's rules read on every row from every thread (`node_words`, `path_words`): its entries split over
+/// `SHARDS` maps by their key's hash, each under its own lock. Under one lock, the 50-file data layer's threads were
+/// blocked reading node paths in 829 samples.
+struct Shards<K, V>([parking_lot::Mutex<rustc_hash::FxHashMap<K, V>>; SHARDS]);
+
+const SHARDS: usize = 32;
+
+impl<K, V> Default for Shards<K, V> {
+    fn default() -> Self {
+        Shards(std::array::from_fn(|_| Default::default()))
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V: Copy> Shards<K, V> {
+    fn shard_of(k: &K) -> usize {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        (BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(k) >> 32) as usize % SHARDS
+    }
+
+    fn shard(&self, k: &K) -> &parking_lot::Mutex<rustc_hash::FxHashMap<K, V>> {
+        &self.0[Self::shard_of(k)]
+    }
+
+    fn get(&self, k: &K) -> Option<V> {
+        self.shard(k).lock().get(k).copied()
+    }
+
+    fn insert(&self, k: K, v: V) {
+        self.shard(&k).lock().insert(k, v);
+    }
+
+    fn contains(&self, k: &K) -> bool {
+        self.shard(k).lock().contains_key(k)
+    }
+
+    /// Each of `kvs` inserted, a shard's lock taken once for all of its entries.
+    fn insert_all(&self, kvs: Vec<(K, V)>) {
+        let mut by: Vec<Vec<(K, V)>> = (0..SHARDS).map(|_| Vec::new()).collect();
+        for (k, v) in kvs {
+            by[Self::shard_of(&k)].push((k, v));
+        }
+        for (shard, kvs) in self.0.iter().zip(by) {
+            if !kvs.is_empty() {
+                shard.lock().extend(kvs);
+            }
+        }
+    }
+}

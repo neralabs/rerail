@@ -240,7 +240,12 @@ impl<'v> Fields<'v> {
     pub fn qualifiers_of(&self, rel: &str) -> Vec<&'v str> {
         let Some(r) = self.atom(rel) else { return Vec::new() };
         let about: &'v About = self.about;
-        about.qualifiers.iter().filter(|q| q.0 == r).map(|q| self.v.text(q.1)).collect()
+        // Sorted by relation then word (`About::qualifiers`): the relation's range, where a scan of every qualifier
+        // per relation made the split's keys (`Program::head_key`) quadratic in the relations.
+        let q = &about.qualifiers[..];
+        let from = q.partition_point(|x| x.0 < r);
+        let to = from + q[from..].partition_point(|x| x.0 == r);
+        q[from..to].iter().map(|q| self.v.text(q.1)).collect()
     }
     /// Whether `rel` is demanded (`Program::demand`) or a gate (`Program::gates`' keys).
     pub fn demanded_or_gate(&self, rel: &str) -> bool {

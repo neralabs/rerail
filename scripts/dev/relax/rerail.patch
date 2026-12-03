@@ -121,6 +121,44 @@ index 80e4299b..97f2e9b4 100644
 +    assert!(ours_bytes("sha512h q0, q1, v2.4s").is_err(), "the arrangement is 2d");
 +    assert!(ours_bytes("sha512su0 v0.2d, v1.4s").is_err());
 +}
+diff --git a/libs/relax/backend/src/passes.rs b/libs/relax/backend/src/passes.rs
+index 4bb7d6f1..24e81251 100644
+--- a/libs/relax/backend/src/passes.rs
++++ b/libs/relax/backend/src/passes.rs
+@@ -737,7 +737,11 @@ pub fn trace_opt(f: &Func, tag: &str) {
+ 
+ /// Lane-op peepholes for intrinsic chains: redundant mask expansion, widening,
+ /// and vectors round-tripped through scalar registers.
+-pub fn vx_peep(f: &mut Func, ndef: &[u32]) {
++/// `ndef` counts the definitions in the blocks `reach` marks, and the single definitions this
++/// reads are taken from those blocks only: an unreachable block (an arm if-conversion left behind)
++/// may still define a vreg whose one counted definition is elsewhere (`Sel(m, c, -1, 0)` live, the
++/// dead arm's `Iconst(m, 0)`), and its constant is no fact of the vreg.
++pub fn vx_peep(f: &mut Func, ndef: &[u32], reach: &[bool]) {
+     let nv = f.vregs.len();
+     let masks = vector_byte_masks(f);
+     let mut zero = vec![false; nv];
+@@ -748,7 +752,10 @@ pub fn vx_peep(f: &mut Func, ndef: &[u32]) {
+     let mut ik: Vec<Option<i64>> = vec![None; nv];
+     // single-def bit patterns of a single-def f32 (`x.to_bits()`, zero-extended): the float
+     let mut f32_bits: Vec<Option<VReg>> = vec![None; nv];
+-    for b in &f.blocks {
++    for (bi, b) in f.blocks.iter().enumerate() {
++        if !reach[bi] {
++            continue;
++        }
+         for i in &b.insts {
+             match *i {
+                 Inst::Conv(Conv::FToBits(false), d, x) if ndef[d.0 as usize] == 1 && ndef[x.0 as usize] == 1 => f32_bits[d.0 as usize] = Some(x),
+@@ -1197,7 +1204,7 @@ pub fn simplify(options: &relax_session::Options, f: &mut Func, ro: Option<RoRea
+             }
+         }
+         if has_vx {
+-            vx_peep(f, &ndef);
++            vx_peep(f, &ndef, &reach);
+         }
+         let single = |v: VReg, ndef: &Vec<u32>| ndef[v.0 as usize] == 1;
+         // known constants and copy aliases of single-def vregs
 diff --git a/libs/relax/backend/src/rir.rs b/libs/relax/backend/src/rir.rs
 index 56b5417a..1a3b2cef 100644
 --- a/libs/relax/backend/src/rir.rs
@@ -141,6 +179,58 @@ index 56b5417a..1a3b2cef 100644
      fn addr(&self, kind: usize, id: u32) -> u64 {
          let (seg, ix) = Self::locate(id);
          self.bases[kind][seg].load(std::sync::atomic::Ordering::Acquire) + ix as u64 * self.stride[kind]
+diff --git a/libs/relax/backend/tests/vx_peep_unreachable_defs.rs b/libs/relax/backend/tests/vx_peep_unreachable_defs.rs
+new file mode 100644
+index 00000000..86bc3488
+--- /dev/null
++++ b/libs/relax/backend/tests/vx_peep_unreachable_defs.rs
+@@ -0,0 +1,46 @@
++//! The vector peepholes (`vx_peep`) know a vreg's constant only from a definition the definition
++//! counts saw: simplify counts the reachable blocks' definitions, so an unreachable block's
++//! `Iconst` of a vreg is no constant of it. If-conversion leaves an arm behind, unreachable, that
++//! still defines the select's vreg (`if c { u32::MAX } else { 0 }`): the splat of the select was
++//! folded to the dead arm's constant, `VConst 0`, and rerail's generated sort compared no columns.
++use relax_backend::passes;
++use relax_backend::rir::*;
++
++#[test]
++fn a_splat_of_a_select_is_not_the_constant_a_dead_block_assigns() {
++    let mut f = Func::new("vx_peep_unreachable_defs".into(), 0);
++    let (src, dst) = (f.vreg(Cls::I), f.vreg(Cls::I));
++    f.params = vec![src, dst];
++    let b0 = f.block();
++    let dead = f.block();
++    let (a, b, c, ones, zero, m) = (f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I));
++    let v = f.vreg(Cls::V128);
++    let live = vec![
++        Inst::Load(Mem::Int(4, false), a, src, 0),
++        Inst::Load(Mem::Int(4, false), b, src, 4),
++        Inst::ICmp(Cond::Lt, false, c, a, b),
++        Inst::Iconst(ones, 4294967295),
++        Inst::Iconst(zero, 0),
++        Inst::Sel(m, c, ones, zero),
++        Inst::VX(VX::Splat(VW::S), v, m, m),
++        Inst::VStore(dst, 0, v),
++    ];
++    f.blocks[b0 as usize].pos = vec![0; live.len()];
++    f.blocks[b0 as usize].insts = live;
++    f.blocks[b0 as usize].term = Term::Ret(vec![]);
++    // the arm an earlier if-conversion left: no predecessor, still a definition of m
++    f.blocks[dead as usize].insts = vec![Inst::Iconst(m, 0)];
++    f.blocks[dead as usize].pos = vec![0];
++    f.blocks[dead as usize].term = Term::Ret(vec![]);
++    passes::simplify(&relax_session::Options::default(), &mut f, None, true, true);
++    let stored = f.blocks[b0 as usize].insts.iter().find_map(|i| match *i {
++        Inst::VStore(_, _, x) => Some(x),
++        _ => None,
++    });
++    let stored = stored.expect("the store stays");
++    for i in &f.blocks[b0 as usize].insts {
++        if let Inst::VConst(d, k) = *i {
++            assert!(d != stored, "the stored vector became the constant {k:#x}: a dead block's definition was taken for the select's");
++        }
++    }
++}
 diff --git a/libs/relax/base/src/cfg.rs b/libs/relax/base/src/cfg.rs
 index 695fd45e..a07f3ade 100644
 --- a/libs/relax/base/src/cfg.rs
@@ -2685,7 +2775,7 @@ index 60a8375b..c8c00a3a 100644
  
  pub struct CallKrateGuard(String);
 diff --git a/libs/relax/front/src/native.rs b/libs/relax/front/src/native.rs
-index 20d9fcc4..2b518851 100644
+index 20d9fcc4..8f66dbc8 100644
 --- a/libs/relax/front/src/native.rs
 +++ b/libs/relax/front/src/native.rs
 @@ -572,6 +572,80 @@ pub fn write_receipt(g: &Graph, seeds: &[usize], scripts: &[ScriptOut], lib: Opt
@@ -2769,7 +2859,261 @@ index 20d9fcc4..2b518851 100644
  /// Writes the file `path` beside it, then renames it over `path`: a reader sees the old file
  /// whole or the new one, and a write that fails leaves the old one.
  fn write_beside(path: &str, data: &[u8]) -> Result<(), String> {
-@@ -1829,9 +1903,24 @@ pub fn wrapper() -> Option<i32> {
+@@ -702,7 +776,11 @@ fn cached(pkg: &[(String, String, String)], scripts_of: &[(usize, Vec<String>)],
+     // (relax review B-M5: OPENSSL_DIR pointed at another OpenSSL, and the library built against
+     // the old one stayed linked)
+     let same_env = out.env.iter().all(|(k, v)| std::env::var(k).ok() == *v);
+-    (there && same_runs && same_env).then_some(out)
++    // and each run read what this checkout holds (`inputs_record`): the OUT_DIRs are every
++    // checkout's of a shared workspace, and the key hashes a path package's own folder only, not
++    // what its script reads outside it
++    let same_inputs = same_runs && out.runs.iter().all(|(dir, _)| inputs_unchanged(dir));
++    (there && same_runs && same_env && same_inputs).then_some(out)
+ }
+ 
+ /// cargo's record of the script run that left `out_dir`: the script's stdout, which cargo writes
+@@ -738,6 +816,186 @@ fn run_stamp(out_dir: &str) -> String {
+     }).unwrap_or_default()
+ }
+ 
++/// What a script run read, checked by content against the checkout that runs now.
++///
++/// The selection's cargo target is shared by every checkout of a shared workspace (vfs.rs SHARE):
++/// a path package's OUT_DIR is named by its path relative to the workspace root, so it is one
++/// folder for every worktree. Cargo decides whether a script runs again by modification times, and
++/// its fingerprint names the inputs under the checkout that last ran it. So a run in another
++/// worktree took the outputs of the last one as fresh: their files had not changed, and this
++/// checkout's files were older than that run. A worktree whose generated registry lacked a dialect
++/// compiled another worktree's generated code, which named it.
++///
++/// So each script run records what it read, `relax-inputs` beside its stdout: per input its
++/// content's hash and its path as the mount names it (`vfs::virtual_of`: one path for every
++/// checkout), sorted. Its inputs are its `rerun-if-changed` paths (none: its package's folder)
++/// and the sources its build script was compiled from (rustc's dep-info). A run whose record does
++/// not match this checkout's files is stale: `cached` takes no receipt naming it, and
++/// `forget_stale_runs` makes cargo build and run its script again.
++fn inputs_record(out_dir: &str) -> std::path::PathBuf {
++    script_stdout(out_dir).with_file_name("relax-inputs")
++}
++
++/// A file's content, a folder with everything below it but `target`, `.git` and `Cargo.lock` (as
++/// `hash_dir`), or 0 when there is nothing there.
++fn input_hash(p: &std::path::Path) -> u128 {
++    fn walk(p: &std::path::Path, h: &mut crate::sip::Sip128) {
++        let mut entries: Vec<_> = match std::fs::read_dir(p) {
++            Ok(rd) => rd.flatten().collect(),
++            Err(_) => return,
++        };
++        entries.sort_by_key(|e| e.file_name());
++        for e in entries {
++            let n = e.file_name();
++            let n = n.to_string_lossy();
++            if n == "target" || n == ".git" || n == "Cargo.lock" {
++                continue;
++            }
++            h.str(&n);
++            match std::fs::metadata(e.path()) {
++                Ok(m) if m.is_dir() => { h.str("/"); walk(&e.path(), h); h.str(".."); }
++                Ok(_) => h.u128(std::fs::read(e.path()).map(|b| crate::sip::hash_bytes(&b)).unwrap_or(0)),
++                Err(_) => h.u8(0),
++            }
++        }
++    }
++    match std::fs::metadata(p) {
++        Ok(m) if m.is_dir() => {
++            let mut h = crate::sip::Sip128::new();
++            h.str("folder");
++            walk(p, &mut h);
++            h.finish128()
++        }
++        Ok(_) => std::fs::read(p).map(|b| crate::sip::hash_bytes(&b)).unwrap_or(0),
++        Err(_) => 0,
++    }
++}
++
++/// The record of a run's inputs (`inputs_record`), disk paths given: each one's hash and path as
++/// the mount names it.
++fn inputs_text(inputs: &[String]) -> String {
++    let mut lines: Vec<String> = inputs.iter()
++        .map(|p| format!("{:032x} {}", input_hash(std::path::Path::new(p)), crate::vfs::virtual_of(p)))
++        .collect();
++    lines.sort();
++    lines.dedup();
++    lines.iter().map(|l| format!("{l}\n")).collect()
++}
++
++/// Whether the run that left `out_dir` read what this checkout holds now: its record is there and
++/// each input it names hashes as it did.
++fn inputs_unchanged(out_dir: &str) -> bool {
++    let Ok(record) = std::fs::read_to_string(inputs_record(out_dir)) else { return false };
++    record.lines().all(|line| {
++        let Some((hash, path)) = line.split_once(' ') else { return false };
++        u128::from_str_radix(hash, 16).is_ok_and(|h| h == input_hash(std::path::Path::new(&*crate::vfs::on_disk(path))))
++    })
++}
++
++/// The disk paths a script run read: its `rerun-if-changed` paths (relative ones in `pkg_dir`;
++/// none: `pkg_dir` itself), and its build script's sources, the dep-info of each compile of
++/// `name`'s script in the host's build folder (relative paths in `workspace_root`, as rustc ran).
++fn script_inputs(out_dir: &str, pkg_dir: &str, name: &str, host_build: &std::path::Path, workspace_root: &str) -> Vec<String> {
++    let stdout = std::fs::read_to_string(script_stdout(out_dir)).unwrap_or_default();
++    let mut inputs: Vec<String> = stdout.lines()
++        .filter_map(|l| l.strip_prefix("cargo::").or_else(|| l.strip_prefix("cargo:"))?.strip_prefix("rerun-if-changed="))
++        .map(|p| {
++            let p = p.trim_end();
++            if std::path::Path::new(p).is_absolute() { p.to_string() } else { format!("{pkg_dir}/{p}") }
++        })
++        .collect();
++    if inputs.is_empty() {
++        inputs.push(pkg_dir.to_string());
++    }
++    for dir in units_of(host_build, name) {
++        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
++        for e in rd.flatten() {
++            let file = e.file_name().to_string_lossy().into_owned();
++            if !(file.starts_with("build_script_") && file.ends_with(".d")) {
++                continue;
++            }
++            for dep in dep_info_paths(&std::fs::read_to_string(e.path()).unwrap_or_default()) {
++                inputs.push(if std::path::Path::new(&dep).is_absolute() { dep } else { format!("{workspace_root}/{dep}") });
++            }
++        }
++    }
++    inputs.sort();
++    inputs.dedup();
++    inputs
++}
++
++/// The prerequisites of a make-style dep-info file (`target: dep dep`, `\ ` an escaped space).
++fn dep_info_paths(text: &str) -> Vec<String> {
++    let mut out = Vec::new();
++    for line in text.lines() {
++        // (a rule's target ends at the first `: ` that is not escaped; a Windows drive's `C:` is
++        // followed by no space)
++        let Some(at) = line.find(": ") else { continue };
++        let mut cur = String::new();
++        let mut chars = line[at + 2..].chars();
++        while let Some(c) = chars.next() {
++            match c {
++                '\\' => if let Some(n) = chars.next() { cur.push(n) },
++                ' ' => if !cur.is_empty() { out.push(std::mem::take(&mut cur)) },
++                c => cur.push(c),
++            }
++        }
++        if !cur.is_empty() {
++            out.push(cur);
++        }
++    }
++    out
++}
++
++/// The unit folders of package `name` in a profile's `build` or `.fingerprint` folder:
++/// `<name>-<16 hex>` (another package's name can start with `name-`).
++fn units_of(dir: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
++    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
++    rd.flatten().filter(|e| unit_name(&e.file_name().to_string_lossy()) == Some(name)).map(|e| e.path()).collect()
++}
++
++/// The package of a unit folder `<name>-<16 hex>`.
++fn unit_name(folder: &str) -> Option<&str> {
++    let (name, hash) = folder.rsplit_once('-')?;
++    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(name)
++}
++
++/// Before cargo runs in a selection's target: the packages whose script runs there read other
++/// inputs than this checkout holds (`inputs_unchanged`), with their fingerprints removed, so cargo
++/// compiles and runs their scripts again whatever the files' times say. A run with no record (its
++/// cargo run did not finish: the optimized tier's ends with a short run; or it came before
++/// records) is stale only when another checkout ran cargo here last (`same_checkout` false): in
++/// one checkout cargo's own check holds, and a cargo run cut short goes on where it stopped.
++/// `profiles`: the release folders, the host's and the target's. Cargo's newer build-dir layout
++/// (`build/<name>/<hash>/`) is not read here: its runs keep cargo's own check.
++fn forget_stale_runs(profiles: &[std::path::PathBuf], same_checkout: bool) -> Vec<String> {
++    let mut stale: Vec<String> = Vec::new();
++    for profile in profiles {
++        let Ok(rd) = std::fs::read_dir(profile.join("build")) else { continue };
++        for e in rd.flatten() {
++            let folder = e.file_name().to_string_lossy().into_owned();
++            let Some(name) = unit_name(&folder) else { continue };
++            let out = e.path().join("out");
++            let out = out.to_string_lossy();
++            if !script_stdout(&out).is_file() || inputs_unchanged(&out) || (same_checkout && !inputs_record(&out).is_file()) {
++                continue;
++            }
++            if !stale.iter().any(|s| s == name) {
++                stale.push(name.to_string());
++            }
++        }
++    }
++    for name in &stale {
++        for profile in profiles {
++            for unit in units_of(&profile.join(".fingerprint"), name) {
++                let _ = std::fs::remove_dir_all(unit);
++            }
++        }
++    }
++    stale.sort();
++    stale
++}
++
+ fn outputs_with(pkg: &[(String, String, String)], scripts_of: &[(usize, Vec<String>)], seeds: &[usize], messages: &str) -> Result<Outputs, String> {
+ 
+     // ---- what cargo's scripts produced
+@@ -940,6 +1198,26 @@ fn run_cargo_with(pkg: &[(String, String, String)], scripts_of: &[(usize, Vec<St
+         .filter(|p| p != &target)
+         .map(|p| p.join("relax-native").join(match tier { Tier::Fast => "fast", Tier::Optimized => "optimized" }).join(format!("{selection:016x}")))
+         .unwrap_or_else(|| target.clone());
++    // (rustc's relative dep-info paths are in the workspace root, where cargo runs it)
++    let workspace_root = metadata.get("workspace_root").map(|v| v.str().to_string()).unwrap_or_else(|| crate::vfs::on_disk(workspace).into_owned());
++    // One cargo run at a time in a selection's build folder, from the check of its runs' inputs to
++    // their records (`inputs_record`): another checkout's run between them would leave its
++    // outputs under records that name this one's.
++    std::fs::create_dir_all(&build).map_err(|e| format!("{}: {e}", build.display()))?;
++    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(build.join("relax-selection.lock"))
++        .map_err(|e| format!("{}: {e}", build.join("relax-selection.lock").display()))?;
++    lock.lock().map_err(|e| format!("{}: {e}", build.join("relax-selection.lock").display()))?;
++    let profiles = [build.join("release"), build.join(triple).join("release")];
++    // the checkout that ran cargo here last (`relax-checkout`), this one from now on
++    let checkout_path = build.join("relax-checkout");
++    let same_checkout = std::fs::read_to_string(&checkout_path).is_ok_and(|c| c == workspace_root);
++    let stale = forget_stale_runs(&profiles, same_checkout);
++    if !same_checkout {
++        std::fs::write(&checkout_path, &workspace_root).map_err(|e| format!("{}: {e}", checkout_path.display()))?;
++    }
++    if !stale.is_empty() {
++        crate::progress::say(&format!("relax run: --allow-c: scripts that read other inputs than this checkout's run again: {}", stale.join(", ")));
++    }
+     // the program's link arguments: the wrapper writes them here, a file per binary or test
+     // harness. A folder of its own per cargo run: the program's stubs depend on its name
+     // (wrapper), so cargo runs them again, and they say the link arguments, even when nothing else
+@@ -999,6 +1277,26 @@ fn run_cargo_with(pkg: &[(String, String, String)], scripts_of: &[(usize, Vec<St
+         }).collect();
+         return Err(format!("--allow-c: cargo failed building the native dependencies ({}):\n{}\n{}", script_pkgs.join(", "), diagnostics.join("\n"), err));
+     }
++    // what each script run read (`inputs_record`), every run cargo reports (a run it found fresh
++    // read what its record names: it stood under `forget_stale_runs`), still under the lock
++    for line in stdout.lines() {
++        let Ok(j) = crate::json::parse(line.as_bytes()) else { continue };
++        if j.get("reason").map(|r| r.str()) != Some("build-script-executed") {
++            continue;
++        }
++        let (Some(out_dir), Some(id)) = (j.get("out_dir").map(|o| o.str().to_string()), j.get("package_id").map(|p| p.str().to_string())) else { continue };
++        let (n, v) = id_name_version(&id);
++        let pkg_dir = pkg.iter().find(|p| p.1 == n && p.2 == v).map(|p| crate::vfs::on_disk(&p.0).into_owned())
++            .or_else(|| id.strip_prefix("path+file://").and_then(|rest| rest.split('#').next()).map(str::to_string))
++            .unwrap_or_else(|| workspace_root.clone());
++        let inputs = script_inputs(&out_dir, &pkg_dir, &n, &build.join("release").join("build"), &workspace_root);
++        let record = inputs_record(&out_dir);
++        let tmp = record.with_extension(format!("tmp{}", std::process::id()));
++        if std::fs::write(&tmp, inputs_text(&inputs)).is_err() || std::fs::rename(&tmp, &record).is_err() {
++            let _ = std::fs::remove_file(&tmp);
++        }
++    }
++    drop(lock);
+     // the feature cross-check, and the messages worth keeping. A package can be built twice, for
+     // the host (build scripts, proc macros) and for the target, with features of their own
+     // (resolver 2): each of our scripts' feature sets must be one cargo built.
+@@ -1829,9 +2127,24 @@ pub fn wrapper() -> Option<i32> {
          if is_bin {
              // the stub script is this executable (wrapper(): a build script stub exits at once)
              let _ = std::fs::remove_file(path);
@@ -2797,6 +3141,79 @@ index 20d9fcc4..2b518851 100644
                  }
              }
          } else if *kind == "dep-info" {
+@@ -2060,6 +2373,9 @@ fn a_cached_cargo_run_stands_while_what_it_names_is_there() {
+         let lib = lib.to_str().unwrap();
+         let quoted = out_dir.to_str().unwrap().replace('\\', "\\\\").replace('"', "\\\"");
+         std::fs::write(&stdout, b"cargo:rustc-cfg=has_feature\ncargo:rerun-if-env-changed=RELAX_CACHED_RUN_UNSET\n").unwrap();
++        // a run with no record of what it read is no hit; one that read nothing stands
++        assert!(!inputs_unchanged(out_dir.to_str().unwrap()), "{layout}: a run without a record");
++        std::fs::write(inputs_record(out_dir.to_str().unwrap()), inputs_text(&[])).unwrap();
+         let run = run_stamp(out_dir.to_str().unwrap());
+         assert!(!run.is_empty(), "{layout}: the script's run is found");
+         assert_eq!(declared_env(out_dir.to_str().unwrap()), vec![("RELAX_CACHED_RUN_UNSET".to_string(), None)], "{layout}: the variables it declared");
+@@ -2090,6 +2406,62 @@ fn a_cached_cargo_run_stands_while_what_it_names_is_there() {
+     let _ = std::fs::remove_dir_all(&dir);
+ }
+ 
++/// A selection's cargo target is every checkout's of a shared workspace, and cargo keeps a script's
++/// run while the files its fingerprint names (another checkout's) are older than the run: a run
++/// is kept only while what it read is what this checkout holds, by content (`inputs_record`).
++#[cfg(test)]
++#[test]
++fn a_script_run_stands_only_while_this_checkouts_inputs_read_the_same() {
++    let dir = std::env::temp_dir().join(format!("relax-native-inputs-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    let ws = dir.join("checkout");
++    std::fs::create_dir_all(ws.join("pkg/src")).unwrap();
++    std::fs::create_dir_all(ws.join("grammars")).unwrap();
++    std::fs::write(ws.join("pkg/build.rs"), b"fn main() {}").unwrap();
++    std::fs::write(ws.join("pkg/src/list.rs"), b"A, B").unwrap();
++    std::fs::write(ws.join("grammars/g.json"), b"{}").unwrap();
++    let profile = dir.join("target/release");
++    let host = profile.join("build");
++    // the script's compile (its dep-info, relative to the workspace root) and its run
++    std::fs::create_dir_all(host.join("pkg-aaaaaaaaaaaaaaaa")).unwrap();
++    std::fs::write(host.join("pkg-aaaaaaaaaaaaaaaa/build_script_build-aaaaaaaaaaaaaaaa.d"),
++        format!("{}: pkg/build.rs pkg/src/list.rs\n\npkg/build.rs:\n", host.join("pkg-aaaaaaaaaaaaaaaa/build_script_build-aaaaaaaaaaaaaaaa").display())).unwrap();
++    let run = host.join("pkg-bbbbbbbbbbbbbbbb");
++    std::fs::create_dir_all(run.join("out")).unwrap();
++    std::fs::write(run.join("output"), format!("cargo:rerun-if-changed={}\n", ws.join("grammars").display())).unwrap();
++    // another package whose name starts with this one's: its units stay
++    for unit in ["pkg-bbbbbbbbbbbbbbbb", "pkg-aaaaaaaaaaaaaaaa", "pkg-ext-cccccccccccccccc"] {
++        std::fs::create_dir_all(profile.join(".fingerprint").join(unit)).unwrap();
++    }
++    let out = run.join("out");
++    let out = out.to_str().unwrap();
++    let ws_root = ws.to_str().unwrap();
++    let inputs = script_inputs(out, &format!("{ws_root}/pkg"), "pkg", &host, ws_root);
++    assert_eq!(inputs, vec![format!("{ws_root}/grammars"), format!("{ws_root}/pkg/build.rs"), format!("{ws_root}/pkg/src/list.rs")],
++        "its rerun-if-changed folder and its script's sources");
++    assert_eq!(dep_info_paths("t: a\\ b c\n"), vec!["a b".to_string(), "c".to_string()], "an escaped space");
++    // no record: in the checkout that ran cargo last, cargo's own check (a cut-short run goes on);
++    // after another checkout's, stale
++    assert!(forget_stale_runs(std::slice::from_ref(&profile), true).is_empty(), "no record, the same checkout");
++    assert_eq!(forget_stale_runs(std::slice::from_ref(&profile), false), vec!["pkg".to_string()]);
++    assert!(!profile.join(".fingerprint/pkg-bbbbbbbbbbbbbbbb").exists() && !profile.join(".fingerprint/pkg-aaaaaaaaaaaaaaaa").exists(),
++        "its run's and its script's fingerprints go");
++    assert!(profile.join(".fingerprint/pkg-ext-cccccccccccccccc").exists(), "another package's stay");
++    std::fs::write(inputs_record(out), inputs_text(&inputs)).unwrap();
++    assert!(inputs_unchanged(out) && forget_stale_runs(std::slice::from_ref(&profile), false).is_empty(), "recorded, the same files stand");
++    // an input of its script's source, outside its rerun-if-changed list, and one inside a folder it names
++    std::fs::write(ws.join("pkg/src/list.rs"), b"A, B, C").unwrap();
++    assert!(!inputs_unchanged(out), "the list its script is compiled from changed");
++    std::fs::write(ws.join("pkg/src/list.rs"), b"A, B").unwrap();
++    assert!(inputs_unchanged(out), "the same content again, whatever its time");
++    std::fs::write(ws.join("grammars/h.json"), b"{}").unwrap();
++    assert!(!inputs_unchanged(out), "a new file in a folder it reads");
++    std::fs::create_dir_all(profile.join(".fingerprint/pkg-bbbbbbbbbbbbbbbb")).unwrap();
++    assert_eq!(forget_stale_runs(std::slice::from_ref(&profile), true), vec!["pkg".to_string()], "a record that differs, even in the same checkout");
++    assert!(!profile.join(".fingerprint/pkg-bbbbbbbbbbbbbbbb").exists());
++    let _ = std::fs::remove_dir_all(&dir);
++}
++
+ /// relax issue 46 (the prune's units, after makepad/relax#47): key directories and both tiers'
+ /// cargo selections, kept by what the roots name, not by size.
+ #[cfg(test)]
 diff --git a/libs/relax/front/src/parser.rs b/libs/relax/front/src/parser.rs
 index 4abf5799..35201414 100644
 --- a/libs/relax/front/src/parser.rs

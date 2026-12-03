@@ -1,0 +1,550 @@
+//! The ladder's tests on the CPU's twins: the oracle's own (hand-computed rows), R0 (the programs J3 and J4 checked
+//! against their own oracles, through the ladder's), and each rung's grid.
+
+use super::check::{R0_PROGRAMS, grid_case, laws_against, program_case};
+use super::draw::{Rng, chain};
+use super::spec::parse;
+use crate::contract::Bench;
+use crate::sym::Atoms;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn rows(rs: &[&[i64]]) -> BTreeSet<Vec<i64>> {
+    rs.iter().map(|r| r.to_vec()).collect()
+}
+
+fn db(rels: &[(&str, &[&[i64]])]) -> super::spec::Db {
+    rels.iter().map(|(n, rs)| (n.to_string(), rows(rs))).collect()
+}
+
+/// The oracle by hand: a join, a projection's counts, a filter, a negation, a wildcard and a repeated variable.
+#[test]
+fn the_oracle_joins_counts_filters_and_negates() {
+    let p = parse("q(x, z) :- e(x, y), e(y, z).\np(x) :- e(x, y), !f(y, _), x != 2.\nr(x, x) :- e(x, x).\ns(x, y, 7) :- e(x, y), g(_).\n").unwrap();
+    let e = p.eval(&db(&[("e", &[&[1, 2], &[2, 3], &[1, 3], &[3, 3]]), ("f", &[&[3, 0]]), ("g", &[&[5], &[6]])])).unwrap();
+    assert_eq!(e.rows["q"], rows(&[&[1, 3], &[2, 3], &[3, 3]]));
+    // q(1, 3) twice: through 2 and through 3.
+    assert_eq!(e.counts["q"], [(vec![1, 3], 2), (vec![2, 3], 1), (vec![3, 3], 1)].into_iter().collect::<BTreeMap<_, _>>());
+    // e(1, 2): 2 has no f; e(2, 3): x = 2; e(1, 3), e(3, 3): 3 has.
+    assert_eq!(e.rows["p"], rows(&[&[1]]));
+    assert_eq!(e.counts["p"], [(vec![1], 1)].into_iter().collect::<BTreeMap<_, _>>());
+    assert_eq!(e.rows["r"], rows(&[&[3, 3]]));
+    assert!(!p.counted("r"), "a head that reads every variable is a set head");
+    // `g(_)` binds nothing: s is not counted, though each of g's rows is a derivation.
+    assert_eq!(e.rows["s"], rows(&[&[1, 2, 7], &[2, 3, 7], &[1, 3, 7], &[3, 3, 7]]));
+    assert!(!p.counted("s"));
+}
+
+/// The oracle's levels: a closure's rows by the pass that made them, the ring's, and a witness only from below.
+#[test]
+fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
+    let p = parse("q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n").unwrap();
+    // x → 1 → 2 → 3 → 1: a ring entered from 0.
+    let input = db(&[("e", &[&[0, 1], &[1, 2], &[2, 3], &[3, 1]])]);
+    let e = p.eval(&input).unwrap();
+    assert!(p.recursive("q") && !p.counted("q"));
+    let l = &e.levels["q"];
+    assert_eq!((l[&vec![0, 1]], l[&vec![0, 2]], l[&vec![0, 3]]), (1, 2, 3));
+    assert_eq!(l[&vec![1, 1]], 3, "1 → 2 → 3 → 1");
+    // With e(0, 1) gone, q(0, 1)'s other derivation reads q(0, 3), of a higher level: no witness from below.
+    let mut after = input.clone();
+    after.get_mut("e").unwrap().remove(&vec![0, 1]);
+    let mut db_after = e.rows.clone();
+    db_after.insert("e".into(), after["e"].clone());
+    assert!(p.witness("q", &[0, 1], 1, &db_after, &e.levels).is_none(), "the ring keeps no support from below");
+    assert!(p.witness("q", &[1, 2], 1, &db_after, &e.levels).is_some(), "e(1, 2) still derives q(1, 2) at level 1");
+    // The ring's rows are gone from the program's rows over the inputs after.
+    let gone = p.eval(&after).unwrap();
+    assert!(gone.rows["q"].iter().all(|r| r[0] != 0), "nothing reaches from 0");
+}
+
+/// The oracle refuses a negation inside its own cycle.
+#[test]
+fn the_oracle_refuses_a_negation_in_a_cycle() {
+    let p = parse("p(x) :- g(x), !q(x, x).\nq(x, x) :- p(x).\n").unwrap();
+    assert!(p.eval(&db(&[("g", &[&[1]])])).unwrap_err().contains("negation"));
+}
+
+/// A program's text is the engine's input and the oracle's: printed and parsed, it is the same program.
+#[test]
+fn a_programs_text_parses_back() {
+    for seed in 0..32 {
+        let p = super::draw::program(&mut Rng::new(seed), super::draw::Features::of(7));
+        assert_eq!(parse(&p.to_string()).unwrap(), p, "{p}");
+    }
+}
+
+/// C14: what the engine cannot run is refused by name, at lowering: a head `_`, a head variable no atom binds, a
+/// comparison of a variable nothing binds.
+#[test]
+fn r0_refusals_are_named() {
+    for text in ["p(_) :- e(x, y).", "p(z) :- e(x, y).", "p(x) :- e(x, y), z < 3."] {
+        let (mut bench, atoms) = bench();
+        let e = super::op(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: lowered"));
+        assert!(e.contains("refused") && e.contains("rule"), "{text}: {e}");
+    }
+}
+
+fn bench() -> (Bench, Atoms) {
+    let mut bench = Bench::new().unwrap();
+    let atoms = Atoms::new(&mut bench.dir);
+    (bench, atoms)
+}
+
+fn r0_over(text: &str) {
+    for seed in 0..4 {
+        let (mut bench, atoms) = bench();
+        program_case(&mut bench, atoms, text, seed).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// R0: J3's rules through the ladder.
+#[test]
+fn r0_j3s_rules_keep_every_invariant() {
+    r0_over(R0_PROGRAMS[0]);
+}
+
+/// R0: J4's negations through the ladder.
+#[test]
+fn r0_j4s_negations_keep_every_invariant() {
+    r0_over(R0_PROGRAMS[1]);
+}
+
+/// `keyed`: a join reached by keys from every seed, or not.
+#[test]
+fn keyed_programs_reach_every_atom_by_a_key() {
+    let keyed = |t: &str| parse(t).unwrap().keyed();
+    assert!(keyed("q(x, z) :- e(x, y), e(y, z)."));
+    assert!(keyed("p(x) :- e(x, 0), f(0, z)."), "a constant is a key");
+    assert!(!keyed("q(3, v) :- g(3), e(_, v)."), "from g(3), e is read whole");
+    assert!(!keyed("p(x) :- e(x, y), f(z, _)."));
+    assert!(keyed("p(x) :- e(x, y), !f(y, _)."), "a negation is no join");
+    assert!(!keyed("p(x) :- e(x, y), !g(4)."), "g(4)'s change flips every derivation");
+    assert!(!keyed("q(y, x) :- f(_, y), e(x, 0), !e(x, x)."), "from e(x, x)'s change, f comes first, unkeyed");
+    assert!(keyed("q(y, x) :- e(x, 0), f(x, y), !e(x, x)."));
+}
+
+/// The checkers catch a wrong engine: a join on the wrong column, a lost filter, a lost negation, a count of one.
+#[test]
+fn the_checkers_catch_a_wrong_engine() {
+    let wrong = [
+        ("q(x, z) :- e(x, y), e(y, z).", "q(x, z) :- e(y, x), e(y, z)."),
+        ("r(x, t) :- e(x, y), f(y, t), t != 3.", "r(x, t) :- e(x, y), f(y, t)."),
+        ("q(x, y) :- e(x, y), !f(y, _).", "q(x, y) :- e(x, y)."),
+        ("p(x) :- e(x, y).", "p(x) :- e(x, x)."),
+    ];
+    for (right, engine) in wrong {
+        let (mut bench, atoms) = bench();
+        let (c, _) = chain(&mut Rng::new(3), 6);
+        let b = laws_against(&mut bench, atoms, &parse(engine).unwrap(), &parse(right).unwrap(), &c, 2).expect_err(engine);
+        assert_eq!(b.id, "C1", "{engine}: {}", b.what);
+    }
+}
+
+/// Rung `rung`'s grid over `seeds` seeds, or `RERAIL_LADDER_SEEDS` (a sweep's, run by hand).
+fn grid(rung: u32, seeds: u64) {
+    let seeds = std::env::var("RERAIL_LADDER_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(seeds);
+    let (mut failed, mut compared, mut k) = (Vec::new(), 0, (0.0, 0, 0));
+    for seed in 0..seeds {
+        let (mut bench, atoms) = bench();
+        match grid_case(&mut bench, atoms, rung, seed) {
+            Ok((c, ck, n)) => {
+                compared += u64::from(c);
+                if ck / n as f64 > k.0 {
+                    k = (ck / n as f64, n, seed);
+                }
+            }
+            Err(e) => failed.push(e),
+        }
+    }
+    eprintln!("R{rung}: C8 compared {compared} of {seeds} cases; k {:.2} for each atom at most (seed {}, {} atoms)", k.0, k.2, k.1);
+    assert!(failed.is_empty(), "{} of {seeds} cases broke:\n\n{}", failed.len(), failed.join("\n\n"));
+    // C8 must have compared work in one case in eight at least, or it says little of the rung.
+    assert!(8 * compared >= seeds, "C8 compared {compared} of {seeds} cases");
+}
+
+/// R1's grid: one atom (projection, constants, wildcards, a repeated variable, a constant in the head).
+#[test]
+fn r1_grid() {
+    grid(1, 16);
+}
+
+/// R2's grid: two atoms (a key, two keys, none).
+#[test]
+fn r2_grid() {
+    grid(2, 16);
+}
+
+/// R3's grid: comparisons and fully bound atoms.
+#[test]
+fn r3_grid() {
+    grid(3, 16);
+}
+
+/// R4's grid: bodies of up to four atoms, self-joins.
+#[test]
+fn r4_grid() {
+    grid(4, 16);
+}
+
+/// R5's grid: several rules of one head.
+#[test]
+fn r5_grid() {
+    grid(5, 16);
+}
+
+/// R6's grid: heads read by later rules, the strata in order (Δphase).
+#[test]
+fn r6_grid() {
+    grid(6, 16);
+}
+
+/// R6: an edit that changes stratum 0 and cancels in stratum 1, so stratum 2 is cut off (no work); a counted head read
+/// by a set head.
+#[test]
+fn r6_a_change_that_cancels_cuts_the_next_stratum_off() {
+    let prog = parse(super::check::R6_PROGRAM).unwrap();
+    // e(1, 2) added beside e(1, 1): q changes, r does not, so s's stratum reads only identities.
+    let chain = vec![
+        vec![vec![(vec![1, 1], 1)], Vec::new(), Vec::new(), Vec::new()],
+        vec![vec![(vec![1, 2], 1)], Vec::new(), Vec::new(), Vec::new()],
+        vec![vec![(vec![1, 1], -1)], Vec::new(), Vec::new(), Vec::new()],
+    ];
+    let (mut bench, atoms) = bench();
+    let steps = super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+    // Strata: q (0); r and p (1); s (2). Step 1 (e(1, 2) added) changes q, not r: s's stratum does no work (its
+    // launches find r's change empty on the device: the host reads no word to skip them, AD-004).
+    let rows = |w: &crate::contract::Work| w.rows_read + w.probes + w.rows_written;
+    assert_eq!(steps.len(), 3);
+    assert!(rows(&steps[1][0].0) > 0 && rows(&steps[1][1].0) > 0, "q's and r's strata work");
+    assert_eq!(rows(&steps[1][2].0), 0, "s's stratum is cut off: {:?}", steps[1][2].0);
+    assert!(rows(&steps[2][2].0) > 0, "e(1, 1) gone: r loses (1, 1), so s's stratum works");
+}
+
+/// R6's program over random chains, every checker.
+#[test]
+fn r6_three_strata_keep_every_invariant() {
+    r0_over(super::check::R6_PROGRAM);
+}
+
+/// R7's grid: negations.
+#[test]
+fn r7_grid() {
+    grid(7, 16);
+}
+
+use super::check::R8_PROGRAM as CLOSURE;
+
+/// A chain over `e` alone: each step's rows added.
+fn e_adds(steps: &[Vec<(i64, i64)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        step[0] = rows.iter().map(|&(a, b)| (vec![a, b], 1)).collect();
+        step
+    }).collect()
+}
+
+/// R8: a closure over a 40-edge path, from ∅: 40 rounds, past one batch of 32 (the host reads one word after each), its
+/// levels the oracle's cold levels (C13), every row's level a derivation from below; then an edge more.
+#[test]
+fn r8_a_closure_over_a_40_edge_chain() {
+    let prog = parse(CLOSURE).unwrap();
+    let chain = e_adds(&[(0..40).map(|i| (i, i + 1)).collect(), vec![(40, 41)]]);
+    let (mut bench, atoms) = bench();
+    let steps = super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+    assert_eq!(steps.len(), 2);
+    // C11: no turn launched past the fixpoint. On the CPU a turn of the rounds' loop (UglyCL's, the wave's program) reads
+    // its guard and its park's word, the run its words once at its end: the first edit's 40 rounds, the second's 2.
+    let st = super::staged::<true>(&mut bench, atoms, &prog).unwrap();
+    let wide: crate::contract::Chain = chain.iter().map(|s| s.iter().cloned().chain(std::iter::repeat_n(Vec::new(), super::OUTPUTS.len())).collect()).collect();
+    let (ins, heads) = crate::contract::inputs_of(&mut bench, &super::staged_shapes::<true>(), &wide).unwrap();
+    let mut inst = crate::contract::Instance::new(&st.waves[0], &mut bench.dir).unwrap();
+    let mut reads = Vec::new();
+    for k in 0..chain.len() {
+        let ports: Vec<crate::contract::InPort<'_>> = st.wires[0].iter().map(|w| match *w {
+            crate::contract::Wire::Input(p) => (&ins[p], heads[k][p], heads[k + 1][p]),
+            _ => unreachable!("one stratum"),
+        }).collect();
+        let before = bench.dir.range_reads();
+        inst.step(&st.waves[0], &mut bench.cx(), &ports, &[], None).unwrap();
+        let after = bench.dir.range_reads();
+        reads.push(after.iter().map(|&(op, n)| (op, n - before.iter().find(|b| b.0 == op).map_or(0, |b| b.1))).filter(|r| r.1 > 0).collect::<Vec<_>>());
+    }
+    // An attempt reads its runs' counters once (AD-004's room check); one that stops for room (Δfix's FIX_STOP) runs
+    // again. Each attempt reads the candidates' header once, after its run; its control words twice a turn and once at
+    // its end, its turns its rounds and one.
+    let of = |k: usize, op: &str| reads[k].iter().find(|r| r.0 == op).map_or(0, |r| r.1);
+    let attempts = |k: usize| of(k, "a runs block's counters") / of(1, "a runs block's counters");
+    assert_eq!(attempts(1), 1, "{reads:?}");
+    assert_eq!(of(1, "a wave's candidates"), 1, "one word after the run: {reads:?}");
+    assert_eq!(of(0, "a wave's candidates"), attempts(0), "one word an attempt: {reads:?}");
+    assert_eq!(of(1, "a program's control words"), 2 * 3 + 1, "2 rounds, 3 turns: {reads:?}");
+    assert!(of(0, "a program's control words") <= attempts(0) * (2 * 41 + 1), "40 rounds at most, 41 turns: {reads:?}");
+}
+
+/// R8: the recursion depth limit. Reach from 0 over a path of 1,030 edges takes a round an edge; past
+/// `MAX_ROUNDS` (1,024) the gate refuses the run by name (`WHY_DEPTH`), on the device, after its last round.
+#[test]
+fn r8_a_recursion_past_the_depth_limit_is_refused() {
+    let prog = parse("p(y) :- e(0, y).\np(y) :- p(x), e(x, y).").unwrap();
+    let chain = e_adds(&[(0..1030).map(|i| (i, i + 1)).collect()]);
+    let (mut bench, atoms) = bench();
+    let b = super::check::strata_run(&mut bench, atoms, &prog, &chain).expect_err("a run past the depth limit");
+    assert!(b.what.contains(rerail_delta_twins::wave::WHY[rerail_delta_twins::wave::WHY_DEPTH as usize]), "{}: {}", b.id, b.what);
+}
+
+/// R8: an edge that joins two closed parts: every row from the first part's nodes to the second's comes at once, each
+/// levelled by the derivation that made it (C13: a witness from below).
+#[test]
+fn r8_an_edge_joining_two_closed_parts() {
+    let prog = parse(CLOSURE).unwrap();
+    let chain = e_adds(&[(0..5).map(|i| (i, i + 1)).chain((10..15).map(|i| (i, i + 1))).collect(), vec![(5, 10)], vec![(15, 0)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R8: the closure over random chains that only add, every checker.
+#[test]
+fn r8_a_closure_keeps_every_invariant() {
+    for seed in 0..4 {
+        let prog = parse(CLOSURE).unwrap();
+        let mut rng = Rng::new(seed);
+        let (chain, kinds) = super::draw::adding(&mut rng, 8);
+        let (edits, _) = super::draw::adding(&mut rng, 5);
+        let (mut bench, atoms) = bench();
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+    }
+}
+
+/// R8: what the rounds cannot run is refused by name at lowering: a rule that negates its recursive part (not
+/// stratified).
+#[test]
+fn r8_refusals_are_named() {
+    for (text, why) in [("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part")] {
+        let (mut bench, atoms) = bench();
+        let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
+        assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
+    }
+}
+
+/// R8's grid: a linear recursion, its edits only adding.
+#[test]
+fn r8_grid() {
+    grid(8, 16);
+}
+
+/// A chain over `e` alone: each step's rows, each with its diff (+1 added, −1 gone).
+fn e_edits(steps: &[Vec<(i64, i64, i32)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        step[0] = rows.iter().map(|&(a, b, d)| (vec![a, b], d)).collect();
+        step
+    }).collect()
+}
+
+/// `chain` run as strata against the oracle at every state, C13 among the checks.
+fn run_closure(chain: &crate::contract::Chain) {
+    let prog = parse(CLOSURE).unwrap();
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R9: the ring (0364's reason for levels). 0 → 1, and 1 → … → 6 → 1. Removing e(0, 1) takes every q(0, _): each
+/// has a derivation only through the ring, from rows of its own level or above. A recheck alone would keep all six.
+#[test]
+fn r9_the_ring() {
+    let ring: Vec<(i64, i64, i32)> = std::iter::once((0, 1, 1)).chain((1..6).map(|i| (i, i + 1, 1))).chain([(6, 1, 1)]).collect();
+    run_closure(&e_edits(&[ring, vec![(0, 1, -1)], vec![(0, 1, 1)]]));
+}
+
+/// R9: a deep cut. A 20-edge path, its middle edge removed (every row across the cut goes, a level a round), then
+/// added back (each comes back, levelled again).
+#[test]
+fn r9_a_deep_cut_and_its_undo() {
+    let path: Vec<(i64, i64, i32)> = (0..20).map(|i| (i, i + 1, 1)).collect();
+    run_closure(&e_edits(&[path, vec![(10, 11, -1)], vec![(10, 11, 1)]]));
+}
+
+/// R9: a diamond. 0 → 1 → 3 and 0 → 2 → 3, then 3 → 4 → 5. One path's cut leaves the other's rows (q(0, 3) is
+/// derived again from below); the second cut takes q(0, 3) and what it reached.
+#[test]
+fn r9_a_diamond() {
+    let diamond = vec![(0, 1, 1), (0, 2, 1), (1, 3, 1), (2, 3, 1), (3, 4, 1), (4, 5, 1)];
+    run_closure(&e_edits(&[diamond, vec![(1, 3, -1)], vec![(2, 3, -1)], vec![(1, 3, 1), (2, 3, 1)]]));
+}
+
+/// R9: a removal and an add in one step: a node's way in moves (its rows gone for now come back at their new levels).
+#[test]
+fn r9_a_way_in_moves() {
+    let path: Vec<(i64, i64, i32)> = (0..8).map(|i| (i, i + 1, 1)).chain([(20, 21, 1)]).collect();
+    run_closure(&e_edits(&[path, vec![(3, 4, -1), (21, 4, 1)], vec![(0, 20, 1)]]));
+}
+
+/// R9: the closure over random chains that add and remove, every checker.
+#[test]
+fn r9_a_closure_keeps_every_invariant() {
+    for seed in 0..4 {
+        let prog = parse(CLOSURE).unwrap();
+        let mut rng = Rng::new(seed);
+        let (chain, kinds) = super::draw::chain(&mut rng, 8);
+        let (edits, _) = super::draw::chain(&mut rng, 5);
+        let (mut bench, atoms) = bench();
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+    }
+}
+
+/// R9's grid: a linear recursion, with negation over the strata below, its edits adding and removing.
+#[test]
+fn r9_grid() {
+    grid(9, 16);
+}
+
+
+/// Chains over `e` and `f`: each step's rows, each with its relation (0 `e`, 1 `f`) and diff.
+fn ef_edits(steps: &[Vec<(usize, i64, i64, i32)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        for &(k, a, b, d) in rows {
+            step[k].push((vec![a, b], d));
+        }
+        step
+    }).collect()
+}
+
+/// R10: mutual recursion: a ring through both relations, cut and restored.
+#[test]
+fn r10_mutual_recursion() {
+    let prog = parse(super::check::R10_PROGRAMS[0]).unwrap();
+    let start: Vec<(usize, i64, i64, i32)> = vec![(0, 0, 1, 1), (1, 1, 2, 1), (0, 2, 3, 1), (1, 3, 4, 1), (0, 4, 1, 1), (0, 9, 2, 1)];
+    let chain = ef_edits(&[start, vec![(0, 0, 1, -1)], vec![(1, 3, 4, -1), (0, 0, 1, 1)], vec![(1, 3, 4, 1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+
+/// R10: the non-linear closure over a path, cut in its middle, a way round added, and the cut undone.
+#[test]
+fn r10_non_linear_recursion() {
+    let prog = parse(super::check::R10_PROGRAMS[1]).unwrap();
+    let path: Vec<(i64, i64, i32)> = (0..9).map(|i| (i, i + 1, 1)).collect();
+    let chain = e_edits(&[path, vec![(4, 5, -1)], vec![(2, 7, 1)], vec![(4, 5, 1), (8, 0, 1)], vec![(2, 7, -1), (1, 2, -1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R10: other support. `0 → 1 → 2` and `0 → 2`: `q(0, 2)` is level 1 by its edge. The edge removed, `q(0, 2)` goes
+/// for now and comes back at level 2, from `q(0, 1)` and `q(1, 2)`; then the edge back, and it is level 1 again.
+#[test]
+fn r10_other_support() {
+    let prog = parse(super::check::R10_PROGRAMS[1]).unwrap();
+    let chain = e_edits(&[vec![(0, 1, 1), (1, 2, 1), (0, 2, 1), (2, 3, 1)], vec![(0, 2, -1)], vec![(0, 2, 1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R10: a row back at its old level. `0 → 1 → 3`: `q(0, 3)` is level 2. One step removes `1 → 3` and adds `0 → 2 → 3`:
+/// `q(0, 3)` goes for now and comes back at level 2, so its change cancels at commit, while `q(1, 3)` goes.
+#[test]
+fn r10_a_row_back_at_its_old_level() {
+    let prog = parse(super::check::R10_PROGRAMS[1]).unwrap();
+    let chain = e_edits(&[vec![(0, 1, 1), (1, 3, 1), (3, 4, 1)], vec![(1, 3, -1), (0, 2, 1), (2, 3, 1)], vec![(1, 3, 1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R10's grid: mutual and non-linear recursion, with negation over the strata below, its edits adding and removing.
+#[test]
+fn r10_grid() {
+    grid(10, 16);
+}
+
+/// Chains over any inputs: each step's rows, each with its input (`INPUTS`' place), its columns and its diff.
+fn edits(steps: &[Vec<(usize, Vec<i64>, i32)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        for (k, r, d) in rows {
+            step[*k].push((r.clone(), *d));
+        }
+        step
+    }).collect()
+}
+
+/// R11: an edit below the part flips a negation inside it. A path `0 → … → 5`; `g(2)` added makes `p(2)`, so every
+/// `q(_, 2)` and every row through 2 goes (and `r`'s counts and `s`'s negation follow); `g(2)` gone again brings them
+/// back; then `g(4)` comes as `g(7)` goes.
+#[test]
+fn r11_an_edit_below_flips_a_negation() {
+    let prog = parse(super::check::R11_PROGRAM).unwrap();
+    let (e, g) = (0, 2);
+    let path: Vec<(usize, Vec<i64>, i32)> = (0..5).map(|i| (e, vec![i, i + 1], 1)).chain([(e, vec![3, 1], 1), (g, vec![7], 1)]).collect();
+    let chain = edits(&[path, vec![(g, vec![2], 1)], vec![(g, vec![2], -1)], vec![(g, vec![4], 1), (g, vec![7], -1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R11: recursion through negation is refused by the lowering, by name: a rule that negates its own head, and one
+/// that negates a head whose rules read its own.
+#[test]
+fn r11_recursion_through_negation_is_refused() {
+    for text in ["q(x, y) :- e(x, y), !q(y, x).", "q(x, y) :- e(x, y), !r(x, y).\nr(x, y) :- q(x, y), f(x, y)."] {
+        let (mut bench, atoms) = bench();
+        let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
+        assert!(e.contains("chains refused") && e.contains("negation of its own recursive part"), "{text}: {e}");
+    }
+}
+
+/// R11's grid: a recursive part over a negated lower stratum, read above it counted or negated.
+#[test]
+fn r11_grid() {
+    grid(11, 16);
+}
+
+/// R12's documents: `n` of them in pairs, document `d` holding `e(d, 10 + d)`, `e(d, d ^ 1)` (an edge to its pair's
+/// document), `f(d, 10 + d)` and `g(d)`: a pair's rows reach each other's, no other pair's.
+fn documents(n: i64) -> Vec<(usize, Vec<i64>, i32)> {
+    (0..n).flat_map(|d| [(0, vec![d, 10 + d], 1), (0, vec![d, d ^ 1], 1), (1, vec![d, 10 + d], 1), (2, vec![d], 1)]).collect()
+}
+
+/// R12, L7 (partition work): one document of many edited. Document 0's rows change (`e(0, 10)` gone, `e(0, 12)`
+/// added); each stage's work for the edit is the same over 4 documents as over 8: the pairs it leaves alone cost
+/// nothing.
+#[test]
+fn r12_one_document_of_many_edited() {
+    let prog = parse(super::check::R12_PROGRAM).unwrap();
+    let edit = vec![(0, vec![0, 10], -1), (0, vec![0, 12], 1)];
+    let work = |n: i64| {
+        let (mut bench, atoms) = bench();
+        let w = super::check::strata_run(&mut bench, atoms, &prog, &edits(&[documents(n), edit.clone()])).unwrap_or_else(|b| panic!("{n} documents: {} broken: {}", b.id, b.what));
+        w[1].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1)).collect::<Vec<_>>()
+    };
+    assert_eq!(work(4), work(8), "L7: an edit of one document costs work with the documents it leaves alone");
+}
+
+/// R12, D5: a document gone. Every row of document 1 leaves every input; each head's rows from it alone go (C1 at every
+/// state: none is left), those another document also derives stay; then it comes back.
+#[test]
+fn r12_a_document_gone() {
+    let prog = parse(super::check::R12_PROGRAM).unwrap();
+    let start = documents(4);
+    let gone: Vec<(usize, Vec<i64>, i32)> = start.iter().filter(|(_, r, _)| r[0] == 1).map(|(k, r, _)| (*k, r.clone(), -1)).collect();
+    let back: Vec<(usize, Vec<i64>, i32)> = gone.iter().map(|(k, r, _)| (*k, r.clone(), 1)).collect();
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &edits(&[start, gone, back])).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R12: a cross-file row whose support moves from one document to another. `p(5)` is derived from `e(1, 5)`; one step
+/// removes it and adds `e(2, 5)`: `p(5)` stays (its change cancels), while `q` and `r` move with the edge.
+#[test]
+fn r12_support_moves_between_documents() {
+    let prog = parse(super::check::R12_PROGRAM).unwrap();
+    let mut start = documents(3);
+    start.push((0, vec![1, 5], 1));
+    let moved = vec![(0, vec![1, 5], -1), (0, vec![2, 5], 1)];
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &edits(&[start, moved.clone(), moved.iter().map(|(k, r, d)| (*k, r.clone(), -d)).collect()])).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R12's grid: every feature to R11, its edits of documents too: one edited, one gone, a row moved between two.
+#[test]
+fn r12_grid() {
+    grid(12, 16);
+}

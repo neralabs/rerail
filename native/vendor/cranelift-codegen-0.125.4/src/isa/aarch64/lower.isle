@@ -1533,6 +1533,16 @@
 (rule 3 (lower (has_type $I128 (bxor x (bnot y)))) (i128_alu_bitop (ALUOp.EorNot) $I64 x y))
 (rule 4 (lower (has_type $I128 (bxor (bnot y) x))) (i128_alu_bitop (ALUOp.EorNot) $I64 x y))
 
+;;;; Rules for `ishl_lanes`, `ushr_lanes`, `sshr_lanes` (rerail's patch) ;;;;;;;;;;;;;;
+;; `ushl`/`sshl` shift each lane by its amount's lane, left for a positive amount, right for a negative one.
+
+(rule (lower (has_type (ty_vec128 ty) (ishl_lanes x y)))
+      (ushl x y (vector_size ty)))
+(rule (lower (has_type (ty_vec128 ty) (ushr_lanes x y)))
+      (ushl x (neg y (vector_size ty)) (vector_size ty)))
+(rule (lower (has_type (ty_vec128 ty) (sshr_lanes x y)))
+      (sshl x (neg y (vector_size ty)) (vector_size ty)))
+
 ;;;; Rules for `ishl` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Shift for i8/i16/i32.
@@ -2903,6 +2913,11 @@
                          val @ (value_type (ty_scalar_float _))
                          (u8_from_uimm8 lane)))
       (mov_vec_elem vec val lane 0 (vector_size vty)))
+
+;;; Rules for `load_lane` (rerail's patch) ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(rule (lower (load_lane vec @ (value_type vty) addr (u8_from_uimm8 lane)))
+      (ld1_lane vec addr lane (vector_size vty)))
 
 ;;; Rules for `stack_addr` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

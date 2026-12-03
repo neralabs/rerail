@@ -8,6 +8,12 @@
 //! at most one more, whatever its roll-up (the geometric one keeps far fewer: each layer at most half the one below it,
 //! O(log n) of them); a chain past the bound is refused when its state is made (the bounds axis's "refuse"). Nothing
 //! here allocates, so nothing reads a trace's rows into a structure of its own.
+//!
+//! A chain's newest members may be deltas (AD-004, `Delta`): runs blocks as their writers left them, above every
+//! layer, each naming the member below it. A delta's ids continue the member below; its pair `k` is a row when it is
+//! its value's first and its value's net is positive, and it kills a row below whose value's net in it is negative.
+//! Nothing in a delta lies in order: a probe scans it, its kills come in its pairs' order (after the layers', which are
+//! ascending), and a scan gives its rows after the layers' merge.
 
 use crate::block::{BODY_AT, Id, Ref, refs};
 use crate::col::Dec;
@@ -15,7 +21,7 @@ use crate::hash::key_hash;
 use crate::ids::{ColumnIndex, RowId, WordIndex};
 use crate::layer::{Layer, partition_point};
 use crate::relation::Relation;
-use crate::runs::MAX_COLS;
+use crate::runs::{MAX_COLS, Runs};
 use crate::table::Reach;
 use core::cmp::Ordering;
 use core::fmt;
@@ -49,6 +55,132 @@ pub struct ColStats {
     pub sq: u64,
 }
 
+/// A delta on a chain (AD-004): a runs block as its writers left it, read in place by its value index, its ids from
+/// `start` (the end of the member below it).
+#[derive(Clone, Copy)]
+pub struct Delta<'a> {
+    pub runs: Runs<'a>,
+    pub start: u32,
+}
+
+impl<'a> Delta<'a> {
+    /// The member below it: its reference table's first entry.
+    pub fn below(&self) -> Option<Id> {
+        refs(self.runs.bytes()).and_then(|r| r.first()).map(|r| r.id)
+    }
+
+    pub fn n(&self) -> usize {
+        self.runs.len()
+    }
+
+    pub fn end(&self) -> u32 {
+        self.start + self.n() as u32
+    }
+
+    /// Own id `id`'s value in column `c`.
+    pub fn get(&self, id: u32, c: usize) -> i64 {
+        self.runs.get((id - self.start) as usize, c)
+    }
+
+    /// Whether own id `id` is a row: its value's first pair, the value's net positive.
+    pub fn alive(&self, id: u32) -> bool {
+        let k = (id - self.start) as usize;
+        self.runs.first(k) && self.runs.net(k) > 0
+    }
+
+    /// The net in it of the row `get` gives (0: no pair holds it).
+    pub fn net_of(&self, get: impl Fn(usize) -> i64) -> i32 {
+        let a = self.runs.head.shape.arity();
+        self.runs.net_of(crate::hash::row_digest((0..a).map(&get)), get)
+    }
+}
+
+/// A chain's member: a layer, or a delta (AD-004).
+#[derive(Clone, Copy)]
+pub enum Member<'a> {
+    Layer(Layer<'a>),
+    Delta(Delta<'a>),
+}
+
+impl<'a> Member<'a> {
+    pub fn start(&self) -> u32 {
+        match self {
+            Member::Layer(l) => l.start(),
+            Member::Delta(d) => d.start,
+        }
+    }
+
+    pub fn end(&self) -> u32 {
+        match self {
+            Member::Layer(l) => l.end(),
+            Member::Delta(d) => d.end(),
+        }
+    }
+
+    pub fn n(&self) -> usize {
+        (self.end() - self.start()) as usize
+    }
+
+    /// The member below it.
+    pub fn below(&self) -> Option<Id> {
+        match self {
+            Member::Layer(l) => l.below().map(|(b, _)| b),
+            Member::Delta(d) => d.below(),
+        }
+    }
+
+    /// Its block's bytes.
+    pub fn bytes(&self) -> &'a [u8] {
+        match self {
+            Member::Layer(l) => l.bytes,
+            Member::Delta(d) => d.runs.bytes(),
+        }
+    }
+
+    pub fn shape(&self) -> crate::runs::ShapeW {
+        match self {
+            Member::Layer(l) => l.head.shape,
+            Member::Delta(d) => d.runs.head.shape,
+        }
+    }
+
+    pub fn layer(&self) -> Option<&Layer<'a>> {
+        match self {
+            Member::Layer(l) => Some(l),
+            Member::Delta(_) => None,
+        }
+    }
+
+    /// Own row `id`'s value in column `c`.
+    pub fn get(&self, id: u32, c: usize) -> i64 {
+        match self {
+            Member::Layer(l) => l.get(id, c),
+            Member::Delta(d) => d.get(id, c),
+        }
+    }
+
+    /// Whether own id `id` is a row of it: every layer's own id is.
+    pub fn alive(&self, id: u32) -> bool {
+        match self {
+            Member::Layer(_) => true,
+            Member::Delta(d) => d.alive(id),
+        }
+    }
+
+    pub fn part_of(&self, id: u32) -> i64 {
+        self.shape().partition().map_or(0, |c| self.get(id, c))
+    }
+
+    pub fn cmp_key(&self, id: u32, cols: &[u16], key: &[i64]) -> Ordering {
+        cols.iter().zip(key).map(|(&c, &k)| self.get(id, c as usize).cmp(&k)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+    }
+
+    /// Whether it is the same member as `o`.
+    fn is(&self, o: &Member<'_>) -> bool {
+        core::ptr::eq(self.bytes().as_ptr(), o.bytes().as_ptr())
+    }
+}
+
 /// Why a chain of layers is not a state: each check `State::chain` makes once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChainError {
@@ -56,6 +188,8 @@ pub enum ChainError {
     Unreachable(Id),
     /// The block is not a committed layer.
     NotALayer(Id, &'static str),
+    /// A layer lies above a delta (AD-004: deltas are a chain's newest members).
+    LayerOnDelta(Id),
     /// Its relation is not where the layer above refers.
     Misplaced(Id),
     Arity { id: Id, has: usize, want: usize },
@@ -70,6 +204,7 @@ impl fmt::Display for ChainError {
         match *self {
             ChainError::Unreachable(id) => write!(f, "layer #{id} is not reachable from the launch"),
             ChainError::NotALayer(id, e) => write!(f, "block #{id}: {e}"),
+            ChainError::LayerOnDelta(id) => write!(f, "layer #{id} lies above a delta"),
             ChainError::Misplaced(id) => write!(f, "layer #{id}'s relation is not where the layer above refers"),
             ChainError::Arity { id, has, want } => write!(f, "layer #{id} has {has} columns, not {want}"),
             ChainError::Unreferenced { id, below } => write!(f, "layer #{id} continues #{below} and does not refer to it"),
@@ -108,12 +243,25 @@ impl<'a> State<'a> {
     /// referred to by it (O§2: a reference is a block id and an offset, the layer's header); at most `MAX_LAYERS`.
     pub fn chain(reach: &'a dyn Reach, head: Option<Id>, arity: usize) -> Result<State<'a>, ChainError> {
         let s = State { reach, head, arity: arity as u32, part: None, reads: reach.reads() };
-        let (mut at, mut depth) = (head.map(|h| (h, None)), 0usize);
+        let (mut at, mut depth, mut layers) = (head.map(|h| (h, None)), 0usize, false);
         while let Some((id, off)) = at {
             depth += 1;
             if depth > MAX_LAYERS {
                 return Err(ChainError::TooDeep);
             }
+            let b = s.reach.block(id).ok_or(ChainError::Unreachable(id))?;
+            if let Some(runs) = Runs::of(b) {
+                if layers {
+                    return Err(ChainError::LayerOnDelta(id));
+                }
+                let d = Delta { runs, start: 0 };
+                if runs.head.shape.arity() != arity {
+                    return Err(ChainError::Arity { id, has: runs.head.shape.arity(), want: arity });
+                }
+                at = d.below().map(|b| (b, None));
+                continue;
+            }
+            layers = true;
             let l = s.try_layer(id)?;
             if off.is_some_and(|o: usize| o != l.head.rows as usize) {
                 return Err(ChainError::Misplaced(id));
@@ -122,7 +270,7 @@ impl<'a> State<'a> {
                 return Err(ChainError::Arity { id, has: l.head.shape.arity(), want: arity });
             }
             if let Some((b, _)) = l.below()
-                && !refs(l.bytes).contains(&Ref { id: b, at: BODY_AT as u32 })
+                && !refs(l.bytes).is_some_and(|r| r.contains(&Ref { id: b, at: BODY_AT as u32 }))
             {
                 return Err(ChainError::Unreferenced { id, below: b });
             }
@@ -188,31 +336,86 @@ impl<'a> State<'a> {
         self.try_layer(id).expect("a chain's layers were checked when it was made")
     }
 
-    /// Its layers, newest first, with their block ids.
-    pub fn layers(&self) -> impl Iterator<Item = (Id, Layer<'a>)> + use<'a> {
+    /// Member `id` as its block says, a delta's start not yet known (0).
+    fn raw(&self, id: Id) -> Member<'a> {
+        let b = self.reach.block(id).expect("a chain's members were checked when it was made");
+        match Runs::of(b) {
+            Some(runs) => Member::Delta(Delta { runs, start: 0 }),
+            None => Member::Layer(self.layer(id)),
+        }
+    }
+
+    /// Its members, newest first, with their block ids: each delta's start the end of the member below it.
+    pub fn members(&self) -> impl Iterator<Item = (Id, Member<'a>)> + use<'a> {
         let s = *self;
         let mut id = s.head;
+        let mut end = s.end();
         core::iter::from_fn(move || {
             let i = id?;
-            let l = s.layer(i);
-            id = l.below().map(|(b, _)| b);
-            Some((i, l))
+            let mut m = s.raw(i);
+            if let Member::Delta(d) = &mut m {
+                d.start = end - d.n() as u32;
+            }
+            end = m.start();
+            id = m.below();
+            Some((i, m))
         })
     }
 
-    /// Its layers' block ids, newest first.
+    /// Member `id`, with its start.
+    pub fn member(&self, id: Id) -> Member<'a> {
+        self.members().find(|&(i, _)| i == id).map(|(_, m)| m).expect("a member of the chain")
+    }
+
+    /// Its layers, newest first, with their block ids: its deltas left out.
+    pub fn layers(&self) -> impl Iterator<Item = (Id, Layer<'a>)> + use<'a> {
+        self.members().filter_map(|(i, m)| m.layer().map(|l| (i, *l)))
+    }
+
+    /// Its members' block ids, newest first.
     pub fn ids(&self) -> Ids {
         let mut out = Ids { ids: [0; MAX_LAYERS], n: 0 };
-        for (id, _) in self.layers() {
+        for (id, _) in self.members() {
             out.ids[out.n] = id;
             out.n += 1;
         }
         out
     }
 
-    /// The first id past the state's: its newest layer's end (0 for the empty state).
+    /// The first id past the state's (0 for the empty state): its newest layer's end, and each delta's pairs above
+    /// it.
     pub fn end(&self) -> u32 {
-        self.head.map_or(0, |h| self.layer(h).end())
+        let (mut id, mut pairs) = (self.head, 0u32);
+        while let Some(i) = id {
+            match self.raw(i) {
+                Member::Layer(l) => return l.end() + pairs,
+                Member::Delta(d) => {
+                    pairs += d.n() as u32;
+                    id = d.below();
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Its digest as a set (the sum of its rows' digests): its newest layer's, and each delta's pairs' moves.
+    pub fn digest(&self) -> u64 {
+        let (mut id, mut sum) = (self.head, 0u64);
+        while let Some(i) = id {
+            match self.raw(i) {
+                Member::Layer(l) => return l.head.state_digest.wrapping_add(sum),
+                Member::Delta(d) => {
+                    sum = sum.wrapping_add(d.runs.digest());
+                    id = d.below();
+                }
+            }
+        }
+        sum
+    }
+
+    /// Whether member `m`'s own id `id` is in its span, and of its partition when restricted.
+    fn holds(&self, m: &Member<'a>, id: u32) -> bool {
+        self.span(m).contains(&id) && (matches!(m, Member::Layer(_)) || self.part.is_none_or(|p| m.part_of(id) == p))
     }
 
     /// The layers above the state `before` ends (all of them for `None`), newest first: `None` when `before` is not
@@ -220,7 +423,7 @@ impl<'a> State<'a> {
     pub fn above(&self, before: Option<&State<'_>>) -> Option<Ids> {
         let stop = before.and_then(|b| b.head);
         let mut out = Ids { ids: [0; MAX_LAYERS], n: 0 };
-        for (id, _) in self.layers() {
+        for (id, _) in self.members() {
             if Some(id) == stop {
                 return Some(out);
             }
@@ -230,30 +433,41 @@ impl<'a> State<'a> {
         stop.is_none().then_some(out)
     }
 
-    /// The layer holding id `id`.
-    fn locate(&self, id: u32) -> Option<Layer<'a>> {
-        self.layers().map(|(_, l)| l).find(|l| l.start() <= id && id < l.end())
+    /// The member holding id `id`.
+    fn locate(&self, id: u32) -> Option<Member<'a>> {
+        self.members().map(|(_, l)| l).find(|l| l.start() <= id && id < l.end())
     }
 
-    /// Partition `p`'s own rows of layer `l`: all of them without a restriction.
-    pub fn span(&self, l: &Layer<'a>) -> core::ops::Range<u32> {
-        match self.part {
-            None => l.start()..l.end(),
-            Some(p) => l.part_rows(p),
+    /// Partition `p`'s own rows of member `l`: all of them without a restriction; a delta's every pair (they lie in no
+    /// order: `holds` takes those of the partition).
+    pub fn span(&self, l: &Member<'a>) -> core::ops::Range<u32> {
+        match (self.part, l) {
+            (Some(p), Member::Layer(l)) => l.part_rows(p),
+            _ => l.start()..l.end(),
         }
     }
 
-    /// Whether row `id`, of layer `l`, is killed by a layer above `l`, up to this state's: a search of each one's
-    /// kills (its partition's, when restricted: a row of one is killed only by a kill of it), each step a counted read.
-    pub fn killed_above(&self, l: &Layer<'a>, id: u32) -> bool {
+    /// Whether row `id`, of member `l`, is not a row of it, or is killed by a member above `l`, up to this state's: a
+    /// layer by a search of its kills (its partition's, when restricted: a row of one is killed only by a kill of
+    /// it), each step a counted read; a delta by its value's net.
+    pub fn killed_above(&self, l: &Member<'a>, id: u32) -> bool {
+        if !l.alive(id) {
+            return true;
+        }
         let p = self.part.unwrap_or_else(|| l.part_of(id));
-        self.layers().map(|(_, k)| k).take_while(|k| !core::ptr::eq(k.rows, l.rows)).any(|k| {
-            let ks = k.part_kills(p);
-            let at = partition_point(ks.len(), |i| {
+        self.members().map(|(_, k)| k).take_while(|k| !k.is(l)).any(|k| match k {
+            Member::Layer(k) => {
+                let ks = k.part_kills(p);
+                let at = partition_point(ks.len(), |i| {
+                    self.touch(1);
+                    ks[i] < id
+                });
+                ks.get(at) == Some(&id)
+            }
+            Member::Delta(d) => {
                 self.touch(1);
-                ks[i] < id
-            });
-            ks.get(at) == Some(&id)
+                d.net_of(|c| l.get(id, c)) < 0
+            }
         })
     }
 
@@ -263,7 +477,7 @@ impl<'a> State<'a> {
     }
 
     pub fn live(&self, id: u32) -> bool {
-        self.locate(id).is_some_and(|l| self.span(&l).contains(&id) && !self.killed_above(&l, id))
+        self.locate(id).is_some_and(|l| self.holds(&l, id) && !self.killed_above(&l, id))
     }
 
     /// The live bits of word `w`: each layer's own rows in the word (its partition's, when restricted), less every
@@ -283,12 +497,26 @@ impl<'a> State<'a> {
         // restriction's alone, when restricted).
         let mut runs: [(u32, u32, i64, i64); 4] = [(0, 0, 0, 0); 4];
         let mut nruns = 0;
-        for (_, l) in self.layers() {
-            if l.end() <= first {
+        for (_, m) in self.members() {
+            if m.end() <= first {
                 break;
             }
-            let s = self.span(&l);
+            let s = self.span(&m);
             let (lo, hi) = (s.start.max(first), s.end.min(last));
+            // A delta's rows in the word: each pair a row of it, of the restriction's partition (a layer lies above no
+            // delta, so no layer kills them).
+            let l = match m {
+                Member::Layer(l) => l,
+                Member::Delta(_) => {
+                    for id in lo..hi {
+                        self.touch(1);
+                        if self.holds(&m, id) && m.alive(id) {
+                            live |= 1u64 << (id - first);
+                        }
+                    }
+                    continue;
+                }
+            };
             if lo < hi {
                 live |= if hi - lo == 64 { u64::MAX } else { ((1u64 << (hi - lo)) - 1) << (lo - first) };
                 let (a, b) = self.part.map_or_else(|| (l.part_of(lo), l.part_of(hi - 1)), |p| (p, p));
@@ -302,13 +530,32 @@ impl<'a> State<'a> {
                 nruns = (nruns + 1).min(runs.len());
             }
         }
-        // Each run's kills by the layers above its own (a layer kills only rows below it), by its partitions.
-        for (_, k) in self.layers() {
+        // Each run's kills by the layers above its own (a layer kills only rows below it), by its partitions; each live
+        // row's by the deltas above it, by its value's net.
+        for (_, k) in self.members() {
             if k.start() <= first {
                 break;
             }
-            for &(lo, hi, a, b) in runs[..nruns].iter().filter(|r| r.0 < k.start()) {
-                k.kills_within(a..=b, lo..hi, |x| killed |= 1u64 << (x - first));
+            match k {
+                Member::Layer(k) => {
+                    for &(lo, hi, a, b) in runs[..nruns].iter().filter(|r| r.0 < k.start()) {
+                        k.kills_within(a..=b, lo..hi, |x| killed |= 1u64 << (x - first));
+                    }
+                }
+                Member::Delta(d) => {
+                    let mut bits = live & !killed;
+                    while bits != 0 {
+                        let id = first + bits.trailing_zeros();
+                        bits &= bits - 1;
+                        if id < d.start {
+                            self.touch(1);
+                            let own = self.locate(id).expect("a live row's member");
+                            if d.net_of(|c| own.get(id, c)) < 0 {
+                                killed |= 1u64 << (id - first);
+                            }
+                        }
+                    }
+                }
             }
         }
         live & !killed
@@ -317,7 +564,7 @@ impl<'a> State<'a> {
     /// Its top layer's kills as one ascending run: restricted, its partition's; else when it changed one partition
     /// at most. Otherwise none (`flips_since` gives them).
     pub fn since(&self) -> Option<Since<'a>> {
-        let l = self.layer(self.head?);
+        let Member::Layer(l) = self.raw(self.head?) else { return None };
         let flips = match self.part {
             Some(p) => l.part_kills(p),
             None if l.parts.rows.len() <= 1 => l.kills(),
@@ -331,10 +578,20 @@ impl<'a> State<'a> {
     pub fn flips_since(&self, before: Option<&State<'_>>) -> Option<ChainFlips<'a>> {
         let above = self.above(before)?;
         let all = self.ids();
-        let mut f = ChainFlips { spans: [(0, 0); MAX_LAYERS], n: all.n, up: [None; MAX_LAYERS], nup: 0, last: None };
-        for (k, &id) in all.as_slice().iter().enumerate() {
-            let l = self.layer(id);
-            f.spans[k] = (l.start(), l.end());
+        let mut f = ChainFlips { spans: [(0, 0); MAX_LAYERS], n: all.n, up: [None; MAX_LAYERS], nup: 0, last: None, deltas: [None; MAX_LAYERS], nd: 0 };
+        for (k, (_, m)) in self.members().enumerate() {
+            f.spans[k] = (m.start(), m.end());
+            let l = match m {
+                Member::Layer(l) => l,
+                Member::Delta(d) => {
+                    if k < above.n {
+                        let below = State { head: d.below(), ..*self };
+                        f.deltas[f.nd] = Some(DeltaKills { d, below, k: 0 });
+                        f.nd += 1;
+                    }
+                    continue;
+                }
+            };
             if k < above.n {
                 let (kills, runs, restricted) = match self.part {
                     Some(p) => (l.part_kills(p), 1, true),
@@ -353,7 +610,7 @@ impl<'a> State<'a> {
         let above = self.above(before)?;
         let mut r = Ranges { r: [(RowId::ZERO, RowId::ZERO); MAX_LAYERS], n: 0, at: 0 };
         for &id in above.as_slice().iter().rev() {
-            let s = self.span(&self.layer(id));
+            let s = self.span(&self.member(id));
             if !s.is_empty() {
                 r.r[r.n] = (RowId::new(s.start), RowId::new(s.end));
                 r.n += 1;
@@ -366,7 +623,7 @@ impl<'a> State<'a> {
     pub fn exact_counts_since(&self, before: Option<&State<'_>>) -> Option<(usize, usize)> {
         let above = self.above(before)?;
         let [id] = above.as_slice() else { return None };
-        let l = self.layer(*id);
+        let Member::Layer(l) = self.raw(*id) else { return None };
         match self.part {
             None => Some((l.head.ngone as usize, l.head.added as usize)),
             Some(p) => Some(l.part_entry(p).map_or((0, 0), |(_, added, gone)| (gone as usize, added as usize))),
@@ -374,8 +631,7 @@ impl<'a> State<'a> {
     }
 
     pub fn partition(&self) -> Option<ColumnIndex> {
-        let l = self.layer(self.head?);
-        l.head.shape.partition().map(|c| ColumnIndex::new(c as u16))
+        self.raw(self.head?).shape().partition().map(|c| ColumnIndex::new(c as u16))
     }
 
     /// The whole state's statistics on column `c`, from its layers: the bounds of every row added (an estimate: rows
@@ -385,15 +641,29 @@ impl<'a> State<'a> {
         if self.part.is_some() {
             return None;
         }
-        let head = self.head?;
+        self.head?;
         let (mut min, mut max) = (i64::MAX, i64::MIN);
-        for (_, l) in self.layers() {
-            if let Some(s) = l.rows.stats.as_slice().get(c.get()).filter(|_| l.n() > 0) {
-                min = min.min(s.min);
-                max = max.max(s.max);
+        let mut top = None;
+        for (_, m) in self.members() {
+            match m {
+                Member::Layer(l) => {
+                    if let Some(s) = l.rows.stats.as_slice().get(c.get()).filter(|_| l.n() > 0) {
+                        min = min.min(s.min);
+                        max = max.max(s.max);
+                    }
+                    top = top.or(Some(l));
+                }
+                // A delta's: the bounds its writers kept of the rows it added (`RunsHead::bounds`).
+                Member::Delta(d) => {
+                    if let Some((lo, hi)) = d.runs.bounds(c.get()) {
+                        min = min.min(lo);
+                        max = max.max(hi);
+                    }
+                }
             }
         }
-        let r = self.layer(head).reading(c.get()).unwrap_or_default();
+        // The newest layer's sketch: a delta's rows are not in it (an estimate).
+        let r = top.and_then(|l| l.reading(c.get())).unwrap_or_default();
         Some(ColStats { min, max, rows: r.rows, ndv: r.ndv, sq: r.sq })
     }
 
@@ -417,7 +687,9 @@ impl<'a> State<'a> {
         let n = above.n;
         let mut parts: [Option<&Relation>; MAX_LAYERS] = [None; MAX_LAYERS];
         for (k, &id) in above.as_slice().iter().enumerate() {
-            parts[k] = Some(self.layer(id).parts);
+            // A delta records no partitions: the change is read from its rows (`Bistate::changed_parts`).
+            let Member::Layer(l) = self.raw(id) else { return false };
+            parts[k] = Some(l.parts);
         }
         let p = |k: usize| parts[k].expect("a layer above");
         let mut at = [0u32; MAX_LAYERS];
@@ -517,8 +789,42 @@ impl Upper<'_> {
     }
 }
 
-/// A state's recorded change over the layers above its version (`State::flips_since`): each one's kills, merged
-/// ascending, each once. The ids are read where they lie; it holds a cursor a layer above, and each layer's span.
+/// One delta above a state's version, as its kills are read: each pair that is its value's first with a negative net
+/// kills the live row of the state below it that holds the value, found by a probe on every column.
+#[derive(Clone, Copy)]
+struct DeltaKills<'a> {
+    d: Delta<'a>,
+    below: State<'a>,
+    /// Its next pair.
+    k: usize,
+}
+
+impl DeltaKills<'_> {
+    fn next(&mut self) -> Option<u32> {
+        let a = self.d.runs.head.shape.arity();
+        while self.k < self.d.n() {
+            let k = self.k;
+            self.k += 1;
+            if !self.d.runs.first(k) || self.d.runs.net(k) >= 0 {
+                continue;
+            }
+            let id = self.d.start + k as u32;
+            if self.below.part.is_some_and(|p| Member::Delta(self.d).part_of(id) != p) {
+                continue;
+            }
+            let cols: [ColumnIndex; MAX_COLS] = core::array::from_fn(|c| ColumnIndex::new(c as u16));
+            let key: [i64; MAX_COLS] = core::array::from_fn(|c| if c < a { self.d.get(id, c) } else { 0 });
+            if let Some(x) = self.below.matching(&cols[..a], &key[..a]).next() {
+                return Some(x.get());
+            }
+        }
+        None
+    }
+}
+
+/// A state's recorded change over the members above its version (`State::flips_since`): each layer's kills, merged
+/// ascending, then each delta's in its pairs' order; each once (a row killed is live nowhere above, so no two
+/// members kill it). The ids are read where they lie; it holds a cursor a member above, and each member's span.
 #[derive(Clone, Copy)]
 pub struct ChainFlips<'a> {
     spans: [(u32, u32); MAX_LAYERS],
@@ -526,6 +832,8 @@ pub struct ChainFlips<'a> {
     up: [Option<Upper<'a>>; MAX_LAYERS],
     nup: usize,
     last: Option<u32>,
+    deltas: [Option<DeltaKills<'a>>; MAX_LAYERS],
+    nd: usize,
 }
 
 impl ChainFlips<'_> {
@@ -550,7 +858,9 @@ impl Iterator for ChainFlips<'_> {
                     best = Some((id, k));
                 }
             }
-            let (id, k) = best?;
+            let Some((id, k)) = best else {
+                return self.deltas[..self.nd].iter_mut().flatten().find_map(|d| d.next()).map(RowId::new);
+            };
             self.up[k].as_mut().expect("a layer above").cur.0 += 1;
             if self.last != Some(id) {
                 self.last = Some(id);
@@ -568,7 +878,7 @@ pub struct ProbeIter<'a> {
     cs: [u16; MAX_COLS],
     k: [i64; MAX_COLS],
     n: usize,
-    inner: Option<(Layer<'a>, Candidates<'a>)>,
+    inner: Option<(Member<'a>, Candidates<'a>)>,
     layer: Option<Id>,
 }
 
@@ -578,6 +888,9 @@ enum Candidates<'a> {
     Listed(core::slice::Iter<'a, u32>),
     /// A packed layer's permutation index: positions `at` of its `perm`, each an own row from `start`.
     Perm { perm: Dec<'a>, at: core::ops::Range<usize>, start: u32 },
+    /// A delta's key index on column `c`: a bucket's values' first places, each from `start` (the next plus one, 0
+    /// at the end).
+    Keyed { runs: crate::runs::Runs<'a>, c: usize, next: u32, start: u32 },
 }
 
 impl Iterator for Candidates<'_> {
@@ -588,6 +901,11 @@ impl Iterator for Candidates<'_> {
             Candidates::Range(r) => r.next(),
             Candidates::Perm { perm, at, start } => at.next().map(|i| *start + perm.get(i) as u32),
             Candidates::Listed(s) => s.next().copied(),
+            Candidates::Keyed { runs, c, next, start } => {
+                let i = next.checked_sub(1)?;
+                *next = runs.key_next(*c, i);
+                Some(*start + i)
+            }
         }
     }
 }
@@ -602,20 +920,33 @@ impl Iterator for ProbeIter<'_> {
                 let span = self.chain.span(l);
                 for id in ids.by_ref() {
                     self.chain.touch(1);
-                    if span.contains(&id) && l.cmp_key(id, cs, ks) == Ordering::Equal && !self.chain.killed_above(l, id) {
+                    if span.contains(&id) && self.chain.holds(l, id) && l.cmp_key(id, cs, ks) == Ordering::Equal && !self.chain.killed_above(l, id) {
                         return Some(RowId::new(id));
                     }
                 }
                 self.inner = None;
             }
-            let l = self.chain.layer(self.layer?);
-            self.layer = l.below().map(|(b, _)| b);
+            let m = self.chain.member(self.layer?);
+            self.layer = m.below();
+            // A delta's pairs: its key index's bucket, on a key column (`runs::key_cols`), else a scan.
+            let l = match m {
+                Member::Layer(l) => l,
+                Member::Delta(d) => {
+                    let (c, v) = (self.cs[0] as usize, self.k[0]);
+                    let ids = match (self.n > 0).then(|| d.runs.key_first(c, v)).flatten() {
+                        Some(next) => Candidates::Keyed { runs: d.runs, c, next, start: d.start },
+                        None => Candidates::Range(self.chain.span(&m)),
+                    };
+                    self.inner = Some((m, ids));
+                    continue;
+                }
+            };
             let (cs, ks) = (&self.cs[..self.n], &self.k[..self.n]);
             if !l.may_hold(cs, ks) {
                 continue;
             }
             let chain = self.chain;
-            let ids = if let Some(r) = l.prefix_range_counted(cs, ks, chain.span(&l), &|| chain.touch(1)) {
+            let ids = if let Some(r) = l.prefix_range_counted(cs, ks, chain.span(&m), &|| chain.touch(1)) {
                 Candidates::Range(r)
             } else if let Some(p) = l.order_range(cs, ks) {
                 Candidates::Listed(p.iter())
@@ -624,9 +955,9 @@ impl Iterator for ProbeIter<'_> {
             } else if let Some(x) = l.rows.find_index(cs, l.n() as u32) {
                 Candidates::Listed(l.rows.group(x, key_hash(ks)).iter())
             } else {
-                Candidates::Range(self.chain.span(&l))
+                Candidates::Range(self.chain.span(&m))
             };
-            self.inner = Some((l, ids));
+            self.inner = Some((m, ids));
         }
     }
 }
@@ -649,12 +980,18 @@ const PAIRS: usize = MAX_LAYERS * (MAX_LAYERS - 1) / 2;
 /// partition), so whether one is killed above is a merge too: a cursor a layer above into the kills of the row's
 /// partition (`gone(part, id)`, ascending within a partition), each moving forward only, and placed again by one
 /// search when the layer's rows reach the next partition. A scan reads its rows and the kills above them once each.
+/// Then its deltas' rows, in their pairs' order (AD-004: a delta lies in no order); a layer's row killed by a delta is
+/// found by its value's net.
 pub struct Scan<'a> {
     chain: State<'a>,
     /// A cursor a layer, newest first: its handle, its next id and its end.
     heads: [Option<(Layer<'a>, u32, u32)>; MAX_LAYERS],
     n: usize,
     at: [KillCursor; PAIRS],
+    /// Its deltas, newest first, and the next id of the oldest not yet read.
+    deltas: [Option<Delta<'a>>; MAX_LAYERS],
+    nd: usize,
+    next: u32,
 }
 
 /// Pair `(k, j)`'s cursor's place, `j < k`.
@@ -664,11 +1001,29 @@ fn pair(k: usize, j: usize) -> usize {
 
 impl<'a> Scan<'a> {
     fn new(chain: &State<'a>) -> Scan<'a> {
-        let mut s = Scan { chain: *chain, heads: [None; MAX_LAYERS], n: 0, at: [KillCursor { set: false, p: 0, to: 0, at: 0 }; PAIRS] };
-        for (_, l) in chain.layers() {
-            let r = chain.span(&l);
-            s.heads[s.n] = Some((l, r.start, r.end));
-            s.n += 1;
+        let mut s = Scan {
+            chain: *chain,
+            heads: [None; MAX_LAYERS],
+            n: 0,
+            at: [KillCursor { set: false, p: 0, to: 0, at: 0 }; PAIRS],
+            deltas: [None; MAX_LAYERS],
+            nd: 0,
+            // Past the end until a delta is found: a chain of layers has no delta phase.
+            next: chain.end(),
+        };
+        for (_, m) in chain.members() {
+            match m {
+                Member::Layer(l) => {
+                    let r = chain.span(&m);
+                    s.heads[s.n] = Some((l, r.start, r.end));
+                    s.n += 1;
+                }
+                Member::Delta(d) => {
+                    s.deltas[s.nd] = Some(d);
+                    s.nd += 1;
+                    s.next = d.start;
+                }
+            }
         }
         s
     }
@@ -703,7 +1058,11 @@ impl<'a> Scan<'a> {
             }
             gone |= c.at < c.to && all[c.at as usize] == id;
         }
-        gone
+        let l = Member::Layer(self.head(k).0);
+        gone || self.deltas[..self.nd].iter().flatten().any(|d| {
+            self.chain.touch(1);
+            d.net_of(|c| l.get(id, c)) < 0
+        })
     }
 }
 
@@ -727,7 +1086,20 @@ impl Iterator for Scan<'_> {
                     None => Some(k),
                 };
             }
-            let k = best?;
+            let Some(k) = best else {
+                // The deltas' rows, oldest first: each a row of its delta, killed by none above it.
+                let end = self.chain.end();
+                while self.next < end {
+                    let id = self.next;
+                    self.next += 1;
+                    self.chain.touch(1);
+                    let m = self.chain.locate(id).expect("a delta's id");
+                    if self.chain.holds(&m, id) && !self.chain.killed_above(&m, id) {
+                        return Some(RowId::new(id));
+                    }
+                }
+                return None;
+            };
             let h = self.heads[k].as_mut().expect("a layer's cursor");
             let id = h.1;
             h.1 += 1;

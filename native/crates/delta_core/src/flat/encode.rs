@@ -66,6 +66,25 @@ pub trait Vals: Sync {
             *o = self.at(from + j);
         }
     }
+    /// The values `from..from + k` where they lie, a slice a pass reads there with nothing copied first (`view`);
+    /// `None` where they are made as they are read (`read` then).
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        let _ = (from, k);
+        None
+    }
+}
+
+/// `v`'s values from `from` on, `buf.len()` of them: where they lie (`Vals::lies`), else read into `buf`.
+#[inline]
+pub fn view<'a, V: Vals + ?Sized>(v: &'a V, from: usize, buf: &'a mut [i64]) -> &'a [i64] {
+    match v.lies(from, buf.len()) {
+        Some(x) => x,
+        None => {
+            v.read(from, buf);
+            buf
+        }
+    }
 }
 
 /// Values a pass reads at a time (`each_in`).
@@ -74,12 +93,21 @@ pub const CHUNK: usize = 256;
 /// `v`'s values at `r`, in order, read a chunk at a time (`Vals::read`): `f(i, value)` each.
 #[inline]
 pub fn each_in<V: Vals + ?Sized>(v: &V, r: Range<usize>, mut f: impl FnMut(usize, i64)) {
+    // A few values read through a buffer of a few: each call clears its buffer, and a chunk's is 2 KB.
+    const FEW: usize = 32;
+    if r.len() <= FEW {
+        let mut buf = [0i64; FEW];
+        let b = view(v, r.start, &mut buf[..r.len()]);
+        for (j, &x) in b.iter().enumerate() {
+            f(r.start + j, x);
+        }
+        return;
+    }
     let mut buf = [0i64; CHUNK];
     let mut i = r.start;
     while i < r.end {
         let k = (r.end - i).min(CHUNK);
-        v.read(i, &mut buf[..k]);
-        for (j, &x) in buf[..k].iter().enumerate() {
+        for (j, &x) in view(v, i, &mut buf[..k]).iter().enumerate() {
             f(i + j, x);
         }
         i += k;
@@ -97,8 +125,12 @@ impl Vals for [i64] {
     }
     #[inline]
     fn read(&self, from: usize, out: &mut [i64]) {
-        // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+        // A pass's chunk of values into its registers' buffer.
         out.copy_from_slice(&self[from..from + out.len()]);
+    }
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        Some(&self[from..from + k])
     }
 }
 
@@ -114,8 +146,12 @@ impl<T: core::ops::Deref<Target = [i64]> + Sync> Vals for T {
     }
     #[inline]
     fn read(&self, from: usize, out: &mut [i64]) {
-        // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+        // A pass's chunk of values into its registers' buffer.
         out.copy_from_slice(&(**self)[from..from + out.len()]);
+    }
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        Some(&(**self)[from..from + k])
     }
 }
 
@@ -206,18 +242,54 @@ pub fn pack_piece<V: Vals + ?Sized>(out: &mut [u64], v: &V, r: Range<usize>, lin
             33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64);
 }
 
-/// 64 values of `B` bits make `B` whole words, so a group of 64 is packed by a loop whose shifts and word
-/// boundaries are constants once unrolled; the tail goes value by value.
+/// 64 values of `B` bits (each under `2^B`) packed into the `B` words they fill: each value's place a constant
+/// (`put_at`, one a value, unrolled), its words built in registers and stored once. Written as a loop, the
+/// places were reckoned a value at a time (some 19 instructions a value where this takes 3).
+#[inline(never)]
+fn pack_group<const B: usize>(out: &mut [u64; B], rs: &[u64; 64]) {
+    #[inline(always)]
+    fn put_at<const B: usize, const J: usize>(w: &mut [u64; B], x: u64) {
+        let bit = J * B;
+        let (k, sh) = (bit / 64, bit % 64);
+        w[k] |= x << sh;
+        if sh + B > 64 {
+            w[k + 1] |= x >> (64 - sh);
+        }
+    }
+    let mut w = [0u64; B];
+    macro_rules! each {
+        ($($j:literal)*) => { $( put_at::<B, $j>(&mut w, rs[$j]); )* };
+    }
+    each!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63);
+    *out = w;
+}
+
+/// `pack_group` at a width known only when run: 64 values (each under `2^w`) into `out`'s `w` words.
+fn pack_group_at(w: u32, out: &mut [u64], rs: &[u64; 64]) {
+    macro_rules! widths {
+        ($($b:literal)*) => {
+            match w {
+                $($b => pack_group::<$b>((&mut out[..$b]).try_into().expect("a group's words"), rs),)*
+                _ => unreachable!("{w} bits"),
+            }
+        };
+    }
+    widths!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32
+            33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64);
+}
+
+/// 64 values of `B` bits make `B` whole words, so a group of 64 is packed whole (`pack_group`, its shifts and word
+/// boundaries constants); the tail goes value by value.
 #[inline(never)]
 fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], v: &V, r: Range<usize>, line: Line) {
     let from = r.start;
-    // The line at the next value, `(from + j) * slope`, kept as a sum (the values go in order).
-    let mut acc = from as i128 * line.slope as i128;
-    let mut res = |x: i64| -> u64 {
+    // The line at position `i`, `i * slope / 2^16`, in 64 bits where the last position's fits there (each before
+    // it is smaller); else in 128.
+    let narrow = !L || (r.end as i128 * line.slope as i128).abs() < 1 << 62;
+    let res = |i: usize, x: i64| -> u64 {
         let x = x.wrapping_sub(line.base);
         if L {
-            let t = (acc >> 16) as i64;
-            acc += line.slope as i128;
+            let t = if narrow { (i as i64 * line.slope) >> 16 } else { ((i as i128 * line.slope as i128) >> 16) as i64 };
             x.wrapping_sub(t).wrapping_sub(line.rmin) as u64
         } else {
             x as u64
@@ -226,23 +298,26 @@ fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], 
     let n = r.len();
     let groups = n / 64;
     let mut buf = [0i64; 64];
+    let mut rs = [0u64; 64];
     for g in 0..groups {
-        let o: &mut [u64] = &mut out[g * B..g * B + B];
-        v.read(from + g * 64, &mut buf);
-        for (j, &x) in buf.iter().enumerate() {
-            let x = res(x);
-            let bit = j * B;
-            let (w, sh) = (bit / 64, bit % 64);
-            o[w] |= x << sh;
-            if sh + B > 64 {
-                o[w + 1] |= x >> (64 - sh);
+        let at = from + g * 64;
+        let xs = view(v, at, &mut buf);
+        // The group's residuals in one pass (vectorized where the line is 64-bit), then its `B` words built in
+        // registers and stored once: a group of 64 values fills its words exactly, none shared.
+        if narrow {
+            for (j, (o, &x)) in rs.iter_mut().zip(xs.iter()).enumerate() {
+                *o = if L { x.wrapping_sub(line.base).wrapping_sub(((at + j) as i64 * line.slope) >> 16).wrapping_sub(line.rmin) as u64 } else { x.wrapping_sub(line.base) as u64 };
+            }
+        } else {
+            for (j, (o, &x)) in rs.iter_mut().zip(xs.iter()).enumerate() {
+                *o = res(at + j, x);
             }
         }
+        pack_group::<B>((&mut out[g * B..g * B + B]).try_into().expect("a group's words"), &rs);
     }
-    let tail = &mut buf[..n - groups * 64];
-    v.read(from + groups * 64, tail);
+    let tail = view(v, from + groups * 64, &mut buf[..n - groups * 64]);
     for (i, &x) in (groups * 64..n).zip(tail.iter()) {
-        let x = res(x);
+        let x = res(from + i, x);
         let bit = i * B;
         let (w, sh) = (bit / 64, bit % 64);
         out[w] |= x << sh;
@@ -252,20 +327,23 @@ fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], 
     }
 }
 
-/// Appends values of `bits` bits to zeroed words from a bit position, a word stored once it is full. Words are
-/// ORed in atomically, so writers starting at other positions in the same words (a parallel pass's pieces, whose
-/// first and last words they may share) never lose bits.
+/// Appends values of `bits` bits to zeroed words from a bit position, a word stored once it is full. The words a
+/// writer may share with another (a parallel pass's pieces, a group's writer and the next: its first word where it
+/// starts inside one, and its last, which `flush` writes) are ORed in atomically, so neither loses bits; every word
+/// between is its own and stored (an atomic OR a word cost more than the values it held, m3).
 pub struct BitW<'a> {
     out: &'a [AtomicU64],
     w: usize,
     fill: u32,
     acc: u64,
     bits: u32,
+    /// Whether the word being filled holds another writer's bits: the first, where it starts inside a word.
+    shared: bool,
 }
 
 impl BitW<'_> {
     pub fn new(out: &[AtomicU64], bit: usize, bits: u32) -> BitW<'_> {
-        BitW { out, w: bit / 64, fill: (bit % 64) as u32, acc: 0, bits }
+        BitW { out, w: bit / 64, fill: (bit % 64) as u32, acc: 0, bits, shared: !bit.is_multiple_of(64) }
     }
 
     #[inline]
@@ -273,7 +351,12 @@ impl BitW<'_> {
         self.acc |= x << self.fill;
         let end = self.fill + self.bits;
         if end >= 64 {
-            self.out[self.w].fetch_or(self.acc, Relaxed);
+            if self.shared {
+                self.out[self.w].fetch_or(self.acc, Relaxed);
+                self.shared = false;
+            } else {
+                self.out[self.w].store(self.acc, Relaxed);
+            }
             self.w += 1;
             self.acc = if self.fill == 0 { 0 } else { x >> (64 - self.fill) };
             self.fill = end - 64;
@@ -610,14 +693,37 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
             // A piece's runs start at the runs before it.
             p.scan(n, |r| runs_in(v, r), |r, k| {
                 let (mut wv, mut ws) = (BitW::new(d, k * c.bits as usize, c.bits), BitW::new(s, k * c.rbits as usize, c.rbits));
+                // A chunk at a time (`view`): each value compared with the one before it, a run's start written to
+                // the starts' buffers at their count, which a start alone advances (no branch a value: runs of a few
+                // values mispredicted one), then the chunk's starts packed.
                 let mut m = 0;
-                for i in r {
-                    let x = v.at(i);
-                    if i == 0 || x != v.at(i - 1) {
-                        wv.push(x.wrapping_sub(c.base) as u64);
-                        ws.push(i as u64);
-                        m += 1;
+                let mut buf = [0i64; CHUNK];
+                let (mut xs_at, mut is_at) = ([0u64; CHUNK], [0u64; CHUNK]);
+                // The value before the piece; the piece's first a start where there is none.
+                let mut before = if r.start == 0 { None } else { Some(v.at(r.start - 1)) };
+                let mut i = r.start;
+                while i < r.end {
+                    let k = (r.end - i).min(CHUNK);
+                    let xs = view(v, i, &mut buf[..k]);
+                    let mut prev = before.unwrap_or(xs[0]);
+                    let mut j0 = 0;
+                    if before.is_none() {
+                        (xs_at[0], is_at[0], j0) = (xs[0].wrapping_sub(c.base) as u64, i as u64, 1);
                     }
+                    let mut q = j0;
+                    for (j, &x) in xs.iter().enumerate().skip(j0) {
+                        xs_at[q] = x.wrapping_sub(c.base) as u64;
+                        is_at[q] = (i + j) as u64;
+                        q += usize::from(x != prev);
+                        prev = x;
+                    }
+                    for (&x, &at) in xs_at[..q].iter().zip(&is_at[..q]) {
+                        wv.push(x);
+                        ws.push(at);
+                    }
+                    m += q;
+                    before = Some(prev);
+                    i += k;
                 }
                 wv.flush();
                 ws.flush();
@@ -638,16 +744,38 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
                 let k0 = r.start >> GROUP_LOG;
                 let (mut mins, mut ents) = (BitW::new(s, k0 * c.bits as usize, c.bits), BitW::new(s, entries + k0 * c.rbits as usize, c.rbits));
                 let mut at = from;
+                // Each group's values read once (`Vals::read`), its range and residuals from them. A whole group's
+                // residuals are packed as two of `pack_group`'s 64 (its words built in registers) and stored: its
+                // bits are `GROUP * w`, whole words, and a piece starts on a word (its groups before are whole), so
+                // every whole group starts on one and its words are its own. The last, short group's go a value at
+                // a time. The buffers are the piece's, each group writing what it reads.
+                let mut buf = [0i64; GROUP];
+                let mut rs = [[0u64; 64]; 2];
+                let mut words = [0u64; 2 * 64];
                 for g in groups_of(r) {
-                    let (gmin, w) = width(g.clone());
+                    let xs = view(v, g.start, &mut buf[..g.len()]);
+                    let (gmin, gmax) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+                    let w = bits_for((gmax as i128 - gmin as i128) as u64);
                     if c.bits > 0 {
                         mins.push(gmin.wrapping_sub(c.base) as u64);
                     }
                     ents.push((at as u64) << WIDTH_BITS | w as u64);
-                    if w > 0 {
+                    if w > 0 && xs.len() == GROUP {
+                        for (o, &x) in rs.as_flattened_mut().iter_mut().zip(xs.iter()) {
+                            *o = x.wrapping_sub(gmin) as u64;
+                        }
+                        let k = w as usize;
+                        let (lo, hi) = words[..2 * k].split_at_mut(k);
+                        pack_group_at(w, lo, &rs[0]);
+                        pack_group_at(w, hi, &rs[1]);
+                        assert!(at.is_multiple_of(64), "a whole group starts on a word");
+                        for (o, &x) in d[at / 64..at / 64 + 2 * k].iter().zip(&words[..2 * k]) {
+                            o.store(x, Relaxed);
+                        }
+                    } else if w > 0 {
                         let mut out = BitW::new(d, at, w);
-                        for i in g.clone() {
-                            out.push(v.at(i).wrapping_sub(gmin) as u64);
+                        for &x in xs.iter() {
+                            out.push(x.wrapping_sub(gmin) as u64);
                         }
                         out.flush();
                     }
@@ -700,30 +828,215 @@ pub struct Stats {
     /// The residuals' range from the line through the first value at `slope`.
     rlo: i128,
     rhi: i128,
+    /// What is gathered besides the range (`Stats::RUNS`, `GROUPS`, `LINE`; `ALL` from `piece`).
+    want: u8,
 }
 
 impl Stats {
+    /// Gathered by `wanting`: the run count; the groups' widths; the line's residuals. The range always.
+    pub const RUNS: u8 = 1;
+    pub const GROUPS: u8 = 2;
+    pub const LINE: u8 = 4;
+    pub const ALL: u8 = 7;
+
+    /// What an encoding's exact size takes besides the range, for the encoding of tag `tag` (a sample's choice):
+    /// `CONST`'s the runs (a sample of one value may miss a few others: `RUNS` then), `PACK` nothing.
+    pub fn wants(tag: u32) -> u8 {
+        match tag {
+            CONST | RUNS => Self::RUNS,
+            GROUPS => Self::GROUPS,
+            LINE => Self::LINE,
+            _ => 0,
+        }
+    }
+
+    /// These statistics gathering the range and `want` alone: an encoding whose statistics are not gathered is
+    /// sized past `PACK` (every value a run, every group as wide as the range, no line), so it is never chosen.
+    pub fn wanting(self, want: u8) -> Stats {
+        Stats { want, ..self }
+    }
+
     /// The statistics of a piece from position `start` of a column of `n` values whose first and last are `first`
     /// and `last`; `before`: the value at `start - 1` (none at 0).
     pub fn piece(first: i64, last: i64, n: usize, before: Option<i64>) -> Stats {
-        let slope = if n > 1 { (((last as i128 - first as i128) << 16) / (n as i128 - 1)) as i64 } else { 0 };
-        Stats { first, slope, lo: i64::MAX, hi: i64::MIN, runs: 0, prev: before, gbits: 0, ghi: i64::MIN, glo: i64::MAX, gmax: i64::MIN, gn: 0, rlo: i128::MAX, rhi: i128::MIN }
+        // In 64 bits where the rise fits there shifted (a 128-bit division is a call, a few dozen cycles).
+        let rise = last as i128 - first as i128;
+        let slope = match n {
+            0 | 1 => 0,
+            _ if rise.abs() < 1 << 46 => ((rise as i64) << 16) / (n as i64 - 1),
+            _ => ((rise << 16) / (n as i128 - 1)) as i64,
+        };
+        Stats { first, slope, lo: i64::MAX, hi: i64::MIN, runs: 0, prev: before, gbits: 0, ghi: i64::MIN, glo: i64::MAX, gmax: i64::MIN, gn: 0, rlo: i128::MAX, rhi: i128::MIN, want: Self::ALL }
     }
 
     /// Value `x` at position `i`, the next after those pushed (a piece starts at a group's start).
     #[inline]
     pub fn push(&mut self, i: usize, x: i64) {
         (self.lo, self.hi) = (self.lo.min(x), self.hi.max(x));
-        if self.prev != Some(x) {
-            self.runs += 1;
+        if self.want & Self::RUNS != 0 {
+            if self.prev != Some(x) {
+                self.runs += 1;
+            }
+            self.prev = Some(x);
         }
-        self.prev = Some(x);
-        (self.glo, self.gmax, self.gn) = (self.glo.min(x), self.gmax.max(x), self.gn + 1);
-        if self.gn == GROUP {
-            self.close_group();
+        if self.want & Self::GROUPS != 0 {
+            (self.glo, self.gmax, self.gn) = (self.glo.min(x), self.gmax.max(x), self.gn + 1);
+            if self.gn == GROUP {
+                self.close_group();
+            }
         }
-        let d = x as i128 - (self.first as i128 + ((i as i128 * self.slope as i128) >> 16));
-        (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
+        if self.want & Self::LINE != 0 {
+            let d = x as i128 - (self.first as i128 + ((i as i128 * self.slope as i128) >> 16));
+            (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
+        }
+    }
+
+    /// `push` of each of `xs`, at positions `i..i + xs.len()`: the same statistics, gathered a chunk at a time. The
+    /// range, the runs and each group's range are folds over the chunk the compiler vectorizes; the residuals from
+    /// the line in 64 bits where the chunk's values and the line's bound them there, else in 128 as `push`.
+    pub fn push_chunk(&mut self, i: usize, xs: &[i64]) {
+        // At most `CHUNK` values a pass: the narrow pass's offsets lie in a buffer on the stack.
+        if xs.len() > CHUNK {
+            for (k, c) in xs.chunks(CHUNK).enumerate() {
+                self.push_chunk(i + k * CHUNK, c);
+            }
+            return;
+        }
+        let Some((&x0, _)) = xs.split_first() else { return };
+        if self.push_narrow(i, xs) {
+            return;
+        }
+        let (lo, hi) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
+        if self.want & Self::RUNS != 0 {
+            self.runs += usize::from(self.prev != Some(x0)) + xs.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
+            self.prev = xs.last().copied();
+        }
+        // Groups: the open one filled, then each whole one, then the rest opened.
+        let mut at = if self.want & Self::GROUPS != 0 { 0 } else { xs.len() };
+        while at < xs.len() {
+            let k = (GROUP - self.gn).min(xs.len() - at);
+            let (gl, gh) = xs[at..at + k].iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            (self.glo, self.gmax, self.gn) = (self.glo.min(gl), self.gmax.max(gh), self.gn + k);
+            if self.gn == GROUP {
+                self.close_group();
+            }
+            at += k;
+        }
+        if self.want & Self::LINE == 0 {
+            return;
+        }
+        // The line's offset at the chunk's last position bounds every one before it (it grows with the position).
+        const B: i128 = 1 << 61;
+        let reach = (i + xs.len()) as i128 * self.slope as i128;
+        let narrow = reach.abs() < B && (self.first as i128).abs() < B && (lo as i128) > -B && (hi as i128) < B;
+        if narrow {
+            let (first, slope) = (self.first, self.slope);
+            let (rl, rh) = xs.iter().enumerate().fold((i64::MAX, i64::MIN), |(l, h), (j, &x)| {
+                let d = x - (first + (((i + j) as i64 * slope) >> 16));
+                (l.min(d), h.max(d))
+            });
+            (self.rlo, self.rhi) = (self.rlo.min(rl as i128), self.rhi.max(rh as i128));
+        } else if let Some((rl, rh)) = self.residuals_64(i, xs) {
+            (self.rlo, self.rhi) = (self.rlo.min(i128::from(rl)), self.rhi.max(i128::from(rh)));
+        } else {
+            for (j, &x) in xs.iter().enumerate() {
+                let d = x as i128 - (self.first as i128 + (((i + j) as i128 * self.slope as i128) >> 16));
+                (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
+            }
+        }
+    }
+
+    /// The chunk's residuals' range, each residual in 64 bits, the line stepped by the slope in 128. `None` where
+    /// the line or a residual does not fit 64 bits (the 128-bit pass then: values past 2^62 on both sides of zero,
+    /// or a slope past 64 bits, truncated). The line is monotone, so it fits across the chunk where it fits at its
+    /// ends. Values past 2^61 that do fit (hashes) fold at about half the 128-bit pass's cost.
+    fn residuals_64(&self, i: usize, xs: &[i64]) -> Option<(i64, i64)> {
+        let line = |p: usize| self.first as i128 + ((p as i128 * self.slope as i128) >> 16);
+        let fits = |v: i128| v >= i128::from(i64::MIN) && v <= i128::from(i64::MAX);
+        if !fits(line(i)) || !fits(line(i + xs.len().max(1) - 1)) {
+            return None;
+        }
+        let mut acc = i as i128 * self.slope as i128;
+        let (mut rl, mut rh, mut over) = (i64::MAX, i64::MIN, false);
+        for &x in xs {
+            let (d, o) = x.overflowing_sub(self.first.wrapping_add((acc >> 16) as i64));
+            over |= o;
+            (rl, rh) = (rl.min(d), rh.max(d));
+            acc += self.slope as i128;
+        }
+        (!over).then_some((rl, rh))
+    }
+
+    /// `push_chunk` where the chunk's values share their high 32 bits, their low ones span less than 2^30, and the
+    /// line's offsets across it fit too. One pass splits each value into its halves, the low ones into a buffer on
+    /// the stack, and folds both halves' ranges in 32-bit lanes, four a vector (64-bit lanes hold two, and have no
+    /// min or max: a 64-bit fold and a pass making 32-bit offsets from it were three fifths of a push, m3). The
+    /// runs, the groups and the residuals fold the low halves. `false`: not narrow, nothing pushed.
+    fn push_narrow(&mut self, i: usize, xs: &[i64]) -> bool {
+        const NARROW: u32 = 1 << 30;
+        let len = xs.len();
+        let start = i as i128 * self.slope as i128;
+        let end = (i + len) as i128 * self.slope as i128;
+        if start.abs() >= 1 << 62 || end.abs() >= 1 << 62 || ((end - start) >> 16).abs() >= NARROW as i128 - 1 {
+            return false;
+        }
+        let mut buf = [core::mem::MaybeUninit::<u32>::uninit(); CHUNK];
+        let (mut tl, mut th, mut ll, mut lh) = (i32::MAX, i32::MIN, u32::MAX, u32::MIN);
+        for (b, &x) in buf[..len].iter_mut().zip(xs) {
+            let (t, l) = ((x >> 32) as i32, x as u32);
+            b.write(l);
+            (tl, th, ll, lh) = (tl.min(t), th.max(t), ll.min(l), lh.max(l));
+        }
+        if tl != th || lh - ll >= NARROW {
+            return false;
+        }
+        let want = self.want;
+        // SAFETY: the first `len` were written just above.
+        let o: &[u32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u32>(), len) };
+        // Every value is `top` and its low half; within one high half, the low halves order as the values do.
+        let top = i64::from(tl) << 32;
+        let (lo, hi) = (top + i64::from(ll), top + i64::from(lh));
+        (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
+        // Counted in 32-bit lanes (a `usize` sum widened every lane: 0.17 ns a value against 0.06, m3).
+        if want & Self::RUNS != 0 {
+            let changes = o[1..].iter().zip(o).map(|(a, b)| u32::from(a != b)).sum::<u32>();
+            self.runs += usize::from(self.prev != Some(xs[0])) + changes as usize;
+            self.prev = xs.last().copied();
+        }
+        let mut at = if want & Self::GROUPS != 0 { 0 } else { len };
+        while at < len {
+            let k = (GROUP - self.gn).min(len - at);
+            let (gl, gh) = o[at..at + k].iter().fold((u32::MAX, u32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            (self.glo, self.gmax, self.gn) = (self.glo.min(top + i64::from(gl)), self.gmax.max(top + i64::from(gh)), self.gn + k);
+            if self.gn == GROUP {
+                self.close_group();
+            }
+            at += k;
+        }
+        if want & Self::LINE == 0 {
+            return true;
+        }
+        // The line at position `i + j` less its value at `i`, `((s0 + j * slope) >> 16) - (s0 >> 16)`, in 32-bit
+        // lanes: with `s0 = q * 2^16 + r` and `slope = sh * 2^16 + sl` (`r`, `sl` under 2^16) it is
+        // `j * sh + ((r + j * sl) >> 16)` exactly, `r + j * sl` under 2^24 and `j * sh` within the line's span across
+        // the chunk (under 2^30, checked above). Each residual less the chunk's least value (its low half's offset
+        // from the least's, under 2^30) and the line at `i` (0.13 ns a value against 0.20 stepping a 64-bit line, m3).
+        let (s0, slope) = (start as i64, self.slope);
+        let base = s0 >> 16;
+        let (sh, sl, r) = ((slope >> 16) as i32, (slope & 0xffff) as i32, (s0 & 0xffff) as i32);
+        let (mut rl, mut rh) = (i32::MAX, i32::MIN);
+        // The line stepped, not multiplied: `step` is `j * sh` (wrapping: a chunk of one value reads no step, and
+        // `sh` may not fit 32 bits there) and `frac` is `r + j * sl`.
+        let (mut step, mut frac) = (0i32, r);
+        for &x in o {
+            let e = x.wrapping_sub(ll) as i32 - (step + (frac >> 16));
+            (rl, rh) = (rl.min(e), rh.max(e));
+            (step, frac) = (step.wrapping_add(sh), frac + sl);
+        }
+        let off = lo as i128 - (self.first as i128 + base as i128);
+        (self.rlo, self.rhi) = (self.rlo.min(i128::from(rl) + off), self.rhi.max(i128::from(rh) + off));
+        true
     }
 
     fn close_group(&mut self) {
@@ -759,6 +1072,14 @@ impl Stats {
     /// The scan of the `n` values pushed: the line's residuals exact.
     pub fn scan(mut self, n: usize) -> Scan {
         self.close_group();
+        // Statistics not gathered (`wanting`): bounds past `PACK`'s size, every value a run and every group the
+        // range's width (the line's residuals were never pushed: no line, below).
+        if self.want & Self::RUNS == 0 {
+            self.runs = n;
+        }
+        if self.want & Self::GROUPS == 0 && n > 0 && self.lo <= self.hi {
+            (self.gbits, self.ghi) = (n * bits_for((self.hi as i128 - self.lo as i128) as u64) as usize, self.hi);
+        }
         // No residual pushed (a constant column's statistics, read for its range alone): no line.
         let range = self.rhi.checked_sub(self.rlo).filter(|&r| r >= 0).unwrap_or(i128::MAX);
         let line = if n == 0 || range > u64::MAX as i128 || self.rlo < i64::MIN as i128 {

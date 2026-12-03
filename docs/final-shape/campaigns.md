@@ -293,7 +293,7 @@ its commits this tree has not taken. Worktrees idle since 2026-11-20, and detach
 
 **Worktrees.** Native-and-GPU-strata, Benchmarks-and-parity, wolfeel (in part), Two-pass-roots-and-cross-file (in part), Bend-language-investigation (in part).
 
-**Kept by.** `check_no_block_copies.py`; 5 marked copies left (steps 4, 6, 7 and 8 merged from Native-and-GPU-strata, 2026-11-23).
+**Kept by.** `engine-block-copies-kept` (the rerail-engine rules, Log): each structure with an entry per row of a block or node of a tape, named where it is built. The pre-commit guard `check_no_block_copies.py` and its `copy:` marks are removed (2026-12-01: no mark excuses code from a rule).
 
 **To apply it everywhere:**
 

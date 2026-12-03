@@ -21,7 +21,7 @@ pub struct ProbeSetup<'a, const S: usize, F: ProbeForm> {
     /// Its row program's plain binds, each `(probe column, slot)`, where it has nothing else (`RowProg::is_plain`).
     pub plain: Option<Vec<(usize, usize)>>,
     /// Its matches not yet given on (a join's), and how many.
-    pub out: core::cell::RefCell<Box<Chunk<S>>>,
+    pub out: core::cell::RefCell<rerail_join_chunk::Boxed<S>>,
     /// A chunk's matches: each its row's place in the chunk and the match's place in the index.
     pub pairs: core::cell::RefCell<Vec<(u16, u32)>>,
     /// A chunk's live rows' keys' values, key by key (`CHUNK` a key), and their candidates' spans.
@@ -40,13 +40,12 @@ pub struct ProbeSetup<'a, const S: usize, F: ProbeForm> {
     /// A chunk's candidates tested a key column at a time (`holding`): their places, keys, a column's values at them,
     /// and whether each holds its key so far.
     pub cands: core::cell::RefCell<(Vec<u32>, Vec<u16>, Vec<i64>, Vec<bool>)>,
-    /// A chunk's places (`Places`), kept: made zeroed a chunk, 8 KB, they were most of annotation_reachable's probes
-    /// of a few rows a chunk (its largest memset).
-    pub places: core::cell::RefCell<Box<Places>>,
 }
 
 /// A probe's chunk's live rows' places (`at`), each one's distinct key (`of`), and where each distinct key's matches
-/// begin among the held ones (`from`): only the first rows' and keys' are written and read.
+/// begin among the held ones (`from`): only the first rows' and keys' are written and read. The thread's
+/// (`with_places`): zeroed at each chunk's probe (8 KB), they cost more than a probe of a few keys; a probe setup's
+/// own, allocated with it, cost more again (setups outnumber chunks: 3.9 G on the data layer's 50 files).
 pub struct Places {
     pub at: [u16; CHUNK],
     pub of: [u16; CHUNK],
@@ -56,6 +55,21 @@ pub struct Places {
 impl Default for Places {
     fn default() -> Self {
         Places { at: [0; CHUNK], of: [0; CHUNK], from: [0; CHUNK + 1] }
+    }
+}
+
+std::thread_local! {
+    /// The thread's probe places (`Places`), zeroed once.
+    static PLACES: core::cell::RefCell<Box<Places>> = core::cell::RefCell::new(Box::default());
+}
+
+/// `f` of the thread's probe places; a probe inside another's (a lookup's rows made by a join of their own) its own.
+pub fn with_places<R>(f: impl FnOnce(&mut Places) -> R) -> R {
+    let mut f = Some(f);
+    let r = PLACES.try_with(|cell| cell.try_borrow_mut().ok().map(|mut p| (f.take().expect("once"))(&mut p)));
+    match r {
+        Ok(Some(r)) => r,
+        _ => (f.take().expect("once"))(&mut Places::default()),
     }
 }
 
@@ -72,7 +86,7 @@ impl<'a, const S: usize, F: ProbeForm> ProbeSetup<'a, S, F> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default(), cands: Default::default(), places: Default::default() }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default(), cands: Default::default() }
     }
 
     /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
@@ -222,8 +236,12 @@ impl<'a, const S: usize, F: ProbeForm> ProbeSetup<'a, S, F> {
     /// rows share the key), not the match's place.
     #[inline(always)]
     pub fn matched(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, by_held: bool) {
-        let mut places = self.places.borrow_mut();
-        let Places { at, of, from } = &mut **places;
+        with_places(|p| self.matched_in(c, first, pairs, by_held, p))
+    }
+
+    #[inline(always)]
+    fn matched_in(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, by_held: bool, places: &mut Places) {
+        let Places { at, of, from } = places;
         let mut kv = self.kv.borrow_mut();
         let mut spans = self.spans.borrow_mut();
         let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
@@ -243,6 +261,7 @@ impl<'a, const S: usize, F: ProbeForm> ProbeSetup<'a, S, F> {
         }
         self.lookups.add(nd as u64, tried, (pairs.len() - base) as u64);
         self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+        self.lookups.note_chunk(&kv, self.keys.len() + self.ends.len(), n, nd, &spans);
     }
 
     /// A join's plain binds (`plain`, each `(probe column, slot)`) of the chunk's matches: the pairs (`matched`'s by
@@ -279,6 +298,40 @@ impl<'a, const S: usize, F: ProbeForm> ProbeSetup<'a, S, F> {
         self.probed.at(p, col)
     }
 
+    /// `exists`'s rows of a probe with no tests: each distinct key's first holding candidate, the rows whose key it is
+    /// set in `found`.
+    #[inline(always)]
+    fn exists_any(&self, c: &Chunk<S>, found: &mut [u64; WORDS], places: &mut Places) {
+        let Places { at, of, .. } = places;
+        let mut kv = self.kv.borrow_mut();
+        let mut spans = self.spans.borrow_mut();
+        let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
+        // Each distinct key's first holding candidate, and no candidate past it.
+        let mut any = [0u64; WORDS];
+        let (mut tried, mut held) = (0u64, 0u64);
+        for &(d, lo, hi) in spans.iter() {
+            let d = d as usize;
+            if any[d / 64] >> (d % 64) & 1 != 0 {
+                continue;
+            }
+            for p in lo..hi {
+                tried += 1;
+                if self.holds(p, &kv, d) {
+                    any[d / 64] |= 1 << (d % 64);
+                    break;
+                }
+            }
+        }
+        for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+            let hit = any[d as usize / 64] >> (d % 64) & 1;
+            held += hit;
+            found[(r as usize / 64) & (WORDS - 1)] |= hit << (r % 64);
+        }
+        self.lookups.add(nd as u64, tried, held);
+        self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+        self.lookups.note_chunk(&kv, self.keys.len() + self.ends.len(), n, nd, &spans);
+    }
+
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
     /// those with none.
     #[inline(never)]
@@ -288,34 +341,7 @@ impl<'a, const S: usize, F: ProbeForm> ProbeSetup<'a, S, F> {
         // tail) is run on each match, as a join's matches are kept: a match exists where one passes it.
         let filters = self.prog.filters();
         if self.prog.tests.is_empty() && !filters {
-            let mut places = self.places.borrow_mut();
-            let Places { at, of, .. } = &mut **places;
-            let mut kv = self.kv.borrow_mut();
-            let mut spans = self.spans.borrow_mut();
-            let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
-            // Each distinct key's first holding candidate, and no candidate past it.
-            let mut any = [0u64; WORDS];
-            let (mut tried, mut held) = (0u64, 0u64);
-            for &(d, lo, hi) in spans.iter() {
-                let d = d as usize;
-                if any[d / 64] >> (d % 64) & 1 != 0 {
-                    continue;
-                }
-                for p in lo..hi {
-                    tried += 1;
-                    if self.holds(p, &kv, d) {
-                        any[d / 64] |= 1 << (d % 64);
-                        break;
-                    }
-                }
-            }
-            for (&r, &d) in at[..n].iter().zip(&of[..n]) {
-                let hit = any[d as usize / 64] >> (d % 64) & 1;
-                held += hit;
-                found[(r as usize / 64) & (WORDS - 1)] |= hit << (r % 64);
-            }
-            self.lookups.add(nd as u64, tried, held);
-            self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+            with_places(|p| self.exists_any(c, &mut found, p));
         } else {
             let mut pairs = self.pairs.borrow_mut();
             pairs.clear();

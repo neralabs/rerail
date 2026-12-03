@@ -225,6 +225,21 @@ pub fn views_in_place(batch: &Batch) -> Option<&ViewsInPlace> {
     batch.views.get_or_init(|| build_views(batch)).as_ref()
 }
 
+/// The batch's views' directory (`views_in_place`) with every valued document's values in its entries
+/// (`ViewDoc::values`), for a reader of them on the host (`view_value`, as a device's kernels read them): the directory
+/// makes them itself only where a device reads it (`tape_rows::derive`), and the host's own reads make a document's at
+/// their first ask (`value_any`).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn views_valued(batch: &Batch) -> Option<&ViewsInPlace> {
+    let v = views_in_place(batch)?;
+    if batch.projection.derived.contains(super::VALUE_REQ) {
+        for i in 0..batch.docs.len() {
+            super::tape_rows::values(batch, i);
+        }
+    }
+    Some(v)
+}
+
 /// The batch's own directory (`made::directory`, its first rows `Batch::firsts`), each document's row of its reads
 /// layer written (`Docs::reads`, the host's reads' rows), with what the device needs to read them: whether it reads
 /// every tape, lines and `Loc` row where they lie, and the buffers those lie in.
@@ -252,7 +267,7 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
     for i in 0..docs.len() {
         // Its tape's rows' derived columns its program reads, made before its entry is written, which points at them
         // (`ViewDoc::gaps`, …).
-        super::tape_rows::derive(batch, i);
+        super::tape_rows::derive(batch, i, device.is_some());
         let r = docs.reads(i).ok()?;
         locs &= r.locs;
         if r.entry.is_none() {
@@ -372,7 +387,7 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
         unsafe {
             let (srows, shomes, sn, sh) = (ViewDir::block_rows(d), ViewDir::homes_mut(d), (*d).ndocs as usize, (*d).nhomes);
             for i in 0..sn {
-                // copy: derived (the layered directory's row: the batch's row, its first rows and homes' indexes renumbered; a
+                // Derived (the layered directory's row: the batch's row, its first rows and homes' indexes renumbered; a
                 // home is a descriptor's reference, the same in every directory)
                 let mut row: ViewRow = srows.add(ViewDir::row_at(d, i as u32) as usize).read();
                 row.rows = std::array::from_fn(|v| past[v] + row.rows[v]);

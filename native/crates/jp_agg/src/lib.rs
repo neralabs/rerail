@@ -4,7 +4,7 @@
 use rerail_join_chunk::{CHUNK, Chunk};
 use rerail_jp_chain::{Rest, Step};
 use rerail_join_site::*;
-use rerail_jp_keyed::{Places, ProbeSetup};
+use rerail_jp_keyed::{Places, ProbeSetup, with_places};
 
 
 /// An aggregate over each live row's matches (the program's `aggregate`, mode `AGG`): their count, or the sum, least
@@ -134,9 +134,14 @@ impl<F: ProbeForm> Agg<F> {
     /// (`ProbeSetup::spans`, `holding`), each key's folded once, then each live row its key's value.
     #[inline(never)]
     fn by_key<const S: usize>(s: &AggSetup<'_, S, F>, c: &mut Chunk<S>) {
+        // The chunk's places, the thread's (`with_places`).
+        with_places(|places| Self::by_key_in(s, c, places))
+    }
+
+    #[inline(always)]
+    fn by_key_in<const S: usize>(s: &AggSetup<'_, S, F>, c: &mut Chunk<S>, places: &mut Places) {
         let p = &s.probe;
-        let mut places = p.places.borrow_mut();
-        let Places { at, of, from } = &mut **places;
+        let Places { at, of, from } = places;
         let mut kv = p.kv.borrow_mut();
         let mut spans = p.spans.borrow_mut();
         let (m, nd) = p.spans(c, at, of, &mut kv, &mut spans);
@@ -173,6 +178,7 @@ impl<F: ProbeForm> Agg<F> {
             let matches: u64 = of[..n].iter().map(|&d| u64::from(from[d as usize + 1] - from[d as usize])).sum();
             p.lookups.add(nd as u64, tried, matches);
             p.lookups.keys_of(&kv, p.keys.len() + p.ends.len(), nd);
+            p.lookups.note_chunk(&kv, p.keys.len() + p.ends.len(), m, nd, &spans);
         }
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             let (v, has) = if m == 0 { (0, s.kind == 0) } else { folds[d as usize] };

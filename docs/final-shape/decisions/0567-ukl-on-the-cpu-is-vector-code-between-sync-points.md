@@ -725,7 +725,7 @@ under load. `cpu` is the CPU device's c++ of the same UKL (`RERAIL_GPU=cpu`):
 | Rust, 5 to 7 | 99.7 (21.1) | 119.4 (25.3) | 105.3 (23.3) |
 | c++ (`cpu`) | 111.7 (40.5) | 157.0 (49.9) | 118.7 (58.0) |
 
-The guard: `the_label_passes_parents_take_no_more_instructions` (ukl-aot) counts the test thread's instructions
+The guard: `the_label_passes_parents_take_no_more_instructions` (rerail-ukl-label, apart from ukl-aot's kernels since 2026-12-02) counts the test thread's instructions
 (`thread_selfcounts`) and fails above a tenth over 98.1, 117.3 and 103.3 a node, or at the host's scalar read
 (105.3, 491.9, 132.1). The checked-in test asserts the shapes of 4 to 7.
 
@@ -1172,6 +1172,33 @@ What would take the reads down is the index's layout, not the program's: a group
 index's order (or a tag per place beside its row), so a group's candidates are read in place, in order. That changes
 the relation's index in its block (decision 0353's: an index in its relation's block), read by every reader, and is
 not made here.
+
+## Step 3, kernels' arguments as their source declares them; the SSA numbered (the user's, 2026-12-02)
+
+The user, reading the explorer's `ballot_compact`: "where is the CompactArgs structure? Why are all pointers generic u8
+pointers?" The emitter names a kernel's buffers `arg{k}` in every function passed them and addresses their bytes; its
+analyses read those names (`rs::root`). So the names and types are given once the module is written (`sig.rs`):
+
+- each argument its C name (a keyword or a name the module has takes a `_`); a buffer a pointer to its element type,
+  `*const` where the kernel's parameter points to `const` (`lower::Func::ro`, kept from the declaration), else `*mut`;
+- a structure argument `&S`, copied once at the entry (`read_unaligned`: a launch's bytes need not be aligned), `S`
+  defined in the module `#[repr(C)]` with its size and each field's offset asserted, so a layout C and Rust disagree
+  on does not compile; a read of one of its fields at its offset as its type is the field (`args.n`);
+- a structure argument passed to a function is that function's `Sh::Arg` parameter, as a buffer is (it was one value,
+  `x{off}`), so every function that takes it has it typed;
+- an argument passed whole to the parameter that is it keeps its type; anywhere else (a method, a value bound or
+  stored, another parameter) it is its bytes' address, `(n as *const u8)`, as the emitter wrote it;
+- the group's threadgroup memory is `shared`.
+
+Still bytes: an element of a buffer of structures, or a buffer's element at a computed index, is the emitter's address
+arithmetic (`(docs as *const u8).wrapping_add(j * 136 + 8)`), typed only where it is read.
+
+The SSA (`simplify`) gains value numbering: an operation of each lane's own (not a load, a cross-lane operation or
+`First`) the same as one in a dominating block, its operands resolved, is that one. And a shuffle of a uniform value the
+entry block makes is that value. Not more: a shuffle from lane `k` of a select by `lane == k` is not the select's value,
+since the back ends may run the group in chunks, and a chunk without lane `k` reads it from another.
+
+Instructions a node (m3): 89.1, 110.6, 94.8, against 89.2, 110.7, 94.8 before.
 
 ## Step 3, first build (superseded: `jit.rs`, a reference only)
 

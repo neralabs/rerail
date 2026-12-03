@@ -1,0 +1,682 @@
+//! Format 17 (AD-004): a tape's nodes in groups of 12, each group one 64-byte line that holds everything a point read
+//! of its nodes takes (`reads::f17`): its first node's start, then a byte a node of code, subtree size, gap, length and
+//! step back to the parent, 255 escaping a value to its field's side list. A point read (kind, size, span, parent)
+//! reads one line, and a second only for an escaped value; nothing is decoded and no index is searched.
+//!
+//! The groups start at a multiple of 64 bytes in the home, and the home is held in 64-byte lines (`Line`), so every
+//! group is one cache line (two to one of Apple's 128-byte lines).
+//!
+//! A home: its header (`HEAD` bytes), the groups, the side lists' table and lists, the newline index (format 16's, as
+//! it is), then its presence and auxiliary index where it has them, as a format 16 home lays them after its tape.
+
+use super::{Lang, MAGIC17, byte_table, head, presence, u32_at, u64_at};
+#[cfg(any(test, feature = "test-hooks"))]
+use super::Tape16;
+use crate::reads::f16 as r16;
+use crate::reads::f17::{self as r, magic, GROUP, GROUP_NO_PLACES, LINE, LINE_GROUP, SIDES, SIDE_BLOCK};
+#[cfg(any(test, feature = "test-hooks"))]
+use crate::reads::f17::{field_at, ESCAPE, GAPS, LENGTHS, LINE_ENDS, LINE_STEPS, PLACES, SIZES, START, STEPS, STEP_SAME};
+use crate::tape::{CodeSet, CodeTable, Tape};
+use rerail_clif::view::TapeView;
+
+/// The header's bytes; the groups follow it.
+pub const HEAD: usize = 128;
+/// Its own fields, u32s (the language tag, mark, newline count, source length and node count where format 16's
+/// header has them): where the groups, the side lists' table and the newline index lie, the newline index's length,
+/// the tape's end, and its presence's blocks.
+pub const GROUPS_AT: usize = 32;
+pub(crate) const SIDE_AT: usize = 36;
+pub(crate) const LINES_AT: usize = 40;
+pub(crate) const LINES_LEN: usize = 44;
+pub(crate) const END: usize = 48;
+pub(crate) const BLOCKS: usize = 52;
+pub(crate) const CODES_AT: usize = 56;
+pub(crate) const PLACES_HELD: usize = 60;
+pub(crate) const LINE_GROUPS_AT: usize = 64;
+/// The view's format number.
+pub const FORMAT: u32 = rerail_reads::view::F17_FORMAT;
+
+/// A home's bytes as 64-byte lines, so its groups lie at cache lines.
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+pub struct Line(pub [u8; LINE]);
+// SAFETY: 64 bytes, every one a named field's, no address.
+unsafe impl crate::Pod for Line {}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// Value `value` of node `x` at byte `at`: the byte, or an escape and its entry in side list `f`.
+fn put(out: &mut [u8], side: &mut [Vec<(u32, u32)>; SIDES], at: usize, x: u32, f: usize, value: u32) {
+    out[at] = if value < u32::from(ESCAPE) {
+        value as u8
+    } else {
+        side[f].push((x, value));
+        ESCAPE
+    };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// Format 16 home `home` (its tape, and its presence and auxiliary index where it has them) as a format 17 home, read
+/// with `lang`'s choices. A converter (the tests' and the lab's): a writer's own comes with the writer ops.
+pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
+    g17_with(home, lang, Holds { places: true, lines: true })
+}
+
+/// What a format 17 tape holds past its groups' four fields (AD-008): each node's place (its groups then 12 nodes, not
+/// 15), and its line groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Holds {
+    pub places: bool,
+    pub lines: bool,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `g17_of`, holding what `holds` names (places only where the home has an index).
+pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, String> {
+    let t = Tape16::from_bytes(crate::Vector::from(home))?;
+    let p = t.placement();
+    let v = p.view(lang, 0)?;
+    let b: &[u8] = t.home();
+    let rd = t.reader(lang)?;
+    // Places from the home's index, where it has one and they are held (`aux_index::place`).
+    let aux = if holds.places { t.aux_bytes().map(crate::aux_index::AuxIndex::read).transpose()? } else { None };
+    let head16: &[u8; 24] = home[8..32].try_into().expect("a format 16 header");
+    let nodes = Nodes17 {
+        n: t.len(),
+        code: |i: usize| rd.code(i),
+        start: |i: usize| r16::start_stated(b, &v, i as u32),
+        length: |i: usize| r16::length(b, &v, i as u32),
+        end: |i: usize| rd.subtree_end(i),
+    };
+    let (cut, per, _) = lang.device();
+    let mut out = lay(&nodes, head16, (cut, per), &b[p.lines..p.end], p.end - 8 - p.lines, holds.lines, aux.as_ref().map(|a| move |c: u32| a.named(c)))?;
+    // The home's presence and index after the tape, as they lay after format 16's (`presence::at`).
+    let at16 = presence::at(p.end);
+    if home.len() > at16 {
+        out.resize(presence::at(out.len()), 0);
+        out.extend_from_slice(&home[at16..]);
+    }
+    Ok(out)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// The nodes a format 17 tape is laid from, by preorder index: each one's code (its language's number), its start and
+/// length as stated, and one past its subtree. A writer's record (`aux_index::Nodes`) or a format 16 tape's reads.
+pub struct Nodes17<C, S, L, E> {
+    pub n: usize,
+    pub code: C,
+    pub start: S,
+    pub length: L,
+    pub end: E,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// The format 17 tape of `nodes` (its header's language tag, mark, newline count, source length and node count from
+/// `head16`, format 16's bytes 8 to 32), its codes past `cut` a byte and `per` codes a byte (its language's), its newline index the first `lines_len` bytes of
+/// `lines` (format 16's; `lines` holds at least the word's room after them, which its reads load), its line groups where `lines_held`, its places where `named` says which codes
+/// are named: the tape alone, its end rounded to nothing; its presence and index are laid after it.
+///
+/// One pass in preorder (AD-010): the subtrees open around a node, each with its named children so far, give its
+/// parent and its place (its named siblings before it, `aux_index::place`) with no search; starts only rise in
+/// preorder, so its start's line is the last line found moved on; its end lines take the start lines it found.
+pub fn lay<C, S, L, E, N>(nodes: &Nodes17<C, S, L, E>, head16: &[u8; 24], (cut, per): (u32, u32), lines: &[u8], lines_len: usize, lines_held: bool, named: Option<N>) -> Result<Vec<u8>, String>
+where
+    C: Fn(usize) -> u32,
+    S: Fn(usize) -> u32,
+    L: Fn(usize) -> u32,
+    E: Fn(usize) -> usize,
+    N: Fn(u32) -> bool,
+{
+    let n = nodes.n;
+    // The newline index read where it lies, as a view of it alone reads it (`view_reads`' `loc_start`).
+    let lv = TapeView::default();
+    let mut out = vec![0u8; HEAD];
+    out[..8].copy_from_slice(MAGIC17);
+    out[8..32].copy_from_slice(head16);
+    let places_held = named.is_some();
+    let gn = if places_held { GROUP } else { GROUP_NO_PLACES } as usize;
+    let [sizes, gaps, lengths, steps, places] = [SIZES, GAPS, LENGTHS, STEPS, PLACES].map(|f| field_at(f, gn as u32));
+    let groups = n.div_ceil(gn);
+    // The code bytes after the groups, at a line: 64 a line, as format 16's code column.
+    let codes_at = HEAD + groups * LINE;
+    out.resize((codes_at + n).next_multiple_of(LINE), 0);
+    // The line groups after them (AD-006): a line a group's first node's start's, and a byte a node after it.
+    let line_groups_at = if lines_held { out.len() } else { 0 };
+    if lines_held {
+        out.resize(line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE, 0);
+    }
+    let mut prev_line = 0u32;
+    let mut open: Vec<(usize, usize, u32)> = Vec::new();
+    let newlines = u32::from_le_bytes(head16[head::NEWLINES - 8..head::NEWLINES - 4].try_into().expect("4 bytes"));
+    let next_of = |k: u32| if k < newlines { r16::line_start(lines, &lv, k + 1) } else { u32::MAX };
+    let (mut line_at, mut line_from, mut next_line) = (0u32, 0u32, next_of(0));
+    let mut start_lines: Vec<u32> = Vec::with_capacity(if lines_held { n } else { 0 });
+    // Each field's escapes: (node, value), in node order.
+    let mut side: [Vec<(u32, u32)>; SIDES] = Default::default();
+    let mut prev = 0u32;
+    // The group's nodes so far: (parent, place, its step a step), for a node of a wide family to name an earlier one.
+    let mut family: Vec<(Option<usize>, u32, bool)> = Vec::with_capacity(gn);
+    for i in 0..n {
+        if i % gn == 0 {
+            family.clear();
+        }
+        let x = i as u32;
+        let (g, k) = (HEAD + (i / gn) * LINE, i % gn);
+        let number = (nodes.code)(i);
+        let byte = if number < cut {
+            number
+        } else {
+            let over = number - cut;
+            side[r::SIDE_CODES].push((x, over % per));
+            cut + over / per
+        };
+        let byte = u8::try_from(byte).map_err(|_| format!("node {i}'s code {number} past a code byte"))?;
+        let start = (nodes.start)(i);
+        let end = (nodes.end)(i);
+        put(&mut out, &mut side, g + sizes + k, x, r::SIDE_SIZES, (end - i) as u32);
+        put(&mut out, &mut side, g + lengths + k, x, r::SIDE_LENGTHS, (nodes.length)(i));
+        while open.last().is_some_and(|&(_, e, _)| e <= i) {
+            open.pop();
+        }
+        let is_named = named.as_ref().is_some_and(|named| named(number));
+        let (parent, place) = match open.last_mut() {
+            Some((q, _, count)) => {
+                let place = *count;
+                *count += u32::from(is_named);
+                (Some(*q), place)
+            }
+            None => (None, 0),
+        };
+        open.push((i, end, 0));
+        let step = parent.map_or(0, |q| (i - q) as u32);
+        // A step or place past a byte: an earlier node of the group with the same parent, if one, names both.
+        let same = (step >= u32::from(STEP_SAME) || (places_held && place >= u32::from(STEP_SAME)))
+            .then(|| family.iter().position(|&(p, _, direct)| direct && p == parent && parent.is_some()))
+            .flatten()
+            .filter(|&j| place - family[j].1 < u32::from(ESCAPE - STEP_SAME));
+        match same {
+            Some(j) => {
+                out[g + steps + k] = STEP_SAME - 1 + (k - j) as u8;
+                if places_held {
+                    out[g + places + k] = STEP_SAME + (place - family[j].1) as u8;
+                }
+            }
+            None => {
+                out[g + steps + k] = if step < u32::from(STEP_SAME) {
+                    step as u8
+                } else {
+                    side[r::SIDE_STEPS].push((x, step));
+                    ESCAPE
+                };
+                if places_held {
+                    // A place's byte below 240 (above it, a family's mark).
+                    out[g + places + k] = if place < u32::from(STEP_SAME) {
+                        place as u8
+                    } else {
+                        side[r::SIDE_PLACES].push((x, place));
+                        ESCAPE
+                    };
+                }
+            }
+        }
+        family.push((parent, place, same.is_none()));
+        if k == 0 {
+            out[g + START..g + START + 4].copy_from_slice(&start.to_le_bytes());
+        } else {
+            put(&mut out, &mut side, g + gaps + k, x, r::SIDE_GAPS, start.wrapping_sub(prev));
+        }
+        out[codes_at + i] = byte;
+        prev = start;
+        if !lines_held {
+            continue;
+        }
+        if start < line_from {
+            // A start before the last one's line (none in a parser's preorder): its line searched for.
+            line_at = r16::line(lines, &lv, start);
+            (line_from, next_line) = (r16::line_start(lines, &lv, line_at), next_of(line_at));
+        }
+        while start >= next_line {
+            line_at += 1;
+            (line_from, next_line) = (next_line, next_of(line_at));
+        }
+        let line = line_at;
+        let (lg, lk) = (line_groups_at + (i / LINE_GROUP as usize) * LINE, i % LINE_GROUP as usize);
+        if lk == 0 {
+            out[lg..lg + 4].copy_from_slice(&line.to_le_bytes());
+        } else {
+            let step = line - prev_line;
+            out[lg + LINE_STEPS + lk] = if step < u32::from(ESCAPE) {
+                step as u8
+            } else {
+                side[r::SIDE_LINES].push((x, step));
+                ESCAPE
+            };
+        }
+        prev_line = line;
+        start_lines.push(line);
+    }
+    // The lines from each node's last leaf's start (its start's line, found above) to its end: two bits, 3 escaping to
+    // the side list.
+    for i in 0..if lines_held { n } else { 0 } {
+        let x = i as u32;
+        let lg = line_groups_at + (i / LINE_GROUP as usize) * LINE;
+        let lk = i % LINE_GROUP as usize;
+        let last = (nodes.end)(i) - 1;
+        let ends = r16::line(lines, &lv, (nodes.start)(i) + (nodes.length)(i)) - start_lines[last];
+        out[lg + LINE_ENDS + lk / 4] |= (ends.min(3) as u8) << (2 * (lk % 4));
+        if ends >= 3 {
+            side[r::SIDE_ENDS].push((x, ends));
+        }
+    }
+    // The side lists: a table of (starts, entries) a field, then each field's starts (a u32 a block of `SIDE_BLOCK`
+    // nodes, and one more) and entries.
+    let side_at = out.len();
+    out.resize(side_at + 8 * SIDES, 0);
+    let side_blocks = n.div_ceil(SIDE_BLOCK as usize);
+    for (f, list) in side.iter().enumerate() {
+        let starts = out.len();
+        let mut k = 0;
+        for blk in 0..=side_blocks {
+            while k < list.len() && (list[k].0 as usize) < blk * SIDE_BLOCK as usize {
+                k += 1;
+            }
+            out.extend_from_slice(&(k as u32).to_le_bytes());
+        }
+        let entries = out.len();
+        for &(node, value) in list {
+            out.extend_from_slice(&node.to_le_bytes());
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out[side_at + 8 * f..side_at + 8 * f + 4].copy_from_slice(&(starts as u32).to_le_bytes());
+        out[side_at + 8 * f + 4..side_at + 8 * f + 8].copy_from_slice(&(entries as u32).to_le_bytes());
+    }
+    // The newline index as format 16 holds it, with its word's room.
+    out.resize(out.len().next_multiple_of(8), 0);
+    let lines_at = out.len();
+    if lines.len() < lines_len + 8 {
+        return Err("a newline index without its word's room".into());
+    }
+    out.extend_from_slice(&lines[..lines_len]);
+    out.extend_from_slice(&[0; 8]);
+    let end = out.len();
+    for (at, value) in [(GROUPS_AT, HEAD), (SIDE_AT, side_at), (LINES_AT, lines_at), (LINES_LEN, lines_len), (END, end), (BLOCKS, n.div_ceil(super::PART)), (CODES_AT, codes_at), (PLACES_HELD, usize::from(places_held)), (LINE_GROUPS_AT, line_groups_at)] {
+        out[at..at + 4].copy_from_slice(&u32::try_from(value).map_err(|_| "a tape past 4 GiB")?.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// `len` zero bytes at a cache line, in lines of their own: a format 17 writer's tape part (`ops::Writer`), written
+/// in place and given out as the tape's home.
+pub fn aligned_room(len: usize) -> crate::Vector<u8> {
+    aligned_room_in(len, None)
+}
+
+/// `aligned_room`, in `room` where one is given (the room a writer's tape part is in, `ops::Writer::out_in`): the
+/// tape lies where it is written, and grows there.
+pub fn aligned_room_in(len: usize, room: Option<std::sync::Arc<dyn rerail_vector::Room>>) -> crate::Vector<u8> {
+    let mut lines = match &room {
+        Some(r) => crate::Vector::with_capacity_in(r.clone(), len.div_ceil(LINE)),
+        None => crate::Vector::with_capacity(len.div_ceil(LINE)),
+    };
+    lines.resize(len.div_ceil(LINE), Line([0; LINE]));
+    let (region, _) = lines.into_region();
+    // SAFETY: the region holds at least `len` written bytes, its own, at a line.
+    unsafe { crate::Vector::<u8>::from_region(region, len, room) }
+}
+
+/// Where a format 17 home's tape ends and its presence's blocks, from its header: what a reader of its presence alone
+/// takes (`StoredPresence`). `None` for a header too short.
+pub fn end_and_blocks(buf: &[u8]) -> Option<(usize, usize)> {
+    (buf.len() >= HEAD && buf.starts_with(MAGIC17)).then(|| (u32_at(buf, END) as usize, u32_at(buf, BLOCKS) as usize))
+}
+
+/// A format 17 home, read where it lies (a room's, the store's, or its writer's): its groups at cache lines where its
+/// home is at one (`aligned`, and every room's).
+#[derive(Clone)]
+pub struct Tape17 {
+    buf: crate::home::Home,
+    n: usize,
+    mark: u8,
+    source_len: u64,
+    newlines: u32,
+    at: [usize; 9],
+    presence: usize,
+    aux: usize,
+}
+
+impl Tape17 {
+    /// Bytes in hand as a home at a cache line, in 64-byte lines (`Line`): a copy, for bytes nothing placed (a
+    /// converter's, a test's).
+    pub fn aligned(bytes: &[u8]) -> crate::home::Home {
+        let mut room = aligned_room(bytes.len());
+        // Bytes in hand into lines; the room's bytes, `bytes.len()` of them.
+        room.copy_from_slice(bytes);
+        crate::home::Home::from(room)
+    }
+
+    /// Bytes in hand loaded at a cache line (`aligned`), checked (`from_home`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_home(Self::aligned(bytes))
+    }
+
+    /// Home `buf` read where it lies, checked (`Head17::of`).
+    pub fn from_home(buf: impl Into<crate::home::Home>) -> Result<Self, String> {
+        let buf: crate::home::Home = buf.into();
+        let Head17 { n, mark, source_len, newlines, at, presence, aux } = Head17::of(&buf)?;
+        Ok(Tape17 { buf, n, mark, source_len, newlines, at, presence, aux })
+    }
+
+    fn head(&self) -> Head17 {
+        Head17 { n: self.n, mark: self.mark, source_len: self.source_len, newlines: self.newlines, at: self.at, presence: self.presence, aux: self.aux }
+    }
+}
+
+/// A format 17 home's header, read and checked where its bytes lie.
+#[derive(Clone, Copy)]
+struct Head17 {
+    n: usize,
+    mark: u8,
+    source_len: u64,
+    newlines: u32,
+    at: [usize; 9],
+    presence: usize,
+    aux: usize,
+}
+
+/// The view (`Tape17::view`) of the format 17 home `bytes`, read where they lie (a room's in a slab), checked as
+/// `Tape17::from_home` checks it: no home made, nothing copied.
+pub fn view_of(bytes: &[u8], lang: &Lang) -> Result<TapeView, String> {
+    Head17::of(bytes)?.view(lang)
+}
+
+/// The format 17 home `bytes` read where they lie (a slot's, a room's), with `lang`'s choices: checked as
+/// `Tape17::from_home` and `Tape17::reader` check it, nothing copied (format 16's `read_in_place`).
+pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F17<'a>, String> {
+    let h = Head17::of(bytes)?;
+    let presence = (h.presence != 0).then(|| &bytes[h.presence..if h.aux == 0 { bytes.len() } else { h.aux }]);
+    presence::of_lang(presence, lang)?;
+    Ok(F17 { t: h, b: bytes, lang, view: h.view(lang)? })
+}
+
+impl Head17 {
+    /// Its header, its regions within it, its side lists' starts in order and within their entries, its presence.
+    fn of(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < HEAD || !bytes.starts_with(MAGIC17) {
+            return Err("not a format 17 tape".into());
+        }
+        let n = usize::try_from(u64_at(bytes, head::NODES)?).ok().filter(|&n| n < 1 << 30).ok_or("a tape of too many nodes")?;
+        let at: [usize; 9] = std::array::from_fn(|k| u32_at(bytes, GROUPS_AT + 4 * k) as usize);
+        let [groups_at, side_at, lines_at, lines_len, end, blocks, codes_at, held, line_groups_at] = at;
+        let bad = || "a format 17 tape's regions do not fit it".to_owned();
+        let groups = n.div_ceil(if held == 1 { GROUP } else { GROUP_NO_PLACES } as usize);
+        let codes_end = (codes_at + n).next_multiple_of(LINE);
+        let lines_fit = if line_groups_at == 0 { side_at == codes_end } else { line_groups_at == codes_end && side_at == line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE };
+        if groups_at != HEAD || codes_at != groups_at + groups * LINE || !lines_fit || held > 1 || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
+            return Err(bad());
+        }
+        let side_blocks = n.div_ceil(SIDE_BLOCK as usize);
+        for f in 0..SIDES {
+            let (starts, entries) = (u32_at(bytes, side_at + 8 * f) as usize, u32_at(bytes, side_at + 8 * f + 4) as usize);
+            if starts + 4 * (side_blocks + 1) != entries || entries > lines_at {
+                return Err(bad());
+            }
+            // Its blocks' starts, from 0 and never falling, the last within the tape: read in place, as a reader in a
+            // phase that takes nothing from the heap opens a tape (the delta twins' `heap_watch`).
+            let mut last = 0;
+            for k in 0..=side_blocks {
+                let x = u32_at(bytes, starts + 4 * k) as usize;
+                if (k == 0 && x != 0) || x < last {
+                    return Err(bad());
+                }
+                last = x;
+            }
+            if entries + 8 * last > lines_at {
+                return Err(bad());
+            }
+        }
+        let (presence, aux) = presence::find(bytes, end, blocks)?;
+        let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
+        Ok(Head17 { n, mark, source_len, newlines, at, presence, aux })
+    }
+
+    fn group_nodes(&self) -> u32 {
+        if self.at[7] == 1 { GROUP } else { GROUP_NO_PLACES }
+    }
+
+    fn view(&self, lang: &Lang) -> Result<TapeView, String> {
+        if self.mark != lang.revision {
+            return Err(format!("a tape of revision {}, read with revision {}", self.mark, lang.revision));
+        }
+        let (cut, per, _) = lang.device();
+        let at = |x: usize| x as u32;
+        Ok(TapeView {
+            nodes: at(self.n),
+            format: FORMAT,
+            columns: [at(self.at[0]), at(self.at[1]), at(self.at[6]), at(self.at[7]), at(self.at[8])],
+            // Its groups' nodes, and the magic that divides by it (`reads::f17::S::group`).
+            stride: self.group_nodes(),
+            side: [magic(self.group_nodes()), 0, 0, 0],
+            cut,
+            per,
+            source_len: u32::try_from(self.source_len).map_err(|_| "a source past 4 GiB")?,
+            lines: at(self.at[2]),
+            line_count: self.newlines + 1,
+            presence: at(self.presence),
+            ..Default::default()
+        })
+    }
+}
+
+impl Tape17 {
+
+    /// Its home, given back (`Written::into_own`).
+    pub fn into_home(self) -> crate::home::Home {
+        self.buf
+    }
+
+    /// Its home's bytes.
+    #[inline(always)]
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf
+    }
+    /// Its home's bytes, as the store keeps them (format 16's `extent`).
+    pub fn extent(&self) -> &[u8] {
+        &self.buf
+    }
+    /// Where its bytes are.
+    pub fn home(&self) -> &crate::home::Home {
+        &self.buf
+    }
+    /// The source's length.
+    pub fn source_len(&self) -> u64 {
+        self.source_len
+    }
+    /// The language tag its header names.
+    pub fn tag(&self) -> u8 {
+        self.buf[head::LANGUAGE]
+    }
+    /// Its ERROR and MISSING nodes, in preorder, as its writer listed them, read in its home; `None` where its home
+    /// holds no presence.
+    pub fn faults(&self) -> Option<&[u32]> {
+        self.presence_bytes().and_then(presence::faults_in_place)
+    }
+    pub fn len(&self) -> usize {
+        self.n
+    }
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+    /// Where its newline index starts in its home (`Tape16::lines_at`).
+    pub fn lines_at(&self) -> usize {
+        self.at[2]
+    }
+    /// Its auxiliary index's bytes in its home, if it has one.
+    pub fn aux_bytes(&self) -> Option<&[u8]> {
+        (self.aux != 0).then(|| &self.bytes()[self.aux..])
+    }
+    /// Its presence's bytes in its home, if it has one.
+    pub fn presence_bytes(&self) -> Option<&[u8]> {
+        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.buf.len() } else { self.aux }])
+    }
+    /// Its groups' first byte's address (a multiple of 64 where its home is at a cache line).
+    pub fn groups_addr(&self) -> usize {
+        self.bytes().as_ptr() as usize + self.at[0]
+    }
+
+    /// The view its reads take (`reads::f17`): its groups at `columns[0]`, its side lists' table at `columns[1]`, its
+    /// newline index and presence, and `lang`'s code choices.
+    pub fn view(&self, lang: &Lang) -> Result<TapeView, String> {
+        self.head().view(lang)
+    }
+
+    /// What it holds past its groups' four fields (AD-008).
+    pub fn holds(&self) -> Holds {
+        Holds { places: self.at[7] == 1, lines: self.at[8] != 0 }
+    }
+
+    /// The nodes a group holds: 12 with places, 15 without (AD-008).
+    pub fn group_nodes(&self) -> u32 {
+        if self.at[7] == 1 { GROUP } else { GROUP_NO_PLACES }
+    }
+
+    /// Read with `lang`'s choices, in place.
+    pub fn reader<'a>(&'a self, lang: &'a Lang) -> Result<F17<'a>, String> {
+        presence::of_lang(self.presence_bytes(), lang)?;
+        Ok(F17 { t: self.head(), b: self.bytes(), lang, view: self.view(lang)? })
+    }
+}
+
+impl std::fmt::Debug for Tape17 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tape17").field("nodes", &self.n).field("bytes", &self.buf.len()).field("holds", &self.holds()).finish()
+    }
+}
+
+/// A format 17 tape read in place, through the reads written once (`reads::f17::S`).
+#[derive(Clone, Copy)]
+pub struct F17<'a> {
+    /// Its header, checked.
+    t: Head17,
+    /// Its home's bytes, held so a read takes no call to find them.
+    b: &'a [u8],
+    lang: &'a Lang,
+    view: TapeView,
+}
+
+impl F17<'_> {
+    #[inline(always)]
+    fn s(&self) -> r::S<'_> {
+        r::S { t: self.b, v: &self.view }
+    }
+    /// The line (from 0) byte `x` of the source lies in, by its newline index.
+    pub fn line(&self, x: u32) -> u32 {
+        r16::line(self.b, &self.view, x)
+    }
+    /// Its view, for the views' reads (`view_reads::Tape::standalone`).
+    pub fn view(&self) -> &TapeView {
+        &self.view
+    }
+}
+
+impl Tape for F17<'_> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.t.n
+    }
+    fn has_kind(&self, block: u32, kind: u16) -> bool {
+        crate::reads::has_kind(self.b, &self.view, block, u32::from(kind)) != 0
+    }
+    #[inline(always)]
+    fn table(&self) -> &CodeTable {
+        &self.lang.table
+    }
+    #[inline(always)]
+    fn code(&self, i: usize) -> u32 {
+        self.s().number(i as u32)
+    }
+    #[inline(always)]
+    fn subtree_end(&self, i: usize) -> usize {
+        i + self.s().size(i as u32) as usize
+    }
+    #[inline(always)]
+    fn held_place(&self, i: usize) -> Option<u32> {
+        self.s().place(i as u32)
+    }
+    #[inline(always)]
+    fn held_line(&self, i: usize) -> Option<u32> {
+        self.s().line(i as u32)
+    }
+    #[inline(always)]
+    fn held_end_line(&self, i: usize) -> Option<u32> {
+        self.s().end_line(i as u32)
+    }
+    #[inline(always)]
+    fn parent(&self, i: usize) -> Option<usize> {
+        let p = self.s().parent(i as u32);
+        (p != crate::reads::NONE).then_some(p as usize)
+    }
+    #[inline(always)]
+    fn start(&self, i: usize) -> u64 {
+        u64::from(self.s().start(i as u32))
+    }
+    #[inline(always)]
+    fn end(&self, i: usize) -> u64 {
+        u64::from(self.s().end(i as u32))
+    }
+    #[inline(always)]
+    fn code_and_end(&self, i: usize) -> (u32, usize) {
+        let s = self.s();
+        (s.number(i as u32), i + s.size(i as u32) as usize)
+    }
+    #[inline(always)]
+    fn span(&self, i: usize) -> (u64, u64) {
+        let (a, b) = self.s().span(i as u32);
+        (u64::from(a), u64::from(b))
+    }
+    #[inline(always)]
+    fn start_next(&self, i: usize, prev_start: u64) -> u64 {
+        u64::from(self.s().start_next(i as u32, prev_start as u32))
+    }
+    #[inline(always)]
+    fn end_with_start(&self, i: usize, start: u64) -> u64 {
+        start + u64::from(self.s().length(i as u32))
+    }
+    /// A group's parents, its steps checked in one vector compare (`f17::S::parents`, AD-009).
+    #[inline]
+    fn each_parent(&self, from: usize, to: usize, mut f: impl FnMut(usize, Option<usize>)) {
+        self.s().parents(from as u32, to.min(self.t.n) as u32, |i, p| f(i as usize, (p != crate::reads::NONE).then_some(p as usize)));
+    }
+    fn match_groups(&self, set: &CodeSet, f: impl FnMut(usize, u64)) {
+        self.match_groups_in(set, &|_| true, f);
+    }
+    /// A presence block (`PART` nodes) at a time: its code bytes, 64 to a line, through format 16's nibble tables
+    /// (`code_groups`, in place); a code byte past the cutoff, where the set holds a number past it, by the codes' side
+    /// list's entries in the block.
+    fn match_groups_in(&self, set: &CodeSet, block: &dyn Fn(u32) -> bool, mut f: impl FnMut(usize, u64)) {
+        let (byte, tail) = byte_table(self.lang, set);
+        let b = self.b;
+        let n = self.t.n;
+        let codes = &b[self.t.at[6]..self.t.at[6] + n];
+        let (cut, per, _) = self.lang.device();
+        let (starts, entries) = (u32_at(b, self.t.at[1]) as usize, u32_at(b, self.t.at[1] + 4) as usize);
+        let mut m = [0u64; super::PART / 64];
+        for blk in 0..n.div_ceil(super::PART) {
+            if !block(blk as u32) {
+                continue;
+            }
+            let (from, to) = (blk * super::PART, ((blk + 1) * super::PART).min(n));
+            super::code_groups(&codes[from..to], &byte, &mut m);
+            if tail {
+                for e in u32_at(b, starts + 4 * blk)..u32_at(b, starts + 4 * blk + 4) {
+                    let at = entries + 8 * e as usize;
+                    let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
+                    let number = cut + (u32::from(codes[x]) - cut) * per + low;
+                    m[(x - from) / 64] |= u64::from(set.contains(number)) << ((x - from) % 64);
+                }
+            }
+            for (k, &word) in m[..(to - from).div_ceil(64)].iter().enumerate() {
+                f(from + 64 * k, word);
+            }
+        }
+    }
+}
+

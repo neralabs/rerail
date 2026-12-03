@@ -1,5 +1,6 @@
-//! A lean `.rerail` parser for the tape alone: the baseline the compiled grammar is measured against
-//! (docs/parser-generators/30-a-lean-rust-baseline.md). It is not on the product's path.
+//! A lean `.rerail` parser for the tape alone: the engine's parser of a rule file's tape (`TapeImage::encode_rr`,
+//! through `formats::rr_tape` and `tape_to`), and the baseline the compiled grammar is measured against
+//! (docs/parser-generators/30-a-lean-rust-baseline.md). `syntax::Parser` gives the statements and the syntax errors.
 //!
 //! It reads the grammar `syntax::Parser` reads and gives the same tape (`crate::tape`), node for
 //! node, written as a fast hand-written parser would be:
@@ -13,8 +14,9 @@
 //!   word bits; a comment, string or backtick literal by its micro-lexer, run from its start.
 //! - **No statements.** Only the tape is built: the engine's tape, format 16, written by
 //!   `rerail_tape_format::Writer` as the parse goes. Each node's key, size and tail are written in
-//!   the writer's window as it opens and closes, and each statement's nodes passed to format 16's ops
-//!   at its commit (decisions 0140, 0434, 0631). The window's widths are guessed from the source's
+//!   the writer's window as it opens and closes, and the statements' nodes passed to format 16's ops
+//!   at a commit, once the window holds `BATCH` nodes past the last: whole statements, final, as at a
+//!   statement's commit, but a run long enough for its passes (decisions 0140, 0434, 0631). The window's widths are guessed from the source's
 //!   length, and the file parsed again at the right ones where the guess was wrong. The open nodes and
 //!   their children are a stack.
 //! - **A wrap** (an operator found after its left operand: `a - b`, `x <= y`) puts its node
@@ -316,6 +318,7 @@ const WORD_LIST: [(&[u8], u8); 30] = [
 
 /// A word's slot in `WORDS`: its first 8 bytes and its length, hashed by a multiplier under
 /// which the 30 words take 30 slots.
+#[inline(always)]
 const fn word_slot(key: u64, len: usize) -> usize {
     ((key ^ len as u64).wrapping_mul(0x9c65_3938_2b05_37e7) >> 57) as usize
 }
@@ -391,6 +394,14 @@ fn ends_a_line(between: &[u8]) -> bool {
 }
 
 fn lex(src: &str) -> Lexed {
+    lex_with::<false>(src, &mut rerail_tape_format::f16::SourceHash::default())
+}
+
+/// `lex`, the source hashed as it is read where `HASHED` (`SourceHash`): each window's bytes a kilobyte behind it, while
+/// they are in the cache, so the document's one hash is the parse's. A function of its own: inlined in the parse's,
+/// its token loop's values were kept on the stack, a load more in each token's chain.
+#[inline(never)]
+fn lex_with<const HASHED: bool>(src: &str, hash: &mut rerail_tape_format::f16::SourceHash) -> Lexed {
     let b = src.as_bytes();
     let n = b.len();
     // Written behind, as simdjson writes its index: room for a token a byte (each takes one at
@@ -407,8 +418,9 @@ fn lex(src: &str) -> Lexed {
     }
     // No token starts before `cursor`.
     let (mut base, mut cursor) = (0usize, 0usize);
+    let mut pad = [0u8; 80];
     'read: while base < n {
-        let w = micro::Window::at(b, base);
+        let w = micro::Window::at(b, base, &mut pad);
         let valid = if n - base >= 64 { !0 } else { (1u64 << (n - base)) - 1 };
         let mut starts = !w.space & !(w.word & (w.word << 1)) & valid & micro::bits(cursor.saturating_sub(base) as u32, 64);
         let mut pairs = w.pair & starts;
@@ -557,6 +569,9 @@ fn lex(src: &str) -> Lexed {
             cursor = cursor.max(base + 65);
         }
         base = cursor.max(base + 64);
+        if HASHED {
+            hash.upto(b, base);
+        }
     }
     let real = len;
     for _ in 0..4 {
@@ -626,19 +641,30 @@ pub struct Sink16<'a> {
 }
 
 impl Sink16<'_> {
-    pub fn new(z: bool, blocks: bool) -> Self {
-        Self::placing(z, blocks, None)
+    /// The sink given `source`'s digest (`sha256`), as a reader that took it gives it: the parse takes none (a test's
+    /// measure of the parse without its hash).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn given_digest(mut self, sha256: [u8; 32], source: &[u8]) -> Self {
+        self.target.sha256 = Some(rerail_tape_format::f16::SourceDigest::taken(sha256, source));
+        self
+    }
+
+    /// A sink of tapes in `format`, with each block's presence where `blocks`.
+    pub fn new(format: rerail_tape_format::Format, blocks: bool) -> Self {
+        Self::placing(format, blocks, None)
     }
 
     /// `new`, its tape written in a room of `rooms` where there is one (`None`: its own vector).
-    pub fn placing(z: bool, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>) -> Self {
-        let number = std::sync::Arc::new(crate::tape::number);
-        Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z, blocks, number, rooms, sha256: None }, lay: None }
+    pub fn placing(format: rerail_tape_format::Format, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>) -> Self {
+        // One numbering for every document (`rerail_tape_format`'s thread numbers keep its numbers while it is the same).
+        static NUMBER: std::sync::LazyLock<std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>> = std::sync::LazyLock::new(|| std::sync::Arc::new(crate::tape::number));
+        let number = std::sync::Arc::clone(&NUMBER);
+        Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z: format.z(), g17: format.g17(), named: None, blocks, number, rooms, sha256: None }, lay: None }
     }
 
     /// `new`, the tape's bytes written in `room` (`Sixteen::room`): the tape lies where the parser wrote it.
-    pub fn in_room(z: bool, blocks: bool, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Self {
-        let mut s = Sink16::new(z, blocks);
+    pub fn in_room(format: rerail_tape_format::Format, blocks: bool, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Self {
+        let mut s = Sink16::new(format, blocks);
         s.target.room = Some(room);
         s
     }
@@ -663,38 +689,34 @@ impl Finish for Sink16<'_> {
     }
 }
 
-/// `src`'s tape in format 16, with each block's presence: the engine's (`crate::tape::image` of
-/// `crate::engine_tape(src)`). `Err` only for a code the language's table lacks, or a tape past format 16's bounds.
-pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
-    match tape_into(src, &mut Sink16::new(false, true))?.tape {
-        rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) => unreachable!("16z was not asked for"),
-    }
+/// `src`'s tape in `RERAIL_TAPE`'s format, with each block's presence: the engine's (`crate::tape::image` of
+/// `crate::engine_tape(src)`). `Err` only for a code the language's table lacks, or a tape past its format's bounds.
+pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Written, String> {
+    Ok(tape_into(src, &mut Sink16::new(rerail_tape_format::Format::from_env(), true))?.tape)
 }
 
-/// [`tape`], its bytes written in `room` as the parser commits them (decision 0736, B4): the tape lies where it was
-/// written, with no copy into a home after.
-pub fn tape_in(src: &str, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<rerail_tape_format::f16::Tape16, String> {
-    tape_in_deep(src, room).map(|t| t.0)
+/// [`tape`] in `format`, its bytes written in `room` as the parser commits them (decision 0736, B4): the tape lies
+/// where it was written, with no copy into a home after.
+pub fn tape_in(src: &str, format: rerail_tape_format::Format, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<rerail_tape_format::f16::Written, String> {
+    tape_in_deep(src, format, room).map(|t| t.0)
 }
 
 /// [`tape_in`], with the deepest the parser's stack went (an operation that parses bounds it).
-pub fn tape_in_deep(src: &str, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<(rerail_tape_format::f16::Tape16, u32), String> {
-    let (out, deepest) = tape_into_deep(src, &mut Sink16::in_room(false, true, room));
-    match out?.tape {
-        rerail_tape_format::f16::Written::F16(t) => Ok((t, deepest)),
-        rerail_tape_format::f16::Written::F16Z(_) => unreachable!("16z was not asked for"),
-    }
+pub fn tape_in_deep(src: &str, format: rerail_tape_format::Format, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<(rerail_tape_format::f16::Written, u32), String> {
+    let (out, deepest) = tape_into_deep(src, &mut Sink16::in_room(format, true, room));
+    Ok((out?.tape, deepest))
 }
 
-/// `src`'s tape in format 16 or 16z (`Sink16`'s target), written by its ops as the statements are committed, in a room
+/// `src`'s tape in `format` (`Sink16`'s target), its places counting `named` where it is 17 (else its language's
+/// named codes), written by its ops as the statements are committed, in a room
 /// of `rooms` where there is one (decision 0353 row 17): an error
 /// where a code is not in its language's table or the nodes pass format 16's bounds (the engine holds format 16 alone,
 /// decision 0631). Not generic, so the parser is compiled here (optimized in dev builds), not in the engine's crate
 /// (`tape_into`'s caller).
 #[inline(never)]
-pub fn tape_to(src: &str, z: bool, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>, lay: Option<rerail_tape_format::f16::LayAux<'_>>) -> Result<rerail_tape_format::f16::Finished, String> {
-    let mut sink = Sink16::placing(z, blocks, rooms);
+pub fn tape_to(src: &str, format: rerail_tape_format::Format, named: Option<std::sync::Arc<[u64]>>, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>, lay: Option<rerail_tape_format::f16::LayAux<'_>>) -> Result<rerail_tape_format::f16::Finished, String> {
+    let mut sink = Sink16::placing(format, blocks, rooms);
+    sink.target.named = named;
     sink.lay = lay;
     tape_into(src, &mut sink)
 }
@@ -707,11 +729,20 @@ pub fn tape_into<F: Finish>(src: &str, finish: &mut F) -> F::Out {
 
 /// [`tape_into`], with the deepest the parser's stack of open nodes went.
 pub fn tape_into_deep<F: Finish>(src: &str, finish: &mut F) -> (F::Out, u32) {
-    let lexed = lex(src);
+    // The source's digest: its reader's where the target was given it, else taken by the lexer as it reads the source
+    // (`lex_with`), the document's one hash, which the writer, its index and the store take from the tape.
+    let given = finish.target().is_ok_and(|t| t.sha256.is_some_and(|d| d.of_source(src.as_bytes()).is_some()));
+    let (lexed, digest) = if given {
+        (lex(src), None)
+    } else {
+        let mut hash = rerail_tape_format::f16::SourceHash::default();
+        let lexed = lex_with::<true>(src, &mut hash);
+        (lexed, Some(hash.finish(src.as_bytes())))
+    };
     let mut widths = Widths::guess(src.len());
     loop {
         // Nearly every file is written at the narrow widths, fixed in the parser's code.
-        let at = if widths == Narrow::WIDTHS { tape_at(src, &lexed, Narrow, finish) } else { tape_at(src, &lexed, widths, finish) };
+        let at = if widths == Narrow::WIDTHS { tape_at(src, &lexed, Narrow, digest, finish) } else { tape_at(src, &lexed, widths, digest, finish) };
         match at {
             Ok(out) => return out,
             Err(Redo(w)) => widths = w,
@@ -720,19 +751,31 @@ pub fn tape_into_deep<F: Finish>(src: &str, finish: &mut F) -> (F::Out, u32) {
 }
 
 /// `tape` at `layout`'s widths, the lexer's tokens given.
-fn tape_at<L: Layout, F: Finish>(src: &str, lexed: &Lexed, layout: L, finish: &mut F) -> Result<(F::Out, u32), Redo> {
+fn tape_at<L: Layout, F: Finish>(src: &str, lexed: &Lexed, layout: L, digest: Option<rerail_tape_format::f16::SourceDigest>, finish: &mut F) -> Result<(F::Out, u32), Redo> {
     let Lexed { toks, n, comments } = lexed;
-    let mut out = Writer::new(layout, n + n / 2 + comments.len() + 8).to(finish.target(), src.as_bytes());
+    let target = finish.target().map(|mut t| {
+        t.sha256 = t.sha256.or(digest);
+        t
+    });
+    let mut out = Writer::new(layout, n + n / 2 + comments.len() + 8).to(target, src.as_bytes());
     out.push(code(Kind::SourceFile as u16, 0, false), 0);
     let next_comment = comments.first().map_or(u32::MAX, |c| c.0);
     let mut p = Parser { b: src.as_bytes(), t: toks, n: *n, i: 0, no_named: false, out, open: vec![(0, 0)], deepest: 1, kids: Vec::with_capacity(64), comments, comment: 0, next_comment };
+    // The nodes a commit waits for. A statement's run (a few dozen nodes) paid each pass's setup again; 256, 1,024,
+    // 4,096 and a whole document measured 79.5, 78.7, 80.1 and 81.4 ms on the corpus (17p; 86.4 a statement).
+    const BATCH: usize = 1024;
+    let mut committed = p.out.len();
     while p.kind() != EOF {
         let save = p.mark();
         if p.statement().is_err() {
             p.recover(save);
         }
-        // The statement's nodes are final: their codes are written now.
-        p.out.commit();
+        // The statement's nodes are final: their codes are written once the window holds `BATCH` of them, and the
+        // rest by the finish.
+        if p.out.len() - committed >= BATCH {
+            p.out.commit();
+            committed = p.out.len();
+        }
     }
     // Comments after the last statement are the file's.
     p.comments_before(0, u32::MAX);
@@ -832,12 +875,14 @@ impl<L: Layout> Parser<'_, L> {
         if self.next_comment < end.max(start) {
             return self.push_near_comment(kind, start, end, open);
         }
-        let id = self.out.push(code(kind, 0, false), start) as u32;
-        self.kids.push(id);
         if open {
+            let id = self.out.push(code(kind, 0, false), start) as u32;
+            self.kids.push(id);
             self.push_open((id, self.kids.len() as u32));
         } else {
-            self.out.close(id as usize, end);
+            // A leaf pushed and closed at once (`Writer::push_leaf`).
+            let id = self.out.push_leaf(code(kind, 0, false), start, end) as u32;
+            self.kids.push(id);
         }
     }
 
@@ -897,8 +942,11 @@ impl<L: Layout> Parser<'_, L> {
     #[inline(always)]
     fn field(&mut self, field: Field) {
         if let Some(last) = self.last() {
-            let (kind, _) = kind_field(self.out.key(last as usize));
-            self.out.set_key(last as usize, code(kind, field as u16, false));
+            // `code(kind, field, false)` of its kind (`kind_field`): an error's key as it is, another's its kind and
+            // `field`, its flags none.
+            self.out.update_key(last as usize, |k| {
+                if k >> 16 & u32::from(rerail_tape_format::CODE_ERROR) != 0 { code(ERROR, 0, false) } else { k & 0x3ff | (field as u32) << 10 }
+            });
         }
     }
 
@@ -1961,7 +2009,7 @@ mod tests {
 
     /// The lean parser's tape of `src` when it is the engine's, byte for byte; else how the two differ: their
     /// lengths, and the first node that differs.
-    fn lean_tape_or_difference(src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
+    fn lean_tape_or_difference(src: &str) -> Result<rerail_tape_format::f16::Written, String> {
         let lean = super::tape(src)?;
         let engine = crate::tape::image(&crate::engine_tape(src), src)?;
         if lean.as_bytes() == engine.as_bytes() {

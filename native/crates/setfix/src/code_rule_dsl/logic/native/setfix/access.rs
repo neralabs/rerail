@@ -82,6 +82,18 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
             }
             continue;
         }
+        // A keyed read of a derived input (the order planner's record, `serving::note`): its probes and the rows they
+        // found, by the key's columns, whatever form served it.
+        if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
+            && !keys.is_empty()
+            && needs(j, i).is_none()
+        {
+            let (rel, _) = j.src_in(rel, ix);
+            if rel.view.is_none() && !rel.base && let Some(name) = rel.name.get() {
+                let cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                super::serving::note(name, rel.k, &cols, tests, out, rel.len() as u64);
+            }
+        }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a
         // probe makes, an index in the input's block, a kept chain): its probes, the rows its input held, and this
         // plan as a reader. The search prices the probe by it (`orders_of`); a membership test's is E2's.
@@ -153,7 +165,8 @@ impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Readers {
 /// Each is given by its columns as a mask, with the share of its build a reader pays. The search asks them a join at a time; every order the run had probed, copied for each search, grew
 /// with the run (2,337 of the plan search's 4,762 busy samples over the data layer's 50 files). An order sorts first
 /// among an access's kinds, and the empty one first among orders, so a relation's orders are one range. Its readers are
-/// a filed record (decision 0742): those of the chunks filed when this one began (`base`), joined by its own.
+/// a filed record (decision 0742): those of the chunks filed when this one began, of the strata this one reads from,
+/// and its own, each a layer (`filed::read`): an order's readers are their union, its size the last layer's.
 pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
     let from = Access { rel: rel.to_owned(), kind: Kind::Order(Vec::new()) };
     /// `rel`'s orders in `r`: a range from `from`.
@@ -165,17 +178,26 @@ pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
     }
     let price = |k: &Access, cols: &[u16], readers: usize, rows: u64| (cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), access::build_ns(&k.kind, rows) / f64::from((readers as u32).max(1)));
     let mut out = Vec::new();
-    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Readers>, own: Option<&Readers>| {
-        for (k, cols, (plans, rows)) in orders(base, &from, rel) {
-            out.push(match own.and_then(|o| o.0.get(k)) {
-                Some((more, rows)) => price(k, cols, plans.union(more).count(), *rows),
-                None => price(k, cols, plans.len(), *rows),
-            });
-        }
-        for (k, cols, (plans, rows)) in orders(own, &from, rel) {
-            if !base.is_some_and(|b| b.0.contains_key(k)) {
-                out.push(price(k, cols, plans.len(), *rows));
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Readers]| {
+        // Each order in the order a layer first lists it: its readers in each layer, its size the last's.
+        let mut found: Vec<(&Access, &Vec<u16>, Vec<&BTreeSet<u64>>, u64)> = Vec::new();
+        for (l, layer) in layers.iter().enumerate() {
+            for (k, cols, (plans, rows)) in orders(Some(layer), &from, rel) {
+                match (l > 0).then(|| found.iter_mut().find(|f| f.0 == k)).flatten() {
+                    Some(f) => {
+                        f.2.push(plans);
+                        f.3 = *rows;
+                    }
+                    None => found.push((k, cols, vec![plans], *rows)),
+                }
             }
+        }
+        for (k, cols, plans, rows) in found {
+            let readers = match plans.as_slice() {
+                [one] => one.len(),
+                many => many.iter().flat_map(|p| p.iter()).collect::<BTreeSet<_>>().len(),
+            };
+            out.push(price(k, cols, readers, rows));
         }
     });
     out
@@ -210,7 +232,17 @@ pub(super) fn items(reads: &BTreeSet<String>, held: impl Fn(&str) -> Option<Arc<
             eprintln!("RERAIL_INDEX_TRACE level wants {a:?} {u:?} held {held:?} pays {:?}", held.map(|(n, _, _)| access::pays(&a.kind, n as u64, *u)));
         }
     }
-    let wanted: Vec<(Access, Use)> = o.0.lock().unwrap().iter().filter(|(a, _)| reads.contains(&a.rel)).map(|(a, u)| (a.clone(), *u)).collect();
+    // Each read relation's range of the run's accesses (ordered by relation, its least kind the empty order), in
+    // the map's order: every access of the run walked under the lock, the level's strata's scans (`observe`)
+    // waited on it (the 50-file data layer, 316 samples blocked).
+    let wanted: Vec<(Access, Use)> = {
+        let all = o.0.lock().unwrap();
+        reads
+            .iter()
+            .flat_map(|rel| all.range(Access { rel: rel.clone(), kind: Kind::Order(Vec::new()) }..).take_while(move |(a, _)| a.rel == *rel))
+            .map(|(a, u)| (a.clone(), *u))
+            .collect()
+    };
     let mut out = Vec::new();
     for (a, u) in wanted {
         // A view's value index (E4), on the source the view is bound to.

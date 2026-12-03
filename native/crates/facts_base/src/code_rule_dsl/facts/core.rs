@@ -381,7 +381,6 @@ fn queued_image(stored: &crate::content_store::ObjectBytes, grammar: &Arc<crate:
         return Ok(image.0.clone());
     }
     crate::code_rule_dsl::prof::count("tape.queued_read_apart", 1);
-    // copy (0353 step 4a): a queued tape in no room (a gathered segment's entry, mapped or decompressed) written into
     // the room a device reads it in. It goes when a segment's load writes its frames there.
     const APART: rerail_prof::copies::Site = rerail_prof::copies::Site::new(17, "4a", "a queued tape in no room written into one (queued_image)");
     let home = APART.time(|| {
@@ -663,10 +662,14 @@ pub fn build_cached_with_tape(
     let (gv, fv) = (grammar_version(), i64::from(tape::formats::stored_version()));
     let e = |e: crate::content_store::StoreError| e.to_string();
     let bytes = file.source().as_bytes();
+    // The source's one hash: the key of its queued tape and its stored source, and the parse's (which takes none of
+    // its own).
+    let digest: [u8; 32] = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes).into()
+    };
     // A tape this process queued is read from memory (`build_in_wave`): reads see writes.
     {
-        use sha2::Digest as _;
-        let digest: [u8; 32] = sha2::Sha256::digest(bytes).into();
         if let Some(held) = cache.queued_tape(&queued_tape(&digest, tag, gv, fv)) {
             let held = held.map_err(|e| e.to_string())?;
             let grammar = tape::Grammar::embedded(language)?;
@@ -682,7 +685,7 @@ pub fn build_cached_with_tape(
         Some(id) => Some(id),
         None => {
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, bytes.len() as u64);
-            cache.source_by_hash(HashKey::sha256(bytes)).map_err(e)?
+            cache.source_by_hash(HashKey::from_sha256_digest(digest)).map_err(e)?
         }
     };
     // The stored tape's frame, decompressed (or read from its segment) straight into its home, a slab's room
@@ -709,7 +712,7 @@ pub fn build_cached_with_tape(
             let parse = crate::code_rule_dsl::logic::profile::span(|| "tape parse".into());
             // Its own work: the source prepared for the parser (tree-sitter and the encoding charge their own).
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, file.source().len() as u64);
-            let Some(image) = TapeImage::parse(&grammar, file.source(), &|| false) else {
+            let Some(image) = TapeImage::parse(&grammar, tape::Source { text: file.source(), sha256: Some(digest) }, &|| false) else {
                 return Ok((Built::Unparsed, source_id, None));
             };
             let image = image?;
@@ -719,8 +722,6 @@ pub fn build_cached_with_tape(
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, (*tape).as_ref().len() as u64);
             // Handed to the store's writer, behind the run (decision 0104), and read from memory until written
             // (`pending`, above): the source's id is the writer's, so none is returned for a source not stored yet.
-            use sha2::Digest as _;
-            let digest: [u8; 32] = sha2::Sha256::digest(bytes).into();
             // Queued as `build_in_wave` queues it: gathered in a run's waves, else compressed here and queued alone.
             queue = Some((queued_tape(&digest, tag, gv, fv), HashKey::from_sha256_digest(digest), tape));
             primary
@@ -889,7 +890,7 @@ impl std::ops::Deref for FactsIn<'_> {
 impl<'a> FactsIn<'a> {
     #[cfg_attr(feature = "tape-reads", track_caller)]
     pub fn start_line(&self, id: u32) -> u32 {
-        self.lines.line(self.start(id) as usize) as u32 + 1
+        on_tape!(self, |t| t.held_line(id as usize)).map_or_else(|| self.lines.line(self.start(id) as usize) as u32, |k| k) + 1
     }
     /// The tape's codes (its table's numbers, what `kind` and `field` read a node's of): none without a tape.
     pub fn code_count(&self) -> usize {
@@ -1067,7 +1068,7 @@ impl<'a> FactsIn<'a> {
             let set: CodeSet<'_> = match codes {
                 Codes::Kind(code) if code == ERROR_SYMBOL => {
                     for s in [table.of_kind(code), table.errors(), table.of_kind(0)] {
-                        // copy: derived: the union of three of the table's sets, written once as ERROR's.
+                        // The union of three of the table's sets, written once as ERROR's.
                         made.extend_from_slice(s.numbers().unwrap_or_default());
                     }
                     made.sort_unstable();

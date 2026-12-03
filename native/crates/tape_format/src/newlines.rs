@@ -153,9 +153,74 @@ pub fn index(source: &[u8], terminators: Terminators) -> crate::Vector<u8> {
 
 /// `index`, into `out` (its bytes replaced): a scan of the source for its terminators, each one's last byte.
 pub fn index_into(out: &mut crate::Vector<u8>, source: &[u8], terminators: Terminators) {
-    let mut ends = crate::Vector::<u64>::new();
-    terminators.each(source, |at, length| ends.push((at + length - 1) as u64));
-    index_of(out, source.len() as u64, ends.len() as u64, ends.iter().copied());
+    // One pass of the source: its words of line ends (`end_bits`), kept (a thread's buffer); their count, then their
+    // offsets into the index, from the words.
+    thread_local! {
+        static WORDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    WORDS.with_borrow_mut(|words| {
+        words.clear();
+        words.extend((0..source.len().div_ceil(64)).map(|w| end_bits(source, 64 * w, terminators)));
+        let m = words.iter().map(|w| u64::from(w.count_ones())).sum();
+        index_of(out, source.len() as u64, m, Ends { words, word: 0, bits: 0 });
+    });
+}
+
+/// The bytes of `source[at..at + 64]` that end a line, as bits (bit `j`: byte `at + j`, the last byte of a terminator,
+/// `Terminators::ends_at`): 64 bytes compared at once against each byte a terminator can end with; a `\r` before a
+/// `\n` (the `\n` ends their terminator) told by the `\n`s' bits shifted, and the rare bytes of a wider terminator
+/// (U+0085, U+2028, U+2029) each tested where they are.
+#[inline]
+fn end_bits(source: &[u8], at: usize, terminators: Terminators) -> u64 {
+    use rerail_simd::prelude::*;
+    // A whole word one load; only the source's last, short, a byte at a time.
+    let chunk = match source.get(at..at + 64) {
+        Some(word) => u8x64::from_slice(word),
+        None => u8x64::load_or_default(&source[at..]),
+    };
+    let of = |b: u8| chunk.simd_eq(u8x64::splat(b)).to_bitmask();
+    let nl = of(b'\n');
+    let mut ends = nl;
+    let last = terminators.last_bytes();
+    if last.contains(&b'\r') {
+        let next_nl = nl >> 1 | u64::from(source.get(at + 64) == Some(&b'\n')) << 63;
+        ends |= of(b'\r') & !next_nl;
+    }
+    for &b in last {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        let mut c = of(b);
+        while c != 0 {
+            let j = c.trailing_zeros() as usize;
+            c &= c - 1;
+            if terminators.ends_at(source, at + j) {
+                ends |= 1 << j;
+            }
+        }
+    }
+    ends
+}
+
+/// The offsets of a source's line ends, ascending: its words of `end_bits` read a bit at a time.
+struct Ends<'a> {
+    words: &'a [u64],
+    word: usize,
+    bits: u64,
+}
+
+impl Iterator for Ends<'_> {
+    type Item = u64;
+    #[inline]
+    fn next(&mut self) -> Option<u64> {
+        while self.bits == 0 {
+            self.bits = *self.words.get(self.word)?;
+            self.word += 1;
+        }
+        let j = self.bits.trailing_zeros();
+        self.bits &= self.bits - 1;
+        Some(64 * (self.word as u64 - 1) + u64::from(j))
+    }
 }
 
 /// The index of `m` newlines at `offsets` (ascending) in a source of `u` bytes, into `out` (its bytes replaced, its
@@ -338,6 +403,34 @@ pub fn check(index: &[u8], source_len: u64) -> Result<(), String> {
 pub(crate) mod tests {
     use super::*;
 
+    /// The index made from the line ends' bits (`end_bits`, 64 bytes at a time) is the one made from each terminator
+    /// (`Terminators::each`), for every set: terminators' bytes dense, across the 64-byte words' edges, at the end.
+    #[test]
+    fn index_from_bits_is_each_terminators() {
+        let pieces: [&[u8]; 9] = [b"\n", b"\r", b"\r\n", b"\n\r", b"\x0c", b"\xc2\x85", b"\xe2\x80\xa8", b"\xe2\x80\xa9", b"ab"];
+        let mut cases = sources();
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for len in [1usize, 63, 64, 65, 127, 128, 129, 700, 3000] {
+            let mut s = Vec::new();
+            while s.len() < len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                s.extend_from_slice(pieces[(x % 9) as usize]);
+            }
+            cases.push(s);
+        }
+        for (k, s) in cases.iter().enumerate() {
+            for t in (0..Terminators::COUNT).filter_map(Terminators::of_index) {
+                let mut ends = Vec::new();
+                t.each(s, |at, length| ends.push((at + length - 1) as u64));
+                let mut want = crate::Vector::new();
+                index_of(&mut want, s.len() as u64, ends.len() as u64, ends.iter().copied());
+                assert_eq!(&index(s, t)[..], &want[..], "source {k}, {t:?}");
+            }
+        }
+    }
+
     /// Sources whose newlines are dense, sparse, bunched and absent.
     pub(crate) fn sources() -> Vec<Vec<u8>> {
         let mut out = vec![Vec::new(), b"no newline".to_vec(), b"\n".to_vec(), b"a\nb\n".to_vec(), vec![b'\n'; 700]];
@@ -408,6 +501,44 @@ pub(crate) mod tests {
         assert_eq!(all[2], s(&["\r\n", "\n", "\n"]), "rustc's and Go's");
         assert_eq!(all[3], s(&["\r\n", "\r", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n"]), "Roslyn's");
         assert_eq!(all[4], s(&["\r\n", "\r", "\n", "\r", "\x0c", "\n"]), "CSS's");
+    }
+
+    /// The line index's reads in UglyKL, as their generated Rust (rerail-reads' `lanes`, what kernels' Rust calls),
+    /// are the Rust reads' (`lines`), a byte or a line each lane and one for every lane. The CLIF's reads count lines
+    /// from 1 (a byte's line, and the count of lines), the Rust's from 0 (its newlines before).
+    #[test]
+    fn the_reads_generic_rust_is_the_rust_reads() {
+        use rerail_reads::lanes::{clif_lines_count, clif_lines_line, clif_lines_start};
+        use rerail_ukl_lanes::{L, V, every, u};
+        for s in sources() {
+            // The index with its word's room after it, as the reads take it.
+            let lines = Lines::of(&s, Terminators::Lf);
+            let index = lines.bytes();
+            let t = u::<usize, 8>(index.as_ptr() as usize);
+            let n = count(index).unwrap();
+            // SAFETY: each read is of the index, within it (its room after it included).
+            unsafe {
+                // The lines' count: a line more than the newlines.
+                assert_eq!(clif_lines_count(every::<8>(), t, u(0u32)).0, n + 1);
+                // A byte of the source's (the Rust's `line` reads no further).
+                for base in (0..s.len() as u32).step_by(97) {
+                    let x: [u32; 8] = core::array::from_fn(|i| (base + 13 * i as u32).min(s.len() as u32 - 1));
+                    let got = clif_lines_line(every::<8>(), t, u(0u32), V::<u32, L, 8>(x)).lanes();
+                    for i in 0..8 {
+                        assert_eq!(got[i], line(index, x[i]) + 1, "{} bytes: the line of {}", s.len(), x[i]);
+                    }
+                    let one: u32 = clif_lines_line(every::<8>(), t, u(0u32), u(x[3])).0;
+                    assert_eq!(one, line(index, x[3]) + 1);
+                }
+                for base in (0..=n).step_by(31) {
+                    let k: [u32; 8] = core::array::from_fn(|i| (base + i as u32).min(n));
+                    let got = clif_lines_start(every::<8>(), t, u(0u32), V::<u32, L, 8>(k)).lanes();
+                    for i in 0..8 {
+                        assert_eq!(got[i], start(index, k[i]), "{} bytes: line {}'s start", s.len(), k[i]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

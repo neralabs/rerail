@@ -16,7 +16,7 @@ UKL_INLINE bool row_blob(DT t, uint32_t blobs, CBlk rows, uint32_t k, uint32_t a
 }
 
 // Each +1 row of the selection a document, its blobs found by their names, written into the docs block in the
-// selection's order; the blocks it names, `(block << 32) | the furthest offset referred to`, into the blocks' list.
+// selection's order: where each lies (AD-003 B7: the blocks they name the launch reaches through the directory's names).
 // One threadgroup: a lane a row, a round of rows placed by an exclusive scan; the first row missing a blob (the least)
 // names the missing document. The bound on their nodes, each symbols blob's eighth, summed.
 DELTA_COUNT(docs_of_docs_of_items) { return 1u; }
@@ -25,7 +25,7 @@ DELTA_GROUPS(docs_of_docs_of)
     DELTA_GROUP_ITEM(one);
     DocsOfP q = PARAMS(DocsOfP);
     CBlk rows = SLOT(0);
-    Blk docs = SLOT(2), blocks = SLOT(3);
+    Blk docs = SLOT(2);
     uint32_t blobs = (uint32_t)q.blobs, n = 0u, len = runs_len(rows);
     uint32_t missing = NONE, nodes = 0u;
     for (uint32_t base = 0u; base < len; base += lsz) {
@@ -52,25 +52,23 @@ DELTA_GROUPS(docs_of_docs_of)
             DOC(docs, d, 5u) = s.len;
             DOC(docs, d, 6u) = tp.at;
             DOC(docs, d, 7u) = tp.len;
-            parts_put(blocks, 3u * d, (int64_t)(((uint64_t)s.block << 32) | s.at));
-            parts_put(blocks, 3u * d + 1u, (int64_t)(((uint64_t)tp.block << 32) | tp.at));
-            parts_put(blocks, 3u * d + 2u, (int64_t)(((uint64_t)y.block << 32) | BODY_AT));
         }
         n += e.total;
     }
     ukl_tg_barrier_device();
-    parts_seal(blocks, 3u * n, lid, lsz, scratch __UKL_ARGS);
     if (lid != 0u) return;
-    if (missing != NONE && I64(docs, DOCS_MISSING_AT) == NO_DOC) I64(docs, DOCS_MISSING_AT) = runs_get(rows, missing, q.module);
+    // The docs block begins here (AD-003 A4): its words written by the operation that fills it.
+    I64(docs, DOCS_MISSING_AT) = missing != NONE ? runs_get(rows, missing, q.module) : NO_DOC;
     docs_seal(docs, n);
     U64(docs, DOCS_NODES_AT) = nodes;
+    DELTA_SEAL(2u, DOCS_AT - BODY_AT + 8u * DOC_WORDS * n);
 }
 
 // Whether node `n` of document `r` is a statement: a counted child of the root.
 UKL_INLINE bool k0_is_statement(UKL_PRIVATE const Rr* r, uint32_t n) {
-    return n != 0u && clif_f16_parent(r->tape, r->v, r->tape, n) == 0u && rr_counted(r, n);
+    return n != 0u && clif_tape_parent(r->tape, r->v, r->tape, n) == 0u && rr_counted(r, n);
 }
-UKL_INLINE uint32_t k0_nodes(DT t, CBlk docs, uint32_t k) { return (uint32_t)U64(blk(t, (uint32_t)DOC(docs, k, 3u)), SYMS_N_AT); }
+UKL_INLINE uint32_t k0_nodes(DT t, CBlk docs, uint32_t k) { return rr_tape_u32(blk(t, (uint32_t)DOC(docs, k, 2u)) + DOC(docs, k, 6u), TAPE_NODES_AT); }
 
 // Document `d`'s sizes, if the cache holds them, added to `need`, by relation.
 UKL_INLINE void room_add(CBlk cache, uint32_t d, UKL_PRIVATE uint32_t* need) {
@@ -158,7 +156,7 @@ UKL_INLINE uint32_t k_arity(uint32_t r) {
 
 // Document `k` of the docs block, read where it lies.
 UKL_INLINE Rr k0_doc(DT t, CBlk docs, CBlk lang, uint32_t k) {
-    return rr_of(blk(t, (uint32_t)DOC(docs, k, 1u)), DOC(docs, k, 4u), blk(t, (uint32_t)DOC(docs, k, 2u)), DOC(docs, k, 6u), blk(t, (uint32_t)DOC(docs, k, 3u)), lang);
+    return rr_of(blk(t, (uint32_t)DOC(docs, k, 1u)), DOC(docs, k, 4u), blk(t, (uint32_t)DOC(docs, k, 2u)), DOC(docs, k, 6u), DOC(docs, k, 7u), blk(t, (uint32_t)DOC(docs, k, 3u)), lang);
 }
 
 // Where a walk's rows go: counted (`runs` unset), or written at `at[r]` of each relation's runs block with `diff`.

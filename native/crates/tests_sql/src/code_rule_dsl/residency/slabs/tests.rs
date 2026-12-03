@@ -317,6 +317,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
         let expected_format = match format {
             Format::F16 => 16,
             Format::F16Z => rerail_clif::view::F16Z_FORMAT,
+            Format::F17(_) => rerail_clif::view::F17_FORMAT,
         };
         assert!(table.views().iter().all(|view| view.format == expected_format), "{format:?} placed as format {expected_format}");
         // The device reads the presence where the tape's home holds it (decision 0434 §4, step 6), 16 and 16z alike.

@@ -13,8 +13,14 @@ UKL_INLINE uint64_t clif_f16_ld(CLIF_T_ARGS, uint32_t base, uint32_t off, uint32
 #define CLIF_16(name) clif_f16_##name
 #define CLIF_16_ARGS CLIF_T_ARGS
 #define CLIF_16_PASS t, v, zc
-// The side read, the rare case (`UKL_RARE`: a call, but on OpenCL, ukl/backend.h).
+// The side read, the rare case (`UKL_RARE`: a call, but on OpenCL, ukl/backend.h). On the CPU's vector path it is
+// inlined, the lanes' own: a wide array's escapes are as many as its nodes past the array's width (a list of 100,000
+// numbers' slots), not few lanes' (decision 0739's scalar calls, a lane at a time, cost the label passes' parents 1%).
+#if defined(UKL_VEC)
+#define CLIF_16_RARE UKL_INLINE
+#else
 #define CLIF_16_RARE UKL_RARE
+#endif
 #include <ukl/body/tape_f16.h>
 
 // A parent walk's first step from node `i` (`CLIF_T_NONE` at the root): the parent, or (`CLIF_T_LINK` set) the node

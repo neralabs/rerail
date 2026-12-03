@@ -13,6 +13,7 @@
 //!
 //! Outside a run, each gives a value of its own that nothing keeps.
 
+pub mod account;
 pub mod filed;
 pub mod mldb;
 pub mod work;
@@ -60,13 +61,15 @@ pub type AnyArc = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 /// The value of type `T` in `values`, made the first time it is asked for. It is made with the lock let go: a value's
 /// default may ask for another of the same values (a map's room, `rerail_blocks::maps::default_room`), and the lock is
 /// not reentrant. Two threads that both find none may both make one: the first put in is kept, and the other dropped.
-fn made<T: Default + Send + Sync + 'static>(values: &parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>) -> AnyArc {
+/// Found under a read lock: every pool job is a run of its own (`job_run`), whose first read of each value comes here,
+/// and under a mutex the 50-file data layer's jobs waited on one another (with `setting_slow`'s, 480 samples).
+fn made<T: Default + Send + Sync + 'static>(values: &parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>) -> AnyArc {
     let key = std::any::TypeId::of::<T>();
-    if let Some(v) = values.lock().get(&key) {
+    if let Some(v) = values.read().get(&key) {
         return std::sync::Arc::clone(v);
     }
     let fresh: AnyArc = std::sync::Arc::new(T::default());
-    std::sync::Arc::clone(values.lock().entry(key).or_insert(fresh))
+    std::sync::Arc::clone(values.write().entry(key).or_insert(fresh))
 }
 
 
@@ -76,8 +79,8 @@ type SettingPlace = (&'static str, u32, u32, std::any::TypeId);
 /// A run's settings, by the place that reads each, and its own values, by type (decision 0442).
 #[derive(Default)]
 pub struct RunValues {
-    settings: parking_lot::Mutex<std::collections::HashMap<SettingPlace, AnyArc>>,
-    locals: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    settings: parking_lot::RwLock<std::collections::HashMap<SettingPlace, AnyArc>>,
+    locals: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
 }
 
 /// What is shared by design (decision 0442): a store's resources, learned models, executors, interners. A caller makes
@@ -86,7 +89,7 @@ pub struct RunValues {
 /// trust hold different objects.
 #[derive(Default)]
 pub struct Shared {
-    values: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    values: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
     /// The machine it runs on (`Machine`).
     machine: std::sync::Arc<Machine>,
 }
@@ -97,7 +100,7 @@ pub struct Shared {
 /// `Machine`, with one pool and one model of the machine. A job on the pool carries its own caller's run and `Shared`.
 #[derive(Default)]
 pub struct Machine {
-    values: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    values: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
 }
 
 impl Machine {
@@ -131,7 +134,7 @@ impl Shared {
     }
     /// Its value of type `T`, if it was made.
     pub fn get_if_any<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
-        self.values.lock().get(&std::any::TypeId::of::<T>()).cloned()?.downcast::<T>().ok()
+        self.values.read().get(&std::any::TypeId::of::<T>()).cloned()?.downcast::<T>().ok()
     }
 }
 
@@ -395,21 +398,34 @@ fn context_here() -> Context {
 /// run under way and its context (`job_run`). A loop's items split by rayon's `join`, and a half another thread steals
 /// runs in its maker's run, whichever runs share the pool (decision 0442, Q300). Nothing where the thread holds no
 /// run: a thread the engine gave none (in a test build, a test's own thread carries the tests' object).
+/// The work account open where the job was made goes with it (`account`), whether or not a run does.
 fn carry() -> Option<rayon_core::Carried> {
+    let account = account::current();
     if RUN.try_with(|r| r.borrow().is_none()).unwrap_or(true) {
         #[cfg(feature = "test-hooks")]
         if on_a_tests_thread() {
-            return Some(Box::new(job_run()));
+            return Some(Box::new((job_run(), account)));
         }
-        return None;
+        return account.map(|a| Box::new((None::<std::sync::Arc<dyn RunOwn>>, Some(a))) as rayon_core::Carried);
     }
-    Some(Box::new(job_run()))
+    Some(Box::new((job_run(), account)))
 }
 
 /// Enters what a job carried (`carry`) on the thread that runs it, until the guard drops; nothing where the thread
-/// holds that run and context already.
+/// holds that run and context already. The job's work is charged to its account where another is open here, or
+/// none and one is (`account::enter_job`).
 fn enter_carried(carried: rayon_core::Carried) -> Box<dyn std::any::Any> {
-    let job = *carried.downcast::<Option<std::sync::Arc<dyn RunOwn>>>().expect("rerail: the engine's job carrier carries a job's run");
+    let (job, acct) = *carried.downcast::<(Option<std::sync::Arc<dyn RunOwn>>, Option<std::sync::Arc<account::Account>>)>().expect("rerail: the engine's job carrier carries a job's run and account");
+    let charge = account::enter_job(acct);
+    Box::new((enter_job_run(job), charge))
+}
+
+/// `enter_carried`'s run: entered, or its maker's word alone where it is held here.
+fn enter_job_run(job: Option<std::sync::Arc<dyn RunOwn>>) -> Box<dyn std::any::Any> {
+    // A job made outside any run carries its account alone: the thread's run stays as it is.
+    if job.is_none() {
+        return Box::new(());
+    }
     if holds(&job) {
         // The run is here already; the job's word of what its maker was doing still goes on the thread (`work`).
         struct WordBack(Option<u64>);
@@ -760,11 +776,20 @@ pub fn holds(job: &Option<std::sync::Arc<dyn RunOwn>>) -> bool {
 /// thread whose job ended before its run did would hold the run's locals and its shared and machine values until it
 /// next entered a run (Q377: a test's store's connections, its database files open after the test), or until it
 /// exited, where a value's drop can find the thread's other locals gone.
+///
+/// Its settings stay, with the run they are of (`Seen::run`, weakly): values read once a run, not resources (a debug
+/// log's file, the few that open one, stays open until the thread enters another run; its writes are unbuffered). A pool
+/// thread takes many jobs of one run, each entering and leaving it; dropped with each, every job's first read of each
+/// setting took the run's lock (`setting_slow`), which all its threads contend for: 3.5% of PostHog's CPU, nearly all
+/// in that lock. Another run entering finds them another's and empties the copy (`Seen::of`); a run ended is never
+/// taken for another, as its weak handle keeps its address.
 pub fn left_run() {
     let dead = SEEN
         .try_with(|seen| {
             let mut seen = seen.borrow_mut();
-            (seen.run.is_some() && !seen.is_current()).then(|| std::mem::take(&mut *seen))
+            (seen.run.is_some() && !seen.is_current()).then(|| {
+                (std::mem::take(&mut seen.locals), std::mem::take(&mut seen.shared), std::mem::take(&mut seen.machine))
+            })
         })
         .ok()
         .flatten();
@@ -1089,17 +1114,31 @@ pub fn setting<T: Clone + Send + Sync + 'static>(read: impl FnOnce() -> T) -> T 
     }
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// This thread's reads of a setting that missed its copy (`setting_slow`).
+    static SETTINGS_MISSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many of this thread's setting reads missed its copy of the run's settings so far (`setting_slow`).
+#[cfg(feature = "test-hooks")]
+pub fn settings_missed_here() -> usize {
+    SETTINGS_MISSED.with(std::cell::Cell::get)
+}
+
 #[cold]
 fn setting_slow<T: Clone + Send + Sync + 'static>(at: &'static std::panic::Location<'static>, site: usize, read: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "test-hooks")]
+    let _ = SETTINGS_MISSED.try_with(|m| m.set(m.get() + 1));
     let Some(run) = run_own() else { return read() };
     let key = (at.file(), at.line(), at.column(), std::any::TypeId::of::<T>());
-    let kept = run.values().settings.lock().get(&key).map(|v| v.downcast_ref::<T>().expect("a setting's type is its key's").clone());
+    let kept = run.values().settings.read().get(&key).map(|v| v.downcast_ref::<T>().expect("a setting's type is its key's").clone());
     let v = match kept {
         Some(v) => v,
         None => {
             // Read outside the lock: a setting's read may read another.
             let v = read();
-            run.values().settings.lock().entry(key).or_insert_with(|| std::sync::Arc::new(v.clone())).downcast_ref::<T>().expect("a setting's type is its key's").clone()
+            run.values().settings.write().entry(key).or_insert_with(|| std::sync::Arc::new(v.clone())).downcast_ref::<T>().expect("a setting's type is its key's").clone()
         }
     };
     let _ = SEEN.try_with(|seen| seen.borrow_mut().of(&run).settings.insert(site, Box::new(v.clone())));
@@ -1168,7 +1207,7 @@ fn with_local_slow<T: Default + Send + Sync + 'static, R>(f: impl FnOnce(&T) -> 
 /// The run's own value of type `T`, if the run under way made it (a report reads what the run wrote, and makes none).
 pub fn local_if_any<T: Send + Sync + 'static>() -> Option<std::sync::Arc<T>> {
     let run = run_own()?;
-    let v = run.values().locals.lock().get(&std::any::TypeId::of::<T>()).cloned()?;
+    let v = run.values().locals.read().get(&std::any::TypeId::of::<T>()).cloned()?;
     v.downcast::<T>().ok()
 }
 
@@ -1285,17 +1324,19 @@ mod tests {
             if on_pool { on_cores(go) } else { go() }
             assert!(inner.iter().all(|s| s.load(Ordering::Relaxed) == 1), "nested: each item once (on a pool: {on_pool})");
         }
-        // A panic: the other loops claim no more, and it is resumed here.
-        let ran = AtomicUsize::new(0);
+        // A panic: the other loops claim no more, and it is resumed here. The stop is seen once the panic is caught
+        // (its unwinding done, a report made first under Relax: milliseconds), so the items are many more than the
+        // loops claim in that time: a million one-item ranges were claimed whole now and then.
+        let (ran, many) = (AtomicUsize::new(0), 1usize << 32);
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cores_map(1_000_000, 1, 0, |r| {
+            cores_map(many, 1, 0, |r| {
                 if ran.fetch_add(1, Ordering::Relaxed) == 10 {
                     panic!("cores_map test: range {r:?}");
                 }
             })
         }));
         assert!(got.is_err(), "the panic resumed in the caller");
-        assert!(ran.into_inner() < 1_000_000, "the claims stopped");
+        assert!(ran.into_inner() < many, "the claims stopped");
         // Off a pool with every pool thread busy until the call returns (a device's queue thread whose flushers all
         // wait on it): the caller runs every range itself, and waits for no worker that never started.
         let threads = cores_threads();
@@ -1547,6 +1588,54 @@ mod tests {
 mod stolen_halves {
     use super::*;
 
+    /// A setting read in a run's jobs on the pool misses the thread's copy at its first job of the run, not at each
+    /// (`left_run` keeps the settings): a job's first read took the run's lock, every thread contending for it. A run
+    /// after it reads the setting again.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_setting_read_in_a_runs_jobs_misses_once_a_thread_not_once_a_job() {
+        use rayon::prelude::*;
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static VALUE: AtomicU32 = AtomicU32::new(1);
+        fn read() -> u32 {
+            setting(|| VALUE.load(Relaxed))
+        }
+        // One run on a thread of its own: 64 loops over the pool, each item's read and whether it missed. Returns the
+        // misses on the pool's threads, and the (loop, pool thread) pairs: each a job at least. Dropped with each job,
+        // the copy misses at each pair at least; kept, at a thread's first job (and after another run's job there).
+        let run = |want: u32| {
+            std::thread::spawn(move || {
+                let _run = test_run();
+                let caller = std::thread::current().id();
+                let (mut missed, mut jobs) = (0usize, std::collections::HashSet::new());
+                for round in 0..64 {
+                    let seen: Vec<(u32, bool, std::thread::ThreadId)> = on_cores(|| {
+                        (0..1024)
+                            .into_par_iter()
+                            .map(|_| {
+                                std::hint::black_box((0..200).sum::<u64>());
+                                let before = settings_missed_here();
+                                let v = read();
+                                (v, settings_missed_here() > before, std::thread::current().id())
+                            })
+                            .collect()
+                    });
+                    assert!(seen.iter().all(|s| s.0 == want), "a run read another run's setting");
+                    missed += seen.iter().filter(|s| s.1 && s.2 != caller).count();
+                    jobs.extend(seen.iter().filter(|s| s.2 != caller).map(|s| (round, s.2)));
+                }
+                (missed, jobs.len())
+            })
+            .join()
+            .expect("a run's thread")
+        };
+        let (missed, jobs) = run(1);
+        assert!(missed * 2 <= jobs, "{missed} misses in {jobs} jobs on the pool's threads: the copy was dropped with each job");
+        // The next run reads the setting again.
+        VALUE.store(2, Relaxed);
+        run(2);
+    }
+
     /// Q300: two runs' loops in one pool at once (a corpus run's phase 0 beside its main program). Every item, the
     /// halves other threads steal included, reads its own run's value and its own caller's binding: each job carries
     /// its maker's run (rayon-core's patch, `carry`).
@@ -1569,10 +1658,14 @@ mod stolen_halves {
                     start.wait();
                     let mut wrong = 0usize;
                     let mut threads = std::collections::HashSet::new();
-                    // Several loops, so the two callers' loops are in the pool together.
-                    for _ in 0..8 {
+                    // Several loops, so the two callers' loops are in the pool together; more until another thread
+                    // stole a half (a loaded machine's idle threads may wake late).
+                    for round in 0..200 {
+                        if round >= 8 && threads.len() > 1 {
+                            break;
+                        }
                         let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
-                            (0..4096)
+                            (0..1024)
                                 .into_par_iter()
                                 .map(|_| {
                                     std::hint::black_box((0..200).sum::<u64>());
@@ -1607,24 +1700,85 @@ mod stolen_halves {
         let _run = test_run();
         let _tag = bind(Tag(7));
         let mark = local::<Mark>();
-        let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
-            (0..4096)
-                .into_par_iter()
-                .map(|_| {
-                    std::hint::black_box((0..200).sum::<u64>());
-                    (std::sync::Arc::ptr_eq(&local::<Mark>(), &mark), bound::<Tag>().0, std::thread::current().id())
-                })
-                .collect()
-        });
-        assert!(seen.iter().all(|&(same, tag, _)| same && tag == 7), "an item read another run's value or lost the binding");
-        let threads: std::collections::HashSet<_> = seen.iter().map(|s| s.2).collect();
-        assert!(threads.len() > 1 || super::threads() == 1, "the loop ran on one thread: nothing was stolen");
+        // Loops until one has a half stolen: on a loaded machine a loop of 1024 items can end on its own thread before
+        // any other wakes (1 run in 5 here, at a load of 50). Each loop's items are checked.
+        let mut stolen = super::threads() == 1;
+        for _ in 0..200 {
+            let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
+                (0..1024)
+                    .into_par_iter()
+                    .map(|_| {
+                        std::hint::black_box((0..200).sum::<u64>());
+                        (std::sync::Arc::ptr_eq(&local::<Mark>(), &mark), bound::<Tag>().0, std::thread::current().id())
+                    })
+                    .collect()
+            });
+            assert!(seen.iter().all(|&(same, tag, _)| same && tag == 7), "an item read another run's value or lost the binding");
+            let threads: std::collections::HashSet<_> = seen.iter().map(|s| s.2).collect();
+            if threads.len() > 1 {
+                stolen = true;
+                break;
+            }
+        }
+        assert!(stolen, "every loop ran on one thread: nothing was stolen");
         let job = job_run();
         let mark = std::sync::Arc::clone(&mark);
         let all = machine::<Cores>().pool().install(move || {
             let _in = enter(job);
-            on_cores(|| (0..4096).into_par_iter().map(|_| std::sync::Arc::ptr_eq(&local::<Mark>(), &mark)).collect::<Vec<_>>())
+            on_cores(|| (0..1024).into_par_iter().map(|_| std::sync::Arc::ptr_eq(&local::<Mark>(), &mark)).collect::<Vec<_>>())
         });
         assert!(all.iter().all(|&same| same), "a loop started on a pool thread lost its run");
+    }
+}
+
+#[cfg(test)]
+mod work_accounts {
+    use super::*;
+
+    /// Work the size of `units`: a loop the optimizer keeps.
+    fn work(units: u64) -> u64 {
+        (0..units * 20_000).fold(0u64, |a, x| std::hint::black_box(a.wrapping_mul(31).wrapping_add(x)))
+    }
+
+    /// An account open on a thread whose parallel loop runs on the pool's threads is charged that loop's work: about
+    /// its items' own counts, each read on the thread that ran it (the same code at the same time, whatever a JIT's
+    /// tiers do); and two accounts' loops in the pool at once (sizes 1 and 4) are each charged their own items', not
+    /// each other's, nor the waits.
+    #[test]
+    fn an_account_is_charged_its_loops_work_on_every_thread_and_no_others() {
+        if account::thread_counts()[0] == 0 {
+            return; // no thread counters here
+        }
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let callers: Vec<_> = [1u64, 4]
+            .into_iter()
+            .map(|size| {
+                let start = std::sync::Arc::clone(&start);
+                std::thread::spawn(move || {
+                    let _run = test_run();
+                    let a = std::sync::Arc::new(account::Account::default());
+                    let items = std::sync::atomic::AtomicU64::new(0);
+                    start.wait();
+                    let s = account::open(a.clone());
+                    on_cores(|| {
+                        use rayon::prelude::*;
+                        (0..256u64).into_par_iter().for_each(|_| {
+                            let c0 = account::thread_counts()[0];
+                            std::hint::black_box(work(size));
+                            items.fetch_add(account::thread_counts()[0] - c0, std::sync::atomic::Ordering::Relaxed);
+                        });
+                    });
+                    drop(s);
+                    (a.counts()[0], items.into_inner())
+                })
+            })
+            .collect();
+        for (size, c) in [1, 4].into_iter().zip(callers) {
+            let (charged, items) = c.join().expect("a caller's thread");
+            let r = charged as f64 / items as f64;
+            // At least its items (none missed), and less than another loop's (four times as much) beside: the loop's
+            // own splitting and joining are charged too, more in a JIT's first tiers.
+            assert!((0.95..2.0).contains(&r), "a loop of size {size} charged {charged} instructions, its items ran {items}");
+        }
     }
 }

@@ -63,18 +63,18 @@ type Nodes = Vec<(u32, u64, u64, usize)>;
 /// The parser as Rust's tape of `buf[..n]` (`rerail_rr_aot::parse`, `buf` padded), in format 16 through the lean
 /// parser's sink; or the byte it refused the file at.
 fn aot_tape(buf: &[u8], n: usize) -> Result<crate::Tape, u32> {
-    rerail_rr_aot::parse(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(false, true)).map(|t| crate::written(t.expect("a format 16 tape").tape).expect("format 16"))
+    rerail_rr_aot::parse(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).map(|t| t.expect("a tape").tape)
 }
 
 /// `aot_tape` by tier 2's device form, the one loop (`rerail_rr_aot::parse_loop`): the same tape.
 fn aot_loop_tape(buf: &[u8], n: usize) -> Result<crate::Tape, u32> {
-    rerail_rr_aot::parse_loop(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(false, true)).map(|t| crate::written(t.expect("a format 16 tape").tape).expect("format 16"))
+    rerail_rr_aot::parse_loop(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).map(|t| t.expect("a tape").tape)
 }
 
 /// The tape compiled parser `p` (its tiers as the JIT runs them) writes of `text`, its keys numbered in the `.rerail`
 /// table (as `Compiled::image`), or why it wrote none.
 fn parser_tape(p: &rerail_cpu_stream::native_cpu_stream::Parser, text: &str) -> Result<crate::Tape, String> {
-    crate::written(p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), false)?)
+    p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), rerail_tape_format::Format::from_env())
 }
 
 /// A format 16 tape's nodes, read in place.
@@ -546,4 +546,123 @@ fn rr_aot_against_jit() {
     row("the engine's hand-written reader", best[3]);
     let load = std::process::Command::new("uptime").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
     eprintln!("  load: {load}");
+}
+
+/// The lean parser's tapes of the corpus in 16 and 17p, each file's SHA-256 against `LEAN_GOLDEN`'s (written there
+/// where it is missing), and the lean parse's time (least of 7 rounds) in each: a writer's change keeps every byte.
+#[test]
+#[ignore]
+fn lean_tapes_golden() {
+    use sha2::Digest as _;
+    let files = crate::tests::corpus();
+    let bytes: usize = files.iter().map(String::len).sum();
+    let mut lines = Vec::new();
+    // `LEAN_FORMATS`: the formats written (`16,17p`, the default); a profile's run takes one.
+    let formats = std::env::var("LEAN_FORMATS").unwrap_or_else(|_| "16,17p".into());
+    for name in formats.split(',') {
+        let format = rerail_tape_format::Format::parse(name).expect("a format");
+        let tape = |f: &str| rerail_rr_syntax::lean::tape_into(f, &mut rerail_rr_syntax::lean::Sink16::new(format, true)).expect("a tape").tape;
+        for f in &files {
+            // The parse's digest of the source (`SourceHash`, taken by its lexer): its SHA-256.
+            let done = rerail_rr_syntax::lean::tape_into(f, &mut rerail_rr_syntax::lean::Sink16::new(format, true)).expect("a tape");
+            let s = sha2::Sha256::digest(f.as_bytes());
+            assert_eq!(done.digest.and_then(|d| d.of_source(f.as_bytes())).as_ref().map(|d| &d[..]), Some(&s[..]), "the parse's digest");
+            let t = sha2::Sha256::digest(done.tape.as_bytes());
+            lines.push(format!("{name} {s:x} {t:x}"));
+        }
+        let mut least = std::time::Duration::MAX;
+        for _ in 0..7 {
+            let at = std::time::Instant::now();
+            for f in &files {
+                std::hint::black_box(tape(f));
+            }
+            least = least.min(at.elapsed());
+        }
+        eprintln!("lean {name}: {} files, {bytes} bytes, {least:?}, {:.2} ns/byte", files.len(), least.as_nanos() as f64 / bytes as f64);
+    }
+    lines.sort();
+    lines.dedup();
+    for name in ["16", "17p"] {
+        let mut h = sha2::Sha256::new();
+        lines.iter().filter(|l| l.split(' ').next() == Some(name)).for_each(|l| h.update(l.as_bytes()));
+        eprintln!("tapes {name}: {:x}", h.finalize());
+    }
+    let Ok(path) = std::env::var("LEAN_GOLDEN") else { return };
+    match std::fs::read_to_string(&path) {
+        Ok(want) => {
+            let want: std::collections::HashMap<(&str, &str), &str> = want.lines().map(|l| {
+                let p: Vec<&str> = l.split(' ').collect();
+                ((p[0], p[1]), p[2])
+            }).collect();
+            let (mut same, mut differ) = (0, Vec::new());
+            for l in &lines {
+                let p: Vec<&str> = l.split(' ').collect();
+                match want.get(&(p[0], p[1])) {
+                    Some(&t) if t == p[2] => same += 1,
+                    Some(_) => differ.push(l.clone()),
+                    None => {}
+                }
+            }
+            eprintln!("golden: {same} the same, {} differ", differ.len());
+            assert!(differ.is_empty(), "tapes differ: {:?}", &differ[..differ.len().min(5)]);
+        }
+        Err(_) => std::fs::write(&path, lines.join("\n")).expect("writes the golden"),
+    }
+}
+
+/// The compiled parser's paths (`rerail_rr_aot`: tier 1 alone, tier 1 and tier 2 as calls, tier 2 as the one loop)
+/// against the lean parser's (its lexer alone, its whole tape), each the least of 7 rounds over the corpus's files that
+/// every path parses, each tape in format `AOT_FORMAT` (17p) through the same sink (`lean::Sink16`). The compiled
+/// paths read each file padded (`padded`, made before the rounds).
+#[test]
+#[ignore]
+fn aot_against_lean_times() {
+    let format = rerail_tape_format::Format::parse(&std::env::var("AOT_FORMAT").unwrap_or_else(|_| "17p".into())).expect("a format");
+    let sink = || rerail_rr_syntax::lean::Sink16::new(format, true);
+    let all = crate::tests::corpus();
+    let files: Vec<(String, Vec<u8>)> = all
+        .into_iter()
+        .map(|f| {
+            let b = rerail_rr_aot::padded(f.as_bytes());
+            (f, b)
+        })
+        .filter(|(f, b)| {
+            rerail_rr_aot::parse(b, f.len(), &mut sink()).is_ok_and(|t| t.is_ok())
+                && rerail_rr_aot::parse_loop(b, f.len(), &mut sink()).is_ok_and(|t| t.is_ok())
+                && rerail_rr_syntax::lean::tape_into(f, &mut sink()).is_ok()
+        })
+        .collect();
+    let bytes: usize = files.iter().map(|(f, _)| f.len()).sum();
+    // The tapes the same, where both are made: the compiled paths' against the lean parser's.
+    let differ = files
+        .iter()
+        .filter(|(f, b)| {
+            let lean = rerail_rr_syntax::lean::tape_into(f, &mut sink()).expect("a tape").tape;
+            let aot = rerail_rr_aot::parse(b, f.len(), &mut sink()).expect("a tape").expect("a tape").tape;
+            lean.as_bytes() != aot.as_bytes()
+        })
+        .count();
+    eprintln!("aot: {} files of {} parse on every path, {bytes} bytes; {differ} compiled tapes differ from the lean", files.len(), crate::tests::corpus().len());
+    let time = |name: &str, run: &dyn Fn(&str, &[u8]) -> usize| {
+        let mut least = std::time::Duration::MAX;
+        for _ in 0..7 {
+            let at = std::time::Instant::now();
+            for (f, b) in &files {
+                std::hint::black_box(run(f, b));
+            }
+            least = least.min(at.elapsed());
+        }
+        eprintln!("time {name:>12}: {:8.2} ms {:6.2} ns/byte", least.as_secs_f64() * 1e3, least.as_nanos() as f64 / bytes as f64);
+    };
+    // The lean tape's lexer takes the source's SHA-256 as it reads (`SourceHash`); the compiled paths take none.
+    time("sha256", &|f, _| {
+        use sha2::Digest as _;
+        usize::from(sha2::Sha256::digest(f.as_bytes())[0])
+    });
+    time("lean lex", &|f, _| rerail_rr_syntax::lean::token_count(f));
+    time("lean tape", &|f, _| rerail_rr_syntax::lean::tape_into(f, &mut sink()).map_or(0, |t| t.tape.as_bytes().len()));
+    time("lean no hash", &|f, _| rerail_rr_syntax::lean::tape_into(f, &mut sink().given_digest([0; 32], f.as_bytes())).map_or(0, |t| t.tape.as_bytes().len()));
+    time("aot lex", &|f, b| rerail_rr_aot::lex(b, f.len()).recs.len());
+    time("aot parse", &|f, b| rerail_rr_aot::parse(b, f.len(), &mut sink()).map_or(0, |t| t.map_or(0, |t| t.tape.as_bytes().len())));
+    time("aot loop", &|f, b| rerail_rr_aot::parse_loop(b, f.len(), &mut sink()).map_or(0, |t| t.map_or(0, |t| t.tape.as_bytes().len())));
 }

@@ -558,7 +558,7 @@ impl RelationW for Relation {
             }
             let (at, kept) = block.try_alloc_chunk_fit(size_of_val(v), 8)?;
             // SAFETY: a chunk of `v`'s bytes, just taken, in the block the caller's pin holds to write.
-            // copy: derived: an order's column, computed by its writer, written once where the relation keeps it
+            // An order's column, computed by its writer, written once where the relation keeps it
             unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), block.ptr::<T>(at), v.len()) };
             Some(Given { at, len: v.len(), kept })
         }
@@ -611,7 +611,7 @@ impl RelationW for Relation {
         let w: *mut u64 = block.ptr(at);
         // SAFETY: `w` holds `words.len()` words, just allocated in `block`, as `rel` is.
         unsafe {
-            // copy: derived: the kills the caller computed (setfix's dead bits), written once into the delta's block.
+            // The kills the caller computed (setfix's dead bits), written once into the delta's block.
             std::ptr::copy_nonoverlapping(words.as_ptr(), w, words.len());
             block.span(&rel.dead, w, words.len());
         }
@@ -673,7 +673,7 @@ impl RelationW for Relation {
         unsafe {
             for (i, &(lo, hi, cols)) in ranges.iter().enumerate() {
                 let mut c = [0u16; MAX_KEY];
-                // copy: not block data: a range's key columns, into its descriptor.
+                // A range's key columns, into its descriptor.
                 c[..cols.len()].copy_from_slice(cols);
                 p.add(i).write(Known { lo, hi, ncols: cols.len() as u32, cols: c });
             }
@@ -738,7 +738,7 @@ impl RelationW for Relation {
             (*ix).from = 0;
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
-            // copy: not block data: the index's key columns, into its descriptor.
+            // The index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             fn clear<T>(dst: *mut RelSpan<T>) {
@@ -931,7 +931,7 @@ impl RelationW for Relation {
             (*ix).from = 0;
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
-            // copy: not block data: the index's key columns, into its descriptor.
+            // The index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             (*ix).ordered = FILTER;
@@ -997,6 +997,8 @@ impl RelationW for Relation {
             let (offs_at, rows_at) = if let Some(d) = reused {
                 let d = &self.indexes.as_slice()[d];
                 let (o, r) = (block.offset_of(d.offs.as_ptr()), block.offset_of(d.rows.as_ptr()));
+                // A room given back, which a device's work may still read or write: gated on it (decision 0751).
+                block.ledger().cpu_write(o, ob);
                 block.zero_where_used(o, ob, false);
                 (o, r)
             } else if self.flags.load(Acquire) & REWRITTEN != 0 {
@@ -1029,13 +1031,17 @@ impl RelationW for Relation {
             };
             let (offs, rows): (*mut u32, *mut u32) = (block.ptr(offs_at), block.ptr(rows_at));
             let ix = std::ptr::from_ref(&self.indexes.as_slice()[i]).cast_mut();
+            // The host's change to the block (decision 0751 §3): its directory's entry and count, admitted against the
+            // device's work queued on them.
+            block.ledger().cpu_write(block.offset_of(ix), std::mem::size_of_val(&*ix));
+            block.ledger().cpu_write(block.offset_of(&self.nindex), 4);
             (*ix).ncols = 0;
             (*ix).ordered = 0;
             (*ix).from = 0;
             (*ix).held = [0; 4];
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
-            // copy: not block data: the index's key columns, into its descriptor.
+            // The index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             (*ix).mask = (cap - 1) as u64;
@@ -1329,7 +1335,7 @@ pub(crate) fn distinct_sorted(scratch: &crate::scratch::Scratch, val: impl Fn(us
                 *k = (val(c, i as usize) as i128 - lo as i128) as u64;
             }
             let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
-            crate::sort::radix_pairs(keys, ids, bits, tk, ti);
+            crate::sort::radix_pairs(keys, ids, bits, tk, ti, true);
         }
     }
     let cap = (2 * m).next_power_of_two().max(2);
@@ -1481,7 +1487,7 @@ fn build_one_index(block: &Block, ix: &mut Index, icols: &[u16], every: &[u16], 
             offs[b + 1] += offs[b];
         }
         let at: &mut [u32] = scratch.take(cap);
-        at.copy_from_slice(&offs[..cap]); // copy: not block data (each bucket's write cursor, in scratch)
+        at.copy_from_slice(&offs[..cap]);
         let rows_out = unsafe { std::slice::from_raw_parts_mut(rp, live.max(1)) };
         for (j, &b) in bucket.iter().enumerate() {
             rows_out[at[b as usize] as usize] = (br + j) as u32;
@@ -1678,13 +1684,13 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
                 dead[base_words - 1] &= (1u64 << tail) - 1;
             }
             let words: *mut u64 = block.alloc_t(base_words);
-            // copy: derived: the dead bits computed above, written once into the frozen relation's block.
+            // The dead bits computed above, written once into the frozen relation's block.
             std::ptr::copy_nonoverlapping(dead.as_ptr(), words, base_words);
             block.span(&rel.dead, words, base_words);
         }
         if !changed.is_empty() {
             let cp: *mut u32 = block.alloc_t(changed.len());
-            // copy: derived: the change, computed here from the kills, written once where it is kept
+            // The change, computed here from the kills, written once where it is kept
             std::ptr::copy_nonoverlapping(changed.as_ptr(), cp, changed.len());
             block.span(&rel.changed, cp, changed.len());
         }

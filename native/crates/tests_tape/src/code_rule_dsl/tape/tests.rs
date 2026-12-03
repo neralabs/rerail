@@ -337,11 +337,12 @@ fn persisted_image_round_trips_without_parsing() {
     // `_jsx_closing_tag_lt`, Patch 24's `_no_line_terminator_here`, Patch 28's
     // `_member_name_here`, Patch 29's `_template_escape_without_digits`, Patch 30's `using`
     // declarations, `grammars/tree-sitter-typescript/PATCHES.md`) renumbers them; so does the language's format 16
-    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), and a
-    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656).
+    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), a
+    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656), and
+    // of format 17's (AD-004 to AD-008), the run's default (17p, AD-010), made from format 16's home.
     assert_eq!(
         digest,
-        "7a5af35f41d747bf64e59f1f34fe3b9d04cd6d435a9180cd6a9a592d5f2f6ef5"
+        "f11d3bb14adbbf2cd7afae29b22c0b2c563e04e2876d447c9fa0b0fdc289f17c"
     );
 }
 
@@ -365,10 +366,10 @@ fn file_documents_persist_apart_and_are_checked() {
     assert_eq!(document.parent, 0);
     // The test embedder writes its program as well as copying it.
     assert_eq!(document.role, DocumentRole::Generated);
-    // The file's tape is its own tree alone: a format 16 tape of the host's nodes, nothing after it (a byte past a
-    // tape is refused).
+    // The file's tape is its own tree alone: a tape of the run's format of the host's nodes, nothing after it (a byte
+    // past a tape is refused).
     let primary = image.primary.to_bytes().unwrap();
-    assert!(super::resident::stored(&primary).is_ok(), "a format 16 tape");
+    assert!(super::resident::stored(&primary).is_ok(), "a stored tape");
     assert_eq!(TapeImage::from_bytes(&primary, &grammar).unwrap().node_count(), image.primary.node_count());
     let read = image.round_trip(&grammar).unwrap();
     assert_eq!(read.primary.to_bytes().unwrap(), primary);
@@ -7345,7 +7346,7 @@ fn the_cursor_walk_writes_each_format_directly() {
         let encode = || TapeImage::encode_tree_image(tree.root_node(), &grammar, &source, None, &|| false);
         let native = AstGrep::doc(StrDoc::new(&source, lang));
         let expected = stored(&native);
-        for format in [Format::F16, Format::F16Z] {
+        for format in [Format::F16, Format::F16Z, Format::F17P] {
             let image = as_run(format, encode).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
             let at = format!("{lang:?} in {}", format.name());
             assert_eq!(image.format(), format, "{at}: written in the run's format");
@@ -7387,7 +7388,7 @@ fn no_intermediate_tape() {
         (GrammarDialect::Json, "{\"a\": [1, \"x\\n\", true, null], \"b\": {}}\n"),
         (GrammarDialect::Json, "{\"a\": 1, // c\n}\n"),
     ];
-    for format in [Format::F16, Format::F16Z] {
+    for format in [Format::F16, Format::F16Z, Format::F17P] {
         for &(lang, source) in &cases {
             let grammar = Grammar::new(lang).unwrap();
             let at = format!("{lang:?} in {}", format.name());
@@ -7646,11 +7647,12 @@ fn a_node_reached_without_its_parent_reads_the_kept_parents() {
     );
     const NONE: u32 = u32::MAX;
     let (_, tape, _, _) = fixture(&source, GrammarDialect::Python);
-    // The tree's parents, from the subtrees open around each node: a pass that keeps none.
-    let parents: Vec<u32> = tape
-        .transducer_parents()
-        .map(|parent| parent.unwrap_or(NONE))
-        .collect();
+    // The tree's parents, by the tape's own pass in preorder (`transducer_each_parent`).
+    let mut parents: Vec<u32> = Vec::new();
+    tape.transducer_each_parent(|node, parent| {
+        assert_eq!(node as usize, parents.len(), "in preorder");
+        parents.push(parent.unwrap_or(NONE));
+    });
     let id = |node: TapeNode<'_>| node.node_id() as u32;
     let walked: Vec<TapeNode<'_>> = tape.root_node().dfs().collect();
     assert_eq!(

@@ -20,7 +20,7 @@ pub struct ViewSetup<'a, const S: usize, F: ViewForm> {
     prog: RowProg,
     plain: Option<Vec<(usize, usize)>>,
     carry: Vec<usize>,
-    out: core::cell::RefCell<Box<Chunk<S>>>,
+    out: core::cell::RefCell<rerail_join_chunk::Boxed<S>>,
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
     /// A chunk's keys' rows as its reader found them (`ViewRead::find`), kept, grown not made a chunk.
     found: core::cell::RefCell<Vec<u32>>,
@@ -152,6 +152,7 @@ impl<'a, const S: usize, F: ViewForm> ViewSetup<'a, S, F> {
             pairs.extend((base + from[d as usize]..base + from[d as usize + 1]).map(|t| (r, t)));
         }
         self.lookups.add(nd as u64, 0, (pairs.len() - before) as u64);
+        self.lookups.note_keys(&kvs, nk, n, nd, |d| u64::from(from[d + 1] - from[d]));
     }
 
     fn width(&self) -> usize {
@@ -493,6 +494,8 @@ impl<const S: usize, F: ViewForm> Step<S> for Witness<F> {
                         l.keys_of(pk, keys.len(), batch.len());
                         // SAFETY: as above.
                         unsafe { p.exists_keys(pk, keys.len(), batch.len(), held) };
+                        // Each probe key noted with whether it held (its rows read, as the walk's one-row test).
+                        l.note_keys(pk, keys.len(), batch.len(), batch.len(), |j| u64::from(held[j] != *anti));
                         let mut h = 0;
                         for (&ci, &got) in batch.iter().zip(held.iter()) {
                             if got != *anti {
@@ -541,6 +544,8 @@ impl<const S: usize, F: ViewForm> Step<S> for Witness<F> {
             start += per;
             per = per.saturating_mul(2);
         }
+        // Each distinct key noted with its first atom's matches tried, and the rows that shared another's key.
+        s.lookups[0].note_keys(&kvs, nk, n, nd, |d| counts[d * np]);
         let mut passed = s.passed.borrow_mut();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             let (r, d) = (r as usize, d as usize);

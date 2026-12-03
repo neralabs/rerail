@@ -261,7 +261,6 @@ fn report_chunked_speed() {
     }
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Trees whose levels cross chunks: lists of objects and of arrays, deep nests, empty levels, and the refusals tier 2
 /// makes of a level's closer, a separator and a value.
 fn trees() -> Vec<Vec<u8>> {
@@ -327,12 +326,12 @@ fn serial_places(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<u8> {
     }
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Tier 2 as phases (decision 0726): at chunks of 1, 2, 3 and 16 records and in order and two random orders, each
 /// chunk's place at its start (P4's sum) is the serial walk's at that record, every verdict the serial walk's (a
 /// refusal at its byte), and every tape, in 16 and in 16z, the serial tape byte for byte, made wholly by phases: its
 /// records and its newline index by the lexer's (`lex_count`, `Counted::write`), its rows (`parse_phases`), and its
 /// blocks, its 16z pieces and its tail (`finish_by_phases`).
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 #[test]
 fn tier2_by_phases_is_the_serial_tape() {
     let all: Vec<Vec<u8>> = files().into_iter().chain(trees()).collect();
@@ -395,9 +394,198 @@ fn tier2_by_phases_is_the_serial_tape() {
     eprintln!("{tapes} tapes by phases, each the serial tape byte for byte; {refused} refusals, each at the serial byte; {places} chunks' places, each the serial walk's");
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
+/// A walk's calls of its `Out`, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ev {
+    Open(u32, u64),
+    Leaf(u32, u64, u64),
+    LeafIn(u32, u32, u64, u64, u64, u64),
+    Close(u64),
+}
+
+#[derive(Default)]
+struct Calls(Vec<Ev>);
+
+impl crate::middle::Out for Calls {
+    /// The walk's own numbers, as it calls them (pass 1's count's, `tier2::Count`): the serial walk's are compared.
+    fn number(&self, number: u32) -> u32 {
+        number
+    }
+    unsafe fn open(&mut self, n: u32, start: u64) {
+        self.0.push(Ev::Open(n, start));
+    }
+    unsafe fn leaf(&mut self, n: u32, start: u64, end: u64) {
+        self.0.push(Ev::Leaf(n, start, end));
+    }
+    unsafe fn leaf_in(&mut self, n: u32, c: u32, start: u64, cs: u64, ce: u64, end: u64) {
+        self.0.push(Ev::LeafIn(n, c, start, cs, ce, end));
+    }
+    unsafe fn close(&mut self, end: u64) {
+        self.0.push(Ev::Close(end));
+    }
+}
+
+/// The step's table alone (decision 0726, Part 2b by a prefix sum): from the serial walk's place at each record, each
+/// record's entry by its class and the next one's gives the walk's calls, in order: their node numbers, starts and
+/// ends (`STEP_ARGS`, `STEP_TOKEN_CODES`, a token's from the token pass's answer), the last token's end each step
+/// leaves (`STEP_E`), and the file's end (`STEP_END`). A token of more nodes than a node and its content (a string
+/// with escapes) is its first node, its nodes' count and its end.
+#[test]
+fn the_table_gives_the_serial_walks_calls() {
+    use crate::middle::*;
+    let mut all: Vec<Vec<u8>> = files().into_iter().chain(trees()).collect();
+    all.push(br#"{"a\nb": "x\"y", "c": ["\u0041", "", "\\", "ab\tcd"], "\"": {}}"#.to_vec());
+    let cc = STEP_CLASSES * STEP_CLASSES;
+    let (mut files_seen, mut calls, mut rare) = (0usize, 0usize, 0usize);
+    for (k, f) in all.iter().enumerate() {
+        let buf = padded(f);
+        let lx = lex(&buf, f.len());
+        if lx.refused || lx.count == 0 {
+            continue;
+        }
+        // The serial walk: its place at each record and past the last, its calls.
+        let mut ret = [0u8; STEP_DEPTH];
+        let mut en = Entry::default();
+        let mut serial = Calls::default();
+        let mut places = Vec::new();
+        let refused;
+        loop {
+            places.push(en.st);
+            // SAFETY: the walk holds its levels from the root.
+            match unsafe { run_step(&buf, &lx, &mut serial, en, &mut ret, 0, en.i + 1) } {
+                Stop::At(x) => en = x,
+                Stop::Done(r) => {
+                    refused = r.is_err();
+                    break;
+                }
+                Stop::Read(_) => unreachable!("the walk holds its levels"),
+            }
+        }
+        if refused {
+            continue;
+        }
+        assert!(places.len() == lx.count + 1 || places.len() == lx.count, "file {k}: a place at each record");
+        // The table's.
+        let start = |i: usize| u64::from(lx.starts[i]);
+        let class = |i: usize| usize::from(STEP_CLASS[usize::from(buf[lx.starts[i] as usize])]);
+        let mut got: Vec<(Ev, u32)> = Vec::new();
+        let mut e = 0u64;
+        let mut ended = false;
+        for i in 0..=lx.count {
+            if ended {
+                break;
+            }
+            let p = usize::from(places[i]);
+            let (w, a) = if i == lx.count {
+                (STEP_END[p], [STEP_END_ARGS[2 * p], STEP_END_ARGS[2 * p + 1]])
+            } else {
+                let x = p * cc + class(i) * STEP_CLASSES + class(i + 1);
+                (STEP_TABLE[x], [STEP_ARGS[2 * x], STEP_ARGS[2 * x + 1]])
+            };
+            assert!((w & 63) as usize != STEP_PLACES, "file {k}: record {i}'s entry refused");
+            ended = (w & 63) as usize == STEP_PLACES + 1;
+            let tok = if i < lx.count { token_at(&buf, &lx, i) } else { Token::NOT };
+            let mut e_now = e;
+            for (o, op) in (0..4).map(|o| (o, (w >> (16 + 4 * o)) & 15)).take_while(|&(_, op)| op != 0) {
+                let arg = (a[o / 2] >> (16 * (o % 2))) & 0xffff;
+                let ev = match op {
+                    STEP_OP_CHILD => Ev::Leaf(arg, start(i), start(i) + 1),
+                    STEP_OP_CHILD_PREV => Ev::Leaf(arg, start(i - 1), start(i) + 1),
+                    STEP_OP_OPEN => Ev::Open(arg, start(i)),
+                    STEP_OP_CLOSE => Ev::Close(match arg {
+                        STEP_END_E => e_now,
+                        STEP_END_TOKEN => u64::from(tok.end),
+                        STEP_END_RECORD => start(i) + 1,
+                        STEP_END_FILE => f.len() as u64,
+                        _ => panic!("file {k}: a close's end {arg}"),
+                    }),
+                    STEP_OP_TOKEN => {
+                        assert!(tok.err == NONE && tok.kind != NONE, "file {k}: record {i}'s token");
+                        let (code, s, end) = (STEP_TOKEN_CODES[(arg + tok.kind) as usize], start(i), u64::from(tok.end));
+                        e_now = end;
+                        match tok.nodes {
+                            1 => Ev::Leaf(code, s, end),
+                            2 if buf[s as usize + 1] != b'\\' => Ev::LeafIn(code, STEP_TOKEN_CHILD, s, s + 1, end - 1, end),
+                            n => {
+                                assert!(n > 2 || buf[s as usize + 1] == b'\\', "file {k}: record {i}'s token {tok:?}");
+                                // Its first node, then its nodes' count by the next calls' nesting.
+                                got.push((Ev::Open(code, s), n));
+                                Ev::Close(end)
+                            }
+                        }
+                    }
+                    _ => panic!("file {k}: op {op}"),
+                };
+                got.push((ev, 0));
+            }
+            if i < lx.count {
+                let x = p * cc + class(i) * STEP_CLASSES + class(i + 1);
+                e = match STEP_E[x] {
+                    STEP_E_KEEP => e,
+                    STEP_E_TOKEN => u64::from(tok.end),
+                    STEP_E_RECORD => start(i) + 1,
+                    v => panic!("file {k}: a step's last end {v}"),
+                };
+            }
+        }
+        assert!(ended, "file {k}: the table's walk ends");
+        // The serial calls, a token of more nodes its first node, its count and its close; a node and its one content
+        // child read past the first block (an open, the content's leaf, the close) the same nodes as `leaf_in`.
+        let mut calls_in = Vec::with_capacity(serial.0.len());
+        let mut x = 0;
+        while x < serial.0.len() {
+            if let [Ev::Open(c, s), Ev::Leaf(STEP_TOKEN_CHILD, cs, ce), Ev::Close(e)] = serial.0[x..serial.0.len().min(x + 3)] {
+                if cs == s + 1 && e == ce + 1 {
+                    calls_in.push(Ev::LeafIn(c, STEP_TOKEN_CHILD, s, cs, ce, e));
+                    x += 3;
+                    continue;
+                }
+            }
+            calls_in.push(serial.0[x]);
+            x += 1;
+        }
+        let mut want = calls_in.iter().copied();
+        let mut j = 0;
+        while j < got.len() {
+            let (ev, n) = &got[j];
+            let w = want.next();
+            assert_eq!(Some(*ev), w, "file {k} (the table's, the serial walk's) ({:?}): call {j}", String::from_utf8_lossy(&f[..f.len().min(80)]));
+            if *n > 0 {
+                let (mut depth, mut nodes) = (0i32, 1u32);
+                for w in want.by_ref() {
+                    match w {
+                        Ev::Open(..) => {
+                            depth += 1;
+                            nodes += 1;
+                        }
+                        Ev::Leaf(..) => nodes += 1,
+                        Ev::LeafIn(..) => nodes += 2,
+                        Ev::Close(end) if depth == 0 => {
+                            assert_eq!(Ev::Close(end), got[j + 1].0, "file {k}: a token's end");
+                            break;
+                        }
+                        Ev::Close(_) => depth -= 1,
+                    }
+                }
+                assert_eq!(nodes, *n, "file {k}: a token's nodes");
+                rare += 1;
+                j += 1;
+            }
+            j += 1;
+        }
+        // The close after a token of more nodes was compared with the token's.
+        let skipped = got.iter().filter(|(_, n)| *n > 0).count();
+        assert_eq!(want.next(), None, "file {k}: the serial walk's calls past the table's");
+        calls += got.len() - skipped;
+        files_seen += 1;
+    }
+    assert!(files_seen > 10 && rare > 0, "{files_seen} files, {rare} tokens of more nodes");
+    eprintln!("{files_seen} files: {calls} calls by the step's table alone, each the serial walk's; {rare} tokens of more nodes by their first node, count and end");
+}
+
 /// The serial walk with the writer's frames: each node's frame while it is open (its node, its children so far, its
 /// last child, its start), as the writer's cursor keeps them; the nodes and the last node's start.
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 #[derive(Default)]
 struct Mirror {
     n: u32,
@@ -440,9 +628,9 @@ impl crate::middle::Out for Mirror {
     }
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The serial walk's state at each record, up to its end or refusal: its place, the last token's end, the nodes, the
 /// last node's start and the writer's frames open there.
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 fn serial_states(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<(u8, usize, u32, Option<u64>, Vec<crate::middle::Frame>)> {
     let mut ret = [0u8; crate::middle::STEP_DEPTH];
     let mut en = crate::middle::Entry::default();
@@ -458,11 +646,11 @@ fn serial_states(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<(u8, usize, u32, O
     }
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Part 1 and Part 2a (decision 0726's four functions, version 4, step 2): at chunks of 1, 2, 3 and 16 records, in
 /// order and at random, each live chunk's sum on Part 1's tree (its place, its first node, its frame depth, its last
 /// node's start, its last token's end) and its frames by the frame walk on Part 2a's pushes (`f_find`) are the serial
 /// walk's at its first record, and a chunk is refused only where the serial walk stops in it or before.
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 #[test]
 fn part1_gives_each_chunk_its_state() {
     use crate::middle::phases::{LANE_W, L_E, L_NET, L_NODES, L_START};
@@ -510,9 +698,9 @@ fn part1_gives_each_chunk_its_state() {
     eprintln!("{} files, chunks of 1, 2, 3 and 16 records, in order and at random: {chunks} chunks' place, first node, frame depth, last start, last token's end and {frames} frames by Part 1 and Part 2a the serial walk's; {refusals} refusals", all.len());
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The device program's trees and arrays (`<ukl/t2_phases.h>`'s `UKL_T2_T*` and `UKL_T2_O_*`) are the layout's
 /// (`t2_layout`'s `T_*` and `O_*`), name for name and number for number, and the layout's words lie in order.
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 #[test]
 fn the_device_programs_numbers_are_the_layouts() {
     use crate::layout::*;
@@ -545,8 +733,8 @@ fn the_device_programs_numbers_are_the_layouts() {
     assert_eq!(KEPT_WORDS as usize, 2 * rerail_tape_format::writer16::KEPT_LISTS * rerail_tape_format::writer16::Z as usize);
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Every phase's merge is associative, on random triples (and its unit an identity).
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 #[test]
 fn tier2_phase_merges_are_associative() {
     use crate::middle::phases::{LANE_W, L_END, L_E, L_FO, L_LAST, L_LOW, L_N, L_NET, L_NODES, L_START, lane_cat, lane_unit, part1_merge, part1_unit, STEP_ENDS, STEP_REFUSED};
@@ -647,11 +835,11 @@ fn the_lexers_newlines_are_the_line_index() {
     eprintln!("{checked} line indexes from the lexer, each the scan's");
 }
 
-#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// B, the brackets (decision 0726's four functions, version 4): its merge is associative on random triples; at
 /// chunks of 1, 2, 3 and 16 records and at random cuts, in order and in random orders, each chunk's levels at its
 /// start, read by `b_find` on B's tree from the kinds the chunks pushed, are the serial walk's stack, and the first
 /// refusal (`b_run`'s within a chunk, `b_check`'s across) is the serial walk's first closer without its open.
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 #[test]
 fn brackets_give_each_chunk_the_serial_stack() {
     use crate::middle::phases::{B_W, b_check, b_find, b_merge, b_run, b_unit, b_write, tree_of};

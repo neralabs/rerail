@@ -7,10 +7,8 @@
 // The launch's blocks: the source's, the tape's, the atoms, the symbols block and the language's table.
 UKL_INLINE Rr doc_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p) {
     InternP q = PARAMS(InternP);
-    return rr_of(SLOT(0), q.src_at, SLOT(1), q.tape_at, SLOT(3), SLOT(4));
+    return rr_of(SLOT(0), q.src_at, SLOT(1), q.tape_at, q.tape_len, SLOT(3), SLOT(4));
 }
-
-UKL_INLINE uint32_t syms_n(CBlk syms) { return (uint32_t)U64(syms, SYMS_N_AT); }
 
 // What a node names: its text (`make`: an identifier's or a variable's; else an operator's, found only) and its
 // value (a string's body), each `has` when it names one.
@@ -30,7 +28,10 @@ UKL_INLINE Names names_of(UKL_PRIVATE const Rr* r, uint32_t n) {
 }
 
 // The hash phase: each node's names found, the rest marked (SYM_NEW, SYM_FIND). It writes no atom.
-DELTA_COUNT(intern_hash_items) { return syms_n(SLOT(3)); }
+DELTA_COUNT(intern_hash_items) {
+    InternP q = PARAMS(InternP);
+    return rr_tape_u32(SLOT(1) + q.tape_at, TAPE_NODES_AT);
+}
 DELTA_LANES(intern_hash)
 {
     DELTA_ITEM(n);
@@ -56,23 +57,23 @@ DELTA_LANES(intern_hash)
 UKL_INLINE Text text_in(CBlk b, uint32_t at, uint32_t end) { Text x = {b, at, end, false}; return x; }
 
 // The scan's item `q`: the language's names (`nl` of them: on the first run that finds its last one missing), the
-// path and the module, then each node's text and value, in node order. Its text, whether it wants an id (a node's, as
+// path and the module (the names block `nm`'s), then each node's text and value, in node order. Its text, whether it wants an id (a node's, as
 // the hash phase marked it), whether it is made (else found only), and where its id goes (NONE: nowhere).
 typedef struct Item {
     Text x;
     bool want, make;
     uint32_t to;
 } Item;
-UKL_INLINE Item scan_item(UKL_PRIVATE const Rr* r, CBlk syms, uint32_t nl, uint32_t q) {
+UKL_INLINE Item scan_item(UKL_PRIVATE const Rr* r, CBlk syms, CBlk nm, uint32_t nl, uint32_t q) {
     Item it;
     it.want = true;
     it.make = true;
     it.to = NONE;
     if (q < nl) { it.x = rr_lang_name(r->lang, q); return it; }
     q -= nl;
-    uint32_t pl = U32(syms, SYMS_PATH_LEN_AT), ml = U32(syms, SYMS_MODULE_LEN_AT);
-    if (q == 0u) { it.x = text_in(syms, SYMS_NAMES_AT, SYMS_NAMES_AT + pl); it.to = SYMS_PATH_SYM_AT; return it; }
-    if (q == 1u) { it.x = text_in(syms, SYMS_NAMES_AT + pl, SYMS_NAMES_AT + pl + ml); it.to = SYMS_MODULE_SYM_AT; return it; }
+    uint32_t pl = U32(nm, GIVEN_PATH_LEN_AT), ml = U32(nm, GIVEN_MODULE_LEN_AT);
+    if (q == 0u) { it.x = text_in(nm, GIVEN_AT, GIVEN_AT + pl); it.to = SYMS_PATH_SYM_AT; return it; }
+    if (q == 1u) { it.x = text_in(nm, GIVEN_AT + pl, GIVEN_AT + pl + ml); it.to = SYMS_MODULE_SYM_AT; return it; }
     uint32_t n = (q - 2u) / 2u, at = (uint32_t)rr_sym_at(r, n), mark = U32(syms, at + 4u * ((q - 2u) % 2u));
     bool value = (q - 2u) % 2u == 1u;
     it.to = at + (value ? 4u : 0u);
@@ -136,9 +137,10 @@ DELTA_GROUPS(intern_scan)
     Rr r = doc_of(t, slots, p);
     Atoms a = atoms_of(SLOT(2));
     Blk syms = SLOT(3);
-    uint32_t nn = rr_lang_names(r.lang);
+    CBlk nm = SLOT(5);
+    uint32_t nn = rr_lang_names(r.lang), nodes = rr_nodes(&r);
     Text last = rr_lang_name(r.lang, nn - 1u);
-    uint32_t nl = atoms_find(a, last, atom_hash(last)) == NONE ? nn : 0u, total = nl + 2u + 2u * syms_n(syms);
+    uint32_t nl = atoms_find(a, last, atom_hash(last)) == NONE ? nn : 0u, total = nl + 2u + 2u * nodes;
     uint32_t first_id = atoms_word(a, ATOMS_FIRST_AT), cap = atoms_word(a, ATOMS_CAP_AT), bcap = atoms_word(a, ATOMS_BYTES_CAP_AT);
     uint32_t room = (atoms_word(a, ATOMS_MASK_AT) + 1u) / 4u * 3u;
     UKL_LOCAL uint32_t *ids = sh + 2u * lsz, *queue = sh + 3u * lsz;
@@ -150,7 +152,7 @@ DELTA_GROUPS(intern_scan)
         it.want = false;
         it.make = false;
         it.to = NONE;
-        if (q != NONE) it = scan_item(&r, syms, nl, q);
+        if (q != NONE) it = scan_item(&r, syms, nm, nl, q);
         uint64_t h = it.want ? atom_hash(it.x) : 0u;
         uint32_t found = it.want ? atoms_find(a, it.x, h) : NONE;
         bool need = it.want && it.make && found == NONE;
@@ -159,7 +161,7 @@ DELTA_GROUPS(intern_scan)
         ukl_tg_barrier();
         uint32_t dup = NONE;
         for (uint32_t j = 0u; need && j < lid && dup == NONE; j++)
-            if (sh[2u * j] != NONE && sh[2u * j + 1u] == (uint32_t)h && text_same(scan_item(&r, syms, nl, sh[2u * j]).x, it.x)) dup = j;
+            if (sh[2u * j] != NONE && sh[2u * j + 1u] == (uint32_t)h && text_same(scan_item(&r, syms, nm, nl, sh[2u * j]).x, it.x)) dup = j;
         bool first = need && dup == NONE;
         uint32_t len = first ? text_len(it.x) : 0u;
         UklScan rank = ukl_tg_exclusive_sum(first ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
@@ -197,4 +199,7 @@ DELTA_GROUPS(intern_scan)
         }
         ukl_tg_barrier();
     }
+    // The symbols block's body: its nodes' (AD-003 A4: the operation says what it used; its freeze keeps that much).
+    if (lid == 0u) DELTA_SEAL(3u, SYMS_NODES_AT - BODY_AT + 8u * nodes);
 }
+

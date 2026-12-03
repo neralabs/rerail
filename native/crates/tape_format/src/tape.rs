@@ -152,7 +152,7 @@ impl CodeTable {
     /// The table of `entries`, its words where the engine places tables (`place_tables_with`), else the heap's.
     pub fn new(entries: Vec<Entry>) -> Self {
         let words = Self::encode(&entries);
-        // copy: derived: the table encoded once, then placed where the engine keeps tables
+        // The table encoded once, then placed where the engine keeps tables
         CodeTable::of_words(match PLACE.get() { Some(place) => place(&words), None => std::sync::Arc::new(words.into_boxed_slice()) })
     }
 
@@ -523,6 +523,74 @@ pub trait Tape {
     }
     /// `i`'s parent.
     fn parent(&self, i: usize) -> Option<usize>;
+    /// `i`'s place among its parent's named children, where the tape holds it (format 17, AD-005), else `None`: a
+    /// place is then found through the auxiliary index (`aux_index::place`).
+    #[inline(always)]
+    fn held_place(&self, _i: usize) -> Option<u32> {
+        None
+    }
+    /// `p`'s first child whose code is in `set`, or `None` (`field(p, f, c)`: the set the codes with field `f`):
+    /// the children in order, a hop a child. (A search of format 17's code column was slower: AD-008.)
+    fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
+        let mut found = None;
+        self.each_child(p, |c| {
+            let hit = set.contains(self.code(c));
+            if hit {
+                found = Some(c);
+            }
+            !hit
+        });
+        found
+    }
+    /// `p`'s children in order, `f(child)` until it answers false: a hop a child. (Format 17's group's children in one
+    /// vector compare was slower: a family's first child is most reads' answer, AD-009.)
+    #[inline]
+    fn each_child(&self, p: usize, mut f: impl FnMut(usize) -> bool) {
+        let end = self.subtree_end(p);
+        let mut c = p + 1;
+        while c < end && f(c) {
+            c = self.subtree_end(c);
+        }
+    }
+    /// Nodes `from..to`'s spans in order, `f(node, start, end)`: the cursor's steps (`start_next`, `end_with_start`),
+    /// a gap's add a node. (Format 17's group's starts by a vector prefix sum was no faster: AD-009.)
+    #[inline]
+    fn each_span(&self, from: usize, to: usize, mut f: impl FnMut(usize, u64, u64)) {
+        let mut s = if from < to { self.start(from) } else { 0 };
+        for i in from..to {
+            if i != from {
+                s = self.start_next(i, s);
+            }
+            f(i, s, self.end_with_start(i, s));
+        }
+    }
+    /// Nodes `from..to`'s parents in order, `f(node, parent)`: here the subtrees open around them (`from`'s found by
+    /// its path), so no parent is read; format 17 reads them a group at a time (AD-009).
+    fn each_parent(&self, from: usize, to: usize, mut f: impl FnMut(usize, Option<usize>)) {
+        if from >= to {
+            return;
+        }
+        let mut path = Vec::new();
+        self.path(from, &mut path);
+        let mut open: Vec<(usize, usize)> = path.iter().map(|&a| (a, self.subtree_end(a))).collect();
+        for i in from..to {
+            while open.last().is_some_and(|&(_, end)| end <= i) {
+                open.pop();
+            }
+            f(i, open.last().map(|&(p, _)| p));
+            open.push((i, self.subtree_end(i)));
+        }
+    }
+    /// The line (from 0) of `i`'s start, and of its end, where the tape holds lines (format 17, AD-006), else `None`:
+    /// a line is then read in the newline index.
+    #[inline(always)]
+    fn held_line(&self, _i: usize) -> Option<u32> {
+        None
+    }
+    #[inline(always)]
+    fn held_end_line(&self, _i: usize) -> Option<u32> {
+        None
+    }
     fn start(&self, i: usize) -> u64;
     fn end(&self, i: usize) -> u64;
     /// `i`'s code and the id just past its subtree, together: a format that reads a node where its block lies (16z,
@@ -597,11 +665,7 @@ pub trait Tape {
     fn spans(&self, out: &mut Vec<(u64, u64)>) {
         out.clear();
         out.reserve(self.len());
-        let mut s = 0;
-        for i in 0..self.len() {
-            s = self.start_next(i, s);
-            out.push((s, self.end_with_start(i, s)));
-        }
+        self.each_span(0, self.len(), |_, s, e| out.push((s, e)));
     }
 }
 
@@ -719,6 +783,8 @@ pub fn nearest_child_all<T: Tape>(t: &T, set: &CodeSet, keep: impl Fn(usize) -> 
 pub enum AnyTape<'a> {
     F16(crate::f16::F16<'a>),
     F16Z(crate::f16::F16Z<'a>),
+    /// Format 17, read in place (AD-002 to AD-009).
+    F17(crate::f16::g17::F17<'a>),
 }
 
 /// `$body` with `$t` bound to the tape behind `$tape` as its own type: one dispatch a document, the reads inside
@@ -729,6 +795,7 @@ macro_rules! with_tape {
         match $tape {
             $crate::tape::AnyTape::F16($t) => $body,
             $crate::tape::AnyTape::F16Z($t) => $body,
+            $crate::tape::AnyTape::F17($t) => $body,
         }
     };
 }
@@ -803,6 +870,30 @@ impl Tape for AnyTape<'_> {
     fn spans(&self, out: &mut Vec<(u64, u64)>) {
         with_tape!(self, |t| t.spans(out))
     }
+    fn each_child(&self, p: usize, f: impl FnMut(usize) -> bool) {
+        with_tape!(self, |t| t.each_child(p, f))
+    }
+    fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
+        with_tape!(self, |t| t.child_in(p, set))
+    }
+    #[inline]
+    fn held_place(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_place(i))
+    }
+    #[inline]
+    fn held_line(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_line(i))
+    }
+    #[inline]
+    fn held_end_line(&self, i: usize) -> Option<u32> {
+        with_tape!(self, |t| t.held_end_line(i))
+    }
+    fn each_span(&self, from: usize, to: usize, f: impl FnMut(usize, u64, u64)) {
+        with_tape!(self, |t| t.each_span(from, to, f))
+    }
+    fn each_parent(&self, from: usize, to: usize, f: impl FnMut(usize, Option<usize>)) {
+        with_tape!(self, |t| t.each_parent(from, to, f))
+    }
 }
 
 impl AnyTape<'_> {
@@ -811,6 +902,29 @@ impl AnyTape<'_> {
         match self {
             AnyTape::F16(_) => "16",
             AnyTape::F16Z(_) => "16z",
+            AnyTape::F17(_) => "17",
+        }
+    }
+
+    /// The tape `bytes` read where they lie (a slot's, a room's), in the format their magic names, with `lang`'s
+    /// choices: format 16's `read_in_place` or format 17's. A 16z tape is read through its blocks' cache
+    /// (`f16::Tape16Z::reader`), not in place: refused.
+    pub fn in_place<'a>(bytes: &'a [u8], lang: &'a crate::f16::Lang) -> Result<AnyTape<'a>, String> {
+        if bytes.starts_with(crate::f16::MAGIC17) {
+            crate::f16::g17::read_in_place(bytes, lang).map(AnyTape::F17)
+        } else if bytes.starts_with(crate::f16::MAGIC16Z) {
+            Err("a 16z tape is read through its blocks' cache, not in place".into())
+        } else {
+            crate::f16::read_in_place(bytes, lang).map(AnyTape::F16)
+        }
+    }
+
+    /// The line of source byte `x` (from 0), by the tape's newline index.
+    pub fn line(&self, x: u32) -> u32 {
+        match self {
+            AnyTape::F16(t) => t.line(x),
+            AnyTape::F16Z(t) => t.line(x),
+            AnyTape::F17(t) => t.line(x),
         }
     }
 }

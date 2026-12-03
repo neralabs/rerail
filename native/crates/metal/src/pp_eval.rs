@@ -77,21 +77,26 @@ pub fn placement<'a>(
         // SAFETY: `insert` gave `offset..offset + bytes` of the slab to this document alone.
         let (tape, source) = unsafe { (std::slice::from_raw_parts_mut(base.add(offset), tape_len), std::slice::from_raw_parts_mut(base.add(source_at), source_len)) };
         write(tape, source);
-        let p = rerail_tape_format::f16::placement(tape).map_err(|_| crate::pp_arena::failure(concat!(file!(), ":", line!())))?;
-        let placed = p.view(lang, 0).map_err(|_| crate::pp_arena::failure(concat!(file!(), ":", line!())))?;
+        // The tape's view in its own format (format 16's or 17's, by its magic), its offsets from its first byte.
+        let placed = if tape.starts_with(rerail_tape_format::f16::MAGIC17) {
+            rerail_tape_format::f16::g17::view_of(tape, lang)
+        } else {
+            rerail_tape_format::f16::placement(tape).and_then(|p| p.view(lang, 0))
+        }
+        .map_err(|_| crate::pp_arena::failure(concat!(file!(), ":", line!())))?;
         let new_table = (!table_at.held).then(|| {
             let mut t = vec![0u8; 24 * codes];
             for (n, e) in lang.table().entries().enumerate() {
                 // `DeviceCode`: kind, field (u16s), flags, class count, then room for its classes.
-                t[24 * n..24 * n + 2].copy_from_slice(&e.kind.to_le_bytes()); // copy: not block data
-                t[24 * n + 2..24 * n + 4].copy_from_slice(&e.field.to_le_bytes()); // copy: not block data
+                t[24 * n..24 * n + 2].copy_from_slice(&e.kind.to_le_bytes());
+                t[24 * n + 2..24 * n + 4].copy_from_slice(&e.field.to_le_bytes());
             }
             t
         });
         let count = |n: usize| u32::try_from(n).map_err(|_| crate::pp_arena::capacity(concat!(file!(), ":", line!())));
         let mut view = DocView {
-            nodes: count(p.n)?,
-            format: 16,
+            nodes: placed.nodes,
+            format: placed.format,
             widths: placed.widths,
             columns: placed.columns,
             stride: placed.stride,
@@ -515,7 +520,7 @@ impl Queue {
         w[PQ_CTL + 1] = n as u32;
         w[PQ_CTL + 2] = n as u32;
         w[PQ_BUDGET] = crate::pp_arena::BUDGET;
-        w[PQ_LAYS..PQ_LAYS + n].copy_from_slice(lays); // copy: not block data (the units' layouts' offsets)
+        w[PQ_LAYS..PQ_LAYS + n].copy_from_slice(lays);
         let slots = PQ_LAYS + n;
         for u in 0..n {
             w[slots + u] = ((u as u32) << PP_TILE_BITS) + 1;
@@ -645,7 +650,7 @@ pub fn name_key(bytes: &[u8]) -> u64 {
     let mut h = 0x9e37_79b9_7f4a_7c15u64 ^ spelled.len() as u64;
     for chunk in spelled.chunks(8) {
         let mut w = [0u8; 8];
-        w[..chunk.len()].copy_from_slice(chunk); // copy: not block data (a word of a name being hashed)
+        w[..chunk.len()].copy_from_slice(chunk);
         h = (h ^ u64::from_le_bytes(w)).wrapping_mul(0xff51_afd7_ed55_8ccd);
         h ^= h >> 32;
     }

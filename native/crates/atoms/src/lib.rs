@@ -63,17 +63,24 @@ pub fn hash_str(s: &str) -> u64 {
 pub struct Interner {
     stored: stored::Stored,
     base: Sym,
-    /// The pending atoms (`base` on), in atoms blocks of the stored chain's format in anonymous memory, each twice
-    /// the last (decision 0478 step 2a): every string, its end, its hash and the table from hash to id inside its
+    /// The pending atoms (`base` on), in atoms blocks of the stored chain's format in anonymous memory, each
+    /// `PENDING_GROWTH` times the last (decision 0478 step 2a): every string, its end, its hash and the table from hash to id inside its
     /// block, where any reader reads it. A block may begin below `base`: its atoms stored since are read in the
     /// store's chain, and a block wholly stored is let go.
     pending: Vec<rerail_blocks::atoms::AtomsW>,
 }
 
-/// The first pending block's room: atoms, and string bytes. Each next has twice the last's (or a long string's).
+/// The first pending block's room: atoms, and string bytes. Each next has `PENDING_GROWTH` times the last's (or a long
+/// string's). A device launch binds each block a reader reaches as a slot of its 20 (decision 0749): blocks from 4,096
+/// atoms, each twice the last, were five on the dead-code run (0.46 to 6.3 MB), and its program of rounds, whose
+/// text stages read them all, bound 21 blocks; from 8,192, four times the last, they are three. A block's pages are
+/// taken as its atoms are appended.
 pub fn pending_first_cap() -> u32 {
-    if small_blocks() { 64 } else { 1 << 12 }
+    if small_blocks() { 64 } else { 1 << 13 }
 }
+
+/// How much more room each next pending block has than the last (`pending_first_cap`).
+const PENDING_GROWTH: u32 = 4;
 fn pending_first_bytes() -> u64 {
     64 * u64::from(pending_first_cap())
 }
@@ -198,8 +205,8 @@ impl Interner {
         if let Some(got) = self.pending.last_mut().filter(|b| b.end() == id).and_then(|b| b.append(s, h)) {
             return got;
         }
-        // The next block, twice the last (and room for this string).
-        let (cap, bytes) = self.pending.last().map_or((pending_first_cap(), pending_first_bytes()), |b| (b.cap().saturating_mul(2), b.bytes_cap() * 2));
+        // The next block, `PENDING_GROWTH` times the last (and room for this string).
+        let (cap, bytes) = self.pending.last().map_or((pending_first_cap(), pending_first_bytes()), |b| (b.cap().saturating_mul(PENDING_GROWTH), b.bytes_cap() * u64::from(PENDING_GROWTH)));
         let mut b = rerail_blocks::atoms::AtomsW::anon(id, cap, bytes.max(2 * s.len() as u64));
         let got = b.append(s, h).expect("room for its first atom");
         self.pending.push(b);

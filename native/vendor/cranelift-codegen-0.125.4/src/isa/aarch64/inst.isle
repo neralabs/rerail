@@ -545,6 +545,15 @@
         (idx u8)
         (size VectorSize))
 
+       ;; Load a vector element from memory at `rn` (`ld1 {rd.T}[idx], [rn]`), the rest of `ri` kept (rerail's
+       ;; patch: `load_lane`).
+       (VecLoadLane
+        (rd WritableReg)
+        (ri Reg)
+        (rn Reg)
+        (idx u8)
+        (size VectorSize))
+
        ;; Unsigned move from a vector element to a GPR.
        (MovFromVec
         (rd WritableReg)
@@ -2545,6 +2554,13 @@
 (rule (mov_to_vec src1 src2 lane size)
       (let ((dst WritableReg (temp_writable_reg $I8X16))
             (_ Unit (emit (MInst.MovToVec dst src1 src2 lane size))))
+        dst))
+
+;; Helper for emitting `MInst.VecLoadLane` instructions.
+(decl ld1_lane (Reg Reg u8 VectorSize) Reg)
+(rule (ld1_lane vec addr lane size)
+      (let ((dst WritableReg (temp_writable_reg $I8X16))
+            (_ Unit (emit (MInst.VecLoadLane dst vec addr lane size))))
         dst))
 
 ;; Helper for emitting `MInst.VecMovElement` instructions.

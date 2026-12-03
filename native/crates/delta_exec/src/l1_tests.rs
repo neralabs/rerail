@@ -273,7 +273,7 @@ fn a_run_retires_the_least_recently_used_slab_past_the_budget_and_keeps_the_cont
     }
     let (retired, _) = bench.dir.residency();
     assert!(retired >= 1, "past the budget, a slab retired");
-    assert!(bench.blobs.get(&bench.dir, &cold.after.tape).unwrap().is_none(), "l0's, the least recently used");
+    assert!(bench.blobs.place_now(&bench.dir, &cold.after.tape).unwrap().is_none(), "l0's, the least recently used");
     assert_eq!(rules(&disk, &bench), 14, "the live document resident, its rows read");
     // Unchanged runs retire nothing more and read nothing.
     for _ in 0..3 {
@@ -453,7 +453,7 @@ fn the_work_of_one_edit_does_not_grow_with_the_rest() {
         let b = &runs[0];
         let load = b.read_ledger.iter().find(|w| w.op == "answer_load").map(|w| w.items);
         assert_eq!((load, b.asked.reads), (Some(1), 1), "{what}: the edit's read asks the load answer of the edited document alone (the journal names it): {:?}", b.asked);
-        assert!(b.read_launches <= 5, "{what}: the edit's read: its load answer, its parse and intern (none of no new name), the set's replace and commit: {}", b.read_launches);
+        assert!(b.read_launches <= 8, "{what}: the edit's read: its load answer, its parse and intern (none of no new name) each with its blobs' house (AD-003 B4), the set's replace and commit, and a roll-up's merge when one is due: {}", b.read_launches);
         assert!(b.step_ledger.iter().any(|w| w.op == "L1" && w.phase == "host"), "{what}: L1's own reads in the ledger");
         for (r, n) in runs.iter().zip(sizes) {
             let m = crate::laws::merges(&r.read_ledger) + crate::laws::merges(&r.step_ledger);

@@ -78,7 +78,7 @@ fn parse_gives_the_same_tapes_at_every_tiling() {
             })
             .collect();
         drop(b);
-        let control = parse_control(&mut dir, &places).unwrap();
+        let control = parse_control(&reg, &mut dir, &places).unwrap();
         reg.run(&dir, &PARSE, &[slab, control], &[], tiling).unwrap();
         let l = dir.read("t", &[slab, control]).unwrap();
         (0..srcs.len())

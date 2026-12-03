@@ -407,8 +407,10 @@ fn overlapping_readers_child() {
     }
     impl Source for Observed {
         fn laid(&self) -> rerail_blocks::order::Laid {
-            // Row r is r + 1: ascending (stated, not read: the test counts the reads).
-            rerail_blocks::order::Laid::one(4, rerail_blocks::order::Order::every(1))
+            // A run a row: its values are read only as a scan counts them.
+            let mut l = rerail_blocks::order::Laid::no_rows();
+            (0..4).for_each(|_| l.push(1, rerail_blocks::order::Order::every(1)));
+            l
         }
         fn columns(&self) -> Vec<String> {
             vec!["v".into()]

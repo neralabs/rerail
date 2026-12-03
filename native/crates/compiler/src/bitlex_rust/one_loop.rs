@@ -26,6 +26,9 @@ mod records;
 // Tier 2's loop from the middle.
 #[path = "one_loop/chunked.rs"]
 mod chunked;
+// Its step as a table, read off `run_step`.
+#[path = "one_loop/table.rs"]
+pub(crate) mod table;
 
 use super::{First, G, Input, Test, ident};
 use ::bitlex::syntax::{Expr, Gram, PartLen, Stmt, TokenRule};
@@ -515,7 +518,14 @@ impl Lp<'_, '_> {
                 {
                     bytes.retain(|b| first.contains(b));
                 }
-                let _ = write!(out, "{} => {{\nlet end = {};\n{}}}\n", pattern(&bytes), self.end_code(name, &end)?, code(*a, T::Word)?);
+                // A run's end, where the writer keeps the token pass's answer and it is a leaf (`short`): its end, the
+                // run's bytes not read again (its check the token pass's).
+                let end_at = if matches!(end, End::Run) {
+                    format!("let mut end = 0usize;\nif let Some((te, tn)) = d.short(i) {{\nif tn == 1 {{\nend = te;\n}}\n}}\nif end == 0 {{\nend = {};\n}}\n", self.end_code(name, &end)?)
+                } else {
+                    format!("let end = {};\n", self.end_code(name, &end)?)
+                };
+                let _ = write!(out, "{} => {{\n{end_at}{}}}\n", pattern(&bytes), code(*a, T::Word)?);
             }
         }
         let _ = write!(out, "_ => {{\n{otherwise}}}\n}}\n");
@@ -703,6 +713,17 @@ impl Lp<'_, '_> {
             Ok(format!(
             "let s = starts[i] as usize;\n\
              i += 1;\n\
+             // The token pass's answer, where the writer keeps it and the token is the node alone or the node and one\n\
+             // child (`short`): where that child is its content (a content never starts at a piece's first byte), its\n\
+             // nodes written from it, its bytes not read again (a long one's too).\n\
+             if let Some((te, tn)) = d.short(i - 1) {{\n\
+             if tn == 1 || src[s + 1] != {lead:#04x} {{\n\
+             e = te;\n\
+             if tn == 1 {{\nleaf(d, {node}, s as u64, e as u64);\n}} else {{\nleaf_in(d, {node}, {content}, s as u64, (s + 1) as u64, (e - 1) as u64, e as u64);\n}}\n\
+             *ip = i;\n\
+             return Ok(e);\n\
+             }}\n\
+             }}\n\
              let (lead, quote) = unsafe {{ marks(src, s + 1, {lead:#04x}, {quote:#04x}) }};\n\
              // A closer before every piece in the first block (simdjson's likely case): the node and its content at once,\n\
              // or the node a leaf where it is empty.\n\
@@ -1376,8 +1397,22 @@ fn step_of(split: &str) -> Result<String, String> {
         Ok(line.replacen(&format!("pub const {name}:"), &format!("pub const STEP_{name}:"), 1))
     };
     let places = body.lines().filter_map(|l| l.split(" => ").next()).flat_map(|p| p.split(" | ")).filter_map(|n| n.trim().parse::<usize>().ok()).max().map_or(0, |m| m + 1);
+    // The step as a table (`table`): its places' entries by their records' classes, read off `run_step` itself.
+    let cont_line = konst("CONT")?;
+    let cont: Vec<u8> = cont_line.rsplit("&[").next().and_then(|r| r.split(']').next()).ok_or_else(|| why("STEP_CONT"))?.split(", ").map(|v| v.parse().map_err(|_| why("STEP_CONT"))).collect::<Result<_, _>>()?;
+    let mut table = table::table(&body, places, &cont)?;
+    // A token's content's number: the one `leaf_in` the token walks give a node of one child (its content).
+    let mut child = None;
+    for (at, pat) in split.match_indices("leaf_in(d, n[0], ") {
+        let c: u32 = split[at + pat.len()..].split(',').next().and_then(|c| c.trim().parse().ok()).ok_or_else(|| why("a token's content's number"))?;
+        if child.replace(c).is_some_and(|x| x != c) {
+            return Err(why("token contents of two numbers"));
+        }
+    }
+    table.child = child.unwrap_or(0);
+    let tab = table::text(&table);
     Ok(format!(
-        "\n// Tier 2 a record at a time (decision 0726's tier 2 by record): the same loop with every record read ending a\n// place, so the walk from a place to the first place past record `i` is record `i`'s step.\n\n/// The places of `run_step`'s loop.\npub const STEP_PLACES: usize = {places};\n\n/// The levels the walk opens at most (`run_step`'s levels' places).\npub const STEP_DEPTH: usize = DEPTH;\n\n/// `run_step`'s places a level returns to.\n{}\n\n/// `run_step`'s lists' cycle places.\n{}\n\n/// `run_step`'s return place of each level kind (the root's last).\n{}\n\n/// `run_step`'s cycle place of each level kind.\n{}\n\n{body}\n{write}",
+        "\n// Tier 2 a record at a time (decision 0726's tier 2 by record): the same loop with every record read ending a\n// place, so the walk from a place to the first place past record `i` is record `i`'s step.\n\n/// The places of `run_step`'s loop.\npub const STEP_PLACES: usize = {places};\n\n/// The levels the walk opens at most (`run_step`'s levels' places).\npub const STEP_DEPTH: usize = DEPTH;\n\n/// `run_step`'s places a level returns to.\n{}\n\n/// `run_step`'s lists' cycle places.\n{}\n\n/// `run_step`'s return place of each level kind (the root's last).\n{}\n\n/// `run_step`'s cycle place of each level kind.\n{}\n\n{body}\n{tab}\n{write}",
         konst("RETS")?,
         konst("CYCLES")?,
         konst("CONT")?,

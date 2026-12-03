@@ -86,7 +86,7 @@ pub(super) fn unit_flags(batch: &Batch, doc: usize) -> bool {
             // The language's `operator` and `operators` fields' atoms (`tree::node_operators`' fields).
             let operator: Vec<u32> = [d.operator, d.operators].into_iter().flatten().map(|f| rerail_tape_format::codes::field_atom(tag, f)).collect();
             (!kinds.is_empty()).then(|| {
-                // copy: derived (each code's granule and name flags, by its kind's name, and whether its field is an
+                // Derived (each code's granule and name flags, by its kind's name, and whether its field is an
                 // operator's: the tape holds the codes)
                 Cells::build(&batch.block, kinds.len(), |out: &mut [u16]| {
                     for (k, (o, &atom)) in out.iter_mut().zip(kinds).enumerate() {
@@ -124,7 +124,7 @@ pub(super) fn texts(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
             // atoms, where no read interned it before).
             crate::code_rule_dsl::prof::count("views.texts.rows", n);
             crate::code_rule_dsl::prof::count("views.texts.text_bytes", rows.iter().map(|&(l, x)| p.text_str(l, x).len()).sum());
-            // copy: derived (each text row's interned text: the tape holds the bytes, not their atoms)
+            // Each text row's interned text: the tape holds the bytes, not their atoms
             let cells = Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
                 out[0] = NONE;
                 out[..n].copy_from_slice(&atoms);
@@ -172,7 +172,7 @@ pub(super) fn values(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
             let n = p.len() as usize;
             crate::code_rule_dsl::prof::count("views.values.nodes", n);
             crate::code_rule_dsl::prof::count("views.values.values", found.len());
-            // copy: derived (each node's value interned: the tape holds its literal's bytes, not W's reading of them)
+            // Each node's value interned: the tape holds its literal's bytes, not W's reading of them
             let cells = Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
                 out.fill(NONE);
                 for (&(local, _), &atom) in found.iter().zip(atoms.iter()) {
@@ -580,6 +580,35 @@ pub(super) fn served(shape: Shape) -> impl Iterator<Item = &'static str> {
     [DOC, NAMED, VISIT].into_iter().chain(TOKENS.into_iter().chain(STRUCTURAL).chain([DIGEST]).filter(move |_| shape == Shape::Core))
 }
 
+/// Relation `name`'s columns that hold a node's or a token's cell (`syntax::node_columns`), where `served` serves it:
+/// those its kind says are nodes, and of those of no kind said, its own and its parent's, and a token relation's token.
+/// `None` for a relation it does not serve.
+pub(super) fn node_columns(name: &str) -> Option<Vec<usize>> {
+    fn of(rows: &impl TapeRows) -> Vec<usize> {
+        (0..rows.columns().len())
+            .filter(|&c| match rows.col_kind(c) {
+                Some(ColKind::Node | ColKind::NodeOrNone) => true,
+                Some(_) => false,
+                None => c == rows.own() || Some(c) == rows.parent(),
+            })
+            .collect()
+    }
+    let rels = [TokRel::First, TokRel::Last, TokRel::Before, TokRel::After];
+    Some(match name {
+        DOC => of(&DocRow),
+        NAMED => of(&NamedChild),
+        VISIT => of(&VisitIndex),
+        DIGEST => of(&TreeDigest),
+        _ => match (rels.into_iter().find(|&r| TOKENS[r as usize] == name), STRUCTURAL.iter().position(|t| *t == name)) {
+            // A node and its token, whose id is a cell as a node's is (decision 0724 §9).
+            (Some(rel), _) => (0..TokenNeighbour(rel).columns().len()).collect(),
+            (_, Some(0)) => of(&Gap(Side::Before)),
+            (_, Some(_)) => of(&Gap(Side::After)),
+            _ => return None,
+        },
+    })
+}
+
 /// The views `served` names over `batch`.
 pub(super) fn views(batch: &Arc<Batch>) -> Vec<(&'static str, Arc<dyn Source>)> {
     let mut out: Vec<(&'static str, Arc<dyn Source>)> = vec![
@@ -633,7 +662,7 @@ pub(super) fn count(batch: &Batch, doc: usize, counts: &ViewCounts, by: &mut [us
 
 /// Document `doc`'s derived columns that its program reads, made before a device reads its view entry (`ViewDoc`'s
 /// runs point at them; an executor reads them as the host does).
-pub(super) fn derive(batch: &Batch, doc: usize) {
+pub(super) fn derive(batch: &Batch, doc: usize, device: bool) {
     let at = At { batch, doc };
     let wants = |rel: &str| batch.projection.wants(rel);
     if batch.shape == Shape::Core {
@@ -662,8 +691,12 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     if wants("def_unit") || wants("name") || wants("op_at") {
         unit_flags(batch, doc);
     }
-    // `value`'s values (`view_value`, `@rr_node_value` on the device): a valued document's, read once off its tape.
-    if batch.projection.derived.contains(super::VALUE_REQ) {
+    // `value`'s values (`view_value`, `@rr_node_value` on the device): a valued document's, read once off its tape,
+    // here where a device reads the directory (its kernels cannot ask for them later). The host's readers make a
+    // document's at their first ask (`value_any`), its entry's run then pointed at them: a directory read by the host
+    // alone (the join classes', which read no values) made every document's (data layer, 50 files: 81 samples, the
+    // walk's 14 of the documents it read).
+    if device && batch.projection.derived.contains(super::VALUE_REQ) {
         values(batch, doc);
     }
     // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).
@@ -710,7 +743,6 @@ pub(super) fn strings(batch: &Batch, wants: &dyn Fn(&str) -> bool, each: &mut dy
 /// Atoms made into a projection's block: `texts` interned, in order.
 fn interned(at: &At, texts: &[&str], what: &str) -> Cells<u32> {
     let syms = at.batch.atoms.intern_all(texts).unwrap_or_else(|e| panic!("{what} interned: {e}"));
-    // copy: derived (the texts' atoms: the tape holds the texts, not their atoms)
     Cells::build(at.p().block(), syms.len().max(1), |out: &mut [u32]| {
         out[..syms.len()].copy_from_slice(&syms);
         syms.len().max(1)
@@ -870,7 +902,6 @@ impl NamedChild {
         p.derived.named.get_or_init(|| {
             let ranks = p.ranks();
             let n = ranks.count(Item::Child) as usize;
-            // copy: derived (each row's parent and place among its tape siblings, computed once here)
             Cells::build(p.block(), n.max(1), |out: &mut [[u32; 2]]| {
                 for (lq, q) in p.nodes() {
                     let mut i = 0;
@@ -982,7 +1013,6 @@ impl TapeRows for DocRow {
     fn doc(&self, at: &At) -> [i64; 2] {
         let docs = &at.batch.docs;
         let module = super::doc_module(docs.path(at.doc), docs.module(at.doc), at.batch.shape == Shape::Core);
-        // copy: derived (a document's path and module, interned: the atoms `make_rows` gave them)
         let atoms = at.batch.atoms.intern_all(&[docs.path(at.doc), module.as_str()]).expect("a document's path and module interned");
         [i64::from(atoms[0]), i64::from(atoms[1])]
     }
@@ -1026,7 +1056,7 @@ impl TapeRows for DocRow {
 /// `visit_index(n, i)`: node `n`'s key in the language's visit order, by granule run (`tree::keys_by_run`), in
 /// `tree::visit_order`'s order (CPython's `ast` order in a Python document, the tape's elsewhere), of every document
 /// with a grammar, a guest's too (decision 0597). A row a node (`Item::Node`); the order is a walk of the tape that the tape holds no index of: each
-/// node's place is kept, 4 bytes a node of the projection, made on the document's first read (`// copy: derived`).
+/// node's place is kept, 4 bytes a node of the projection, made on the document's first read (`//`).
 /// Made as rows it was 13.7 MB of each chunk's block of sources at the M3's 300-file peak (ab200), `n` and `i` a row
 /// each.
 pub(super) struct VisitIndex;
@@ -1038,7 +1068,7 @@ impl VisitIndex {
             let dialect = at.batch.dialects.get(p.tag()).expect("a document with rows has a grammar");
             let python = crate::code_rule_dsl::language::tape_tag(crate::code_rule_dsl::language::GrammarDialect::Python) == Some(p.tag());
             let n = p.len() as usize;
-            // copy: derived (each node's key in the visit order, a walk the tape holds no index of)
+            // Each node's key in the visit order, a walk the tape holds no index of
             let places = Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
                 out.fill(NONE);
                 let mut order = Vec::with_capacity(n);
@@ -1111,7 +1141,7 @@ impl TreeDigest {
         p.derived.digests.get_or_init(|| {
             let len = p.len() as usize;
             let dialect = at.batch.dialects.get(at.batch.docs.tag(at.doc)).filter(|_| !at.batch.docs.withheld(at.doc));
-            // copy: derived (the subtrees' hashes: the tape holds the nodes, not their digests)
+            // The subtrees' hashes: the tape holds the nodes, not their digests
             Cells::build(p.block(), len.max(1), |out: &mut [[u8; 32]]| {
                 if let Some(dialect) = dialect {
                     let (hash, _) = super::core_rr::digests(p.f(), dialect, true, false);

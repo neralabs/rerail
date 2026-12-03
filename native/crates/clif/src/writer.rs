@@ -32,10 +32,14 @@ pub const OPEN: u32 = 24;
 pub const TABLE: u32 = 16;
 /// A block's laid parts: four (start in `laid`, length), u32s.
 pub const LAID_AT: u32 = 32;
-/// A side area: four lists' entry counts (u32s), then each list's node offsets (u16s, `Z`) and values (u64s, `Z`),
-/// then each list's rows as a mask (`Z` bits), which the writers from the middle count into (decision 0726).
-pub const SIDE_LIST: u32 = 2 * Z + 8 * Z;
-pub const SIDE_AREA: u32 = 16 + 4 * SIDE_LIST + 4 * (Z / 8);
+/// A side area: its head (four lists' entry counts, u32s; the entries each list has room for, `C`, a u32; 4 bytes
+/// more), then the four lists' values (`C` u64s each), then their node offsets (`C` u16s each). At its block's table
+/// entry, its byte in SIDES over 8 (`SIDE_UNIT`). A writer's own areas have room for `Z` (`SIDE_AREA`), and only those
+/// are given back and taken again; the writers from the middle make each block's for its lists' entries alone (decision
+/// 0726's Part 2c), so a tape's areas take the bytes of its entries, not `Z` of each list a block.
+pub const SIDE_HEAD: u32 = 24;
+pub const SIDE_UNIT: u32 = 8;
+pub const SIDE_AREA: u32 = SIDE_HEAD + 10 * 4 * Z;
 
 /// An op's failures. A full part's is `FULL` plus the part's number (`State`'s order of parts).
 pub mod fail {
@@ -55,6 +59,8 @@ pub mod fail {
     pub const NUMBER: u32 = 7;
     /// An edit of a node tier 2 already passed to the ops (R17): a commit point that was not final.
     pub const PASSED: u32 = 8;
+    /// A walk whose arrays' widths are constants (a generated parser's) on a state with others.
+    pub const WIDTHS: u32 = 9;
     /// A part with no room: `FULL + its number`.
     pub const FULL: u32 = 0x100;
 }
@@ -115,8 +121,20 @@ pub mod part {
     pub const LZ: u32 = 15;
     /// The ERROR and MISSING nodes' indices (u32s), each block's listed as it is made final (`presence::faults`).
     pub const ERRORS: u32 = 16;
+    /// Format 17's (AD-011), the Rust ops' alone: each node's code byte; its line groups; each side list's escaped
+    /// nodes, a bit a node (64 nodes a word, the lists' words together); the escaped values kept as written (node,
+    /// value, list: u32s); the named codes (a bit a number); the ops' variables (`Vars17`).
+    pub const CODES17: u32 = 17;
+    pub const LINES17: u32 = 18;
+    pub const MASKS17: u32 = 19;
+    pub const KEPT17: u32 = 20;
+    pub const NAMED17: u32 = 21;
+    pub const VARS17: u32 = 22;
+    /// Format 17's ops as the host's functions (`OPS17`): this part's start is their table's (each op's address, a
+    /// u64, in `OPS17`'s order), which the ops a host module defines call where the state's flags say 17 (`G17`).
+    pub const OPS17: u32 = 23;
     /// How many.
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 24;
 }
 
 /// The writer's state, at the start of its region: the document's constants, the writer's variables, its parts.
@@ -189,6 +207,13 @@ pub struct State {
     pub ckpt: Part,
     pub lz: Part,
     pub errors: Part,
+    pub codes17: Part,
+    pub lines17: Part,
+    pub masks17: Part,
+    pub kept17: Part,
+    pub named17: Part,
+    pub vars17: Part,
+    pub ops17: Part,
 }
 
 /// Byte `k`'s offset of `State`'s fields.
@@ -305,6 +330,11 @@ mod ops {
         OPS.iter().find(|op| op.name == name)
     }
 
+    /// The state's flag that its tape is format 17 (AD-011): each public op below is the host's Rust one, called
+    /// through the `OPS17` part's table, in this order.
+    pub const G17: u32 = 8;
+    pub const OPS17: [&str; 10] = ["w_open", "w_close", "w_leaf", "w_commit", "w_retag", "w_set_start", "w_finish", "w_finish_blocks", "w_finish_tail", "w_fail"];
+
     /// Every op declared in `module` with `linkage` and defined there, each calling the others by its id there (as
     /// `declare_func_in_func`): the JIT's (`jit::Writer`), and a module whose own code calls the ops (tier 2's,
     /// decision 0434 §6, R17). Each op's id and signature, by name. `near`: the module's code is in one arena (or one
@@ -332,9 +362,11 @@ mod ops {
             let id = module.declare_function(op.name, linkage, &s).map_err(|e| format!("{}: {e:?}", op.name))?;
             ids.insert(op.name, (id, s));
         }
+        // Format 17's ops are the host's own, called with its C convention.
+        let host = Some(module.isa().default_call_conv());
         for op in OPS {
             let id = ids[op.name].0;
-            let func = build(op, cc, UserFuncName::user(0, id.as_u32()), &mut ByName { ids: &ids, near });
+            let func = build_with(op, cc, UserFuncName::user(0, id.as_u32()), &mut ByName { ids: &ids, near }, host);
             let mut context = module.make_context();
             context.func = func;
             module.define_function(id, &mut context).map_err(|e| format!("{}: {e:?}", op.name))?;
@@ -353,6 +385,12 @@ mod ops {
 
     /// The op's body as a function named `name`, its calls of other ops through `callee`.
     pub fn build(op: &Op, call_conv: CallConv, name: UserFuncName, callee: &mut dyn Callee) -> Function {
+        build_with(op, call_conv, name, callee, None)
+    }
+
+    /// `build`, in a host's module where `host` is its C convention: an op of `OPS17` then calls format 17's (the
+    /// host's Rust, `OPS17` part's table) where the state's flags say 17, and returns its result.
+    fn build_with(op: &Op, call_conv: CallConv, name: UserFuncName, callee: &mut dyn Callee, host: Option<CallConv>) -> Function {
         let mut func = Function::with_name_signature(name, signature(op, call_conv));
         let mut context = FunctionBuilderContext::new();
         let mut f = FunctionBuilder::new(&mut func, &mut context);
@@ -360,6 +398,21 @@ mod ops {
         f.append_block_params_for_function_params(entry);
         f.switch_to_block(entry);
         let params = f.block_params(entry).to_vec();
+        if let (Some(host), Some(k)) = (host, OPS17.iter().position(|n| *n == op.name)) {
+            let flags = f.ins().load(I32, state(), params[0], at::FLAGS);
+            let g17 = f.ins().band_imm(flags, i64::from(G17));
+            let (by17, by16) = (f.create_block(), f.create_block());
+            f.ins().brif(g17, by17, &[], by16, &[]);
+            f.switch_to_block(by17);
+            let table = f.ins().load(I64, state(), params[0], at::PARTS + part::OPS17 as i32 * at::PART + at::P_AT);
+            let table = f.ins().iadd(params[0], table);
+            let to = f.ins().load(I64, state(), table, 8 * k as i32);
+            let sig = f.import_signature(signature(op, host));
+            let call = f.ins().call_indirect(sig, to, &params);
+            let r = f.inst_results(call)[0];
+            f.ins().return_(&[r]);
+            f.switch_to_block(by16);
+        }
         let mut w = W { f, p: params[0], args: params[1..].to_vec(), call_conv, callee };
         (op.body)(&mut w);
         w.f.seal_all_blocks();
@@ -632,14 +685,23 @@ mod ops {
             let e = self.entry(b);
             let area = self.ld(I32, e, 4);
             let sides = self.part(part::SIDES);
-            self.index(sides, area, i64::from(SIDE_AREA))
+            self.index(sides, area, i64::from(SIDE_UNIT))
         }
-        /// List `q` of the area at `area`: its count's address, its offsets', its values'.
+        /// List `q` of the area at `area`: its count's address, its offsets', its values' (by the area's room, `C`).
         fn list(&mut self, area: Value, q: Value) -> (Value, Value, Value) {
             let count = self.index(area, q, 4);
-            let base = self.index(area, q, i64::from(SIDE_LIST));
-            let js = self.f.ins().iadd_imm(base, 16);
-            let vs = self.f.ins().iadd_imm(base, 16 + 2 * i64::from(Z));
+            let c = self.ld(I32, area, 16);
+            let c = self.u64of(c);
+            let q64 = self.u64of(q);
+            let cq = self.f.ins().imul(c, q64);
+            let vs = self.f.ins().ishl_imm(cq, 3);
+            let vs = self.f.ins().iadd(area, vs);
+            let vs = self.f.ins().iadd_imm(vs, i64::from(SIDE_HEAD));
+            let js = self.f.ins().ishl_imm(c, 5);
+            let js = self.f.ins().iadd(area, js);
+            let cq2 = self.f.ins().ishl_imm(cq, 1);
+            let js = self.f.ins().iadd(js, cq2);
+            let js = self.f.ins().iadd_imm(js, i64::from(SIDE_HEAD));
             (count, js, vs)
         }
         /// The state's `w[a]` (a u32 index), as an i64.
@@ -1046,32 +1108,34 @@ mod ops {
         let te = w.f.ins().iadd_imm(b64, 1);
         let te = w.f.ins().imul_imm(te, i64::from(TABLE));
         w.room(part::TABLE, te);
-        // A side area given back, else a new one.
+        // A side area given back (one with room for `Z`: a writer's own), else a new one.
         let free = w.part_len(part::FREE);
-        let none = w.f.ins().icmp_imm(IntCC::Equal, free, 0);
-        let zero = w.zero32();
-        let area = w.var(I32, zero);
-        w.if_else(
-            none,
-            |w| {
-                let made = w.part_len(part::SIDES);
-                let next = w.f.ins().iadd_imm(made, i64::from(SIDE_AREA));
-                w.room(part::SIDES, next);
-                w.set_part_len(part::SIDES, next);
-                let d = w.c64(i64::from(SIDE_AREA));
-                let k = w.f.ins().udiv(made, d);
-                let k = w.f.ins().ireduce(I32, k);
-                w.set(area, k);
-            },
-            |w| {
-                let top = w.f.ins().iadd_imm(free, -4);
-                w.set_part_len(part::FREE, top);
-                let f = w.part(part::FREE);
-                let at = w.f.ins().iadd(f, top);
-                let k = w.ld(I32, at, 0);
-                w.set(area, k);
-            },
-        );
+        let some = w.f.ins().icmp_imm(IntCC::NotEqual, free, 0);
+        let nonev = w.c32(i64::from(NONE));
+        let area = w.var(I32, nonev);
+        w.if_(some, |w| {
+            let top = w.f.ins().iadd_imm(free, -4);
+            w.set_part_len(part::FREE, top);
+            let f = w.part(part::FREE);
+            let at = w.f.ins().iadd(f, top);
+            let k = w.ld(I32, at, 0);
+            let sides = w.part(part::SIDES);
+            let ad = w.index(sides, k, i64::from(SIDE_UNIT));
+            let c = w.ld(I32, ad, 16);
+            let full = w.f.ins().icmp_imm(IntCC::Equal, c, i64::from(Z));
+            w.if_(full, |w| w.set(area, k));
+        });
+        let a0 = w.get(area);
+        let fresh = w.f.ins().icmp_imm(IntCC::Equal, a0, i64::from(NONE));
+        w.if_(fresh, |w| {
+            let made = w.part_len(part::SIDES);
+            let next = w.f.ins().iadd_imm(made, i64::from(SIDE_AREA));
+            w.room(part::SIDES, next);
+            w.set_part_len(part::SIDES, next);
+            let k = w.f.ins().ushr_imm(made, i64::from(SIDE_UNIT.trailing_zeros()));
+            let k = w.f.ins().ireduce(I32, k);
+            w.set(area, k);
+        });
         let base = w.rooms();
         let at = w.f.ins().iadd(base, room);
         w.call("w_zero", &[at, stride]);
@@ -1089,6 +1153,8 @@ mod ops {
         let z64 = w.c64(0);
         w.st(z64, ad, 0);
         w.st(z64, ad, 8);
+        let zc = w.c32(i64::from(Z));
+        w.st(zc, ad, 16);
         let nb = w.f.ins().iadd_imm(b, 1);
         w.set32(at::BLOCKS, nb);
         // The block's presence, where kept.
@@ -3379,7 +3445,8 @@ mod ukl_header {
             ("OPEN", OPEN.into()),
             ("TABLE", TABLE.into()),
             ("LAID_AT", LAID_AT.into()),
-            ("SIDE_LIST", SIDE_LIST.into()),
+            ("SIDE_HEAD", SIDE_HEAD.into()),
+            ("SIDE_UNIT", SIDE_UNIT.into()),
             ("SIDE_AREA", SIDE_AREA.into()),
             ("PIECE", PIECE.into()),
             ("RAW", RAW.into()),
@@ -3395,6 +3462,7 @@ mod ukl_header {
             ("NOT_OPEN", fail::NOT_OPEN.into()),
             ("NO_OPEN", fail::NO_OPEN.into()),
             ("UNCLOSED", fail::UNCLOSED.into()),
+            ("WIDTHS", fail::WIDTHS.into()),
             ("FULL", fail::FULL.into()),
             ("PART_KINDS", part::KINDS.into()),
             ("PART_OPEN", part::OPEN.into()),

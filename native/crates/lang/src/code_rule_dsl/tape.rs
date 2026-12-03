@@ -152,6 +152,8 @@ pub struct Grammar {
     /// The code sets its documents' auxiliary indexes are built with (`formats::code_sets`), of its tape tag's format
     /// 16 table, with that tag: made once a dialect, not once a document (a quarter of the index's building, 0656).
     aux_codes: Option<(u8, rerail_tape_format::aux_index::CodeSets)>,
+    /// Its named codes among them, shared with each format 17 writer (`f16::Document::named`): what places count.
+    aux_named: Option<Arc<[u64]>>,
 }
 
 impl Grammar {
@@ -191,12 +193,18 @@ impl Grammar {
         // A name of two codes keeps its first, as the grammar's own lookup answers.
         fields.dedup_by_key(|(name, _)| *name);
         let aux_codes = crate::code_rule_dsl::language::tape_tag(lang).and_then(|tag| Some((tag, formats::code_sets(rerail_tape_format::f16::lang(tag)?.table(), lang))));
-        Ok(Arc::new(Self { lang, kinds, named, fields, aux_codes }))
+        let aux_named = aux_codes.as_ref().map(|(_, c)| Arc::from(&c.named[..]));
+        Ok(Arc::new(Self { lang, kinds, named, fields, aux_codes, aux_named }))
     }
 
     /// The code sets an auxiliary index of a tape of tag `tag` is built with, where `tag` is this dialect's.
     pub fn aux_codes(&self, tag: u8) -> Option<&rerail_tape_format::aux_index::CodeSets> {
         self.aux_codes.as_ref().filter(|(t, _)| *t == tag).map(|(_, c)| c)
+    }
+
+    /// `aux_codes`' named codes, shared: what a format 17 writer's places count (`f16::Document::named`).
+    pub fn aux_named(&self, tag: u8) -> Option<Arc<[u64]>> {
+        self.aux_codes.as_ref().filter(|(t, _)| *t == tag).and(self.aux_named.clone())
     }
 
     /// The grammar of a dialect, built once per process and shared by every document of it: built per document, a
@@ -494,6 +502,8 @@ pub const PRESENCE_BLOCK: usize = rerail_tape_format::f16::PART;
 pub enum Held {
     F16(Arc<rerail_tape_format::f16::Tape16>),
     F16Z(Arc<rerail_tape_format::f16::Tape16Z>),
+    /// Format 17 (AD-002 to AD-009), read in place like format 16.
+    F17(Arc<rerail_tape_format::f16::g17::Tape17>),
 }
 
 /// A folded code: kind (10 bits, ERROR's is `ERROR_CODE`) and field (6 bits) as v8's `kf`, the
@@ -1263,11 +1273,11 @@ impl TapeImage {
         let own = match &self.held {
             Held::F16(t) => t.home(),
             Held::F16Z(t) => t.home(),
+            Held::F17(t) => t.home(),
         };
         if own.placed() || !placed::reads_tapes() {
             return Ok(own.clone());
         }
-        // copy (0353 step 4a): a tape in no room where a device reads tapes (a writer refused its room, a tape read
         // from bytes in hand) written into one. It goes when every writer and load writes into its room.
         const INTO_ROOM: rerail_prof::copies::Site = rerail_prof::copies::Site::new(17, "4a", "a tape in no room written into one (place_stored)");
         let len = self.stored_len();
@@ -1286,7 +1296,6 @@ impl TapeImage {
     fn emit_into(&self, out: &mut [u8]) -> std::io::Result<()> {
         let mut at = 0;
         self.emit(&mut |b| {
-            // copy (0353 step 4a): `place_stored`'s, a tape in no room written into one.
             out[at..at + b.len()].copy_from_slice(b);
             at += b.len();
         })
@@ -1300,6 +1309,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.extent().len(),
             Held::F16Z(t) => t.extent().len(),
+            Held::F17(t) => t.extent().len(),
         }
     }
 
@@ -1315,6 +1325,10 @@ impl TapeImage {
                 put(t.extent());
                 Ok(())
             }
+            Held::F17(t) => {
+                put(t.extent());
+                Ok(())
+            }
         }
     }
 
@@ -1323,6 +1337,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.extent(),
             Held::F16Z(t) => t.extent(),
+            Held::F17(t) => t.extent(),
         }
     }
 
@@ -1331,6 +1346,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.presence_bytes().is_some(),
             Held::F16Z(t) => t.presence_bytes().is_some(),
+            Held::F17(t) => t.presence_bytes().is_some(),
         }
     }
 
@@ -1339,6 +1355,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.aux_bytes(),
             Held::F16Z(t) => t.aux_bytes(),
+            Held::F17(t) => t.aux_bytes(),
         }
     }
 
@@ -1354,6 +1371,7 @@ impl TapeImage {
         let b = match held {
             Held::F16(t) => t.aux_bytes(),
             Held::F16Z(t) => t.aux_bytes(),
+            Held::F17(t) => t.aux_bytes(),
         };
         let b = b.ok_or("a stored tape without its auxiliary index")?;
         Ok(rerail_tape_format::doc_index::DocIndex::read(b).map_err(|e| format!("a stored tape's auxiliary index: {e}"))?.at())
@@ -1372,14 +1390,21 @@ impl TapeImage {
 
     /// A format 16 or 16z tape held as stored, in `bytes`: any other bytes are refused.
     fn sixteen(bytes: rerail_tape_format::home::Home, grammar: &Arc<Grammar>) -> Result<Self, String> {
-        use rerail_tape_format::f16::{MAGIC16, MAGIC16Z, Tape16, Tape16Z};
+        use rerail_tape_format::f16::{MAGIC16, MAGIC16Z, MAGIC17, Tape16, Tape16Z, g17::Tape17};
         let magic = bytes.get(..8).ok_or("a short tape")?;
-        if magic != MAGIC16 && magic != MAGIC16Z {
-            return Err("not a format 16 or 16z tape".into());
+        if magic != MAGIC16 && magic != MAGIC16Z && magic != MAGIC17 {
+            return Err("not a format 16, 16z or 17 tape".into());
         }
         let tag = super::language::tape_tag(grammar.lang).ok_or("unsupported tape language")?;
         let lang = rerail_tape_format::f16::lang(tag).ok_or("a format 16 tape of a language without its table")?;
-        let held = if bytes[..8] == *MAGIC16 {
+        let held = if bytes[..8] == *MAGIC17 {
+            let t = Tape17::from_home(bytes)?;
+            if t.tag() != tag {
+                return Err("tape image grammar mismatch".into());
+            }
+            t.reader(lang)?;
+            Held::F17(Arc::new(t))
+        } else if bytes[..8] == *MAGIC16 {
             let t = Tape16::from_bytes(bytes)?;
             if t.tag() != tag {
                 return Err("tape image grammar mismatch".into());
@@ -1398,6 +1423,7 @@ impl TapeImage {
         let source_len = match &held {
             Held::F16(t) => t.source_len(),
             Held::F16Z(t) => t.source_len(),
+            Held::F17(t) => t.source_len(),
         };
         // Its index, which every reader reads (`doc_index`).
         let index_at = Self::index_at(&held)?;
@@ -1425,6 +1451,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.faults(),
             Held::F16Z(t) => t.faults(),
+            Held::F17(t) => t.faults(),
         }
     }
 
@@ -1448,6 +1475,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => Some((room, t.extent())),
             Held::F16Z(t) => Some((room, t.extent())),
+            Held::F17(t) => Some((room, t.extent())),
         }
     }
 
@@ -1472,6 +1500,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.home().room(),
             Held::F16Z(t) => t.home().room(),
+            Held::F17(t) => t.home().room(),
         }
     }
 
@@ -1662,6 +1691,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) if same => LineTable::of_f16(t),
             Held::F16Z(t) if same => LineTable::of_f16z(t),
+            Held::F17(t) if same => LineTable::of_f17(t),
             _ if placed => LineTable::placed(source, terminators),
             _ => LineTable::new(source, terminators),
         }
@@ -1672,6 +1702,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.tag(),
             Held::F16Z(t) => t.tag(),
+            Held::F17(t) => t.tag(),
         }
     }
 
@@ -1685,6 +1716,7 @@ impl TapeImage {
         match self.held {
             Held::F16(_) => formats::Format::F16,
             Held::F16Z(_) => formats::Format::F16Z,
+            Held::F17(ref t) => formats::Format::F17(t.holds()),
         }
     }
 
@@ -1701,6 +1733,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => AnyTape::F16(t.reader(lang(t.tag())).expect("checked when held")),
             Held::F16Z(t) => AnyTape::F16Z(t.reader(lang(t.tag()), cache).expect("checked when held")),
+            Held::F17(t) => AnyTape::F17(t.reader(lang(t.tag())).expect("checked when held")),
         }
     }
 
@@ -1749,6 +1782,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.len(),
             Held::F16Z(t) => t.len(),
+            Held::F17(t) => t.len(),
         }
     }
 
@@ -1764,6 +1798,7 @@ impl TapeImage {
             + match &self.held {
                 Held::F16(t) => t.bytes(),
                 Held::F16Z(t) => t.bytes(),
+                Held::F17(t) => t.bytes().len(),
             }
     }
 }
@@ -2408,7 +2443,7 @@ impl TapeDoc {
     }
 
     /// This document's tape identity, the store's key for it (`HashKey::tape_identity`: its source's digest, its tag,
-    /// the grammar and its format; not its bytes), computed once.
+    /// the grammar and its layout, whatever its format (AD-001); not its bytes), computed once.
     pub fn tape_digest(&self) -> Result<[u8; 32], String> {
         Ok(*self.digest.get_or_init(|| self.image.identity(&self.source_digest)))
     }
@@ -2535,19 +2570,12 @@ impl TapeDoc {
         self.t().parent(node as usize).map(|p| p as u32)
     }
 
-    /// Each node's parent, in preorder, from the subtrees open around it: a pass that reads no parent, where
-    /// `transducer_parent` reads one (a search back over the sizes, decision 0293).
-    pub fn transducer_parents(&self) -> impl Iterator<Item = Option<u32>> + '_ {
-        let t = self.t();
-        let mut open: Vec<(u32, usize)> = Vec::new();
-        (0..t.len()).map(move |i| {
-            while open.last().is_some_and(|&(_, end)| end <= i) {
-                open.pop();
-            }
-            let parent = open.last().map(|&(p, _)| p);
-            open.push((i as u32, t.subtree_end(i)));
-            parent
-        })
+    /// Each node and its parent, in preorder, `f(node, parent)`, by the tape's own pass (`Tape::each_parent`, the
+    /// format dispatched once): format 16's from the subtrees open around it, reading no parent where
+    /// `transducer_parent` reads one (a search back over the sizes, decision 0293); format 17's from its stored steps,
+    /// a group at a time (AD-009).
+    pub fn transducer_each_parent(&self, mut f: impl FnMut(u32, Option<u32>)) {
+        rerail_tape_format::with_tape!(self.t(), |t| t.each_parent(0, t.len(), |i, p| f(i as u32, p.map(|p| p as u32))))
     }
 
     /// The node's children, in order.

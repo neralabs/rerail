@@ -11,11 +11,17 @@ use core::cmp::Ordering;
 
 /// Ids between fences.
 pub const FENCE: usize = 64;
+/// The widest span `within` reads by its prints (four fences, 32 words of prints); a wider one is bisected.
+pub const PRINTED_SPAN_MOST: usize = 4 * FENCE;
+
+/// A print's hash: its seed, and the multiplier each value is mixed in by (the device's prints too).
+pub const PRINT_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+pub const PRINT_MUL: u64 = 0xD6E8_FEB8_6659_FD93;
 
 /// A key's print: 8 bits of a hash of its values in order.
 #[inline]
 pub fn print_vals(vals: impl Iterator<Item = i64>) -> u8 {
-    let h = vals.fold(0x2545_F491_4F6C_DD1Du64, |h, v| (h ^ v as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let h = vals.fold(PRINT_SEED, |h, v| (h ^ v as u64).wrapping_mul(PRINT_MUL));
     (h >> 56) as u8
 }
 
@@ -39,7 +45,7 @@ fn word(prints: &[u8], at: usize, to: usize, pad: u8) -> u64 {
         return u64::from_le_bytes(prints[at..at + 8].try_into().expect("eight prints"));
     }
     let mut b = [pad; 8];
-    // copy: memory hierarchy: eight prints into a register.
+    // Eight prints into a register.
     b[..to - at].copy_from_slice(&prints[at..to]);
     u64::from_le_bytes(b)
 }
@@ -123,9 +129,12 @@ pub fn split_at_pos(mut lo: usize, mut hi: usize, less: impl Fn(usize) -> bool) 
 }
 
 /// The positions of an order of `n` ids that hold leading value `lead`, by its fences: from the block before the
-/// first fence at or past it, to the block of the first fence past it.
+/// first fence at or past it, to the block of the first fence past it. An order that keeps no fences: all of them.
 #[inline]
 pub fn fence_span(fences: &[i64], n: usize, lead: i64) -> (usize, usize) {
+    if fences.is_empty() {
+        return (0, n);
+    }
     let a = fences.partition_point(|&f| f < lead);
     let b = a + fences[a..].partition_point(|&f| f == lead);
     (a.saturating_sub(1) * FENCE, (b * FENCE).min(n))
@@ -144,11 +153,15 @@ pub fn find(n: usize, fences: &[i64], prints: &[u8], printed: usize, key: &[i64]
 /// `printed` columns (`prints`, a print a position) and the key holds them, the span of their print is found by the
 /// prints, eight a word, reading only the rows whose print is the key's (`print_span`); a longer key is then bisected
 /// within that span alone. Else the span is bisected. Bisection reads a row a step, a sealed chunk's decode: the prints
-/// leave one row read where there were about seven (t56 step 7 C).
+/// leave one row read where there were about seven (t56 step 7 C). A span past `PRINTED_SPAN_MOST` positions is bisected
+/// instead: the prints are read a word a step through the whole span, and an order whose leading column holds few
+/// values (a chain led by a two-valued `kind`) left each probe a span of most of the relation, its prints read whole
+/// (120,798 probes at 9 µs each, `import_last` on the data layer, 2026-12-02; 849 ms of `import_last`'s 1,061 on
+/// `idc_tree_new`), where a bisection reads about 34 rows.
 #[inline]
 pub fn within(lo: usize, hi: usize, prints: &[u8], printed: usize, key: &[i64], cmp: impl Fn(usize, usize) -> Ordering) -> (usize, usize) {
     let m = key.len();
-    let (lo, hi) = if !prints.is_empty() && printed > 0 && m >= printed {
+    let (lo, hi) = if !prints.is_empty() && printed > 0 && m >= printed && hi - lo <= PRINTED_SPAN_MOST {
         let (s, e) = print_span(prints, lo, hi, print_of_key(&key[..printed]), |i| cmp(i, printed).is_eq());
         if m == printed || s == e {
             return (s, e);
@@ -160,4 +173,42 @@ pub fn within(lo: usize, hi: usize, prints: &[u8], printed: usize, key: &[i64], 
     let s = split_at_pos(lo, hi, |i| cmp(i, m) == Ordering::Less);
     let e = split_at_pos(s, hi, |i| cmp(i, m) == Ordering::Equal);
     (s, e)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    /// An order led by a column of two values: a key's span by the fences is half the order. `within` finds the key's
+    /// rows there by bisection, reading a few rows (two a halving), not by the prints of the whole span (made all
+    /// the key's, a scan of them reads every row before it); and over a span of a fence by the prints, reading the
+    /// key's rows alone. The rows found are the same either way.
+    #[test]
+    fn a_wide_span_is_bisected_and_a_narrow_one_read_by_its_prints() {
+        // Rows (lead, a, b) sorted: lead 0 or 1, 20,000 rows each, every (a, b) twice.
+        let rows: Vec<[i64; 3]> = (0..2).flat_map(|l| (0..20_000i64).map(move |i| [l, i / 2, i / 2 * 7])).collect();
+        let prints: Vec<u8> = rows.iter().map(|r| print_vals(r.iter().copied())).collect();
+        let reads = std::cell::Cell::new(0usize);
+        let cmp = |key: [i64; 3]| {
+            let reads = &reads;
+            let rows = &rows;
+            move |i: usize, m: usize| { reads.set(reads.get() + 1); rows[i][..m].cmp(&key[..m]) }
+        };
+        let key = [1i64, 9_000, 63_000];
+        let fences: Vec<i64> = rows.iter().step_by(FENCE).map(|r| r[0]).collect();
+        let (lo, hi) = fence_span(&fences, rows.len(), key[0]);
+        assert!(hi - lo > PRINTED_SPAN_MOST, "a wide span: {lo}..{hi}");
+        // Every print the key's (prints equal by chance, as any may be): a scan of them reads each row to the key's.
+        let same = std::vec![print_of_key(&key); rows.len()];
+        let found = within(lo, hi, &same, 3, &key, cmp(key));
+        assert_eq!(found, (20_000 + 18_000, 20_000 + 18_002), "the key's two rows");
+        assert!(reads.get() <= 2 * 64, "bisected: {} rows read", reads.get());
+        // A narrow span, a fence about the key's rows: by the prints.
+        reads.set(0);
+        let near = within(found.0 - 30, found.0 + 30, &prints, 3, &key, cmp(key));
+        assert_eq!(near, found, "the same rows by the prints");
+        assert!(reads.get() <= 8, "by the prints, the key's rows read: {}", reads.get());
+    }
 }
