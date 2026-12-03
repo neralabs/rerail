@@ -295,35 +295,99 @@ pub const CLASS_WAVE_HASH_PROBE_NS: f64 = CLASS_ORDER_PROBE_NS * WAVE_HASH_PROBE
 pub const CLASS_BITMAP_PROBE_NS: [f64; 3] = [110.0, 190.0, 260.0];
 pub const CLASS_FOUND_NS: f64 = 15.0;
 
-/// The ns `form` costs `read` over a chunk: its make (a row, or a value) and its probes; `None` where it cannot serve
-/// the read (in place where the rows lie in no order the key leads, a wave's order where no producer of the run writes
-/// the relation).
+/// What a keyed read costs one reader, by form (AD-018's "by reader"; the Class Executor plan's `Executor::prices`):
+/// its probe of a key and its rows found, and its test of a whole key. A form's make is its writer's, the same whoever
+/// reads it, so it is not here (`form_ns`).
+pub trait Prices: Sync {
+    /// Its probe of a key of `cols` columns through `form`, and each row it finds past the first, in ns.
+    fn probe(&self, form: Form, cols: u32) -> (f64, f64);
+    /// Its test of a whole key through `form` (binding nothing), in ns: where above `probe`'s, the test's own read
+    /// (a sorted hash of the key, a block hash index's group).
+    fn test(&self, form: Form, cols: u32) -> f64;
+}
+
+/// The walk's prices (`cands::candidates`; setfix's).
+pub struct WalkPrices;
+
+impl Prices for WalkPrices {
+    fn probe(&self, form: Form, cols: u32) -> (f64, f64) {
+        let cols = f64::from(cols.max(1));
+        match form {
+            Form::InPlace => (IN_PLACE_PROBE_NS, ORDER_FOUND_NS),
+            Form::Block => (BLOCK_PROBE_NS, BLOCK_FOUND_NS),
+            Form::Order => (ORDER_PROBE_NS, ORDER_FOUND_NS),
+            Form::WaveOrder => (WAVE_PROBE_NS, ORDER_FOUND_NS),
+            Form::WaveHashOrder => (WAVE_HASH_PROBE_NS, ORDER_FOUND_NS),
+            Form::Bitmaps => (BITMAP_PROBE_NS + BITMAP_COL_PROBE_NS * cols, BITMAP_FOUND_NS),
+        }
+    }
+    fn test(&self, form: Form, cols: u32) -> f64 {
+        match form {
+            Form::Block => BLOCK_TEST_NS,
+            Form::Bitmaps => self.probe(form, cols).0,
+            _ => SORTED_HASH_TEST_NS,
+        }
+    }
+}
+
+/// A join class's prices (`CLASS_*_NS`): an order printed on its key, whoever wrote it; a block hash index's groups,
+/// its whole-key test its probe.
+pub struct ClassPrices;
+
+impl Prices for ClassPrices {
+    fn probe(&self, form: Form, cols: u32) -> (f64, f64) {
+        let probe = match form {
+            Form::InPlace | Form::Order | Form::WaveOrder => CLASS_ORDER_PROBE_NS,
+            Form::Block => CLASS_BLOCK_PROBE_NS,
+            Form::WaveHashOrder => CLASS_WAVE_HASH_PROBE_NS,
+            Form::Bitmaps => CLASS_BITMAP_PROBE_NS[(cols.max(1) as usize).min(3) - 1],
+        };
+        (probe, CLASS_FOUND_NS)
+    }
+    fn test(&self, form: Form, cols: u32) -> f64 {
+        match form {
+            Form::Block | Form::Bitmaps => self.probe(form, cols).0,
+            _ => SORTED_HASH_TEST_NS,
+        }
+    }
+}
+
+/// The ns `form` costs `read` over a chunk: its make (a row, or a value) and its probes, the walk's and a class's at
+/// their prices (`WalkPrices`, `ClassPrices`); `None` where it cannot serve the read (in place where the rows lie in
+/// no order the key leads, a wave's order where no producer of the run writes the relation).
 pub fn form_ns(form: Form, r: &Read) -> Option<f64> {
+    form_ns_by(form, r, &WalkPrices, &ClassPrices)
+}
+
+/// `form_ns`, the walk's share of the read at `walk`'s prices and a class's at `class`'s.
+pub fn form_ns_by(form: Form, r: &Read, walk: &dyn Prices, class: &dyn Prices) -> Option<f64> {
     let cols = f64::from(r.cols.max(1));
     let past = (r.found - r.probes).max(0.0);
-    let bitmap_class = CLASS_BITMAP_PROBE_NS[(r.cols.max(1) as usize).min(3) - 1];
-    // Its make; the walk's probe and row found; the class's.
-    let (make, walk, class) = match form {
-        Form::InPlace if r.lies => (0.0, (IN_PLACE_PROBE_NS, ORDER_FOUND_NS), CLASS_ORDER_PROBE_NS),
+    // Its make.
+    let make = match form {
+        Form::InPlace if r.lies => 0.0,
         Form::InPlace => return None,
-        Form::Block => (r.rows * (BLOCK_ROW_NS + BLOCK_COL_NS * (cols - 1.0)), (BLOCK_PROBE_NS, BLOCK_FOUND_NS), CLASS_BLOCK_PROBE_NS),
-        Form::Order => (r.rows * if r.cols == 1 { ORDER_ONE_NS } else { ORDER_ROW_NS }, (ORDER_PROBE_NS, ORDER_FOUND_NS), CLASS_ORDER_PROBE_NS),
+        Form::Block => r.rows * (BLOCK_ROW_NS + BLOCK_COL_NS * (cols - 1.0)),
+        Form::Order => r.rows * if r.cols == 1 { ORDER_ONE_NS } else { ORDER_ROW_NS },
         Form::WaveOrder | Form::WaveHashOrder if !r.produced => return None,
-        Form::WaveOrder => (r.rows * WAVE_ORDER_NS, (WAVE_PROBE_NS, ORDER_FOUND_NS), CLASS_ORDER_PROBE_NS),
-        Form::WaveHashOrder => (r.rows * WAVE_HASH_NS, (WAVE_HASH_PROBE_NS, ORDER_FOUND_NS), CLASS_WAVE_HASH_PROBE_NS),
-        Form::Bitmaps => (r.rows * BITMAP_ROW_NS * cols + r.distinct * BITMAP_VALUE_NS, (BITMAP_PROBE_NS + BITMAP_COL_PROBE_NS * cols, BITMAP_FOUND_NS), bitmap_class),
+        Form::WaveOrder => r.rows * WAVE_ORDER_NS,
+        Form::WaveHashOrder => r.rows * WAVE_HASH_NS,
+        Form::Bitmaps => r.rows * BITMAP_ROW_NS * cols + r.distinct * BITMAP_VALUE_NS,
     };
+    // The walk's probe and row found; the class's.
+    let (w, c) = (walk.probe(form, r.cols), class.probe(form, r.cols));
     let share = r.class.clamp(0.0, 1.0);
-    let probes = r.probes * ((1.0 - share) * walk.0 + share * class);
-    let rows = past * ((1.0 - share) * walk.1 + share * CLASS_FOUND_NS);
+    let probes = r.probes * ((1.0 - share) * w.0 + share * c.0);
+    let rows = past * ((1.0 - share) * w.1 + share * c.1);
     // Whole-key tests: an order's read by a sorted hash made for them (either reader's), a block hash index's by its
     // groups (the walk's a group a test, the class's its probe), bitmaps' as their probe.
     let tests = r.tests.min(r.probes);
+    let (wt, ct) = (walk.test(form, r.cols) - w.0, class.test(form, r.cols) - c.0);
     let tested = match form {
         _ if tests <= 0.0 => 0.0,
-        Form::Block => tests * (1.0 - share) * (BLOCK_TEST_NS - walk.0),
+        Form::Block => tests * (1.0 - share) * wt + tests * share * ct,
         Form::Bitmaps => 0.0,
-        _ => r.rows * SORTED_HASH_ROW_NS + tests * ((1.0 - share) * (SORTED_HASH_TEST_NS - walk.0) + share * (SORTED_HASH_TEST_NS - class)),
+        _ => r.rows * SORTED_HASH_ROW_NS + tests * ((1.0 - share) * wt + share * ct),
     };
     Some(make + probes + rows + tested)
 }

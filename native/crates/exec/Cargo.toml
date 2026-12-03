@@ -12,3 +12,5 @@ rerail-section = { path = "../section" }
 rerail-logic-core = { path = "../logic_core", default-features = false }
 # A class's read form, its head's write (`Emit`) and why a chain has none (`Unfit`): plain data, no dependencies.
 rerail-join-forms = { path = "../join_forms" }
+# A run's errors, as the planner's (`Prepared::run`, `RunAt::done`).
+anyhow = "1"
