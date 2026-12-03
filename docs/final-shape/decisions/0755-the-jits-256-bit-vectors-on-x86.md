@@ -89,3 +89,21 @@ On AArch64, NEON's registers are 128 bits, so this changes nothing there.
   - `width_times`' many-values kernel: 547, 459, 370 and 393 us at 4, 8, 16 and 32 lanes, against 545, 431, 425
     and 424 at 128 bits. The model chooses 8; at 128 bits it chooses 4, which is the slowest of the four there.
     The split-float product is unchanged (12.2 us at 32 lanes, against 11.8).
+- **Where the JIT's 3 times comes from (M3, 2026-12-02, `label_parents`):** instructions, not slower ones. The AOT
+  NEON runs 89 / 111 / 95 instructions a node, the JIT 268 / 287 / 391 at its chosen 32 lanes; the times are in the
+  same ratio. A time profile (xctrace on the M3, the JIT's code map, `RERAIL_PATHS_PROFILE`'s repeated runs) splits
+  the JIT's excess over the AOT's at 32 lanes into:
+  - Spills and reloads: 58%. The JIT's stack traffic a run is 9 times the AOT's.
+  - Lane moves around each gather: 35%, 11 times the AOT's. The JIT does less other arithmetic than the AOT.
+  - Both are the JIT's representation of 64-bit lanes. Every pointer is each lane's 64 bits: at 32 lanes 16 of
+    the 32 NEON registers, so pointers spill and each gathered lane's address is reloaded and extracted. The AOT
+    holds an aggregate's address as a uniform base plus each lane's 32-bit index (`At`), and a 64-bit value whose
+    high half is 0 in 32-bit lanes (`Z`). Without those two (a temporary switch in `rs.rs`) the AOT runs 145 / 169 /
+    152 instructions a node and is 1.8 times slower. `Iota`, `Lin` and `Cmp` change nothing.
+  - Ruled out: the runtime around the JIT, inlining, the AOT's paths for few lanes and its same-address loads (10%).
+  - On AArch64 each chunk's resumption was a jump table with Cranelift's `csdb` speculation barrier: a third of the
+    time at 8 lanes (27.7 / 27.6 / 29.4 ns a node, 18.3 / 19.7 / 20.9 without it), 2–5% at 32 lanes, where a group is
+    two chunks. The barrier now follows `enable_table_access_spectre_mitigation` (a patch to the vendored
+    Cranelift), which the JIT turns off. x86-64's jump tables have no barrier.
+  - So the JIT's next step is `At` and `Z`: an aggregate's address as a base and a 32-bit index, and 64-bit values
+    with a zero high half in 32-bit lanes.

@@ -66,6 +66,17 @@ fn ran(p: &rerail_ukl_vec::lower::Program, k: &rerail_ukl_vec::vector::Kernel, b
     }).collect()
 }
 
+/// A development profile (`RERAIL_PATHS_PROFILE=FILE`) elsewhere: the same runs, for a profiler outside the process
+/// (xctrace's on macOS); each one's time to standard error.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod sampler {
+    pub fn profile(_file: &str, label: &str, f: impl FnOnce()) {
+        let t = std::time::Instant::now();
+        f();
+        eprintln!("PROFILED {label}: {:.3} s", t.elapsed().as_secs_f64());
+    }
+}
+
 /// A development profile (`RERAIL_PATHS_PROFILE=FILE`, Linux on x86-64): the program counters a `SIGPROF` timer
 /// interrupts, appended to FILE as `label pc` lines, with the process's maps after them.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -200,7 +211,6 @@ fn the_label_parents_on_each_cpu_path() {
                 })
                 .fold(f64::MAX, f64::min);
             row.push_str(&format!(" | AOT {name} {} ({:.1} ns a node)", per(c), t * 1e9 / n));
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             if let Ok(f) = std::env::var("RERAIL_PATHS_PROFILE") {
                 sampler::profile(&f, &format!("aot_{name}_{kind}").replace(' ', "-"), || {
                     for _ in 0..600 {
@@ -223,7 +233,6 @@ fn the_label_parents_on_each_cpu_path() {
                 .fold(f64::MAX, f64::min);
             row.push_str(&format!(" | JIT w{w}{} {} ({:.1} ns a node)", if *w == chosen { "*" } else { "" }, per(c), t * 1e9 / n));
             eprintln!("PARTS label_{kind} {w} {:.3} {}", t * 1e9 / n, rerail_ukl_vec::pressure::parts_json(&ps, *w, files));
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             if let Ok(f) = std::env::var("RERAIL_PATHS_PROFILE") {
                 sampler::profile(&f, &format!("jit{w}_{kind}"), || {
                     for _ in 0..200 {

@@ -166,6 +166,9 @@ fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
         ("enable_verifier", verify),
         ("enable_multi_ret_implicit_sret", "true"),
         ("enable_probestack", "false"),
+        // No speculation barrier in a jump table (AArch64's `csdb`): the code is the kernel's own, and the barrier at
+        // each chunk's resumption was a third of a chunked kernel's time on an M3.
+        ("enable_table_access_spectre_mitigation", "false"),
         ("remat_vector_constants", remat),
         ("wide_vectors", wide),
     ] {
