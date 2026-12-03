@@ -1476,6 +1476,33 @@ fn mf_def_is_the_climb_through_classes() {
     assert_eq!(got, want);
 }
 
+/// `@node_path` made for a join's chunk of rows together (`Source::node_reads_ahead`, their new bases interned in one
+/// batch) gives each node the path it is read back from (`@path_node`), one path a node.
+#[test]
+fn node_paths_made_a_chunk_at_once_read_back_to_their_nodes() {
+    let program = ".language python\n\
+        .decl at(n: node, t: node_path)\nat(n, t) :- kind(n, \"identifier\"), t = @node_path(n).\n\
+        .decl bad(t: node_path)\nbad(t) :- at(n, t), m = @path_node(t), m != n.\n\
+        .decl dup(t: node_path)\ndup(t) :- at(n, t), at(m, t), m != n.\n.output at, bad, dup\n";
+    let py = "import os\nclass A:\n    def f(self, x, y):\n        z = x + y\n        def g(w):\n            return w * z\n        return g\n\n\ndef h(a, b=1, *c, **d):\n    if a:\n        return [i for i in c if i]\n    return {k: v for k, v in d.items()}\n";
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("paths-ahead");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.py"), py).unwrap();
+    std::fs::write(dir.join("b.py"), py.replace("A", "B")).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let out = dir.join("out");
+    let before = crate::code_rule_dsl::facts::vtab::syntax::NODE_PATHS_AHEAD.load(std::sync::atomic::Ordering::Relaxed);
+    super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap_or_else(|e| panic!("{e}"));
+    let ahead = crate::code_rule_dsl::facts::vtab::syntax::NODE_PATHS_AHEAD.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let read = |rel: &str| crate::code_rule_dsl::logic::plan::output::shown(&out, rel).unwrap_or_default();
+    let (at, bad, dup) = (read("at"), read("bad"), read("dup"));
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(at.len() > 40, "identifiers' paths: {}", at.len());
+    assert!(bad.is_empty() && dup.is_empty(), "each path read back to its node ({bad:?}), one path a node ({dup:?})");
+    assert!(ahead >= at.len() as u64, "the paths were made a chunk at a time: {ahead} of {}", at.len());
+}
+
 /// A library's kind set that a program reads by `nearest` (ruff-n807's `nearest(f, s, scope)` over python/names.rerail's
 /// `scope`) has the library's kinds in a pack, as alone. Lowered in its library's scope, the program was seeded the
 /// set's declaration but not its facts, so it held `scope` empty, and its `nearest` climbed to nothing: ruff-n807,
@@ -2763,6 +2790,11 @@ site(c, x) :- call_of(c, _, x), called(_, x).
 
 /// `STAGED_W`'s run over a small package, with `env` set: its report and `site`'s rows.
 fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
+    staged_w_run_of(STAGED_W, "site", name, env)
+}
+
+/// `program`'s run over `STAGED_W`'s package, with `env` set: its report and `output`'s rows.
+fn staged_w_run_of(program: &str, output: &str, name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
     crate::install_store_functions();
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2771,20 +2803,16 @@ fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<Str
         std::fs::write(dir.join("ws").join(&path), text).unwrap();
     }
     let rule = dir.join("program.rerail");
-    std::fs::write(&rule, STAGED_W).unwrap();
+    std::fs::write(&rule, program).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    for (k, v) in env {
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The test's own switches (`switches::set`): set in the process, they reached the runs of every test beside it.
+    let switches = super::switches::set(env);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
-    for (k, _) in env {
-        unsafe { std::env::remove_var(k) };
-    }
+    drop(switches);
     let report = report.unwrap_or_else(|e| panic!("{e}"));
-    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("site").map(|r| r.shown()).unwrap_or_default();
+    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get(output).map(|r| r.shown()).unwrap_or_default();
     rows.sort();
     let _ = std::fs::remove_dir_all(&dir);
     (report, rows)
@@ -2804,6 +2832,29 @@ fn a_stage_reading_ws_graph_hands_its_relations_to_the_program() {
     let (apart, want) = staged_w_run("staged-w-apart", &[("RERAIL_STAGE_SHARED", "off")]);
     assert_eq!(apart.stage_shared, 0);
     assert_eq!(rows, want, "the same rows, call_of taken or derived again");
+}
+
+/// A file's scope table is built once: W's reference graph builds it to summarize the file (`calls::summarize`) and
+/// keeps it, and a `binds` fact on the file's tape takes it rather than building it again (`BuiltTables`). The rows are
+/// those of a run without W's graph, where the fact builds the table itself. The dead-code program on `all` built
+/// each file's table twice: 4.5 K samples of the fact's `ScopeTable::build_with_names` beside W's 16.3 G.
+#[test]
+fn a_binds_fact_takes_the_table_ws_graph_built_for_its_file() {
+    let bare = |w: bool| {
+        format!(
+            "{}.decl bare(w: node, x: symbol)\nbare(w, x) :- ast(d, w, {{\"language\": \"python\", \"rule\": {{\"all\": [{{\"kind\": \"identifier\"}}, {{\"not\": {{\"binds\": {{\"form\": [\"parameter\"]}}}}}}]}}}}){}, text(w, x).\n.output bare\n",
+            if w { STAGED_W.replace(".output site\n", "") } else { ".language python\n.scope include \"**/*.py\"\n".to_owned() },
+            if w { ", called(_, x)" } else { "" },
+        )
+    };
+    let before = crate::code_rule_dsl::matcher::resolve::BuiltTables::taken();
+    let (_, rows) = staged_w_run_of(&bare(true), "bare", "binds-w-table", &[]);
+    assert!(crate::code_rule_dsl::matcher::resolve::BuiltTables::taken() > before, "the fact took W's tables");
+    assert!(!rows.is_empty(), "the program ran");
+    let (_, alone) = staged_w_run_of(&bare(false), "bare", "binds-own-table", &[]);
+    let called: std::collections::BTreeSet<_> = rows.iter().map(|r| r[1].clone()).collect();
+    let alone: Vec<_> = alone.into_iter().filter(|r| called.contains(&r[1])).collect();
+    assert_eq!(rows, alone, "the same rows as the fact's own tables give");
 }
 
 /// Decision 0734: `def`, below the stage and read by the program left too, is derived once, in the stage's run; the
@@ -3186,6 +3237,44 @@ hit(n, c) :- kind(n, "call"), sup(_, c), defs(_, c).
     assert_eq!(hits, names.len() * names.len(), "each file's call with every name some other defines");
     // `sup` is read by a per-file rule, so declared staged (decision 0729 rule 4): an export too, read whole as `defs` is.
     assert!(staging.iter().any(|d| d.contains("0 probes, 2 exports read whole")), "{staging:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cross-file relation below a staged one that the program reads too is handed on by the stage (decision 0747):
+/// `reach` is under `deep`, and `pair` reads both. Derived by the stage alone, the program reads the stage's `reach`
+/// instead of deriving it again, as each of the typing program's five stages and the program derived points-to's solver.
+#[test]
+fn a_cross_file_relation_the_program_reads_below_a_staged_one_is_handed_on() {
+    const PROGRAM: &str = r#"
+.decl defs(d: doc, x: symbol)
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl calls_in(d: doc, y: symbol)
+calls_in(d, y) :- kind(n, "call"), field(n, "function", i), text(i, y), docof(n, d).
+.decl reach(x: symbol, y: symbol) cross_file
+reach(x, y) :- defs(d, x), calls_in(d, y).
+reach(x, z) :- reach(x, y), defs(d, y), calls_in(d, z).
+.decl deep(x: symbol) staged
+deep(x) :- reach(x, y), reach(y, x).
+.decl pair(x: symbol, y: symbol) cross_file
+pair(x, y) :- reach(x, y), deep(x).
+.output pair
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("hand-cross");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let pairs = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("pair").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(pairs, names.len() * names.len(), "every name reaches every name on the cycle");
+    assert!(staging.iter().any(|d| d.contains("1 staged, 1 handed on (reach)")), "{staging:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5630,19 +5719,19 @@ fn counted_run_report(name: &str, files: &[(String, String)], program: &str, env
     }
     let frames = dir.with_extension("frames");
     let _ = std::fs::remove_file(&frames);
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_JOIN_FRAMES", &frames) };
-    for (k, v) in env {
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The run's frames file and the test's switches, the test's own (`switches::set`): set in the process, another
+    // test's run wrote its frames here and ran with this one's switches (the dead-code budget counted 7895 rows of
+    // 7088 beside `a_staged_relation_adds_no_join_work`'s `RERAIL_STAGE_SHARED=off`).
+    let frames_path = frames.to_string_lossy().into_owned();
+    let mut vars: Vec<(&str, &str)> = vec![("RERAIL_JOIN_FRAMES", frames_path.as_str())];
+    vars.extend_from_slice(env);
+    let switches = super::switches::set(&vars);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let out = dir.join("out");
     let ran = super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 20);
     let got = shown.iter().map(|rel| crate::code_rule_dsl::logic::plan::output::shown(&out, rel).unwrap_or_default()).collect();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
-    for (k, _) in env {
-        unsafe { std::env::remove_var(k) };
-    }
+    drop(switches);
     let rows = join_rows_of(&frames);
     // RERAIL_TEST_FRAMES_TOP=1: the run's largest join components, to find what a failed budget spent.
     if std::env::var_os("RERAIL_TEST_FRAMES_TOP").is_some() {
@@ -5814,7 +5903,9 @@ fn field_captures_read_from_the_tape_are_ws() {
 /// are W's rows (`RERAIL_AST_DIRECT_CAPTURES=off`): an `inside` to a neighbor and through a field, a chain of
 /// relations, a `stopBy` rule among nested functions (a return's nearest function), an `any` whose arms bind the
 /// capture by different paths, a `has` to a field child where it is absent, a regex group beside a node capture, and
-/// sibling walks: a `not` of a `follows`, and a capture its nearest earlier sibling.
+/// sibling walks: a `not` of a `follows`, and a capture its nearest earlier sibling. `classed` is `raw_module_name`'s
+/// shape: an `any` of `inside … end` arms that bind the capture, one testing a nested `inside … end` at each ancestor
+/// (read from the root's ancestors, read once: `bind::At`).
 #[test]
 fn captures_read_by_their_paths_are_ws() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("path-captures");
@@ -5833,7 +5924,8 @@ fn captures_read_by_their_paths_are_ws() {
 .decl from(base: symbol, module: node)
 .decl positional(p: symbol)
 .decl before(p: symbol, q: symbol)
-.output decorated, annotated, returns, param, base, from, positional, before
+.decl classed(t: symbol, c: symbol)
+.output decorated, annotated, returns, param, base, from, positional, before, classed
 decorated(r, x) :- ast(d, r, {"language":"python","rule":{"kind":"decorator","inside":{"kind":"decorated_definition","stopBy":"neighbor","has":{"pattern":"$D","any":[{"kind":"function_definition"},{"kind":"class_definition"}],"stopBy":"neighbor"}}}}, D: x).
 annotated(r, o) :- ast(d, r, {"language":"python","rule":{"kind":"type","any":[{"inside":{"field":"return_type","kind":"function_definition","stopBy":"end","has":{"field":"name","pattern":"$O","stopBy":"neighbor"}}},{"inside":{"field":"type","kind":"typed_parameter","stopBy":"end","inside":{"kind":"function_definition","stopBy":"end","has":{"field":"name","pattern":"$O","stopBy":"neighbor"}}}}]}}, O: x), text(x, o).
 returns(r, o) :- ast(d, r, {"language":"python","rule":{"kind":"return_statement","inside":{"kind":"function_definition","stopBy":{"kind":"function_definition"},"has":{"field":"name","pattern":"$F","stopBy":"neighbor"}}}}, F: x), text(x, o).
@@ -5842,9 +5934,10 @@ base(b, c) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","inside
 from(b, x) :- ast(d, r, {"language":"python","rule":{"kind":"import_from_statement","regex":"^from (?P<BASE>\\.+)","has":{"field":"module_name","pattern":"$M","stopBy":"neighbor"}}}, BASE: b, M: x).
 positional(t) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","pattern":"$P","inside":{"kind":"parameters","stopBy":"neighbor","has":{"kind":"positional_separator","stopBy":"neighbor"}},"not":{"follows":{"kind":"positional_separator","stopBy":"end"}}}}, P: x), text(x, t).
 before(t, u) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","inside":{"kind":"parameters","stopBy":"neighbor","inside":{"kind":"function_definition","stopBy":"neighbor","has":{"field":"name","regex":"^h$","stopBy":"neighbor"}}},"follows":{"kind":"identifier","pattern":"$Q","stopBy":"end"}}}, Q: x), text(r, t), text(x, u).
+classed(t, c) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","any":[{"inside":{"all":[{"kind":"class_definition"},{"has":{"field":"name","pattern":"$C","stopBy":"neighbor"}},{"not":{"inside":{"kind":"function_definition","stopBy":"end"}}}],"stopBy":"end"}},{"inside":{"kind":"function_definition","stopBy":"end","has":{"field":"name","pattern":"$C","stopBy":"neighbor"}}}]}}, C: x), text(r, t), text(x, c).
 "#;
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
-    let rels = ["decorated", "annotated", "returns", "param", "base", "from", "positional", "before"];
+    let rels = ["decorated", "annotated", "returns", "param", "base", "from", "positional", "before", "classed"];
     let run = |out: &str| {
         let out = dir.join(out);
         super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap_or_else(|e| panic!("{e}"));

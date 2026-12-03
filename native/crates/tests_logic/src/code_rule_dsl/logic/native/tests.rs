@@ -331,7 +331,7 @@ fn a_fixpoint_pauses_for_requests_and_resumes_with_their_answers() {
                     assert_eq!(table, "req");
                     answer.extend(rows.iter().filter(|r| r[0] < 5).map(|r| rerail_blocks::vector![r[0], r[0] + 1]));
                 }
-                super::setfix::add(&db, "asks", "got", &answer).unwrap();
+                super::setfix::add(&db, "asks", "got", &super::setfix::Given::from(answer)).unwrap();
             }
             Some("1") => break,
             other => panic!("unexpected status {other:?}: {report}"),
@@ -882,6 +882,10 @@ fn setfix_join_classes_make_the_walks_texts() {
         // Literal tests: a held cat the pattern, and a bound symbol's (its set split, as the walk's test splits it).
         (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\nfunc str_concat v3 v0 {}\ntest prefix v1 v3 1\nhead v0 v2", sym("_")), 2),
         (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\ntest suffix v1 v0 0\nhead v1 v2"), 2),
+        // A regex's replacement, compared with a text, the head's alone (`imported_module`'s shape): many rows make
+        // each text.
+        (format!("pos {n} v0 v1\nfunc rx_replace v2 v0 {} {}\nne v2 {}\nhead v2", sym(r"[a-z]+$"), sym(""), sym("")), 1),
+        (format!("pos {m} v0\nfunc rx_replace v1 v0 {} {}\nne v1 {}\nhead v1", sym(r"\.?[^.]+$"), sym(""), sym("")), 1),
     ];
     for (k, (join, width)) in rules.iter().enumerate() {
         let mut runs = Vec::new();

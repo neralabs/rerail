@@ -18,6 +18,7 @@ pub mod metal;
 pub mod page;
 pub mod sample;
 pub mod sealed;
+pub mod walked;
 #[cfg(feature = "scalar")]
 pub mod scalar;
 

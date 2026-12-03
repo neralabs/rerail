@@ -382,5 +382,27 @@ pub mod split;
 pub mod target;
 pub use target::Target;
 
+/// The OpenCL gate's check (decision 0440 §3.5): a source preprocessed for OpenCL (`Backend::OpenCl`) is OpenCL C 1.2
+/// that clang's front end accepts. `None` where there is no clang; else, where clang refuses it, its first messages and
+/// the file it read (kept to look at).
+#[cfg(feature = "test-hooks")]
+pub fn opencl_c_1_2(name: &str, src: &str) -> Option<Result<(), String>> {
+    let tmp = std::env::temp_dir().join(format!("rerail-ukl-cl-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).ok()?;
+    let file = tmp.join(format!("{}.cl", name.replace(['/', ' '], "_")));
+    std::fs::write(&file, src).ok()?;
+    let o = std::process::Command::new("clang")
+        .args(["-x", "cl", "-cl-std=CL1.2", "-fsyntax-only", "-Werror=implicit-function-declaration"])
+        .arg(&file)
+        .output()
+        .ok()?;
+    if !o.status.success() {
+        let first: Vec<_> = String::from_utf8_lossy(&o.stderr).lines().take(30).map(str::to_owned).collect();
+        return Some(Err(format!("{} ({}):\n{}", name, file.display(), first.join("\n"))));
+    }
+    std::fs::remove_file(&file).ok();
+    Some(Ok(()))
+}
+
 #[cfg(test)]
 mod tests;

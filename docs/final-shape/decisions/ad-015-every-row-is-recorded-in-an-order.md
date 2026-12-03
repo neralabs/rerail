@@ -1,0 +1,129 @@
+# AD-015: Every row is recorded in an order, and a scan's runs and probes plan its head's runs
+
+**Status:** decided, 2026-12-02: step 4 of the design "Planned Row Orders"
+(https://claude.ai/artifact/UFmeSg2XwNuTaaWgznjszZ, its section "Step 4, as agreed"), after AD-014. Step 4 is not
+done: this is its first part.
+
+## The problem
+
+A source said its order as an `Option`, a relation's record of its ranges (`runs::Sorted`) had gaps, and inputs were
+loaded in no order: every reader of such rows took them as in none, and the settle sorted what their writers made.
+A relation's first order was its readers' choice, made before any writer ran, so a writer whose rows arrive in
+another order had them sorted into it. A writer's scan over several recorded runs (a view's: a run a document) had
+no planned run at all, nor a walk whose first atom is probed by a key, nor a scan put in its next probe's key order.
+
+## The decision
+
+- **Every row stored is in an order** (`rerail_blocks::order`: `Order`, led by a column or a hash; `Laid`, runs back
+  to back, each in its order). Every source says how its rows lie (`Source::laid`, required); there is no value for
+  none. A relation's record (`Sorted::laid`) is an error where a row lies in no recorded run.
+- **Inputs are written in order by their loaders**: a stored table by `ORDER BY` every column, a SQL input and a
+  program's facts sorted where they come in none, each counted at its site (`input load: ...`). A held relation's
+  rows record the runs they lie in (`stated_sorted`).
+- **Pass 1 (`plan_orders`)**: at a component's open, each relation not yet holding rows is stored in the order its
+  writers' rows arrive in (`natural_arrives`, together on what every writer holds), its other columns after.
+  `Rel::want` no longer reorders that order, and it is not deferred.
+- **A scan over several recorded runs plans a run of the head for each** (`planned_arrives` gives each run's order):
+  the walk starts a planned run at the first row of each (`order_part`, a fused chunk ended there first), the class
+  reads its scan a window a run.
+- **A first atom probed by a key** plans the head's runs from its probe's order (`probed_arrives`), a run a probe, in
+  the walk and in the class (`First`). **A scan put in its next probe's key order** (`scan_order`) plans them from
+  that order (`scan_by`).
+
+## Measured
+
+`all` corpus, `idc_tree_new`, a Linux farm host, profiling build:
+
+- Findings: identical to 61af181ed8's (a `git archive` tree in its own target, run just before): 0 files differ.
+- `RERAIL_ORDER_VERIFY=1`: no row out of its plan's order.
+- Rows sorted in no planned run: 8,575,317 (AD-014's run: 10,411,312). In planned runs, merged: 22,642,938
+  (14,215,584). A led run's ties put in order (AD-013): 6,532,448 (2,884,782): more runs are planned, and more of
+  them led by the first order's leading columns alone.
+- Every site: 34,451,570 rows put in order (31,188,925): the inputs' loaders' sorts are counted now, and the ties.
+
+No time is claimed.
+
+What is left of step 4: writers whose plan derives no order (4.5 M rows offered), or one that leads with none of the
+head's first order (3.5 M), need the producer to write the order their scan reads (pass 2) or the planner to choose
+another driving scan; a class whose first part is a view's (2.3 M) and probes in no order known (1.9 M); the settle's
+unplanned path, `Arrives::none`, and `members`.
+
+## Afterwards
+
+- **A led run's ties are put in order whatever else its wave holds.** The settle sorted a led run's ties (AD-013)
+  only where every row of the wave came in a planned run; in a wave with other rows, a led stretch of `IN_ORDER` rows
+  or more was taken as in order with its ties unsorted. Measured: ties put in order 7,999,915 (6,553,213), every site
+  35,931,007 (34,439,132), findings identical. A screened scan is planned from its range as it lies (its rows are
+  chosen from it in order); no change measured.
+- **A writer whose rows lead with none of its relation's first order writes them sorted** (the plan's item 2): pass 1
+  prices each relation's first order by its writers' sorts (each writer's rows as its plan estimates them, by their
+  logarithm) and plans every writer whose order leads with none of it to write its run sorted
+  (`JoinRule::write_sorted`), counted by relation. Measured: rows sorted in no planned run 4,884,023, the writers'
+  planned sorts 8,512,595, every site 40,453,202. A planned run is sorted whole, where the settle merged stretches
+  already in order: the next items (another driving scan, the producers' orders, hashed writes) take these down.
+- **No first order is left unbuilt** (the plan's item 1): a relation's first order is built at its first wave, its
+  columns, where no plan chose them, the sets its probes bind first and the rest as its first rows lie
+  (`Rel::choose_first_order`). The relation's set no longer answers in its place (`defer_first`, `probe_whole` and
+  `RERAIL_FIRST_ORDER` are gone). Measured: rows sorted in no planned run 3,682,495 (4,884,023), the writers'
+  planned sorts 9,429,172 (8,512,595), every site 40,358,517 (40,453,202); findings identical, no row out of its
+  plan's order.
+- **A writer's planned sort and its planned runs hold in every `Fresh` its walk writes**: a walk deferring its made
+  texts (`whole`) and each morsel write into a `Fresh` of their own, which took neither the writer's planned sort
+  nor any planned run: their rows were in none. Now the planned sort is carried into each (and kept, as one sorted run,
+  where the made texts' atoms replace their deferred values, `map_rows`), and a morsel's range plans its head's runs
+  as the walk's range does. Measured: rows sorted in no planned run 2,586,103 (3,682,495), the writers' planned sorts
+  11,547,456 (9,429,172), every site 41,381,961 (40,358,517); findings identical, no row out of its plan's order.
+- **A class going on from a cut plans its runs from the rows the cut left in place** (decision 0206: those it left
+  in the order they lie, a subset of the range's recorded runs); each run starts at its first row's place among them.
+  Measured: rows sorted in no planned run 1,606,223 (2,586,103), the writers' planned sorts 12,222,884, every site
+  41,218,560; findings identical, no row out of its plan's order.
+- **A walk going on from a cut reads the rows it left in place as the range is planned**: where the cut walk read
+  its range as it lay, the rows it left lie in the range's recorded runs, and the range's plan holds for them (its
+  runs start by row id).
+- **A planned run stays known whatever else its wave holds**: a run in the whole first order is recorded as led by
+  every column (`led`, `usize::MAX`), as a led run is; rows outside planned runs that come out of order throughout
+  mark those rows alone as in no order (`scrambled`), where they marked the whole wave (`lost`) and the planned runs
+  in it were sorted again; a morsel's settled rows are a run known in the first order (`absorb`), not a break among
+  many; a walk's made texts' atoms put in place (`map_rows`) keep each planned run led by the first order's columns
+  before the first made one. Measured: rows sorted in no planned run 928,057 (2,401,778 with the cut's rows planned
+  alone, 1,606,223 before them), every site 39,993,520 (41,218,560); findings identical, no row out of its plan's
+  order.
+- **Morsels read their scan as it lies where its plan derives the head's runs from it** (as the walk does): they put
+  it in their next probe's key order (`scan_order`) whatever the plan, and each morsel's rows were in no planned run.
+  A morsel's rows listed ascending are planned as the range they lie in, listed in the probe's order by that order
+  (`scan_by`). Measured: rows sorted in no planned run 554,009 (928,057), every site 40,153,984; findings identical
+  (61af181ed8's run again as the baseline), no row out of its plan's order.
+- **A walk over a level's pairs plans its head's runs**: the pairs are in left row order, then right row order
+  (`Kernel::Join`), so left rows ascending are the first atom's rows as they lie, and the plan derives the head's
+  order from their recorded runs, the right rows for one left row in no order known (`planned_arrives`'s `unknown`).
+  Measured: rf_fn_seen_rr_dk's 274,363 rows sorted in no planned run gone; all 545,817; findings identical, no row
+  out of its plan's order.
+- **A cut records the order of the rows it leaves** (`Rows0::by`: the columns the cut walk put its scan in order on,
+  `scan_by`), and the walk going on from it reads them so and plans its head's runs by that order, where it sorted
+  them again into its probe's key order, or kept them in the cut's order unplanned. Measured: rows sorted in no
+  planned run 274,464 (545,817); findings identical, no row out of its plan's order.
+- **A writer planned again (`Reprobe`) has its write planned as at open** (`plan_write`, pass 1's, for each writer):
+  its new rule wrote in no planned run where its plan derived no order. Measured: rows sorted in no planned run
+  240,800 (274,464); findings identical, no row out of its plan's order.
+- **A run whose plan derives no order of its head, or one that leads with none of its first order, is written
+  sorted by its writer** (the plan's item 2), each walk's and class's run as its own derivation finds it before any
+  row is written, where pass 1 found an order at open (the run's scan lies in other runs than it foresaw). Not taken
+  as the scan read as it lies (`OrderCheck::sorted`): the scan is still put in its probe's key order where that
+  derives one. Measured: rows sorted in no planned run 164,129 (240,800), the writers' planned sorts 11,877,770;
+  findings identical, no row out of its plan's order.
+- **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
+  rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
+  any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first
+  part's order. Each start is now noted at its first held row, and the held rows are offered a run at a time
+  (`HeadState::settle`). Found by the document rules' test programs (`rr_probe_*_rr_dk`: a scan of `dc_key`, a row
+  a run, making node texts).
+
+## Tests
+
+- `plan::tests::a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing`: the producer alone sorts
+  nothing, a reader of its arrival order builds no index.
+- `block_index_tests::a_probe_skips_the_dead_rows_of_the_blocks_index`: a held relation's index on its first column is
+  its recorded order.
+- Every walk and class run in a debug build checks each head row against its planned run's order.
+- `order_at_close_tests::a_made_heads_held_rows_start_their_planned_runs_in_place`: a class making a text over an
+  input in five runs writes five planned runs, its rows in order and recorded so.

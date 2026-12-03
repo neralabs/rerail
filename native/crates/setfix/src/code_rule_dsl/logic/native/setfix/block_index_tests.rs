@@ -55,8 +55,9 @@ fn a_cpu_probe_reads_the_index_the_device_built() {
     assert_eq!(built(&rel), 1, "no second index");
 }
 
-/// Dead rows: the index is over the relation's rows in its block, dead ones too, as the device's (`DevRel::dead`);
-/// a probe skips them by the dead bits.
+/// Dead rows: a held relation's rows lie in the order they were recorded in (the design "Planned Row Orders", step 4),
+/// dead ones too, as the device's (`DevRel::dead`); its index on its first column is that order, and a probe skips the
+/// dead rows by the dead bits.
 #[test]
 fn a_probe_skips_the_dead_rows_of_the_blocks_index() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
@@ -71,8 +72,7 @@ fn a_probe_skips_the_dead_rows_of_the_blocks_index() {
     assert_eq!(probed(&rel, 2), (0..n as i64).filter(|id| id % 7 == 2 && id % 3 != 0).collect::<Vec<_>>());
     let ib = rel.in_block().expect("in its block, its dead rows a delta");
     assert_ne!(ib.dead, 0);
-    assert!(ib.relation().find_index(&[0], n as u32).is_some(), "the index of the rows, dead ones too");
-    assert!(rel.index(&[0]).block.is_some());
+    assert!(rel.index(&[0]).ordered.is_some(), "the rows' recorded order, dead ones too");
 }
 
 /// R5: a relation's index keeps nothing on the heap: no table, no order of its own.

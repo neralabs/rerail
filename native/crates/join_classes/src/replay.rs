@@ -331,7 +331,7 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
             "Anti" => Part::Anti(probe(block(k)?, p, &seen[k])),
             "Agg" => {
                 let col = (p.agg_kind != 0).then_some(p.agg_col as usize);
-                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default() })
+                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default(), bound: None, folds: Default::default() })
             }
             "Filter" => Part::Filter(FilterSetup::new(prog(p))),
             "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect(), docs: None }),

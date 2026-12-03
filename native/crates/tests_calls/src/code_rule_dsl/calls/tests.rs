@@ -196,6 +196,20 @@ fn summaries_name_callees_by_qualified_name() {
     );
 }
 
+/// A name a thread interned is answered from its cache (`names::CACHE`): the same entry, and the cache's count of it
+/// unchanged by a second lookup, by `Name::new` or `Name::get`; its parent the prefix's entry.
+#[test]
+fn a_name_a_thread_interned_is_answered_from_its_cache() {
+    let first = Name::new(Family::Python, "pkg.cached.name");
+    let held = Name::cached_here();
+    assert!(held >= 1, "the name is cached: {held}");
+    assert!(Name::new(Family::Python, "pkg.cached.name") == first, "one entry");
+    assert!(Name::get(Family::Python, "pkg.cached.name") == Some(first.clone()));
+    assert_eq!(Name::cached_here(), held, "found in the cache, not added again");
+    let parent = Name::get(Family::Python, "pkg.cached").expect("the prefix is interned");
+    assert!(first.parent() == Some(&parent), "its parent is the prefix's entry");
+}
+
 #[test]
 fn a_call_site_names_what_extraction_recorded() {
     let root = GrammarDialect::Python.ast_grep(SERVICE);

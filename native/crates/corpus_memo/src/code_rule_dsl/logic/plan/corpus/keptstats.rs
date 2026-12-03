@@ -971,14 +971,14 @@ pub mod tests {
         let mut k = crate::code_rule_dsl::logic::plan::statkeep::RelStats::new(names.clone());
         k.documents(&rows.concat(), 3, 1);
         let columns: Vec<Option<rerail_blocks::vector::Vector<i64>>> = (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect();
-        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, columns);
+        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, columns, rerail_blocks::order::Order::on(0, &[]));
         let measured = crate::code_rule_dsl::facts::vtab::syntax::measured(source.as_ref());
         assert_eq!(k.statistics(&|_| true), measured);
         // A document's rows counted out are gone from them: an edit patches them so.
         k.documents(&rows[..7].concat(), 3, -1);
         let rest: Vec<Option<rerail_blocks::vector::Vector<i64>>> = (0..3).map(|c| Some(rows[7..].iter().map(|r| r[c]).collect())).collect();
         let names: Vec<String> = ["d", "n", "kind"].iter().map(|s| (*s).to_owned()).collect();
-        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, rest);
+        let source = crate::code_rule_dsl::logic::native::setfix::columns_source(names, rest, rerail_blocks::order::Order::on(0, &[]));
         assert_eq!(k.statistics(&|_| true), crate::code_rule_dsl::facts::vtab::syntax::measured(source.as_ref()));
     }
 

@@ -863,6 +863,59 @@ struct FileScopes {
 /// be confused after an allocator reuses an address.
 pub type ValueKey = (usize, usize);
 
+/// Files' scope tables built before their matchers run (W's reference graph builds each file's to summarize it,
+/// `calls::summarize`), by the file's text, with the module they were built for: the file's matchers install the
+/// table (`take`) instead of building it again. By the text, not its address: the program's tapes are the stage's
+/// files read again. A table is taken once, then freed. Files of one text are read alike by the facts that take
+/// them (a `binds` fact reads no module), so any of their tables serves. The run's (decision 0442: the shared
+/// object's), never a process's.
+#[derive(Default)]
+pub struct BuiltTables {
+    tables: parking_lot::Mutex<rustc_hash::FxHashMap<u64, Vec<(Arc<crate::code_rule_dsl::tape::Text>, Option<Arc<ModulePath>>, Arc<ScopeTable>)>>>,
+}
+
+/// Tables taken instead of built, in the process (tests: `BuiltTables::taken`).
+#[cfg(any(test, feature = "test-hooks"))]
+static TABLES_TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl BuiltTables {
+    fn key(text: &str) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(text)
+    }
+
+    /// Keeps `table`, built for `module`, for the file of `source`.
+    pub fn keep(source: &Arc<crate::code_rule_dsl::tape::Text>, module: Option<Arc<ModulePath>>, table: ScopeTable) {
+        let key = Self::key(source.as_str());
+        crate::code_rule_dsl::logic::profile::with_shared::<Self, _>(|kept| {
+            kept.tables.lock().entry(key).or_default().push((Arc::clone(source), module, Arc::new(table)));
+        });
+    }
+
+    /// A table kept for a file of `source`'s text, and the module it was built for, taken from the run's.
+    pub fn take(source: &Arc<crate::code_rule_dsl::tape::Text>) -> Option<(Option<Arc<ModulePath>>, Arc<ScopeTable>)> {
+        let key = Self::key(source.as_str());
+        crate::code_rule_dsl::logic::profile::with_shared::<Self, _>(|kept| {
+            let mut tables = kept.tables.lock();
+            let same = tables.get_mut(&key)?;
+            let at = same.iter().position(|(text, _, _)| text.as_str() == source.as_str())?;
+            let (_, module, table) = same.swap_remove(at);
+            if same.is_empty() {
+                tables.remove(&key);
+            }
+            #[cfg(any(test, feature = "test-hooks"))]
+            TABLES_TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some((module, table))
+        })
+    }
+
+    /// How many tables matchers took instead of building, in the process so far (tests).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn taken() -> usize {
+        TABLES_TAKEN.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Holds the file's scope table while its roots are matched: built by the first `resolves` that
 /// needs it, shared by every clause on the file, and handed back for caching by `table`.
 pub struct FileScopeSlot {

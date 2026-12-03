@@ -54,7 +54,7 @@ pub(crate) fn canonical(spec: &Spec, a: usize) -> Vec<usize> {
 fn recorded(spec: &Spec, a: usize, kind: Order) -> Vec<u16> {
     match (kind, spec.sort) {
         (Order::AsGiven, _) | (_, None) => Vec::new(),
-        (Order::Column | Order::Declared, Some(c)) => vec![c],
+        (Order::Column | Order::Set | Order::Declared, Some(c)) => vec![c],
         (Order::Rows, Some(_)) => canonical(spec, a).into_iter().take(crate::relation::MAX_KEY).map(|c| c as u16).collect(),
     }
 }
@@ -112,6 +112,21 @@ pub trait RowsIn: Sync {
                     *o = self.get(r as usize, c);
                 }
             }
+        }
+    }
+    /// Whether the source decodes a row whole for less than its values one at a time (a view of the tape walks its
+    /// documents once, where a value read alone finds its row's document and node again): a put then has every row
+    /// decoded once into its scratch (`columns_into`), and packs from there, where its passes (the order check, the
+    /// range, the hashes, the plan, the placing) each read every value.
+    fn decodes_whole(&self) -> bool {
+        false
+    }
+    /// Every row's values into `out` (`n() * arity()` of them, column-major: column `c`'s at `c * n()`), each row
+    /// decoded once. Called only where `decodes_whole`.
+    fn columns_into(&self, out: &mut [i64]) {
+        let n = self.n();
+        for c in 0..self.arity() {
+            self.read(c, At::From(0), &mut out[c * n..(c + 1) * n]);
         }
     }
 }
@@ -329,45 +344,78 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
     use rerail_delta_core::flat::encode::{Pieces, Serial};
     const FORMS: [Form; 6] = [Form::Whole, Form::Hi, Form::Lo, Form::RelWhole, Form::RelHi, Form::RelLo];
     let rel = may_rel != Rel::Never && c > 0;
-    let nf = if rel { 6 } else { 3 };
     let x = Part { src, order, n, c, form: Form::Whole };
     if n == 0 {
         let pick = if par { choose(&x) } else { crate::col::choose_serial(&x) };
         return ColPlan { split: 0, rel: false, parts: Parts::one((x, pick)), max: None };
     }
+    // A few rows: kept whole, their encoding chosen directly (`choose_serial`). Their bytes are their descriptors',
+    // nearly all; the forms' statistics cost more than any form saves.
+    const FEW: usize = 16;
+    if n <= FEW {
+        let mut v = [0i64; FEW];
+        src.read_in(c, order, 0, &mut v[..n]);
+        let max = v[..n].iter().copied().max();
+        return ColPlan { split: 0, rel: false, parts: Parts::one((x, crate::col::choose_serial(&v[..n]))), max };
+    }
+    // Column 0 read beside it only where a relative form's statistics are gathered.
     let b = Part { src, order, n, c: 0, form: Form::Whole };
     let read = |i: usize| (x.at(i), if rel { b.at(i) } else { 0 });
     let ((x0, b0), (x1, b1)) = (read(0), read(n - 1));
     let ends = FORMS.map(|f| (form_of(f, x0, b0), form_of(f, x1, b1)));
-    // Each piece: every form's statistics (the first `nf` of them read), and whether a difference from column 0
-    // wraps; the pieces joined in order.
-    let piece = |r: std::ops::Range<usize>| {
+    // Each piece: the statistics of forms `fs` (each a chunk at a time, `Stats::push_chunk`), and whether a
+    // difference from column 0 wraps where a relative form is among them; the pieces joined in order.
+    // `piece` with its chunk buffers (`xs`, `bs`, `fx`: the column's, column 0's and a form's values), each as
+    // long as a chunk it reads: a few values' piece clears a few, not three of `CHUNK`.
+    let piece_in = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>, xs: &mut [i64], bs: &mut [i64], fx: &mut [i64]| {
         let before = (r.start > 0).then(|| read(r.start - 1));
-        let mut k = 0;
-        let mut st = FORMS.map(|f| {
-            let (first, last) = ends[k];
-            k += 1;
-            Stats::piece(first, last, n, before.map(|(x, b)| form_of(f, x, b)))
-        });
+        // The statistics of the forms gathered (`fs`); the others' stay empty (one value's line, no division).
+        let mut st = [Stats::piece(0, 0, 1, None); 6];
+        for j in fs.clone() {
+            let (first, last) = ends[j];
+            st[j] = Stats::piece(first, last, n, before.map(|(x, b)| form_of(FORMS[j], x, b)));
+        }
+        let rel_read = fs.end > 3;
         let mut wraps = false;
         // A chunk of the column, and of column 0 beside it where a relative form is tried, read where they lie.
-        let (mut xs, mut bs) = ([0i64; crate::col::CHUNK], [0i64; crate::col::CHUNK]);
         let mut i = r.start;
         while i < r.end {
-            let k = (r.end - i).min(crate::col::CHUNK);
+            let k = (r.end - i).min(xs.len());
             src.read_in(c, order, i, &mut xs[..k]);
-            if rel {
+            if rel_read {
                 src.read_in(0, order, i, &mut bs[..k]);
             }
-            for (j, (&x, &b)) in xs[..k].iter().zip(&bs[..k]).enumerate() {
-                for (s, &f) in st.iter_mut().zip(&FORMS[..nf]) {
-                    s.push(i + j, form_of(f, x, b));
+            for j in fs.clone() {
+                if j == 0 {
+                    st[0].push_chunk(i, &xs[..k]);
+                    continue;
                 }
-                wraps |= rel && x.checked_sub(b).is_none();
+                // The form's values of the chunk made (a loop of one form, vectorized).
+                let f = FORMS[j];
+                for ((o, &x), &b) in fx[..k].iter_mut().zip(&xs[..k]).zip(&bs[..k]) {
+                    *o = form_of(f, x, b);
+                }
+                st[j].push_chunk(i, &fx[..k]);
+            }
+            if rel_read {
+                // `x - b` overflows where x and b differ in sign and the difference's sign is not x's.
+                wraps |= xs[..k].iter().zip(&bs[..k]).fold(false, |w, (&x, &b)| w | ((x ^ b) & (x ^ x.wrapping_sub(b)) < 0));
             }
             i += k;
         }
         (st, wraps)
+    };
+    let piece = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>| {
+        const FEW: usize = 32;
+        if r.len() <= FEW {
+            let mut b = [[0i64; FEW]; 3];
+            let [xs, bs, fx] = &mut b;
+            piece_in(fs, r, xs, bs, fx)
+        } else {
+            let mut b = [[0i64; crate::col::CHUNK]; 3];
+            let [xs, bs, fx] = &mut b;
+            piece_in(fs, r, xs, bs, fx)
+        }
     };
     let join = |(a, wa): ([Stats; 6], bool), (b, wb): ([Stats; 6], bool)| {
         let mut k = 0;
@@ -377,31 +425,56 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         });
         (j, wa | wb)
     };
-    let (stats, wraps) = if par { crate::col::Par.fold(n, piece, join) } else { Serial.fold(n, piece, join) };
-    let part = |k: usize| -> (Part<'s>, Choice) { (Part { src, order, n, c, form: FORMS[k] }, stats[k].choice(n)) };
+    let fold = |fs: std::ops::Range<usize>| {
+        let p = |r: std::ops::Range<usize>| piece(fs.clone(), r);
+        if par { crate::col::Par.fold(n, p, join) } else { Serial.fold(n, p, join) }
+    };
+    // The whole form's statistics first: they hold the column's range, and one under `2^ID_SPLIT` is kept whole.
+    let (stats, _) = fold(0..1);
     let (lo, hi) = stats[0].range();
     let max = Some(hi);
-    let whole = ColPlan { split: 0, rel: false, parts: Parts::one(part(0)), max };
+    let whole = ColPlan { split: 0, rel: false, parts: Parts::one((x, stats[0].choice(n))), max };
     if n < 2 || (hi as i128 - lo as i128) < 1 << ID_SPLIT {
         return whole;
     }
+    // Past it, the other forms (split; and, where `rel`, less column 0's, whole and split) are judged on a sample
+    // of the rows, `SAMPLE` of each `STRIDE` (each sample's start a group's), and only the one judged smallest, if
+    // smaller than whole there, is gathered whole and taken if smaller still: a value's pass of one or two forms,
+    // not five. A column of at most `SAMPLE` rows is its own sample.
+    const SAMPLE: usize = 256;
+    const STRIDE: usize = 2048;
     let s = ID_SPLIT;
-    let mut best = whole;
-    let mut take = |cand: ColPlan<'s>| {
-        if ColPlan::cost(&cand.parts) < ColPlan::cost(&best.parts) {
-            best = cand;
+    let nf = if rel { 6 } else { 3 };
+    let starts = (0..n).step_by(STRIDE);
+    let (sample, swraps) = starts.clone().map(|a| piece(0..nf, a..(a + SAMPLE).min(n))).reduce(join).expect("a column of rows has a sample");
+    let m: usize = starts.map(|a| (a + SAMPLE).min(n) - a).sum();
+    // Each candidate: its forms, its split, whether less column 0's.
+    let cands = [(1..3, s, false), (3..4, 0, true), (4..6, s, true)];
+    // A searched column keeps its order less a constant only where no difference wraps; the split parts' never do
+    // (each part is under 2^46).
+    let wrapped = |w: bool| may_rel != Rel::Any && w;
+    let est = |fs: std::ops::Range<usize>| fs.map(|k| sample[k].choice(m).bytes() + 2 * 64).sum::<usize>();
+    let mut pick = None;
+    let mut least = est(0..1);
+    for (j, (fs, _, r)) in cands.iter().enumerate() {
+        if (*r && !rel) || (j == 1 && wrapped(swraps)) {
+            continue;
         }
-    };
-    take(ColPlan { split: s, rel: false, parts: Parts::two(part(1), part(2)), max });
-    if rel {
-        // A searched column keeps its order less a constant only where no difference wraps; the split parts' never
-        // do (each part is under 2^46).
-        if may_rel == Rel::Any || !wraps {
-            take(ColPlan { split: 0, rel: true, parts: Parts::one(part(3)), max });
+        let e = est(fs.clone());
+        if e < least {
+            (least, pick) = (e, Some(j));
         }
-        take(ColPlan { split: s, rel: true, parts: Parts::two(part(4), part(5)), max });
     }
-    best
+    let Some(j) = pick else { return whole };
+    let (fs, split, r) = cands[j].clone();
+    let (exact, wraps) = if m == n { (sample, swraps) } else { fold(fs.clone()) };
+    if j == 1 && wrapped(wraps) {
+        return whole;
+    }
+    let part = |k: usize| -> (Part<'s>, Choice) { (Part { src, order, n, c, form: FORMS[k] }, exact[k].choice(n)) };
+    let parts = if split > 0 { Parts::two(part(fs.start), part(fs.start + 1)) } else { Parts::one(part(fs.start)) };
+    let cand = ColPlan { split, rel: r, parts, max };
+    if ColPlan::cost(&cand.parts) < ColPlan::cost(&whole.parts) { cand } else { whole }
 }
 
 /// A permutation index on column `c` planned: its distinct values (sorted), where each value's positions start, and
@@ -612,6 +685,31 @@ pub struct Prepared<'s> {
     order: Vec<u16>,
     /// Whether the rows came in canonical order and distinct, so were not sorted.
     pub in_order: bool,
+    /// The tick counter's ticks (`ticks`) each part of the preparing took: the order checked and the ranges read,
+    /// the rows sorted and made distinct, the packing planned. A put's profile (`rerail_prof::kept_writes`) reads them.
+    pub ticks: [u64; 3],
+}
+
+/// The processor's tick counter (as `rerail_prof::code_rule_dsl::logic::profile::ticks`, which this crate does not
+/// depend on): arm64's virtual counter, x86-64's time-stamp counter. One register read: no system call.
+#[inline(always)]
+pub fn ticks() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let t: u64;
+        // SAFETY: reads the virtual counter, which user code may read on every platform the engine runs on.
+        unsafe { std::arch::asm!("mrs {}, cntvct_el0", out(reg) t, options(nomem, nostack, preserves_flags)) };
+        t
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: the time-stamp counter is readable from user code.
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        0
+    }
 }
 
 /// Whether `src`'s `n` rows are strictly increasing in `key`'s order: in canonical order, distinct.
@@ -695,6 +793,9 @@ pub enum Order {
     /// column already; duplicates dropped by hashing the rows. The order recorded is the column they lie sorted on.
     /// A relation's (decision 0678 step 8).
     Column,
+    /// `Column` for rows that are a set already (no row equal to another: a relation's own live rows, its dead bits
+    /// covering the duplicates it dropped), so none is compared or hashed to drop one.
+    Set,
     /// Sorted on the spec's sort column whatever order the rows came in (unless they lie in it already); duplicates
     /// dropped by hashing. For an entry whose reader searches that column (a documents' entry, by its document).
     Declared,
@@ -726,12 +827,14 @@ pub fn prepare_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, level
 
 fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order) -> Prepared<'s> {
     assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
-    if matches!(given, Order::Column | Order::Declared) {
-        return prepare_column(s, src, n, a, spec, levels, given == Order::Column);
+    if matches!(given, Order::Column | Order::Set | Order::Declared) {
+        return prepare_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set);
     }
+    let t0 = ticks();
     let key = canonical(spec, a);
     let as_given = given == Order::AsGiven;
     let in_order = as_given || in_canonical_order(src, n, &key);
+    let mut t1 = ticks();
     let (order_ids, lv, m): (Option<&'s [u32]>, Option<&'s [i64]>, usize) = if in_order {
         let lv = levels.map(|l| {
             let out: &mut [i64] = s.take(n);
@@ -743,6 +846,7 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
         (None, lv, n)
     } else {
         let (lo, hi): (Vec<i64>, Vec<i64>) = (0..a).map(|c| col_range(src, n, c)).unzip();
+        t1 = ticks();
         let ids: &mut [u32] = s.take(n);
         for (i, id) in ids.iter_mut().enumerate() {
             *id = i as u32;
@@ -777,30 +881,45 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
         });
         (Some(order), lv, m)
     };
+    let t2 = ticks();
     let order = recorded(spec, a, given);
     let mut plan = plan(s, a, spec, &order, src, order_ids, m);
     plan.levels = lv.map(|v| (v, choose(v)));
-    Prepared { plan, order, in_order: in_order && !as_given }
+    Prepared { plan, order, in_order: in_order && !as_given, ticks: [t1 - t0, t2 - t1, ticks() - t2] }
 }
 
 /// `prepare_src` in `Order::Column`: the rows sorted on the spec's one column unless they lie in its order, or in
 /// another column's, already (that column is then the one recorded), and distinct by a table of their hashes
 /// (`relation::distinct_sorted`), never sorted on every column.
 /// `others`: whether another column's order is kept (`Order::Column`; `Order::Declared` keeps only the spec's).
-fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool) -> Prepared<'s> {
+/// `set`: the rows are distinct already (`Order::Set`).
+#[allow(clippy::too_many_arguments)]
+fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool) -> Prepared<'s> {
+    let t0 = ticks();
     let sort = spec.sort.map(|c| c as usize).filter(|&c| c < a);
     let range = sort.map(|c| {
-        let (lo, hi) = (0..n).fold((i64::MAX, i64::MIN), |(l, h), r| {
-            let v = src.get(r, c);
-            (l.min(v), h.max(v))
-        });
+        let (lo, hi) = col_range(src, n, c);
         (c, lo, hi.max(lo))
     });
     let ids: &mut [u32] = s.take(n);
     for (i, id) in ids.iter_mut().enumerate() {
         *id = i as u32;
     }
-    let (m, on) = crate::relation::distinct_sorted(s, |c, i| src.get(i, c), a, range, others, ids);
+    let t1 = ticks();
+    // With a sort column: the rows sorted (unless in order), their columns laid out once in that order, and made
+    // distinct within runs of one sort value (`sorted_columns`). Without one (no sort column, none in order): by a
+    // table of every row's hash, read where they lie.
+    let (m, on, cols) = match range {
+        Some(_) => {
+            let (m, on, cols) = sorted_columns(s, src, a, range, others, set, ids);
+            (m, on, Some(cols))
+        }
+        None => {
+            let (m, on) = distinct_src(s, src, a, range, others, ids);
+            (m, on, None)
+        }
+    };
+    let t2 = ticks();
     let ids = &ids[..m];
     let in_order = m == n && ids.iter().enumerate().all(|(i, &id)| id as usize == i);
     let order = (!in_order).then_some(ids);
@@ -812,9 +931,274 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
         &*out
     });
     let lead: Vec<u16> = on.map(|c| c as u16).into_iter().collect();
-    let mut plan = plan(s, a, spec, &lead, src, order, m);
+    // The laid out columns are read in their order (none); else the source through the order.
+    let mut plan = match cols {
+        Some(raw) => plan(s, a, spec, &lead, Src::Cols { raw, n: m }, None, m),
+        None => plan(s, a, spec, &lead, src, order, m),
+    };
     plan.levels = lv.map(|v| (v, choose(v)));
-    Prepared { plan, order: lead, in_order }
+    let t3 = ticks();
+    Prepared { plan, order: lead, in_order, ticks: [t1 - t0, t2 - t1, t3 - t2] }
+}
+
+/// `distinct_src`'s rows, sorted and distinct, as columns: `ids` (`0..n` on entry) sorted stably on the column the
+/// rows lie in order on (`on`, as `distinct_src` finds it) or else on `want`'s (radix, unless in order); each column
+/// then laid out once in that order (a gather a value, or the source's own columns where nothing moved); then each
+/// row equal to one before it dropped. Equal rows share the sort column's value, so they lie in one run of it: a run
+/// of one row is distinct as it is, a short run's rows are compared with each other, a long run's found in a table
+/// of its own (in cache), never a table of every row (millions of slots, a cache miss a row). The rows kept, and
+/// their order, are `distinct_sorted`'s: the first of each set of equal rows, in the sorted order. Returns the rows
+/// kept (`ids[..m]`), the column they lie sorted on, and their columns (column-major, `m` a column). `set`: the rows
+/// are distinct already, none dropped (checked where debug assertions are on).
+fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, set: bool, ids: &mut [u32]) -> (usize, Option<usize>, &'s [i64]) {
+    let n = ids.len();
+    let (c, lo, hi) = want.expect("a sort column");
+    let varies = |c: usize| n > 0 && src.get(0, c) != src.get(n - 1, c);
+    let on = match col_sorted(src, n, c) {
+        true => Some(c),
+        false if others => (0..a).filter(|&k| k != c).find(|&k| varies(k) && col_sorted(src, n, k)),
+        false => None,
+    };
+    let key = on.unwrap_or(c);
+    let mut buf = [0i64; crate::col::CHUNK];
+    // The sort's keys, sorted: the sort column's values less its least, in the rows' new order.
+    let mut sorted: Option<&[u64]> = None;
+    let moved = on.is_none() && {
+        let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
+        if n > 1 && bits > 0 {
+            let keys: &'s mut [u64] = scratch.take(n);
+            let mut i = 0;
+            while i < n {
+                let k = (n - i).min(crate::col::CHUNK);
+                src.read(c, At::From(i), &mut buf[..k]);
+                for (x, &v) in keys[i..i + k].iter_mut().zip(&buf[..k]) {
+                    *x = (v as i128 - lo as i128) as u64;
+                }
+                i += k;
+            }
+            let (tk, ti) = (scratch.take::<u64>(n), scratch.take::<u32>(n));
+            crate::sort::radix_pairs(keys, ids, bits, tk, ti);
+            sorted = Some(keys);
+        }
+        ids.iter().enumerate().any(|(i, &id)| id as usize != i)
+    };
+    // The columns in the rows' order: the source's own where they lie as columns and nothing moved.
+    let cols: &'s mut [i64] = match src {
+        Src::Cols { raw, .. } if !moved => {
+            if set {
+                debug_assert!(dedupe_runs(scratch, a, key, raw, n, ids).is_none(), "a set's rows are distinct");
+                return (n, on.or(Some(c)), raw);
+            }
+            // Read-only from here unless a row is dropped (then copied first, below).
+            return dedupe_runs(scratch, a, key, raw, n, ids).map_or((n, on.or(Some(c)), raw), |(m, cols)| (m, on.or(Some(c)), cols));
+        }
+        _ => {
+            let out: &mut [i64] = scratch.take(a * n);
+            for k in 0..a {
+                let col = &mut out[k * n..(k + 1) * n];
+                // The sort column's from its sorted keys: no gather.
+                if let Some(keys) = sorted.filter(|_| moved && k == c) {
+                    for (o, &x) in col.iter_mut().zip(keys) {
+                        *o = (x as i128 + lo as i128) as i64;
+                    }
+                    continue;
+                }
+                let mut i = 0;
+                while i < n {
+                    let e = (n - i).min(crate::col::CHUNK);
+                    let at = if moved { At::Rows(&ids[i..i + e]) } else { At::From(i) };
+                    src.read(k, at, &mut col[i..i + e]);
+                    i += e;
+                }
+            }
+            out
+        }
+    };
+    if set {
+        debug_assert!(dedupe_runs(scratch, a, key, cols, n, ids).is_none(), "a set's rows are distinct");
+        return (n, on.or(Some(c)), cols);
+    }
+    match dedupe_runs(scratch, a, key, cols, n, ids) {
+        Some((m, kept)) => (m, on.or(Some(c)), kept),
+        None => (n, on.or(Some(c)), cols),
+    }
+}
+
+/// `cols` (`a` columns of `n` rows, column-major), sorted on column `key`, with each row equal to an earlier one in
+/// its run of `key`'s value dropped, and `ids` with them: `None` when every row is distinct (nothing written), else
+/// the rows kept and their columns (`m` a column, in the scratch).
+fn dedupe_runs<'s>(scratch: &'s Scratch, a: usize, key: usize, cols: &[i64], n: usize, ids: &mut [u32]) -> Option<(usize, &'s [i64])> {
+    /// Runs past this many rows are made distinct by a table of their own; shorter ones by comparing their rows.
+    const PAIRWISE: usize = 32;
+    let kc = &cols[key * n..(key + 1) * n];
+    let same = |i: usize, j: usize| (0..a).all(|k| k == key || cols[k * n + i] == cols[k * n + j]);
+    let mut drop: Option<&'s mut [u8]> = None;
+    let mut table: Vec<(u64, u32)> = Vec::new();
+    // A run's rows' hashes (of the columns but the key), each row's read once: rows are compared whole only where
+    // their hashes are equal.
+    let mut hs: Vec<u64> = Vec::new();
+    let mut st = 0;
+    while st < n {
+        // The run's end: the next row whose key differs (a run of one, the common case, is one compare).
+        let mut e = st + 1;
+        while e < n && kc[e] == kc[st] {
+            e += 1;
+        }
+        if e - st > 1 {
+            let dropped = |i: usize, drop: &mut Option<&'s mut [u8]>| {
+                let d = drop.get_or_insert_with(|| {
+                    let d: &'s mut [u8] = scratch.take(n);
+                    d.fill(0);
+                    d
+                });
+                d[i] = 1;
+            };
+            hs.clear();
+            hs.extend((st..e).map(|i| (0..a).filter(|&k| k != key).fold(crate::SEED, |h, k| crate::mix(h, cols[k * n + i]))));
+            if e - st <= PAIRWISE {
+                for i in st + 1..e {
+                    let h = hs[i - st];
+                    if (st..i).any(|j| hs[j - st] == h && drop.as_ref().is_none_or(|d| d[j] == 0) && same(i, j)) {
+                        dropped(i, &mut drop);
+                    }
+                }
+            } else {
+                let cap = (2 * (e - st)).next_power_of_two();
+                table.clear();
+                table.resize(cap, (0, u32::MAX));
+                for i in st..e {
+                    let h = hs[i - st];
+                    let mut at = h as usize & (cap - 1);
+                    loop {
+                        match table[at] {
+                            (_, u32::MAX) => {
+                                table[at] = (h, i as u32);
+                                break;
+                            }
+                            (g, j) if g == h && same(i, j as usize) => {
+                                dropped(i, &mut drop);
+                                break;
+                            }
+                            _ => at = (at + 1) & (cap - 1),
+                        }
+                    }
+                }
+            }
+        }
+        st = e;
+    }
+    let drop = drop?;
+    let m = drop.iter().filter(|&&d| d == 0).count();
+    // One value past the columns: each row is stored and the next store's place moves only for a row kept, so the
+    // last column's stores reach one past its end (a column's others land on the next one's first, written after).
+    let out: &mut [i64] = scratch.take(a * m + 1);
+    for k in 0..a {
+        let (from, to) = (&cols[k * n..(k + 1) * n], &mut out[k * m..(k + 1) * m + 1]);
+        let mut j = 0;
+        for (&v, &d) in from.iter().zip(drop.iter()) {
+            to[j] = v;
+            j += usize::from(d == 0);
+        }
+    }
+    let mut j = 0;
+    for i in 0..n {
+        ids[j] = ids[i];
+        j += usize::from(drop[i] == 0);
+    }
+    Some((m, &out[..a * m]))
+}
+
+/// Whether column `c` of `src`'s `n` rows lies in ascending order, read a chunk at a time; stops at the first chunk
+/// out of order.
+fn col_sorted(src: Src<'_>, n: usize, c: usize) -> bool {
+    let mut buf = [0i64; crate::col::CHUNK];
+    let mut last = i64::MIN;
+    let mut i = 0;
+    while i < n {
+        let k = (n - i).min(crate::col::CHUNK);
+        src.read(c, At::From(i), &mut buf[..k]);
+        // A chunk's pairs compared without a branch a pair (`fold`, vectorized), then the chunk's first against the
+        // last before it.
+        let down = buf[..k].windows(2).fold(false, |d, w| d | (w[0] > w[1]));
+        if down || buf[0] < last {
+            return false;
+        }
+        last = buf[k - 1];
+        i += k;
+    }
+    true
+}
+
+/// `relation::distinct_sorted` over `src`'s rows in their given order (`ids` is `0..n` on entry), each pass reading a
+/// column a chunk at a time where it lies (`RowsIn::read`), never a value a call: the order check, the sort's keys,
+/// and the rows' hashes (column by column, a chunk of rows a pass). Rows are compared value by value only where their
+/// hashes are equal. The same rows kept, in the same order, as `distinct_sorted`'s, and the same column returned.
+fn distinct_src(scratch: &Scratch, src: Src<'_>, a: usize, want: Option<(usize, i64, i64)>, others: bool, ids: &mut [u32]) -> (usize, Option<usize>) {
+    let m = ids.len();
+    debug_assert!(ids.iter().enumerate().all(|(i, &id)| id as usize == i), "ids are the rows in their given order");
+    // `relation::in_order_on` over rows in their given order.
+    let varies = |c: usize| m > 0 && src.get(0, c) != src.get(m - 1, c);
+    let on = match want.map(|w| w.0).filter(|&c| col_sorted(src, m, c)) {
+        Some(c) => Some(c),
+        None if others => (0..a).filter(|&c| Some(c) != want.map(|w| w.0)).find(|&c| varies(c) && col_sorted(src, m, c)),
+        None => None,
+    };
+    let mut buf = [0i64; crate::col::CHUNK];
+    if let Some((c, lo, hi)) = want.filter(|_| on.is_none()) {
+        let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
+        if m > 1 && bits > 0 {
+            let keys: &mut [u64] = scratch.take(m);
+            let mut i = 0;
+            while i < m {
+                let k = (m - i).min(crate::col::CHUNK);
+                src.read(c, At::From(i), &mut buf[..k]);
+                for (x, &v) in keys[i..i + k].iter_mut().zip(&buf[..k]) {
+                    *x = (v as i128 - lo as i128) as u64;
+                }
+                i += k;
+            }
+            let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
+            crate::sort::radix_pairs(keys, ids, bits, tk, ti);
+        }
+    }
+    // Each row's hash, in `ids`' order: a column at a time, a chunk of rows a read, mixed lane by lane.
+    let hs: &mut [u64] = scratch.take(m);
+    hs.fill(crate::SEED);
+    for c in 0..a {
+        let mut i = 0;
+        while i < m {
+            let k = (m - i).min(crate::col::CHUNK);
+            src.read(c, At::Rows(&ids[i..i + k]), &mut buf[..k]);
+            for (h, &v) in hs[i..i + k].iter_mut().zip(&buf[..k]) {
+                *h = crate::mix(*h, v);
+            }
+            i += k;
+        }
+    }
+    let cap = (2 * m).next_power_of_two().max(2);
+    let mask = cap - 1;
+    let (slots, slot_h): (&mut [u32], &mut [u64]) = (scratch.take(cap), scratch.take(cap));
+    slots.fill(u32::MAX);
+    let mut left = 0;
+    for p in 0..m {
+        let (i, h) = (ids[p] as usize, hs[p]);
+        let mut at = h as usize & mask;
+        let seen = loop {
+            match slots[at] {
+                u32::MAX => {
+                    (slots[at], slot_h[at]) = (i as u32, h);
+                    break false;
+                }
+                j if slot_h[at] == h && (0..a).all(|c| src.get(j as usize, c) == src.get(i, c)) => break true,
+                _ => at = (at + 1) & mask,
+            }
+        };
+        if !seen {
+            ids[left] = ids[p];
+            left += 1;
+        }
+    }
+    (left, on.or(want.map(|w| w.0)))
 }
 
 /// Sorts `ids` (positions of `src`'s rows, column `c` ranging over `lo[c]..=hi[c]`) into the canonical order of
@@ -1019,6 +1403,51 @@ mod tests {
         Spec { widths: vec![8; a], sort: Some(0), indexes: Vec::new(), min_log: 0 }
     }
 
+    /// `distinct_src` keeps the rows `relation::distinct_sorted` keeps, in its order, and names its column: rows in the
+    /// wanted order, in another column's, in neither (sorted on the wanted one), across chunks, with duplicates.
+    #[test]
+    fn chunked_distinct_keeps_what_distinct_sorted_keeps() {
+        let n = 3 * crate::col::CHUNK + 17;
+        let cases: Vec<Vec<i64>> = vec![
+            // Column 0 ascending with repeats; column 1 a few values: duplicates in order.
+            (0..n).map(|i| (i / 3) as i64).chain((0..n).map(|i| (i % 2) as i64)).collect(),
+            // Column 0 shuffled, column 1 ascending: the other column's order kept.
+            (0..n).map(|i| ((i * 7919) % 101) as i64).chain((0..n).map(|i| i as i64 / 5)).collect(),
+            // Neither in order: sorted on column 0, duplicates dropped.
+            (0..n).map(|i| ((i * 7919) % 97) as i64 - 40).chain((0..n).map(|i| ((i * 31) % 5) as i64)).collect(),
+            // One row out of order past the first chunk.
+            (0..n).map(|i| if i == crate::col::CHUNK + 3 { -1 } else { i as i64 }).chain((0..n).map(|_| 9)).collect(),
+            // Three values of column 0, unsorted: runs of hundreds after the sort, their duplicates found by a table.
+            (0..n).map(|i| (i % 3) as i64).chain((0..n).map(|i| (i % 50) as i64)).collect(),
+        ];
+        for (k, raw) in cases.iter().enumerate() {
+            for others in [true, false] {
+                crate::scratch::with(|s| {
+                    let src = Src::Cols { raw, n };
+                    let (lo, hi) = col_range(src, n, 0);
+                    let want = Some((0, lo, hi));
+                    let ids: &mut [u32] = s.take(n);
+                    ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
+                    let got = distinct_src(s, src, 2, want, others, ids);
+                    let got_ids = ids[..got.0].to_vec();
+                    let ids: &mut [u32] = s.take(n);
+                    ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
+                    let was = crate::relation::distinct_sorted(s, |c, i| raw[c * n + i], 2, want, others, ids);
+                    let was_ids = ids[..was.0].to_vec();
+                    assert_eq!((got, &got_ids), (was, &was_ids), "case {k}, others {others}");
+                    // `sorted_columns`: the same rows kept, in the same order, laid out as columns.
+                    let ids: &mut [u32] = s.take(n);
+                    ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
+                    let (m, on, cols) = sorted_columns(s, src, 2, want, others, false, ids);
+                    assert_eq!((m, on, &ids[..m]), (was.0, was.1, &was_ids[..]), "columns: case {k}, others {others}");
+                    for (j, &id) in was_ids.iter().enumerate() {
+                        assert_eq!([cols[j], cols[m + j]], [raw[id as usize], raw[n + id as usize]], "case {k}, row {j}");
+                    }
+                });
+            }
+        }
+    }
+
     /// Rows (row-major) as columns.
     fn columns(rows: &[[i64; 2]]) -> Vec<i64> {
         (0..2).flat_map(|c| rows.iter().map(move |r| r[c])).collect()
@@ -1050,6 +1479,30 @@ mod tests {
         });
         assert_eq!(a, sorted);
         assert_eq!(b, sorted);
+    }
+
+    /// A set's rows (`Order::Set`: distinct already) are laid out as `Order::Column` lays them out, sorted where they
+    /// are not in order, none dropped.
+    #[test]
+    fn a_sets_rows_are_laid_out_as_a_columns() {
+        let sorted: Vec<[i64; 2]> = (0..5000).map(|i| [(i / 50 + 3) << 32 | i % 97, i % 7 + (i << 8)]).collect();
+        let mut shuffled = sorted.clone();
+        shuffled.reverse();
+        shuffled.rotate_left(1234);
+        let block = Block::anon(kind::KEPT, 16 << 20);
+        for rows in [&sorted, &shuffled] {
+            let (a, b) = crate::scratch::with(|s| {
+                let ca = s.take::<i64>(10_000);
+                ca.copy_from_slice(&columns(rows));
+                let pa = prepare(s, ca, 5000, 2, &spec(2), None, Order::Column);
+                let cb = s.take::<i64>(10_000);
+                cb.copy_from_slice(&columns(rows));
+                let pb = prepare(s, cb, 5000, 2, &spec(2), None, Order::Set);
+                assert_eq!((pa.len(), pb.len(), pa.in_order), (5000, 5000, pb.in_order));
+                (read(pa.place_in(&block).0), read(pb.place_in(&block).0))
+            });
+            assert_eq!(a, b);
+        }
     }
 
     /// Rows that come in order on a column other than the spec's (a join's output, in its probe side's order) are

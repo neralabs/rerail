@@ -350,7 +350,7 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
     }
     let mut jobs: Vec<(&InRel, &super::Csr)> = Vec::new();
     for p in plans {
-        for step in p.steps.iter() {
+        for (i, step) in p.steps.iter().enumerate() {
             // An atom's probe, or a scalar step's (an aggregate's candidates by its key).
             let (Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. }) = step else { continue };
             if keys.is_empty() {
@@ -358,6 +358,18 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
             }
             let (rel, ix) = p.src_in(rel, ix);
             let ix: &super::Csr = ix;
+            // An atom's probe by every column of the index, no range: read by the input's sorted hash, the walk's
+            // (`cands::ask_derived_chunk`) and a class's (`Form::Hashed`, `Form::HashedRows`); its order only where
+            // one falls back, made then. Built ahead, `public_route`'s was 94 M no probe read.
+            if matches!(step, Step::Atom { .. })
+                && rel.view.is_none()
+                && keys.len() == ix.cols.len()
+                && ix.cols.iter().all(|c| keys.iter().any(|&(k, _)| k == *c))
+                && super::cands::sorted_hash_on()
+                && p.ranges.get(i).copied().flatten().is_none()
+            {
+                continue;
+            }
             if ix.ordered.is_none() || ix.order.get().is_some() || jobs.iter().any(|(_, c)| std::ptr::eq(*c, ix)) {
                 continue;
             }

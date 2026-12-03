@@ -84,13 +84,13 @@ forbid_file("removed-read-leaves", d) :- doc(d, _).
 // The witness node: the document's module (its text is file.content past leading white space).
 .decl root(d: doc, n: node)
 root(d, n) :- node(d, n, "module", _, _).
-// file.content, entryPoint "all".
+// file.content, entryPoint "all": the module's text searched in place by a module matcher (made no string).
 violation("data-layer-legacy-execution-surfaces", "post-fetch-filter_query_results", D, N) :- forbid_file("post-fetch-filter_query_results", D),
-    root(D, N), text(N, s), @rx_matches(s, "filter_query_results") = 1.
+    root(D, N), ast(D, N, {"language": "python", "rule": {"all": [{"kind": "module"}, {"regex": "filter_query_results"}]}}).
 violation("data-layer-legacy-execution-surfaces", "post-fetch-filter_query_results_async", D, N) :- forbid_file("post-fetch-filter_query_results_async", D),
-    root(D, N), text(N, s), @rx_matches(s, "filter_query_results_async") = 1.
+    root(D, N), ast(D, N, {"language": "python", "rule": {"all": [{"kind": "module"}, {"regex": "filter_query_results_async"}]}}).
 violation("data-layer-legacy-execution-surfaces", "graph-fallback-text", D, N) :- forbid_file("graph-fallback-text", D),
-    root(D, N), text(N, s), @rx_matches(s, "grammar_rows_lazy|grammar_row_lazy|fetchone_via_plan|fetchall_via_plan") = 1.
+    root(D, N), ast(D, N, {"language": "python", "rule": {"all": [{"kind": "module"}, {"regex": "grammar_rows_lazy|grammar_row_lazy|fetchone_via_plan|fetchall_via_plan"}]}}).
 // file.path, oracleAnalyzer false.
 violation("data-layer-legacy-execution-surfaces", "inventory-export_cursor.py", D, N) :- forbid_file("inventory-export_cursor.py", D),
     doc(D, p), @rx_matches(p, "(?:^|/)export_cursor\\.py$") = 1, root(D, N).

@@ -25,6 +25,7 @@ mod shared_16;
 mod shared_17;
 mod shared_18;
 mod shared_19;
+mod shared_20;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -164,7 +165,7 @@ pub const PROGRAMS: [u64; 8] = [
     0xe8808b1f326ffde3, // cache
     0x980a60352a194a02, // drop
     0x078d5435b6c044b0, // semi
-    0x9b8f4b6e829fa1f8, // k0
+    0xd3a8d1496ec06007, // k0
     0xfae09377f7a97ed5, // intern
     0x767f4eaa00e227f9, // trace
     0x35d864512ca9fdfb, // square
@@ -209,7 +210,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("replace_rows_replace_items", semi_replace_rows_replace_items::replace_rows_replace_items_w8 as Kernel),
             ("replace_rows_replace", semi_replace_rows_replace::replace_rows_replace_w8 as Kernel),
         ],
-        0x9b8f4b6e829fa1f8 => vec![
+        0xd3a8d1496ec06007 => vec![
             ("delta_batch_in", k0_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", k0_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("docs_of_docs_of_items", k0_docs_of_docs_of_items::docs_of_docs_of_items_w8 as Kernel),

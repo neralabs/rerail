@@ -382,12 +382,33 @@ pub fn file_ops(mut ops: Vec<Op>) {
     if ops.is_empty() {
         return;
     }
-    ops.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.within(b)));
+    filing_order(&mut ops);
     let held = joins();
     let mut m = held.memo.write();
     for op in &ops {
         op.apply(&mut m);
     }
+}
+
+/// A chunk's writes in the order they are filed: each line's in the order it wrote them, the lines by key.
+fn filing_order(ops: &mut [Op]) {
+    ops.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.within(b)));
+}
+
+/// Decision 0742 §3: the memo `at` with a chunk's writes `ops` filed over it, as `file_ops` files them into the run's:
+/// the memo the chunks after it begin from, made of the filed chunks' writes alone (what the run wrote outside every
+/// chunk meanwhile, at its threads' times, is not in it). Where it wrote nothing, `at` itself.
+pub fn memo_filed(at: &Arc<Memo>, ops: &[Op]) -> Arc<Memo> {
+    if ops.is_empty() {
+        return Arc::clone(at);
+    }
+    let mut ops = ops.to_vec();
+    filing_order(&mut ops);
+    let mut memo = Memo::clone(at);
+    for op in &ops {
+        op.apply(&mut memo);
+    }
+    Arc::new(memo)
 }
 
 /// The memo of the chunk whose planning runs here (Q261): its view's, in the run's kept plans (`super::KeptPlans`).
@@ -811,9 +832,11 @@ pub fn count_handoff(back: bool) {
 /// order at it. Its work over its price is a floor, as a cut trial's is (decision 0267): it was cut while it ran, and
 /// it raises the order's kept ratio, never lowers it. Not kept, the next chunk's plan took the same order at the same
 /// price (`pre_546` on hogql: priced 360 to 513 for 102 K rows of work, at each of its trips).
-/// Whether line `key` is flagged in the order it runs (`flag_slow`): checked no more in it.
+/// Whether line `key` is flagged in the order it runs (`flag_slow`): checked no more in it. Read in the chunk's memo
+/// where a chunk runs here (decision 0742 §3 item 8): the run's takes each chunk's flags as it is filed, at the
+/// threads' times, so whether a chunk saw a flag an earlier one raised was a race.
 pub fn flagged(key: PlanKey, order: &[Step]) -> bool {
-    joins().memo.read().flagged.get(&pk(key)) == Some(&order_key(&steps(order)))
+    read(|m| m.flagged.get(&pk(key)) == Some(&order_key(&steps(order))))
 }
 
 /// How a running line's rows missed its order's estimate, step by step (`step_miss`).
@@ -893,6 +916,29 @@ pub fn step_miss(est: &[f64], ran: &[(u64, u64)], search_work: f64) -> Option<Mi
 pub fn flag_slow(key: PlanKey, rule: u64, order: &[Step], est: f64, ran: f64) {
     run_counts().counts[FLAGS].fetch_add(1, Relaxed);
     write(Op::Slow { key, rule, order: steps(order), est, ran });
+}
+
+/// Q80's measure of a line's running order: the work and the lead rows of every cut it ran since it went on, not its
+/// last cut's alone. A line's lead rows may grow heavier towards their end (`public_candidate`'s `hierarchy` on the
+/// data layer: 17 rows of work a lead row at its first cut, 987 at its last); by its last cut alone the rows left were
+/// measured at the heaviest rows' rate, and a runner-up priced from the statistics, which run worse there, went on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UnderOrder {
+    work: f64,
+    done: u64,
+}
+
+impl UnderOrder {
+    /// A cut of the running order: its walk's `work` over its `done` lead rows. The order's work and lead rows so far.
+    pub fn cut(&mut self, work: u64, done: u64) -> (f64, u64) {
+        self.work += work as f64;
+        self.done += done;
+        (self.work, self.done)
+    }
+    /// Another order went on: its measure starts again.
+    pub fn placed(&mut self) {
+        *self = UnderOrder::default();
+    }
 }
 
 /// Q80: the order to put in place of a slow line's running order, where planning it again with the exact statistics

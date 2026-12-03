@@ -506,17 +506,21 @@ impl Within {
         if len > 0 {
             keys.put(0, 0, 0);
         }
-        let mut at = 0u32;
+        let ids = node_ids(&self.batch);
+        debug_assert!(ids.len() == n && (0..n).step_by(n / 64 + 1).all(|v| i64::from(ids[v]) == self.batch.id(v, &mut memo)), "a node row's id read in order is its id");
+        // Both columns made apart, then each written where it lies a chunk at a time (`Part::put_column4`), not a
+        // `put` a value (its chunk found and its run's high bits checked each time).
+        let (mut outer, mut inner): (Vec<u32>, Vec<u32>) = (Vec::with_capacity(len as usize), Vec::with_capacity(len as usize));
         for v in 0..n {
-            let id = self.batch.id(v, &mut memo);
             chain(v, &mut |a| {
-                // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
-                unsafe {
-                    rows.put(at, 0, id);
-                    rows.put(at, 1, self.batch.id(a as usize, &mut memo));
-                }
-                at += 1;
+                outer.push(ids[v]);
+                inner.push(ids[a as usize]);
             });
+        }
+        for (c, vals) in [&outer, &inner].into_iter().enumerate() {
+            // SAFETY: rows `0..len` are reserved and nothing reads them before `written`; the columns are 4 bytes
+            // wide, new (unsealed), ids below `1 << 32` under the one run of high bits 0 (`keys.put(0, 0, 0)`).
+            unsafe { rows.put_column4(c, 0, vals) };
         }
         // SAFETY: rows `0..len` are written.
         unsafe { rows.written(len) };
@@ -644,15 +648,15 @@ impl Within {
         }
         let mut at = 0u32;
         for (w, f) in all.iter().zip(&found) {
-            // The directory's searches' memo, this batch's.
-            let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+            // Each node row's id read once, in order (`node_ids`), not searched for each pair's two ends.
+            let ids = node_ids(&w.batch);
             for v in 0..f.len() {
-                let id = w.batch.id(v, &mut memo);
+                let id = i64::from(ids[v]);
                 chain(f, v, &mut |a| {
                     // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
                     unsafe {
                         rows.put(at, 0, id);
-                        rows.put(at, 1, w.batch.id(a as usize, &mut memo));
+                        rows.put(at, 1, i64::from(ids[a as usize]));
                     }
                     at += 1;
                 });
@@ -979,6 +983,14 @@ impl Within {
         }
     }
 
+    /// `Source::value` with the directory's searches' memo `memo`, a reader's of many rows (`lookup_read`).
+    fn value_memo(&self, row: usize, column: usize, memo: &mut u32) -> i64 {
+        if self.solvable() && row < LOOKED_UP {
+            return self.solved_rows().get(row as u32, column.min(1));
+        }
+        let pair = self.pair(row);
+        self.batch.id(if column == 0 { (pair >> 32) as usize } else { (pair & 0xffff_ffff) as usize }, memo) // bits: two node rows
+    }
     /// A row made per looked-up node (not the solve's): inner node row << 32 | outer node row.
     fn pair(&self, row: usize) -> u64 {
         debug_assert!(!(self.solvable() && row < LOOKED_UP), "a solved row is the relation's");
@@ -1141,12 +1153,45 @@ impl Source for Within {
     fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.solvable().then(|| self.solved_rows().in_block(self.solved_rows().len()))
     }
+    /// The batch's solve where something made it; else `None`: a probe by a few nodes reads the rows its lookups make
+    /// (`value`), as the program's walk did, not every node's solved.
+    fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        self.solved.get().and_then(|_| self.in_block())
+    }
     /// A solvable axis's solve is a relation in a block (`in_block`), not made by the asking.
     fn whole_in_block(&self) -> bool {
         self.solvable()
     }
     fn columns(&self) -> Vec<String> {
         self.names().iter().map(|&c| c.to_owned()).collect()
+    }
+    /// By the inner node (column 0). A solvable axis's rows are its solve's, each node row's run in node row order: a
+    /// document's rows a run, its nodes' ids rising with their rows. An axis made by lookup holds each node's run
+    /// where it was made: every node's made (a scan), its runs in the order of their rows, each one node's, joined
+    /// where a node's id follows the last run's.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Order};
+        let mut laid = Laid::no_rows();
+        if self.solvable() {
+            let (start, nodes) = (self.starts(), self.batch.nodes());
+            for i in 0..self.batch.docs.len() {
+                laid.push(start[nodes.at(i + 1)] - start[nodes.at(i)], Order::on(0, &[]));
+            }
+            return laid;
+        }
+        let n = Source::len(self);
+        let runs = self.runs[0].get_or_init(|| Pairs::new(self.batch.nodes().total().max(1)));
+        let mut made: Vec<(u32, u32)> = (0..self.batch.nodes().total() as u32).filter_map(|row| made_run(runs, row)).filter(|r| r.1 > 0).collect();
+        made.sort_unstable();
+        let mut last: Option<i64> = None;
+        for (at, len) in made {
+            debug_assert_eq!(at, laid.len(), "within: a node's run where the last ends");
+            let first = self.value(at as usize, 0);
+            laid.push_joined(len, Order::on(0, &[]), last.is_some_and(|l| l <= first));
+            last = Some(first);
+        }
+        debug_assert_eq!(laid.len() as usize, n, "within: every row in a node's run");
+        laid
     }
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
         self.col_kind(column).map(|k| self.batch.bounds_of(k))
@@ -1207,6 +1252,9 @@ impl Source for Within {
     /// A kind-set axis or containment read whole (the device's keyed read, decision 0277): the batch's solve
     /// (decision 0143), one pass over the nodes, chosen from here on, so its `n` lookups read the same rows. Spans
     /// have no such solve.
+    fn can_complete_rows(&self) -> bool {
+        self.solvable()
+    }
     fn complete_rows(&self) -> bool {
         if !self.solvable() {
             return false;
@@ -1333,6 +1381,18 @@ impl Source for Within {
     /// found. No list of rows is made, and no row's value is read again (`lookup` then `value`). An axis not solved
     /// for the batch gives nothing here (`false`), and its rows are made per lookup as before.
     fn lookup_read(&self, column: usize, value: i64, columns: &[usize], each: &mut dyn FnMut(usize, &[i64])) -> bool {
+        // By `a`: `lookup_each`'s rows, `a` the key itself and each `n` read through one memo of the directory's
+        // searches (a value read a row searched it afresh: `tp_ref`'s 1.1 M matches by `a`, both columns so read).
+        if column == 1 && columns.len() <= 2 {
+            let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+            let mut got = [0i64; 2];
+            return self.lookup_each(1, &[value], &mut |r| {
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c >= 1 { value } else { self.value_memo(r, 0, &mut memo) };
+                }
+                each(r, &got[..columns.len()]);
+            });
+        }
         if column != 0 || !self.reads_solved() || columns.len() > 2 {
             return false;
         }
@@ -1420,11 +1480,7 @@ impl Source for Within {
     fn value(&self, row: usize, column: usize) -> i64 {
         // The directory's searches' memo, this read's (decision 0353 step 3 on the CPU).
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
-        if self.solvable() && row < LOOKED_UP {
-            return self.solved_rows().get(row as u32, column.min(1));
-        }
-        let pair = self.pair(row);
-        self.batch.id(if column == 0 { (pair >> 32) as usize } else { (pair & 0xffff_ffff) as usize }, &mut memo) // bits: two node rows
+        self.value_memo(row, column, &mut memo)
     }
     /// From the tree (`shape`): for containment, as many rows as nodes have containers (their depth + 1), per
     /// inner node its depth + 1, per outer node its subtree. Values never cross documents.
@@ -1435,25 +1491,68 @@ impl Source for Within {
     }
 }
 
+/// Each node row's id of `batch`, in row order: read once a document in order (`global_near`, its tape read on from
+/// the last node's), not its document searched and its tape position selected for each id (`Batch::id`: 5.8 G of dead
+/// code's 8 G solves of `nearest` on `all`). A node's id is a cell below `1 << 32` (decision 0724 §9).
+/// A document's ids are its one walk of its nodes (`Projected::node_ids`, `granules::ids`), not a search from a hint
+/// for each (`global_near`: 0.10 s of `rr_near_child_fdef`'s 0.44 s of solves on `all`).
+fn node_ids(batch: &Batch) -> Vector<u32> {
+    let nodes = batch.nodes();
+    let mut ids: Vector<u32> = Vector::with_capacity(nodes.total());
+    for (doc, p) in batch.docs.iter().enumerate() {
+        let n = (nodes.at(doc + 1) - nodes.at(doc)) as u32;
+        let from = ids.len();
+        if n == p.len() {
+            ids.extend(p.node_ids().map(|(_, _, id)| {
+                debug_assert!((0..1i64 << 32).contains(&id), "a node's id is a cell below 1 << 32");
+                id as u32
+            }));
+        }
+        if ids.len() - from != n as usize {
+            ids.truncate(from);
+            let mut hint = 0u32;
+            for l in 0..n {
+                let id = p.global_near(l, &mut hint);
+                debug_assert!((0..1i64 << 32).contains(&id), "a node's id is a cell below 1 << 32");
+                ids.push(id as u32);
+            }
+        }
+        debug_assert!({
+            let mut hint = 0u32;
+            (0..n).step_by(n as usize / 32 + 1).all(|l| i64::from(ids[from + l as usize]) == p.global_near(l, &mut hint))
+        }, "a document's walk of its ids gives each node's id");
+    }
+    ids
+}
+
 /// `nearest(n, a, set, c)` (`front::NEAREST_CHILD`, `rr_near_child_<set>(n, a, c)`): `a` the nearest strict ancestor
 /// of `n` in the set, `c` the child of `a` that holds `n` strictly below it. A node that is `a`'s child itself, or has
 /// no ancestor in the set, has no row; every other node has one. `nearest(n, a, S), field(a, F, p), within(n, p)` is
 /// `nearest(n, a, S, p), field(a, F, p)`: one row read by `n`, where the chain listed every node under `p` (`rf_in`'s
 /// `within` by its body, `def_outside`'s by its parameters: 3 s of the joins' CPU of `all`, the sampler's w5).
 ///
-/// Solved once for the batch, a derived relation written where it is computed (decision 0353): each tape's one sweep
-/// (`nearest_child_all`), or the batch's parents climbed where a document has no tape. Its rows are the ids of `n`,
-/// `a` and `c`, and per node row its run of them, zero rows or one (`Solved`, as the axis's).
+/// By `n`, as the axis's (decision 0143): a looked-up node's row is made by climbing from it to its nearest member
+/// (`climbed`), the CPU join program's read, ids from `LOOKED_UP` on; the batch is solved where the planner expects
+/// more lookups than a solve costs (the axis's `expect`), or a reader reads it whole. The solve is a derived relation
+/// written where it is computed (decision 0353): each tape's one sweep (`nearest_child_all`), or the batch's parents
+/// climbed where a document has no tape. Its rows are the ids of `n`, `a` and `c`, and per node row its run of them,
+/// zero rows or one (`Solved`, as the axis's).
 pub struct NearestChild {
-    /// The set's `nearest` axis: its per-document set of codes and tapes, its statistics.
+    /// The set's `nearest` axis: its per-document set of codes and tapes, its statistics, its choice of the solve.
     axis: Within,
     solved: OnceLock<Solved>,
+    /// Per node row its looked-up row, made on the first lookup: `MADE_NONE` for none, else `a`'s node row + 1 above
+    /// 32 bits and `c`'s below; 0 not yet made. And its field atom, written before it.
+    made: OnceLock<[Pairs; 2]>,
 }
+
+/// A looked-up node that has no row (`NearestChild::made`).
+const MADE_NONE: u64 = u64::MAX;
 
 impl NearestChild {
     /// The relation over the set of kind atoms `kinds`. Nothing is made until a join reads it.
     pub fn new(batch: Arc<Batch>, kinds: &[i64], binding: Binding) -> Self {
-        NearestChild { axis: Within::axis(batch, Axis::Nearest, kinds, binding), solved: OnceLock::new() }
+        NearestChild { axis: Within::axis(batch, Axis::Nearest, kinds, binding), solved: OnceLock::new(), made: OnceLock::new() }
     }
 
     fn solved(&self) -> &Solved {
@@ -1535,20 +1634,25 @@ impl NearestChild {
         if len > 0 {
             keys.put(0, 0, 0);
         }
-        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
-        let mut at = 0u32;
+        // Each node row's id read once, in order (`node_ids`), not searched for each row's three ends. The four
+        // columns made apart, then each written where it lies a chunk at a time (`Part::put_column4`): a `put` a value
+        // found its chunk and checked its run's high bits, 0.22 s of the solve's 0.44 on `all`'s 65 chunks.
+        let ids = node_ids(batch);
+        let mut cols: [Vec<u32>; 4] = std::array::from_fn(|_| Vec::with_capacity(len as usize));
         for v in 0..n {
             if child[v] == NO {
                 continue;
             }
-            // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
-            unsafe {
-                rows.put(at, 0, batch.id(v, &mut memo));
-                rows.put(at, 1, batch.id(near[v] as usize, &mut memo));
-                rows.put(at, 2, batch.id(child[v] as usize, &mut memo));
-                rows.put(at, 3, i64::from(field[v]));
-            }
-            at += 1;
+            cols[0].push(ids[v]);
+            cols[1].push(ids[near[v] as usize]);
+            cols[2].push(ids[child[v] as usize]);
+            cols[3].push(field[v]);
+        }
+        for (c, vals) in cols.iter().enumerate() {
+            // SAFETY: rows `0..len` are reserved and nothing reads them before `written`; the columns are 4 bytes
+            // wide, new (unsealed), ids below `1 << 32` under the one run of high bits 0 (`keys.put(0, 0, 0)`), the
+            // field atom a plain 4-byte value.
+            unsafe { rows.put_column4(c, 0, vals) };
         }
         // SAFETY: rows `0..len` are written.
         unsafe { rows.written(len) };
@@ -1580,18 +1684,204 @@ impl NearestChild {
         &s.start
     }
 
-    /// Node id `value`'s row, if it has one.
+    /// Node id `value`'s row, if it has one: the batch's solve's where it reads it, else made by the climb.
     fn row_of(&self, value: i64, memo: &mut u32) -> Option<usize> {
-        let s = self.starts();
         let (doc, local) = self.axis.batch.node(value, memo)?;
         let r = self.axis.batch.nodes().at(doc) + local as usize;
+        if !self.reads_solved() {
+            return self.made_row(r as u32).map(|_| LOOKED_UP + r);
+        }
+        let s = self.starts();
         (s[r] != s[r + 1]).then_some(s[r] as usize)
+    }
+
+    /// Tests: whether the batch's solve has been made.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn is_solved(&self) -> bool {
+        self.solved.get().is_some()
+    }
+
+    /// Whether `n` lookups read the batch's solve: chosen by the axis (`expect`, `complete_rows`) or made.
+    fn reads_solved(&self) -> bool {
+        self.solved.get().is_some() || self.axis.reads_solved()
+    }
+
+    /// Node row `row`'s looked-up row, made by `climbed` on its first lookup: `a`'s and `c`'s node rows and the field
+    /// atom; None where it has none.
+    fn made_row(&self, row: u32) -> Option<(u32, u32, u32)> {
+        let [pairs, fields] = self.made_pairs();
+        let at = pairs.at(row as usize);
+        let read = |v: u64| (v != MADE_NONE).then(|| ((v >> 32) as u32 - 1, v as u32, fields.at(row as usize).load(Ordering::Relaxed) as u32));
+        match at.load(Ordering::Acquire) {
+            0 => {}
+            v => return read(v),
+        }
+        let made = self.climbed(row);
+        self.keep_made(row, made);
+        made
+    }
+
+    /// The per-node store of looked-up rows (`made`), made at the first lookup.
+    fn made_pairs(&self) -> &[Pairs; 2] {
+        self.made.get_or_init(|| {
+            let n = self.axis.batch.nodes().total().max(1);
+            [Pairs::new(n), Pairs::new(n)]
+        })
+    }
+
+    /// Node row `row`'s looked-up row kept (`made`): by its climb, or found under its member (`below_member`), the same.
+    fn keep_made(&self, row: u32, made: Option<(u32, u32, u32)>) {
+        let [pairs, fields] = self.made_pairs();
+        let v = match made {
+            Some((a, c, f)) => {
+                fields.at(row as usize).store(u64::from(f), Ordering::Relaxed);
+                (u64::from(a) + 1) << 32 | u64::from(c) // bits: `a`'s node row + 1 and `c`'s
+            }
+            None => MADE_NONE,
+        };
+        // After its field: a reader that finds the pair reads it. Two makers of one row write the same values.
+        pairs.at(row as usize).store(v, Ordering::Release);
+    }
+
+    /// By `a`: the node rows whose nearest member is node row `a`, below a child of it hung by `field` (any field
+    /// for None), as the solve finds them (`found`): on its tape, a child the projection keeps and that is no member
+    /// kept, then every kept node strictly below it, a kept member's subtree passed over below the member. Each one's
+    /// row kept (`keep_made`) and given. The CPU join program's descent from `a`, not the batch's solve.
+    fn below_member(&self, a: u32, field: Option<i64>, each: &mut dyn FnMut(u32)) {
+        let w = &self.axis;
+        let (doc, la) = w.at(a);
+        let p = &w.batch.docs[doc];
+        let base = w.batch.nodes().at(doc) as u32;
+        let tag = p.tag();
+        if let Some(dt) = w.doc_tape(doc) {
+            return with_tape!(w.tape_of(dt), |t| {
+                let set = w.set(doc, &t);
+                let ia = p.node(la) as usize;
+                if !set.contains(t.code(ia)) {
+                    return;
+                }
+                let kept_member = |x: usize| set.contains(t.code(x)) && p.local_of_node(x as u32) != NONE;
+                let (mut c, end) = (ia + 1, t.subtree_end(ia));
+                while c < end {
+                    let next = t.subtree_end(c);
+                    let fc = super::field_atom(tag, t.table().entry(t.code(c)).field);
+                    let lc = p.local_of_node(c as u32);
+                    if field.is_none_or(|f| f == i64::from(fc)) && lc != NONE && !kept_member(c) {
+                        let mut x = c + 1;
+                        while x < next {
+                            let lx = p.local_of_node(x as u32);
+                            if lx != NONE {
+                                self.keep_made(base + lx, Some((a, base + lc, fc)));
+                                each(base + lx);
+                                if set.contains(t.code(x)) {
+                                    x = t.subtree_end(x);
+                                    continue;
+                                }
+                            }
+                            x += 1;
+                        }
+                    }
+                    c = next;
+                }
+            });
+        }
+        if !w.member(doc, la) {
+            return;
+        }
+        let end = la + p.size(la as usize);
+        let mut c = la + 1;
+        while c <= end {
+            let next = c + p.size(c as usize) + 1;
+            let fc = super::field_atom(tag, p.f().field(p.node(c)));
+            if field.is_none_or(|f| f == i64::from(fc)) && !w.member(doc, c) {
+                let mut x = c + 1;
+                while x < next {
+                    self.keep_made(base + x, Some((a, base + c, fc)));
+                    each(base + x);
+                    x += if w.member(doc, x) { p.size(x as usize) + 1 } else { 1 };
+                }
+            }
+            c = next;
+        }
+    }
+
+    /// `lookup` by `a` (column 1) of `values`, each one's rows found under it (`below_member`) and filtered by `eqs`
+    /// (its field, column 3, chooses the children walked).
+    fn by_member(&self, values: &[i64], eqs: &[(usize, i64)]) -> Vector<usize> {
+        let field = eqs.iter().find(|&&(c, _)| c == 3).map(|&(_, v)| v);
+        let rest: Vec<(usize, i64)> = eqs.iter().copied().filter(|&(c, _)| c != 3).collect();
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        let mut out = Vector::new();
+        for &v in values {
+            let Some((doc, local)) = self.axis.batch.node(v, &mut memo) else { continue };
+            let a = (self.axis.batch.nodes().at(doc) + local as usize) as u32;
+            self.below_member(a, field, &mut |n| {
+                let row = LOOKED_UP + n as usize;
+                if rest.iter().all(|&(c, x)| self.made_value(row, c, &mut crate::code_rule_dsl::facts::vtab::NO_MEMO) == x) {
+                    out.push(row);
+                }
+            });
+        }
+        out
+    }
+
+    /// Node row `row`'s nearest member `a`, the child of `a` that holds it and that child's field atom (node rows),
+    /// climbed from it as the solve finds them (`found`): on its tape `a` is the nearest strict ancestor of the set
+    /// the projection keeps, `c` the tape's child of `a` on the way, kept too. None where `row` is `a`'s child or
+    /// has no member above it.
+    fn climbed(&self, row: u32) -> Option<(u32, u32, u32)> {
+        let w = &self.axis;
+        let (doc, local) = w.at(row);
+        let p = &w.batch.docs[doc];
+        let base = w.batch.nodes().at(doc) as u32;
+        if let Some(dt) = w.doc_tape(doc) {
+            return with_tape!(w.tape_of(dt), |t| {
+                let set = w.set(doc, &t);
+                let id = p.node(local) as usize;
+                let (mut below, mut up) = (id, t.parent(id));
+                while let Some(a) = up {
+                    let la = p.local_of_node(a as u32);
+                    if la != NONE && set.contains(t.code(a)) {
+                        let lc = p.local_of_node(below as u32);
+                        return (below != id && lc != NONE).then(|| (base + la, base + lc, super::field_atom(p.tag(), t.table().entry(t.code(below)).field)));
+                    }
+                    (below, up) = (a, t.parent(a));
+                }
+                None
+            });
+        }
+        let (mut below, mut q) = (local, p.parent(local as usize));
+        while q != NONE && !w.member(doc, q) {
+            (below, q) = (q, p.parent(q as usize));
+        }
+        (q != NONE && below != local).then(|| (base + q, base + below, super::field_atom(p.tag(), p.f().field(p.node(below)))))
+    }
+
+    /// Looked-up row `row`'s (from `LOOKED_UP`) column `column`.
+    fn made_value(&self, row: usize, column: usize, memo: &mut u32) -> i64 {
+        let n = (row - LOOKED_UP) as u32;
+        let (a, c, f) = self.made_row(n).expect("a looked-up row is made");
+        match column {
+            0 => self.axis.batch.id(n as usize, memo),
+            1 => self.axis.batch.id(a as usize, memo),
+            2 => self.axis.batch.id(c as usize, memo),
+            _ => i64::from(f),
+        }
     }
 }
 
 impl Source for NearestChild {
     fn columns(&self) -> Vec<String> {
         vec!["n".into(), "a".into(), "c".into(), "f".into()]
+    }
+    /// A row a node at most, in node row order: a document's rows a run by `n`, its nodes' ids rising with their rows.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let (s, nodes) = (self.starts(), self.axis.batch.nodes());
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for i in 0..self.axis.batch.docs.len() {
+            laid.push(s[nodes.at(i + 1)] - s[nodes.at(i)], rerail_blocks::order::Order::on(0, &[]));
+        }
+        laid
     }
     fn len(&self) -> usize {
         let s = self.starts();
@@ -1605,8 +1895,28 @@ impl Source for NearestChild {
     fn estimated_matches(&self, column: usize, batch: bool) -> usize {
         if column == 0 { 1 } else { self.axis.estimated_matches(1, batch) }
     }
+    /// By `n` (its climb) and by `a` (the descent from it, `below_member`).
     fn indexed(&self, column: usize) -> bool {
-        column == 0
+        column < 2
+    }
+    /// By `n`: the axis's climb to its nearest member; by `a`, its descent.
+    fn lookup_cost(&self, column: usize) -> f64 {
+        if column < 2 { 3.0 } else { 1.0 }
+    }
+    /// A probe by `n` makes its node's row (`climbed`); a read of every row solves the batch.
+    fn made_on_lookup(&self) -> bool {
+        true
+    }
+    fn expect_lookups(&self, column: usize, keys: f64) {
+        if column == 0 {
+            self.axis.expect(keys);
+        }
+    }
+    fn can_complete_rows(&self) -> bool {
+        true
+    }
+    fn complete_rows(&self) -> bool {
+        self.axis.complete_rows()
     }
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         let v = self.axis.statistics()?;
@@ -1621,11 +1931,24 @@ impl Source for NearestChild {
     }
     fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        if column != 0 {
-            return None;
+        match column {
+            0 => {
+                let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+                Some(values.iter().filter_map(|&v| self.row_of(v, &mut memo)).collect())
+            }
+            1 => Some(self.by_member(values, &[])),
+            _ => None,
         }
-        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
-        Some(values.iter().filter_map(|&v| self.row_of(v, &mut memo)).collect())
+    }
+    /// A node's one row, its solve's or its climb's (`row_of`), whenever it is read.
+    fn reads_own_whenever(&self) -> bool {
+        true
+    }
+    /// By `a` with its field given (`nearest(n, a, S, c), field(a, F, c)` read as `WHERE f = F`): only the children
+    /// hung by it walked.
+    fn lookup_eq(&self, column: usize, value: i64, eqs: &[(usize, i64)]) -> Option<Vector<usize>> {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        (column == 1).then(|| self.by_member(&[value], eqs))
     }
     /// A batch of nodes by `n`, each one's row (at most one, solved for the batch) read: `rf_in`'s
     /// `rr_near_child_fdef(n, g, _, body)` of each site read inside `rf_site`'s scan program, not a step of its own.
@@ -1635,15 +1958,13 @@ impl Source for NearestChild {
             return false;
         }
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        let (k, rows) = (reads.len(), &self.solved().rows);
+        let k = reads.len();
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
         for (i, &v) in values.iter().enumerate() {
             match self.row_of(v, &mut memo) {
                 Some(row) => {
                     found[i] = 1;
-                    for (o, &c) in out[i * k..(i + 1) * k].iter_mut().zip(reads) {
-                        *o = rows.get(row as u32, c);
-                    }
+                    self.row_at(row, reads, &mut out[i * k..(i + 1) * k]);
                 }
                 None => found[i] = 0,
             }
@@ -1651,9 +1972,19 @@ impl Source for NearestChild {
         true
     }
     fn value(&self, row: usize, column: usize) -> i64 {
+        if row >= LOOKED_UP {
+            return self.made_value(row, column, &mut crate::code_rule_dsl::facts::vtab::NO_MEMO);
+        }
         self.solved().rows.get(row as u32, column)
     }
     fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+        if row >= LOOKED_UP {
+            let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+            for (o, &c) in out.iter_mut().zip(columns) {
+                *o = self.made_value(row, c, &mut memo);
+            }
+            return;
+        }
         let rows = &self.solved().rows;
         for (o, &c) in out.iter_mut().zip(columns) {
             *o = rows.get(row as u32, c);

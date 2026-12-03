@@ -332,6 +332,25 @@ impl ColRead {
         Some((d.at(self.min_log, i).cast::<i64>(), left.min(u64::from(u32::MAX)) as u32))
     }
 
+    /// `run` of a column 4 bytes wide: where row `i`'s low 32 bits lie and the rows of its chunk from it on, each next
+    /// 4 bytes on. `None` for a column of another width, or a sealed chunk. A column with runs holds each value's low
+    /// bits alone: its writer writes values whose high bits are their rows' run's (`put` checks it a value; a writer
+    /// of a stretch, its runs').
+    ///
+    /// # Safety
+    /// Row `i` is reserved: its chunk is made.
+    #[inline]
+    pub unsafe fn run4(&self, i: u32) -> Option<(*mut u32, u32)> {
+        let (chunk, place) = chunk_of(i, self.min_log);
+        // SAFETY: the caller's; the directory is its relation's, which outlives the reader.
+        let d = unsafe { &*self.dir };
+        if self.width != 4 || d.sealed(chunk).is_some() {
+            return None;
+        }
+        let left = chunk_rows(chunk, self.min_log) - place as u64;
+        Some((d.at(self.min_log, i).cast::<u32>(), left.min(u64::from(u32::MAX)) as u32))
+    }
+
     /// Rows `lo..hi`' values in turn, as `get` reads each: a chunk's place found once, then its values where they
     /// lie, one after another (a column with runs reads each row's high bits, as `get` does).
     #[inline(always)]

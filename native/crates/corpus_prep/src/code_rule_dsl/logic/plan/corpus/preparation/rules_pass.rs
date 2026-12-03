@@ -172,7 +172,7 @@ impl RulesProgram {
             crate::code_rule_dsl::logic::native::setfix::forget_derived(db);
             for (name, columns) in bound {
                 let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
-                modules.bind(db, name, Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&columns))).map_err(|e| e.to_string())?;
+                modules.bind(db, name, Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&columns, rerail_blocks::order::Order::on(0, &[])))).map_err(|e| e.to_string())?;
             }
             read
         })

@@ -57,6 +57,8 @@ pub mod ids;
 pub const RELATION_READS: &str = "#include <ukl/reads/relation.h>\n";
 pub mod journal;
 pub mod kept;
+#[cfg(test)]
+mod kept_lab;
 pub mod ledger;
 pub mod located;
 pub mod node_id;

@@ -171,22 +171,26 @@ fn native_shards_match_the_original_batch_and_both_probe_directions() {
         &syntax::Projection::core(),
     )
     .unwrap();
-    // As the shards' rows leave their files' batches: located (decision 0724 §9).
-    let node = rerail_sessions::code_rule_dsl::sql_executor::documents::shards::located_column;
-    let reference = crate::code_rule_dsl::facts::vtab::leaving_chunk(reference, &node);
+    // The executor's documents are each a batch of their own, so their node cells leave them located (decision 0724
+    // §9); the original batch's are compared as they leave it too: located by its cells.
+    let cells = reference.iter().find_map(|(_, s)| s.cells()).expect("the batch's cells");
     for (name, source) in reference {
         let actual = e.inputs[&name].as_ref();
-        let tuples = |s: &dyn Source| {
+        // Its node columns, as the executor's families locate them (`shards::node_columns`: those it routes by their
+        // documents, and those the batch names, `syntax::source_node_columns`).
+        let bits = rerail_sessions::code_rule_dsl::sql_executor::documents::shards::node_columns(&name, source.as_ref());
+        let nodes: Vec<usize> = (0..64).filter(|c| bits >> c & 1 != 0).collect();
+        let tuples = |s: &dyn Source, located: bool| {
             (0..s.len())
                 .map(|r| {
                     (0..s.columns().len())
-                        .map(|c| s.value(r, c))
+                        .map(|c| if located && nodes.contains(&c) { cells.located(s.value(r, c)) } else { s.value(r, c) })
                         .collect::<Vec<_>>()
                 })
                 .collect::<BTreeSet<_>>()
         };
-        let expected = tuples(source.as_ref());
-        assert_eq!(tuples(actual), expected, "{name}");
+        let expected = tuples(source.as_ref(), true);
+        assert_eq!(tuples(actual, false), expected, "{name}");
         for c in 0..source.columns().len() {
             let values = expected.iter().map(|r| r[c]).collect::<BTreeSet<_>>();
             for v in values {

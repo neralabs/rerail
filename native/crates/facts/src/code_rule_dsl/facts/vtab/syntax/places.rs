@@ -229,6 +229,12 @@ impl Source for Places {
     fn columns(&self) -> Vec<String> {
         self.view.columns()
     }
+    /// The view's rows as they lie, then the spans' as theirs do.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut laid = self.view.laid();
+        laid.extend(&self.spans.laid());
+        laid
+    }
     fn len(&self) -> usize {
         self.view.len() + self.spans.len()
     }
@@ -426,6 +432,9 @@ impl Source for Places {
     }
     fn complete_rows(&self) -> bool {
         self.spans.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.spans.can_complete_rows()
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.spans.expect_lookups(column, keys);

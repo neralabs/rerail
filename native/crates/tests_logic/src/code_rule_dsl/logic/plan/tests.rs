@@ -384,6 +384,22 @@ fn renamed_head(p: &Version, to: &str) -> Arc<Version> {
     b.finish().unwrap().0
 }
 
+/// `p` with each body read of `from` read from `to` instead (an existence read's relation, `rr_any_…`, as preparation
+/// writes it, decision 0709 §1).
+fn renamed_reads(p: &Version, from: &str, to: &str) -> Arc<Version> {
+    struct Reads<'s>(&'s Version, &'s str, &'s str);
+    impl crate::code_rule_dsl::logic::program_image::Rewrite for Reads<'_> {
+        fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+            (self.0.rel_name(a.rel()) == self.1).then(|| (self.2.to_owned(), a.neg(), a.gated()))
+        }
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::derive(p);
+    for r in p.rules() {
+        b.rewrite(p, r, &mut Reads(p, from, to)).finish().unwrap();
+    }
+    b.finish().unwrap().0
+}
+
 /// T's `rdl.py sql` front over `v`: prune, demand (`.demand`'s magic sets, or the adornment of every derived relation
 /// for `.demand *`), prune.
 fn front_of(v: Arc<Version>) -> Arc<Version> {
@@ -3845,6 +3861,41 @@ fn kept_distributions_are_near_in_proportion_to_the_nodes() {
     assert!(!near_distributions(&[-2.0, 1.0], &[5.0, 1.0], scale, 1), "proven empty against present");
 }
 
+/// A `bound` directive holds back the literals of its relation that read one of its variables, not the others:
+/// `public_candidate`'s shape (the data layer's `internal_dead_code.rerail`) in small, two reads of `declarations`,
+/// the class's by its id `c` and the method's by its module. `.shape d bound id` holds the method's back until
+/// `decl_class` binds its `id`; the class's read, which has no `id`, is joined as it was. Held back too, the class's
+/// read waited for `dc`, which then crossed in before any read bound its `cn`.
+#[test]
+fn a_bound_directive_holds_back_only_the_reads_of_its_variables() {
+    let rule = ".decl h(o:number,c:number)\n.decl d(id:number,n:number,k:number,m:number)\n.decl dc(id:number,cn:number)\n\
+        .input h, d, dc\n.decl out(o:number,n:number,id:number)\n.output out\n\
+        out(o, n, id) :- h(o, c), d(c, cn, _, cm), d(id, n, 1, cm), dc(id, cn).\n.shape d bound id\n";
+    let p = parse_version(rule).unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: super::ShapeSource::of(&body::Placed::whole(p.clone())), docs_by_shift:false, analysis:Default::default(), stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()), ndv: Default::default(), docof:Default::default(), view_src:Default::default(), inputs:inputs.into(), derived:derived.iter().collect() };
+    // The run's sizes: `hierarchy`, `declarations`, `decl_class`.
+    for (rel, rows, ndv) in [("h", 29632.0, vec![12117.0, 12117.0]), ("d", 79694.0, vec![79694.0, 65192.0, 3.0, 2619.0]), ("dc", 37197.0, vec![32923.0, 7082.0])] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.iter().enumerate() {
+            model.ndv.insert((rel, c), *n);
+            model.stats.fan.insert((rel, c), rows / n);
+        }
+    }
+    model.stats.nodes = 300000.0;
+    // Led by `hierarchy`'s delta, as the stratum's seed is (6,601 rows).
+    model.stats.delta_rows.insert("h", 6601.0);
+    let _plans = KeepPlans::start();
+    let (order, _, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), Some(0)).unwrap();
+    // The body's literals: 0 h, 1 the class's d, 2 the method's d, 3 dc.
+    let at: Vec<usize> = order.iter().map(|s| s.at).filter(|&a| a <= 3).collect();
+    let pos = |l: usize| at.iter().position(|&a| a == l).unwrap();
+    assert!(pos(2) > pos(3), "the method's read waits for dc's id: {at:?}");
+    assert!(pos(1) < pos(3), "the class's read, which has no id, is not held back: {at:?}");
+    assert_eq!(at, vec![0, 1, 3, 2], "hierarchy, the class, its methods by decl_class, each method's row: {at:?}");
+}
+
 /// O-join-shape-directives: `pv__ins`'s shape at O125 in small. With `retparam` tiny, the planner crosses `pv` with
 /// it (no shared variable) before `posarg`; `.shape retparam bound f` holds it back until `cfn` binds `f`, in the rule
 /// as written. With `posarg` sized by no statistic of its own, the guard takes
@@ -3918,6 +3969,25 @@ fn a_join_shape_directive_holds_a_join_back_in_its_rule() {
         crate::code_rule_dsl::logic::profile::set(false);
         assert!(made.iter().any(|(t, x)| t.contains("no longer needed") && x.contains("pv after posarg")), "{made:?}");
         assert!(made.iter().any(|(t, x)| t.starts_with("join shape directives") && x.contains("retparam bound f")), "{made:?}");
+    }
+    // A relation read with wildcards is read from its existence read (`rr_any_retparam_0_1_2`, decision 0709 §1), and
+    // the directive, naming the relation as written, holds that read back too (Q607: it held nothing back).
+    {
+        const ANY: &str = "rr_any_retparam_0_1_2";
+        let any_sizes: Vec<(&str, f64, Vector<f64>)> = sizes.iter().map(|s| if s.0 == "retparam" { (ANY, s.1, s.2.clone()) } else { s.clone() }).collect();
+        let any_order = |text: &str| -> Vec<String> {
+            let p = renamed_reads(&parse_version(text).unwrap(), "retparam", ANY);
+            let model = model_for(&p, &any_sizes);
+            let _plans = KeepPlans::start();
+            let (order, _, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), None).unwrap();
+            order.iter().filter_map(|s| rel_at(&p, 0, s.at)).collect()
+        };
+        let free = any_order(rule);
+        assert!(at(&free, ANY) < at(&free, "cfn"), "without the directive the existence read crosses in early: {free:?}");
+        let o = any_order(&shaped);
+        assert!(at(&o, ANY) > at(&o, "cfn"), "the existence read waits for f: {o:?}");
+        let o = any_order(&format!("{rule}.shape retparam after cfn\n"));
+        assert!(at(&o, ANY) > at(&o, "cfn"), "{o:?}");
     }
     let after = order_of(&format!("{rule}.shape retparam after cfn\n"), &sizes, None, None);
     assert!(at(&after, "retparam") > at(&after, "cfn"), "{after:?}");
@@ -5116,7 +5186,7 @@ fn issued_ahead_child() {
     super::super::native::register(&db).unwrap();
     super::super::native::register_symbols(&db).unwrap();
     let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
-    let rows = |rel: &str, v: Vec<i64>| super::super::native::component::columns_source(vec![sql_col(rel, 0)], vec![Some(v.into_iter().collect::<Vector<i64>>())]);
+    let rows = |rel: &str, v: Vec<i64>| super::super::native::component::columns_source(vec![sql_col(rel, 0)], vec![Some(v.into_iter().collect::<Vector<i64>>())], rerail_blocks::order::Order::on(0, &[]));
     let mut stats = Stats::empty_of_lowered(&lowered).unwrap();
     // `b`'s 60,000 rows put `p`'s estimate past a component's (8 fixed costs of 136 µs, at 20 ns a row).
     for (rel, v) in [("b", (0..60_000).collect()), ("s", vec![1, 2, 3]), ("e", vec![])] {
@@ -5159,4 +5229,54 @@ fn heavy_values_counted_by_rows_are_those_of_each_value() {
         }).collect())
     }).collect();
     assert_eq!(table::heavy_batch(reqs), want);
+}
+
+/// The design "Planned Row Orders", step 4: a relation is stored in the order its writer's rows arrive in, and a reader
+/// in a later stratum that probes it by that order builds no index and puts no row in order: the producer's rows are
+/// read where they lie. `p(a,b) :- x(a,b), y(b)` is driven by `y`, so its rows arrive, and are stored, in order on
+/// `(b, a)`. A reader that probes it by another key (`a`) builds one index, and a second reader of that key, in
+/// another stratum, builds none: the index is kept. Each case against the run of the producer alone, which puts no
+/// row in order either: its inputs are loaded in order, and its rows written in the order they arrive.
+#[test]
+fn a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing() {
+    use crate::code_rule_dsl::logic::native::setfix;
+    let mut facts = String::new();
+    for i in 0..400 {
+        facts.push_str(&format!("x({}, {}).\ny({}).\n", i % 50, (i * 37) % 400, (i * 37) % 400));
+    }
+    for i in 0..20 {
+        facts.push_str(&format!("s({}).\n", i * 3));
+    }
+    let decls = ".decl x(a:number,b:number)\n.decl y(b:number)\n.decl s(a:number)\n.decl p(a:number,b:number)\np(a,b) :- x(a,b), y(b).\n";
+    // (rows put in order, indexes built: a relation's own orders, then each form built into a block) of a run of
+    // `rules` after the producer.
+    let run = |rules: &str, outputs: &str| -> (u64, [u64; 5]) {
+        let p = parse_version(&format!("{decls}{facts}{rules}.output {outputs}\n")).unwrap();
+        let _one = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let path = crate::code_rule_dsl::fixtures::temp();
+        let store = ContentStore::open(&path).unwrap();
+        let python = crate::code_rule_dsl::language::dialect_by_label("python").unwrap();
+        let lowered = lower::lowered(p, python, &mut |s| store.intern_atoms(s).map_err(|e| Error::Plan(e.to_string()))).unwrap();
+        let db = Connection::open(&path).unwrap();
+        super::super::native::register(&db).unwrap();
+        super::super::native::register_symbols(&db).unwrap();
+        let built = || {
+            let b = crate::code_rule_dsl::facts::rows::indexes_built();
+            [setfix::orders_counted().1, b[0], b[1], b[2], b[3]]
+        };
+        let (o0, b0) = (setfix::rows_ordered(), built());
+        run_atoms_native_over(&lowered, &db, "main", Stats::empty_of_lowered(&lowered).unwrap(), BTreeSet::new(), "program").unwrap();
+        let b1 = built();
+        (setfix::rows_ordered() - o0, std::array::from_fn(|i| b1[i] - b0[i]))
+    };
+    let indexes = |r: (u64, [u64; 5])| r.1.iter().sum::<u64>();
+    let alone = run("", "p");
+    let by_order = run(".decl r1(a:number,b:number)\nr1(a,b) :- s(b), p(a,b).\n", "p, r1");
+    let by_other = run(".decl r2(a:number,b:number)\nr2(a,b) :- s(a), p(a,b).\n", "p, r2");
+    let twice = run(".decl r2(a:number,b:number)\nr2(a,b) :- s(a), p(a,b).\n.decl r3(a:number,b:number)\nr3(a,b) :- r2(a,b), p(a,b), s(a).\n", "p, r2, r3");
+    eprintln!("ORDERS alone {alone:?} by_order {by_order:?} by_other {by_other:?} twice {twice:?}");
+    assert_eq!(alone.0, 0, "the producer alone: rows put in order");
+    assert_eq!((by_order.0 - alone.0, indexes(by_order) - indexes(alone)), (0, 0), "a reader of p's arrival order: rows put in order, indexes built");
+    assert_eq!(indexes(by_other) - indexes(alone), 1, "a reader of another key: one index built");
+    assert_eq!(indexes(twice) - indexes(alone), 1, "two readers of another key in two strata: one index built, kept");
 }

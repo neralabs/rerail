@@ -18,9 +18,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::*, fence};
 /// Apple Silicon's page: chunks of a page or more are page-aligned, so a part never written is never resident.
 pub const PAGE: usize = 16384;
 pub const MAGIC: u64 = u64::from_le_bytes(*b"RRBLOCK1");
-/// The layout a block's bytes are in. A block of another is not read (it is made again): 2, the key hash in 32-bit
-/// multiplies (`crate::mix`), so an index or map a block of 1 holds is placed by a hash no reader computes.
-pub const FORMAT: u32 = 2;
+/// The layout a block's bytes are in. A block of another is not read (it is made again): 3, its references 32-bit
+/// offsets and lengths (`RelSpan`, 8 bytes, 0686 flat 1), so a root of 2 (16-byte references) holds its fields where
+/// no reader reads them; 2, the key hash in 32-bit multiplies (`crate::mix`), so an index or map a block of 1 holds
+/// is placed by a hash no reader computes.
+pub const FORMAT: u32 = 3;
 pub const OPEN: u32 = 1;
 pub const FROZEN: u32 = 2;
 

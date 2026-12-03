@@ -71,6 +71,8 @@ const FRESH: u8 = if cfg!(test) { 0xa5 } else { 0 };
 /// What a writer writes a tape of (`Writer::begin_with`): a document of `source` in `lang`, of about `nodes` nodes,
 /// the producer's `tag`, in 16z where `z`, with each block's presence where `blocks`. `sha256`: the source's digest
 /// where its reader took it already (the observer's, as it read the file), so the writer takes none of its own.
+/// `g17`: format 17 holding what it names (AD-010), written from the writer's record of its nodes at `finish`, where
+/// given (then `z` is not).
 pub struct Document<'a> {
     pub lang: &'a Lang,
     pub source: &'a [u8],
@@ -79,12 +81,17 @@ pub struct Document<'a> {
     pub blocks: bool,
     pub nodes: usize,
     pub sha256: Option<[u8; 32]>,
+    /// Format 17 holding what it names (AD-011), else 16 or 16z (`z`).
+    pub g17: Option<super::g17::Holds>,
+    /// The language's named codes, a bit a code (`aux_index::named_codes`, the set its auxiliary index is built
+    /// with): what format 17's places count. `None`: the language's own (`Lang::named_codes`).
+    pub named: Option<&'a [u64]>,
 }
 
 impl<'a> Document<'a> {
     /// A document of no known hash.
     pub fn new(lang: &'a Lang, source: &'a [u8], tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
-        Document { lang, source, tag, z, blocks, nodes, sha256: None }
+        Document { lang, source, tag, z, blocks, nodes, sha256: None, g17: None, named: None }
     }
 }
 
@@ -98,6 +105,9 @@ pub struct Writer {
     presence_words: (usize, usize),
     keep_blocks: bool,
     z: bool,
+    /// Format 17 holding what it names (AD-011): the ops write each node into its group (`writer16::g17`), the tape
+    /// part at a cache line (`g17::aligned_room`), and `finish` lays its tail where it is.
+    g17: Option<super::g17::Holds>,
     /// The tape `finish` gave out: its buffer's address and the bytes of it written (its length before it was cut to
     /// the tape's), which `recycle` takes back as they are.
     given: (usize, usize),
@@ -129,7 +139,7 @@ impl Writer {
     pub fn new(lang: &Lang, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
         // (`Writers::take_for` takes the machine's writer between documents instead.)
         let mut w = Writer::empty();
-        w.begin(&Document { lang, source, tag, z, blocks, nodes, sha256: None }, terminators);
+        w.begin(&Document::new(lang, source, tag, z, blocks, nodes), terminators);
         w
     }
 
@@ -157,7 +167,7 @@ impl Writer {
 
     /// A writer of no document yet, its parts empty: `begin` starts each.
     pub fn empty() -> Self {
-        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, given: (0, 0), nodes: Default::default(), opened: Vec::new(), digest: None, rooms: None, region: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
+        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, g17: None, given: (0, 0), nodes: Default::default(), opened: Vec::new(), digest: None, rooms: None, region: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
     }
 
     /// A writer of no document yet whose tapes go to `rooms` where it is given them (decision 0353 step 4a): each
@@ -184,19 +194,20 @@ impl Writer {
     /// `begin`, the newline index written into its part by `lines` (`newlines::index_of`), in the part's own buffer: a
     /// producer that has the source's newlines (tier 1's bits) makes it with no scan of the source.
     pub fn begin_with(&mut self, doc: &Document<'_>, lines: impl FnOnce(&mut crate::Vector<u8>)) {
-        let &Document { lang, source, tag, z, blocks, nodes, sha256 } = doc;
+        let &Document { lang, source, tag, z, blocks, nodes, sha256, g17, named } = doc;
+        let z = z && g17.is_none();
+        self.g17 = g17;
+        // The named codes format 17's places count: the document's set, else its language's (`Lang::named_codes`).
+        let named = if g17.is_some_and(|h| h.places) { named.unwrap_or(lang.named_codes()) } else { &[] };
         let source_len = source.len() as u64;
         let wd = lang.widths;
         let cw = bytes_for(source_len);
         let mut index = std::mem::take(&mut self.parts[part::LINES as usize]);
         lines(&mut index);
         let lines = index;
-        // The source's digest: its reader's, else read with it as the newline index was: the document's one hash of
-        // its source.
-        self.digest = Some(match sha256 {
-            Some(sha256) => super::SourceDigest::taken(sha256, source),
-            None => super::SourceDigest::of(source),
-        });
+        // The source's digest where its reader took it; none taken here: a tape's index takes it where it is laid
+        // (`AuxFor::make`), and a parse whose tape has no index (a rule file's) never reads it.
+        self.digest = sha256.map(|sha256| super::SourceDigest::taken(sha256, source));
         self.nodes.clear();
         self.nodes.reserve(nodes);
         self.opened.clear();
@@ -214,7 +225,12 @@ impl Writer {
             per: lang.per,
             stride: stride_of(wd, cw) as u32,
             at: std::array::from_fn(|r| (Z * before(wd, r)) as u32),
-            flags: u32::from(blocks) | u32::from(z) << 1,
+            flags: u32::from(blocks)
+                | u32::from(z) << 1
+                | match g17 {
+                    Some(h) => ops::G17 | if h.places { ops::HOLDS_PLACES } else { 0 } | if h.lines { ops::HOLDS_LINES } else { 0 },
+                    None => 0,
+                },
             kw: kind_words as u32,
             fw: field_words as u32,
             tag: u32::from(tag),
@@ -235,6 +251,12 @@ impl Writer {
         let stride = state.stride as usize;
         let mut lens = [0u64; part::COUNT];
         (lens[part::KINDS as usize], lens[part::PRESENCE as usize], lens[part::LINES as usize]) = (kinds.len() as u64, words as u64, lines.len() as u64);
+        lens[part::NAMED17 as usize] = 8 * named.len() as u64;
+        // Format 17's parts for the hint's nodes (`writer16::rooms17`), and its tape's: its groups, codes, line groups,
+        // side lists' table and starts and a kept escape in eight nodes, the newline index, its presence and faults.
+        let r17 = g17.map(|h| ops::rooms17(nodes, h.lines, h.places, words, blocks));
+        let room17 = |k: u32| r17.map_or(0, |r| r.iter().find(|p| p.0 == k as usize).map_or(0, |p| p.1)) + 8;
+        let out17 = room17(part::OUT) + room17(part::CODES17) + room17(part::LINES17) + 8 * 8 * (nodes.div_ceil(1024) + 2) + nodes + lines.len() + 64 + super::presence::HEAD + room17(part::PRESENCE) + 4 * Z;
         if z {
             // 16z's payload follows its header's room; its seen pieces' buckets start empty.
             lens[part::OUT as usize] = w::HEAD16 as u64;
@@ -247,7 +269,7 @@ impl Writer {
             // 16: the tape is this part (R4): its blocks, then the tail's room at `finish` (the side lists' usual share,
             // their part starts, the newline index) and the presence's after it, so a tape within the hint is not
             // moved.
-            if z { w::HEAD16 as usize + ZBLOCK_MAX + 64 } else { w::HEAD16 as usize + count * stride + 8 + nodes / 2 + 16 * (count + 1) + lines.len() + 9 * 4 * count + 64 + 8 + 8 + super::presence::HEAD + words * (1 + if blocks { count } else { 0 }) },
+            if g17.is_some() { out17 } else if z { w::HEAD16 as usize + ZBLOCK_MAX + 64 } else { w::HEAD16 as usize + count * stride + 8 + nodes / 2 + 16 * (count + 1) + lines.len() + 9 * 4 * count + 64 + 8 + 8 + super::presence::HEAD + words * (1 + if blocks { count } else { 0 }) },
             count * TABLE as usize,
             2 * SIDE_AREA as usize,
             64,
@@ -265,21 +287,43 @@ impl Writer {
             if z { w::LZ_TABLES as usize + 8 } else { 8 },
             // The faults: room for a block's (each node may be one), as the first node's `reserve_final` asks.
             4 * Z + 8,
+            room17(part::CODES17),
+            room17(part::LINES17),
+            room17(part::MASKS17),
+            if g17.is_some() { (nodes / 8).max(64) * ops::KEPT as usize + 8 } else { 8 },
+            8 * named.len() + 8,
+            std::mem::size_of::<ops::Vars17>() + 8,
+            8,
         ];
         // The kinds' table and the newline index are their parts, made where they are computed.
         self.parts[part::KINDS as usize] = kinds;
         self.parts[part::LINES as usize] = lines;
         // The tape's part in a region of the writer's rooms, where it has them: its free bytes kept from the document
-        // before where they hold the hint, else a region of the hint's size (the one before given back).
+        // before where they hold the hint, else a region of the hint's size (the one before given back). Format 17's
+        // from a cache line (`line_up`).
+        let pad = if g17.is_some() { crate::reads::f17::LINE } else { 0 };
         if let Some(rooms) = &self.rooms
-            && self.region.as_mut().is_none_or(|r| r.free().len() < caps[part::OUT as usize])
+            && self.region.as_mut().is_none_or(|r| r.free().len() < caps[part::OUT as usize] + pad)
         {
             self.region = None;
-            self.region = rooms.region(caps[part::OUT as usize]);
+            self.region = rooms.region(caps[part::OUT as usize] + pad);
+        }
+        if g17.is_some()
+            && let Some(r) = self.region.as_mut()
+        {
+            line_up(r.as_mut());
         }
         #[cfg(test)]
         if let Some(r) = self.region.as_mut() {
             r.free().fill(FRESH);
+        }
+        // Format 17's tape part at a cache line, in its room where it has one (`out_in`): the one before's where it is
+        // at one and holds the hint.
+        if g17.is_some() && self.region.is_none() {
+            let out = &mut self.parts[part::OUT as usize];
+            if !(out.as_ptr() as usize).is_multiple_of(crate::reads::f17::LINE) || out.len() < caps[part::OUT as usize] {
+                *out = super::g17::aligned_room_in(caps[part::OUT as usize], out.room().cloned());
+            }
         }
         for (k, (buf, &cap)) in self.parts.iter_mut().zip(&caps).enumerate() {
             if k as u32 == part::OUT && self.region.is_some() {
@@ -298,6 +342,11 @@ impl Writer {
         // What the ops read before they write: the presence's words (each node's bits are or-ed in), and in 16z the
         // seen pieces' buckets (empty) and the LZ4 tables.
         self.parts[part::PRESENCE as usize][..words * (1 + if blocks { count + 1 } else { 0 })].fill(0);
+        // Format 17's named codes, and its variables (`writer16::Vars17`) zero.
+        for (k, word) in named.iter().enumerate() {
+            self.parts[part::NAMED17 as usize][8 * k..8 * k + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        self.parts[part::VARS17 as usize][..std::mem::size_of::<ops::Vars17>()].fill(0);
         if z {
             self.parts[part::SEEN as usize][..4 * buckets].fill(0xff);
             self.parts[part::LZ as usize][..w::LZ_TABLES as usize].fill(0);
@@ -347,7 +396,14 @@ impl Writer {
             part::SEEN => &mut state.seen,
             part::CKPT => &mut state.ckpt,
             part::LZ => &mut state.lz,
-            _ => &mut state.errors,
+            part::ERRORS => &mut state.errors,
+            part::CODES17 => &mut state.codes17,
+            part::LINES17 => &mut state.lines17,
+            part::MASKS17 => &mut state.masks17,
+            part::KEPT17 => &mut state.kept17,
+            part::NAMED17 => &mut state.named17,
+            part::VARS17 => &mut state.vars17,
+            _ => &mut state.ops17,
         }
     }
 
@@ -362,6 +418,8 @@ impl Writer {
         for k in 0..part::COUNT {
             let (at, len) = match region {
                 Some(r) if k as u32 == part::OUT => r,
+                // Format 17's ops' table, the CLIF ops' (`writer16::OPS17`): its own, no buffer's.
+                _ if k as u32 == part::OPS17 => (std::ptr::from_ref(&ops::OPS17) as i64, std::mem::size_of::<ops::Ops17>() + 8),
                 _ => (self.parts[k].as_ptr() as i64, self.parts[k].len()),
             };
             let cap = len.saturating_sub(8) as u64;
@@ -396,7 +454,14 @@ impl Writer {
             part::SEEN => &s.seen,
             part::CKPT => &s.ckpt,
             part::LZ => &s.lz,
-            _ => &s.errors,
+            part::ERRORS => &s.errors,
+            part::CODES17 => &s.codes17,
+            part::LINES17 => &s.lines17,
+            part::MASKS17 => &s.masks17,
+            part::KEPT17 => &s.kept17,
+            part::NAMED17 => &s.named17,
+            part::VARS17 => &s.vars17,
+            _ => &s.ops17,
         };
         p.len as usize
     }
@@ -417,10 +482,22 @@ impl Writer {
             // Grown as a vector grows (the writer's own working room): a region twice the size, its bytes moved
             // there, the one before given back; a refused region leaves the tape in a vector of the writer's own.
             let cap = (need + 8).max(2 * had);
-            let mut grown = self.rooms.as_ref().and_then(|rooms| rooms.region(cap));
+            let pad = if self.g17.is_some() { crate::reads::f17::LINE } else { 0 };
+            let mut grown = self.rooms.as_ref().and_then(|rooms| rooms.region(cap + pad));
             match grown.as_mut() {
-                // copy: growth
-                Some(new) => new.free()[..had].copy_from_slice(&old.free()[..had]),
+                Some(new) => {
+                    if self.g17.is_some() {
+                        line_up(new.as_mut());
+                    }
+                    // copy: growth
+                    new.free()[..had].copy_from_slice(&old.free()[..had]);
+                }
+                None if self.g17.is_some() => {
+                    let mut own = super::g17::aligned_room(cap);
+                    // copy: growth
+                    own[..had].copy_from_slice(old.free());
+                    self.parts[k as usize] = own;
+                }
                 None => {
                     let mut own = std::mem::take(&mut self.parts[k as usize]);
                     own.clear();
@@ -438,6 +515,18 @@ impl Writer {
             return;
         }
         let cap = (need + 8).max(2 * self.parts[k as usize].len());
+        if k == part::OUT && self.g17.is_some() {
+            // Format 17's tape part grown at a cache line (`g17::aligned_room_in`), in its room, its bytes moved there.
+            let mut grown = super::g17::aligned_room_in(cap, self.parts[k as usize].room().cloned());
+            let old = &self.parts[k as usize];
+            // copy: growth
+            grown[..old.len()].copy_from_slice(old);
+            #[cfg(test)]
+            grown[old.len()..].fill(FRESH);
+            self.parts[k as usize] = grown;
+            self.bind();
+            return;
+        }
         self.parts[k as usize].resize(cap, if k == part::OUT { FRESH } else { 0 });
         self.bind();
     }
@@ -489,6 +578,21 @@ impl Writer {
     /// and room for every block made final as `reserve_final` does. A part found full after it is the run's
     /// failure (`fail::FULL`), and the run goes again with more room.
     pub fn reserve_run(&mut self, nodes: usize, depth: usize) {
+        if let Some(h) = self.g17 {
+            // Format 17: the cursor's open frames, each node-indexed part to the run's last node, and a node's most
+            // kept escapes and fault each (`writer16::KEPT_NODE`), so no op of the run finds a part full.
+            self.reserve(part::OPEN, (depth + 1) * OPEN as usize);
+            let total = self.state.n as usize + nodes;
+            let words = 8 * (self.presence_words.0 + self.presence_words.1);
+            for (k, need) in ops::rooms17(total, h.lines, h.places, words, self.keep_blocks) {
+                self.reserve(k as u32, need);
+            }
+            let (kept, errors) = (self.len_of(part::KEPT17), self.len_of(part::ERRORS));
+            // And a retag's code escape a node (a compiled program retags as it goes).
+            self.reserve(part::KEPT17, kept + nodes * (ops::KEPT_NODE + ops::KEPT) as usize);
+            self.reserve(part::ERRORS, errors + 4 * nodes);
+            return;
+        }
         let count = nodes.div_ceil(Z).max(1);
         let stride = self.state.stride as usize;
         self.reserve(part::OPEN, (depth + 1) * OPEN as usize);
@@ -520,6 +624,9 @@ impl Writer {
     /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `place_kept`, `end_middle`
     /// and `finish`.
     pub fn make_blocks(&mut self, n: usize) -> Result<(), String> {
+        if self.g17.is_some() {
+            return Err("format 17 is not written from the middle".into());
+        }
         let desc = self.desc();
         // SAFETY: the parts' room is `reserve_run`'s; the state is the writer's own.
         match unsafe { ops::w_make_blocks(desc, n as u32) } {
@@ -671,6 +778,11 @@ impl Writer {
         (std::ptr::from_mut::<State>(&mut self.state).cast::<u8>(), &raw mut self.nodes)
     }
 
+    /// Whether the writer writes format 17 (its nodes given a window at a time, `window17`).
+    pub fn is_17(&self) -> bool {
+        self.g17.is_some()
+    }
+
     /// The nodes so far.
     pub fn len(&self) -> usize {
         self.state.n as usize
@@ -685,12 +797,93 @@ impl Writer {
 
     /// The next node opened, of `number`, at `start` (`w_open`): its index.
     pub fn open(&mut self, number: u32, start: u64) -> usize {
+        if self.g17.is_some() {
+            let i = self.room17();
+            let desc = self.desc();
+            // SAFETY: the state's parts lie in their buffers, each with the room the op can need, reserved above.
+            unsafe { ops::w_open(desc, number, start) };
+            self.nodes.push(number, u32::MAX, start as u32, 0);
+            self.opened.push(i as u32);
+            return i;
+        }
         let i = self.room_to_open();
         let desc = self.desc();
         // SAFETY: the state's parts lie in their buffers, each with the room the op can need, reserved above.
         call!(self, w_open(desc, number, start));
         self.nodes.push(number, u32::MAX, start as u32, 0);
         self.opened.push(i as u32);
+        i
+    }
+
+    /// Format 17's run of nodes (AD-011; `crate::Writer::pass`), each written once (`writer16::State::run17`): node
+    /// `j` numbered `numbers[j] - 1` (a window's numbers plus one), at `starts[j]`, its subtree `sizes[j]` nodes, all
+    /// in the run, closed at `ends[j]`; open after the run where `sizes[j]` is 0. The room every part can need for them
+    /// reserved at once, and the record of the nodes (`aux_index::Nodes`) laid a column at a time, eight nodes at once:
+    /// each number and start, and where a node's subtree is in the run, its subtree's end and its end (an open node's
+    /// at its `close`).
+    pub fn run17(&mut self, numbers: &[u32], starts: &[u32], sizes: &[u32], ends: &[u32]) {
+        use rerail_simd::prelude::*;
+        let h = self.g17.expect("a format 17 writer");
+        let nodes = numbers.len();
+        debug_assert!(starts.len() == nodes && sizes.len() == nodes && ends.len() == nodes);
+        let (i, open) = (self.state.n as usize, self.state.open_len as usize);
+        self.reserve(part::OPEN, (open + nodes + 1) * OPEN as usize);
+        let (kept, errors) = (self.len_of(part::KEPT17), self.len_of(part::ERRORS));
+        self.reserve(part::KEPT17, kept + nodes * ops::KEPT_NODE as usize);
+        self.reserve(part::ERRORS, errors + 4 * nodes);
+        let words = 8 * (self.presence_words.0 + self.presence_words.1);
+        for (k, need) in ops::rooms17((i + nodes).next_multiple_of(64) + 64, h.lines, h.places, words, self.keep_blocks) {
+            self.reserve(k as u32, need);
+        }
+        let r = &mut self.nodes;
+        debug_assert_eq!(r.len(), i, "the record holds every node before");
+        r.code.reserve(nodes);
+        r.end.reserve(nodes);
+        r.stop.reserve(nodes);
+        let (one, zero, none) = (u32x8::splat(1), u32x8::splat(0), u32x8::splat(u32::MAX));
+        let mut k = 0;
+        while k + 8 <= nodes {
+            let size = u32x8::from_slice(&sizes[k..k + 8]);
+            let at = u32x8::from_array(std::array::from_fn(|q| (i + k + q) as u32));
+            let open = size.simd_eq(zero);
+            r.code.extend_from_slice((u32x8::from_slice(&numbers[k..k + 8]) - one).as_array());
+            r.end.extend_from_slice(open.select(none, at + size).as_array());
+            r.stop.extend_from_slice(open.select(zero, u32x8::from_slice(&ends[k..k + 8])).as_array());
+            k += 8;
+        }
+        for q in k..nodes {
+            r.code.push(numbers[q] - 1);
+            let open = sizes[q] == 0;
+            r.end.push(if open { u32::MAX } else { (i + q) as u32 + sizes[q] });
+            r.stop.push(if open { 0 } else { ends[q] });
+        }
+        r.start.extend_from_slice(starts);
+        // The run's open nodes, closed by `close` after it.
+        self.opened.extend(sizes.iter().enumerate().filter(|&(_, &s)| s == 0).map(|(q, _)| (i + q) as u32));
+        // The ops take each number as it is: the window's less one, the record's column.
+        let run = ops::Run17 { numbers: self.nodes.code[i..].as_ptr(), starts: starts.as_ptr(), sizes: sizes.as_ptr(), ends: ends.as_ptr(), n: nodes as u32 };
+        let desc = self.desc();
+        // SAFETY: the state's parts lie in their buffers, each with the room the run's ops can need, reserved above;
+        // the run's columns hold its nodes.
+        unsafe { ops::w_run17(desc, &run) };
+    }
+
+    /// Format 17's room for the next node's `w_open` (or `w_leaf`): the open nodes' one more, a node's most kept
+    /// escapes and a fault, and at every 64th node the next 64 nodes' in the node-indexed parts. The node's index.
+    fn room17(&mut self) -> usize {
+        let (i, open) = (self.state.n as usize, self.state.open_len as usize);
+        self.reserve(part::OPEN, (open + 1) * OPEN as usize);
+        let (kept, errors) = (self.len_of(part::KEPT17), self.len_of(part::ERRORS));
+        self.reserve(part::KEPT17, kept + ops::KEPT_NODE as usize);
+        self.reserve(part::ERRORS, errors + 4);
+        if i.is_multiple_of(64)
+            && let Some(h) = self.g17
+        {
+            let words = 8 * (self.presence_words.0 + self.presence_words.1);
+            for (k, need) in ops::rooms17(i + 64, h.lines, h.places, words, self.keep_blocks) {
+                self.reserve(k as u32, need);
+            }
+        }
         i
     }
 
@@ -724,6 +917,18 @@ impl Writer {
 
     /// The innermost open node closed at `end` (`w_close`).
     pub fn close(&mut self, end: u64) {
+        if self.g17.is_some() {
+            let kept = self.len_of(part::KEPT17);
+            self.reserve(part::KEPT17, kept + ops::KEPT_CLOSE as usize);
+            let desc = self.desc();
+            // SAFETY: as `open`'s.
+            unsafe { ops::w_close(desc, end) };
+            if let Some(i) = self.opened.pop() {
+                self.nodes.end[i as usize] = self.state.n;
+                self.nodes.stop[i as usize] = end as u32;
+            }
+            return;
+        }
         // A close makes the closing node's block final only once a later block has begun.
         let open = self.state.open_len as usize;
         if open > 0 {
@@ -745,6 +950,14 @@ impl Writer {
 
     /// A closed node with no children.
     pub fn leaf(&mut self, number: u32, start: u64, end: u64) -> usize {
+        if self.g17.is_some() {
+            let i = self.room17();
+            let desc = self.desc();
+            // SAFETY: as `open`'s.
+            unsafe { ops::w_leaf(desc, number, start, end) };
+            self.nodes.push(number, i as u32 + 1, start as u32, end as u32);
+            return i;
+        }
         // A leaf's close makes no block final (`w_leaf`): the room is its open's.
         let i = self.room_to_open();
         let desc = self.desc();
@@ -756,6 +969,9 @@ impl Writer {
 
     /// The nodes so far final but for the open ones (`w_commit`): no edit reaches before them (decision 0434 §2).
     pub fn commit(&mut self) {
+        if self.g17.is_some() {
+            return;
+        }
         let blocks = (self.state.n as usize / Z).saturating_sub(self.state.frontier as usize / Z);
         self.reserve_final(blocks);
         let desc = self.desc();
@@ -765,9 +981,18 @@ impl Writer {
 
     /// Node `i`'s number made `number` (`w_retag`): an edit of a node not yet final.
     pub fn retag(&mut self, i: usize, number: u32) {
-        let desc = self.desc();
-        // SAFETY: as `open`'s; a code's entry takes no room past its list's.
-        call!(self, w_retag(desc, i as u32, number));
+        if self.g17.is_some() {
+            // A code's escape kept (its finish's room for the families made again is `finish_17`'s).
+            let kept = self.len_of(part::KEPT17);
+            self.reserve(part::KEPT17, kept + ops::KEPT as usize);
+            let desc = self.desc();
+            // SAFETY: as `open`'s.
+            unsafe { ops::w_retag(desc, i as u32, number) };
+        } else {
+            let desc = self.desc();
+            // SAFETY: as `open`'s; a code's entry takes no room past its list's.
+            call!(self, w_retag(desc, i as u32, number));
+        }
         if let Some(c) = self.nodes.code.get_mut(i) {
             *c = number;
         }
@@ -775,9 +1000,18 @@ impl Writer {
 
     /// Node `i`'s start made `start` (`w_set_start`): an edit of a node not yet final.
     pub fn set_start(&mut self, i: usize, start: u64) {
-        let desc = self.desc();
-        // SAFETY: as `open`'s.
-        call!(self, w_set_start(desc, i as u32, start));
+        if self.g17.is_some() {
+            // Its gap, the next node's, and both nodes' lines escaped at most.
+            let kept = self.len_of(part::KEPT17);
+            self.reserve(part::KEPT17, kept + 4 * ops::KEPT as usize);
+            let desc = self.desc();
+            // SAFETY: as `open`'s.
+            unsafe { ops::w_set_start(desc, i as u32, start) };
+        } else {
+            let desc = self.desc();
+            // SAFETY: as `open`'s.
+            call!(self, w_set_start(desc, i as u32, start));
+        }
         if let Some(s) = self.nodes.start.get_mut(i) {
             *s = start as u32;
         }
@@ -799,6 +1033,9 @@ impl Writer {
     /// region (decision 0353 row 17), it is laid after its presence before the region gives the room out, so the tape, its presence and its index are
     /// one room, never written after it is given; in the tape's own bytes, by `Written::lay_aux`.
     pub fn finish_laid(&mut self, lay: Option<super::LayAux<'_>>) -> Result<Finished, String> {
+        if self.g17.is_some() {
+            return self.finish_17(lay);
+        }
         self.finish_ops()?;
         // The nodes as the ops had them, where every node was given through them (what the index is laid from), and
         // the source's digest the writer took.
@@ -825,7 +1062,7 @@ impl Writer {
                 let lent: std::sync::Arc<dyn crate::home::Room> = std::sync::Arc::new(Lent(at_tape, len));
                 let built = {
                     let tape = self.written(crate::home::Home::Placed(lent.clone()))?;
-                    Some(lay(&tape, record, digest.as_ref())?)
+                    Some(lay(tape.tag(), record, digest.as_ref())?)
                 };
                 if std::sync::Arc::strong_count(&lent) != 1 {
                     return Err("a tape lent to its index's maker was kept".into());
@@ -863,7 +1100,7 @@ impl Writer {
         let mut f = finished(out, &low[part::PRESENCE as usize], &mut high[0][..faults], self.presence_words, blocks, self.z)?;
         let aux = match (aux, lay) {
             (Some(bytes), _) => Some(bytes),
-            (None, Some(lay)) => Some(lay(&f.tape, nodes.as_ref().ok_or("a tape without the record of its nodes, for its index")?, digest.as_ref())?),
+            (None, Some(lay)) => Some(lay(f.tape.tag(), nodes.as_ref().ok_or("a tape without the record of its nodes, for its index")?, digest.as_ref())?),
             (None, None) => None,
         };
         if let Some(bytes) = aux {
@@ -872,6 +1109,76 @@ impl Writer {
         f.nodes = nodes;
         f.digest = digest;
         Ok(f)
+    }
+
+    /// Format 17's `finish` (AD-011): the ops lay its tail after its groups where they lie (`writer16::g17`), its
+    /// presence and faults go after it, and its auxiliary index after them where `lay` builds one (from the record of
+    /// its nodes, decision 0703): its home is the tape part, at a cache line, given out as written.
+    fn finish_17(&mut self, lay: Option<super::LayAux<'_>>) -> Result<Finished, String> {
+        let n = self.state.n as usize;
+        let whole = self.nodes.len() == n && self.opened.is_empty();
+        let nodes = whole.then(|| std::mem::take(&mut self.nodes));
+        let digest = self.digest.take();
+        let fail = |s: &State| format!("the writer's ops failed: {:#x} at node {}", s.bad, s.bad_node as i32);
+        if self.state.bad != 0 {
+            return Err(fail(&self.state));
+        }
+        // The tail's room (`tail17`), every node's family made again by a retag's escapes included, then the
+        // presence's and the faults'.
+        let (kw, fw) = self.presence_words;
+        let count = 1 + if self.keep_blocks { n.div_ceil(Z) } else { 0 };
+        let faults = self.len_of(part::ERRORS);
+        let desc = self.desc();
+        // SAFETY: the writer's state.
+        let (tail, again) = unsafe { (ops::w_tail17(desc) as usize, ops::w_again17(desc)) };
+        // Where a retag made a node's namedness another, every node's step and place made again: two escapes each.
+        let again = if again { 2 * n * ops::KEPT as usize } else { 0 };
+        let kept = self.len_of(part::KEPT17);
+        self.reserve(part::KEPT17, kept + again);
+        let tail = tail + again;
+        self.reserve(part::OUT, tail + 8 + super::presence::HEAD + 8 * (kw + fw) * count + 4 * n + 8);
+        let desc = self.desc();
+        // SAFETY: the room each part can need, reserved.
+        if unsafe { ops::w_finish_tail(desc) } != 0 {
+            return Err(fail(&self.state));
+        }
+        let end = self.len_of(part::OUT);
+        let faults = faults.max(self.len_of(part::ERRORS));
+        let (low, high) = self.parts.split_at_mut(part::ERRORS as usize);
+        let (out, presence) = low.split_at_mut(part::PRESENCE as usize);
+        // The tape where it lies: its region's, or its part's.
+        let tape: &mut [u8] = match self.region.as_mut() {
+            Some(r) => r.free(),
+            None => &mut out[part::OUT as usize][..],
+        };
+        let mut home = lay_presence(tape, end, &presence[0][..], self.presence_words, self.keep_blocks.then_some(n.div_ceil(Z)), &mut high[0][..faults]);
+        if let Some(lay) = lay {
+            let record = nodes.as_ref().ok_or("a format 17 tape without the record of its nodes, for its index")?;
+            let bytes = lay(self.state.tag as u8, record, digest.as_ref())?;
+            crate::aux_index::AuxIndex::read(&bytes)?;
+            let at = super::presence::aux_at(super::presence::at(end), home);
+            self.reserve(part::OUT, at + bytes.len());
+            let out: &mut [u8] = match self.region.as_mut() {
+                Some(r) => r.free(),
+                None => &mut self.parts[part::OUT as usize][..],
+            };
+            out[home..at].fill(0);
+            // copy: derived (the index built from the record, written once into the tape's home, as `lay_aux` does)
+            out[at..at + bytes.len()].copy_from_slice(&bytes);
+            home = at + bytes.len();
+        }
+        // In a region: given out there, where its readers read it (decision 0353 step 4a, row 17).
+        if let Some(region) = self.region.as_mut() {
+            let room = region.give(home);
+            self.given = (0, 0);
+            let tape = Written::F17(super::g17::Tape17::from_home(crate::home::Home::Placed(room))?);
+            return Ok(Finished { tape, nodes, digest });
+        }
+        let mut out = std::mem::take(&mut self.parts[part::OUT as usize]);
+        self.given = (out.as_ptr() as usize, out.len());
+        out.truncate(home);
+        let tape = Written::F17(super::g17::Tape17::from_home(out)?);
+        Ok(Finished { tape, nodes, digest })
     }
 
     /// The tape in `home`, in the writer's format (16 or 16z).
@@ -890,6 +1197,9 @@ impl Writer {
     /// `finish_by_phases`, 16z's LZ4 blocks by `encode` where given (a device's encoder: `lz4_greedy`), else the
     /// writer's own.
     pub fn finish_by_phases_with(&mut self, order: crate::phases::Order<'_>, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Finished, String> {
+        if self.g17.is_some() {
+            return Err("format 17 is not finished by phases".into());
+        }
         use crate::phases::{each, prefix};
         let why = |r: u32| format!("the writer's ops failed: {r:#x}");
         let count = (self.state.n as usize).div_ceil(Z);
@@ -1151,6 +1461,15 @@ impl crate::home::Room for Lent {
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+/// Region `r`'s free bytes started at a cache line, as format 17's tape part is (`Writer::begin_with`): the bytes
+/// before the line given out unwritten, and dropped.
+fn line_up(r: &mut dyn crate::home::Region) {
+    let pad = r.free().as_ptr().align_offset(crate::reads::f17::LINE);
+    if pad != 0 && pad <= r.free().len() {
+        drop(r.give(pad));
     }
 }
 
@@ -1507,7 +1826,17 @@ mod layout {
             (d::part::SEEN, c::part::SEEN),
             (d::part::CKPT, c::part::CKPT),
             (d::part::LZ, c::part::LZ),
+            (d::part::ERRORS, c::part::ERRORS),
+            (d::part::CODES17, c::part::CODES17),
+            (d::part::LINES17, c::part::LINES17),
+            (d::part::MASKS17, c::part::MASKS17),
+            (d::part::KEPT17, c::part::KEPT17),
+            (d::part::NAMED17, c::part::NAMED17),
+            (d::part::VARS17, c::part::VARS17),
+            (d::part::OPS17, c::part::OPS17),
         ];
+        assert_eq!(c::OPS17.len() * 8, size_of::<d::Ops17>(), "a C op a name");
+        assert_eq!(c::G17, d::G17);
         for (a, b) in parts {
             assert_eq!(a, b as usize);
         }

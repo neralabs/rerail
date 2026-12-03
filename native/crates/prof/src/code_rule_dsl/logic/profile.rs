@@ -3341,9 +3341,18 @@ pub mod tests {
         let can_rise = mark == 0 || now + (256 << 20) > mark + (32 << 20);
         {
             let _s = span(|| "sampler probe: a big allocation".into());
-            // Touched pages, held for several sampling periods.
+            // Touched pages, held until a sample saw them (at most 10 s): the sampler's pause grows with a slow
+            // sample's time (19 times it), so a fixed 120 ms hold on a loaded machine was slept through, and under
+            // Relax one of 3 s too.
             let big = std::hint::black_box(vec![7u8; 256 << 20]);
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            let t = std::time::Instant::now();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let seen = memory::SAMPLED.lock().unwrap().rise.iter().any(|(p, (r, _))| p.ends_with("sampler probe: a big allocation") && *r > 0);
+                if seen || !can_rise || t.elapsed() > std::time::Duration::from_secs(10) {
+                    break;
+                }
+            }
             drop(big);
         }
         let s = memory::SAMPLED.lock().unwrap();
@@ -3356,7 +3365,7 @@ pub mod tests {
             return;
         }
         let charged: Vec<&String> = s.rise.iter().filter(|(p, (r, _))| p.ends_with("sampler probe: a big allocation") && *r > 0).map(|(p, _)| p).collect();
-        assert!(!charged.is_empty(), "the rise is charged to the open span: {:?}", s.rise.keys().collect::<Vec<_>>());
+        assert!(!charged.is_empty(), "the rise is charged to the open span: {:?}; footprint and mark before {now} {mark}, after {:?}", s.rise.iter().filter(|(p, _)| p.contains("sampler probe")).collect::<Vec<_>>(), memory::footprint());
         drop(s);
         set(false);
     }

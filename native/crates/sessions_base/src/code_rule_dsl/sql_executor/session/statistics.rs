@@ -10,6 +10,10 @@ pub struct Statistics {
 }
 pub struct Rows(Vec<(String, i64)>);
 impl Source for Rows {
+    /// Its tables' counts as given, stated in order on the count, a run where one falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::stated(self.0.len() as u32, rerail_blocks::order::Order::on(1, &[]), &|r, c| self.value(r as usize, c))
+    }
     fn columns(&self) -> Vec<String> {
         vec!["tbl".into(), "rows".into()]
     }

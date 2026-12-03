@@ -997,6 +997,8 @@ impl RelationW for Relation {
             let (offs_at, rows_at) = if let Some(d) = reused {
                 let d = &self.indexes.as_slice()[d];
                 let (o, r) = (block.offset_of(d.offs.as_ptr()), block.offset_of(d.rows.as_ptr()));
+                // A room given back, which a device's work may still read or write: gated on it (decision 0751).
+                block.ledger().cpu_write(o, ob);
                 block.zero_where_used(o, ob, false);
                 (o, r)
             } else if self.flags.load(Acquire) & REWRITTEN != 0 {
@@ -1029,6 +1031,10 @@ impl RelationW for Relation {
             };
             let (offs, rows): (*mut u32, *mut u32) = (block.ptr(offs_at), block.ptr(rows_at));
             let ix = std::ptr::from_ref(&self.indexes.as_slice()[i]).cast_mut();
+            // The host's change to the block (decision 0751 §3): its directory's entry and count, admitted against the
+            // device's work queued on them.
+            block.ledger().cpu_write(block.offset_of(ix), std::mem::size_of_val(&*ix));
+            block.ledger().cpu_write(block.offset_of(&self.nindex), 4);
             (*ix).ncols = 0;
             (*ix).ordered = 0;
             (*ix).from = 0;

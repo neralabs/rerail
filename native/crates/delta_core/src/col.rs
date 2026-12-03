@@ -273,7 +273,13 @@ fn contiguous(at: &[u32]) -> Option<u32> {
 /// not multiplied a value, two words read a value as `rd` reads them.
 #[inline(always)]
 fn unpack(words: &[u64], lo: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
-    let mut bit = lo * bits as usize;
+    unpack_bits(words, lo * bits as usize, bits, mask, base, out);
+}
+
+/// `unpack` from bit `bit` on.
+#[inline]
+fn unpack_bits(words: &[u64], bit: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+    let mut bit = bit;
     for o in out.iter_mut() {
         let (w, sh) = (bit >> 6, (bit & 63) as u32);
         debug_assert!(w + 1 < words.len());
@@ -630,9 +636,50 @@ impl Dec<'_> {
                     (i, k) = (end, k + 1);
                 }
             }
-            GROUPS => out.iter_mut().enumerate().for_each(|(j, o)| *o = self.grp(lo + j)),
-            DICT => out.iter_mut().enumerate().for_each(|(j, o)| *o = self.dct(lo + j)),
-            _ => out.iter_mut().enumerate().for_each(|(j, o)| *o = self.on_line(lo + j)),
+            // A group at a time: its minimum and entry read once, its residuals unpacked at its width.
+            GROUPS => {
+                let mut i = 0;
+                while i < out.len() {
+                    let at = lo + i;
+                    let k = at >> GROUP_LOG;
+                    let end = ((k + 1) << GROUP_LOG).min(lo + out.len()) - lo;
+                    let min = rd_bit(self.runs, k * self.bits as usize, self.mask);
+                    let e = rd_bit(self.runs, self.entries + k * self.rbits as usize, self.rmask);
+                    let w = (e & ((1 << WIDTH_BITS) - 1)) as u32;
+                    let base = self.base.wrapping_add(min as i64);
+                    let o = &mut out[i..end];
+                    if w == 0 {
+                        o.fill(base);
+                    } else {
+                        unpack_bits(self.data, (e >> WIDTH_BITS) as usize + (at & (GROUP - 1)) * w as usize, w, mask_of(w), base, o);
+                    }
+                    i = end;
+                }
+            }
+            // The indices unpacked, then each the distinct value it names.
+            DICT => {
+                unpack(self.data, lo, self.rbits, self.rmask, 0, out);
+                for o in out.iter_mut() {
+                    *o = self.base.wrapping_add(rd(self.runs, *o as usize, self.bits, self.mask) as i64);
+                }
+            }
+            // The residuals unpacked, then the line added: in 64 bits where the last position's fits there.
+            _ => {
+                let end = (lo + out.len()) as i128 * self.slope as i128;
+                if end.abs() >= 1 << 62 {
+                    out.iter_mut().enumerate().for_each(|(j, o)| *o = self.on_line(lo + j));
+                    return;
+                }
+                let add = self.base.wrapping_add(self.rmin);
+                if self.bits == 0 {
+                    out.fill(0);
+                } else {
+                    unpack(self.data, lo, self.bits, self.mask, 0, out);
+                }
+                for (j, o) in out.iter_mut().enumerate() {
+                    *o = o.wrapping_add(add).wrapping_add(((lo + j) as i64 * self.slope) >> 16);
+                }
+            }
         }
     }
 

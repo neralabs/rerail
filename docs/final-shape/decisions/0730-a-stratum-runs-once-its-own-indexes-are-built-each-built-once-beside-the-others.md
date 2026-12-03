@@ -66,7 +66,7 @@ now built as items (4.1 s, against 7.9 s of the device's index waves). The plann
 ### The strata's time, on an idle host
 
 The strata's summed time (each from its start to its end) rose from 64.8 s to 87.7 s in the runs above. That was the
-host's load, not the strata: the M1 Max runs other checkouts' commands, at loads of 8 to 28. On an idle host (spark1, load
+host's load, not the strata: the M1 Max runs other checkouts' commands, at loads of 8 to 28. On an idle host (a GB10, load
 under 5; `RERAIL_STRATA_TRACE`'s new columns, `MemberTime`):
 
 | | before 0730 | 0730 | 0730, waves flushed as their groups park |

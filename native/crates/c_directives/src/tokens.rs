@@ -64,7 +64,7 @@ pub fn interpreted(src: &[u8], cpp: bool) -> Option<Vec<Tok>> {
     let (program, lang) = lowered(cpp).ok()?;
     let run = program.block_programs[0].run(src);
     let nodes = rerail_compiler::stream::run(program, src, &run).ok()?;
-    let tape = crate::written(rerail_compiler::stream::image16(&nodes, &program.readings.extras, lang, crate::TERMINATORS, crate::TAG, src).ok()?)?;
+    let tape = rerail_compiler::stream::image16(&nodes, &program.readings.extras, lang, crate::TERMINATORS, crate::TAG, crate::format(), src).ok()?;
     read(&crate::Nodes::of(&tape, lang).ok()?, src).ok()
 }
 

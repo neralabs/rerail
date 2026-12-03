@@ -46,6 +46,9 @@ struct Held {
     /// The rows the store kept for it (decision 0117 on a run that answers requests in its waves): read by owner, in
     /// place, beside this run's rows, until the kept inputs are patched at the waves' end (`install`).
     base: Option<Base>,
+    /// Its ranges of ids known in an order, each `(lo, hi, cols)`, ascending: a chunk's relation's recorded runs where
+    /// its segment landed (AD-008), which a load's rows keep (`rows_of`).
+    runs: Vec<(u32, u32, Vec<usize>)>,
 }
 
 impl Base {
@@ -74,7 +77,7 @@ pub struct Base {
 
 impl Held {
     fn new(width: usize) -> Self {
-        Held { rows: Rows::living(width, Life::Kept), dead: rerail_blocks::vector::Vector::new(), set: HashTable::new(), types: None, source: None, unset: Vector::new(), at: None, unset_docs: Default::default(), released: false, shape: None, base: None }
+        Held { rows: Rows::living(width, Life::Kept), dead: rerail_blocks::vector::Vector::new(), set: HashTable::new(), types: None, source: None, unset: Vector::new(), at: None, unset_docs: Default::default(), released: false, shape: None, base: None, runs: Vec::new() }
     }
 
     fn width(&self) -> usize {
@@ -248,6 +251,13 @@ impl Exports {
                 r.each_run(0, n as u32, |p, lo, hi, _| whole &= lo == 0 && hi == p.len());
                 if whole {
                     r.each_run(0, n as u32, |p, _, _, _| held.rows.append_segment(p));
+                    // The relation's runs where its rows landed, on the columns the export keeps (AD-008).
+                    for (a, b, cols) in crate::code_rule_dsl::logic::native::component::held_runs(rows) {
+                        let cols: Vec<usize> = cols.into_iter().take_while(|&c| c < width).collect();
+                        if !cols.is_empty() && a < b {
+                            held.runs.push((start + a, start + b, cols));
+                        }
+                    }
                     let own = own.filter(|(at, _)| *at < width);
                     if let Some((at, _)) = own
                         && held.at.is_some_and(|a| a != at)
@@ -492,7 +502,7 @@ impl Exports {
             }
             _ => vec![Some(Vector::new()); width],
         };
-        crate::code_rule_dsl::logic::native::component::columns_source(names, values)
+        crate::code_rule_dsl::logic::native::component::columns_source(names, values, rerail_blocks::order::Order::on(0, &[]))
     }
 
     /// Export `rel`'s kept rows, read beside this run's until the kept inputs are patched (`Base`).
@@ -529,29 +539,76 @@ impl Exports {
 
     /// Export `rel`'s rows held so far whose column `at` is a node of one of `documents` (`memo::document_of`):
     /// a load's new documents' rows, for the cone of requests that asked for them.
-    pub fn rows_of(&self, rel: &str, width: usize, at: usize, documents: &std::collections::HashSet<i64>) -> Vec<Vector<i64>> {
-        let mut out = Vec::new();
+    pub fn rows_of(&self, rel: &str, width: usize, at: usize, documents: &std::collections::HashSet<i64>) -> crate::code_rule_dsl::logic::native::component::Given {
+        use crate::code_rule_dsl::logic::native::component::Given;
+        let mut out = Given::default();
         if at < width {
-            self.visit(rel, width, |row| {
-                if documents.contains(&super::memo::document_of(row[at])) {
-                    out.push(Vector::from(row));
+            match self.rels.get(rel) {
+                // Read by id where they lie, each row with the run its chunk's relation recorded it in (AD-008): the
+                // rows it keeps of a run keep its order.
+                Some(held) if held.source.is_none() && held.width() >= width => {
+                    let mut cells = vec![0i64; width];
+                    let mut cur: Vec<Vector<i64>> = Vec::new();
+                    let mut cur_run: Option<usize> = None;
+                    let mut r = 0usize;
+                    let flush = |out: &mut Given, cur: &mut Vec<Vector<i64>>, run: Option<usize>| {
+                        if !cur.is_empty() {
+                            let rows = std::mem::take(cur);
+                            out.append(match run { Some(k) => Given::in_order(rows, held.runs[k].2.clone()), None => Given::new(rows) });
+                        }
+                    };
+                    held.rows.each_run(0, held.len() as u32, |part, lo, hi, first| {
+                        for (i, id) in (lo..hi).zip(first..) {
+                            if held.is_dead(id) {
+                                continue;
+                            }
+                            for (c, v) in cells.iter_mut().enumerate() {
+                                *v = part.get(i, c);
+                            }
+                            if !documents.contains(&super::memo::document_of(cells[at])) {
+                                continue;
+                            }
+                            while r < held.runs.len() && held.runs[r].1 <= id {
+                                r += 1;
+                            }
+                            let run = (r < held.runs.len() && held.runs[r].0 <= id).then_some(r);
+                            if run != cur_run {
+                                flush(&mut out, &mut cur, cur_run);
+                                cur_run = run;
+                            }
+                            cur.push(Vector::from(&cells[..]));
+                        }
+                    });
+                    flush(&mut out, &mut cur, cur_run);
                 }
-            });
-            // The documents' kept rows (`Base`), read by their ranges: each that a row of this run's is not.
+                _ => {
+                    let mut rows = Vec::new();
+                    self.visit(rel, width, |row| {
+                        if documents.contains(&super::memo::document_of(row[at])) {
+                            rows.push(Vector::from(row));
+                        }
+                    });
+                    out.append(Given::new(rows));
+                }
+            }
+            // The documents' kept rows (`Base`), read by their ranges: each that a row of this run's is not. In no
+            // order known.
             if let Some(held) = self.rels.get(rel).filter(|h| h.source.is_none())
                 && let Some(base) = held.base.as_ref().filter(|b| b.at == at)
             {
                 let own = held.owners(at);
                 let mut docs: Vec<i64> = documents.iter().copied().filter(|d| !base.gone.contains(d) && base.ranges.contains_key(d)).collect();
                 docs.sort_unstable_by_key(|d| base.ranges[d].0);
+                let mut rows = Vec::new();
                 for d in docs {
                     let check = own.contains(&d);
                     base.each_row_of(d, width, &mut |row| {
                         if !(check && held.holds(row)) {
-                            out.push(Vector::from(row));
+                            rows.push(Vector::from(row));
                         }
                     });
                 }
+                out.append(Given::new(rows));
             }
         }
         out
@@ -622,7 +679,7 @@ impl Exports {
         held.unset_docs.clear();
         let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
         let source = if n == 0 || rows.width() != width {
-            crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(rerail_blocks::vector::Vector::new()); width])
+            crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]))
         } else {
             let types = held.types.clone().unwrap_or_else(|| vec![b'i'; width]);
             crate::code_rule_dsl::logic::native::component::InRel::held(rows, n, types, dead).source(names)
@@ -663,7 +720,7 @@ pub mod tests {
     fn an_export_keeps_each_row_once_across_chunks() {
         let chunk = |rows: Vector<[i64; 2]>| {
             let names = vec!["c0".to_owned(), "c1".to_owned()];
-            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect())
+            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]))
         };
         let mut exports = Exports::default();
         assert_eq!(exports.add("e", 2, chunk(rerail_blocks::vector![[1, 2], [3, 4], [1, 2]]).as_ref()), 2);
@@ -689,7 +746,7 @@ pub mod tests {
         // Rows [3, 4] (given by `a` too), [5, 6], and [9, 9], dead in its relation.
         let b = InRel::held(Rows::frozen(2, rerail_blocks::vector![3, 4, 5, 6, 9, 9], 3), 3, vec![b'i', b'i'], dead).source(names());
         // Not an engine relation: its new row is written ([11, 12]); [5, 6], given already, is not written at all.
-        let c = crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector![5, 11]), Some(rerail_blocks::vector![6, 12])]);
+        let c = crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector![5, 11]), Some(rerail_blocks::vector![6, 12])], rerail_blocks::order::Order::on(0, &[]));
         let mut exports = Exports::default();
         assert_eq!(exports.add("e", 2, a.as_ref()), 3);
         assert_eq!(exports.add("e", 2, b.as_ref()), 1);
@@ -714,7 +771,7 @@ pub mod tests {
     fn a_documents_own_rows_are_appended_unchecked_and_still_kept_once() {
         let chunk = |rows: Vector<[i64; 2]>| {
             let names = vec!["c0".to_owned(), "c1".to_owned()];
-            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect())
+            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]))
         };
         let node = |doc: i64, i: i64| (doc << 32) | i;
         let mut exports = Exports::default();
@@ -734,11 +791,37 @@ pub mod tests {
         assert_eq!(rows, vec![(node(1, 0), 7), (node(1, 1), 8), (node(1, 2), 8), (node(2, 0), 9), (node(3, 0), 1), (node(4, 0), 3)]);
     }
 
+    /// AD-008: a chunk's relation recorded in an order keeps it in the export: its segment's ids are a run in that
+    /// order, and a load's rows of some documents (`rows_of`) come as the runs they fall in, each in its order, the
+    /// rows of a source with none in no order.
+    #[test]
+    fn a_loads_rows_keep_the_order_their_chunks_relations_lie_in() {
+        use crate::code_rule_dsl::logic::native::component::InRel;
+        let names = || vec!["c0".to_owned(), "c1".to_owned()];
+        let node = |doc: i64, i: i64| (doc << 32) | i;
+        let flat = |rows: &[(i64, i64)]| rows.iter().flat_map(|&(a, b)| [a, b]).collect::<Vector<i64>>();
+        // Two chunks' relations, each in order on `(c0, c1)`, documents 1 and 2 in the first, 3 and 1 in the second.
+        let first = [(node(1, 0), 5), (node(1, 1), 4), (node(2, 0), 9)];
+        let second = [(node(1, 2), 1), (node(3, 0), 2), (node(3, 1), 0)];
+        let a = InRel::from_flat_in_order(flat(&first), 3, vec![b'i', b'i'], &[0, 1]).source(names());
+        let b = InRel::from_flat_in_order(flat(&second), 3, vec![b'i', b'i'], &[0, 1]).source(names());
+        let c = crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector![node(1, 9)]), Some(rerail_blocks::vector![3])], rerail_blocks::order::Order::on(0, &[]));
+        let mut exports = Exports::default();
+        exports.add("e", 2, a.as_ref());
+        exports.add("e", 2, b.as_ref());
+        exports.add("e", 2, c.as_ref());
+        let docs: std::collections::HashSet<i64> = [1, 3].into_iter().collect();
+        let got = exports.rows_of("e", 2, 0, &docs);
+        assert_eq!(*got, vec![vec![node(1, 0), 5], vec![node(1, 1), 4], vec![node(1, 2), 1], vec![node(3, 0), 2], vec![node(3, 1), 0], vec![node(1, 9), 3]]);
+        let runs: Vec<(usize, usize, Vec<usize>)> = got.runs().map(|(a, b, c)| (a, b, c.to_vec())).collect();
+        assert_eq!(runs, vec![(0, 2, vec![0, 1]), (2, 5, vec![0, 1]), (5, 6, vec![])], "each chunk's rows a run in its order, the other source's in none");
+    }
+
     #[test]
     fn a_documents_own_rows_and_others_given_again_are_kept_once() {
         let chunk = |rows: Vector<[i64; 2]>| {
             let names = vec!["c0".to_owned(), "c1".to_owned()];
-            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect())
+            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]))
         };
         let node = |doc: i64, i: i64| (doc << 32) | i;
         let mut exports = Exports::default();
@@ -750,7 +833,7 @@ pub mod tests {
         exports.add("e", 2, chunk(rerail_blocks::vector![[node(1, 1), 8], [node(1, 2), 8]]).as_ref());
         let mut docs = std::collections::HashSet::new();
         docs.insert(1);
-        assert_eq!(exports.rows_of("e", 2, 0, &docs), vec![vec![node(1, 0), 7], vec![node(1, 1), 8], vec![node(1, 2), 8]]);
+        assert_eq!(*exports.rows_of("e", 2, 0, &docs), vec![vec![node(1, 0), 7], vec![node(1, 1), 8], vec![node(1, 2), 8]]);
         let s = exports.source("e", 2);
         let mut rows: Vec<(i64, i64)> = (0..s.len()).map(|r| (s.value(r, 0), s.value(r, 1))).collect();
         rows.sort();

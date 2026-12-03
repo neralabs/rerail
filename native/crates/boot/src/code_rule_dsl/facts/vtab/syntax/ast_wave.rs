@@ -119,7 +119,16 @@ fn direct_captures(captor: &crate::code_rule_dsl::waves::policies::Captor, captu
 /// A [`Matcher::direct`] matcher's rows at the transducer's `roots` of the tape: the root, then each capture's node
 /// (by its path) or each of its group's texts (rows the product of them, as `captured_rows`'). A root where a node
 /// capture is not bound, or its node is one the projection leaves out, has no row, as `captured_rows`'.
-fn direct_rows(m: &Matcher, d: &Direct, tape: &crate::code_rule_dsl::tape::TapeDoc, p: &Projected, roots: &BTreeSet<u32>, atoms: &dyn crate::content_store::AtomTable, out: &mut Relation) -> StoreResult<u64> {
+fn direct_rows(
+    m: &Matcher,
+    d: &Direct,
+    tape: &crate::code_rule_dsl::tape::TapeDoc,
+    parents: &std::cell::OnceCell<crate::code_rule_dsl::matcher::bind::Parents>,
+    p: &Projected,
+    roots: &BTreeSet<u32>,
+    atoms: &dyn crate::content_store::AtomTable,
+    out: &mut Relation,
+) -> StoreResult<u64> {
     let global = |core: u32| {
         let local = p.local_of_node(core);
         (local != NONE).then(|| p.global(local))
@@ -129,8 +138,9 @@ fn direct_rows(m: &Matcher, d: &Direct, tape: &crate::code_rule_dsl::tape::TapeD
     let mut product: Vec<Vec<i64>> = Vec::new();
     'roots: for &root in roots {
         let Some(r) = global(root) else { continue };
+        // The tape's parents, read once for every matcher's bindings on it.
         if let Some(binder) = &d.binder
-            && !binder.bind(tape, root, &mut nodes)
+            && !binder.bind(tape, parents.get_or_init(|| crate::code_rule_dsl::matcher::bind::Parents::of(tape)), root, &mut nodes)
         {
             continue;
         }
@@ -481,9 +491,11 @@ fn matched(
         })
         .collect();
     let mut out = Vec::new();
+    // Each held tape's parents, made when a binding first walks up on it, then every matcher's.
+    let parents: Vec<std::cell::OnceCell<crate::code_rule_dsl::matcher::bind::Parents>> = held.iter().map(|_| std::cell::OnceCell::new()).collect();
     for (c, (m, found)) in matchers.list.iter().zip(found).enumerate() {
         let columns = crate::code_rule_dsl::logic::plan::corpus::ast_columns(&m.rel);
-        let mut r = Relation::new(columns);
+        let mut r = Relation::new(columns, rerail_blocks::order::Order::on(0, &[]));
         let mut rows = 0u64;
         // A tape where this matcher's program outran the work limit gave every candidate root: W confirms them there.
         let over: Vector<usize> = limited.iter().filter(|&&(at, _)| at == c).map(|&(_, t)| t).collect();
@@ -502,8 +514,8 @@ fn matched(
         }
         if let (Some(direct), true) = (&m.direct, over.is_empty()) {
             let _direct = profile::span(|| "ast captures read from the tape (their paths from the root)".into());
-            for (&i, found) in held.iter().zip(&found) {
-                rows += direct_rows(m, direct, &tapes[i].1, at[i].expect("held"), found, atoms, &mut r)?;
+            for ((&i, found), parents) in held.iter().zip(&found).zip(&parents) {
+                rows += direct_rows(m, direct, &tapes[i].1, parents, at[i].expect("held"), found, atoms, &mut r)?;
             }
         } else if m.captures.is_empty() && !m.captor.verify {
             for (t, (&i, found)) in held.iter().zip(found).enumerate() {

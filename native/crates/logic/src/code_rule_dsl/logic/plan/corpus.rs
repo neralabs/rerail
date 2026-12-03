@@ -480,7 +480,7 @@ fn atoms_source<'a>(store: &ContentStore, types: &[(String, String)], rows: impl
         }
     }
     let mut atoms = store.intern_atoms(&texts.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| Error::Plan(e.to_string()))?.into_iter().map(i64::from);
-    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols);
+    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols, rerail_blocks::order::Order::on(0, &[]));
     for row in rows {
         let mut out: Vector<i64> = Vector::with_capacity(row.len());
         for (c, v) in row.iter().enumerate() {
@@ -507,7 +507,7 @@ fn patched(old: &dyn crate::code_rule_dsl::facts::vtab::Source, plus: &dyn crate
     let row = |s: &dyn crate::code_rule_dsl::facts::vtab::Source, i: usize| (0..width).map(|c| s.value(i, c)).collect::<Vector<i64>>();
     let gone: std::collections::HashSet<Vector<i64>> = (0..minus.len()).map(|i| row(minus, i)).collect();
     let cols = old.columns();
-    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols.iter().map(String::as_str).collect::<Vec<_>>(), rerail_blocks::order::Order::on(0, &[]));
     for i in 0..old.len() {
         let r = row(old, i);
         if !gone.contains(&r) {
@@ -623,7 +623,7 @@ fn located_rows(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, ty
             Some((0..n).map(|r| if node { cells.located(rows.value(r, c)) } else { rows.value(r, c) }).collect::<Vector<i64>>())
         })
         .collect();
-    crate::code_rule_dsl::logic::native::component::columns_source(names, values)
+    crate::code_rule_dsl::logic::native::component::columns_source(names, values, rerail_blocks::order::Order::on(0, &[]))
 }
 
 /// The chunk's cells unbound from its connection as its evaluation ends.
@@ -1095,7 +1095,7 @@ fn value_entry(_memo: memo::Memo<'_>, grammar: &str, text: &str, key: i64) -> (m
 fn flat_source(width: usize, flat: &[i64]) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
     let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
     let cols: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols);
+    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols, rerail_blocks::order::Order::on(0, &[]));
     for row in flat.chunks(width.max(1)) {
         relation.push(row);
     }
@@ -2185,23 +2185,24 @@ fn run_observed_within(
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
     // The keys its phases declare are bound first (decision 0705): the stage then probes no export read as a setting.
     let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(phases::reader_keys(&v, options));
-    // A stage's layers (decision 0729 rule 4): a staged relation over a per-file relation that reads another staged one
-    // is the next stage's, cut from the program the first left, which reads the first's exports as inputs.
-    let mut _stages = Layers(Vec::new());
-    while let Some((left, held)) = phases::stage(&v, options, !_stages.0.is_empty())? {
-        v = left;
-        shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-        _stages.0.push(held);
+    // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), read from the run's files
+    // (`declaration_files`), and the program combined again with them, before it is cut into its stages: a stage reads
+    // them (workload.rerail's `gives`, below the staged `gives_at`). Combined again after the cut, the run read the
+    // program whole, its staged relations made in its cross part.
+    let mut typed = TypingReport::default();
+    let mut declared = BTreeMap::new();
+    if v.declares("declared_ret") {
+        let files = declaration_files(&v, root, t_facts, typing, options, git_metadata_only)?;
+        let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
+        if !facts.is_empty() {
+            added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
+            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+        }
+        declared = d;
     }
-    // The per-file relations a stage and the program it left both derive and read, derived in the stage's run alone
-    // (decision 0734): the stage's run holds them in its entries, and the chunks of each run reading its exports (the
-    // program, a later layer's stage) read them there. Every layer's: an earlier layer's, the program derived again
-    // (the data layer's `mf_def`, `pt_nameref`, `mf_up`, made in the first stage and again in the program).
-    let _shared = (std::env::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off")).then(|| {
-        let all: Vec<Arc<calls::Shared>> = _stages.0.iter().filter(|st| !st.shared.is_empty() && !st.exports.is_empty())
-            .map(|st| Arc::new(calls::Shared { stage: st.name.clone(), rels: st.shared.clone(), inner: calls::SharedInners::of(&st.name) })).collect();
-        (!all.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(all)))
-    }).flatten();
+    // A stage's layers and the relations they share with the program (`cut_stages`).
+    let (_stages, _shared) = cut_stages(&mut v, options)?;
+    shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
     // one. Run here, a phase took the constants' option for its own, and wrote none of its exports.
@@ -3339,8 +3340,6 @@ fn run_observed_within(
     // part asks of it (`DemandExports`, `FactorizeExports`).
     let tape_ids = crate::code_rule_dsl::facts::vtab::syntax::node_ids() == crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Tape;
     let same_ids = |r: &str| tape_ids && local_v.columns_of(r).is_some_and(|c| c.iter().all(|(_, t)| !matches!(t.as_str(), "match" | "place")));
-    // The relations the program's chunks take: those the stage held that its own split puts per file, where the stage's
-    // run left every file's entry. None otherwise: the program derives them, as without a stage.
     // The stage names the relations below it as the rule files do, before preparation; this run's version may hold
     // one keyed by its document (`doc_key`: `def` is `def_rr_dk`), the name both runs then derive and read.
     let prepared_name = |r: &str| -> String {
@@ -3509,7 +3508,7 @@ fn run_observed_within(
     // entries alone; the cross part reads the rows as an input of each run. Asked of the whole program, a stage whose
     // cross part read them (`gives` in `typing/programs/workload.rerail`) kept no entry, and the program refused its
     // held relations (decision 0734).
-    let reads_declared = { let _s = crate::code_rule_dsl::logic::profile::span(|| "whether declared_ret is read".into()); local_version.rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| local_version.rel_name(a.rel()) == "declared_ret")) };
+    let reads_declared = { let _s = crate::code_rule_dsl::logic::profile::span(|| "whether declared_ret is read".into()); local_v.rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| local_v.rel_name(a.rel()) == "declared_ret")) };
     // The memo: the tape cache's (decision 0052), a session's too.
     let memo = match &tapes {
         Some(cache) if t.is_none() => Some(memo::Memo::Stored(cache)),
@@ -3928,7 +3927,7 @@ fn run_observed_within(
             // relation core does not shape by position.
             let names: Vec<String> = (0..cols.len()).map(|c| format!("c{c}")).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let source: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&names));
+            let source: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&names, rerail_blocks::order::Order::on(0, &[])));
             let measured = syntax::statistics(source.as_ref());
             repository.push((rel.clone(), source, measured));
         }
@@ -4134,7 +4133,7 @@ fn run_observed_within(
             // Kept in the engine, or written to its table (a stratum the native engine declined): `held_rows`.
             let rows = held_rows(db, &got, rel, width)?;
             let values: Vec<Option<Vector<i64>>> = (0..width).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect();
-            let source = crate::code_rule_dsl::logic::native::component::columns_source(names, values);
+            let source = crate::code_rule_dsl::logic::native::component::columns_source(names, values, rerail_blocks::order::Order::on(0, &[]));
             let measured = syntax::statistics(source.as_ref());
             modules.bind(db, rel, Arc::clone(&source))?;
             cross_inputs.push((rel.clone(), Arc::clone(&source)));
@@ -4143,10 +4142,15 @@ fn run_observed_within(
         crate::code_rule_dsl::logic::native::component::release(db, rels);
     }
     let repository = repository;
+    // The phases' exports, measured with no constant counted: a constant missing from the memo is unknown, not absent
+    // (`Stats::estimated`). Read as counted, every constant read was absent, one row: a stage's export the program reads
+    // (`staged_…__pt_pv($o, "fn", _)`, 60 rows a value) led a recheck of `pt_vopen` once per candidate, 962 work where
+    // the bound read first did 12 (decision 0747).
     let repository_stats = |stats: &mut super::Stats| {
         for (rel, _, measured) in &repository {
             stats.measured(rel, measured.iter().map(|(c, rows, ndv, sq, sqd)| (c.clone(), [*rows, *ndv, *sq, *sqd])), []);
         }
+        stats.estimated = stats.estimated.with(repository.iter().map(|(rel, _, _)| rel.as_str()).filter(|rel| !stats.estimated.contains(rel)));
     };
     let mut base_rows: BTreeMap<String, (Vec<String>, Vec<Option<Vector<i64>>>)> = BTreeMap::new();
     // Decision 0458: the documents the cross part reads its base relations off, where it reads any: the evaluated
@@ -6423,7 +6427,7 @@ fn run_observed_within(
             let Some(width) = local.version.columns_of(&rel).map(|c| c.len()) else { continue };
             let names: Vec<String> = (0..width).map(|c| super::sql_col(&rel, c)).collect();
             stats.measured(&rel, names.iter().map(|name| (name.clone(), [0, 0, 0, 0])), []);
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(Vector::new()); width]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
             modules.bind(db, &rel, empty)?;
         }
         let running = crate::code_rule_dsl::logic::profile::span(|| "run".into());
@@ -6537,7 +6541,7 @@ fn run_observed_within(
             }
             admit_values(made, docs, grower, values, &admitted)?;
         }
-        let mut parse_answer = |req: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+        let mut parse_answer = |req: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
             let (Some((made, docs)), Some(values), Some(grower)) = (kept_guests.as_mut(), values.as_ref(), grower.as_mut()) else {
                 return Err(Error::Plan(format!("{req}: a request, and no one to answer it")));
             };
@@ -6604,7 +6608,7 @@ fn run_observed_within(
                 let width = p.columns().len();
                 given_rows.entry(name.clone()).or_default().extend((0..p.len()).map(|r| (0..width).map(|c| p.value(r, c)).collect()));
             }
-            Ok(std::mem::take(&mut given_rows).into_iter().collect())
+            Ok(std::mem::take(&mut given_rows).into_iter().map(|(r, rows)| (r, rows.into())).collect())
         };
         let answering = values.is_some();
         let got = match hand {
@@ -6979,7 +6983,7 @@ fn run_observed_within(
                     }
                     for (rel, (inserted, cols)) in measured {
                         let types: Vec<&str> = pf.types(&rel);
-                        let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..cols.len()).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect());
+                        let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..cols.len()).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
                         totals.add_rows(&rel, inserted, rows.as_ref(), &types);
                     }
                     // Of the hits' export rows: their own document's, another's, and of those another entry gave already
@@ -7238,7 +7242,8 @@ fn run_observed_within(
             });
             crate::code_rule_dsl::logic::profile::decision("probe paths", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();
-                counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" ")
+                let ms = counts.index_path_ns.iter().map(|x| format!("{:.0}", x.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect::<Vec<_>>().join(" ");
+                format!("{}; ms: {ms}", counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" "))
             });
             crate::code_rule_dsl::logic::profile::decision("frozen orders", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();
@@ -7505,7 +7510,7 @@ fn run_observed_within(
                 }
                 // Measured once over the chunk's partial hits, as a full hit's rows are over its batch.
                 for (inserted, cols) in measured.into_values() {
-                    let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect());
+                    let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
                     totals.add_rows(rel, inserted, rows.as_ref(), &types);
                 }
             }
@@ -7770,7 +7775,7 @@ fn run_observed_within(
     // cross-file part, each in place of the empty binding the repository gave its relations.
     if let Some(w) = &w_graph {
         let intern = |values: &[&str]| -> Result<Vec<i64>> { Ok(store.intern_atoms(values).map_err(|e| Error::Plan(e.to_string()))?.iter().map(|&a| i64::from(a)).collect()) };
-        w_relations = w.relations(&intern, &read)?.into_iter().map(|(rel, columns, values)| (rel.to_owned(), crate::code_rule_dsl::logic::native::component::columns_source(columns, values))).collect();
+        w_relations = w.relations(&intern, &read)?.into_iter().map(|(rel, columns, values)| (rel.to_owned(), crate::code_rule_dsl::logic::native::component::columns_source(columns, values, rerail_blocks::order::Order::on(0, &[])))).collect();
     }
     let w_relations = &w_relations;
     // The chunks' connections are closed beside the run once the loads' chunks are evaluated too: what follows runs
@@ -7808,7 +7813,7 @@ fn run_observed_within(
         let lowered_load = part_of(load.clone());
         let load_stats = t_stats.clone();
         let (ask_tx, ask_rx) = std::sync::mpsc::channel::<(u64, String, crate::code_rule_dsl::logic::native::component::Asked)>();
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<(u64, std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>)>();
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<(u64, std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>)>();
         let per_file_in: Vec<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)> =
             per_file.iter().map(|r| (r.clone(), exports.borrow().snapshot(r, pf.width(r)))).collect();
         // The constants of the run the cone reads (the observer's facts, an earlier phase's exports), bound in its own
@@ -7940,7 +7945,7 @@ fn run_observed_within(
                 bind(&rel, source)?;
             }
             for (rel, width) in &world_in {
-                let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); *width]);
+                let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); *width], rerail_blocks::order::Order::on(0, &[]));
                 cone_inputs.push((rel.clone(), Arc::clone(&empty)));
                 bind(rel, empty)?;
             }
@@ -7956,7 +7961,7 @@ fn run_observed_within(
             // Requests go to the main thread with a ticket, and their answers come back with it (decision 0114 §3).
             let asks = std::cell::RefCell::new(Asks { tx: ask_tx, rx: reply_rx, next: 0, early: BTreeMap::new(), posted: HashMap::new(), recorded: None, unsaid: false });
             // A request answered in place (the rounds, a stratum needed at once): it waits for its own ticket.
-            let mut answer = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> { asks.borrow_mut().ask_all(all) };
+            let mut answer = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> { asks.borrow_mut().ask_all(all) };
             // The rounds from the last run's final round, kept in the store.
             let rounds_space = rounds_key.as_ref().map(&rounds_space_of).unwrap_or_default();
             let rounds_in = cone_rounds::Inputs { per_file: &corpus_rows, corpus: &corpus_docs, constants: &constants_at, ledger: &load_ledger_in };
@@ -8099,7 +8104,7 @@ fn run_observed_within(
             }
             // The gated fixpoint, its answers recorded for a closing round.
             asks.borrow_mut().recorded = Some(cone_rounds::Answers::default());
-            let mut recording = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> { asks.borrow_mut().ask(rel, rows) };
+            let mut recording = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> { asks.borrow_mut().ask(rel, rows) };
             let mut posting = Posting(&asks);
             let mut fixpoint_keeps = kept_in.clone();
             if let Some(r) = &round {
@@ -8140,7 +8145,7 @@ fn run_observed_within(
                 for ask in r.asks() {
                     asks.insert(ask.clone(), held_rows(&db2, &got, ask, widths[ask.as_str()])?);
                 }
-                let mut refuse = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> { Err(Error::Plan(format!("the closing round asked {}", all.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>().join(", ")))) };
+                let mut refuse = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> { Err(Error::Plan(format!("the closing round asked {}", all.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>().join(", ")))) };
                 match r.run(on, &rounds_in, cone_rounds::Start::Closing(asks), recorded, &mut refuse) {
                     Ok(done) => {
                         crate::code_rule_dsl::logic::profile::decision("the cone's rounds (decision 0145)", || format!("closing round over the fixpoint's answers kept ({} of {} strata; {} rows written back)", done.strata.0, done.strata.1, done.written));
@@ -8168,7 +8173,7 @@ fn run_observed_within(
         let times = std::cell::RefCell::new(AnswerTimes::default());
         let active_inventory = std::cell::OnceCell::new();
         let mut payloads = git_content::Reader::default();
-        let mut answer_one = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked, process: &mut dyn FnMut(Step) -> Result<Option<(Task, Ctx)>>| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+        let mut answer_one = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked, process: &mut dyn FnMut(Step) -> Result<Option<(Task, Ctx)>>| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
             pauses += 1;
             let t_call = std::time::Instant::now();
             let _counted = Finally(|| {
@@ -8187,7 +8192,7 @@ fn run_observed_within(
                     let values = atoms(&[&a.kind, &a.handle, &a.bytes, a.status, &a.storage])?;
                     out.push(rerail_blocks::vector![*r, *id, *offset, *length, values[0], values[1], a.size, values[2], values[3], values[4]]);
                 }
-                return Ok(vec![(git_content::ANSWER.to_owned(), out)]);
+                return Ok(vec![(git_content::ANSWER.to_owned(), out.into())]);
             }
             // A language's answer (`answerers`): the relations of it the program reads, each row led by the request's key.
             if let Some(answerer) = crate::code_rule_dsl::language::answerer(rel) {
@@ -8214,7 +8219,7 @@ fn run_observed_within(
                     let row = rows.row(*k).iter().copied().chain(c.iter().map(|c| match c { Cell::Int(i) => *i, Cell::Text(_) => atoms.next().expect("an atom a text") })).collect();
                     out.entry(r).or_default().push(row);
                 }
-                return Ok(out.into_iter().map(|(r, rows)| (r.to_owned(), rows)).collect());
+                return Ok(out.into_iter().map(|(r, rows)| (r.to_owned(), rows.into())).collect());
             }
             if matches!(rel, git::REVISION | git::REPO_REVISION | git::OBJECT) {
                 let mut out = Vec::new();
@@ -8234,7 +8239,7 @@ fn run_observed_within(
                     }
                 }
                 let answer = match rel { git::REVISION => "git_view_revision_of", git::REPO_REVISION => "git_revision_of", _ => "git_object_of" };
-                return Ok(vec![(answer.to_owned(), out)]);
+                return Ok(vec![(answer.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::INTERFACE_REQUEST {
                 let mut out = Vec::new();
@@ -8243,7 +8248,7 @@ fn run_observed_within(
                         out.push(rerail_blocks::vector![row[0], atoms(&[d.as_str()])?[0]]);
                     }
                 }
-                return Ok(vec![(crate::code_rule_dsl::logic::rr::INTERFACE.to_owned(), out)]);
+                return Ok(vec![(crate::code_rule_dsl::logic::rr::INTERFACE.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::TAIL_REQUEST {
                 // Each module's tail asked, in rank order: its scope's tails, which rank below it, are made first
@@ -8267,7 +8272,7 @@ fn run_observed_within(
                     world.consulted_lookup(rel, &tail_text, "", "held".to_owned());
                     out.push(rerail_blocks::vector![*tail, atoms(&[image.as_str()])?[0]]);
                 }
-                return Ok(vec![(crate::code_rule_dsl::logic::rr::TAILED.to_owned(), out)]);
+                return Ok(vec![(crate::code_rule_dsl::logic::rr::TAILED.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::LOWER_REQUEST {
                 // Each module asked, in rank order: its scope's images, which rank below it, are made first
@@ -8291,7 +8296,7 @@ fn run_observed_within(
                     world.consulted_lookup(rel, &key_text, "", "held".to_owned());
                     out.push(rerail_blocks::vector![*key, atoms(&[image.as_str()])?[0]]);
                 }
-                return Ok(vec![(crate::code_rule_dsl::logic::rr::LOWERED.to_owned(), out)]);
+                return Ok(vec![(crate::code_rule_dsl::logic::rr::LOWERED.to_owned(), out.into())]);
             }
             if rel == analysis_history::REQUEST {
                 let mut out = Vec::new();
@@ -8304,7 +8309,7 @@ fn run_observed_within(
                         out.push(atoms(&record.each_ref().map(String::as_str))?);
                     }
                 }
-                return Ok(vec![(analysis_history::ANSWER.to_owned(), out)]);
+                return Ok(vec![(analysis_history::ANSWER.to_owned(), out.into())]);
             }
             if rel == git::INVENTORY_CHILD {
                 let mut out = Vec::new();
@@ -8322,7 +8327,7 @@ fn run_observed_within(
                         out.push(found);
                     }
                 }
-                return Ok(vec![("git_inventory_child_of".to_owned(), out)]);
+                return Ok(vec![("git_inventory_child_of".to_owned(), out.into())]);
             }
             if let Some((produced, _)) = WORLD.iter().find(|(_, req)| *req == rel) {
                 let _s = crate::code_rule_dsl::logic::profile::span(|| format!("answer {rel}"));
@@ -8347,7 +8352,7 @@ fn run_observed_within(
                         }
                     }
                 }
-                return Ok(vec![((*produced).to_owned(), out)]);
+                return Ok(vec![((*produced).to_owned(), out.into())]);
             }
             if rel != world::LOAD {
                 return Err(Error::Plan(format!("{rel}: a request this run does not answer")));
@@ -8445,9 +8450,9 @@ fn run_observed_within(
                     fresh.push(doc);
                 }
             }
-            let mut out = vec![(world::LOADED.to_owned(), loaded_rows)];
+            let mut out = vec![(world::LOADED.to_owned(), crate::code_rule_dsl::logic::native::component::Given::from(loaded_rows))];
             if fresh.is_empty() && again.is_empty() {
-                out.extend(per_file.iter().map(|r| (r.clone(), Vec::new())));
+                out.extend(per_file.iter().map(|r| (r.clone(), crate::code_rule_dsl::logic::native::component::Given::default())));
                 break 'load out;
             }
             if fresh.is_empty() {
@@ -8506,7 +8511,7 @@ fn run_observed_within(
                 load_ledger.lock().unwrap_or_else(|e| e.into_inner()).bound = true;
             }
             if !hold.is_empty() {
-                out.push((format!("{}{rel}", crate::code_rule_dsl::logic::answers::HELD_BACK), hold));
+                out.push((format!("{}{rel}", crate::code_rule_dsl::logic::answers::HELD_BACK), hold.into()));
             }
             Ok(out)
         };
@@ -8530,7 +8535,7 @@ fn run_observed_within(
             }
             // Callables' requests are held until the cone waits, then answered together (`Calls::answer_all`): one
             // entry of each holder for every callable's requests of its files.
-            let replies: Vec<(u64, std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>)> = if rel == CONE_WAITS {
+            let replies: Vec<(u64, std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>)> = if rel == CONE_WAITS {
                 if held_calls.is_empty() {
                     continue;
                 }
@@ -8692,26 +8697,22 @@ fn run_observed_within(
     // Publish all source references before releasing the lease and starting collection (decision 0053).
     // The memo's relations, named and typed, so a SQL session can read the run's frames (docs/sql-access).
     // An export's entry holds rows (its columns, as JSON); a file-local output's holds lines (`{"lines": columns}`).
-    // A `doc` column keeps its type, which the lowering made `int` (it names it in the `docs` field): a session looks
-    // a document's rows up by its key.
-    let doc_columns = ProgramFields::docs(head);
-    let recorded_columns = |rel: &str| {
-        pf.columns(rel).map(|mut cols| {
-            for &i in doc_columns.get(rel).into_iter().flatten() {
-                if let Some(c) = cols.get_mut(i) {
-                    c.1 = "doc";
-                }
-            }
-            cols
+    // Each column by its declared type (`Field::ColumnTypes`), where the engine's names collapse it: a reader takes a
+    // place's or a document key's values as naming a document, and reads its rows from that document's frame alone.
+    let column_types = ProgramFields::column_types(pf.v);
+    let columns = |rel: &str| {
+        pf.columns(rel).map(|cols| {
+            let declared = column_types.get(rel);
+            cols.into_iter().enumerate().map(|(i, (c, t))| (c, declared.and_then(|d| d.get(&i)).map_or(t, String::as_str))).collect::<Vec<_>>()
         })
     };
     let mut relations: Vec<(String, String)> = split
         .exports
         .iter()
-        .filter_map(|rel| recorded_columns(rel).map(|cols| (rel.clone(), serde_json::to_string(&cols).unwrap_or_default())))
+        .filter_map(|rel| columns(rel).map(|cols| (rel.clone(), serde_json::to_string(&cols).unwrap_or_default())))
         .collect();
     for rel in &local_outputs {
-        if let Some(cols) = recorded_columns(rel).filter(|_| !relations.iter().any(|(r, _)| r == rel)) {
+        if let Some(cols) = columns(rel).filter(|_| !relations.iter().any(|(r, _)| r == rel)) {
             relations.push((rel.clone(), serde_json::json!({ "lines": cols }).to_string()));
         }
     }
@@ -9069,7 +9070,7 @@ fn run_observed_within(
                 let (plus_rows, minus_rows) = RowHashes::apart(new.as_ref().map(|(s, h)| (s.as_ref(), h)), old.as_ref().map(|(s, h)| (s.as_ref(), h)), width);
                 let picked = |v: &Option<(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, RowHashes)>, rows: Vector<u32>, suffix: &str| match v {
                     Some((s, _)) => crate::code_rule_dsl::logic::native::component::InRel::picked(Arc::clone(s), rows, names(suffix)),
-                    None => crate::code_rule_dsl::logic::native::component::columns_source(names(suffix), vec![Some(rerail_blocks::vector::Vector::new()); width]),
+                    None => crate::code_rule_dsl::logic::native::component::columns_source(names(suffix), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[])),
                 };
                 // The changed documents' rows now, through the batch's index of their documents; a relation with none
                 // is read through for them.
@@ -9163,7 +9164,7 @@ fn run_observed_within(
         if totals.rows(rel).is_none() {
             let width = pf.width(rel);
             let types: Vec<&str> = pf.types(rel);
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
             totals.add_rows(rel, 0, empty.as_ref(), &types);
         }
     }
@@ -9344,7 +9345,7 @@ fn run_observed_within(
                         // Read where they lie (0364 R2): the rows gained among the appended ones, those lost among the kept
                         // ones. Its versions, named as the relation is (`sql_col`).
                         let names = || (0..width).map(|c| super::sql_col(&rel, c)).collect::<Vec<_>>();
-                        let none = || crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector::Vector::new()); width]);
+                        let none = || crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
                         let plus = added.map_or_else(none, |a| crate::code_rule_dsl::logic::native::component::InRel::picked(a, patch.plus, names()));
                         let minus = crate::code_rule_dsl::logic::native::component::InRel::picked(Arc::clone(&k.source), patch.minus, names());
                         given_deltas.insert(rel.clone(), (plus, minus));
@@ -9380,7 +9381,7 @@ fn run_observed_within(
                                 continue;
                             }
                             let cols: Vec<Option<Vector<i64>>> = (0..*width).map(|c| Some(values.iter().skip(c).step_by(*width).copied().collect())).collect();
-                            let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), cols);
+                            let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), cols, rerail_blocks::order::Order::on(0, &[]));
                             exports.borrow_mut().add(rel, *width, rows.as_ref());
                         }
                     }
@@ -9779,7 +9780,7 @@ fn run_observed_within(
             }
             let columns = projection.columns(rel).ok_or_else(|| Error::Plan(format!("no columns for {rel}")))?;
             let empty = crate::code_rule_dsl::logic::native::component::columns_source(
-                columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()]);
+                columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()], rerail_blocks::order::Order::on(0, &[]));
             cross_stats.measured(rel, columns.iter().map(|name| ((*name).to_owned(), [0, 0, 0, 0])), []);
             cross_inputs.push((rel.clone(), Arc::clone(&empty)));
             modules.bind(db, rel, empty)?;
@@ -9804,7 +9805,7 @@ fn run_observed_within(
                 continue;
             }
             let Some(columns) = projection.columns(rel) else { continue };
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source(columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source(columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()], rerail_blocks::order::Order::on(0, &[]));
             base_sources.insert(rel.clone(), empty);
         }
     }
@@ -9886,7 +9887,7 @@ fn run_observed_within(
     for rel in &split.exports {
         if one_fixpoint && !kept_part_on {
             let width = pf.width(rel);
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
             modules.bind(db, rel, empty)?;
             continue;
         }
@@ -9924,7 +9925,7 @@ fn run_observed_within(
             Some(std::cell::RefCell::new(calls::Calls::new(&callees, program, lowered.ops, dialect, conn, modes)?))
         }
     };
-    let mut answer_calls = |req: &str, asked: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    let mut answer_calls = |req: &str, asked: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         let calls = part_calls.as_ref().filter(|c| c.borrow().answers(req)).ok_or_else(|| Error::Plan(format!("{req}: a request, and no callable answers it")))?;
         let state = call_held.borrow();
         if let Some(at) = state.unheld_of(asked) {
@@ -9934,7 +9935,7 @@ fn run_observed_within(
         calls.borrow_mut().answer(req, asked, &*state)
     };
     // Every callable's requests ready when the run reaches a stratum of their answers, answered in one call.
-    let mut answer_calls_together = |asks: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    let mut answer_calls_together = |asks: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         let calls = part_calls.as_ref().ok_or_else(|| Error::Plan("requests, and no callable answers them".to_owned()))?;
         if let Some((req, _)) = asks.iter().find(|(r, _)| !calls.borrow().answers(r)) {
             return Err(Error::Plan(format!("{req}: a request, and no callable answers it")));
@@ -10232,7 +10233,7 @@ fn run_observed_within(
                                 eprintln!("RERAIL_STRATA_LIVE input delta {rel}: none, a text test (decision 0494)");
                             }
                             let none = || -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
-                                Arc::new(crate::code_rule_dsl::facts::vtab::Relation::from_rows(&[super::sql_col(rel, 0).as_str()], &mut std::iter::empty()))
+                                Arc::new(crate::code_rule_dsl::facts::vtab::Relation::from_rows(&[super::sql_col(rel, 0).as_str()], rerail_blocks::order::Order::on(0, &[]), &mut std::iter::empty()))
                             };
                             return Some((none(), none()));
                         }
@@ -10461,7 +10462,7 @@ fn run_observed_within(
                             if let Some((_, held)) = cross_inputs.iter_mut().find(|(r, _)| r == rel) {
                                 let columns = held.columns();
                                 let width = columns.len();
-                                *held = crate::code_rule_dsl::logic::native::component::columns_source(columns, vec![Some(rerail_blocks::vector::Vector::new()); width]);
+                                *held = crate::code_rule_dsl::logic::native::component::columns_source(columns, vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
                             }
                             exports.borrow_mut().release(rel);
                             unloaded.push(rel.clone());
@@ -11251,6 +11252,17 @@ fn run_observed_within(
             typing_held.insert(rel.to_owned(), (0..source.len()).map(|i| (0..width).map(|c| source.value(i, c)).collect()).collect());
         }
         typing::outputs(typing, db, store, root, type_of, &typing_held, &declared, &mut typed)?;
+        // A stage that holds the typing relations (`typing::HELD`: workload.rerail's `returns` and `functions`, below
+        // its `gives_at`) reports their conflicts and summaries in its own run: the run's are its stages' too.
+        for r in &phase_runs {
+            let t = &r.report.typing;
+            typed.summaries += t.summaries;
+            for c in &t.conflicts {
+                if !typed.conflicts.contains(c) {
+                    typed.conflicts.push(c.clone());
+                }
+            }
+        }
     }
     drop(writing);
     phase("write", statements.count());
@@ -11788,7 +11800,7 @@ fn held_into_entries<'o>(rel: &str, rows: &dyn crate::code_rule_dsl::facts::vtab
 fn rows_source(width: usize, rows: &[Vector<i64>]) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
     let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
     let columns = (0..width).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect();
-    crate::code_rule_dsl::logic::native::component::columns_source(names, columns)
+    crate::code_rule_dsl::logic::native::component::columns_source(names, columns, rerail_blocks::order::Order::on(0, &[]))
 }
 
 fn held_rows(db: &Connection, got: &Outcome, rel: &str, width: usize) -> Result<Vec<Vector<i64>>> {
@@ -12589,6 +12601,10 @@ impl Rows {
     }
 }
 impl crate::code_rule_dsl::facts::vtab::Source for Rows {
+    /// Its rows as read, stated in order on every column, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::every(self.columns.len()), &|r, c| self.value(r as usize, c))
+    }
     fn columns(&self) -> Vec<String> {
         self.columns.clone()
     }
@@ -12877,7 +12893,7 @@ pub mod tests {
         use crate::code_rule_dsl::facts::vtab::Relation;
         use rustc_hash::FxHashSet;
         use std::sync::Arc;
-        let rel = |rows: &[[i64; 2]]| Arc::new(Relation::from_rows(&["d", "t"], &mut rows.iter().map(|r| r.iter().copied().collect())).counted_in_place());
+        let rel = |rows: &[[i64; 2]]| Arc::new(Relation::from_rows(&["d", "t"], rerail_blocks::order::Order::on(0, &[]), &mut rows.iter().map(|r| r.iter().copied().collect())).counted_in_place());
         // Two chunks: documents 1, 2 and 2, 3 (2 a guest both made, counted by the first), tapes 7 and 8 in both.
         let a = rel(&[[1, 7], [1, 8], [2, 7]]);
         let b = rel(&[[2, 7], [3, 7], [3, 8], [3, 9]]);
@@ -12912,7 +12928,7 @@ pub mod tests {
         let p = crate::code_rule_dsl::logic::plan::body::Placed::whole(crate::code_rule_dsl::logic::rr::parse_version(".decl e(a: number, b: number)\n.output e\n").unwrap());
         let many: rerail_blocks::vector::Vector<i64> = (0..1000).map(|i| 100 + i % 500).collect();
         let few: rerail_blocks::vector::Vector<i64> = (0..1000).map(|i| i % 3).collect();
-        let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(many), Some(few)]);
+        let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(many), Some(few)], rerail_blocks::order::Order::on(0, &[]));
         let mut totals = super::Totals::new(&[107].into_iter().collect());
         // Two chunks holding the same values: each value's rows are its total over both.
         totals.add_rows("e", 1000, source.as_ref(), &["number", "number"]);
@@ -13048,7 +13064,7 @@ pub mod tests {
         let sum = rows.iter().map(|r| super::super::row_digest(r)).fold(0u64, u64::wrapping_add);
         let docs: retain::DocDigests = [(doc, (sum, 2))].into_iter().collect();
         let ranges: retain::Ranges = [(doc, (0u32, 2u32))].into_iter().collect();
-        let kept_of = |c1: Vector<i64>| retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 2]), Some(c1)]), docs.clone(), ranges.clone());
+        let kept_of = |c1: Vector<i64>| retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 2]), Some(c1)], rerail_blocks::order::Order::on(0, &[])), docs.clone(), ranges.clone());
         let evaluated: BTreeSet<i64> = [doc].into_iter().collect();
         let cells = super::super::Cells::plain(2);
         let other = kept_of(rerail_blocks::vector![9, 9]);
@@ -13078,7 +13094,7 @@ pub mod tests {
         let sum = kept_rows.iter().map(|r| super::super::row_digest(r)).fold(0u64, u64::wrapping_add);
         let docs: retain::DocDigests = [(doc, (sum, 3))].into_iter().collect();
         let ranges: retain::Ranges = [(doc, (0u32, 3u32))].into_iter().collect();
-        let kept = retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 3]), Some(rerail_blocks::vector![1, 2, 3])]), docs, ranges);
+        let kept = retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 3]), Some(rerail_blocks::vector![1, 2, 3])], rerail_blocks::order::Order::on(0, &[])), docs, ranges);
         let evaluated: BTreeSet<i64> = [doc].into_iter().collect();
         let cells = super::super::Cells::plain(2);
         let holders = rustc_hash::FxHashMap::default();
@@ -13221,10 +13237,10 @@ impl<F: FnMut()> Drop for Finally<F> {
 /// are recorded for a closing round (`recorded`).
 struct Asks {
     tx: std::sync::mpsc::Sender<(u64, String, crate::code_rule_dsl::logic::native::component::Asked)>,
-    rx: std::sync::mpsc::Receiver<(u64, std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>)>,
+    rx: std::sync::mpsc::Receiver<(u64, std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>)>,
     next: u64,
     /// Answers come before they were taken.
-    early: BTreeMap<u64, Vec<(String, Vec<Vector<i64>>)>>,
+    early: BTreeMap<u64, Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>,
     /// Each ticket's request, until its answer comes.
     posted: HashMap<u64, (String, crate::code_rule_dsl::logic::native::component::Asked)>,
     recorded: Option<cone_rounds::Answers>,
@@ -13256,7 +13272,7 @@ impl Asks {
     }
 
     /// An answer come: recorded, and kept until taken.
-    fn came(&mut self, ticket: u64, reply: std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>) -> Result<()> {
+    fn came(&mut self, ticket: u64, reply: std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>) -> Result<()> {
         let given = reply.map_err(Error::Plan)?;
         if let (Some(rec), Some((rel, rows))) = (self.recorded.as_mut(), self.posted.remove(&ticket)) {
             rec.record(&rel, &rows, &given);
@@ -13288,20 +13304,20 @@ impl Asks {
     }
 
     /// A request answered in place: posted, then its own answer waited for (the others come are kept).
-    fn ask(&mut self, rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked) -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    fn ask(&mut self, rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked) -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         let ticket = self.post(rel, rows)?;
         self.taken(ticket)
     }
 
     /// Requests answered in place together: every one posted, then the cone waits once (`waits`), so the answering
     /// thread answers the callables' among them in one call; their answers in their order.
-    fn ask_all(&mut self, all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]) -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> {
+    fn ask_all(&mut self, all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]) -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> {
         let tickets: Vec<u64> = all.iter().map(|(rel, rows)| self.post(rel, rows)).collect::<Result<_>>()?;
         tickets.into_iter().map(|t| self.taken(t)).collect()
     }
 
     /// Ticket `ticket`'s answer, waited for (the others come are kept).
-    fn taken(&mut self, ticket: u64) -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    fn taken(&mut self, ticket: u64) -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         self.waits()?;
         loop {
             if let Some(given) = self.early.remove(&ticket) {
@@ -13325,7 +13341,7 @@ impl super::Asking for Posting<'_> {
     fn post(&mut self, rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked) -> Result<u64> {
         self.0.borrow_mut().post(rel, rows)
     }
-    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, Vec<Vector<i64>>)>)>> {
+    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>)>> {
         let mut a = self.0.borrow_mut();
         a.poll(wait)?;
         Ok(std::mem::take(&mut a.early).into_iter().collect())
@@ -13783,6 +13799,56 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
 /// A run's stages, held in the order they were cut (each binds the run's stages with its own added) and let go in the
 /// reverse: a binding of the run's context drops after those bound inside it (decision 0442).
 struct Layers(Vec<phases::Staged>);
+
+/// `v`'s stage layers (decision 0729 rule 4), `v` left as the program they leave: a staged relation over a per-file
+/// relation that reads another staged one is the next stage's, cut from the program the first left, which reads the
+/// first's exports as inputs. With the per-file relations a stage and the program it left both derive and read,
+/// derived in the stage's run alone (decision 0734): the stage's run holds them in its entries, and the chunks of each
+/// run reading its exports (the program, a later layer's stage) read them there. Every layer's: an earlier layer's, the
+/// program derived again (the data layer's `mf_def`, `pt_nameref`, `mf_up`, made in the first stage and again in the
+/// program).
+fn cut_stages(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, options: &serde_json::Value) -> Result<(Layers, Option<crate::code_rule_dsl::logic::profile::Bound>)> {
+    let mut stages = Layers(Vec::new());
+    while let Some((left, held)) = phases::stage(v, options, !stages.0.is_empty())? {
+        *v = left;
+        stages.0.push(held);
+    }
+    let shared = crate::code_rule_dsl::logic::profile::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off").then(|| {
+        let all: Vec<Arc<calls::Shared>> = stages.0.iter().filter(|st| !st.shared.is_empty() && !st.exports.is_empty())
+            .map(|st| Arc::new(calls::Shared { stage: st.name.clone(), rels: st.shared.clone(), inner: calls::SharedInners::of(&st.name) })).collect();
+        (!all.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(all)))
+    }).flatten();
+    Ok((stages, shared))
+}
+
+/// The files a run's declarations read imports from (`typing::facts`), text documents left out: T's documents, the
+/// files given (`inputFiles`), or the tree's of the run's language. Read before phase 1, which loads the documents: no
+/// program that declares `declared_ret` reads phase 1's libraries (`sources__library`), and a file phase 1 makes no
+/// document of is the run's still.
+fn declaration_files(v: &crate::code_rule_dsl::logic::program_image::Version, root: &Path, t_facts: Option<&Path>, typing: &Typing, options: &serde_json::Value, git_metadata_only: bool) -> Result<Vec<String>> {
+    let language = v.setting_values("language").into_iter().next().map(|value| value.trim_matches('"').to_owned());
+    let (files, label): (Vec<String>, &str) = if let Some(t_facts) = t_facts {
+        let t = Connection::open_with_flags(t_facts, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let files: Vec<String> = t.prepare("SELECT path FROM doc ORDER BY d")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let label = if files.first().is_some_and(|p| p.ends_with(".rs")) { "rust" } else { "python" };
+        (files, label)
+    } else if git_metadata_only {
+        return Ok(Vec::new());
+    } else if let Some(supplied) = options.get("inputFiles").and_then(|s| s.as_array()) {
+        let files: Vec<String> = supplied.iter().filter_map(|value| value.as_str().map(str::to_owned)).collect();
+        let label = match language.as_deref().and_then(crate::code_rule_dsl::language::label_named) {
+            Some(label) => label,
+            None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
+            None => "python",
+        };
+        (files, label)
+    } else {
+        let found = scoped(corpus_files(root)?, v, options);
+        let label = corpus_language(language.as_deref(), typing, &found);
+        (found.of(label), label)
+    };
+    Ok(files.into_iter().filter(|p| !text_document(root, p, label)).collect())
+}
 
 impl Drop for Layers {
     fn drop(&mut self) {

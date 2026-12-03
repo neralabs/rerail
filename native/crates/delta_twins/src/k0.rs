@@ -230,6 +230,12 @@ pub fn syms_nodes(len: u64) -> u64 {
     len / 8
 }
 
+/// Document `i` of a docs block, as `put_doc` wrote it.
+pub fn doc(bytes: &[u8], i: usize) -> DocAt {
+    let w = |k: usize| word::<u64>(bytes, DOCS_AT + 8 * (DOC_WORDS * i + k));
+    DocAt { module: w(0) as i64, source: w(1) as u32, tape: w(2) as u32, syms: w(3) as u32, src: (w(4), w(5)), at: (w(6), w(7)) }
+}
+
 /// Document `d` at place `i` of an open docs block.
 pub fn put_doc(bytes: &mut [u8], i: usize, d: &DocAt) {
     let w = [d.module as u64, u64::from(d.source), u64::from(d.tape), u64::from(d.syms), d.src.0, d.src.1, d.at.0, d.at.1];
