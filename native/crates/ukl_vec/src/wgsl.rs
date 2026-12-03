@@ -394,6 +394,8 @@ struct Unit<'a, 't> {
     source: &'a Source,
     /// A typedef's name, and the type node it names (its `type_definition`).
     typedefs: HashMap<String, usize>,
+    /// Each structure without a tag of its own (`typedef struct { ... } Name;`): the typedef's name, which names it.
+    anonymous: HashMap<usize, String>,
     /// A structure's name, and its `struct_specifier` with a body.
     structs: HashMap<String, usize>,
     /// A function's name, and its definition.
@@ -410,7 +412,7 @@ struct Unit<'a, 't> {
 
 impl<'a, 't> Unit<'a, 't> {
     fn new(c: &'a C<'t>, source: &'a Source) -> R<Self> {
-        let mut u = Unit { c, source, typedefs: HashMap::new(), structs: HashMap::new(), functions: HashMap::new(), overloads: HashMap::new(), kernels: Vec::new(), forwarders: HashMap::new() };
+        let mut u = Unit { c, source, typedefs: HashMap::new(), anonymous: HashMap::new(), structs: HashMap::new(), functions: HashMap::new(), overloads: HashMap::new(), kernels: Vec::new(), forwarders: HashMap::new() };
         for d in c.named_children(c.root()) {
             match c.kind(d) {
                 "type_definition" => {
@@ -420,6 +422,15 @@ impl<'a, 't> Unit<'a, 't> {
                     for n in c.children_in(d, "declarator") {
                         if c.kind(n) == "type_identifier" {
                             u.typedefs.insert(c.text(n).to_string(), d);
+                            if let Some(t) = c.child(d, "type")
+                                && c.kind(t) == "struct_specifier"
+                                && c.child(t, "name").is_none()
+                                && c.child(t, "body").is_some()
+                                && !u.anonymous.contains_key(&t)
+                            {
+                                u.anonymous.insert(t, c.text(n).to_string());
+                                u.structs.insert(c.text(n).to_string(), t);
+                            }
                         }
                     }
                 }
@@ -582,7 +593,7 @@ impl<'a, 't> Unit<'a, 't> {
             "primitive_type" | "type_identifier" | "sized_type_specifier" => self.named_ty(t, text),
             "struct_specifier" => match self.c.child(t, "name") {
                 Some(n) => Ok(T::Struct(self.c.text(n).to_string())),
-                None => Err(self.err(t, "an unnamed structure")),
+                None => self.anonymous.get(&t).map(|n| T::Struct(n.clone())).ok_or_else(|| self.err(t, "an unnamed structure")),
             },
             k => Err(self.err(t, &format!("the type `{k}`"))),
         }
@@ -1005,6 +1016,15 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         (self.scopes, self.shapes, self.ret_shape) = saved;
                         r?;
                     }
+                }
+            }
+            // A local whose address is taken (`f(&v)`): what is at it may be written there, so it is a `var`.
+            "pointer_expression" if self.op(x)? == "&" => {
+                let a = self.bare(self.child(x, "argument")?);
+                if self.kind(a) == "identifier"
+                    && let Some(Sym::Value { decl, .. }) = self.lookup(self.text(a))
+                {
+                    self.assigned.insert(*decl);
                 }
             }
             _ => {}
@@ -2299,8 +2319,14 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     _ => vec![v.s],
                 }
             }
-            // `(void)x`: nothing to do.
-            "cast_expression" if self.text(self.child(e, "type")?).trim() == "void" => Vec::new(),
+            // `(void)x`: its value unused; what it does, done (a call's effects, `(void)f(&v)`).
+            "cast_expression" if self.text(self.child(e, "type")?).trim() == "void" => {
+                let v = self.bare(self.child(e, "value")?);
+                match self.kind(v) {
+                    "identifier" | "number_literal" | "true" | "false" => Vec::new(),
+                    _ => self.effects(v)?,
+                }
+            }
             k => return Err(self.err(e, &format!("the expression `{k}` as a statement"))),
         })
     }

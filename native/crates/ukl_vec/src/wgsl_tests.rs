@@ -994,6 +994,92 @@ fn queue(@builtin(global_invocation_id) global_id: vec3u) {
 "#);
 }
 
+/// A message between groups (ukl/msg.h) on WebGPU: each value two atomic words under the message's tag, no fence and
+/// no barrier; the same source lowers and vectorizes for the CPU (fenced words).
+#[test]
+fn handoff_as_wgsl() {
+    let path = format!("{KERNELS}/handoff.uglykl");
+    assert_eq!(written_at(&path).wgsl, r#"struct UklMsg {
+    w: u32,
+}
+
+@group(0) @binding(0) var<storage, read_write> words: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read_write> bad: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read> round: array<u32>;
+
+override group_x: u32;
+
+fn ukl_msg(w: u32) -> UklMsg {
+    var m: UklMsg;
+    m.w = w;
+    return m;
+}
+
+fn ukl_msg_set(m: UklMsg, i: u32, v: u32, tag: u32) {
+    let t = tag << 16;
+    atomicStore(&words[m.w + 2u * i], t | (v & 0xffffu));
+    atomicStore(&words[m.w + (2u * i + 1u)], t | (v >> 16));
+}
+
+fn ukl_msg_post(m: UklMsg, tag: u32) {
+}
+
+fn ukl_msg_open(m: UklMsg, tag: u32) -> bool {
+    return true;
+}
+
+fn ukl_msg_get(m: UklMsg, i: u32, tag: u32, v: ptr<function, u32>) -> bool {
+    let lo = atomicLoad(&words[m.w + 2u * i]);
+    let hi = atomicLoad(&words[m.w + (2u * i + 1u)]);
+    *v = (lo & 0xffffu) | (hi << 16);
+    return lo >> 16 == tag && hi >> 16 == tag;
+}
+
+fn handoff_value(tag: u32, g: u32, lid: u32) -> u32 {
+    return (tag * 2654435761u) ^ (g * 40503u) ^ lid;
+}
+
+@compute @workgroup_size(group_x)
+fn handoff(@builtin(local_invocation_id) local_id: vec3u, @builtin(workgroup_id) group_id: vec3u) {
+    let g = group_id.x;
+    let lid = local_id.x;
+    let tag = round[0];
+    let mine = ukl_msg(g * (2u * 256u));
+    let prev = ukl_msg(select(g - 1u, 0u, g == 0u) * (2u * 256u));
+    var early = 0u;
+    if (g != 0u) {
+        ukl_msg_get(prev, lid, tag, &early);
+    }
+    ukl_msg_set(mine, lid, handoff_value(tag, g, lid), tag);
+    storageBarrier();
+    workgroupBarrier();
+    if (lid == 0u) {
+        ukl_msg_post(mine, tag);
+    }
+    if (g == 0u) {
+        return;
+    }
+    var v = 0u;
+    var k = 0u;
+    while (k < 1u << 20 && !(ukl_msg_open(prev, tag) && ukl_msg_get(prev, lid, tag, &v))) {
+        k++;
+    }
+    if (k == 1u << 20) {
+        atomicAdd(&bad[1], 1u);
+    } else if (v != handoff_value(tag, g - 1u, lid)) {
+        atomicAdd(&bad[0], 1u);
+    }
+    if (early == 0xffffffffu) {
+        atomicAdd(&bad[2], 1u);
+    }
+}
+"#);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let p = crate::program(&crate::preprocess().file(path.as_str(), text.as_str()), &path).unwrap();
+    let k = p.funcs.iter().position(|f| f.kernel).unwrap();
+    crate::vector::vectorize(&p, k as u32).unwrap();
+}
+
 /// For a browser, a kernel that uses subgroups asks for them by name, and is otherwise the same text.
 #[test]
 fn a_browsers_wgsl_enables_subgroups() {
@@ -1035,4 +1121,35 @@ fn print_wgsl() {
             Err(e) => println!("// {name}: {e}"),
         }
     }
+}
+
+/// The hand-off kernel (`wgsl_kernels/handoff.uglykl`, ukl/msg.h) as the M5 runs it both ways, into the directory
+/// `HANDOFF_OUT` names: `handoff_metal.metal`, the preprocessor's Metal (fenced words), and `handoff_wgsl.metal`, its
+/// WGSL as wgpu writes it for Metal (naga: tagged atomic words, `storageBarrier()` as Metal's threadgroup barrier).
+/// Each binds `words`, `bad` and `round` at buffers 0, 1 and 2 (naga's the buffers' byte sizes at 3), its group 256
+/// threads.
+#[test]
+#[ignore]
+fn handoff_as_metal() {
+    let Ok(dir) = std::env::var("HANDOFF_OUT") else { return };
+    let path = format!("{KERNELS}/handoff.uglykl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let target = rerail_ukl::Target::named("apple10").unwrap();
+    std::fs::write(format!("{dir}/handoff_metal.metal"), rerail_ukl::metal_source(&target, "handoff.uglykl", &text).unwrap()).unwrap();
+    let wgsl = written_at(&path).wgsl;
+    let module = naga::front::wgsl::parse_str(&wgsl).unwrap();
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
+    let mut constants = naga::back::PipelineConstants::default();
+    constants.insert("group_x".to_string(), 256.0);
+    let (module, info) = naga::back::pipeline_constants::process_overrides(&module, &info, None, &constants).unwrap();
+    // The runtime arrays' sizes (wgpu's `_buffer_sizes`) at buffer 3.
+    let mut res = naga::back::msl::EntryPointResources { sizes_buffer: Some(3), ..Default::default() };
+    for b in 0..3u8 {
+        let target = naga::back::msl::BindTarget { buffer: Some(b), mutable: b < 2, ..Default::default() };
+        res.resources.insert(naga::ResourceBinding { group: 0, binding: u32::from(b) }, target);
+    }
+    let options = naga::back::msl::Options { lang_version: (3, 0), per_entry_point_map: [("handoff".to_string(), res)].into_iter().collect(), fake_missing_bindings: false, ..Default::default() };
+    let (msl, made) = naga::back::msl::write_string(&module, &info, &options, &naga::back::msl::PipelineOptions::default()).unwrap();
+    assert!(made.entry_point_names.iter().all(Result::is_ok), "{:?}", made.entry_point_names);
+    std::fs::write(format!("{dir}/handoff_wgsl.metal"), msl).unwrap();
 }
