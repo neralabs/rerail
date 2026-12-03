@@ -129,6 +129,28 @@ describe("the page's rule setting writes", () => {
     expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Couldn’t save\. PUT \/api\/repository\/settings answered 503/u));
   });
 
+  it("sets a rule's mode at every folder it is added at, and puts it back when the write fails", async () => {
+    const saving = page().setMode(["eslint:no-var"], "log", "Log only.");
+
+    expect(stored("eslint:no-var").rule.mode).toBe("log");
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.body).toEqual({
+      repository: "A", checkout: "/work/a", folder: "", owner: "repository", targets: [{ kind: "rule", id: "eslint:no-var" }], mode: "log",
+    });
+    writes()[0]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]!.body).toMatchObject({ folder: "web", targets: [{ kind: "rule", id: "eslint:no-var" }], mode: "log" });
+    writes()[1]!.answer(200, {});
+    await saving;
+    expect(toast).toHaveBeenCalledWith("Log only.");
+
+    const failing = page().setMode(["eslint:no-var"], "steer", "Steer.");
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    writes()[2]!.answer(503, { error: "daemon restarting" });
+    await failing;
+    expect(stored("eslint:no-var").rule.mode).toBe("log");
+  });
+
   // Review finding F6: a write the daemon never answers fails after a while, so later clicks for the repository go out.
   it("gives up on a write the daemon never answers and sends the next one", async () => {
     vi.useFakeTimers();

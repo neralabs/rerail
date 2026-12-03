@@ -84,16 +84,28 @@ test("the switch in the sheet saves the rule's on, across a reload", async ({ pa
   await expect(sheetSwitch(page)).toHaveAttribute("aria-checked", was ?? "true");
 });
 
-test("the sheet shows the rule's enforcement read-only; Block, still experimental, shows as Steer and says so", async ({ page, rerail }) => {
+test("the sheet's Steer · Log only choice saves the rule's mode across a reload; Block, still experimental, shows as Steer", async ({ page, rerail }) => {
   const tag = sheet(page).locator(".enf .enftag");
+  const choice = (mode: string) => sheet(page).locator(`.enf [data-act="setmode"][data-i="${mode}"]`);
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${STEER_LIBRARY_RULE}` }));
   await expect(tag).toHaveText("Steer");
-  await expect(tag).toHaveAttribute("title", /Use Edit with coding agent to change this\./u);
-  await expect(sheet(page).locator(".enf button")).toHaveCount(0);
+  await expect(choice("steer")).toHaveAttribute("aria-pressed", "true");
+
+  await choice("log").click();
+  await expect(tag).toHaveText("Log only");
+  await expect(page.locator("#toast")).toBeVisible();
+  await page.reload();
+  await expect(tag).toHaveText("Log only");
+  await expect(choice("log")).toHaveAttribute("aria-pressed", "true");
+
+  // Put it back: the scenario is shared with the worker's later tests.
+  await choice("steer").click();
+  await expect(tag).toHaveText("Steer");
 
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));
   await expect(tag).toHaveText("Steer");
-  await expect(tag).toHaveAttribute("title", /^Set to Block, which steers for now\./u);
+  await expect(tag).toHaveAttribute("title", /^Set to Block, which steers for now\.$/u);
+  await expect(choice("steer")).toHaveAttribute("aria-pressed", "true");
 });
 
 test("Source shows when a rule created by you was added, with the year", async ({ page, rerail }) => {
