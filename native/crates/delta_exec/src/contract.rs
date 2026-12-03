@@ -810,7 +810,7 @@ impl Instance {
                 }
             };
             if validating {
-                cx.dir.account(op_name::<O>(), "host", again == 0, 1, host_reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+                cx.dir.account(op_name::<O>(), "host", again == 0, 1, host_reads.load(std::sync::atomic::Ordering::Relaxed), 0, false);
             }
             // The rows its launches' checks counted once they were done (AD-002). An attempt run again counts none of
             // its own.

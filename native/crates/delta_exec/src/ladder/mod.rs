@@ -6,6 +6,7 @@
 pub mod check;
 pub mod draw;
 pub mod spec;
+pub mod trace;
 
 #[cfg(test)]
 mod tests;

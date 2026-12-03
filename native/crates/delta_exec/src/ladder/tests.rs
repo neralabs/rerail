@@ -311,7 +311,7 @@ fn r8_a_closure_keeps_every_invariant() {
         let (chain, kinds) = super::draw::adding(&mut rng, 8);
         let (edits, _) = super::draw::adding(&mut rng, 5);
         let (mut bench, atoms) = bench();
-        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}")).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
     }
 }
 
@@ -388,7 +388,7 @@ fn r9_a_closure_keeps_every_invariant() {
         let (chain, kinds) = super::draw::chain(&mut rng, 8);
         let (edits, _) = super::draw::chain(&mut rng, 5);
         let (mut bench, atoms) = bench();
-        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}")).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
     }
 }
 
@@ -547,4 +547,36 @@ fn r12_support_moves_between_documents() {
 #[test]
 fn r12_grid() {
     grid(12, 16);
+}
+
+/// The trace mode's sweep (`super::trace`), run by hand: every rung's grid over `RERAIL_LADDER_SEEDS` seeds (16 by
+/// default) and the named programs over 4, each case traced to `RERAIL_LADDER_TRACE`, every broken case gathered, not
+/// the first: then `scripts/check/ladder_trace.py FILE` ranks where the work goes.
+///
+/// `RERAIL_LADDER_TRACE=FILE cargo test -p rerail-delta-exec --lib --features test-hooks -- --ignored --exact ladder::tests::trace_sweep`
+#[test]
+#[ignore = "the trace mode's sweep: run by hand with RERAIL_LADDER_TRACE"]
+fn trace_sweep() {
+    use super::check::{R0_PROGRAMS, R6_PROGRAM, R8_PROGRAM, R10_PROGRAMS, R11_PROGRAM, R12_PROGRAM};
+    assert!(super::trace::on(), "the sweep traces to RERAIL_LADDER_TRACE: set it to a file");
+    let seeds = std::env::var("RERAIL_LADDER_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(16);
+    let mut failed = Vec::new();
+    let named = R0_PROGRAMS.into_iter().chain([R6_PROGRAM, R8_PROGRAM]).chain(R10_PROGRAMS).chain([R11_PROGRAM, R12_PROGRAM]);
+    for text in named {
+        for seed in 0..4 {
+            let (mut bench, atoms) = bench();
+            if let Err(e) = program_case(&mut bench, atoms, text, seed) {
+                failed.push(e.lines().next().unwrap_or_default().to_string());
+            }
+        }
+    }
+    for rung in 1..=12 {
+        for seed in 0..seeds {
+            let (mut bench, atoms) = bench();
+            if let Err(e) = grid_case(&mut bench, atoms, rung, seed) {
+                failed.push(e.lines().next().unwrap_or_default().chars().take(200).collect());
+            }
+        }
+    }
+    eprintln!("the sweep: {} cases broke (each a row of the trace):\n{}", failed.len(), failed.join("\n"));
 }

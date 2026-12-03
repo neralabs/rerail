@@ -230,6 +230,10 @@ pub struct PhaseWork {
     pub reads: u64,
     /// The rows its probes and walks examined (P1's touched rows: a scan's grow with the state, an index's do not).
     pub walked: u64,
+    /// Its turns stopped at a slot's capacity and run again over it grown (or the launch from its first phase): their
+    /// items and rows walked are the room's sizing (what the runs before it needed), not the program's, and are not
+    /// in `items` and `walked`.
+    pub stopped: u64,
 }
 
 /// The validation mode: whether it is on, the count its launches' state reads go into, and the ledger.
@@ -402,7 +406,7 @@ impl Directory {
     }
 
     /// One turn of `op`'s phase `phase` over `items` items, its state reads `reads`; `first`, its launch's first turn.
-    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64, walked: u64) {
+    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64, walked: u64, stopped: bool) {
         let mut l = self.work.ledger.borrow_mut();
         let w = match l.iter().position(|w| w.op == op && w.phase == phase) {
             Some(i) => &mut l[i],
@@ -416,13 +420,16 @@ impl Directory {
         w.items += items;
         w.reads += reads;
         w.walked += walked;
+        w.stopped += u64::from(stopped);
     }
 
-    /// Rows walked `walked` of a phase's run taken back from the ledger: a run stopped at a capacity and run again
-    /// (`op::drive`).
-    pub(crate) fn unwalk(&self, op: &'static str, phase: &'static str, walked: u64) {
+    /// A phase's run's items and rows walked moved to its stopped runs: the launch stopped at a capacity and runs
+    /// again from its first phase (`op::drive`).
+    pub(crate) fn stopped(&self, op: &'static str, phase: &'static str, items: u64, walked: u64) {
         if let Some(w) = self.work.ledger.borrow_mut().iter_mut().find(|w| w.op == op && w.phase == phase) {
+            w.items -= items;
             w.walked -= walked;
+            w.stopped += 1;
         }
     }
 

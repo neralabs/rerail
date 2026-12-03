@@ -147,14 +147,15 @@ pub type StepWork = (u64, u64, u64, u64, u64);
 /// edit touches the copy) and the oracle's output change of every edit is the same at N and 2N, each edit's work is
 /// too, phase by phase; and every edit that is not the identity makes its chains' launches for each round its data
 /// runs (`one_line`), reading the host at most once. With whether C8 compared.
-pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, edits: &Chain) -> Result<(Vec<StepWork>, bool), Broken> {
+pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, edits: &Chain, case: &str) -> Result<(Vec<StepWork>, bool), Broken> {
     let op = super::op(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
     let shapes = crate::contract::DeltaOp::ports(&op).ins.into_iter().map(|p| p.shape).collect::<Vec<_>>();
     let mut works: Vec<Vec<StepWork>> = Vec::new();
     let mut changes: Vec<Vec<usize>> = Vec::new();
     let mut ledgers: Vec<Vec<Vec<PhaseRow>>> = Vec::new();
-    for chain in doubled(base, edits) {
+    for (size, chain) in ["N", "2N"].into_iter().zip(doubled(base, edits)) {
         changes.push(output_changes(prog, &chain)?);
+        let parts = if super::trace::on() { measure_parts(prog, &chain).map_err(|e| broken("oracle", e))? } else { Vec::new() };
         let (ins, heads) = inputs_of(bench, &shapes, &chain).map_err(|e| broken("setup", e))?;
         let mut inst = Instance::new(&op, &mut bench.dir).map_err(|e| broken("setup", e))?;
         let mut w = Vec::new();
@@ -171,6 +172,9 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
                 return Err(broken("C11", format!("step {k} read the host {host} times")));
             }
             w.push((got.rows_read, got.probes, got.rows_written, launches, walked(&ledger)));
+            if let Some(&m) = parts.get(k) {
+                super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, m, &[(&got, walked(&ledger), &ledger)]);
+            }
             phases.push(ledger);
         }
         bench.dir.validate(false);
@@ -201,6 +205,12 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
 /// reads (of any relation: a recursive one's own rows too) that reads a row the edit changed, or that is a derivation
 /// in one of the two states only (a negation's flip, a removal's).
 pub fn measures(prog: &Program, chain: &Chain) -> Result<Vec<u64>, String> {
+    Ok(measure_parts(prog, chain)?.into_iter().map(|(e, d, t)| e + d + t).collect())
+}
+
+/// Each step's measure in its parts: the rows it edits, its output change (δout), and the rows its changed
+/// derivations, and the derivations that read an edited row, read (touched).
+pub fn measure_parts(prog: &Program, chain: &Chain) -> Result<Vec<(u64, u64, u64)>, String> {
     let states = states(chain);
     let dbs: Vec<super::spec::Db> = states
         .iter()
@@ -220,7 +230,7 @@ pub fn measures(prog: &Program, chain: &Chain) -> Result<Vec<u64>, String> {
         }
         let empty = BTreeSet::new();
         let d_out: usize = OUTPUTS.iter().map(|&(n, _)| dbs[k].get(n).unwrap_or(&empty).symmetric_difference(dbs[k + 1].get(n).unwrap_or(&empty)).count()).sum();
-        out.push((edited.len() + d_out + touched.len()) as u64);
+        out.push((edited.len() as u64, d_out as u64, touched.len() as u64));
     }
     Ok(out)
 }
@@ -264,14 +274,18 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
     let (chain, kinds) = draw(&mut rng, steps);
     let (edits, _) = draw(&mut rng, 5);
     let drop_at = 1 + rng.below(steps);
-    let fail = |b: Broken| format!("R{rung} seed {seed}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what);
+    let label = format!("R{rung} seed {seed}");
+    let fail = |b: Broken| {
+        super::trace::broken(&label, &prog, &b);
+        format!("{label}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what)
+    };
     // A program whose bodies read its own heads runs as strata (R6), staged; one that reads inputs alone, as one wave.
     if super::spec::reads_heads(&prog) {
-        let (compared, k) = strata_laws(bench, atoms, &prog, &chain, &edits).map_err(fail)?;
+        let (compared, k) = strata_laws(bench, atoms, &prog, &chain, &edits, &label).map_err(fail)?;
         return Ok((compared, k, prog.atoms()));
     }
     laws(bench, atoms, &prog, &chain, drop_at).map_err(fail)?;
-    let (works, compared) = doubling(bench, atoms, &prog, &chain, &edits).map_err(fail)?;
+    let (works, compared) = doubling(bench, atoms, &prog, &chain, &edits, &label).map_err(fail)?;
     let [ran, _] = doubled(&chain, &edits);
     let k = if prog.keyed() { k_of(&prog, &ran, &works)? } else { 0.0 };
     if k > K_PER_ATOM * prog.atoms() as f64 {
@@ -377,15 +391,24 @@ fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program
 /// keyed and the oracle's change the same), C8's k on the stages' summed work, and C11 (each stage's wave launches its
 /// chains' for each round its data runs, `one_line`, at every edit it was not cut off at). With whether C8 compared,
 /// and k.
-pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain, edits: &Chain) -> Result<(bool, f64), Broken> {
+pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain, edits: &Chain, case: &str) -> Result<(bool, f64), Broken> {
     strata_run(bench, atoms, prog, chain)?;
     strata_run(bench, atoms, prog, &super::draw::coalesced(chain)).map_err(|b| broken("C6", format!("{}: {}", b.id, b.what)))?;
     let runs = doubled(chain, edits);
     let mut works = Vec::new();
     let mut changes = Vec::new();
-    for c in &runs {
+    for (size, c) in ["N", "2N"].into_iter().zip(&runs) {
         changes.push(output_changes(prog, c)?);
-        works.push(strata_run(bench, atoms, prog, c)?);
+        let staged = strata_run(bench, atoms, prog, c)?;
+        if super::trace::on() {
+            // The staged steps are the chain's: step k the edit from state k to k + 1 (as `k_of` reads them).
+            let parts = measure_parts(prog, c).map_err(|e| broken("oracle", e))?;
+            for (k, stages) in staged.iter().enumerate() {
+                let rows: Vec<(&crate::contract::Work, u64, &[PhaseRow])> = stages.iter().map(|s| (&s.0, walked(&s.2), s.2.as_slice())).collect();
+                super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, parts.get(k).copied().unwrap_or_default(), &rows);
+            }
+        }
+        works.push(staged);
     }
     let compared = prog.keyed() && changes[0][1..] == changes[1][1..];
     if compared {
@@ -461,12 +484,16 @@ pub fn program_case(bench: &mut Bench, atoms: Atoms, text: &str, seed: u64) -> R
     let mut rng = Rng::new(seed);
     let (chain, kinds) = super::draw::chain(&mut rng, 8);
     let (edits, _) = super::draw::chain(&mut rng, 5);
-    let fail = |b: Broken| format!("seed {seed}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what);
+    let label = format!("named seed {seed}");
+    let fail = |b: Broken| {
+        super::trace::broken(&label, &prog, &b);
+        format!("seed {seed}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what)
+    };
     let compared = if super::spec::reads_heads(&prog) {
-        strata_laws(bench, atoms, &prog, &chain, &edits).map_err(fail)?.0
+        strata_laws(bench, atoms, &prog, &chain, &edits, &label).map_err(fail)?.0
     } else {
         laws(bench, atoms, &prog, &chain, 1 + seed as usize % 7).map_err(fail)?;
-        doubling(bench, atoms, &prog, &chain, &edits).map_err(fail)?.1
+        doubling(bench, atoms, &prog, &chain, &edits, &label).map_err(fail)?.1
     };
     if prog.keyed() && !compared {
         return Err(format!("seed {seed}: C8 compared nothing\nprogram:\n{prog}"));
