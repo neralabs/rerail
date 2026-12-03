@@ -46,7 +46,7 @@ pub unsafe fn wave_filter_scan_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ie91ed33c65710d50(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			ie9b6c2ab75d69178(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

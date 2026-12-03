@@ -25,7 +25,7 @@ import csv
 import sys
 
 K_PER_ATOM = 6.0
-NUMS = ("keyed", "edit", "stage", "atoms", "edited", "d_out", "touched", "read", "probes", "written", "walked", "launches", "items", "phase_walked")
+NUMS = ("keyed", "edit", "stage", "atoms", "edited", "d_out", "touched", "read", "probes", "written", "walked", "lsm", "launches", "items", "phase_walked")
 
 
 def rows(path):

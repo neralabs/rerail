@@ -48,4 +48,10 @@ pub trait Reach: Sync {
     fn walked(&self) -> Option<&core::sync::atomic::AtomicU64> {
         None
     }
+    /// The count a launch's reads of a version no fold has removed yet go into (a probe's candidate of the key killed
+    /// above, `trace::State::unfold`): the trace's log-structured work, amortized over the run's total; `None`, not
+    /// counted.
+    fn unfolded(&self) -> Option<&core::sync::atomic::AtomicU64> {
+        None
+    }
 }

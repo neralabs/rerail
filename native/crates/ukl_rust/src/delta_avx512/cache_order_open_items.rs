@@ -46,7 +46,7 @@ pub unsafe fn order_open_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ib62e01ab04368ff9(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i42efa86eb878399d(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

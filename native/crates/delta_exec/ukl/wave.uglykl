@@ -315,8 +315,12 @@ UKL_INLINE bool fx_wants(Fx f, int32_t sign, bool own) {
     if (f.round == 1u) return !own || f.phase != PH_REMOVE || sign < 0;
     return own && f.phase == PH_READD && sign > 0;
 }
-// Whether the pass is a removal round's check: its component's reads capped below the level it decides.
+// Whether the pass is a removal round's check: its component's reads capped at the level it decides (its rows below
+// it, and those at it that are not the round's candidates).
 UKL_INLINE bool fx_capped(Fx f) { return f.pass == MODE_LEVEL && f.phase == PH_REMOVE; }
+// Whether the pass is a removal round's terms (the twin's `Fix::removing`): no row the run added (a risen row's new
+// level) is a source or a step's match, and a row risen in this round is read at its old level, as one gone in it is.
+UKL_INLINE bool fx_removing(Fx f) { return f.pass == MODE_TERMS && f.phase == PH_REMOVE && f.round != 0u; }
 // Whether candidate `k` is the pass's to check (the twin's `checked_here`): 0328's recheck takes those outside a
 // recursive component; a removal round's check those pending at the level it decides; the adds' first round's those
 // gone for now.
@@ -331,6 +335,9 @@ UKL_INLINE CBlk fx_runs(CBlk t, Fx f, uint32_t k) { return blk(t, f.slots[f.runs
 // Output `k`'s round source: its runs' rows `fx_lo..fx_n`.
 UKL_INLINE uint32_t fx_lo(Fx f, uint32_t k) { return U32(f.cands, CD_FIX_AT + 8u * k); }
 UKL_INLINE uint32_t fx_n(Fx f, uint32_t k) { return U32(f.cands, CD_FIX_AT + 8u * k + 4u); }
+// The end of output `k`'s round's rows a round's source reads (the twin's `Fix::source`): N, less the risen rows' +1s
+// ending them in a removal round's terms (CD_UP_AT).
+UKL_INLINE uint32_t fx_hi(Fx f, uint32_t k) { return fx_n(f, k) - (fx_removing(f) ? U32(f.cands, CD_UP_AT + 4u * k) : 0u); }
 // Entry `e`'s output in the component's group, when it is the run's own (NONE: not).
 UKL_INLINE uint32_t fx_own(CBlk rels, Fx f, uint32_t e) {
     uint32_t out = rl(rels, e, RL_OUT);
@@ -413,18 +420,22 @@ UKL_INLINE void wv_map_set(CBlk t, CBlk rels, Fx f, Blk map, uint32_t k, UKL_PRI
     }
 }
 // Whether row `id` of the component's relation `e` (its output `k`), in its kept state `h`, is present (the twin's
-// `Env::present`): no round wrote its key (a row gone for now, or levelled again, which a round's source reads), and in
-// a removal round's check, its level is below the level decided (0364's cap). With `gone`, a row this round's source
-// holds gone (`LO..N`, −1) is present too: a step past a gone row's source in key order joins the before state.
+// `Env::present`): no round wrote its key (a row gone for now, risen, or levelled again, which a round's source reads),
+// and in a removal round's check, its level is at most the level decided and, at it, it is no candidate (0364's cap).
+// With `gone`, a row this round's source holds gone (`LO..N`, −1), or, in a removal round's terms, risen, is present
+// too: a step past a gone row's source in key order joins the before state.
 UKL_INLINE bool wv_present(CBlk t, CBlk rels, Fx f, uint32_t e, uint32_t k, uint32_t h, uint32_t id, bool gone) {
     uint32_t ar = rl(rels, e, RL_ARITY) - 1u;
-    if (fx_capped(f) && rl_cell(t, rels, e, h, id, ar) >= (int64_t)f.level) return false;
+    int64_t lv = rl_cell(t, rels, e, h, id, ar);
+    if (fx_capped(f) && lv > (int64_t)f.level) return false;
+    bool at = fx_capped(f) && lv == (int64_t)f.level;
     int64_t key[CH_MAX_ARITY];
     for (uint32_t c = 0u; c < ar; c++) key[c] = rl_cell(t, rels, e, h, id, c);
     uint32_t x = wv_map_entry(t, rels, f, k, key, ar);
-    if (x == 0u || (x & MAP_CAND) != 0u) return true;
+    if (x == 0u) return true;
+    if ((x & MAP_CAND) != 0u) return !at;
     uint32_t place = (x & MAP_PLACE) - 1u;
-    return gone && place >= fx_lo(f, k) && place < fx_n(f, k) && runs_sign(fx_runs(t, f, k), place) < 0;
+    return gone && place >= fx_lo(f, k) && place < fx_n(f, k) && (fx_removing(f) || runs_sign(fx_runs(t, f, k), place) < 0);
 }
 
 // ---- the run's pattern indexes ---------------------------------------------------------------------------------------
@@ -675,6 +686,7 @@ UKL_INLINE bool wv_run_key(Xt x, uint32_t s, CBlk r, uint32_t i) {
 // The places of step `s`'s key in the bucket `wv_run_walk` walks: its links followed and its keys compared, as a hash
 // index's lookup compares them (the twin's `run_bound`).
 UKL_INLINE uint32_t wv_run_bound(Xt x, uint32_t s, uint32_t k) {
+    if (fx_removing(x.f)) return 0u;
     uint32_t nx = 0u, b = wv_run_bucket(x, s, k, &nx), n = 0u;
     if (b == NONE) return 0u;
     CBlk r = fx_runs(x.t, x.f, k);
@@ -684,6 +696,7 @@ UKL_INLINE uint32_t wv_run_bound(Xt x, uint32_t s, uint32_t k) {
 }
 
 UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk out, uint32_t at, uint32_t n) {
+    if (fx_removing(x.f)) return n;
     uint32_t nx = 0u, b = wv_run_bucket(x, s, k, &nx);
     if (b == NONE) return n;
     CBlk map = x.f.map, r = fx_runs(x.t, x.f, k);
@@ -695,7 +708,7 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
         bool key = wv_run_key(x, s, r, i);
         if (key) delta_walk(work, 1u);
         if (runs_sign(r, i) <= 0) continue;
-        if (fx_capped(x.f) && runs_get(r, i, level) >= (int64_t)x.f.level) continue;
+        if (fx_capped(x.f) && runs_get(r, i, level) > (int64_t)x.f.level) continue;
         if (!wv_rfits(x, s, r, i)) continue;
         n = wv_xemit(x, s, i | RUN_ROW, 1, out, at, n);
         if (first) return n;
@@ -704,9 +717,9 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
 }
 
 // A probe of the component's relation `e` (its rounds' output `own`) narrowed, in a removal round's check, to its level
-// column (its last) below the level decided (`probe_below`; the twin's `below`).
+// column (its last) at most the level decided (`probe_below`, below the next; the twin's `below`).
 UKL_INLINE void wv_below(Xt x, UKL_PRIVATE Probe* p, uint32_t e, uint32_t own) {
-    if (own != NONE && fx_capped(x.f)) probe_below(p, rl(x.rels, e, RL_ARITY) - 1u, (int64_t)x.f.level);
+    if (own != NONE && fx_capped(x.f)) probe_below(p, rl(x.rels, e, RL_ARITY) - 1u, (int64_t)x.f.level + 1);
 }
 
 // Trace step `s`'s matches for the tuple (`first`: the first alone), each counted or written: on its side, a probe of
@@ -743,7 +756,7 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
     // A component's change is the round's rows (`LO..N` of its runs); after the first round, any other's is none.
     uint32_t own = fx_own(x.rels, x.f, e);
     if (own != NONE) {
-        uint32_t lo = fx_lo(x.f, own), hi = fx_n(x.f, own);
+        uint32_t lo = fx_lo(x.f, own), hi = fx_hi(x.f, own);
         if (lo >= hi) return 0u;
         CBlk r = fx_runs(x.t, x.f, own);
         for (uint32_t id = lo; id < hi; id++) {
@@ -815,7 +828,7 @@ UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
     if (side == CH_SIDE_CHANGE) {
         uint32_t own = fx_own(x.rels, x.f, e);
         if (own != NONE) {
-            uint32_t lo = fx_lo(x.f, own), hi = fx_n(x.f, own);
+            uint32_t lo = fx_lo(x.f, own), hi = fx_hi(x.f, own);
             return lo < hi ? hi - lo : 0u;
         }
         if (!fx_inputs(x.f)) return 0u;
@@ -973,11 +986,18 @@ UKL_INLINE void wv_add64(Blk b, uint32_t at, uint32_t n) {
 // List `at`'s chain `i` (its count's word; its place the next).
 UKL_INLINE uint32_t wv_list(CBlk ch, uint32_t at, uint32_t i) { return U32(ch, U32(ch, at + 4u) + 4u * i); }
 
-// The pattern step `p` of term `j` probes group `group`'s component by (the twin's `px_patterns`): a step past its
-// source that reads a levelled output of the group, its output and its known columns' mask as `k | mask << 8`, plus one
-// (0: none).
+// The chains whose steps the run's pattern indexes serve (the twin's `px_patterns`): the terms, then the rechecks; `j`
+// the place in both, and their count.
+UKL_INLINE uint32_t wv_px_chains(CBlk ch) { return U32(ch, CH_TERMS_AT) + U32(ch, CH_RECHECKS_AT); }
+UKL_INLINE uint32_t wv_px_chain(CBlk ch, uint32_t j) {
+    uint32_t terms = U32(ch, CH_TERMS_AT);
+    return j < terms ? wv_list(ch, CH_TERMS_AT, j) : wv_list(ch, CH_RECHECKS_AT, j - terms);
+}
+// The pattern step `p` of chain `j` (`wv_px_chain`) probes group `group`'s component by (the twin's `px_patterns`): a
+// step past its source or given row that reads a levelled output of the group, its output and its known columns' mask
+// as `k | mask << 8`, plus one (0: none).
 UKL_INLINE uint32_t wv_px_code(CBlk ch, CBlk rels, uint32_t group, uint32_t j, uint32_t p) {
-    uint32_t s = wv_step(ch, wv_list(ch, CH_TERMS_AT, j), p), op = st_op(ch, s);
+    uint32_t s = wv_step(ch, wv_px_chain(ch, j), p), op = st_op(ch, s);
     if (wv_is_end(op) || st_view(ch, s) != CH_WHERE_TRACE || op == CH_OP_GIVEN || op == CH_OP_FILTER || st_side(ch, s) == CH_SIDE_CHANGE) return 0u;
     uint32_t e = rl_find(rels, st_rel(ch, s));
     if (e == NONE) return 0u;
@@ -989,16 +1009,21 @@ UKL_INLINE uint32_t wv_px_code(CBlk ch, CBlk rels, uint32_t group, uint32_t j, u
 // compared again).
 UKL_INLINE bool wv_px_first(CBlk ch, CBlk rels, uint32_t group, uint32_t j, uint32_t p, uint32_t code) {
     for (uint32_t a = 0u; a <= j; a++) {
-        uint32_t steps = U32(ch, wv_chain_at(ch, wv_list(ch, CH_TERMS_AT, a)) + 24u);
+        uint32_t steps = U32(ch, wv_chain_at(ch, wv_px_chain(ch, a)) + 24u);
         for (uint32_t q = 1u; q < steps && (a < j || q < p); q++)
             if (wv_px_code(ch, rels, group, a, q) == code) return false;
     }
     return true;
 }
 
-// The first of the terms a terms seed reads: past the round chains in a run of rounds' first round (their source, the
-// run's rows, is still empty), else the first.
-UKL_INLINE uint32_t wv_terms_from(CBlk ch, CBlk cands) { return U32(cands, CD_ROUND_AT) == 1u ? U32(ch, CH_ROUNDS_AT) : 0u; }
+// The first of the terms a terms seed reads: past the round chains when their source holds no row (a run of rounds'
+// first round, or a round whose rows are none: each output's LO..N, less a removal's risen +1s), else the first.
+UKL_INLINE uint32_t wv_terms_from(CBlk ch, CBlk cands) {
+    bool removing = U32(cands, CD_PHASE_AT) == PH_REMOVE, none = true;
+    for (uint32_t k = 0u; k < OUTS; k++)
+        if (U32(cands, CD_FIX_AT + 8u * k) + (removing ? U32(cands, CD_UP_AT + 4u * k) : 0u) < U32(cands, CD_FIX_AT + 8u * k + 4u)) none = false;
+    return U32(cands, CD_ROUND_AT) == 1u || none ? U32(ch, CH_ROUNDS_AT) : 0u;
+}
 
 // The tuples a seed of mode `mode` writes: none for a round past the rounds' end; a round's terms past the first that
 // read no input's change, its round chains alone (the terms' first); a check's, its pick list's candidates' (none in the
@@ -1008,7 +1033,7 @@ UKL_INLINE uint32_t wv_seeds(CBlk ch, CBlk docs, CBlk cands, CBlk pick, uint32_t
     if (mode != MODE_RECHECK && round != 0u && U32(cands, CD_DONE_AT) != 0u) return 0u;
     if (mode == MODE_SINGLE) return U32(ch, CH_SINGLE_AT) * docs_len(docs);
     if (mode == MODE_COLD) return U32(ch, CH_COLD_AT);
-    if (mode == MODE_TERMS && round >= 2u && U32(cands, CD_PHASE_AT) != PH_READD) return U32(ch, CH_ROUNDS_AT);
+    if (mode == MODE_TERMS && round >= 2u && U32(cands, CD_PHASE_AT) != PH_READD) return U32(ch, CH_ROUNDS_AT) - wv_terms_from(ch, cands);
     if (mode == MODE_TERMS) return U32(ch, CH_TERMS_AT) - wv_terms_from(ch, cands);
     if (mode == MODE_LEVEL && U32(cands, CD_PHASE_AT) == PH_ADDS) return 0u;
     if (round != 0u) return U32(ch, CH_RECHECKS_AT) * U32(pick, PK_N_AT);
@@ -1036,6 +1061,7 @@ DELTA_ONE(wave_seed_open)
         U32(cands, CD_LEVEL_AT) = 0u;
         U32(cands, CD_LOWEST_AT) = 0u;
         for (uint32_t k = 0u; k < 2u * OUTS; k++) U32(cands, CD_FIX_AT + 4u * k) = 0u;
+        for (uint32_t k = 0u; k < OUTS; k++) U32(cands, CD_UP_AT + 4u * k) = 0u;
     }
     CBlk ch = SLOT(S_CHAIN);
     uint32_t mode = PARAMS(WaveP).mode, n = wv_seeds(ch, SLOT(S_DOCS), cands, SLOT(S_PICK), mode), stride = wv_stride(ch);
@@ -1399,11 +1425,11 @@ DELTA_LANES(wave_head_claim)
             // A component's key once in the run (0364, Δfix): a row lost is a candidate when kept and its key not yet
             // known; a row derived is written when not kept, or when gone for now and not levelled again (its entry the
             // row gone).
+            // A row lost: `settle` asks whether it is kept, and at a level its lost derivations held.
             int64_t key[CH_MAX_ARITY];
             uint32_t ar = wv_head_key(t, ch, docs, lang, rels, f, fin, i, s, key), x = wv_map_entry(t, rels, f, out, key, ar);
-            bool held = e != NONE && wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e) != NONE;
-            if (sign < 0) writes = x == 0u && held;
-            else if (x == 0u) writes = !held;
+            if (sign < 0) writes = x == 0u;
+            else if (x == 0u) writes = e == NONE || wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e) == NONE;
             else writes = (x & MAP_CAND) == 0u && runs_sign(fx_runs(t, f, out), (x & MAP_PLACE) - 1u) < 0;
         } else {
             writes = e == NONE || (wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e) != NONE) == (sign < 0);
@@ -1414,7 +1440,9 @@ DELTA_LANES(wave_head_claim)
 
 // `settle`: a lane a claimant, once every sign is summed. A counted row: its count before, by one probe of its counts;
 // its row written only when its count leaves 0 or reaches it (NOROW else). A set row lost (−1) that this run also
-// derived (+1) is no candidate (0328's gain rule).
+// derived (+1) is no candidate (0328's gain rule). A component's row lost in a run of rounds is a candidate only when
+// the before state holds it at a level one of its lost derivations reached (the least its claimants gave, `claim`'s):
+// a derivation above its level held it at none, and its level stands on its others (0364's witness).
 DELTA_COUNT(wave_head_settle_items) { return fr_len(SLOT(H_IN)); }
 DELTA_LANES(wave_head_settle)
 {
@@ -1435,7 +1463,14 @@ DELTA_LANES(wave_head_settle)
         SW(set, h, SET_C0) = (uint32_t)c0;
         if ((c0 == 0) == (c1 == 0)) FT(fin, i, T_TAG) = CH_OP_HEAD << TAG_SHIFT | NOROW;
     } else if ((int32_t)FT(fin, i, T_SIGN) < 0 && wv_end_rel(ch, rels, fin, i, at) != NONE) {
-        if (wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, port & 0x7FFFFFFFu, at, group) != NONE) FT(fin, i, T_TAG) = CH_OP_HEAD << TAG_SHIFT | UNPLACED;
+        uint32_t e = wv_end_rel(ch, rels, fin, i, at), out = port & 0x7FFFFFFFu;
+        bool gain = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, out, at, group) != NONE, unheld = false;
+        if (wv_levelled(rels, group * OUTS + out) && f.round != 0u) {
+            uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, port, at, group), id = wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e);
+            int64_t least = (int64_t)(LEVEL_TOP - SW(set, h, SET_LEVEL));
+            unheld = id == NONE || least > state_get(t, rl(rels, e, RL_BEFORE), id, rl(rels, e, RL_ARITY) - 1u);
+        }
+        if (gain || unheld) FT(fin, i, T_TAG) = CH_OP_HEAD << TAG_SHIFT | UNPLACED;
     }
 }
 
@@ -1501,9 +1536,9 @@ DELTA_ONE(wave_head_scan)
             while (cap < 2u * rows) cap *= 2u;
             // Past the keys, the run's rows' pattern indexes: a bucket table of twice its output's runs' room a
             // pattern, and a next word a place (the twin's sizing). Counted, then reached, then written.
-            uint32_t pats = 0u, end = px_at(cap) + 4u + 4u * PX_WORDS * PX_MAX, terms = U32(ch, CH_TERMS_AT);
-            for (uint32_t j = 0u; j < terms; j++) {
-                uint32_t steps = U32(ch, wv_chain_at(ch, wv_list(ch, CH_TERMS_AT, j)) + 24u);
+            uint32_t pats = 0u, end = px_at(cap) + 4u + 4u * PX_WORDS * PX_MAX, chains = wv_px_chains(ch);
+            for (uint32_t j = 0u; j < chains; j++) {
+                uint32_t steps = U32(ch, wv_chain_at(ch, wv_px_chain(ch, j)) + 24u);
                 for (uint32_t p = 1u; p < steps; p++) {
                     uint32_t code = wv_px_code(ch, rels, group, j, p);
                     if (code == 0u || !wv_px_first(ch, rels, group, j, p, code)) continue;
@@ -1524,8 +1559,8 @@ DELTA_ONE(wave_head_scan)
             U32(map, MAP_CAP_AT) = cap;
             U32(map, px_at(cap)) = pats;
             uint32_t q = 0u, place = px_at(cap) + 4u + 4u * PX_WORDS * PX_MAX;
-            for (uint32_t j = 0u; j < terms; j++) {
-                uint32_t steps = U32(ch, wv_chain_at(ch, wv_list(ch, CH_TERMS_AT, j)) + 24u);
+            for (uint32_t j = 0u; j < chains; j++) {
+                uint32_t steps = U32(ch, wv_chain_at(ch, wv_px_chain(ch, j)) + 24u);
                 for (uint32_t p = 1u; p < steps; p++) {
                     uint32_t code = wv_px_code(ch, rels, group, j, p);
                     if (code == 0u || !wv_px_first(ch, rels, group, j, p, code)) continue;
@@ -1676,9 +1711,13 @@ DELTA_LANES(wave_head_write)
 UKL_INLINE uint32_t wv_settled(CBlk rels, CBlk cands, uint32_t k, uint32_t group, uint32_t mode) {
     uint32_t out = rl(rels, CD(cands, k, CW_REL), RL_OUT), state = CD(cands, k, CW_STATE);
     if (out == NONE || out / OUTS != group) return NONE;
-    bool settles = mode == MODE_LEVEL ? state == CS_GOING || state == CS_COMING : mode == MODE_RECHECK && state == CS_NONE && CD(cands, k, CW_DERIVED) == 0u;
+    bool settles = mode == MODE_LEVEL ? state == CS_GOING || state == CS_COMING || state == CS_RISING : mode == MODE_RECHECK && state == CS_NONE && CD(cands, k, CW_DERIVED) == 0u;
     return settles ? out % OUTS : NONE;
 }
+// A settled candidate's rows by its state (the twin's `sides`): whether it writes a −1 (gone, or a risen row's old
+// level), and whether a +1 (levelled again, or a risen row's new level).
+UKL_INLINE bool wv_down(uint32_t state) { return state != CS_COMING; }
+UKL_INLINE bool wv_up(uint32_t state) { return state == CS_COMING || state == CS_RISING; }
 
 // `scan`: one item. A round's (MODE_LEVEL) decisions first: in the removal, each candidate pending at the level decided
 // is kept when a check derived it, else going; in the adds' first round, each gone for now that a check derived is
@@ -1694,26 +1733,38 @@ DELTA_ONE(wave_retract_scan)
         if (U32(cands, CD_ROUND_AT) == 0u || U32(cands, CD_DONE_AT) != 0u) return;
         uint32_t phase = U32(cands, CD_PHASE_AT), level = U32(cands, CD_LEVEL_AT);
         for (uint32_t c = 0u; c < n; c++) {
-            uint32_t state = CD(cands, c, CW_STATE);
-            bool derived = CD(cands, c, CW_DERIVED) != 0u;
-            if (phase == PH_REMOVE && state == CS_PENDING && CD(cands, c, CW_LEVEL) == level) CD(cands, c, CW_STATE) = derived ? CS_KEPT : CS_GOING;
+            uint32_t state = CD(cands, c, CW_STATE), d = CD(cands, c, CW_DERIVED);
+            bool derived = d != 0u;
+            if (phase == PH_REMOVE && state == CS_PENDING && CD(cands, c, CW_LEVEL) == level) CD(cands, c, CW_STATE) = !derived ? CS_GOING : LEVEL_TOP - d <= level ? CS_KEPT : CS_RISING;
             else if (phase == PH_READD && state == CS_GONE && derived) CD(cands, c, CW_STATE) = CS_COMING;
         }
     }
+    // Each output's −1s first, then its +1s: the round's rows end with the +1s (CD_UP_AT).
     uint64_t written = 0ull;
     for (uint32_t k = 0u; k < OUTS; k++) {
-        uint32_t m = 0u;
-        for (uint32_t c = 0u; c < n; c++)
-            if (wv_settled(rels, cands, c, group, mode) == k) m++;
+        uint32_t m = 0u, ups = 0u;
+        for (uint32_t c = 0u; c < n; c++) {
+            if (wv_settled(rels, cands, c, group, mode) != k) continue;
+            uint32_t state = CD(cands, c, CW_STATE);
+            m += (wv_down(state) ? 1u : 0u) + (wv_up(state) ? 1u : 0u);
+            if (wv_up(state)) ups++;
+        }
+        if (mode == MODE_LEVEL) U32(cands, CD_UP_AT + 4u * k) = ups;
         if (m == 0u) continue;
         uint32_t base = runs_claim(SLOT(R_RUNS + k), m);
         uint32_t place = base == NONE ? UNPLACED : base;
-        for (uint32_t c = 0u; c < n; c++) {
-            if (wv_settled(rels, cands, c, group, mode) != k) continue;
-            CD(cands, c, CW_PLACE) = place;
-            if (place != UNPLACED) {
-                place++;
-                written++;
+        for (uint32_t up = 0u; up < 2u; up++) {
+            for (uint32_t c = 0u; c < n; c++) {
+                if (wv_settled(rels, cands, c, group, mode) != k) continue;
+                uint32_t state = CD(cands, c, CW_STATE);
+                bool down = wv_down(state), rises = wv_up(state);
+                if (up != 0u ? !rises : !down) continue;
+                if (up != 0u && down) CD(cands, c, CW_UP) = place;
+                else CD(cands, c, CW_PLACE) = place;
+                if (place != UNPLACED) {
+                    place++;
+                    written++;
+                }
             }
         }
     }
@@ -1721,9 +1772,9 @@ DELTA_ONE(wave_retract_scan)
 }
 
 // `write`: a lane a candidate settled: its row, read in its relation's before state, −1 at its place (with its kept
-// level, a component's); or a component's row levelled again, +1 at its place at the level its check gave. A round's
-// row is its key's latest in the map (the key known: its candidate's entry, or its row gone for now), and its candidate
-// gone for now or levelled again.
+// level, a component's); or a component's row levelled again, +1 at its place at the level its check gave; or a row
+// risen, both, its −1 then its +1. A round's last row is its key's latest in the map (the key known: its candidate's
+// entry, or its row gone for now), and its candidate gone for now or levelled again (risen: on its patterns' buckets).
 DELTA_COUNT(wave_retract_write_items) { return cd_n(SLOT(R_CANDS)); }
 DELTA_LANES(wave_retract_write)
 {
@@ -1733,23 +1784,26 @@ DELTA_LANES(wave_retract_write)
     uint32_t group = PARAMS(WaveP).group, mode = PARAMS(WaveP).mode, out = wv_settled(rels, cands, k, group, mode), place = CD(cands, k, CW_PLACE);
     if (out == NONE || place == UNPLACED) return;
     uint32_t state = CD(cands, k, CW_STATE), e = CD(cands, k, CW_REL), h = rl(rels, e, RL_BEFORE), id = CD(cands, k, CW_ROW), ar = rl(rels, e, RL_ARITY);
-    int32_t diff = state == CS_COMING ? 1 : -1;
+    bool down = wv_down(state), up = wv_up(state);
+    uint32_t last = state == CS_RISING ? CD(cands, k, CW_UP) : place;
+    if (last == UNPLACED) return;
     Blk runs = SLOT(R_RUNS + out);
     int64_t key[CH_MAX_ARITY];
     for (uint32_t c = 0u; c < ar; c++) {
         int64_t v = state_get(t, h, id, c);
         if (c + 1u < ar) key[c] = v;
-        // A row levelled again: its key at the level its check's derivations gave.
-        if (diff > 0 && c + 1u == ar) v = (int64_t)(LEVEL_TOP - CD(cands, k, CW_DERIVED));
-        runs_set(runs, place, c, v);
+        if (down) runs_set(runs, place, c, v);
+        // A row levelled again or risen: its key at the level its check's derivations gave.
+        if (up) runs_set(runs, last, c, c + 1u == ar ? (int64_t)(LEVEL_TOP - CD(cands, k, CW_DERIVED)) : v);
     }
-    runs_diff(runs, place, diff);
+    if (down) runs_diff(runs, place, -1);
+    if (up) runs_diff(runs, last, 1);
     if (mode != MODE_LEVEL) return;
     Fx f = fx_of(slots, cands, SLOT(R_MAP), R_RUNS, group, mode);
-    wv_map_set(t, rels, f, SLOT(R_MAP), out, key, ar - 1u, true, out << MAP_SHIFT | (place + 1u));
-    CD(cands, k, CW_STATE) = diff < 0 ? CS_GONE : CS_READDED;
-    // A row levelled again, on its patterns' buckets.
-    if (diff > 0) px_insert(SLOT(R_MAP), U32(cands, CD_MAPCAP_AT), out, runs, place);
+    wv_map_set(t, rels, f, SLOT(R_MAP), out, key, ar - 1u, true, out << MAP_SHIFT | (last + 1u));
+    CD(cands, k, CW_STATE) = up ? CS_READDED : CS_GONE;
+    // A row levelled again or risen, on its patterns' buckets.
+    if (up) px_insert(SLOT(R_MAP), U32(cands, CD_MAPCAP_AT), out, runs, last);
 }
 
 // ---- gate -----------------------------------------------------------------------------------------------------------

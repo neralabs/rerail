@@ -46,7 +46,7 @@ pub unsafe fn k0_pass_stmts_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ibdf161578ac89021(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i44ef71b5ee12d245(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

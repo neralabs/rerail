@@ -45,7 +45,7 @@ pub unsafe fn drop_parts_header_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i21a33eaa91ad6cd5(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			ib22f56fa725050eb(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

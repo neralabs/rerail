@@ -46,7 +46,7 @@ pub unsafe fn consolidate_ranks_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ic426058e793cc635(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i94b79c8d6099df49(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

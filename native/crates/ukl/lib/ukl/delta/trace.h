@@ -592,6 +592,8 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
             // bucket holds other keys too (its table's load, not the state's rows): its key's alone.
             if (probe_cmp(p, p->l, id, p->n) != 0) continue;
             if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
+            // A version killed above, no fold has removed yet: the trace's log-structured work (`State::unfold`).
+            delta_unfold(p->l.work, 1u);
         }
         while (p->i < p->end) {
             uint32_t id = p->kind == PROBE_BUCKET ? clif_rel_group_row(p->l.rows, 0u, p->x, p->i)
@@ -607,6 +609,7 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
             // Walked: each candidate not of the key (a scan's rows), and each live row of it.
             if (probe_cmp(p, p->l, id, p->n) != 0) { delta_walk(p->l.work, 1u); continue; }
             if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
+            delta_unfold(p->l.work, 1u);
         }
         if (p->next == NONE) return NONE;
         probe_open(p, p->next);

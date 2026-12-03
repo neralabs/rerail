@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::io::Write;
 
 /// The trace's columns.
-pub const HEADER: &str = "case\tprogram\tkeyed\tsize\tedit\tstage\tatoms\tedited\td_out\ttouched\tread\tprobes\twritten\twalked\tphase\tlaunches\titems\tphase_walked\tlaw\twhat\tchange";
+pub const HEADER: &str = "case\tprogram\tkeyed\tsize\tedit\tstage\tatoms\tedited\td_out\ttouched\tread\tprobes\twritten\twalked\tlsm\tphase\tlaunches\titems\tphase_walked\tlaw\twhat\tchange";
 
 /// The turns' columns.
 pub const TURNS_HEADER: &str = "case\tprogram\tsize\tedit\tseq\top\tphase\tp\topen\tmode\tgroup\titems\twalked";
@@ -131,15 +131,15 @@ pub fn change(step: &[Vec<(Vec<i64>, i32)>]) -> String {
 
 /// One edit's stages at one size (`N` or `2N`): each stage's work and phases, under the edit's measure in its parts,
 /// with its rows (`change`).
-pub fn edit(case: Case<'_>, size: &str, edit: usize, change: &str, measure: (u64, u64, u64), stages: &[(&Work, u64, &[PhaseRow])]) {
+pub fn edit(case: Case<'_>, size: &str, edit: usize, change: &str, measure: (u64, u64, u64), stages: &[(&Work, u64, &[PhaseRow], u64)]) {
     if !on() {
         return;
     }
     let (label, program, change) = (field(case.label), field(&case.program.to_string()), field(change));
     let (atoms, keyed) = (case.program.atoms(), u8::from(case.program.keyed()));
     let mut lines = Vec::new();
-    for (s, (w, walked, phases)) in stages.iter().enumerate() {
-        let head = format!("{label}\t{program}\t{keyed}\t{size}\t{edit}\t{s}\t{atoms}\t{}\t{}\t{}\t{}\t{}\t{}\t{walked}", measure.0, measure.1, measure.2, w.rows_read, w.probes, w.rows_written);
+    for (s, (w, walked, phases, lsm)) in stages.iter().enumerate() {
+        let head = format!("{label}\t{program}\t{keyed}\t{size}\t{edit}\t{s}\t{atoms}\t{}\t{}\t{}\t{}\t{}\t{}\t{walked}\t{lsm}", measure.0, measure.1, measure.2, w.rows_read, w.probes, w.rows_written);
         for p in phases.iter() {
             lines.push(format!("{head}\t{}\t{}\t{}\t{}\t\t\t{change}", field(&p.0), p.1, p.2, p.3));
         }
@@ -159,6 +159,6 @@ pub fn broken(label: &str, program: &super::spec::Program, b: &Broken) {
     if !on() {
         return;
     }
-    let none = "\t".repeat(15);
+    let none = "\t".repeat(16);
     append(&[format!("{}\t{}\t{}{none}\t{}\t{}\t", field(label), field(&program.to_string()), u8::from(program.keyed()), b.id, field(&b.what))]);
 }

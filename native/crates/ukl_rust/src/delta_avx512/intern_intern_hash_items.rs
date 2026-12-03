@@ -46,7 +46,7 @@ pub unsafe fn intern_hash_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i181aed630b31e8e1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i359b593ba5af7f05(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

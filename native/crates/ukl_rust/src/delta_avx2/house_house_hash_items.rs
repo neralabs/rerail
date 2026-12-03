@@ -46,7 +46,7 @@ pub unsafe fn house_hash_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			idbb7db98263b1541(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i4ea0e8dba2ee6515(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

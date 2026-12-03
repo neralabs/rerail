@@ -45,7 +45,7 @@ pub unsafe fn cache_open_open_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i326407d39fb820a7(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i101ef8ad5f21ff8d(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

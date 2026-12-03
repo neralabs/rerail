@@ -46,7 +46,7 @@ pub unsafe fn wave_join_count_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i96e76e75b54928e0(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i3420f5d7c8e21738(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

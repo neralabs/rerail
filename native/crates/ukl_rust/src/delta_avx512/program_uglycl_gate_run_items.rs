@@ -46,7 +46,7 @@ pub unsafe fn uglycl_gate_run_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i702b8a3388910fbc(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			if521a75392605b94(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

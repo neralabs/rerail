@@ -223,6 +223,7 @@ pub struct State<'a> {
     part: Option<i64>,
     reads: Option<&'a AtomicU64>,
     walked: Option<&'a AtomicU64>,
+    unfolded: Option<&'a AtomicU64>,
 }
 
 /// Block ids of a chain's layers, newest first: as many as it has, at most `MAX_LAYERS`.
@@ -243,7 +244,7 @@ impl<'a> State<'a> {
     /// Each layer is checked once: reached, committed, of `arity` columns, where the layer above refers to it, and
     /// referred to by it (O§2: a reference is a block id and an offset, the layer's header); at most `MAX_LAYERS`.
     pub fn chain(reach: &'a dyn Reach, head: Option<Id>, arity: usize) -> Result<State<'a>, ChainError> {
-        let s = State { reach, head, arity: arity as u32, part: None, reads: reach.reads(), walked: reach.walked() };
+        let s = State { reach, head, arity: arity as u32, part: None, reads: reach.reads(), walked: reach.walked(), unfolded: reach.unfolded() };
         let (mut at, mut depth, mut layers) = (head.map(|h| (h, None)), 0usize, false);
         while let Some((id, off)) = at {
             depth += 1;
@@ -329,6 +330,15 @@ impl<'a> State<'a> {
     #[inline]
     pub fn walk(&self, n: usize) {
         if let Some(r) = self.walked {
+            r.fetch_add(n as u64, Relaxed);
+        }
+    }
+
+    /// `n` versions a probe read that no fold has removed yet (a row of the key killed above), where the reach counts
+    /// them (`Reach::unfolded`): the trace's log-structured work, not the edit's.
+    #[inline]
+    pub fn unfold(&self, n: usize) {
+        if let Some(r) = self.unfolded {
             r.fetch_add(n as u64, Relaxed);
         }
     }
@@ -999,7 +1009,8 @@ impl Iterator for ProbeIter<'_> {
                 // Walked (P1's touched rows, C8's measure): each candidate not of the key (a scan's rows, past what an
                 // index excludes), and each live row of it. A delta's key bucket holds other keys too (its table's load,
                 // not the state's rows): its key's alone. A row of the key killed above is a version no fold has removed
-                // yet (the trace's layering, amortized by its folds), read (`touch`), not walked.
+                // yet: read (`touch`), not walked, and counted as the trace's log-structured work (`unfold`), which the
+                // run's total amortizes.
                 let keyed = matches!(ids, Candidates::Keyed { .. });
                 for id in ids.by_ref() {
                     self.chain.touch(1);
@@ -1010,6 +1021,8 @@ impl Iterator for ProbeIter<'_> {
                     let live = hit && self.chain.holds(l, id) && !self.chain.killed_above(l, id);
                     if live || (!hit && !keyed) {
                         self.chain.walk(1);
+                    } else if hit {
+                        self.chain.unfold(1);
                     }
                     if live {
                         return Some(RowId::new(id));
@@ -1193,6 +1206,8 @@ impl Iterator for Scan<'_> {
                     if self.chain.holds(&m, id) && !self.chain.killed_above(&m, id) {
                         return Some(RowId::new(id));
                     }
+                    // A version killed above, no fold has removed yet: log-structured work.
+                    self.chain.unfold(usize::from(self.chain.holds(&m, id)));
                 }
                 return None;
             };
@@ -1203,6 +1218,7 @@ impl Iterator for Scan<'_> {
             if !self.killed(k, id) {
                 return Some(RowId::new(id));
             }
+            self.chain.unfold(1);
         }
     }
 }

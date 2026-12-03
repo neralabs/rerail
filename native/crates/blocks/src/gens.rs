@@ -234,6 +234,7 @@ pub struct Table<'a> {
     /// Where the launch's state reads are counted (`Reach::reads`): the executor's validation mode's.
     reads: Option<&'a core::sync::atomic::AtomicU64>,
     walked: Option<&'a core::sync::atomic::AtomicU64>,
+    unfolded: Option<&'a core::sync::atomic::AtomicU64>,
 }
 
 impl<'a> Table<'a> {
@@ -250,7 +251,7 @@ impl<'a> Table<'a> {
                 d.id
             );
         }
-        Table { rows, pins, written, reads: None, walked: None }
+        Table { rows, pins, written, reads: None, walked: None, unfolded: None }
     }
 
     /// The same table, every state chained through it counting its reads into `reads`.
@@ -261,6 +262,12 @@ impl<'a> Table<'a> {
     /// The same table, the rows its launch's probes and walks examine counted into `walked` (P1's touched rows).
     pub fn walking(self, walked: &'a core::sync::atomic::AtomicU64) -> Table<'a> {
         Table { walked: Some(walked), ..self }
+    }
+
+    /// The same table, its probes' reads of versions no fold has removed yet counted into `unfolded` (the trace's
+    /// log-structured work, `Reach::unfolded`).
+    pub fn unfolding(self, unfolded: &'a core::sync::atomic::AtomicU64) -> Table<'a> {
+        Table { unfolded: Some(unfolded), ..self }
     }
 
     /// `n` rows walked, where the table counts them (a walk of a relation's rows that is no probe of a state: a
@@ -311,5 +318,8 @@ impl Reach for Table<'_> {
     }
     fn walked(&self) -> Option<&core::sync::atomic::AtomicU64> {
         self.walked
+    }
+    fn unfolded(&self) -> Option<&core::sync::atomic::AtomicU64> {
+        self.unfolded
     }
 }

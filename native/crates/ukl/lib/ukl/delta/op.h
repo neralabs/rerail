@@ -286,12 +286,13 @@ UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(CLIF_BLOCK_SPACE const uint8_t*
 }
 
 // The validation mode's words zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`): its state reads,
-// then its walked rows.
+// its walked rows, then its reads of versions no fold has removed.
 UKL_INLINE void delta_work_reset(CLIF_BLOCK_SPACE const uint8_t* t) {
     CLIF_BLOCK_SPACE uint32_t* w = delta_work(t);
     if (w != 0) {
         w[0] = 0u;
         w[1] = 0u;
+        w[2] = 0u;
     }
 }
 
@@ -304,6 +305,12 @@ UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
 // launch counts them (the twins' `State::walk`, `Table::walk`): the validation mode's second word.
 UKL_INLINE void delta_walk(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
     if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 1, n);
+}
+
+// `n` versions read that no fold has removed yet (a probe's candidate of the key killed above), where the launch
+// counts them (the twins' `State::unfold`): the trace's log-structured work, the validation mode's third word.
+UKL_INLINE void delta_unfold(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 2, n);
 }
 #define SLOT(k) blk(t, slots[k])
 

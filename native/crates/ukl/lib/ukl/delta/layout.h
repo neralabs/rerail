@@ -489,7 +489,8 @@
 #define CD_FIX_AT 384u
 #define FIX_DONE 1u
 #define FIX_STOP 2u
-#define CD_AT 448u
+#define CD_UP_AT 448u
+#define CD_AT 480u
 #define CD_WORDS 8u
 #define CW_REL 0u
 #define CW_ROW 1u
@@ -497,6 +498,7 @@
 #define CW_PLACE 3u
 #define CW_LEVEL 4u
 #define CW_STATE 5u
+#define CW_UP 6u
 #define CS_NONE 0u
 #define CS_PENDING 1u
 #define CS_KEPT 2u
@@ -504,6 +506,7 @@
 #define CS_READDED 4u
 #define CS_GOING 5u
 #define CS_COMING 6u
+#define CS_RISING 7u
 #define WHY_HEAD_UNBOUND 1u
 #define WHY_NEG_TERM 2u
 #define WHY_COUNT_BELOW 3u

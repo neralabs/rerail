@@ -46,7 +46,7 @@ pub unsafe fn named_blocks_named_blocks_items_w16(argv: *const *const u8, l: &La
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i4c25d25fb394115b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i285f4b44f077442f(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

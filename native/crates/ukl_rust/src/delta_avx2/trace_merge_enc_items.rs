@@ -46,7 +46,7 @@ pub unsafe fn merge_enc_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ib4d42b98b3fa6093(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i6c57bacc72f3c147(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

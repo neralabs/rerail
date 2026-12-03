@@ -46,7 +46,7 @@ pub unsafe fn chains_count_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			if5f8a81f862308ee(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i423cc60f20c25e86(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

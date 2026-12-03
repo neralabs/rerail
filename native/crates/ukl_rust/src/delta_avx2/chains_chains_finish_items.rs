@@ -46,7 +46,7 @@ pub unsafe fn chains_finish_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i204bc2f05a3fe24e(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			iaa0d616dfef1b016(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

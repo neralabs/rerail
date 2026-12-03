@@ -230,6 +230,9 @@ pub struct PhaseWork {
     pub reads: u64,
     /// The rows its probes and walks examined (P1's touched rows: a scan's grow with the state, an index's do not).
     pub walked: u64,
+    /// The versions its probes read that no fold had removed yet (a row of the key killed above): the traces'
+    /// log-structured work, which the run's total amortizes, not the edit's.
+    pub unfolded: u64,
     /// Its turns stopped at a slot's capacity and run again over it grown (or the launch from its first phase): their
     /// items and rows walked are the room's sizing (what the runs before it needed), not the program's, and are not
     /// in `items` and `walked`.
@@ -277,6 +280,7 @@ struct Work {
     on: Cell<bool>,
     reads: std::sync::atomic::AtomicU64,
     walked: std::sync::atomic::AtomicU64,
+    unfolded: std::sync::atomic::AtomicU64,
     ledger: RefCell<Vec<PhaseWork>>,
     /// The word a device launch's kernels count their state reads into (`kind::WORK`): made when the mode is first
     /// turned on.
@@ -406,7 +410,7 @@ impl Directory {
     /// (`work_word`).
     pub fn validate(&mut self, on: bool) {
         if on && self.work.word.is_none() {
-            self.work.word = Some(self.make(kind::WORK, 8));
+            self.work.word = Some(self.make(kind::WORK, 12));
         }
         self.work.on.set(on);
     }
@@ -417,12 +421,13 @@ impl Directory {
         Ok(self.work.word.filter(|_| self.validating()))
     }
 
-    /// The state reads and the rows walked a device launch's kernels counted into the validation mode's words.
-    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<(u64, u64), String> {
-        // Its two counts' 8 bytes alone, from where the device left them.
-        let r = self.read_range("the validation mode's count", id, BODY_AT, 8)?;
+    /// The state reads, the rows walked and the versions no fold had removed read (`unfolded`) a device launch's
+    /// kernels counted into the validation mode's words.
+    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<(u64, u64, u64), String> {
+        // Its three counts' 12 bytes alone, from where the device left them.
+        let r = self.read_range("the validation mode's count", id, BODY_AT, 12)?;
         let w = |k: usize| u64::from(u32::from_le_bytes(r.bytes()[4 * k..4 * k + 4].try_into().expect("4 bytes")));
-        Ok((w(0), w(1)))
+        Ok((w(0), w(1), w(2)))
     }
 
     /// Whether the validation mode is on.
@@ -438,6 +443,11 @@ impl Directory {
     /// The count a validating launch's walked rows go into (`gens::Table::walking`).
     pub(crate) fn state_walked(&self) -> &std::sync::atomic::AtomicU64 {
         &self.work.walked
+    }
+
+    /// The count a validating launch's reads of versions no fold has removed go into (`gens::Table::unfolding`).
+    pub(crate) fn state_unfolded(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.unfolded
     }
 
     /// One turn of `op`'s phase `phase` over `items` items, its state reads `reads`; `first`, its launch's first turn.
@@ -465,12 +475,25 @@ impl Directory {
         }
     }
 
-    /// A phase's run's items and rows walked moved to its stopped runs: the launch stopped at a capacity and runs
-    /// again from its first phase (`op::drive`).
-    pub(crate) fn stopped(&self, op: &'static str, phase: &'static str, items: u64, walked: u64) {
+    /// The versions no fold had removed that a turn of `op`'s phase `phase` read (`PhaseWork::unfolded`).
+    pub(crate) fn account_unfolded(&self, op: &'static str, phase: &'static str, unfolded: u64) {
+        if unfolded == 0 {
+            return;
+        }
+        let mut l = self.work.ledger.borrow_mut();
+        match l.iter_mut().find(|w| w.op == op && w.phase == phase) {
+            Some(w) => w.unfolded += unfolded,
+            None => l.push(PhaseWork { op, phase, unfolded, ..PhaseWork::default() }),
+        }
+    }
+
+    /// A phase's run's items, rows walked and versions unfolded moved to its stopped runs: the launch stopped at a
+    /// capacity and runs again from its first phase (`op::drive`).
+    pub(crate) fn stopped(&self, op: &'static str, phase: &'static str, items: u64, walked: u64, unfolded: u64) {
         if let Some(w) = self.work.ledger.borrow_mut().iter_mut().find(|w| w.op == op && w.phase == phase) {
             w.items -= items;
             w.walked -= walked;
+            w.unfolded -= unfolded;
             w.stopped += 1;
         }
         TURNS.with(|t| {

@@ -45,7 +45,7 @@ pub unsafe fn refs_header_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i36c33330eca245b1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i6b6b5f9993e4db7b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }
