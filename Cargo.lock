@@ -336,6 +336,15 @@ dependencies = [
 
 [[package]]
 name = "bit-set"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
+dependencies = [
+ "bit-vec 0.9.1",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
@@ -348,6 +357,12 @@ name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
+name = "bit-vec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 
 [[package]]
 name = "bit-vec"
@@ -575,6 +590,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codespan-reporting"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "collection_literals"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -773,7 +797,7 @@ dependencies = [
  "hashbrown 0.15.5",
  "log",
  "regalloc2",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "smallvec",
  "target-lexicon",
@@ -2776,6 +2800,7 @@ checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
  "cfg-if",
  "crunchy",
+ "num-traits",
  "zerocopy",
 ]
 
@@ -3499,6 +3524,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "naga"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd0dd362bf26c0ffdd143df6da66a25d287e196eff482f117771010b207ad163"
+dependencies = [
+ "arrayvec",
+ "bit-set 0.10.0",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "codespan-reporting",
+ "half",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "libm",
+ "log",
+ "naga-types",
+ "num-traits",
+ "once_cell",
+ "rustc-hash 1.1.0",
+ "thiserror 2.0.21",
+ "unicode-ident",
+]
+
+[[package]]
+name = "naga-types"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14474170feb673cfb18b3565111a9869797cc1d290fb9ec969c53f5e1e231c6d"
+dependencies = [
+ "hashbrown 0.17.1",
+ "indexmap",
+ "rustc-hash 1.1.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "napi"
 version = "3.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3511,7 +3573,7 @@ dependencies = [
  "napi-build",
  "napi-sys",
  "nohash-hasher",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -3634,6 +3696,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+ "libm",
 ]
 
 [[package]]
@@ -4304,7 +4367,7 @@ dependencies = [
  "bumpalo",
  "hashbrown 0.15.5",
  "log",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "smallvec",
 ]
 
@@ -4365,7 +4428,7 @@ dependencies = [
  "rerail-context",
  "rerail-device",
  "rerail-registry",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "sha2 0.10.9",
  "windows-sys 0.61.2",
@@ -4388,7 +4451,7 @@ dependencies = [
  "rerail-forest",
  "rerail-gpu",
  "rerail-ukl",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "sha2 0.10.9",
 ]
 
@@ -4413,7 +4476,7 @@ dependencies = [
  "rerail-observe",
  "rerail-prof",
  "rerail-rr-syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -4453,7 +4516,7 @@ dependencies = [
  "rerail-compiler",
  "rerail-context",
  "rerail-tape-format",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "sha2 0.11.1",
 ]
 
@@ -4471,7 +4534,7 @@ dependencies = [
  "rerail-gpu",
  "rerail-registry",
  "rerail-vector",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "windows-sys 0.61.2",
 ]
@@ -4557,7 +4620,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4649,7 +4712,7 @@ dependencies = [
  "rerail-context",
  "rerail-error",
  "rerail-tape-format",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -4661,7 +4724,7 @@ dependencies = [
  "rayon",
  "rayon-core",
  "rerail-context",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -4726,7 +4789,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4807,7 +4870,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4952,7 +5015,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -4980,7 +5043,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5061,7 +5124,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5165,7 +5228,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5287,7 +5350,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5368,7 +5431,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5444,7 +5507,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5571,7 +5634,7 @@ dependencies = [
  "rerail-setfix",
  "rerail-tape-format",
  "rerail-ukl-rust",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "zstd",
 ]
 
@@ -5703,7 +5766,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5776,7 +5839,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5855,7 +5918,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5926,7 +5989,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5997,7 +6060,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6067,7 +6130,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6137,7 +6200,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6252,7 +6315,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6327,7 +6390,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6386,7 +6449,7 @@ dependencies = [
  "rerail-prof",
  "rerail-rr-syntax",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "tempfile",
@@ -6484,7 +6547,7 @@ dependencies = [
  "rerail-overlay",
  "rerail-store",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -6504,7 +6567,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6605,7 +6668,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6684,7 +6747,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6764,7 +6827,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6833,7 +6896,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6899,7 +6962,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6926,7 +6989,7 @@ dependencies = [
  "rerail-program-image",
  "rerail-rr-syntax",
  "rerail-section",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde_json",
  "sha2 0.11.1",
 ]
@@ -7043,7 +7106,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7159,7 +7222,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7225,7 +7288,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7273,7 +7336,7 @@ dependencies = [
  "rerail-rules",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7310,7 +7373,7 @@ dependencies = [
  "rerail-rr-syntax",
  "rerail-rules-base",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7377,7 +7440,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7487,7 +7550,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7560,7 +7623,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7644,7 +7707,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7822,7 +7885,7 @@ dependencies = [
  "rerail-tape-format",
  "rerail-ukl-lanes",
  "rerail-vector",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "sha2 0.11.1",
 ]
 
@@ -7901,7 +7964,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -7989,7 +8052,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8077,7 +8140,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8167,7 +8230,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8261,7 +8324,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8352,7 +8415,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8446,7 +8509,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8537,7 +8600,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8626,7 +8689,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8735,7 +8798,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8826,7 +8889,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8916,7 +8979,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9004,7 +9067,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9095,7 +9158,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9183,7 +9246,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9274,7 +9337,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9383,7 +9446,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9477,7 +9540,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9565,7 +9628,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9653,7 +9716,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9729,7 +9792,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9805,7 +9868,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9877,7 +9940,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -9986,7 +10049,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -10087,6 +10150,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "naga",
  "rerail-c-lean",
  "rerail-clif",
  "rerail-reads",
@@ -10171,7 +10235,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -10203,7 +10267,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-prof",
  "rerail-ygraph",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
 ]
@@ -10247,7 +10311,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "thin-vec",
  "thiserror 2.0.21",
 ]
@@ -10266,7 +10330,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_python_trivia",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "stacker",
  "static_assertions",
  "thin-vec",
@@ -10284,7 +10348,7 @@ dependencies = [
  "itertools 0.15.0",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "unicode-ident",
 ]
 
@@ -10321,6 +10385,12 @@ dependencies = [
  "smallvec",
  "sqlite-wasm-rs",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
@@ -11104,7 +11174,7 @@ dependencies = [
  "log",
  "regex",
  "regex-syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

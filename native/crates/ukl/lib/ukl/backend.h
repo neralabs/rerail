@@ -813,6 +813,50 @@ UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return *(vola
 UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { atomic_xchg((volatile __local uint32_t*)p, v); }
 #define UKL_CONSTANT_U32(name) __constant uint32_t name = (UKL_CONSTANT_0);
 
+#elif defined(UKL_WEBGPU)
+
+// WebGPU (ukl_webgpu_shim.h): C that rerail-ukl-vec's WGSL printer writes as WGSL construct by construct. Each
+// intrinsic is WGSL's own builtin, by a macro, so the WGSL calls it where the kernel does; the printer knows WGSL's
+// builtins by name. Address spaces are no qualifiers: a pointer's binding is the printer's to find. A function is a
+// WGSL function: WGSL's compilers inline as they choose.
+#define UKL_INLINE static
+#define UKL_FUNC static
+#define UKL_COLD static
+#define UKL_ONCE static
+#define UKL_SHARED static
+#define UKL_LARGE static
+#define UKL_RARE static
+#define UKL_GLOBAL
+#define UKL_COHERENT
+#define UKL_LOCAL
+#define UKL_PRIVATE
+#define UKL_TABLE const
+#define UKL_TABLE_SPACE const
+#define UKL_STATIC_ASSERT(c, m) _Static_assert(c, m)
+
+#define ukl_popcount32(x) countOneBits(x)
+#define ukl_clz32(x) countLeadingZeros(x)
+#define ukl_ctz32(x) countTrailingZeros(x)
+
+#define ukl_tg_barrier() workgroupBarrier()
+#define ukl_tg_barrier_device() (storageBarrier(), workgroupBarrier())
+
+// Relaxed atomics on a 32-bit word, in a buffer or in workgroup memory alike (WGSL's are relaxed). A poll is a load:
+// WGSL's atomics read the word where its writes meet.
+#define ukl_atomic_load(p) atomicLoad(p)
+#define ukl_atomic_poll(p) atomicLoad(p)
+#define ukl_atomic_store(p, v) atomicStore((p), (v))
+#define ukl_atomic_add(p, v) atomicAdd((p), (v))
+#define ukl_atomic_sub(p, v) atomicSub((p), (v))
+#define ukl_atomic_or(p, v) atomicOr((p), (v))
+#define ukl_atomic_and(p, v) atomicAnd((p), (v))
+#define ukl_atomic_exchange(p, v) atomicExchange((p), (v))
+#define ukl_atomic_min(p, v) atomicMin((p), (v))
+#define ukl_atomic_max(p, v) atomicMax((p), (v))
+#define ukl_atomic_add_local(p, v) atomicAdd((p), (v))
+#define ukl_atomic_load_local(p) atomicLoad(p)
+#define ukl_atomic_store_local(p, v) atomicStore((p), (v))
+
 #else
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
 #endif
