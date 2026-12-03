@@ -436,7 +436,7 @@ def fetch(host, paths):
         part = dest + ".fetching"
         with open(part, "wb") as out:
             r = subprocess.run(farm.ssh(host["name"], farm.on_host("farm-agent") + " fetch " + shlex.quote(farm.key(CHECKOUT)) + " " + shlex.quote(rel), "test"),
-                               stdout=out, stderr=subprocess.PIPE, text=False, timeout=600)
+                               input=farm.on_host_input("farm-agent"), stdout=out, stderr=subprocess.PIPE, text=False, timeout=600)
         if r.returncode != 0:
             os.remove(part)
             return f"{rel}: {r.stderr.decode(errors='replace').strip()[-300:] or 'exit ' + str(r.returncode)}"
@@ -539,8 +539,13 @@ def main(argv):
            "max_target_gb": host.get("max_target_gb", farm.config()["max_target_gb"])}
     if windows:
         job["windows"] = True
-    remote = farm.agent_exec(job)
+    remote, start = farm.agent_exec(job)
     proc = subprocess.Popen(farm.ssh(name, remote, "test"), stdin=subprocess.PIPE)
+    try:
+        proc.stdin.write(start)
+        proc.stdin.flush()
+    except OSError:
+        pass  # ssh failed: its exit status says so
     try:
         code = proc.wait()
     except KeyboardInterrupt:

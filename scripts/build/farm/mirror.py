@@ -111,6 +111,13 @@ class Host:
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                                      stderr=rotated(farm.state("mirror", f"{name}.err")))
         self.w, self.r = self.proc.stdin, self.proc.stdout
+        if command is None:
+            try:
+                # The agent's text, first on its input (farm.on_host).
+                self.w.write(farm.on_host_input("farm-agent"))
+                self.w.flush()
+            except OSError:
+                pass  # ssh failed: the read below finds the stream closed
         self.transport = "ssh"
         through = farm.link_path(name).get("path", "")
         if through.startswith("via "):

@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 73
+VERSION = 74
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -1583,9 +1583,9 @@ def free_host(name):
     if text:
         job["cleaner"] = text
     try:
-        out = subprocess.run(ssh(name, on_host("farm-agent") + " free " + shlex.quote(json.dumps(job)), "free"),
-                             capture_output=True, text=True, timeout=3600)
-        result = json.loads(out.stdout.strip().splitlines()[-1])
+        out = subprocess.run(ssh(name, on_host("farm-agent") + " free", "free"), input=on_host_input("farm-agent", job),
+                             capture_output=True, timeout=3600)
+        result = json.loads(out.stdout.decode(errors="replace").strip().splitlines()[-1])
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
         return
     result["at"] = time.time()
@@ -2068,15 +2068,31 @@ def recover(host, arrival):
 
 
 def on_host(script):
-    """The command that runs this farm's `script` (remote-rustc, farm-agent) on a host: its text goes
-    with the command, so a host needs nothing installed and a cleaned one still works."""
-    here = os.path.join(os.path.dirname(os.path.realpath(__file__)), script)
-    # Compressed (farm 68): a host's shell takes the command as one argument, at most 128 KB on
-    # Linux, and the agent with a command's job came to 117 KB.
-    import base64, zlib
-    z = base64.b64encode(zlib.compress(open(here, "rb").read(), 9)).decode()
-    boot = f"import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('{z}')),{script!r},'exec'))"
+    """The command that runs this farm's `script` (farm-agent) on a host. Its text goes with the
+    command, so a host needs nothing installed and a cleaned one still works: on the command's input,
+    as its first line (`on_host_input`), which the caller writes before anything else.
+
+    Never on the command line (farm 74): ssh hands a multiplexed command's request to the shared
+    master over a Unix socket and then passes it its stdin, stdout and stderr. macOS shrinks that
+    socket's send limit by what the master has not read yet (8 KB at most, `net.local.stream`), and
+    refuses the descriptors outright when they no longer fit: `mm_send_fd: sendmsg(N): Message too
+    long`, `send fds failed`, ssh exits 255. With the agent's 35 KB of text in the request (72 KB
+    with test-remote's job), that happened whenever the master was slow to read: on a busy Mac,
+    on every host."""
+    boot = (f"import base64,sys,zlib;_i=sys.stdin.buffer;"
+            f"exec(compile(zlib.decompress(base64.b64decode(_i.readline())),{script!r},'exec'))")
     return "exec /usr/bin/python3 -u -c " + shlex.quote(boot)
+
+
+def on_host_input(script, job=None):
+    """What a command of `on_host(script)` reads first: the script's text, compressed, on one line,
+    then `job` (`exec`, `free`) as a line of JSON."""
+    import base64, zlib
+    here = os.path.join(os.path.dirname(os.path.realpath(__file__)), script)
+    data = base64.b64encode(zlib.compress(open(here, "rb").read(), 9)) + b"\n"
+    if job is not None:
+        data += json.dumps(job).encode() + b"\n"
+    return data
 
 
 # ---- A host's own shared cache (farm 68; README, "A host's compile cache")
@@ -2187,8 +2203,9 @@ def host_tool_text():
 
 def agent_exec(job):
     """The command that runs `job` with farm-agent on a host (test-remote, live-test-remote,
-    quiet-run). The cleaner's text goes with it: once the command ends, the agent cleans the job's
-    target directory with it (farm-agent, `clean`)."""
+    quiet-run), and what the caller writes first to its input (`on_host`): the agent, then the job.
+    The cleaner's text goes with it: once the command ends, the agent cleans the job's target
+    directory with it (farm-agent, `clean`)."""
     text = cleaner()
     if text:
         job = dict(job, cleaner=text)
@@ -2200,7 +2217,7 @@ def agent_exec(job):
     import base64, zlib
     job = {k: "z:" + base64.b64encode(zlib.compress(v.encode(), 9)).decode()
            if k in ("cleaner", "gpu_guard", "host_tool") and isinstance(v, str) else v for k, v in job.items()}
-    return on_host("farm-agent") + " exec " + shlex.quote(json.dumps(job))
+    return on_host("farm-agent") + " exec", on_host_input("farm-agent", job)
 
 
 def cleaner():

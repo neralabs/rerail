@@ -643,9 +643,15 @@ architecture on a host of it, kept here in the installed farm's `host-sccache/li
 to the others. An install is stamped with the source's key, and a host is sent another only when
 the patches or the commit change.
 
-The agent and a job's large texts (the cleaner, the GPU watchdog, the wrapper) go compressed: a
-Linux host's shell takes the command as one argument of at most 128 KB, and with the wrapper the
-command came to 117 KB.
+The agent and a job's large texts (the cleaner, the GPU watchdog, the wrapper) go compressed, on
+the command's input, not its command line (farm 74): the command line is a loader of about 200
+bytes that reads the agent's text from the first line of its input, and `exec` and `free` their job
+from the next. A large command line failed with multiplexing: ssh hands the request to the shared
+master over a Unix socket before passing it the command's stdin, stdout and stderr, and macOS
+refuses the descriptors (`mm_send_fd: sendmsg(N): Message too long`, `send fds failed`, exit 255)
+when the master has not yet read the request off the socket's 8 KB buffer. With the agent's 35 KB
+(72 KB with test-remote's job, which names every worktree), that happened on every host whenever
+this Mac was busy.
 
 ### The hosts' backups and indexing
 

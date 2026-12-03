@@ -1740,7 +1740,7 @@ def clean(target, source, relax_home):
 os.makedirs(ROOT, exist_ok=True)
 def unpacked(job):
     """The job with its large texts (`farm.agent_exec`: the cleaner, the GPU guard, the cache's tool)
-    decompressed: a host's shell takes the command as one argument, at most 128 KB on Linux."""
+    decompressed."""
     import base64, zlib
     for k, v in list(job.items()):
         if isinstance(v, str) and v.startswith("z:"):
@@ -1748,8 +1748,10 @@ def unpacked(job):
     return job
 
 
+# `exec` and `free` read their job from the input's next line, after this script's text (`farm.on_host`):
+# never from the command line, whose size can make ssh's multiplexing fail.
 if sys.argv[1:2] == ["exec"]:
-    run_command(unpacked(json.loads(sys.argv[2])))
+    run_command(unpacked(json.loads(inp.readline())))
 if sys.argv[1:2] == ["fetch"]:
     # One file of a test-remote command's target directory, to stdout (`--fetch`): a program the
     # host built, for this Mac to run. Only a file inside that target directory.
@@ -1768,7 +1770,7 @@ if sys.argv[1:2] == ["fetch"]:
     os._exit(0)
 if sys.argv[1:2] == ["free"]:
     os.setpriority(os.PRIO_PROCESS, 0, 19)
-    free_space(json.loads(sys.argv[2]))
+    free_space(json.loads(inp.readline()))
     sys.stdout.flush()
     os._exit(0)
 if under_mount(ROOT):

@@ -189,9 +189,14 @@ def main(argv):
     job = {"cwd": os.path.join(CHECKOUT, "native"), "argv": [relax, "test", "--live"] + argv, "env": env, "nice": entry.get("nice", 10),
            "map": [CHECKOUT, relax, home] + ([os.path.realpath(std)] if std else []),
            "nofile": resource.getrlimit(resource.RLIMIT_NOFILE)[0]}
-    remote = farm.agent_exec(job)
+    remote, start = farm.agent_exec(job)
     proc = subprocess.Popen(farm.ssh(host, remote, "live"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, bufsize=1)
+    try:
+        proc.stdin.buffer.write(start)
+        proc.stdin.buffer.flush()
+    except OSError:
+        pass  # ssh failed: its exit status says so
     pushed = [None]
     # `--once`: the verdict's outcome, the exit status (0 when every test it ran passed).
     passed = [None]
