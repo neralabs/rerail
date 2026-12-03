@@ -1573,6 +1573,90 @@ impl Rel {
         is_dead(&self.dead, id) || (self.cap != u32::MAX && self.level.get(id as usize).is_some_and(|&l| l >= self.cap))
     }
     /// `members` filled to `n`: its rows `members_n..n` put in (a set relation's: a lattice folds by its key map).
+    /// Its classes' lots of the wave (`ClassLot`), placed as its tail's lots are (`Placed::Part`), each with its runs'
+    /// rows in its first order: a lot's rows a lot before it holds dropped (each writer's `seen` its own), and those
+    /// the relation holds where they were not checked as written (`ClassLot::checked`); each run's rows put in the
+    /// first order where its writer's plan led it by fewer of its columns (its ties, AD-013) or by none (a run its
+    /// writer sorts, `Emit<WriterSorted>`), laid out in place in the lot (`rows::permute`), nothing copied out of it.
+    fn place_lots(&mut self, lots: Vec<ClassLot>) -> Vec<(Placed, Vec<u32>)> {
+        use crate::code_rule_dsl::facts::rows::{Row, permute};
+        let k = self.k;
+        if lots.iter().any(|l| !l.checked) {
+            self.members_to_n();
+        }
+        let cols = self.idx[0].cols.clone();
+        let mut out = Vec::with_capacity(lots.len());
+        for (i, lot) in lots.iter().enumerate() {
+            let rows = &lot.part.rel().rows;
+            let val = |id: u32, c: usize| rows.get(id, c);
+            let cmp = |a: u32, b: u32, on: &[usize]| on.iter().map(|&c| val(a, c).cmp(&val(b, c))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
+            let keeps = |id: u32| {
+                let row = lot.row(id, k);
+                let h = rerail_join_classes::parts::Seen::hash(row.iter().copied());
+                if lots[..i].iter().any(|e| e.seen.find(h, |p| e.row(p, k)[..] == row[..]).is_some()) {
+                    return false;
+                }
+                lot.checked || self.holds(&row, h) != Some(true)
+            };
+            let mut src: Vec<u32> = Vec::with_capacity(lot.n as usize);
+            let mut known: Vec<(usize, usize)> = Vec::new();
+            let (mut tied, mut whole) = (0usize, 0usize);
+            for (r, &(start, led)) in lot.runs.iter().enumerate() {
+                let end = lot.runs.get(r + 1).map_or(lot.n, |x| x.0);
+                let first = src.len();
+                src.extend((start..end).filter(|&id| keeps(id)));
+                let run = &mut src[first..];
+                if led < cols.len() {
+                    // Its rows led by the first order's first `led` columns: each tie on them put in order on the
+                    // rest (all its rows where `led` is 0, a run its writer sorts), as the settle puts a writer's.
+                    let (lead, rest) = cols.split_at(led);
+                    let mut a = 0;
+                    while a < run.len() {
+                        let mut b = a + 1;
+                        while b < run.len() && cmp(run[a], run[b], lead).is_eq() {
+                            b += 1;
+                        }
+                        if b - a > 1 {
+                            if led == 0 { whole += b - a } else { tied += b - a }
+                            runs::note_ordered((b - a) as u64);
+                            run[a..b].sort_unstable_by(|&x, &y| cmp(x, y, rest));
+                        }
+                        a = b;
+                    }
+                }
+                if !run.is_empty() {
+                    known.push((first, src.len()));
+                }
+            }
+            if whole > 0 {
+                crate::code_rule_dsl::prof::count("settle: a writer's run sorted, as its plan chose (AD-015)", whole);
+            }
+            if tied > 0 {
+                crate::code_rule_dsl::prof::count("settle: a led run's ties put in order (AD-013)", tied);
+            }
+            // Its runs, each in the first order now, merged into one as the settle merges a wave's (AD-010).
+            let taken = runs::sort_pieces(&mut src, &known, |_| unreachable!("every row of a lot in a run (AD-015)"), |a, b| cmp(a, b, &cols).is_le());
+            crate::code_rule_dsl::prof::count("settle: a class's lot's rows in planned runs, merged (AD-010)", taken);
+            let runs: Vec<u32> = if src.is_empty() { Vec::new() } else { vec![src.len() as u32] };
+            // SAFETY: the lot's rows `0..n` are written (its class is done), and only this reads or writes them now.
+            permute(&src, |q| Row::from_fn(k, |c| val(q, c)), |t, row| for c in 0..k { unsafe { rerail_blocks::rows::RowsW::put(rows, t, c, row[c]) } }, None);
+            if (cfg!(debug_assertions) || order_verify()) && !src.is_empty() {
+                let mut r0 = 0u32;
+                for &n in &runs {
+                    for t in r0 + 1..r0 + n {
+                        if cmp(t - 1, t, &cols).is_gt() {
+                            order_violated(&self.table, &cols, &lot.row(t - 1, k), &lot.row(t, k), "a class's lot (Emit<InOrder>)");
+                        }
+                    }
+                    r0 += n;
+                }
+            }
+            // SAFETY: its rows `0..src.len()` are written (laid out just above), within the rows reserved.
+            unsafe { lot.part.written(src.len() as u32) };
+            out.push((Placed::Part(lot.part.clone()), runs));
+        }
+        out
+    }
     fn members_to_n(&mut self) {
         if self.lat.is_some() {
             return;
@@ -1944,11 +2028,30 @@ impl Rel {
         // The CPU's rows: slots `0..n`, sorted, distinct, none held. Those a device's lot holds too are dropped (each
         // lot distinct, none held), the lots read where they lie in the first order.
         let mut keep: Vec<u32> = (0..f.n as u32).collect();
+        // Its classes' lots (`Emit<InOrder>`): each distinct from the lots before it and from the relation, in its
+        // runs' order, placed after the device's, the CPU's rows a lot holds dropped as they are by its `seen`.
+        let mut placed = placed;
+        let mut in_order = in_order;
+        let devices = placed.len();
+        if !f.lots.is_empty() {
+            let lots = std::mem::take(&mut f.lots);
+            let slots = f.slots();
+            let held = |q: u32| slots.as_ref().is_some_and(|sl| {
+                let row = sl.row(q, k);
+                let h = rerail_join_classes::parts::Seen::hash(row.iter().copied());
+                lots.iter().any(|l| l.seen.find(h, |p| l.row(p, k)[..] == row[..]).is_some())
+            });
+            keep.retain(|&q| !held(q));
+            for (p, runs) in self.place_lots(lots) {
+                in_order.push((placed.len(), runs));
+                placed.push((p, None));
+            }
+        }
         // A CPU row a lot holds, found by its hash: neither side in an order for it.
-        if !keep.is_empty() && !placed.is_empty() {
+        if !keep.is_empty() && devices > 0 {
             let slots = f.slots().expect("rows in a room");
             let mut dev: rustc_hash::FxHashMap<u64, Vec<(u32, u32)>> = rustc_hash::FxHashMap::default();
-            for (l, (p, _)) in placed.iter().enumerate() {
+            for (l, (p, _)) in placed[..devices].iter().enumerate() {
                 for i in 0..p.len() {
                     dev.entry(rerail_join_classes::parts::Seen::hash(p.row(i, k).iter().copied())).or_default().push((l as u32, i));
                 }
@@ -2460,13 +2563,42 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    led: Vec<(u32, usize)>,
                    /// Its writer's plan writes its rows sorted (`JoinRule::write_sorted`): where a planned run of its
                    /// own ends, its rows after are a run it sorts, not rows in no planned run.
-                   sorting: bool }
+                   sorting: bool,
+                   /// The rows its classes wrote (`Emit<InOrder>`, `ClassLot`): each lot a relation of its own, placed
+                   /// as the relation's tail at the wave's end (`Rel::place_lots`).
+                   lots: Vec<ClassLot> }
+
+/// A head's rows a class wrote (the emit form `Emit<InOrder>`, `join_site::HeadOut`): its lot, a relation of its own
+/// in its own block (`part`), rows `0..n` written and not yet its rows (`Part::written` places them), each by its hash
+/// in `seen`; and the runs they lie in, each its first row and how many of the relation's first order's columns lead
+/// it (`usize::MAX`: all of them; 0: none, a run its writer sorts), as `Fresh::led` keeps a writer's. `checked`: each
+/// row was found not held by the relation as it was written (its set covered every row).
+pub struct ClassLot {
+    pub(super) part: crate::code_rule_dsl::facts::rows::Part,
+    pub(super) seen: rerail_join_classes::parts::Seen,
+    pub(super) n: u32,
+    pub(super) runs: Vec<(u32, usize)>,
+    pub(super) checked: bool,
+}
+
+impl ClassLot {
+    /// An empty lot of `k` columns: room for its first rows reserved, its block's room address space.
+    pub(super) fn new(k: usize) -> ClassLot {
+        let part = crate::code_rule_dsl::facts::rows::Part::for_writes_with_room(k, 1024, 0).unwrap_or_else(|e| panic!("a class's head rows' lot: {e}"));
+        ClassLot { part, seen: Default::default(), n: 0, runs: Vec::new(), checked: true }
+    }
+    /// Its row `i`'s values, where they lie.
+    fn row(&self, i: u32, k: usize) -> crate::code_rule_dsl::facts::rows::Row {
+        let rows = &self.part.rel().rows;
+        crate::code_rule_dsl::facts::rows::Row::from_fn(k, |c| rows.get(i, c))
+    }
+}
 
 
 /// Only an empty one is cloned (a vector of them made): a clone of rows would be a second writer of their slots.
 impl Clone for Fresh {
     fn clone(&self) -> Fresh {
-        assert!(self.spans.is_empty() && self.placed.is_empty() && self.map.is_none(), "a wave's rows cloned");
+        assert!(self.spans.is_empty() && self.placed.is_empty() && self.lots.is_empty() && self.map.is_none(), "a wave's rows cloned");
         Fresh { order: self.order.clone(), emitted: self.emitted, ..Fresh::default() }
     }
 }
@@ -2680,6 +2812,21 @@ impl RowData for Slots<'_> {
 }
 
 impl Fresh {
+    /// The lot a class writes its head rows into (`Emit<InOrder>`): this writer's last, which it goes on writing past
+    /// (its `seen` holds each of its rows), else a new one of `k` columns. Taken out while the class runs, and given
+    /// back (`give_lot`).
+    pub(super) fn take_lot(&mut self, k: usize) -> ClassLot {
+        self.lots.pop().unwrap_or_else(|| ClassLot::new(k))
+    }
+    /// A lot taken (`take_lot`) given back, its rows `made` offered (kept or not).
+    pub(super) fn give_lot(&mut self, lot: ClassLot, made: u64) {
+        self.emitted += made;
+        self.lots.push(lot);
+    }
+    /// The rows its classes' lots hold (`lots`).
+    pub(super) fn lot_rows(&self) -> usize {
+        self.lots.iter().map(|l| l.n as usize).sum()
+    }
     /// Rows another writer wrote in place (`placed`): distinct, none held by the relation; with `rounds`, each row's
     /// round of the device's fixpoint (its level, as `add_leveled`'s).
     /// `place`'s, the rows written in the relation's first order (t58 increment A, the device's sorted dedup): the
@@ -3407,6 +3554,7 @@ impl Fresh {
     /// as they lie, after these (no row moves): this one's last span's rest is a hole.
     fn absorb(&mut self, mut o: Fresh) {
         self.emitted += o.emitted;
+        self.lots.append(&mut o.lots);
         self.seen.stale = true;
         if o.n == 0 {
             return;

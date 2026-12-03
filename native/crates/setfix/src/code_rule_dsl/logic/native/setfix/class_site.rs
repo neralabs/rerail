@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, RunRows, ByValueRead, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
+use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, HeadDedup, HeadHeld, HeadOut, HeadTerm, ToHead, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, RunRows, ByValueRead, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::view::{WKey, WitnessSetup};
 use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
@@ -1949,7 +1949,8 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
     }
     let written = !a.collects && store.rels.get(head).is_some();
     let order = head_order(j, store, head, written, first_form, scan.filter(|_| !bindings_first), ss[0].0, false);
-    let emit = emit_of(order.as_ref(), a.collects, store.rels.get(head).is_some_and(|r| r.lat.is_some()));
+    // A head of made texts (interned at the head, `Out::Made`) collects its rows: `Emit<Collect>`.
+    let emit = emit_of(order.as_ref(), a.collects || !plan.made_head.is_empty(), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
     Ok(Sig { sig: ClassSig { parts, emit }, kinds: ks, spans: ss, bindings_first })
 }
 
@@ -2429,9 +2430,25 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         o
     });
-    let emit_form = emit_of(order.as_ref(), collect.is_some() || aside, store.rels.get(head).is_some_and(|r| r.lat.is_some()));
+    let emit_form = emit_of(order.as_ref(), collect.is_some() || aside || !plan.made_head.is_empty(), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
     debug_assert_eq!(emit_form, sig.emit, "the run's head write its signature's: {sig}");
-    if let Some(o) = order.as_ref().filter(|o| o.runs) {
+    // The head written by the class (`Emit<InOrder>`: `Planned`, `Led<M>`, `WriterSorted`): its rows into its writer's
+    // lot a chunk at a time (`HeadOut`), each run recorded where it starts there. A head of made texts (interned at
+    // the head), a batch's and a run for each value (their rows split by binding) collect them (`Emit<Collect>`).
+    let to_head = matches!(sig.emit, Emit::Planned | Emit::Led(_) | Emit::WriterSorted);
+    debug_assert!(!to_head || (rel.is_some() && plan.made_head.is_empty() && !batched && !matches!(drive, Drive::Each(..))), "a head written in order by a run that offers its rows: {sig}");
+    let led_of = |led: Option<usize>| led.unwrap_or(usize::MAX);
+    let mut lot = to_head.then(|| fresh[head].take_lot(terms.len()));
+    let cap = super::super::width::Limits::here().cap;
+    let (head_room, dedup, one_taken) = match fresh.get(head).filter(|_| to_head) {
+        Some(f) => {
+            use rerail_join_classes::dedup::DedupMethod;
+            let dedup = match f.dedup { DedupMethod::One => HeadDedup::One, DedupMethod::Proven => HeadDedup::Proven, DedupMethod::Whole | DedupMethod::BitmapSort => HeadDedup::Tabled };
+            (cap.saturating_sub(store.rels[head].n + f.n + f.lot_rows()), dedup, f.one_taken)
+        }
+        None => (0, HeadDedup::Tabled, false),
+    };
+    if let Some(o) = order.as_ref().filter(|o| o.runs && !to_head) {
         fresh[head].plan_run_led(o.led);
     }
     // Profiled (and in setfix's own tests), its chain line: its parts in their forms and its head's write.
@@ -2439,7 +2456,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     if let Some(c) = &chain {
         *j.class_chain.lock().unwrap() = Some(format!("{CHAIN}{c}"));
     }
-    let mut st = HeadState { terms, at, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, collect, aside: aside.then(Vec::new), cols: Vec::new(), live: Vec::new(), hashes: Vec::new(), kept: Vec::new(), order };
+    let head_terms: Vec<HeadTerm> = terms.iter().map(|t| match *t {
+        Out::Slot(s) => HeadTerm::Slot(s),
+        Out::Const(v) => HeadTerm::Const(v),
+        Out::Made(_) => HeadTerm::Slot(usize::MAX),
+    }).collect();
+    let mut st = HeadState { terms, at, made, fresh, head, rel, cap, n: 0, error: None, collect, aside: aside.then(Vec::new), cols: Vec::new(), live: Vec::new(), hashes: Vec::new(), kept: Vec::new(), order };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
     let budget = limit.map_or(u64::MAX, |l| l.budget);
@@ -2458,7 +2480,26 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     drop(setup);
     let out = Collect::default();
-    let emit = EmitSetup::<Collecting> { slots, out: &out };
+    // The head's lot's parts: its rows (where the class writes them) and its runs (where this run records them).
+    let (lot_part, lot_seen, mut lot_runs) = match lot.as_mut() {
+        Some(l) => {
+            l.runs.push((l.n, st.order.as_ref().filter(|o| o.runs).map_or(0, |o| led_of(o.led))));
+            let held = st.rel.filter(|r| r.lat.is_none() && r.members_n == r.n).map(|r| HeadHeld {
+                members: r.members.members(),
+                segs: r.data.segs().fold(Segs::new(), |s, (first, row, cols)| s.part_read(first, row, cols)),
+                dead: SiteDead::leveled(&r.dead[..], &r.level[..], r.cap),
+            });
+            l.checked &= held.is_some();
+            let from = l.n;
+            (Some((&l.part, from, held)), Some(&mut l.seen), Some(&mut l.runs))
+        }
+        None => (None, None, None),
+    };
+    let head_out = lot_part.zip(lot_seen).map(|((part, from, held), seen)| HeadOut::new(head_terms, &part.facts().block, &part.rel().rows, from, seen, held, dedup, one_taken, head_room));
+    let emit = match &head_out {
+        Some(h) => Emits::Head(EmitSetup::<ToHead> { slots: slots.clone(), out: h }),
+        None => Emits::Collect(EmitSetup::<Collecting> { slots, out: &out }),
+    };
     // Its first scan's rows: a run's `lo..hi`, a list's places, its bindings'.
     let (base, total) = match (listed, scan.filter(|_| !bindings_first)) {
         (Some(ids), _) => (0, ids.len() as u32),
@@ -2491,7 +2532,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             given.clear();
             b.set(&vals, 1);
             runs.set(runs.get() + 1);
-            if !rerail_join_classes::class::run_site(&parts, &counts, &ticks, &emit) {
+            if !emit.run(&parts, &counts, &ticks) {
                 unreachable!("a built class runs");
             }
             st.take(&out.rows.borrow(), w);
@@ -2528,8 +2569,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 o.cols.clone_from(cols);
                 o.led = *led;
                 o.last = None;
-                if o.runs {
-                    st.fresh[st.head].plan_run_led(*led);
+                match (lot_runs.as_deref_mut(), &head_out) {
+                    (Some(runs), Some(h)) => runs.push((h.len(), led_of(*led))),
+                    _ if o.runs => st.fresh[st.head].plan_run_led(*led),
+                    _ => {}
                 }
             }
         }
@@ -2538,7 +2581,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         if bindings.is_some() {
             runs.set(runs.get() + u64::from(end - at));
         }
-        if !rerail_join_classes::class::run_site(&parts, &counts, &ticks, &emit) {
+        if !emit.run(&parts, &counts, &ticks) {
             unreachable!("a built class runs");
         }
         st.take(&out.rows.borrow(), w);
@@ -2601,8 +2644,19 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     });
     let outs = step_outs(&parts, &kinds, &spans, &counts, steps, runs.get().max(1));
     let work = class_work(&outs, &parts, &spans);
-    // Its planned run ends with it.
-    if st.order.take().is_some_and(|o| o.runs) {
+    // Its planned run ends with it; or its lot given back to its writer, its rows made those offered.
+    let wrote = head_out.as_ref().map(|h| (h.made(), h.full(), h.one_taken(), h.len()));
+    if let Some((made, full, one_taken, written)) = wrote {
+        st.n = made;
+        if full {
+            st.error = Some(super::super::width::too_wide(&store.rels[head].table, st.cap));
+        }
+        st.fresh[head].one_taken = one_taken;
+        let mut lot = lot.take().expect("the lot written");
+        lot.n = written;
+        st.fresh[head].give_lot(lot, st.n);
+        st.order = None;
+    } else if st.order.take().is_some_and(|o| o.runs) {
         st.fresh[st.head].plan_end();
     }
     let over = parts.iter().any(|p| match p {
@@ -2629,6 +2683,22 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
 }
 
+
+/// A class run's emit (`EmitSetup`): its rows collected (`Emit<Collect>`, read after each window by `HeadState`), or
+/// written into its head's lot (`Emit<InOrder>`, `HeadOut`).
+enum Emits<'o> {
+    Collect(EmitSetup<'o, Collecting>),
+    Head(EmitSetup<'o, ToHead>),
+}
+
+impl Emits<'_> {
+    fn run<K: rerail_join_classes::parts::Clock>(&self, parts: &[Part<'_>], counts: &[Cell<u64>; STEPS_MOST], clock: &K) -> bool {
+        match self {
+            Emits::Collect(e) => rerail_join_classes::class::run_site(parts, counts, clock, e),
+            Emits::Head(e) => rerail_join_classes::class::run_site(parts, counts, clock, e),
+        }
+    }
+}
 
 /// A check's account of a class run (`Made::diag`): its signature `sig`, and each atom's layout as it read it: a
 /// delta's rows and its relation's parts, an input's parts and the orders and value index its probe could read.
