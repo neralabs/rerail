@@ -578,15 +578,23 @@ describe("The control timer when a read throws", () => {
       await runtime.ingest({ kind: "session-end", eventId: "end-unread", sessionId: "unread", session: { host: "claude-code", sessionId: "unread", cwd: root } });
       vi.advanceTimersByTime(4 * 250);
       expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read")]);
-      // The change counter fails at one tick and reads again at the next: that clears its own cause, not the session's.
-      versions.mockImplementationOnce(() => {
-        throw new Database.SqliteError("disk I/O error", "SQLITE_IOERR");
-      });
+      // The change counter fails at one tick and reads again at the next: that clears its own cause, not the session's,
+      // so its next failure is written again, and no line says the settings are read again.
+      const counterFails = (): void => {
+        versions.mockImplementationOnce(() => {
+          throw new Database.SqliteError("disk I/O error", "SQLITE_IOERR");
+        });
+      };
+      counterFails();
       vi.advanceTimersByTime(2 * 250);
       expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read"), unreadLine(root, "disk I/O error")]);
+      counterFails();
+      vi.advanceTimersByTime(2 * 250);
+      const unread = [unreadLine(root, "the settings could not be read"), unreadLine(root, "disk I/O error"), unreadLine(root, "disk I/O error")];
+      expect(controlLines(stderr)).toEqual(unread);
       version = 2;
       vi.advanceTimersByTime(250);
-      expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read"), unreadLine(root, "disk I/O error"), readAgainLine(root)]);
+      expect(controlLines(stderr)).toEqual([...unread, readAgainLine(root)]);
     } finally {
       await runtime.dispose();
       vi.useRealTimers();
