@@ -2037,7 +2037,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     };
     let batched = matches!(drive, Drive::Batch(..));
     // Its signature: each part's form, from its plan and the layouts it reads; none, the walk's (`unfit`).
-    let sargs = SigArgs { once: matches!(drive, Drive::Once), ys, preset, collecting, collects: collect.is_some() || aside, limit, screen, paired: paired.is_some() };
+    let sargs = SigArgs { once: matches!(drive, Drive::Once), ys, preset, collecting, collects: collect.is_some() || aside || matches!(drive, Drive::Batch(..) | Drive::Each(..)), limit, screen, paired: paired.is_some() };
     let Sig { sig, kinds: sig_kinds, spans: sig_spans, bindings_first } = match signature(plan, j, store, head, &sargs) {
         Ok(s) => s,
         Err(u) => return unfit(j, store, &u.to_string()),
@@ -2430,7 +2430,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         o
     });
-    let emit_form = emit_of(order.as_ref(), collect.is_some() || aside || !plan.made_head.is_empty(), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
+    let emit_form = emit_of(order.as_ref(), collect.is_some() || aside || !plan.made_head.is_empty() || batched || matches!(drive, Drive::Each(..)), store.rels.get(head).is_some_and(|r| r.lat.is_some()));
     debug_assert_eq!(emit_form, sig.emit, "the run's head write its signature's: {sig}");
     // The head written by the class (`Emit<InOrder>`: `Planned`, `Led<M>`, `WriterSorted`): its rows into its writer's
     // lot a chunk at a time (`HeadOut`), each run recorded where it starts there. A head of made texts (interned at
