@@ -900,3 +900,43 @@ fn a_rest_leading_with_filters_of_its_rows_runs_by_its_class_over_the_batch() {
         assert!(wc[0][1] < wc[0][0], "a leading filter dropped bindings: {wc:?}");
     }
 }
+
+/// A first scan a later comparison ranges, of an input laid in the ranged column's order, reads only the range's
+/// rows (its ids narrowed by two searches, as the walk's `cands::scan_within`): its rows and its steps' counts are the
+/// walk's, the check holding each call to the walk.
+#[test]
+fn a_first_scan_ranged_over_rows_laid_in_its_columns_order_reads_only_the_range() {
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            let mut pts: Vec<(i64, i64)> = (0..2_000i64).map(|i| (i, (i * 7919) % 1000)).collect();
+            pts.sort_by_key(|&(a, b)| (b, a));
+            let rows: Vec<String> = pts.iter().map(|(a, b)| format!("({a}, {b})")).collect();
+            db.execute_batch(&format!("CREATE TABLE pts(c0, c1); INSERT INTO pts VALUES {}; CREATE TABLE src(c0); INSERT INTO src VALUES (1); CREATE TABLE out(c0, c1);", rows.join(", "))).unwrap();
+            let pts = format!("t:b:{}:{}:ii", hex("pts"), hex("c1, c0"));
+            let spec = [
+                "name rng".to_owned(),
+                "rel out ii empty".to_owned(),
+                format!("seed 0 {}", hex(&format!("pos {pts} v1 v0\nlt i:500 v1\nlt v1 i:620\nhead v0 v1"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "rng", 0).unwrap();
+            let chains = class_chains(&db, "rng").unwrap();
+            let counts = step_counts(&db, "rng").unwrap();
+            close(&db, "rng").unwrap();
+            let mut out: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM out").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, chains, counts)
+        })
+    };
+    let (walked, _, walk_counts) = run_as(class_site::Mode::Off);
+    let (by_class, chains, counts) = run_as(class_site::Mode::On);
+    run_as(class_site::Mode::Check);
+    println!("{chains:?} {counts:?}");
+    assert_eq!(walked.len(), (0..2_000i64).filter(|i| (501..620).contains(&((i * 7919) % 1000))).count(), "the range's rows");
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert_eq!(counts, walk_counts, "the class's counts are the walk's");
+    assert!(chains[0].is_some(), "the ranged rule run by its class");
+    assert_eq!(counts[0][0].1 as usize, walked.len(), "the first scan read only the range's rows: {counts:?}");
+}

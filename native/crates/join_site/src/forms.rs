@@ -82,6 +82,11 @@ impl ScanForm for OneRun {
     const NAME: &'static str = "OneRun";
 }
 
+impl ScanForm for Ranged {
+    type Data<'a> = RunRows<'a>;
+    const NAME: &'static str = "Ranged";
+}
+
 impl ScanForm for Listed {
     type Data<'a> = ListedRows<'a>;
     const NAME: &'static str = "Listed";
@@ -246,6 +251,70 @@ impl RelRows for OneRunRows<'_> {
     }
 }
 
+/// A scan's rows (`Ranged`): an order's run (`Run`), led by the column a later comparison ranges, narrowed to the
+/// range's ends by two searches; its ids at places `lo..hi`, in the order's order, read in place.
+pub struct RunRows<'a> {
+    segs: Segs<'a>,
+    ids: Ids<'a>,
+    lo: Cell<u32>,
+    hi: Cell<u32>,
+    dead: Dead<'a>,
+    some_dead: bool,
+}
+
+impl<'a> RunRows<'a> {
+    /// `ids` (an order's run narrowed to a range, `Ids::ranged`).
+    pub fn new(segs: Segs<'a>, ids: Ids<'a>, dead: Dead<'a>) -> Self {
+        let len = ids.len() as u32;
+        RunRows { segs, ids, lo: Cell::new(0), hi: Cell::new(len), some_dead: dead.any(), dead }
+    }
+
+    /// Its rows those at places `lo..hi` of its narrowed run (a window, a budget's), until set again.
+    pub fn window(&self, lo: u32, hi: u32) {
+        self.lo.set(lo);
+        self.hi.set(hi);
+    }
+}
+
+impl Sealed for RunRows<'_> {}
+
+impl RelRows for RunRows<'_> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        (self.hi.get() - self.lo.get()) as usize
+    }
+    #[inline(always)]
+    fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
+        let at = self.lo.get() + from;
+        match self.ids {
+            Ids::Rows(lo, _) => self.segs.read_range(c, lo + at, out),
+            Ids::List(v) => {
+                for (o, &id) in out.iter_mut().zip(&v[at as usize..]) {
+                    *o = self.segs.get(id, c);
+                }
+            }
+        }
+    }
+    #[inline(always)]
+    fn dead_word(&self, w: usize) -> u64 {
+        if !self.some_dead {
+            return 0;
+        }
+        match self.ids {
+            Ids::Rows(lo, _) => self.dead.word(lo + self.lo.get(), w),
+            Ids::List(v) => {
+                let at = self.lo.get() as usize + 64 * w;
+                let end = (at + 64).min(self.hi.get() as usize);
+                let mut word = 0;
+                for (b, &id) in v[at.min(end)..end].iter().enumerate() {
+                    word |= u64::from(self.dead.of(id)) << b;
+                }
+                word
+            }
+        }
+    }
+}
+
 /// A scan's rows (`Listed`): the ids `ids` of a relation's parts, in their list's order, read at places `lo..hi`.
 pub struct ListedRows<'a> {
     segs: Segs<'a>,
@@ -380,7 +449,7 @@ pub enum Ids<'a> {
     Rows(u32, u32),
 }
 
-impl Ids<'_> {
+impl<'a> Ids<'a> {
     #[inline(always)]
     pub fn len(&self) -> usize {
         match *self {
@@ -397,6 +466,34 @@ impl Ids<'_> {
         match *self {
             Ids::List(v) => v[i],
             Ids::Rows(lo, _) => lo + i as u32,
+        }
+    }
+    /// Its ids (an order's run led by column `col`, the relation's, in `segs`) those whose value lies after `lo` and
+    /// before `hi` (each with whether it is in the range): two searches.
+    pub fn ranged(&self, segs: &Segs<'_>, col: usize, lo: Option<(i64, bool)>, hi: Option<(i64, bool)>) -> Self {
+        let v = |i: usize| segs.get(self.get(i), col);
+        let n = self.len();
+        let s = match lo {
+            Some((x, true)) => split_at_pos(0, n, |i| v(i) < x),
+            Some((x, false)) => split_at_pos(0, n, |i| v(i) <= x),
+            None => 0,
+        };
+        let e = match hi {
+            Some((x, true)) => split_at_pos(s, n, |i| v(i) <= x),
+            Some((x, false)) => split_at_pos(s, n, |i| v(i) < x),
+            None => n,
+        };
+        self.slice(s, e.max(s))
+    }
+    /// Its ids, in order.
+    pub fn iter(self) -> impl Iterator<Item = u32> + 'a {
+        (0..self.len()).map(move |i| self.get(i))
+    }
+    /// Its ids at places `s..e`.
+    pub fn slice(&self, s: usize, e: usize) -> Self {
+        match *self {
+            Ids::List(v) => Ids::List(&v[s..e]),
+            Ids::Rows(lo, _) => Ids::Rows(lo + s as u32, lo + e as u32),
         }
     }
 }

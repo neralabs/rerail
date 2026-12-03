@@ -65,6 +65,7 @@ fn scan_arm(form: &str) -> Option<&'static str> {
     Some(match form {
         "OneRun" => "OneRun",
         "Listed" => "Listed",
+        "Ranged" => "Ranged",
         "Bindings" => "Bindings",
         _ => return None,
     })

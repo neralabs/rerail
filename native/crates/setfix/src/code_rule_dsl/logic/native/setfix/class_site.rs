@@ -11,11 +11,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
+use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, RunRows, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::view::{WKey, WitnessSetup};
 use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
 use rerail_join_classes::CHUNK;
+use rerail_join_forms::{ClassSig, Emit, Form, PartSig, Unfit};
 
 use super::*;
 use crate::code_rule_dsl::facts::rows::Rows as FactRows;
@@ -1637,6 +1638,340 @@ fn witness_read<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(us
 /// so a window's made rows are all it holds.
 const WINDOW_MOST: u32 = 1 << 16;
 
+/// A class run's signature (the design "Join Class Crates" §2, step c): its parts in its chain's order, each in the
+/// form of the layout it reads as it lies, and its head's write; or the step a layout meets that no form of its part
+/// reads (`Unfit`). A pure function of the rule's plan (`Plan`: its parts, their steps and programs), the layouts its
+/// atoms read (each relation's orders and runs, as `key_led` and `scan_lay` find them, no row read) and the head's
+/// planned order (`head_order`). The run then fills each part's data in the form named here.
+struct Sig {
+    sig: ClassSig,
+    /// Each part's kind and steps (the first, how many): the plan's, a first atom read for each binding a scan of the
+    /// bindings (`Kind::Bindings`, no step) then the atom's probe.
+    kinds: Vec<Kind>,
+    spans: Vec<(usize, usize)>,
+    /// Whether its first part scans its bindings.
+    bindings_first: bool,
+}
+
+/// What a signature reads of a run beyond its plan: how it is driven (`Drive`, once or for bindings `ys`), the slots
+/// preset, whether it collects or sets its rows aside, a cut's rows left, the walk's screen, a level's pairs.
+struct SigArgs<'a> {
+    once: bool,
+    ys: &'a [usize],
+    preset: &'a [(usize, i64)],
+    collecting: bool,
+    collects: bool,
+    limit: Option<&'a Limit>,
+    screen: Option<&'a super::join_filter::JoinFilter>,
+    paired: bool,
+}
+
+/// A first scan's layout for a later comparison's range of its column (`Ranged`), as the walk reads it under the range
+/// (`cands::candidates`): an order of the relation that leads with the column, its one run (`Scan<Ranged>`: a
+/// component's, `Rel::scan_within`; an input's index on the column, `index_then`); an input's rows laid in the
+/// column's order (`Laid`: its ids narrowed, `cands::scan_within`); else every row (`Whole`).
+enum ScanLay<'a> {
+    Whole,
+    Run(rerail_join_classes::parts::Run<'a>),
+    Laid,
+}
+
+fn scan_lay<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, c: usize) -> std::result::Result<ScanLay<'a>, &'static str> {
+    match src {
+        Src::Delta(r) | Src::Full(r) => {
+            let rel = &store.rels[*r];
+            let Some(ix) = rel.idx.iter().find(|ix| ix.cols.first() == Some(&c)) else { return Ok(ScanLay::Whole) };
+            let wave = matches!(src, Src::Delta(_)).then_some(rel.wave);
+            if wave.is_none() && rel.indexed < rel.n {
+                return Err("a ranged scan's rows no order holds yet: no Runs form");
+            }
+            ix.key_led_run(wave).map(ScanLay::Run).ok_or("a ranged scan's order of several runs, or hash-led: no Runs or HashLed form")
+        }
+        Src::In(r, x) => {
+            let (rel, ix) = j.src_in(r, x);
+            if ix.then == Some(c) && let Some(index) = ix.runs(rel) {
+                return index.key_led_run(None).map(ScanLay::Run).ok_or("a ranged scan's order of several runs, or hash-led: no Runs or HashLed form");
+            }
+            let n = rel.len() as u32;
+            Ok(if rel.orders().within(&[c], 0, n) == [(0, n)] { ScanLay::Laid } else { ScanLay::Whole })
+        }
+        Src::FullMulti(..) => Ok(ScanLay::Whole),
+    }
+}
+
+/// A range's ends (`Ranged`), its slots' values the preset's: `Err` where an end is a slot none presets.
+type Ends = (usize, Option<(i64, bool)>, Option<(i64, bool)>);
+fn range_ends(r: &Ranged, preset_of: &dyn Fn(usize) -> Option<i64>) -> std::result::Result<Ends, &'static str> {
+    let end = |e: Option<(Key, bool)>| match e {
+        None => Ok(None),
+        Some((Key::Const(v), eq)) => Ok(Some((v, eq))),
+        Some((Key::Slot(x), eq)) => preset_of(x).map(|v| Some((v, eq))).ok_or("a first scan's range of a slot no preset holds: no form"),
+    };
+    Ok((r.col, end(r.lo)?, end(r.hi)?))
+}
+
+/// Leading filters' program (`Kind::Bindings`) over the bindings' slots as columns, then the slots a binding binds
+/// read from its row: its columns (each a slot) and program.
+fn bindings_prog(f: &rowcode::Fused, val: &dyn Fn(Key) -> Val, bind_slots: &[usize]) -> (Vec<usize>, RowProg) {
+    let mut cols: Vec<usize> = Vec::new();
+    let mut prog = RowProg::default();
+    {
+        let cols = RefCell::new(&mut cols);
+        let place = |c: usize| {
+            let cols = &mut **cols.borrow_mut();
+            Col::Col(cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+                cols.push(c);
+                cols.len() - 1
+            }))
+        };
+        let made = record_prog(f, &mut |c| place(c), &mut |k| Ok(match val(k) {
+            Val::Const(v) => Col::Const(v),
+            Val::Slot(s) => place(s),
+        }), true, &mut prog);
+        made.expect("a planned filter's program fits its record (`chain`)");
+    }
+    for &y in bind_slots {
+        let p = cols.iter().position(|&x| x == y).unwrap_or_else(|| {
+            cols.push(y);
+            cols.len() - 1
+        });
+        prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
+    }
+    (cols, prog)
+}
+
+/// A filter's fused program over slots.
+fn filter_prog(f: &rowcode::Fused, val: &dyn Fn(Key) -> Val) -> RowProg {
+    let mut prog = RowProg::default();
+    let made = record_prog(f, &mut Col::Slot, &mut |k| Ok(match val(k) {
+        Val::Const(v) => Col::Const(v),
+        Val::Slot(s) => Col::Slot(s),
+    }), true, &mut prog);
+    made.expect("a planned filter's program fits its record (`chain`)");
+    prog
+}
+
+/// An atom's part's columns and program: its keys', binds' (a fused atom's its program's) and tests', its fused
+/// program into them (a scan's parameters its own row's).
+fn atom_prog(step: &Step, fused: Option<&rowcode::Fused>, val: &dyn Fn(Key) -> Val, scan: bool) -> (Vec<usize>, RowProg) {
+    let Step::Atom { keys, binds, tests, .. } = step else { unreachable!("an atom's part is of an atom") };
+    let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
+    if let Some(f) = fused {
+        fuse_into(&mut cols, &mut prog, f, &|c| c, val, scan.then_some(&|_| None));
+    }
+    (cols, prog)
+}
+
+/// The run's signature (`Sig`), or why it has none (`Unfit`).
+fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<'_>) -> std::result::Result<Sig, Unfit> {
+    let no = |step: usize, part: &'static str, why: &'static str| Err(Unfit { step, part, why });
+    if !a.once && a.limit.is_some_and(|l| l.only.is_some()) {
+        return no(0, "Scan", "the rows a cut left, for each value: no form");
+    }
+    if a.paired {
+        return no(0, "Scan", "a level's pairs: no Pairs form");
+    }
+    let kinds = plan.kinds(a.collecting).expect("a class of the walk's form");
+    let preset_of = |s: usize| a.preset.iter().find(|&&(p, _)| p == s).map(|&(_, v)| v);
+    let val = |k: Key| match k {
+        Key::Const(v) => Val::Const(v),
+        Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
+    };
+    let spans = &plan.steps[..kinds.len()];
+    let bindings_first = kinds[0] == Kind::Bindings
+        || (kinds[0] == Kind::Scan && (!a.once || matches!(&j.steps[spans[0].0], Step::Atom { neg, keys, .. } if *neg || !keys.is_empty())));
+    let bind_slots: Vec<usize> = a.ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
+    let (mut parts, mut ks, mut ss) = (Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1));
+    let mut scan: Option<(u32, u32, &Src)> = None;
+    for (q, &(i, span)) in spans.iter().enumerate() {
+        let (mut kind, fused) = (kinds[q], plan.fused[q].as_ref());
+        let step = &j.steps[i];
+        if q == 0 && kind == Kind::Scan && bindings_first {
+            parts.push(PartSig { part: "Scan", forms: vec![Form::Bindings] });
+            ks.push(Kind::Bindings);
+            ss.push((i, 0));
+            kind = if matches!(step, Step::Atom { neg: true, .. }) { Kind::Anti } else { Kind::Probe };
+        }
+        ks.push(kind);
+        ss.push((i, span));
+        let forms = match kind {
+            Kind::Bindings => {
+                let (cols, prog) = bindings_prog(fused.expect("leading filters' program"), &val, &bind_slots);
+                if reads_docs(&prog) {
+                    return no(i, "Scan", "a leading filter's document read: no form reads a chunk's cells");
+                }
+                if cols.iter().any(|&c| preset_of(c).is_none() && !a.ys.contains(&c)) {
+                    return no(i, "Scan", "a leading filter of a slot no binding binds: no form");
+                }
+                vec![Form::Bindings]
+            }
+            Kind::Filter if fused.is_none() => Vec::new(),
+            Kind::Filter => {
+                if reads_docs(&filter_prog(fused.expect("a filter's program"), &val)) {
+                    return no(i, "Filter", "a filter's document read: no form reads a chunk's cells");
+                }
+                Vec::new()
+            }
+            Kind::Map => {
+                if j.steps[i..i + span].iter().any(|s| matches!(s, Step::DocOf { bind: true, .. })) {
+                    return no(i, "Map", "a map's document read: no form reads a chunk's cells");
+                }
+                Vec::new()
+            }
+            Kind::Pass | Kind::MadeText | Kind::TextIs | Kind::TextOp => Vec::new(),
+            Kind::Agg => {
+                let &Step::Scalar { ref src, ref keys, col, kind: fold, bound, .. } = step else { unreachable!("an aggregate's part") };
+                let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                let next = match key_led(j, store, src, &kcols, kcols.clone()) {
+                    Ok((_, next)) => next,
+                    Err(why) => return no(i, "Agg", why),
+                };
+                let ranged = bound.is_some() && col.is_some_and(|c| next == Some(c)) && matches!(fold, ScalarKind::Min | ScalarKind::Max);
+                vec![if ranged { Form::Ranged } else { Form::SearchKeyLed }]
+            }
+            Kind::Witness => {
+                let Step::Atom { src, keys, tests, .. } = step else { unreachable!("a witness's first step an atom (`witness_at`)") };
+                for st in &j.steps[i + 1..] {
+                    let Step::Atom { src: ps, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                    if let Err(why) = witness_read(j, store, ps, pk, pt, &[]) {
+                        return no(i, "Witness", why);
+                    }
+                }
+                if let Err(why) = witness_read(j, store, src, keys, tests, &[]) {
+                    return no(i, "Witness", why);
+                }
+                vec![Form::SearchKeyLed]
+            }
+            Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {
+                let Step::Atom { src, keys, .. } = step else { unreachable!("an atom's part is of an atom") };
+                let range = j.ranges.get(i).copied().flatten();
+                if range.is_some_and(|r| r.doc) {
+                    return no(i, kind.name(), "an atom a document's nodes range: no DocNodes form");
+                }
+                let (_, prog) = atom_prog(step, fused, &val, kind == Kind::Scan);
+                if reads_docs(&prog) {
+                    return no(i, kind.name(), "an atom's document read: no form reads a chunk's cells");
+                }
+                if kind == Kind::Scan {
+                    let (_, lo, hi, _, _, _) = match rel_rows(j, store, src) {
+                        Ok(r) => r,
+                        Err(why) => return no(i, "Scan", why),
+                    };
+                    scan = Some((lo, hi, src));
+                    let lay = match range {
+                        Some(r) => {
+                            if let Err(why) = range_ends(&r, &preset_of) {
+                                return no(i, "Scan", why);
+                            }
+                            match scan_lay(j, store, src, r.col) {
+                                Ok(l) => l,
+                                Err(why) => return no(i, "Scan", why),
+                            }
+                        }
+                        None => ScanLay::Whole,
+                    };
+                    let cut = a.limit.and_then(|l| l.only.as_ref()).is_some_and(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src));
+                    let screened = a.screen.and_then(super::join_filter::JoinFilter::scan_col).is_some();
+                    vec![match lay {
+                        _ if cut || screened => Form::Ids,
+                        ScanLay::Run(_) => Form::RangedScan,
+                        ScanLay::Whole | ScanLay::Laid => Form::OneRun,
+                    }]
+                } else {
+                    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                    let next = match key_led(j, store, src, &kcols, kcols.clone()) {
+                        Ok((_, next)) => next,
+                        Err(why) => return no(i, kind.name(), why),
+                    };
+                    vec![if range.is_some_and(|r| next == Some(r.col)) { Form::Ranged } else { Form::SearchKeyLed }]
+                }
+            }
+            other => return no(i, other.name(), "no form of its part"),
+        };
+        parts.push(PartSig { part: kind.name(), forms });
+    }
+    let first_form = parts[0].forms.first().copied();
+    if scan.is_none() && !bindings_first {
+        return no(0, "Scan", "no scan first: no form");
+    }
+    let written = !a.collects && store.rels.get(head).is_some();
+    let order = head_order(j, store, head, written, first_form, scan.filter(|_| !bindings_first), ss[0].0, false);
+    let emit = emit_of(order.as_ref(), a.collects, store.rels.get(head).is_some_and(|r| r.lat.is_some()));
+    Ok(Sig { sig: ClassSig { parts, emit }, kinds: ks, spans: ss, bindings_first })
+}
+
+/// The order a class run's head rows arrive in by its plan (AD-010), from its first part's form (`first`) and its first
+/// scan's rows `lo..hi` of `src` where it scans a relation's: none where they are put aside (`written` false), listed
+/// (a cut's, a screen's: the writer writes them sorted), or a run's bindings. Why none noted where `note`.
+#[allow(clippy::too_many_arguments)]
+fn head_order(j: &JoinRule, store: &Store, head: usize, written: bool, first: Option<Form>, scan: Option<(u32, u32, &Src)>, first_step: usize, note: bool) -> Option<HeadOrder> {
+    let unplanned = |why: &'static str| {
+        if note {
+            super::why_unplanned(why);
+        }
+    };
+    if !written {
+        unplanned("class: its rows put aside");
+        None
+    } else if first == Some(Form::Ids) {
+        // A list's rows (a screen's, a cut's) are no run of the first scan's order: the writer writes them sorted.
+        unplanned("class: its first scan listed");
+        None
+    } else if first == Some(Form::RangedScan) {
+        // An order's run narrowed to a range: its rows in that order, one run (`ranged_arrives`).
+        match super::ranged_arrives(j, store, true, first_step, &[]) {
+            Ok(a) => {
+                let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None, spec: String::new() })
+            }
+            Err(why) => {
+                unplanned(why);
+                None
+            }
+        }
+    } else if let Some((lo, hi, src)) = scan {
+        // The plan's order of the rows (AD-010): its first scan's range as it lies, in its recorded runs.
+        let ranges = match src {
+            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
+            Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
+        };
+        match super::planned_arrives(j, store, true, first_step, &ranges, lo, hi, &[], None) {
+            Ok(runs) => {
+                let runs: Vec<(u32, Vec<usize>, Option<usize>)> = runs.into_iter().map(|(at, a)| {
+                    // Leading with none of the head's first order: the writer writes that run sorted.
+                    let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                    (at - lo, a.cols, led)
+                }).collect();
+                let (_, cols, led) = runs[0].clone();
+                Some(HeadOrder { runs: true, led, cols, last: None, parts: runs, starts: None, spec: String::new() })
+            }
+            Err(why) => {
+                unplanned(why);
+                // Its plan derives no order of the head: the writer writes the run sorted.
+                (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
+            }
+        }
+    } else {
+        // Its bindings' rows: their order no plan's; the writer writes them sorted.
+        unplanned("class: its first scan its bindings");
+        None
+    }
+}
+
+/// A class run's head write's form (`Emit`): from the order its rows arrive in (`head_order`).
+fn emit_of(order: Option<&HeadOrder>, collects: bool, lattice: bool) -> Emit {
+    match order {
+        _ if collects => Emit::Collect,
+        _ if lattice => Emit::Lattice,
+        Some(o) if o.runs => match o.led {
+            None => Emit::Planned,
+            Some(0) => Emit::WriterSorted,
+            Some(m) => Emit::Led(m.min(u8::MAX as usize) as u8),
+        },
+        _ => Emit::WriterSorted,
+    }
+}
+
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
     let uncut = !collecting && plan.cut.is_none();
@@ -1647,13 +1982,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Drive::Bindings(ys, all, n) | Drive::Batch(ys, all, n) => (ys, Some((all, *n))),
     };
     let batched = matches!(drive, Drive::Batch(..));
-    // The parts no form reads (`unfit`): the walk's.
-    if !matches!(drive, Drive::Once) && limit.is_some_and(|l| l.only.is_some()) {
-        return unfit(j, store, "the rows a cut left, for each value: no form");
-    }
-    if paired.is_some() {
-        return unfit(j, store, "a level's pairs: no Pairs form");
-    }
+    // Its signature: each part's form, from its plan and the layouts it reads; none, the walk's (`unfit`).
+    let sargs = SigArgs { once: matches!(drive, Drive::Once), ys, preset, collecting, collects: collect.is_some() || aside, limit, screen, paired: paired.is_some() };
+    let Sig { sig, kinds: sig_kinds, spans: sig_spans, bindings_first } = match signature(plan, j, store, head, &sargs) {
+        Ok(s) => s,
+        Err(u) => return unfit(j, store, &u.to_string()),
+    };
     let setup = (!aside).then(|| crate::code_rule_dsl::logic::profile::span(|| "class: a run's parts made".to_owned()));
     // Whether a repeat of a binding makes nothing new (`KeyLedRead::repeating`): the head a set, nothing collected, no
     // step that folds or counts the rows it reads (an aggregate's, a string join's). A head that is no relation of the
@@ -1675,10 +2009,6 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     };
     let syms: &SharedSyms<'_> = &RefCell::new(syms);
     let spans = plan.steps[..kinds.len()].to_vec();
-    // Its bindings' rows first (`Bindings`): leading filters' (`Kind::Bindings`), or a first atom's probe by them, a
-    // walk's for each value, or a first atom negated or probed by a key (a run's one binding, of its presets alone).
-    let bindings_first = kinds[0] == Kind::Bindings
-        || (kinds[0] == Kind::Scan && (!matches!(drive, Drive::Once) || matches!(&j.steps[spans[0].0], Step::Atom { neg, keys, .. } if *neg || !keys.is_empty())));
     // A binding's row's columns, slot by slot: its value, or the preset constant; and the slots a binding binds.
     let slot_cols: Vec<BindCol> = (0..j.nslots).map(|s| match (preset_of(s), ys.iter().position(|&y| y == s)) {
         (Some(v), _) => BindCol::Const(v),
@@ -1687,9 +2017,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }).collect();
     let bind_slots: Vec<usize> = ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(kinds.len() + 1);
-    // Each part's kind and steps (`kinds`, `spans`), a first atom probed by the bindings a probe, after their scan.
-    let mut part_kinds: Vec<Kind> = Vec::with_capacity(kinds.len() + 1);
-    let mut part_spans: Vec<(usize, usize)> = Vec::with_capacity(kinds.len() + 1);
+    // Each part's form, the signature's (its parts in the order they are made).
+    let form = |p: usize| sig.parts[p].forms.first().copied();
     // The first scan's rows (`lo..hi`), and its source.
     let mut scan: Option<(u32, u32, &Src)> = None;
     // A cut's order of the rows it left, read on (`Rows0::by`): the order of the rows a cut of this run leaves.
@@ -1701,49 +2030,16 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         let kind = if q == 0 && kind == Kind::Scan && bindings_first {
             let binds: Vec<(usize, usize)> = bind_slots.iter().map(|&y| (y, y)).collect();
             parts.push(Part::Scan(Scans::Bindings(ScanSetup::binding_over(BindingRows::new(ys.len(), slot_cols.clone()), &binds))));
-            part_kinds.push(Kind::Bindings);
-            part_spans.push((i, 0));
             if matches!(step, Step::Atom { neg: true, .. }) { Kind::Anti } else { Kind::Probe }
         } else {
             kind
         };
-        part_kinds.push(kind);
-        part_spans.push((i, span));
+        debug_assert_eq!((kind, (i, span)), (sig_kinds[parts.len()], sig_spans[parts.len()]), "a part its signature's");
         match kind {
             Kind::Bindings => {
                 // Leading filters: the bindings' scan, its program theirs, a slot's column its value or the preset
                 // constant; the slots a binding binds bound from its row.
-                let f = fused.expect("leading filters' program");
-                let mut cols: Vec<usize> = Vec::new();
-                let mut prog = RowProg::default();
-                {
-                    let cols = RefCell::new(&mut cols);
-                    let place = |c: usize| {
-                        let cols = &mut **cols.borrow_mut();
-                        Col::Col(cols.iter().position(|&x| x == c).unwrap_or_else(|| {
-                            cols.push(c);
-                            cols.len() - 1
-                        }))
-                    };
-                    let made = record_prog(f, &mut |c| place(c), &mut |k| Ok(match val(k) {
-                        Val::Const(v) => Col::Const(v),
-                        Val::Slot(s) => place(s),
-                    }), true, &mut prog);
-                    made.expect("a planned filter's program fits its record (`chain`)");
-                }
-                if reads_docs(&prog) {
-                    return unfit(j, store, "a leading filter's document read: no form reads a chunk's cells");
-                }
-                for &y in &bind_slots {
-                    let p = cols.iter().position(|&x| x == y).unwrap_or_else(|| {
-                        cols.push(y);
-                        cols.len() - 1
-                    });
-                    prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
-                }
-                if cols.iter().any(|&c| matches!(slot_cols[c], BindCol::None)) {
-                    return unfit(j, store, "a leading filter of a slot no binding binds: no form");
-                }
+                let (cols, prog) = bindings_prog(fused.expect("leading filters' program"), &val, &bind_slots);
                 parts.push(Part::Scan(Scans::Bindings(ScanSetup::over(BindingRows::new(ys.len(), slot_cols.clone()), cols, prog))));
                 continue;
             }
@@ -1773,16 +2069,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 continue;
             }
             Kind::Filter => {
-                let mut prog = RowProg::default();
-                let f = fused.expect("a filter's program");
-                let made = record_prog(f, &mut Col::Slot, &mut |k| Ok(match val(k) {
-                    Val::Const(v) => Col::Const(v),
-                    Val::Slot(s) => Col::Slot(s),
-                }), true, &mut prog);
-                made.expect("a planned filter's program fits its record (`chain`)");
-                if reads_docs(&prog) {
-                    return unfit(j, store, "a filter's document read: no form reads a chunk's cells");
-                }
+                let prog = filter_prog(fused.expect("a filter's program"), &val);
                 parts.push(Part::Filter(FilterSetup::new(prog)));
                 continue;
             }
@@ -1794,9 +2081,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         Step::DocOf { out, n, bind: true } => (out, n, true),
                         _ => unreachable!("a map's steps bind slots"),
                     };
-                    if doc {
-                        return unfit(j, store, "a map's document read: no form reads a chunk's cells");
-                    }
+                    debug_assert!(!doc, "a map's document read has no form (`signature`)");
                     let src = match side(b) {
                         Ok(s) => Col::Slot(s),
                         Err(v) => Col::Const(v),
@@ -1851,15 +2136,13 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
-                let (read, next) = match key_led(j, store, src, &kcols, cols) {
-                    Ok(r) => r,
-                    Err(why) => return unfit(j, store, why),
-                };
+                let (read, next) = key_led(j, store, src, &kcols, cols).expect("an aggregate's layout its signature's");
                 // A bounded least or most (the walk's bounded scalar, decision 0511) whose order holds the value after
                 // the key: its key's rows narrowed to the bound's side (`Ranged`). Otherwise every row of the key is
                 // read and the fold tests each against the bound (`AggSetup::bound`).
                 let bound = limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict));
-                let ranged = limit.zip(vcol).filter(|&(_, c)| next == Some(c) && matches!(kind, ScalarKind::Min | ScalarKind::Max));
+                let ranged = limit.zip(vcol).filter(|_| form(parts.len()) == Some(Form::Ranged));
+                debug_assert_eq!(ranged.is_some(), limit.zip(vcol).is_some_and(|(_, c)| next == Some(c) && matches!(kind, ScalarKind::Min | ScalarKind::Max)));
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Sum => 1,
@@ -1898,56 +2181,56 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             },
                         })
                         .collect();
-                    match witness_read(j, store, ps, pk, pt, &[]) {
-                        Ok(r) => probes.push((r, wk, *neg)),
-                        Err(why) => return unfit(j, store, why),
-                    }
+                    probes.push((witness_read(j, store, ps, pk, pt, &[]).expect("a witness's layout its signature's"), wk, *neg));
                 }
                 // The first atom's columns its probes are keyed by, read with its match.
                 let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
                     WKey::Col(c) => Some(c as usize),
                     _ => None,
                 })).collect();
-                let main = match witness_read(j, store, src, keys, tests, &reads) {
-                    Ok(r) => r,
-                    Err(why) => return unfit(j, store, why),
-                };
+                let main = witness_read(j, store, src, keys, tests, &reads).expect("a witness's layout its signature's");
                 parts.push(Part::Witness(WitnessSetup::over(main, keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
                 continue;
             }
             Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {}
-            other => return unfit(j, store, &format!("{}: no form of its part", other.name())),
+            other => unreachable!("{}: a part of no form has no signature", other.name()),
         }
-        let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("an atom's part is of an atom") };
-        // A fused atom's binds are its program's (`fuse_into`).
-        let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
+        let Step::Atom { src, keys, .. } = step else { unreachable!("an atom's part is of an atom") };
+        let (cols, prog) = atom_prog(step, fused, &val, kind == Kind::Scan);
         let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
         // A later comparison's range of a column the atom binds (`Ranged`): it narrows the atom's rows, which the
-        // comparison still tests. A document's range reads its cells, which no form reads yet.
+        // comparison still tests.
         let range = j.ranges.get(i).copied().flatten();
-        if range.is_some_and(|r| r.doc) {
-            return unfit(j, store, "an atom a document's nodes range: no DocNodes form");
-        }
         if kind == Kind::Scan {
-            if let Some(f) = fused {
-                fuse_into(&mut cols, &mut prog, f, &|c| c, &val, Some(&|_| None));
+            let (segs, mut lo, mut hi, dead, _, _) = rel_rows(j, store, src).expect("a scan's layout its signature's");
+            // A later comparison's range of the scan's column, its ends constants (or preset slots), read as the walk
+            // reads it (`scan_lay`): an order's run that leads with the column narrowed to the ends by two searches
+            // (`Scan<Ranged>`); an input's rows laid in the column's order, their ids narrowed; else every row.
+            let ends = range.map(|r| range_ends(&r, &preset_of).expect("a range's ends its signature's"));
+            let mut run: Option<rerail_join_classes::parts::Ids<'_>> = None;
+            if let Some((c, a, b)) = ends {
+                match scan_lay(j, store, src, c).expect("a scan's layout its signature's") {
+                    ScanLay::Run(r) => run = Some(r.ids.ranged(&segs, c, a, b)),
+                    ScanLay::Laid => {
+                        let v = |p: usize| segs.get(p as u32, c);
+                        let s = a.map_or(lo as usize, |(x, eq)| rerail_blocks::order::split_at_pos(lo as usize, hi as usize, |p| if eq { v(p) < x } else { v(p) <= x }));
+                        let e = b.map_or(hi as usize, |(x, eq)| rerail_blocks::order::split_at_pos(s, hi as usize, |p| if eq { v(p) <= x } else { v(p) < x }));
+                        (lo, hi) = (s as u32, e.max(s) as u32);
+                    }
+                    ScanLay::Whole => {}
+                }
             }
-            if reads_docs(&prog) {
-                return unfit(j, store, "a scan's document read: no form reads a chunk's cells");
-            }
-            let (segs, lo, hi, dead, _, _) = match rel_rows(j, store, src) {
-                Ok(r) => r,
-                Err(why) => return unfit(j, store, why),
-            };
-            // A run going on from a cut reads the rows it left (decision 0206), in the order it recorded where it has
-            // one, less those a planner's trial ran since (their rows were made).
+            // A run going on from a cut reads the rows it left (decision 0206), less those a planner's trial ran since
+            // (their rows were made): of the range's run, in its order; else in the order the cut recorded where it
+            // has one, of the rows `lo..hi`.
             let only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src)).map(|o| &o.1);
-            let listed: Option<Vec<u32>> = only.map(|o| match &o.order {
-                Some(order) => {
+            let listed: Option<Vec<u32>> = only.map(|o| match (&run, &o.order) {
+                (Some(r), _) => r.iter().filter(|&id| o.has(id)).collect(),
+                (None, Some(order)) => {
                     left_by.clone_from(&o.by);
                     order.iter().copied().filter(|&id| (lo..hi).contains(&id) && o.has(id)).collect()
                 }
-                None => (lo..hi).filter(|&id| o.has(id)).collect(),
+                (None, None) => (lo..hi).filter(|&id| o.has(id)).collect(),
             });
             // Screened as the walk's first step is (decision 0488, `Screening::select`): only the rows whose key the
             // screen may hold go on, a block of keys at a time, none tested again at that step.
@@ -1956,27 +2239,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     let f = screen.expect("a screen");
                     let key = |id: u32| segs.get(id, c);
                     let mut screening = super::join_filter::Screening::default();
-                    let kept = match &listed {
-                        Some(ids) => screening.select(f, ids.iter().copied(), key),
-                        None => screening.select(f, lo..hi, key),
+                    let kept = match (&listed, &run) {
+                        (Some(ids), _) => screening.select(f, ids.iter().copied(), key),
+                        (None, Some(r)) => screening.select(f, r.iter(), key),
+                        (None, None) => screening.select(f, lo..hi, key),
                     };
                     f.record(&screening);
                     Some(kept.iter().copied().collect())
                 }
                 None => listed,
             };
-            scan = Some((lo, hi, src));
-            parts.push(Part::Scan(match listed {
-                Some(ids) => Scans::Listed(ScanSetup::over(ListedRows::new(segs, ids, dead), cols, prog)),
-                None => Scans::OneRun(ScanSetup::over(OneRunRows::new(segs, lo, hi, dead), cols, prog)),
+            debug_assert_eq!(form(parts.len()), Some(match (&listed, &run) {
+                (Some(_), _) => Form::Ids,
+                (None, Some(_)) => Form::RangedScan,
+                (None, None) => Form::OneRun,
+            }), "a scan's form its signature's");
+            scan = Some(match (&listed, &run) {
+                (None, Some(r)) => (0, r.len() as u32, src),
+                _ => (lo, hi, src),
+            });
+            parts.push(Part::Scan(match (listed, run) {
+                (Some(ids), _) => Scans::Listed(ScanSetup::over(ListedRows::new(segs, ids, dead), cols, prog)),
+                (None, Some(r)) => Scans::Ranged(ScanSetup::over(RunRows::new(segs, r, dead), cols, prog)),
+                (None, None) => Scans::OneRun(ScanSetup::over(OneRunRows::new(segs, lo, hi, dead), cols, prog)),
             }));
             continue;
-        }
-        if let Some(f) = fused {
-            fuse_into(&mut cols, &mut prog, f, &|c| c, &val, None);
-        }
-        if reads_docs(&prog) {
-            return unfit(j, store, "a probe's document read: no form reads a chunk's cells");
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(anti_key(&plan.anti, k)), i)).collect();
         // A probe's candidates that repeat, on the columns the rule reads, their key's candidate before them make the
@@ -1999,10 +2286,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             _ => Vec::new(),
         };
-        let (read, next) = match key_led(j, store, src, &kcols, cols) {
-            Ok((r, next)) => (r.repeating(repeat), next),
-            Err(why) => return unfit(j, store, why),
-        };
+        let (read, next) = key_led(j, store, src, &kcols, cols).map(|(r, next)| (r.repeating(repeat), next)).expect("a probe's layout its signature's");
         // A match carries the slots bound before its step.
         let carry: Vec<usize> = before.iter().chain(&bind_slots).copied().filter(|&s| preset_of(s).is_none()).fold(Vec::new(), |mut c, s| {
             if !c.contains(&s) {
@@ -2010,7 +2294,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             c
         });
-        let keyed = match range.filter(|r| next == Some(r.col)) {
+        debug_assert_eq!(form(parts.len()) == Some(Form::Ranged), range.is_some_and(|r| next == Some(r.col)));
+        let keyed = match range.filter(|_| form(parts.len()) == Some(Form::Ranged)) {
             // Ranged where its order holds the ranged column after the keys; its ends handed after the keys.
             Some(r) => {
                 let mut ends = Vec::new();
@@ -2034,14 +2319,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             _ => unreachable!("an atom's part"),
         });
     }
-    let (kinds, spans) = (part_kinds, part_spans);
-    // Its first scan's relation rows (`lo..hi`) and source: none where it scans bindings.
-    if scan.is_none() && !bindings_first {
-        return unfit(j, store, "no scan first: no form");
-    }
+    let (kinds, spans) = (sig_kinds, sig_spans);
     // The chain in its forms: run where its class is built, else counted as the generator reads it (`join-gen
     // --unfit`: `class::UNBUILT` and the chain).
     let names = rerail_join_classes::class::names(&parts);
+    debug_assert_eq!(names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), sig.parts.iter().map(|p| p.to_string()).collect::<Vec<_>>(), "the parts made its signature's");
     if !rerail_join_classes::class::built(&names) {
         return unfit(j, store, &format!("{}{}", rerail_join_classes::class::UNBUILT, names.join(",")));
     }
@@ -2075,64 +2357,20 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Part::Scan(Scans::Listed(l)) => Some(l.rel.ids()),
         _ => None,
     };
-    let order = if rel.is_none() {
-        super::why_unplanned("class: its rows put aside");
-        None
-    } else if listed.is_some() {
-        // A list's rows (a screen's, a cut's) are no run of the first scan's order: the writer writes them sorted.
-        super::why_unplanned("class: its first scan listed");
-        None
-    } else if let Some((lo, hi, src)) = scan.filter(|_| !bindings_first) {
-        // The plan's order of the rows (AD-010): its first scan's range as it lies, in its recorded runs.
-        let ranges = match src {
-            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
-            Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
-        };
-        match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
-            Ok(runs) => {
-                let runs: Vec<(u32, Vec<usize>, Option<usize>)> = runs.into_iter().map(|(at, a)| {
-                    // Leading with none of the head's first order: the writer writes that run sorted.
-                    let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
-                    (at - lo, a.cols, led)
-                }).collect();
-                let (_, cols, led) = runs[0].clone();
-                Some(HeadOrder { runs: true, led, cols, last: None, parts: runs, starts: None, spec: String::new() })
-            }
-            Err(why) => {
-                super::why_unplanned(why);
-                // Its plan derives no order of the head: the writer writes the run sorted.
-                (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-            }
-        }
-    } else {
-        // Its bindings' rows: their order no plan's; the writer writes them sorted.
-        super::why_unplanned("class: its first scan its bindings");
-        None
-    };
+    let order = head_order(j, store, head, rel.is_some(), sig.parts[0].forms.first().copied(), scan.filter(|_| !bindings_first), spans[0].0, true);
     let order = order.map(|mut o| {
         if cfg!(debug_assertions) || super::order_verify() {
             o.spec = format!("class: {} | {} | parts {:?}", super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0), o.parts);
         }
         o
     });
-    let emit_form = {
-        use rerail_join_forms::Emit;
-        match &order {
-            _ if collect.is_some() || aside => Emit::Collect,
-            _ if store.rels.get(head).is_some_and(|r| r.lat.is_some()) => Emit::Lattice,
-            Some(o) if o.runs => match o.led {
-                None => Emit::Planned,
-                Some(0) => Emit::WriterSorted,
-                Some(m) => Emit::Led(m.min(u8::MAX as usize) as u8),
-            },
-            _ => Emit::WriterSorted,
-        }
-    };
+    let emit_form = emit_of(order.as_ref(), collect.is_some() || aside, store.rels.get(head).is_some_and(|r| r.lat.is_some()));
+    debug_assert_eq!(emit_form, sig.emit, "the run's head write its signature's: {sig}");
     if let Some(o) = order.as_ref().filter(|o| o.runs) {
         fresh[head].plan_run_led(o.led);
     }
     // Profiled (and in setfix's own tests), its chain line: its parts in their forms and its head's write.
-    let chain = (crate::code_rule_dsl::prof::on() || cfg!(test)).then(|| format!("{} · Emit<{emit_form}>", names.join(" · ")));
+    let chain = (crate::code_rule_dsl::prof::on() || cfg!(test)).then(|| sig.to_string());
     if let Some(c) = &chain {
         *j.class_chain.lock().unwrap() = Some(format!("{CHAIN}{c}"));
     }

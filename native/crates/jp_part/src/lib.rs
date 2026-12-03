@@ -22,6 +22,7 @@ pub const PART_NAMES: &[&str] = &["Scan", "TextLen", "Probe", "Anti", "Semi", "F
 pub enum Scans<'a> {
     OneRun(ScanSetup<'a, OneRun>),
     Listed(ScanSetup<'a, Listed>),
+    Ranged(ScanSetup<'a, Ranged>),
     Bindings(ScanSetup<'a, Bindings>),
 }
 
@@ -30,6 +31,7 @@ impl Scans<'_> {
         match self {
             Scans::OneRun(_) => <OneRun as ScanForm>::NAME,
             Scans::Listed(_) => <Listed as ScanForm>::NAME,
+            Scans::Ranged(_) => <Ranged as ScanForm>::NAME,
             Scans::Bindings(_) => <Bindings as ScanForm>::NAME,
         }
     }
@@ -38,6 +40,7 @@ impl Scans<'_> {
         match self {
             Scans::OneRun(s) => s.passed.borrow().clone(),
             Scans::Listed(s) => s.passed.borrow().clone(),
+            Scans::Ranged(s) => s.passed.borrow().clone(),
             Scans::Bindings(s) => s.passed.borrow().clone(),
         }
     }
@@ -46,6 +49,7 @@ impl Scans<'_> {
         match self {
             Scans::OneRun(s) => s.rel.window(lo, hi),
             Scans::Listed(s) => s.rel.window(lo, hi),
+            Scans::Ranged(s) => s.rel.window(lo, hi),
             Scans::Bindings(s) => s.rel.window(lo, hi),
         }
     }
