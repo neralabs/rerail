@@ -7,7 +7,7 @@
 //! ```
 //!
 //! `DocSet` is the document set the world's answerers give (P§11.4: path → tape id, grammar; indexed by path,
-//! partitioned by document, each by its key from its path's hash, decision 0052 §3): each read is the load answer
+//! partitioned by document, each by its key, numbered from 1 as its paths come, AD-017): each read is the load answer
 //! (`files::World::load`, a world reader: its leaf recorded, misses too), then for a changed document the parse
 //! answer by content (resident, else loaded from the store's objects, else parsed and put there) and the intern
 //! answer (B5) into the run's globals; the set moves to its next state, the document's old row retracted where the
@@ -43,7 +43,7 @@
 use crate::contract::{Bench, Global, GlobalIn, Instance, Work};
 use crate::dir::{BlockId, Directory};
 use crate::drop::{Parts, drop_parts};
-use crate::files::{Answer, Answerer, Doc, DocIds, Intern, Load, Load1, LeavesW, Parse, Reach, World, key_of, probe};
+use crate::files::{Answer, Answerer, Doc, DocIds, Intern, Load, Load1, LeavesW, Parse, Reach, World, probe};
 use crate::kform::RELATIONS;
 use crate::contract::asks_shape;
 use crate::k0::named_blocks;
@@ -73,6 +73,11 @@ pub struct DocSet {
     /// (`resident`): while they stay, no slab of it went, and a document come since was placed by its read, so the
     /// set is resident still.
     resident_at: Option<(u64, u64)>,
+    /// Where the next new document's key is looked for (`key`, AD-017): past every key this set has given.
+    next: std::cell::Cell<i64>,
+    /// The keys given to paths the set has no row of yet: the same path asked again before its row is written takes
+    /// the same key.
+    given: std::cell::RefCell<std::collections::HashMap<String, i64>>,
 }
 
 impl DocSet {
@@ -80,7 +85,7 @@ impl DocSet {
     /// lasts; `kept` the pins block that run left (let go when the next run keeps its own).
     pub fn new(world: World, dir: &Directory, head: Option<BlockId>, kept: Option<BlockId>) -> Result<DocSet, String> {
         let tape = Trace::new(&tape_shape())?.with_roll_up(RollUp::Never).resumed(dir.lasting(), head);
-        Ok(DocSet { world, tape, kept, covered: None, resident_at: None })
+        Ok(DocSet { world, tape, kept, covered: None, resident_at: None, next: std::cell::Cell::new(1), given: Default::default() })
     }
 
     /// The row of the document at `path`, by its path's symbol (the set's index on its path), when it has one.
@@ -89,12 +94,23 @@ impl DocSet {
         self.tape.reading(dir, Some(h), |s| Read::matching(s, &[ColumnIndex::new(TAPE_PATH as u16)], &[p]).next().map(|r| Row::of(s, r)))
     }
 
-    /// The key of the document at `path` (decision 0052 §3, from its path's hash): its row's, when the set has one.
+    /// The key of the document at `path`: its row's, when the set has one (decision 0052 §3: the same in every run);
+    /// else the least key from 1 that no document of the set holds and this set has not given (AD-017), so its keys
+    /// take as few bits as it has documents, as a path's hash's took 30.
     pub fn key(&self, dir: &Directory, atoms: Atoms, path: &str) -> Result<i64, String> {
-        Ok(match self.row_at(dir, atoms, path)? {
-            Some(r) => r[0],
-            None => key_of(path, |k| probe(dir, &self.tape, &[k]).ok().flatten().is_some()),
-        })
+        if let Some(r) = self.row_at(dir, atoms, path)? {
+            return Ok(r[0]);
+        }
+        if let Some(&k) = self.given.borrow().get(path) {
+            return Ok(k);
+        }
+        let mut k = self.next.get();
+        while probe(dir, &self.tape, &[k])?.is_some() {
+            k += 1;
+        }
+        self.next.set(k + 1);
+        self.given.borrow_mut().insert(path.to_owned(), k);
+        Ok(k)
     }
 
     /// The documents nothing asks for any more let go (P§7, "a file goes as X → ∅ when nothing asks for it"): one

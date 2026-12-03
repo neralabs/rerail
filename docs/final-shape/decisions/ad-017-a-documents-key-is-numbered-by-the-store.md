@@ -35,10 +35,12 @@ it lists them in (`memo::doc_keys`, `GuestKeys::next`).
 A store's memo entries were made under hashed keys. Each misses once and is made again under the store's key. The
 cross part's kept inputs see every document's rows change once.
 
-## Not changed
+## The delta executor's document set
 
-The delta executor's document set (`delta_exec::files::key_of`) keeps its hashed keys: its store (`objects.db`) is its
-own, and no corpus run reads its keys.
+Its documents are numbered the same way, from its own set (`DocSet::key`): a path the set holds keeps its row's key;
+a new one takes the least key from 1 that no document of the set holds and the set has not given, and the same path
+asked again before its row is written takes the same key. Its store (`objects.db`) is its own: no corpus run reads its
+keys. `files::key_of` (a path's hash) is left to the tests that name a document they load.
 
 ## Checked
 
@@ -47,5 +49,7 @@ own, and no corpus run reads its keys.
   `a_new_process_maintains_the_cross_file_part_from_the_kept_rows`,
   `a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule`,
   `a_second_run_in_one_process_records_the_first_runs_manifest`).
+- The delta executor's `l1`, `files`, `contract` and `op` tests; its law of letting one document go checks the set's
+  keys are 1..n.
 - The dead-code program over the corpus: the same rows (by hash). Chunks whose probe keys need a column ranked fell
   from thousands to under 64, none of them for a doc column.
