@@ -77,8 +77,12 @@ const SHORT: usize = 0xffff;
 
 #[inline(always)]
 fn packed(x: &[u8], a: usize, b: usize) -> i64 {
-    let p = x[a..].as_ptr() as u64;
-    let len = b - a;
+    packed_at(x[a..].as_ptr() as u64, a, b - a)
+}
+
+/// `packed` of the `len` bytes at address `p`, offset `a` in their atom.
+#[inline(always)]
+fn packed_at(p: u64, a: usize, len: usize) -> i64 {
     if p >> 47 == 0 && len < SHORT {
         ((p as i64) << 16) | len as i64
     } else {
@@ -276,11 +280,18 @@ mod tests {
     /// A made text's slot: short ones by address, long ones by their atom's offset (`TextIs` reads both back).
     #[test]
     fn a_made_text_packs_short_and_long() {
+        let long = |m: i64, a: i64, len: i64| m < 0 && ((m >> 31) & ((1 << 31) - 1)) == a && (m & ((1 << 31) - 1)) == len;
+        // Short: an address under 2^47 and a length under `SHORT`, the address above the length.
+        let m = packed_at(0x7fff_0000_1234, 3, 7);
+        assert!(m >= 0 && (m & SHORT as i64) == 7 && m >> 16 == 0x7fff_0000_1234);
+        // Long, by its length, or by its address (a mapping past 2^47, as an arm64 Linux allocator may give).
+        assert!(long(packed_at(0x1000, 3, 68_997), 3, 68_997));
+        assert!(long(packed_at(1 << 47, 3, 7), 3, 7));
+        // Of a text's bytes, as made: whichever form its address takes, its length is read back.
         let x = vec![b'a'; 70_000];
         let m = packed(&x, 3, 10);
-        assert!(m >= 0 && (m & SHORT as i64) == 7);
-        let m = packed(&x, 3, 69_000);
-        assert!(m < 0 && ((m >> 31) & ((1 << 31) - 1)) == 3 && (m & ((1 << 31) - 1)) == 68_997);
+        assert!(if m >= 0 { m & SHORT as i64 == 7 } else { long(m, 3, 7) });
+        assert!(long(packed(&x, 3, 69_000), 3, 68_997));
     }
 }
 
