@@ -1,0 +1,1 @@
+When Rerail's record of how far it read a Cursor session's transcript is damaged, a session that sends its own text, as the Cursor IDE and cloud agents do, now always has its prompts and replies recorded again until its next prompt, not only when the damage hides that it sends them.
