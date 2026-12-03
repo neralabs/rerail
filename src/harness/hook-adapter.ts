@@ -82,7 +82,7 @@ export function pendingPath(storageRoot: string, host: HookHost, sessionId: stri
   return sessionFile(storageRoot, host, "pending", sessionId, "json");
 }
 
-/** The host a held-steers file's folder names (`<host>-pending`, `pendingPath`); undefined in any other folder. */
+/** The host a held file's folder names (`<host>-pending`, `pendingPath`); undefined in any other folder. */
 function pendingHost(pendingFile: string): string | undefined {
   return /^(.+)-pending$/.exec(basename(dirname(pendingFile)))?.[1];
 }
@@ -113,21 +113,23 @@ function isHeldDeliveryShape(value: unknown): value is HeldDeliveryShape {
 }
 
 /**
- * The steers held at `path`; a symlink on the way to it under `.rerail` is refused (`readLedgerFile`). A steer held
- * at `Stop` is `late`; the 0.1.2 hook marked one `shown`, which a session updated mid-turn still holds. A file that
- * does not parse, or holds no list, as a hand edit or a system crash right after its write can leave it, holds no
- * steer the hook can trust: it reads as holding none, so the hook goes on, and is named for the hook `event`
- * (`recordHeldSteersDropped`). Every caller writes or removes the file next, so no later hook meets it.
+ * A list a hook keeps for its session in a file of `<host>-pending/` (`pendingPath`), written whole as JSON, in the words
+ * the hook failure log names a damaged one by: what the file holds, and what its loss costs.
+ */
+export interface HeldFile {
+  readonly holds: string;
+  readonly lost: string;
+}
+
+/** The session's held steers: nothing else keeps them, so a damaged file's steers are dropped. */
+const HELD_STEERS: HeldFile = { holds: "steers for the coding agent's next turn", lost: "the steers it held are dropped" };
+
+/**
+ * The steers held at `path` (`readHeldList`). A steer held at `Stop` is `late`; the 0.1.2 hook marked one `shown`,
+ * which a session updated mid-turn still holds. A file that does not parse holds none, and is named for the hook `event`.
  */
 export async function readPending(path: string, event = "unknown"): Promise<HeldDelivery[]> {
-  const text = await readLedgerFile(path, dirname(path));
-  if (text === undefined) return [];
-  const parsed = heldList(text);
-  if (typeof parsed === "string") {
-    recordHeldSteersDropped(path, parsed, event);
-    return [];
-  }
-  return parsed
+  return (await readHeldList(path, HELD_STEERS, event))
     .filter(isHeldDeliveryShape)
     .map(({ late, shown, conflict, ...delivery }) => ({
       ...delivery,
@@ -139,7 +141,25 @@ export async function readPending(path: string, event = "unknown"): Promise<Held
     }));
 }
 
-/** The list a held-steers file's `text` holds, or why it holds none, in fixed words. */
+/**
+ * The list the held file at `path` holds, `file` saying what it holds; none when there is no file. A symlink on the way
+ * to it under `.rerail` is refused (`readLedgerFile`). A file that does not parse, or holds no list, as a hand edit or a
+ * system crash right after its write can leave it, holds nothing the hook can trust: it reads as an empty list, so the
+ * hook goes on, and its entries alone are lost. It is named in the hook failure log, which `rerail status` prints, for
+ * the hook `event`, by its path and fixed words, never its text: the parser's message quotes the characters around the
+ * damage, an entry's text among them. Then it is removed, so no later hook meets it and the next write makes it anew.
+ */
+export async function readHeldList(path: string, file: HeldFile, event: string): Promise<unknown[]> {
+  const text = await readLedgerFile(path, dirname(path));
+  if (text === undefined) return [];
+  const parsed = heldList(text);
+  if (typeof parsed !== "string") return parsed;
+  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason: `${path}, where Rerail holds ${file.holds}, ${parsed}: ${file.lost}` });
+  await rm(path, { force: true });
+  return [];
+}
+
+/** The list a held file's `text` holds, or why it holds none, in fixed words. */
 function heldList(text: string): unknown[] | string {
   let parsed: unknown;
   try {
@@ -148,16 +168,6 @@ function heldList(text: string): unknown[] | string {
     return "is no JSON";
   }
   return Array.isArray(parsed) ? parsed : "is not the list Rerail writes there";
-}
-
-/**
- * Names the held-steers file at `path` whose text holds no list (`why`) in the hook failure log, which `rerail status`
- * prints, for the hook `event`, by its path and fixed words, never its text: the parser's message quotes the characters
- * around the damage, a steer's text among them. Nothing else holds those steers, so they are dropped.
- */
-function recordHeldSteersDropped(path: string, why: string, event: string): void {
-  const reason = `${path}, where Rerail holds steers for the coding agent's next turn, ${why}: the steers it held are dropped`;
-  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason });
 }
 
 /**

@@ -1,0 +1,1 @@
+A Codex session whose file of waiting shell patch calls was damaged, by a hand edit or a system crash just after Rerail wrote it, no longer fails every later hook: the hook goes on, names the file in `rerail status` without quoting it, and removes it. Rerail checks the patches it listed when the turn ends.

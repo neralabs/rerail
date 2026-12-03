@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CallEffect } from "../../../src/engine/index.js";
@@ -13,6 +15,17 @@ import { startTestRepository, stopTestRepository } from "../../support/started-r
 import { editSteer, steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
+
+/** Words no other place in a case writes: a shell patch call's id, which a parser's message quotes. */
+const PATCH_MARK = ["Vb3Qm8", "Tz5Rk2Lw"].join("");
+
+/** A file of waiting shell patch calls left with no bytes, by a write cut short, by a hand edit, or by a writer of another shape. */
+const damagedPatches: Array<{ damage: string; why: string; damaged: (text: string) => string }> = [
+  { damage: "no bytes", why: "is no JSON", damaged: () => "" },
+  { damage: "a write cut short", why: "is no JSON", damaged: text => text.slice(0, text.indexOf(PATCH_MARK) + 6) },
+  { damage: "a hand edit", why: "is no JSON", damaged: text => text.replace(`"${PATCH_MARK}`, `#${PATCH_MARK}`) },
+  { damage: "an object", why: "is not the list Rerail writes there", damaged: () => JSON.stringify({ [PATCH_MARK]: true }) },
+];
 
 function delivery(requested: AdapterDelivery["requested"], content: string, ruleIds: readonly string[] = [], rules = steeredRules(ruleIds)): AdapterDelivery {
   return { sessionId: "codex-session", requested, mechanism: "additional-context", content, ruleIds, rules };
@@ -346,6 +359,42 @@ describe("Codex one-shot hook", () => {
       expect.objectContaining({ kind: "assistant-message" }),
       expect.objectContaining({ kind: "turn-end" }),
     ]);
+  });
+
+  // A file of waiting shell patch calls that does not parse holds no call the hook can trust: the session's hooks go on
+  // past it, its calls end with the turn, and it is named once in the hook failure log, never by its text.
+  it.each(damagedPatches)("goes on past waiting shell patch calls left as $damage, naming the file once, never its text", async ({ why, damaged }) => {
+    const root = await temporaryDirectory();
+    const options = hookOptions(root);
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+    const call = (id: string, command: string) => ({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, tool_input: { command } });
+    await runCodexHook({ ...common, hook_event_name: "SessionStart", source: "startup" }, options);
+    await runCodexHook(call(PATCH_MARK, patch), options);
+    const patches = join(root, "sessions", "codex-pending", `${createHash("sha256").update("codex-session").digest("hex")}.patches`);
+    await writeFile(patches, damaged(await readFile(patches, "utf8")));
+
+    expect(await runCodexHook(call("cat-1", "cat api/route.py"), options)).toEqual({});
+    expect(existsSync(patches)).toBe(false);
+    await runCodexHook(call("patch-2", patch), options);
+    expect(await runCodexHook({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, options)).toEqual({});
+    expect(eventRows(root, ["call", "result", "turn-end"])).toEqual([
+      [`codex-session:tool-call:${PATCH_MARK}`, "call"],
+      ["codex-session:tool-call:cat-1", "call"],
+      ["codex-session:tool-call:patch-2", "call"],
+      ["codex-session:tool-result:patch-2", "result"],
+      ["codex-session:turn:t1", "turn-end"],
+    ]);
+    const log = await readFile(join(process.env.RERAIL_HOME!, "hook-failures.jsonl"), "utf8");
+    // Each line is parsed before it is matched: JSON writes a Windows path's backslashes twice.
+    const failures = log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as Record<string, unknown>);
+    const naming = failures.filter(({ reason }) => typeof reason === "string" && reason.includes(patches));
+    expect(naming.map(({ host, event, reason }) => ({ host, event, reason }))).toEqual([{
+      host: "codex",
+      event: "unknown",
+      reason: `${patches}, where Rerail holds Codex's shell patch calls until a later hook sends their results, ${why}: the calls it held end with the agent's turn`,
+    }]);
+    expect(log).not.toContain(PATCH_MARK.slice(0, 6));
   });
 });
 
