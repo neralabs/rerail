@@ -590,19 +590,27 @@ fn pass_names(v: &crate::code_rule_dsl::logic::program_image::Version) -> Vec<St
     v.setting_values("pass").iter().filter_map(|t| t.split_whitespace().next().map(str::to_owned)).collect()
 }
 
+/// Whether `r` is a relation the lowering or a pass made (`lowering_source_in`'s helpers): `rr_…` under a program's
+/// prefix (`p3_rr_…`), and the passes' helpers by their hashed prefixes (`helper_name`): a factor `fz…_`, its key
+/// `fzk…_`, a pushed join's `fl…_`, an export's `xd_`.
+fn made_by_lowering(r: &str) -> bool {
+    let r = r.strip_prefix("xd_").unwrap_or(r);
+    r.starts_with("rr_")
+        || hashed_helper(r)
+        || r.split_once('_').is_some_and(|(p, rest)| p.len() > 1 && p.starts_with(['p', 'q']) && p[1..].bytes().all(|b| b.is_ascii_digit()) && (rest.starts_with("rr_") || hashed_helper(rest)))
+}
+
+/// A pass's helper by its hashed prefix (`made_by_lowering`).
+fn hashed_helper(r: &str) -> bool {
+    ["fzk", "fz", "fl"].iter().any(|p| r.strip_prefix(p).and_then(|x| x.split_once('_')).is_some_and(|(h, _)| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit())))
+}
+
 /// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
 /// did not make; `None` for a relation of the source. Each relation's readers' heads are given by `readers`, an index
 /// made once for many relations (`node_crossings::readers_of`): scanned per relation, the rules were read once for each.
 fn lowering_source_in(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, readers: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
-    // `rr_…` under a program's prefix (`p3_rr_…`), and the passes' helpers by their hashed prefixes (`helper_name`):
-    // a factor `fz…_`, its key `fzk…_`, a pushed join's `fl…_`, an export's `xd_`.
-    let hashed = |r: &str| ["fzk", "fz", "fl"].iter().any(|p| r.strip_prefix(p).and_then(|x| x.split_once('_')).is_some_and(|(h, _)| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit())));
-    let made = |r: &str| {
-        let r = r.strip_prefix("xd_").unwrap_or(r);
-        r.starts_with("rr_")
-            || hashed(r)
-            || r.split_once('_').is_some_and(|(p, rest)| p.len() > 1 && p.starts_with(['p', 'q']) && p[1..].bytes().all(|b| b.is_ascii_digit()) && (rest.starts_with("rr_") || hashed(rest)))
-    };
+    let hashed = hashed_helper;
+    let made = made_by_lowering;
     // A relation of the source names itself: no reader is read for it.
     if !made(rel) {
         return None;

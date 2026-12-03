@@ -327,6 +327,8 @@ impl Analysis for SplitColumns {
 
 impl Analysis for FileLocal {
     const NAME: &'static str = "file-local split";
+    /// 2: the keys hold each lowering helper's readers (rows 14).
+    const VERSION: u32 = 2;
     /// The outputs too: an output is never covered, staged, a keyed family's member or a guard's to hold, and its key
     /// is held by no reader (`key_held`, decision 0680; decision 0693: a part's fields, which set its outputs alone,
     /// carried a split made for others).
@@ -347,7 +349,7 @@ impl Analysis for FileLocal {
     /// Its fields as rows, each tagged by its field (decision 0333 §4): `(0, rel)` file-local, `(1, rel)` constant,
     /// `(2, rel, columns)` locations, `(3, rel)` filters, `(4, rel, cause)`, `(5, rel, columns)` same-document,
     /// `(6, no document)`, its keys, `(7, global)` and `(8, head, key)`, `(9, rel, columns)` nullable locations,
-    /// `(11, rel)` the run's values and `(13, rel, columns)` one document's rows.
+    /// `(11, rel)` the run's values, `(13, rel, columns)` one document's rows and `(14, helper, reader)` each lowering helper's readers.
     fn rows(&self, _v: &Version) -> Option<Vec<crate::code_rule_dsl::logic::program_image::manager::Row>> {
         use crate::code_rule_dsl::logic::front::Value;
         let str = |s: &str| Value::Str(s.to_owned().into());
@@ -363,6 +365,7 @@ impl Analysis for FileLocal {
         out.push(vec![tag(6), Value::Int(i64::from(self.no_document))]);
         out.push(vec![tag(7), Value::Int(self.keys.global as i64)]);
         out.extend(self.keys.heads.iter().map(|(h, k)| vec![tag(8), str(h), Value::Int(*k as i64)]));
+        out.extend(self.keys.sources.iter().flat_map(|(h, rs)| rs.iter().map(move |r| vec![tag(14), str(h), str(r)])));
         out.extend(self.nullable.iter().map(|(r, c)| vec![tag(9), str(r), cols(c)]));
         out.extend(self.row_documents.iter().map(|(r, c)| vec![tag(13), str(r), cols(c)]));
         out.extend(self.run_values.iter().map(|r| vec![tag(11), str(r)]));
@@ -383,6 +386,7 @@ impl Analysis for FileLocal {
                 [Value::Int(6), Value::Int(b)] => f.no_document = *b != 0,
                 [Value::Int(7), Value::Int(k)] => f.keys.global = *k as u64,
                 [Value::Int(8), Value::Str(h), Value::Int(k)] => drop(f.keys.heads.insert(h.to_string(), *k as u64)),
+                [Value::Int(14), Value::Str(h), Value::Str(r)] => f.keys.sources.entry(h.to_string()).or_default().push(r.to_string()),
                 [Value::Int(9), Value::Str(n), Value::Str(c)] => drop(f.nullable.insert(n.to_string(), cols(c)?)),
                 [Value::Int(13), Value::Str(n), Value::Str(c)] => drop(f.row_documents.insert(n.to_string(), cols(c)?)),
                 [Value::Int(11), Value::Str(n)] => drop(f.run_values.insert(n.to_string())),
@@ -420,6 +424,26 @@ impl Analysis for FileLocal {
         }
         let mut changed: Vec<&str> = keys.heads.iter().filter(|(rel, k)| self.keys.heads.get(*rel) != Some(*k)).map(|(rel, _)| rel.as_str()).collect();
         changed.extend(self.keys.heads.keys().filter(|rel| !keys.heads.contains_key(*rel)).map(String::as_str));
+        // A helper a changed relation reads or read (`Keys::sources`), and so on down through helpers: its source is
+        // found through its readers, and may be that one, or its `cross_file` (decision 0385, 2026-12-03).
+        let mut read: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+        for (h, rs) in [&keys.sources, &self.keys.sources].into_iter().flatten() {
+            for r in rs {
+                read.entry(r.as_str()).or_default().push(h.as_str());
+            }
+        }
+        let mut seen: std::collections::HashSet<&str> = changed.iter().copied().collect();
+        let mut todo: Vec<&str> = changed.clone();
+        while let Some(rel) = todo.pop() {
+            for &h in read.get(rel).into_iter().flatten() {
+                if seen.insert(h) {
+                    changed.push(h);
+                    todo.push(h);
+                }
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
         if changed.is_empty() {
             crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || "no relation's rules or declaration changed: each keeps its place".to_owned());
             let carried = p.finish(self.clone(), keys);
@@ -573,6 +597,11 @@ impl Program<'_> {
 struct Keys {
     global: u64,
     heads: BTreeMap<String, u64>,
+    /// Each lowering helper's readers, by their heads. A helper is placed by its source (`lowering_source_in`: the
+    /// relation whose rule the lowering made it of, found through its readers) and whether that one is declared
+    /// `cross_file` (`lowered`): what its place reads besides its rules and what it reads, by a relation reading it,
+    /// so no change of the helper's own nor of its reads reaches it. A change of a reader, kept or lost, does.
+    sources: BTreeMap<String, Vec<String>>,
 }
 
 /// The keys' hasher: foldhash's quality hasher with a fixed seed.
@@ -1011,6 +1040,7 @@ impl<'v> Program<'v> {
             }
             keys.heads.insert(rel.clone(), self.head_key(r));
         }
+        keys.sources = self.source_keys();
         Some(keys)
     }
 
@@ -1067,7 +1097,20 @@ impl<'v> Program<'v> {
                 heads.insert(rel.to_owned(), Self::decl_key(d.hash()));
             }
         }
-        Keys { global: g.finish(), heads }
+        Keys { global: g.finish(), heads, sources: self.source_keys() }
+    }
+
+    /// Each lowering helper's readers (`Keys::sources`), by their heads.
+    fn source_keys(&self) -> BTreeMap<String, Vec<String>> {
+        (0..self.rels.n as u32)
+            .filter(|&r| self.rels.is_derived(r) && super::made_by_lowering(self.name(r)))
+            .map(|r| {
+                let mut rs: Vec<String> = self.rels.reading(r).iter().map(|&k| self.name(self.rels.head[k]).to_owned()).collect();
+                rs.sort_unstable();
+                rs.dedup();
+                (self.name(r).to_owned(), rs)
+            })
+            .collect()
     }
 
     /// A base relation's key: its declaration's.

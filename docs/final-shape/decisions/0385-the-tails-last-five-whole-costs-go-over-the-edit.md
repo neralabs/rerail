@@ -83,6 +83,23 @@ ep2 on the m3 (300 files, 317 rules, `RERAIL_PREPARE=parts`, an edit of B101's b
   differing from h1, on each of eleven edits in a row (e91–e101).
 - The open's images: 8, read 0.019 s, opened 0.007 s (e102).
 
+## A helper's readers are its key (2026-12-03)
+
+A lowering helper (`rr_h_agg_…`) is placed by its source, the relation whose rule the lowering made it of, found
+through its readers (`lowering_source_in`), and by whether that one is declared `cross_file` (`lowered`). The split's
+keys held each relation's rules and declaration, so an edit of the source alone (its rule reading the helper taken out,
+its `cross_file` changed) never reached the helper: the carried split kept it where it was, and differed from a whole
+split. Found carrying the split across the stage cut's layers (0729 rule 4), where the data layer's `p40_rr_h_agg_…`,
+`p40_rr_demand_agg_…` and `q4_rr_h_agg_…` stayed cross-file after their `cross_file` reader went to a stage.
+
+- `Keys::sources` holds each helper's readers by their heads (rows 14; `FileLocal::VERSION` 2). `maintain` adds to
+  the relations split again each helper a changed relation reads or read, and so on down through helpers.
+- Cost: none measured (the 50-file data layer, 337.62 G instructions against 338.53 G, the same findings);
+  `RERAIL_SPLIT_CHECK=1` over it finds no carried split differing from a whole one.
+- The carry across the cut's layers itself was built and measured, and not kept: three of its five layers fold into
+  a new base (no carry), and a carried layer still keyed and walked all of its ~5,400 rules, so the cut took as long
+  (phase 1 at 2.47 s either way). The cut is made one pass instead (the user's choice, 2026-12-03).
+
 ## What it does not do
 
 - A stored run's images are read whole when it is opened: each is decompressed, hashed and checked by the store

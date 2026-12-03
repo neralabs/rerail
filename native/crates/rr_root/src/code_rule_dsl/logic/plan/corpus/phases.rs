@@ -867,7 +867,10 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     };
     // A read that leaves every location column open asks whether any document has such a row: a relation of the
     // columns it fixes, which a stage may take (§1).
+    let began = std::time::Instant::now();
+    let (rels_in, rules_in) = (v.decls().len(), v.size());
     let projected = existence_reads(v)?;
+    let projecting = began.elapsed();
     let v = projected.as_ref().unwrap_or(v);
     // The program's rules by their heads, once: asked per relation (and per read, by `probed`), every rule was scanned
     // for each (the merge d3ef9c85b8 dropped the index; 4.1 s of the 50-file data layer's main thread in `stage`).
@@ -899,7 +902,9 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         }
         requests
     };
+    let before_staging = began.elapsed();
     let mut staging = crate::code_rule_dsl::typing::file_local::FileLocal::staging(v, &requests, &constants).map_err(Error::Plan)?;
+    let staged_at = began.elapsed();
     // Only a staged relation the outputs read, through rules, is staged: a library's (`subclass`, `exports`, `runs`)
     // that no output reads is derived by no one, as preparation drops any relation no output reads. Staged, it was the
     // stage's export, and its cone ran: `subclass` reads `sym_of`, which reads `py_names`' exports, and every file ran
@@ -1566,6 +1571,12 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         }
         st => st,
     };
+    crate::code_rule_dsl::logic::profile::decision("the stage cut's layer (decision 0729 rule 4)", || {
+        format!(
+            "{name}: {rels_in} relations and {rules_in} rules in, {} added by its existence reads; {} staged ({} refused); {:.3} s its existence reads, {:.3} s to staging, {:.3} s staging, {:.3} s whole",
+            v.decls().len().saturating_sub(rels_in), staging.staged.len(), staging.refused.len(), projecting.as_secs_f64(), before_staging.as_secs_f64(), (staged_at - before_staging).as_secs_f64(), began.elapsed().as_secs_f64()
+        )
+    });
     Ok(Some((left, bind_staged(name, stage, exports, probes, whole, shared))))
 }
 

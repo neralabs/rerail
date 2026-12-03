@@ -1518,6 +1518,41 @@ fn the_split_of_a_version_is_maintained_across_an_edit() {
     assert_eq!(*after, *whole, "the maintained split is a whole split's");
 }
 
+/// A lowering helper is placed by its source, the relation whose rule the lowering made it of, found through its
+/// readers, and by whether that one is declared `cross_file` (`lowered`). An edit of a reader, kept or taken out,
+/// splits the helper again (decision 0385, 2026-12-03): carried with only its own rules and reads keyed, the split kept
+/// the data layer's `rr_h_agg` helpers cross-file once their `cross_file` reader was a stage's, and differed from a
+/// whole split.
+#[test]
+fn a_helpers_place_is_split_again_when_its_sources_cross_file_changes() {
+    use crate::code_rule_dsl::logic::program_image::manager::VersionAnalyses as _;
+    let mut text = String::from(
+        ".decl kind(n: node, k: number)\n.input kind\n\
+         .decl hit(n: node)\nhit(n) :- kind(n, 3).\n\
+         .decl hitk(d: doc, k: number)\nhitk(d, k) :- node(d, n, _, _, _), kind(n, k).\n\
+         .decl rr_h_agg_1(d: doc, k: number)\nrr_h_agg_1(d, k) :- hitk(d, k).\n\
+         .decl hits(c: number) cross_file\nhits(c) :- c = count : { rr_h_agg_1(_, _) }.\nhits(c) :- c = count : { hitk(_, _) }.\n\
+         .decl zper(d: doc, k: number)\nzper(d, k) :- rr_h_agg_1(d, k).\n.output hit, hits, zper\n",
+    );
+    for k in 0..6 {
+        text.push_str(&format!(".decl other{k}(n: node)\nother{k}(n) :- kind(n, {k}).\n.output other{k}\n"));
+    }
+    // The helper as the lowering names one, read by the relation it was made of.
+    let v = crossing(read(&text), &["hits"]);
+    let before = split_of(&v);
+    assert!(!before.local.contains("rr_h_agg_1"), "made of a relation declared `cross_file`: {:?}", before.causes.get("rr_h_agg_1"));
+    // `hits`' rule reading the helper taken out: its source is `zper`, per file. No rule of the helper changed, nor
+    // what it reads.
+    let mut b = Builder::on(&v);
+    b.retain(|r| v.rel_name(r.head().rel()) != "hits" || !r.reads().any(|a| v.rel_name(a.rel()) == "rr_h_agg_1"));
+    let (after_v, _) = b.finish().unwrap();
+    let after = manager::carried::<FileLocal>(&v, &after_v).unwrap();
+    assert_eq!(after_v.analyses().computed("file-local split"), 0, "carried, not split whole");
+    assert!(after.local.contains("rr_h_agg_1"), "its source no longer `cross_file`: {:?}", after.causes.get("rr_h_agg_1"));
+    let fresh = Version::open(after_v.fold().unwrap().base_bytes().unwrap()).unwrap();
+    assert_eq!(*after, *split_of(&fresh), "the carried split is a whole split's");
+}
+
 /// Rows located on the version (`Locate`): each export with no location column derived as `<r>_at(d, …)`, its
 /// document a column a rule binds (`named2`), one it leaves unnamed (`named`), or one through a node it binds
 /// (`named3`, by `node`; not a lone input atom, which the cross-file part derives itself), and read back by the
