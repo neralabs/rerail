@@ -25,6 +25,25 @@ pub fn extract<'r, S: Syntax<'r>>(
     summary
 }
 
+/// `table.reference(range)` for a walk in order of start: `cursor` moves past the references that start before
+/// `range`; where one reference starts there it is the answer, where several do the table's search decides, as it
+/// always has.
+fn reference_at<'t>(table: &'t ScopeTable, range: &std::ops::Range<usize>, cursor: &mut usize) -> Option<&'t crate::code_rule_dsl::scope::Reference> {
+    let references = &table.references;
+    while *cursor < references.len() && references[*cursor].start < range.start {
+        *cursor += 1;
+    }
+    let at = *cursor;
+    if at < references.len()
+        && references[at].start == range.start
+        && references.get(at + 1).is_some_and(|next| next.start == range.start)
+    {
+        return table.reference(range);
+    }
+    let reference = references.get(at).filter(|reference| reference.start == range.start)?;
+    (reference.end == range.end && reference.access != crate::code_rule_dsl::scope::Access::Nonlocal).then_some(reference)
+}
+
 /// A method's receiver: its first parameter, the class whose body holds the method, and whether
 /// the parameter is the class (a classmethod's `cls`) rather than an instance.
 #[derive(Clone)]
@@ -247,6 +266,10 @@ impl<'t> Extractor<'t> {
         let mut local = Vec::new();
         let mut local_references = Vec::new();
         let mut stack = vec![(root.clone(), 0usize)];
+        let builtins = PythonOptions::new(DEFAULT_PYTHON_MINOR);
+        // The walk is in preorder, so in order of start: the references (sorted by start) are found by a cursor
+        // that only moves forward.
+        let mut cursor = 0usize;
         while let Some((node, context)) = stack.pop() {
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryWalk, 1, 0);
             let before = stack.len();
@@ -275,7 +298,11 @@ impl<'t> Extractor<'t> {
             if let Some(table) = self.table {
                 // Read only for an identifier or an attribute, the only nodes the tests below take them for: the
                 // parent read and its field's range were made for every node (0477).
-                let named = kind == "identifier" || kind == "attribute";
+                let is_identifier = kind == "identifier";
+                // An identifier's text and reference, read once for the tests below.
+                let name = is_identifier.then(|| identifier(&node));
+                let reference = if is_identifier { reference_at(table, &node.range(), &mut cursor) } else { None };
+                let named = is_identifier || kind == "attribute";
                 let parent = if named { node.parent() } else { None };
                 if named {
                     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryParentRead, 1, u64::from(parent.is_some()));
@@ -293,10 +320,10 @@ impl<'t> Extractor<'t> {
                             .child_by_field_id(fields().function)
                             .is_some_and(|function| function.range() == node.range())
                 });
-                let parameter_value = kind == "identifier"
-                    && table.reference(&node.range()).is_some_and(|reference| {
+                let parameter_value = is_identifier
+                    && reference.is_some_and(|reference| {
                         table
-                            .resolve(reference, &identifier(&node))
+                            .resolve(reference, name.as_deref().unwrap_or_default())
                             .is_some_and(|binding| {
                                 binding.site.form == Form::Parameter
                                     && parameter_owner(binding, &node).is_some_and(|start| {
@@ -317,7 +344,7 @@ impl<'t> Extractor<'t> {
                         && !head_of_attribute
                         && !call_target
                         && !parameter_value
-                        && table.reference(&node.range()).is_some_and(|reference| {
+                        && reference.is_some_and(|reference| {
                             matches!(reference.access, crate::code_rule_dsl::scope::Access::Load)
                         }))
                 {
@@ -327,15 +354,15 @@ impl<'t> Extractor<'t> {
                 };
                 if let Some(expression) = expression {
                     let owner = contexts[context].reference_owner;
+                    // `expression` is the node itself but at a call, whose function child these tests skip.
                     let local_value = kind != "call"
-                        && expression.kind() == "identifier"
-                        && table
-                            .reference(&expression.range())
+                        && is_identifier
+                        && reference
                             .is_some_and(|reference| {
-                                let name = identifier(&expression);
-                                table.resolve_python_index(reference, &name).is_some_and(
+                                let name = name.as_deref().unwrap_or_default();
+                                table.resolve_python_index(reference, name).is_some_and(
                                     |(scope, index)| {
-                                        let binding = table.binding_at((scope, index), &name);
+                                        let binding = table.binding_at((scope, index), name);
                                         (scope != 0 || binding.deferred || binding.outer)
                                             && !matches!(binding.site.form, Form::Definition)
                                             && !(binding.site.form == Form::Parameter
@@ -349,9 +376,8 @@ impl<'t> Extractor<'t> {
                                 )
                             });
                     let builtin_value = kind != "call"
-                        && expression.kind() == "identifier"
-                        && PythonOptions::new(DEFAULT_PYTHON_MINOR)
-                            .declares(&identifier(&expression));
+                        && is_identifier
+                        && builtins.declares(name.as_deref().unwrap_or_default());
                     let unqualified =
                         (expression.kind() == "identifier" && !local_value && !builtin_value)
                             .then(|| {
