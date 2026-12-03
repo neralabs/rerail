@@ -17,6 +17,7 @@ import { makeLedgerFolder, readLedgerFile, writeLedgerFile } from "../engine/sto
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "./launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
+import { recordHookFailure } from "./hook-failures.js";
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
@@ -81,6 +82,11 @@ export function pendingPath(storageRoot: string, host: HookHost, sessionId: stri
   return sessionFile(storageRoot, host, "pending", sessionId, "json");
 }
 
+/** The host a held-steers file's folder names (`<host>-pending`, `pendingPath`); undefined in any other folder. */
+function pendingHost(pendingFile: string): string | undefined {
+  return /^(.+)-pending$/.exec(basename(dirname(pendingFile)))?.[1];
+}
+
 function errno(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
@@ -93,24 +99,34 @@ function isSteerRequest(requested: unknown): requested is AdapterDelivery["reque
   return RULE_MODES.includes(requested as AdapterDelivery["requested"]) && steers(requested as AdapterDelivery["requested"]);
 }
 
-/** Whether `value`, read back from a pending file, is a held steer: its session, mechanism, text and rule ids, and a mode that steers. */
+/**
+ * Whether `value`, read back from a pending file, is a held steer: its session, mechanism, text and rule ids, and a mode
+ * that steers; a subagent's names it (`agentId`), one without is the session's own agent's.
+ */
 function isHeldDeliveryShape(value: unknown): value is HeldDeliveryShape {
   if (value === null || typeof value !== "object") return false;
   const delivery = value as Partial<Record<keyof AdapterDelivery, unknown>>;
   return [delivery.sessionId, delivery.mechanism, delivery.content].every(field => typeof field === "string")
     && isSteerRequest(delivery.requested)
-    && Array.isArray(delivery.ruleIds) && delivery.ruleIds.every(id => typeof id === "string");
+    && Array.isArray(delivery.ruleIds) && delivery.ruleIds.every(id => typeof id === "string")
+    && (delivery.agentId === undefined || (typeof delivery.agentId === "string" && delivery.agentId !== ""));
 }
 
 /**
  * The steers held at `path`; a symlink on the way to it under `.rerail` is refused (`readLedgerFile`). A steer held
- * at `Stop` is `late`; the 0.1.2 hook marked one `shown`, which a session updated mid-turn still holds.
+ * at `Stop` is `late`; the 0.1.2 hook marked one `shown`, which a session updated mid-turn still holds. A file that
+ * does not parse, or holds no list, as a hand edit or a system crash right after its write can leave it, holds no
+ * steer the hook can trust: it reads as holding none, so the hook goes on, and is named for the hook `event`
+ * (`recordHeldSteersDropped`). Every caller writes or removes the file next, so no later hook meets it.
  */
-export async function readPending(path: string): Promise<HeldDelivery[]> {
+export async function readPending(path: string, event = "unknown"): Promise<HeldDelivery[]> {
   const text = await readLedgerFile(path, dirname(path));
   if (text === undefined) return [];
-  const parsed = JSON.parse(text) as unknown;
-  if (!Array.isArray(parsed)) throw new Error("Pending delivery state must be an array");
+  const parsed = heldList(text);
+  if (typeof parsed === "string") {
+    recordHeldSteersDropped(path, parsed, event);
+    return [];
+  }
   return parsed
     .filter(isHeldDeliveryShape)
     .map(({ late, shown, conflict, ...delivery }) => ({
@@ -121,6 +137,27 @@ export async function readPending(path: string): Promise<HeldDelivery[]> {
       ...(isConflictNotice(conflict) ? { conflict } : {}),
       ...(late === true || shown === true ? { late: true as const } : {}),
     }));
+}
+
+/** The list a held-steers file's `text` holds, or why it holds none, in fixed words. */
+function heldList(text: string): unknown[] | string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return "is no JSON";
+  }
+  return Array.isArray(parsed) ? parsed : "is not the list Rerail writes there";
+}
+
+/**
+ * Names the held-steers file at `path` whose text holds no list (`why`) in the hook failure log, which `rerail status`
+ * prints, for the hook `event`, by its path and fixed words, never its text: the parser's message quotes the characters
+ * around the damage, a steer's text among them. Nothing else holds those steers, so they are dropped.
+ */
+function recordHeldSteersDropped(path: string, why: string, event: string): void {
+  const reason = `${path}, where Rerail holds steers for the coding agent's next turn, ${why}: the steers it held are dropped`;
+  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason });
 }
 
 /**
@@ -135,9 +172,10 @@ function pendingForDisk(deliveries: readonly HeldDelivery[]): HeldDelivery[] {
   });
 }
 
-export async function persistPending(path: string, deliveries: readonly HeldDelivery[]): Promise<void> {
+/** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
+export async function persistPending(path: string, deliveries: readonly HeldDelivery[], event = "unknown"): Promise<void> {
   if (deliveries.length === 0) return;
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk([...(await readPending(path)), ...deliveries])));
+  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk([...(await readPending(path, event)), ...deliveries])));
 }
 
 export async function takePending(path: string): Promise<HeldDelivery[]> {
@@ -177,32 +215,38 @@ export function scrubbedPendingText(text: string): string | undefined {
   return changed ? JSON.stringify(scrubbed) : undefined;
 }
 
+/**
+ * The steers a hook of `agentId` (undefined for the session's own agent) carries: at a context event, the held ones and
+ * `deliveries`' that are that agent's; every other steer stays held for its own agent's next context event.
+ */
 export async function routeDeliveries(
   path: string,
   hook: string,
   deliveries: readonly AdapterDelivery[],
   contextEvents: EventTable,
+  agentId?: string,
 ): Promise<HeldDelivery[]> {
-  const pendingSteers = [...await readPending(path), ...deliveries.filter(delivery => steers(delivery.requested))];
-  const carried = contextEvents[hook] === true;
-  await replacePending(path, carried ? [] : pendingSteers);
-  return carried ? pendingSteers : [];
+  const pendingSteers = [...await readPending(path, hook), ...deliveries.filter(delivery => steers(delivery.requested))];
+  const carried = contextEvents[hook] === true ? pendingSteers.filter(delivery => delivery.agentId === agentId) : [];
+  await replacePending(path, pendingSteers.filter(delivery => !carried.includes(delivery)));
+  return carried;
 }
 
-/** A steer held for the next context event; `late` once a `Stop` that did not carry it held it past the end of a turn. */
+/** A steer held for its agent's next context event; `late` once a `Stop` that did not carry it held it past the end of a turn. */
 export type HeldDelivery = AdapterDelivery & { readonly late?: true };
 
 /** The person's lines for `deliveries`, as the host draws them, in one `systemMessage`; nothing without a line. */
 export type SteerLines = (deliveries: readonly AdapterDelivery[]) => { systemMessage: string } | Record<string, never>;
 
 /**
- * Holds a `Stop`'s steers for the next context event, each marked `late`, where that `Stop` does not carry them: in
- * Codex, which records a `Stop` block's reason as the user's turn, and in Claude Code once Rerail has already kept the
- * turn going. Nothing goes out at that `Stop`, the person's lines included: they show, and the steer counts, when the
- * block reaches the agent.
+ * Holds a `Stop`'s steers for their agents' next context event, each marked `late`, where that `Stop` does not carry
+ * them: in Codex, which records a `Stop` block's reason as the user's turn, and in Claude Code once Rerail has already
+ * kept the turn (or a subagent) going. Nothing goes out at that `Stop`, the person's lines included: they show, and the
+ * steer counts, when the block reaches the agent. `hook` is the `Stop` or `SubagentStop` that holds them, which
+ * `readPending` names.
  */
-export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[]): Promise<void> {
-  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })));
+export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[], hook = "Stop"): Promise<void> {
+  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })), hook);
 }
 
 /**
@@ -417,8 +461,7 @@ export async function withSessionLock<T>(
  * so rewriting the file races no hook of that session.
  */
 export async function withPendingFileLock<T>(pendingFile: string, operation: () => Promise<T>): Promise<T> {
-  const folder = basename(dirname(pendingFile));
-  const host = /^(.+)-pending$/.exec(folder)?.[1];
+  const host = pendingHost(pendingFile);
   const digest = /^([0-9a-f]{64})\.json$/.exec(basename(pendingFile))?.[1];
   if (host === undefined || digest === undefined) throw new Error(`Not a pending steer file: ${pendingFile}`);
   return withLockFile(join(dirname(dirname(pendingFile)), `${host}-locks`, `${digest}.lock`), digest, operation, {
@@ -552,21 +595,37 @@ function refreshStep(cli: string): string {
 }
 
 /**
+ * Answers whose hook stopped waiting for work it handed on (`endsOnceWritten`): the hook entry's process ends once one
+ * is written.
+ */
+const handedOn = new WeakSet<HookOutput>();
+
+/**
+ * `output`, for a hook that stopped waiting for the answer to work it handed on: the connection the answer would come
+ * on keeps the process alive, so the hook entry ends the process once `output` is written (`serveHookEntry`).
+ */
+export function endsOnceWritten(output: HookOutput): HookOutput {
+  handedOn.add(output);
+  return output;
+}
+
+/**
  * A hook on an older Node, the recorded one or, once that is gone, the `node` the recorded-first fallback found on
  * PATH, does nothing and says so in one line on stderr, which the coding agents keep out of the session: a hook must
- * never break it.
+ * never break it. Resolves to the answer written.
  */
 export async function serveHook(
   run: (input: HookInput) => Promise<HookOutput>,
   streams: HookStreams = process,
   nodeVersion: string = process.versions.node,
-): Promise<void> {
+): Promise<HookOutput> {
   const { output, serialized } = await hookAnswer(run, streams, nodeVersion);
   try {
     await emitSerializedHookOutput(output, serialized, streams.stdout);
   } catch (error) {
     sayHookFailed(streams, error);
   }
+  return output;
 }
 
 /** `run`'s answer to the event on stdin, serialized; `{}` where stdin is no JSON object, the Node is too old or `run` failed. */
@@ -613,7 +672,8 @@ export interface HookEntryOptions {
  * was started with, it watches the process that started it (`exitWhenParentGone`, which on Windows ends a hook the
  * agent gave up on, so it stops holding its session's lock) and then serves the hook. Imported, as by tests and the
  * package index, it does nothing. The watch runs until the process ends: its timer never keeps the process alive, and
- * a handle still open after the answer then ends with the agent too.
+ * a handle still open after the answer then ends with the agent too. A hook that stopped waiting for work it handed
+ * on (`endsOnceWritten`) ends once its answer is written.
  */
 export async function serveHookEntry(
   moduleUrl: string,
@@ -622,5 +682,5 @@ export async function serveHookEntry(
 ): Promise<void> {
   if (!launchedDirectly(moduleUrl)) return;
   exitWhenParentGone(options.watch);
-  await serveHook(run, options.streams);
+  if (handedOn.has(await serveHook(run, options.streams))) process.exit();
 }

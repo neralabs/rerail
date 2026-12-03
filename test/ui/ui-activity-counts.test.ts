@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { data, isAudited } from "../../ui/state.js";
-import { violationOutcome } from "../../ui/derive.js";
+import { violationOutcome, violationOutcomes } from "../../ui/derive.js";
 
 const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, rerails: 0 };
 
@@ -24,6 +24,33 @@ describe("past violations keep the outcome they were recorded with", () => {
     expect(violationOutcome({ mode: "log", logged: true })).toBe("logged");
     // An audit in Log mode told the agent nothing, whatever the rule's mode.
     expect(violationOutcome({ mode: "steer", logged: true })).toBe("logged");
+  });
+
+  it("labels a Steer-mode violation steered only when a steer of it reached the agent, else not sent", () => {
+    expect(violationOutcome({ mode: "steer", logged: false, delivered: true })).toBe("steered");
+    // Dropped (a newer edit of its file, or the session's end) or still waiting: its ledger holds no receipt for it.
+    expect(violationOutcome({ mode: "steer", logged: false, delivered: false })).toBe("unsent");
+    expect(violationOutcome({ mode: "steer", logged: true, delivered: false })).toBe("logged");
+    // An older daemon's answer says nothing of delivery: it reads as before.
+    expect(violationOutcome({ mode: "steer", logged: false })).toBe("steered");
+  });
+});
+
+describe("History by rule's counts", () => {
+  it("counts as steered only the violations a steer reached the agent for, and the rest on Steer as not sent", () => {
+    expect(violationOutcomes({ distinctViolations: 3, loggedViolations: 0, deliveredViolations: 1 }))
+      .toEqual({ all: 3, logged: 0, steered: 1, unsent: 2, declined: 0 });
+    // A declined violation the daemon also counts delivered counts as declined, and leaves the delivered count.
+    expect(violationOutcomes({ distinctViolations: 4, loggedViolations: 1, declinedViolations: 1, declinedLoggedViolations: 0, deliveredViolations: 2, declinedDeliveredViolations: 1 }))
+      .toEqual({ all: 4, logged: 1, steered: 1, unsent: 1, declined: 1 });
+    // A1's steer reached the agent; the note sits on A2, whose steer did not: nothing comes off A1's delivered count.
+    expect(violationOutcomes({ distinctViolations: 2, loggedViolations: 0, declinedViolations: 1, declinedLoggedViolations: 0, deliveredViolations: 1, declinedDeliveredViolations: 0 }))
+      .toEqual({ all: 2, logged: 0, steered: 1, unsent: 0, declined: 1 });
+    // A declined one also logged was never in the delivered count, so nothing comes off it.
+    expect(violationOutcomes({ distinctViolations: 3, loggedViolations: 1, declinedViolations: 1, declinedLoggedViolations: 1, deliveredViolations: 2 }))
+      .toEqual({ all: 3, logged: 0, steered: 2, unsent: 0, declined: 1 });
+    // An older daemon's answer has no delivered count: every violation on Steer reads steered, as before.
+    expect(violationOutcomes({ distinctViolations: 3, loggedViolations: 1 })).toEqual({ all: 3, logged: 1, steered: 2, unsent: 0, declined: 0 });
   });
 });
 

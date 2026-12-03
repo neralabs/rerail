@@ -29,11 +29,16 @@ export { deviceSecretStore, FileDeviceSecretStore, SystemDeviceSecretStore, type
 export {
   ADAPTER_CAPABILITIES,
   RULE_MESSAGE_TYPE,
+  UNKNOWN_EFFECT,
+  writtenFiles,
   type AdapterCapabilityProfile,
   type AdapterDelivery,
   type AdapterEvent,
   type AdapterSample,
   type AdapterSession,
+  type AgentRef,
+  type CallEffect,
+  type ProvenanceCapabilities,
   type RerailEventLoop,
   type RerailHost,
   type SteerRule,
@@ -58,7 +63,7 @@ export {
   type RerailEventStreamOptions,
 } from "./harness/event-stream.js";
 export { RerailHostRuntime, type HostRuntimePort, type HostRuntimeSessionState } from "./runtime/host-runtime.js";
-export { CodeRuleBridge, generatedEditPaths } from "./engine/code-rule/code-rule-bridge.js";
+export { CodeRuleBridge } from "./engine/code-rule/code-rule-bridge.js";
 export { NativeCodeRuleEnforcer } from "./engine/code-rule/code-rule-enforcer.js";
 export {
   renderSteer,

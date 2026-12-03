@@ -2,8 +2,10 @@ import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod/v4";
 import {
-  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop, type SteerRule,
+  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type CallEffect, type EventAnswerFacts, type RerailEventLoop,
+  type SteerRule,
 } from "../../engine/adapter-contract.js";
+import { commandEffect, editEffect, hostShell, namedPaths } from "../../harness/tool-inputs.js";
 import { missedSteerDigestEnabled } from "../../engine/experimental-features.js";
 import { ingestCursorTranscript, transcriptCarriesText } from "./cursor-transcript.js";
 import { cloudSessionStart, owedCloudNote, recordCloudNoteGiven, recordLeftCloudStart } from "./cursor-cloud-session.js";
@@ -66,15 +68,32 @@ function cursorPath(value: string, platform: NodeJS.Platform): string {
   return `${(drive[1] ?? drive[2] ?? "").toUpperCase()}:${rest === "" ? "\\" : rest}`;
 }
 
+/**
+ * The session's folder: the workspace root holding the hook's `cwd`, else the first workspace root, else `cwd`. A tool
+ * call's hook names the folder the call runs in as its `cwd`, which may be another worktree: that is the call's folder
+ * ({@link cursorCallFolder}), and the session stays where its workspace is.
+ */
 export function cursorWorkspace(input: CursorHookInput, platform: NodeJS.Platform = process.platform): string {
+  const cwd = cursorCallFolder(input, platform);
+  const roots = Array.isArray(input.workspace_roots)
+    ? input.workspace_roots.filter((root): root is string => typeof root === "string" && root.trim() !== "").map(root => cursorPath(root, platform))
+    : [];
+  const holding = cwd === undefined ? undefined : roots.find(root => folderHolds(root, cwd, platform));
+  return holding ?? roots[0] ?? cwd ?? process.cwd();
+}
+
+/** The folder the hook's `cwd` names, as a path on this machine; undefined where it names none. */
+export function cursorCallFolder(input: CursorHookInput, platform: NodeJS.Platform = process.platform): string | undefined {
   const cwd = optionalText(input, "cwd");
-  if (cwd !== undefined) return cursorPath(cwd, platform);
-  const roots = input.workspace_roots;
-  if (Array.isArray(roots)) {
-    const root = roots.find(candidate => typeof candidate === "string" && candidate.trim() !== "");
-    if (typeof root === "string") return cursorPath(root, platform);
-  }
-  return process.cwd();
+  return cwd === undefined ? undefined : cursorPath(cwd, platform);
+}
+
+/** Whether `folder` is `root` or below it, letter case aside on Windows. */
+function folderHolds(root: string, folder: string, platform: NodeJS.Platform): boolean {
+  const separator = platform === "win32" ? "\\" : "/";
+  const [top, path] = platform === "win32" ? [root.toLowerCase(), folder.toLowerCase()] : [root, folder];
+  const prefix = top.endsWith(separator) ? top : `${top}${separator}`;
+  return path === top || path.startsWith(prefix);
 }
 
 export function cursorSession(input: CursorHookInput): AdapterSession {
@@ -83,6 +102,40 @@ export function cursorSession(input: CursorHookInput): AdapterSession {
     sessionId: optionalText(input, "session_id") ?? requiredText(input, "conversation_id"),
     cwd: cursorWorkspace(input),
   };
+}
+
+/**
+ * Cursor's tools by what they do: its edit tools write the files their input names, its shell tools run a command, its
+ * search and read tools only read. Any other tool (an MCP tool's, a subagent's) may write anything.
+ */
+const CURSOR_TOOLS: Readonly<Record<string, "edit" | "command" | "read">> = {
+  Write: "edit",
+  Edit: "edit",
+  MultiEdit: "edit",
+  StrReplace: "edit",
+  Delete: "edit",
+  ApplyPatch: "edit",
+  Shell: "command",
+  Terminal: "command",
+  Read: "read",
+  Grep: "read",
+  Glob: "read",
+  LS: "read",
+  Search: "read",
+  codebase_search: "read",
+};
+
+/**
+ * What a Cursor tool call does, read from its tool's name and its input. The paths an edit names may be `file:` URIs or
+ * any of Windows' drive forms, so each is read as a path on this machine first; a relative one is read from `folder`.
+ */
+export function cursorCallEffect(toolName: string, input: unknown, folder: string, platform: NodeJS.Platform = process.platform): CallEffect {
+  switch (Object.hasOwn(CURSOR_TOOLS, toolName) ? CURSOR_TOOLS[toolName] : undefined) {
+    case "edit": return editEffect({ paths: namedPaths(input).map(path => cursorPath(path, platform)) }, folder);
+    case "command": return commandEffect(input, hostShell("cursor", platform));
+    case "read": return { kind: "read" };
+    default: return { kind: "other" };
+  }
 }
 
 function eventId(input: CursorHookInput, suffix: string): string {
@@ -125,6 +178,7 @@ export function cursorHookEvent(input: CursorHookInput): AdapterEvent {
     case "preToolUse": {
       const toolUseId = requiredText(input, "tool_use_id");
       const toolName = requiredText(input, "tool_name");
+      const callFolder = cursorCallFolder(input);
       return {
         kind: "call",
         eventId: `${descriptor.sessionId}:tool-call:${toolUseId}:${toolName}`,
@@ -133,8 +187,10 @@ export function cursorHookEvent(input: CursorHookInput): AdapterEvent {
         session: descriptor,
         toolName,
         input: input.tool_input,
-        // Without its own `cwd`, the session's folder falls back to the workspace root, which says nothing of the call.
-        ...(optionalText(input, "cwd") === undefined ? {} : { cwd: descriptor.cwd }),
+        // The folder the call runs in, as its hook names it; none where only the workspace root says.
+        ...(callFolder === undefined ? {} : { cwd: callFolder }),
+        // A relative path is read from the call's folder, or without one from the workspace root.
+        effect: cursorCallEffect(toolName, input.tool_input, callFolder ?? descriptor.cwd),
       };
     }
     case "postToolUse":
@@ -319,7 +375,7 @@ async function answerCursorHook(
   switch (hook) {
     case "beforeSubmitPrompt":
       // A steer held for a later event keeps this answer's links, so that event's answer need carry none.
-      await persistPending(path, linkedByAnswer(deliveries.filter(delivery => steers(delivery.requested)), at.answered));
+      await persistPending(path, linkedByAnswer(deliveries.filter(delivery => steers(delivery.requested)), at.answered), hook);
       return cursorHookOutput(hook, []);
     case "sessionEnd":
       await Promise.all([rm(path, { force: true }), forgetToolCalls(path)]);

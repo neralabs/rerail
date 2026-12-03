@@ -49,8 +49,9 @@ import {
   type AuditFailure,
   type AuditRecorder,
   type AuditMode,
-  type AuditOwner,
+  type AuditAttributed,
   type AuditOrigin,
+  type AuditOwner,
   type AuditResult,
   type AuditRuleProvenance,
   type AuditScope,
@@ -218,8 +219,8 @@ type StoredEdit = {
   revision: number;
   scope: AuditScope;
   mode: AuditMode;
-  /** Who the edit's audit belongs to (`CodeRuleEditBatch.owner`). */
-  owner: AuditOwner;
+  /** Who the change the edit's audit checks is attributed to (`CodeRuleEditBatch.attribution`). */
+  attributed: AuditAttributed;
   auditId: string | undefined;
 };
 /**
@@ -307,8 +308,8 @@ type ScopeAuditRequest = {
   /** Receives the nested checkouts the walk reached and skipped. */
   readonly reached: string[];
   readonly origin: AuditOrigin;
-  /** Who the audit belongs to: `session` when absent (`CodeRuleEditBatch.owner`). */
-  readonly owner?: AuditOwner;
+  /** Who the change the audit checks is attributed to (`CodeRuleEditBatch.attribution`); none when absent. */
+  readonly attributed?: AuditAttributed;
 };
 /** One `#runScopeAudit`: what it audits and how, and what it has gathered so far. */
 type ScopeAuditRun = Omit<ScopeAuditRequest, "reached"> & {
@@ -684,6 +685,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #workspacePackages = new Map<NativeCodeRuleDslWorkspace, Map<string, string>>();
   readonly #workspaceStorage = new Map<NativeCodeRuleDslWorkspace, Promise<boolean>>();
   readonly #pending = new PendingEdits();
+  /** A tie's change of each file the session took as its own, for the pump to put into the workspace (`#applyAdoptions`). */
+  readonly #adoptions = new Map<string, StoredEdit>();
   readonly #applied = new Map<string, StoredEdit>();
   readonly #readFailures = new Map<string, AuditFailure>();
   /** The quarantined set last reported, so each catalog load reports a skipped rule once rather than on every edit. */
@@ -931,7 +934,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   snapshotStatus(): CodeRuleResponse & { pending: boolean } {
     return {
       ...this.#response(this.#revision),
-      pending: this.#busy || this.#pending.size > 0 || this.#pump !== undefined || this.#scopeAudits.size > 0,
+      pending: this.#busy || this.#pending.size > 0 || this.#adoptions.size > 0 || this.#pump !== undefined || this.#scopeAudits.size > 0,
     };
   }
   /** The agent's turn ended: the `.rerail` run after this session's edits starts without waiting for quiet. */
@@ -1068,20 +1071,111 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   async auditGeneratedEdits(sessionId: string, batch: CodeRuleEditBatch): Promise<CodeRuleResponse> {
     this.#enterRevision(sessionId, batch.revision);
     const mode = batch.mode ?? this.#mode;
-    const owner = batch.owner ?? "session";
+    const attributed = batch.attributed ?? {};
     const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
     // The `.rerail` check of the edit runs in the checkout's session; its steer rides the edit's answer when it ends
-    // within the boundary's wait. A change no session made (owner `repository`) is recorded as the repository's, as
-    // its JSON audit is, and steers no one.
-    this.#checkRerail(own, batch.revision, mode, owner);
-    if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, owner);
+    // within the boundary's wait. A change no agent made (`unattributed`) is recorded as the repository's, as its JSON
+    // audit is, and steers no one; one only other sessions' agents claim is theirs to check.
+    if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository");
+    else if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) {
+      this.#checkRerail(own, batch.revision, mode, "session");
+    }
+    if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, attributed);
     const scope = this.#scope;
     for (const edit of own.filter(edit => this.#readsPath(edit.path))) {
       this.#versions.set(edit.path, batch.revision);
-      await this.#queueGeneratedEdit(edit, batch.revision, scope, mode, owner);
+      await this.#queueGeneratedEdit(edit, batch.revision, scope, mode, attributed);
     }
     this.#schedule();
     return this.#response(batch.revision);
+  }
+
+  /**
+   * Takes the changes of a tie another claimant's evaluator audited as this session's own (`CodeRuleAuditor.adoptEdits`).
+   * An older edit of a file is superseded as a newer edit would supersede it, so nothing it held is published at the
+   * older revision, and its findings are not steered again. The tied text goes into the workspace, in turn with the
+   * edits queued (`#applyAdoptions`), so a rule that reads other files reads it, and audits nothing. In ai-output scope
+   * the next edit of the file measures its lines from the tie's change, published at this revision: it reports the
+   * tie's lines again only where the runtime says a newer revision dropped that steer before the agent heard it
+   * (`#reportBase`). Lines an older edit of the session left unreported stay unreported, so the next edit reports them,
+   * with the tie's.
+   */
+  async adoptEdits(sessionId: string, batch: Pick<CodeRuleEditBatch, "revision" | "edits">): Promise<void> {
+    this.#enterRevision(sessionId, batch.revision);
+    for (const edit of batch.edits.filter(edit => this.#ownsEdit(edit.path))) {
+      this.#versions.set(edit.path, batch.revision);
+      this.#sourceFindings.delete(edit.path);
+      this.#auditFindings.delete(edit.path);
+      // A repository audit reads the files on disk, which hold the tie's change already.
+      if (this.#scope === "repository" || !this.#readsPath(edit.path)) continue;
+      await this.#supersedePending(edit.path);
+      if (this.#scope === "ai-output") this.#measureFromTie(edit);
+      await this.#queueAdoption(edit, batch.revision);
+    }
+    this.#schedule();
+  }
+
+  /** The edit of `path` still queued, superseded by a tie's change: its lines, never reported, wait for the next edit. */
+  async #supersedePending(path: string): Promise<void> {
+    const previous = this.#pending.get(path);
+    if (previous === undefined) return;
+    // Out of the queue before any await, as `#queueGeneratedEdit` takes a superseded edit out.
+    this.#pending.delete(path);
+    previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [path], null, undefined, undefined, previous.attributed);
+    this.#finishAudit(previous.auditId, "superseded", [], []);
+    try {
+      if (previous.scope === "ai-output")
+        this.#unreported.set(path, { base: this.#reportBase(path, await this.#preimageOf(previous)), published: false });
+    } finally {
+      this.#release(previous);
+    }
+  }
+
+  /**
+   * What the next edit of a tied file measures from in ai-output scope (`#unreported`). Lines an older edit of the
+   * session never reported stay to be reported, with the tie's after them; a published older edit's base gives way to
+   * the tie's change, whose steer is the newest the session was sent for the file.
+   */
+  #measureFromTie(edit: CodeRuleEdit): void {
+    if (this.#unreported.get(edit.path)?.published === false) return;
+    const base: ReportBase = {
+      ...(edit.previousText === undefined ? {} : { previousText: edit.previousText }),
+      ...(edit.previousReadError === undefined ? {} : { previousReadError: edit.previousReadError }),
+    };
+    this.#unreported.set(edit.path, { base, published: true });
+  }
+
+  /** Keeps a tie's change of a file for the pump to put into the workspace (`#applyAdoptions`); a later one replaces it. */
+  async #queueAdoption(edit: CodeRuleEdit, revision: number): Promise<void> {
+    const stored = await this.#store(edit, revision, this.#scope, this.#mode, {});
+    const earlier = this.#adoptions.get(edit.path);
+    this.#adoptions.set(edit.path, stored);
+    if (earlier !== undefined) this.#release(earlier);
+  }
+
+  /**
+   * Puts each tie's change kept (`#queueAdoption`) into the workspace, as the text the file holds from now on, with no
+   * audit and nothing published: the pump runs it before the edits it queued after, and after the check it was running.
+   * The sources it gives other facts are sent again by the next edit that reaches them, as for a superseded check.
+   */
+  async #applyAdoptions(): Promise<void> {
+    for (const [path, stored] of [...this.#adoptions]) {
+      this.#adoptions.delete(path);
+      try {
+        const prepared = this.#workspace;
+        if (prepared === undefined || this.#closing) continue;
+        const edit = await this.#load(stored);
+        if (this.#closing) continue;
+        const { unreported } = await this.#apply(prepared.workspace, edit);
+        unreported();
+        this.#replaceAppliedEdit(path, stored, edit);
+      } catch (error) {
+        // The workspace keeps its older text of the file until the session's next edit of it: nothing is audited here.
+        if (!this.#closing) process.stderr.write(`rerail: could not take a tied change of ${path} into the session's evaluator: ${errorMessage(error)}\n`);
+      } finally {
+        this.#release(stored);
+      }
+    }
   }
 
   /**
@@ -1110,10 +1204,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * In repository scope, a batch with an edit a code rule of the native workspace reads audits the whole checkout
    * again. An edit only a `.rerail` rule takes starts no native audit: its run after edits covers it.
    */
-  #auditRepositoryEdits(batch: CodeRuleEditBatch, mode: AuditMode, owner: AuditOwner): CodeRuleResponse {
+  #auditRepositoryEdits(batch: CodeRuleEditBatch, mode: AuditMode, attributed: AuditAttributed): CodeRuleResponse {
     for (const edit of batch.edits) this.#versions.set(edit.path, batch.revision);
     if (batch.edits.some(edit => this.#readsPath(edit.path))) {
-      const task = this.#runScopeAudit({ scope: "repository", mode, paths: [], generatedEdit: true, reached: [], origin: "ongoing", owner });
+      const task = this.#runScopeAudit({ scope: "repository", mode, paths: [], generatedEdit: true, reached: [], origin: "ongoing", attributed });
       this.#trackAudit(task, true);
     }
     return this.#response(batch.revision);
@@ -1124,14 +1218,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     revision: number,
     scope: AuditScope,
     mode: AuditMode,
-    owner: AuditOwner,
+    attributed: AuditAttributed,
   ): Promise<void> {
     if (this.#closing) {
-      this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, owner);
+      this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
       return;
     }
     try {
-      const storing = this.#store(edit, revision, scope, mode, owner);
+      const storing = this.#store(edit, revision, scope, mode, attributed);
       this.#storing.add(storing);
       let stored: StoredEdit;
       try {
@@ -1140,7 +1234,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         this.#storing.delete(storing);
       }
       if (this.#closing) {
-        this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, owner);
+        this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
         this.#release(stored);
         return;
       }
@@ -1148,7 +1242,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       if (previous !== undefined) {
         // Out of the queue before any await, so the pump never evaluates an edit whose audit ends here.
         this.#pending.delete(edit.path);
-        previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [edit.path], null, undefined, undefined, previous.owner);
+        previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [edit.path], null, undefined, undefined, previous.attributed);
         this.#finishAudit(previous.auditId, "superseded", [], []);
         try {
           // Its lines were never reported: the edit that supersedes it reports them with its own.
@@ -1158,7 +1252,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
           this.#release(previous);
         }
         if (this.#closing) {
-          this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, owner);
+          this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
           this.#release(stored);
           return;
         }
@@ -1166,7 +1260,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       this.#pending.set(edit.path, stored);
     } catch (error) {
       if (this.#closing) {
-        this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, owner);
+        this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
         return;
       }
       this.#recordImmediate(
@@ -1175,7 +1269,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         revision,
         [edit.path],
         [failure("spool", "adapter-error", errorMessage(error), edit.path, "persistence")],
-        owner,
+        attributed,
       );
     }
   }
@@ -1238,7 +1332,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /** Edits cancelled before evaluation keep their work, without claiming a compiled-rule revision. */
   #keepPendingAudits(): void {
     for (const [path, stored] of this.#pending)
-      stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], null, undefined, undefined, stored.owner);
+      stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], null, undefined, undefined, stored.attributed);
   }
 
   /** Ends the session's running audits, or only this evaluator's where the session's are not its to end. */
@@ -1264,6 +1358,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     await Promise.allSettled(this.#scopeAudits);
     await Promise.allSettled(this.#storing);
     for (const stored of this.#pending.values()) this.#release(stored);
+    for (const stored of this.#adoptions.values()) this.#release(stored);
+    this.#adoptions.clear();
     for (const stored of this.#applied.values()) this.#release(stored);
     this.#pending.clear();
     this.#applied.clear();
@@ -1438,7 +1534,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       })
       .finally(() => {
         this.#pump = undefined;
-        if (!this.#closing && this.#pending.size > 0) this.#schedule();
+        if (!this.#closing && this.#pending.size + this.#adoptions.size > 0) this.#schedule();
         this.#endCheck();
       });
   }
@@ -1447,6 +1543,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     await yieldToHost();
     while (!this.#closing) {
       while (this.#replacement !== undefined && !this.#closing) await this.#replaceWorkspace(this.#replacement);
+      await this.#applyAdoptions();
       const taken = this.#take();
       if (taken.length === 0) return;
       if (taken.length === 1) await this.#check(...taken[0]!);
@@ -1616,7 +1713,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   async #evaluatePendingEdit(path: string, stored: StoredEdit): Promise<void> {
     if (this.#closing) return;
     const prepared = this.#workspace;
-    stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], prepared, undefined, undefined, stored.owner);
+    stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], prepared, undefined, undefined, stored.attributed);
     const edit = await this.#load(stored);
     if (this.#closing) return;
     const readFailure = this.#readFailureForEdit(path, edit);
@@ -1832,7 +1929,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   #startScopeAudit(run: ScopeAuditRun, prepared: PreparedWorkspace): string | undefined {
     const start = (rerail: readonly AuditRuleProvenance[]) =>
-      this.#startAudit(run.scope, run.mode, run.revision, run.paths, prepared, [...prepared.provenance, ...rerail], run.origin, run.owner);
+      this.#startAudit(run.scope, run.mode, run.revision, run.paths, prepared, [...prepared.provenance, ...rerail], run.origin, run.attributed);
     const rerail = run.origin === "scan" ? this.#rerailRuns() : undefined;
     return rerail === undefined ? start([]) : rerail.beginAudit(run.scope, run.paths, start);
   }
@@ -2663,14 +2760,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     prepared: PreparedWorkspace | null | undefined = this.#replacement ?? this.#workspace,
     provenance: readonly AuditRuleProvenance[] = prepared?.provenance ?? this.#catalog.provenance(),
     origin: AuditOrigin = "ongoing",
-    owner: AuditOwner = "session",
+    attributed: AuditAttributed = {},
   ): string | undefined {
     if (this.#closing && prepared !== null) return undefined;
     let auditId: string | undefined;
     this.#record(() => {
       auditId = this.#audits.start({
         sessionId: this.#sessionId!,
-        owner,
+        ...attributed,
         workspaceRoot: this.#workspaceRoot,
         scope,
         mode,
@@ -2692,7 +2789,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     provenance: readonly AuditRuleProvenance[],
   ): string | undefined {
     if (stored.auditId === undefined) {
-      const auditId = this.#startAudit(stored.scope, stored.mode, stored.revision, [path], undefined, provenance, undefined, stored.owner);
+      const auditId = this.#startAudit(stored.scope, stored.mode, stored.revision, [path], undefined, provenance, undefined, stored.attributed);
       if (auditId !== undefined) stored.auditId = auditId;
     }
     return stored.auditId;
@@ -2717,9 +2814,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     revision: number,
     paths: string[],
     failures: AuditFailure[],
-    owner: AuditOwner = "session",
+    attributed: AuditAttributed = {},
   ): void {
-    this.#finishAudit(this.#startAudit(scope, mode, revision, paths, undefined, undefined, undefined, owner), "failed", [], failures);
+    this.#finishAudit(this.#startAudit(scope, mode, revision, paths, undefined, undefined, undefined, attributed), "failed", [], failures);
   }
   #trackAudit(task: Promise<unknown>, generatedEdit = false): void {
     this.#scopeAudits.add(task);
@@ -2741,10 +2838,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     revision: number,
     scope: AuditScope,
     mode: AuditMode,
-    owner: AuditOwner,
+    attributed: AuditAttributed,
   ): Promise<StoredEdit> {
     const bytes = Buffer.byteLength(edit.generatedText ?? "") + Buffer.byteLength(edit.previousText ?? "");
-    const metadata = { language: edit.language, revision, scope, mode, owner, references: 1, auditId: undefined };
+    const metadata = { language: edit.language, revision, scope, mode, attributed, references: 1, auditId: undefined };
     if (this.#pendingBytes + bytes <= MAX_PENDING_BYTES) {
       this.#pendingBytes += bytes;
       return { edit, bytes, ...metadata };

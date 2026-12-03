@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-alembic",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rerail rule pack: Alembic migrations that fail at deploy, fork the revision history, import the application's models or cannot be rolled back.",
   "keywords": [
     "rerail",

@@ -128,6 +128,26 @@ describe("NativeSessionServer request boundary", () => {
     }
   });
 
+  // An OMP subagent or a child pi is a session of its own; its extension names the session that started it.
+  it("records the session that started a session its host names, as the daemon builds it", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const databasePath = join(root, "rerail.sqlite");
+    startTestRepository(root, databasePath);
+    server = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath });
+    const reader = new SqliteSessionReader(databasePath);
+    try {
+      await server.handle({ workspaceRoot: root, sessionId: "parent", host: "omp", operation: "initialize", entries: [] });
+      await server.handle({
+        workspaceRoot: root, sessionId: "child", host: "omp", operation: "initialize", entries: [], input: { dispatchedBy: { sessionId: "parent" } },
+      });
+      expect(reader.session("child")?.dispatchedBy).toEqual({ sessionId: "parent" });
+      expect(reader.session("parent")?.dispatchedBy).toBeNull();
+    } finally {
+      reader.close();
+    }
+  });
+
   it("answers initialize before the session's code-rule evaluator opens, and holds a tool call until it has", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
     vi.stubEnv("RERAIL_HOME", join(root, "home"));
@@ -146,7 +166,10 @@ describe("NativeSessionServer request boundary", () => {
       let called = false;
       const call = server.handle({
         ...session, operation: "ingest",
-        event: { kind: "call", eventId: "call", sessionId: "s", toolCallId: "write", toolName: "write", input: { path: "a.py" } },
+        event: {
+          kind: "call", eventId: "call", sessionId: "s", toolCallId: "write", toolName: "write", input: { path: "a.py" },
+          effect: { kind: "edit", files: ["a.py"] },
+        },
       }).finally(() => { called = true; });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(called).toBe(false);
