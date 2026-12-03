@@ -417,6 +417,11 @@ pub(super) fn as_ahead<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Whether this thread builds ahead of its readers (`as_ahead`).
+pub(super) fn is_ahead() -> bool {
+    AHEAD.with(std::cell::Cell::get)
+}
+
 /// The design "The Order Planner", P4: the forms built ahead of their readers that no reader has opened yet (by
 /// address), and the run's counts: forms built ahead, those a reader opened, and reads whose open built their form.
 #[derive(Default)]

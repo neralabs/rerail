@@ -384,7 +384,7 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
     let ix = next.index(&[1, 2]);
     assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by [1, 2]: an order made ahead of its walk");
     let ix = next.index(&[2, 0]);
-    assert!(ix.chain.is_none() && ix.block.is_some(), "the read by [2, 0]: a block hash index");
+    assert!(ix.chain.is_none() && ix.blocked(), "the read by [2, 0]: a block hash index (made at its first probe: no freeze built it)");
     // A producer's order: kept with its rows, read by two strata, making none.
     let written = produced(Some(&[2, 1]));
     for _stratum in 0..2 {
@@ -407,7 +407,8 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
 /// first chunk has no record: its reader's open builds today's shape, counted and named as built at its open. Its reads
 /// recorded, the next chunk's freeze builds each read's planned form (`serving::build_at_freeze`, a job a read): an
 /// order made from the frozen rows for the read probing few of its rows, a block hash index for the one probing many.
-/// The readers' opens (two strata's) find them made: none built at an open, none in a walk, each form read.
+/// The readers' opens (two strata's) find them made: none built at an open, none in a walk, each form read. A read
+/// made in some of the chunks that froze its relation is not built at freeze: its form is made at its first probe.
 #[test]
 fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
     let _run = crate::code_rule_dsl::logic::profile::test_run();
@@ -428,6 +429,16 @@ fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
         let now = super::access::forms_for_tests();
         [now[0] - since[0], now[1] - since[1], now[2] - since[2]]
     };
+    // A chunk, as the run's: its reads of the records as filed when it began, its writes filed when it ends.
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    let chunk = |f: &mut dyn FnMut()| {
+        let c = filed::ChunkFiled::new(filed::snapshot());
+        {
+            let _bound = filed::bind(&c);
+            f();
+        }
+        c.file();
+    };
     let probe = |rel: &InRel, cols: &[usize]| {
         let key: Vec<i64> = cols.iter().map(|&c| all[3 * 17 + c]).collect();
         let mut found = false;
@@ -439,26 +450,38 @@ fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
         rel.index(cols)
     };
     // The first chunk: no record; the reader's open builds today's shape.
-    let first = produced();
-    let since = super::access::forms_for_tests();
-    assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&first)), 0, "no read recorded: nothing built at its freeze");
-    probe(&first, &[1, 2]);
-    assert_eq!(counts(since), [0, 0, 1], "the first chunk's read: its form built at its open");
-    super::serving::note("q", 3, &[2, 1], n as u64 / 100, n as u64 / 100, false, false, n as u64);
-    super::serving::note("q", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
+    chunk(&mut || {
+        let first = produced();
+        let since = super::access::forms_for_tests();
+        assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&first)), 0, "no read recorded: nothing built at its freeze");
+        probe(&first, &[1, 2]);
+        assert_eq!(counts(since), [0, 0, 1], "the first chunk's read: its form built at its open");
+        super::serving::note("q", 3, &[2, 1], n as u64 / 100, n as u64 / 100, false, false, n as u64);
+        super::serving::note("q", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
+    });
     // The next chunk: its freeze builds both reads' forms; two strata's readers open them, building none.
-    let next = produced();
-    let since = super::access::forms_for_tests();
-    let made_by_readers = super::access::orders_made_by_readers_for_tests();
-    assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&next)), 2, "both forms built at its freeze");
-    for _stratum in 0..2 {
-        let ix = probe(&next, &[1, 2]);
-        assert!(ix.ordered.is_some() && ix.order.get().is_some(), "the read by [1, 2]: its order, made ahead");
-        let ix = probe(&next, &[2, 0]);
-        assert!(ix.block.is_some(), "the read by [2, 0]: its block hash index, made ahead");
-    }
-    assert_eq!(counts(since), [2, 2, 0], "two forms built ahead, both read, none built at an open");
-    assert_eq!(super::access::orders_made_by_readers_for_tests(), made_by_readers, "no order made in a walk");
+    chunk(&mut || {
+        let next = produced();
+        let since = super::access::forms_for_tests();
+        let made_by_readers = super::access::orders_made_by_readers_for_tests();
+        assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&next)), 2, "both forms built at its freeze");
+        for _stratum in 0..2 {
+            let ix = probe(&next, &[1, 2]);
+            assert!(ix.ordered.is_some() && ix.order.get().is_some(), "the read by [1, 2]: its order, made ahead");
+            let ix = probe(&next, &[2, 0]);
+            assert!(ix.block.is_some(), "the read by [2, 0]: its block hash index, made ahead");
+        }
+        assert_eq!(counts(since), [2, 2, 0], "two forms built ahead, both read, none built at an open");
+        assert_eq!(super::access::orders_made_by_readers_for_tests(), made_by_readers, "no order made in a walk");
+    });
+    // That chunk recorded no read of it: its reads were made in one of the two chunks that froze it, so a third
+    // chunk's freeze builds neither; the block hash index is made at its first probe, where a chunk reads it.
+    chunk(&mut || {
+        let third = produced();
+        assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&third)), 0, "read in one of two chunks: none built at its freeze");
+        let ix = probe(&third, &[2, 0]);
+        assert!(ix.lazy && ix.block_of(&third).is_some(), "the read by [2, 0]: a block hash index, made at its first probe");
+    });
 }
 
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's

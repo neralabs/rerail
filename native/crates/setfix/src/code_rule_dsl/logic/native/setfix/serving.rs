@@ -38,6 +38,33 @@ pub(super) struct Seen {
 #[derive(Clone, Default)]
 pub(super) struct Reads(BTreeMap<(String, usize, Vec<usize>), Seen>);
 
+/// The chunks that froze each relation (`build_at_freeze`), read or not, by its id (`frozen_id`). A record of its own,
+/// as small as a record can be: every stratum's close writes it, and a stratum's records are its chunk's with its
+/// layers' writes filed over them (`filed::Snapshot::with`), a copy of each record a layer wrote. Kept in `Reads`,
+/// keyed by name, its copies cost the all corpus 11 G cycles in the allocator and 4.6 s of CPU.
+#[derive(Clone, Default)]
+pub(super) struct Frozen(Vec<u32>);
+
+impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Frozen {
+    fn absorb(&mut self, later: &Self) {
+        if self.0.len() < later.0.len() {
+            self.0.resize(later.0.len(), 0);
+        }
+        for (a, b) in self.0.iter_mut().zip(&later.0) {
+            *a += b;
+        }
+    }
+}
+
+/// A relation's index in `Frozen`, by name and width: the run's names numbered as first frozen. Any numbering serves
+/// (the record's counts are by relation whatever its number).
+fn frozen_id(name: &str, k: usize) -> usize {
+    static IDS: std::sync::LazyLock<std::sync::Mutex<rustc_hash::FxHashMap<(String, usize), usize>>> = std::sync::LazyLock::new(Default::default);
+    let mut ids = IDS.lock().unwrap();
+    let next = ids.len();
+    *ids.entry((name.to_owned(), k)).or_insert(next)
+}
+
 impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Reads {
     fn absorb(&mut self, later: &Self) {
         for (key, s) in &later.0 {
@@ -197,21 +224,41 @@ pub(super) fn planned(rel: &InRel, cols: &[usize]) -> Option<(Form, f64)> {
 }
 
 /// The design "The Order Planner", P4: freeze builds the planned forms. Each of `rels`, frozen at its producer's close
-/// (`close`) before any reader opens it, has each read the run's earlier chunks recorded of it opened as its reader's
-/// open would (`InRel::index`, the planner's form chosen there: `planned`) and kept, and what that open left to the
-/// walk made (an order's runs); every reader's open then finds it made. In parallel, a read a job. A read whose form
-/// is free (its rows in place, a kept order) costs its job nothing. The number of forms made.
+/// (`close`) before any reader opens it, has each read every earlier chunk recorded of it opened as its reader's open
+/// would (`InRel::index`, the planner's form chosen there: `planned`) and kept, and what that open left to the walk
+/// made (an order's runs); every reader's open then finds it made. In parallel, a read a job. A read some chunks made
+/// and others not keeps its planned form, made at its first probe: built at freeze it was made in every chunk and read
+/// in some (844 forms of 3.5 M rows on the all corpus); made at its probe it costs the same where it is read and
+/// nothing where it is not. A read whose form is free (its rows in place, a kept order) costs its job nothing. The
+/// number of forms made.
 pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
     if !planner_on() || !super::access::on() {
         return 0;
     }
+    let frozen: Vec<(&std::sync::Arc<InRel>, &String, usize)> =
+        rels.iter().filter(|r| r.view.is_none() && !r.base && r.k > 0).filter_map(|r| { let name = r.name.get()?; Some((r, name, frozen_id(name, r.k))) }).collect();
+    if frozen.is_empty() {
+        return 0;
+    }
+    // This chunk froze each: a chunk of each relation (its reads' share of them, the next chunks').
+    rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Frozen| {
+        for &(_, _, id) in &frozen {
+            if r.0.len() <= id {
+                r.0.resize(id + 1, 0);
+            }
+            r.0[id] = 1;
+        }
+    });
+    let counts: Vec<u32> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Frozen>, _own: Option<&Frozen>| {
+        frozen.iter().map(|&(_, _, id)| base.and_then(|b| b.0.get(id).copied()).unwrap_or(0)).collect()
+    });
     let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| {
         let Some(base) = base else { return Vec::new() };
         let mut out = Vec::new();
-        for rel in rels.iter().filter(|r| r.view.is_none() && !r.base && r.k > 0) {
-            let Some(name) = rel.name.get() else { continue };
+        for (&(rel, name, _), &of) in frozen.iter().zip(&counts) {
+            // Read in every chunk that froze it: else made at its first probe, where a chunk reads it.
             let from = (name.clone(), rel.k, Vec::new());
-            for ((_, _, cols), _) in base.0.range(from..).take_while(|((n, k, _), _)| n == name && *k == rel.k).filter(|((_, _, cols), s)| s.probes > 0 && !cols.is_empty()) {
+            for ((_, _, cols), _) in base.0.range(from..).take_while(|((n, k, _), _)| n == name && *k == rel.k).filter(|((_, _, cols), s)| s.probes > 0 && !cols.is_empty() && s.chunks >= of) {
                 out.push((rel, cols.clone()));
             }
         }
@@ -241,7 +288,8 @@ pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
     }
     if *SPIKE {
         for ix in &made {
-            eprintln!("O125 form built by {:?} at {:p}", ix.cols, std::sync::Arc::as_ptr(ix));
+            let rel = jobs.iter().find(|(r, c)| r.idx.lock().unwrap().get(&c.iter().fold(0u64, |m, &x| m | 1 << x)).is_some_and(|k| std::sync::Arc::ptr_eq(k, ix))).map(|(r, _)| r);
+            eprintln!("O125 form built {} rows {} by {:?} block {} order {} at {:p}", rel.and_then(|r| r.name.get()).map_or("?", String::as_str), rel.map_or(0, |r| r.len()), ix.cols, ix.block.is_some(), ix.ordered.is_some(), std::sync::Arc::as_ptr(ix));
         }
     }
     made.len()

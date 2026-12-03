@@ -127,14 +127,24 @@ Findings identical in every run. What each step found, by deterministic accounts
   under `RERAIL_SPIKE_INDEX`), as is each form built ahead and its first read (`access::forms_ahead`).
 - Test: `block_index_tests::a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open`.
 
-On the all corpus (planned, one run): forms built at freeze 3,878, read 3,013; reads whose form their reader still
-built 2,187: block hash indexes at their first probe 1,368 (chunks that began before any chunk filed its reads: the
-chunks run at once, and about 16 of 65 begin with no record), and orders made in a walk 819 (`at_most_one`'s measure
-at the plan, `setfix.rs` `at_most_one` → `Csr::at_most_one` → `runs`, on relations frozen outside `close` and
-`input_of`; ranged orders `index_then`, 141). Findings identical to today's. User CPU, three runs each, pinned: today
-113.46 to 114.03 s, planned 114.58 to 115.12 s: 1.2 s slower. Not yet done: the 865 forms built at freeze that no
-reader opened; the early chunks' reads, planned from no record; the relations frozen on other paths and their
-`at_most_one`; ranged orders.
+- **Only reads made in every chunk that froze their relation are built at freeze** (`serving::Frozen`, the chunks
+  that froze each relation, filed as the reads are). A read some chunks made keeps its planned form, made at its first
+  probe where a chunk reads it: built at freeze, 844 forms of 3.5 M rows were built and never read; now 45 of 0.2 M.
+  The count is a record of its own, a `u32` a relation: every stratum's close writes it, and a stratum's records are
+  copies of those its layers wrote (`filed::Snapshot::with`). Kept in `Reads`, keyed by name, its copies cost 11 G
+  cycles in the allocator, 4.6 s of CPU.
+- **The probe prices are the run's whole probe** (access.rs, `ORDER_PROBE_NS` 475, `IN_PLACE_PROBE_NS` 690,
+  `BLOCK_PROBE_NS` 85, `CLASS_ORDER_PROBE_NS` 508, `CLASS_BLOCK_PROBE_NS` 60). The earlier prices took an order's
+  search alone (212 ns): the planner moved 1.2 M class keys and 0.45 M walk probes from blocks to orders that cost
+  about 510 ns each in the run, 2.2 G cycles more in order searches and prints than the blocks they replaced saved.
+
+On the all corpus, findings identical to today's: forms built at freeze 1,986, read 1,939. User CPU, pinned, three
+runs each: on one Linux farm host today 119.46 to 121.02 s, planned 118.18 to 119.28; on another, profiled, planned
++2.0 G cycles of 441 G (+0.45%): the order work the planner still chooses (`first_print`, `Run::of`, its searches,
+about +1 G) against the block hash indexes it no longer builds (-1.5 G). Before the two fixes above planned was 1.2 s
+slower. Not yet done: the early chunks' reads, planned from no record (about 16 of 65 chunks begin before any chunk
+filed its reads); orders made in walks (`at_most_one`'s measure at the plan, on relations frozen outside `close` and
+`input_of`; ranged orders, `index_then`).
 
 ## Integration with the sync-integration-hub-tape branch
 

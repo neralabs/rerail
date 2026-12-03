@@ -10258,11 +10258,11 @@ impl InRel {
                         path(11); run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
                         Csr { ordered: Some(true), ..empty(false, false) }
                     }
-                } else if mode == 0 && planned.get().is_none() && serving::planner_on() && cols.len() <= rerail_blocks::relation::MAX_KEY
+                } else if mode == 0 && planned.get().is_none_or(|f| f == crate::code_rule_dsl::logic::access::Form::Block) && !access::is_ahead() && serving::planner_on() && cols.len() <= rerail_blocks::relation::MAX_KEY
                     && self.rows.in_one_block().is_some_and(|b| b.rows as usize == self.n)
                 {
-                    // No planned form (no record of the read: an early chunk's, or a read never probed): today's
-                    // shape, a block hash index, made at its first probe (`Csr::block_of`), not at its open (P4).
+                    // A block hash index not built at freeze (no record of the read: an early chunk's; or planned so
+                    // for a read some chunks make), made at its first probe (`Csr::block_of`), not at its open (P4).
                     path(10); Csr { lazy: true, ..empty(false, false) }
                 } else if let Some(b) = self.block_index(cols, true).filter(|_| mode == 0) {
                     // A derived relation's rows in their block: its index built there, the one the device finds
