@@ -418,8 +418,9 @@ function requiredEnvironment(name: string, purpose: string): string {
 /**
  * The model whose metadata Codex is given for an Azure deployment its catalog does not list. Codex offers `apply_patch`
  * only to a model its catalog describes, and a deployment is named by whoever made it: with the fallback metadata of an
- * unknown name (`gpt-5` in CI) the model had no `apply_patch`, and the smoke's apply_patch case never patched. gpt-5.2 is
- * the oldest GPT-5 the pinned Codex (ci.yml) lists that calls its tools as functions, as a deployment of gpt-5 does.
+ * unknown name (`gpt-5` in CI) the model had no `apply_patch`, and the smoke's apply_patch case never patched. gpt-5.2's
+ * metadata, with its tool search off, gives the fallback's tools and `apply_patch` (as a grammar tool, which gpt-5 takes):
+ * Azure's gpt-5 refuses `tool_search` ("Tool 'tool_search' is not supported with gpt-5-2025-08-07").
  */
 const CODEX_METADATA_MODEL = "gpt-5.2";
 
@@ -431,7 +432,7 @@ async function codexCatalog(codexHome: string, deployment: string): Promise<stri
   if (catalog.models.some(model => model.slug === deployment)) return stdout;
   const metadata = catalog.models.find(model => model.slug === CODEX_METADATA_MODEL);
   if (metadata === undefined) throw new Error(`FAILED prerequisite: Codex's model catalog lists no ${CODEX_METADATA_MODEL} to describe the deployment ${deployment}`);
-  catalog.models.push({ ...metadata, slug: deployment, display_name: deployment });
+  catalog.models.push({ ...metadata, slug: deployment, display_name: deployment, supports_search_tool: false });
   return JSON.stringify(catalog);
 }
 
