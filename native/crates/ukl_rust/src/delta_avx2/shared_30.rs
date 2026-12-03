@@ -2609,6 +2609,167 @@ pub(super) unsafe fn ibfa5123593e13adb(l: &Launch, lid0: u32, arg0: *const u8, m
 	}
 }
 
+/// `uglycl_op`.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn ibfa86a326b842668(l: &Launch, lid0: u32, x0: u32, x1: u32, x2: u32) -> u32 {
+	let mut live = splat(u32::MAX);
+	let mut res: u32 = 0;
+	let t0: u32 = match x0 { 4u32 => 0u32, 5u32 => 1u32, 6u32 => 2u32, 7u32 => 3u32, 8u32 => 4u32, 9u32 => 5u32, 10u32 => 6u32, 11u32 => 7u32, 12u32 => 8u32, 13u32 => 9u32, 14u32 => 10u32, 15u32 => 11u32, 16u32 => 12u32, 17u32 => 13u32, 18u32 => 14u32, _ => 15u32 };
+	't1: {
+		if t0 <= 0u32 {
+			res = x1.wrapping_add(x2);
+			return res;
+		}
+		if t0 <= 1u32 {
+			res = x1.wrapping_sub(x2);
+			return res;
+		}
+		if t0 <= 2u32 {
+			res = x1.wrapping_mul(x2);
+			return res;
+		}
+		if t0 <= 3u32 {
+			let t2: u32;
+			if ((x2) == (0u32)) {
+				t2 = 0u32;
+			} else {
+				t2 = x1.checked_div(x2).unwrap_or(0);
+			}
+			res = t2;
+			return res;
+		}
+		if t0 <= 4u32 {
+			let t3: u32;
+			if ((x2) == (0u32)) {
+				t3 = 0u32;
+			} else {
+				let t4: u32;
+				if (((x1).checked_rem(x2).unwrap_or(0)) != (0u32)) {
+					t4 = 1u32;
+				} else {
+					t4 = 0u32;
+				}
+				t3 = x1.checked_div(x2).unwrap_or(0).wrapping_add(t4);
+			}
+			res = t3;
+			return res;
+		}
+		if t0 <= 5u32 {
+			let t5: u32;
+			if ((x1) < (x2)) {
+				t5 = x1;
+			} else {
+				t5 = x2;
+			}
+			res = t5;
+			return res;
+		}
+		if t0 <= 6u32 {
+			let t6: u32;
+			if ((x1) > (x2)) {
+				t6 = x1;
+			} else {
+				t6 = x2;
+			}
+			res = t6;
+			return res;
+		}
+		if t0 <= 7u32 {
+			let t7: u32;
+			if ((x1) < (x2)) {
+				t7 = 1u32;
+			} else {
+				t7 = 0u32;
+			}
+			res = t7;
+			return res;
+		}
+		if t0 <= 8u32 {
+			let t8: u32;
+			if ((x1) <= (x2)) {
+				t8 = 1u32;
+			} else {
+				t8 = 0u32;
+			}
+			res = t8;
+			return res;
+		}
+		if t0 <= 9u32 {
+			let t9: u32;
+			if ((x1) == (x2)) {
+				t9 = 1u32;
+			} else {
+				t9 = 0u32;
+			}
+			res = t9;
+			return res;
+		}
+		if t0 <= 10u32 {
+			let t10: u32;
+			if ((x1) != (x2)) {
+				t10 = 1u32;
+			} else {
+				t10 = 0u32;
+			}
+			res = t10;
+			return res;
+		}
+		if t0 <= 11u32 {
+			let t11: u32;
+			if ((x1) > (x2)) {
+				t11 = 1u32;
+			} else {
+				t11 = 0u32;
+			}
+			res = t11;
+			return res;
+		}
+		if t0 <= 12u32 {
+			let t12: u32;
+			if ((x1) >= (x2)) {
+				t12 = 1u32;
+			} else {
+				t12 = 0u32;
+			}
+			res = t12;
+			return res;
+		}
+		if t0 <= 13u32 {
+			let mut t13: bool = x1 != 0u32;
+			if t13 {
+				t13 = x2 != 0u32;
+			}
+			let t14: u32;
+			if t13 {
+				t14 = 1u32;
+			} else {
+				t14 = 0u32;
+			}
+			res = t14;
+			return res;
+		}
+		if t0 <= 14u32 {
+			let mut t15: bool = x1 != 0u32;
+			if !t15 {
+				t15 = x2 != 0u32;
+			}
+			let t16: u32;
+			if t15 {
+				t16 = 1u32;
+			} else {
+				t16 = 0u32;
+			}
+			res = t16;
+			return res;
+		}
+		if t0 <= 15u32 {
+			res = 0u32;
+			return res;
+		}
+	}
+	res
+}
+
 /// `k0_relation`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn ibfe3dd6f31930ba6(l: &Launch, lid0: u32, k: R<1>, x0: &mut [R<2>; 25], x1: R<1>, x2: &mut R<2>, x3: &mut R<1>) -> R<1> {

@@ -63,6 +63,7 @@ const MODULES: &[(&str, &str)] = &[
     ("house", include_str!("../ukl/house.uglykl")),
     ("chains", include_str!("../ukl/chains.uglykl")),
     ("wave", include_str!("../ukl/wave.uglykl")),
+    ("program", include_str!("../ukl/program.uglykl")),
     // `refs`: no kernel but its header phase, generated (`header_kernels`) over `<ukl/delta/op.h>`.
     ("refs", "#include <ukl/delta/op.h>\n"),
 ];
@@ -94,6 +95,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
     Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd], shape: None },
+    Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
     Ukl { sig: &crate::wave::GATE, module: "wave", cases: &[wave_gate_fix1, wave_gate_fix2, wave_gate_remove_terms, wave_gate_recheck, wave_gate_remove, wave_gate_readd, wave_gate_square2], shape: None },
 ];
 
@@ -169,6 +171,8 @@ typedef struct PhaseP { uint32_t k; uint32_t group; uint32_t w; uint32_t ns; uin
 UKL_REFLECT_STRUCT(PhaseP, k, group, w, ns, ps, pad)
 typedef struct BatchP { uint32_t w; uint32_t ns; uint32_t launch; uint32_t map_at; } BatchP;
 UKL_REFLECT_STRUCT(BatchP, w, ns, launch, map_at)
+typedef struct GuardP { uint32_t ctl; uint32_t n; uint32_t negated; uint32_t w; uint32_t w0; uint32_t w1; uint32_t w2; uint32_t w3; uint32_t w4; uint32_t w5; uint32_t w6; uint32_t w7; } GuardP;
+UKL_REFLECT_STRUCT(GuardP, ctl, n, negated, w, w0, w1, w2, w3, w4, w5, w6, w7)
 "#;
 
 /// A GPU's group, the library's own (`<ukl/delta/op.h>`'s `DELTA_TG`): 64.
@@ -1789,6 +1793,37 @@ fn house_large_case(dir: &mut Directory) -> Case {
 
 /// A cache holding the sizes of documents 1 to 20, found by its index; 5 and 7 gone, 1 and 3 read: the room 5's and
 /// 7's kept rows take, and 1's and 3's nodes.
+/// `uglycl_gate`'s blocks: a run's control words (`ctl`) and a gate's code, each a block's body.
+fn gate_blocks(dir: &mut Directory, ctl: &[u32], code: &[u32]) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let words = |w: &[u32]| {
+        let w = w.to_vec();
+        move |b: &mut [u8]| {
+            for (i, v) in w.iter().enumerate() {
+                b[BODY_AT + 4 * i..BODY_AT + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    };
+    let c = cpu.input(dir, kind::CONTROL, 4 * ctl.len(), words(ctl)).expect("the control block");
+    let k = cpu.input(dir, kind::CONTROL, 4 * code.len(), words(code)).expect("the code block");
+    let mut p = [0u8; <rerail_delta_twins::uglycl::GateP as rerail_delta_twins::Params>::SIZE];
+    rerail_delta_twins::Params::write(&rerail_delta_twins::uglycl::GateP { code: code.len() as u32, words: ctl.len() as u32 }, &mut p);
+    Case { slots: vec![c, k], params: p.to_vec() }
+}
+
+/// A gate's code: a loop's guard (word 3: word 0 below word 1 and word 2 not 0), and word 4 their sum.
+fn uglycl_gate_case(dir: &mut Directory) -> Case {
+    use rerail_uglycl::gate::{ADD, AND, CONST, LOAD, LT, NE, STORE};
+    let code = [LOAD, 0, LOAD, 1, LT, LOAD, 2, CONST, 0, NE, AND, STORE, 3, LOAD, 0, LOAD, 1, ADD, STORE, 4];
+    gate_blocks(dir, &[7, 9, 1, 0, 0, 5], &code)
+}
+
+/// Code that is no gate's: a word past the run's, after a word it wrote (kept).
+fn uglycl_gate_refused_case(dir: &mut Directory) -> Case {
+    use rerail_uglycl::gate::{CONST, STORE};
+    gate_blocks(dir, &[1, 2, 3], &[CONST, 8, STORE, 1, CONST, 9, STORE, 7])
+}
+
 fn room_of_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let c = OpCache(dir.make(kind::CACHE, cache_twin::CACHE_BYTES + 4096));
@@ -2286,6 +2321,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("G_RUNS", wave_twin::G_RUNS),
         ("G_PICK", wave_twin::G_PICK),
         ("G_MORE", wave_twin::G_MORE),
+        ("G_CTL", rerail_delta_twins::uglycl::G_CTL),
+        ("G_CODE", rerail_delta_twins::uglycl::G_CODE),
         ("MAX_ROUNDS", wave_twin::MAX_ROUNDS as usize),
         ("S_PICK", wave_twin::S_PICK),
         ("PK_N_AT", wave_twin::PK_N_AT),

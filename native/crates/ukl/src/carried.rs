@@ -43,6 +43,7 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
     // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
     ("ukl/uglycl.h", include_str!("../lib/ukl/uglycl.h")),
+    ("ukl/uglycl/gate.h", include_str!("../lib/ukl/uglycl/gate.h")),
     ("ukl/stages.h", include_str!("../lib/ukl/stages.h")),
     ("ukl/clif.h", include_str!("../lib/ukl/clif.h")),
     // The tape's reads for the kernels, written by hand (decisions 0524, 0576): each format's reads, the reads made of

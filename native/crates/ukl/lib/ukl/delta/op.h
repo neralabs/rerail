@@ -257,6 +257,26 @@ UKL_DEFINE_KERNEL(delta_exec, delta_batch_out, ARGS, BatchP, bp, , RWBUFFER, uin
 // Block `id`'s bytes, and slot `k`'s.
 UKL_INLINE Blk blk(CLIF_BLOCK_SPACE const uint8_t* t, uint32_t id) { return (Blk)desc_row(t, id)->addr; }
 
+// A guarded launch's first kernel (one thread; the executor's `Guard`, UglyCL's guard of a loop the device ends): the
+// guard's `n` words of block `ctl`'s body (`w0`.., each by its place), each non-zero (zero, where its bit of `negated`
+// is set). Where one fails, no phase of any of the launch's `w` instances runs: each phase's count kernel sizes it 0.
+UKL_DEFINE_KERNEL(delta_exec, delta_guard, ROBUFFER, uint8_t, t, "[table]", ARGS, GuardP, gp, , RWBUFFER, uint32_t, ctl, "[ctl]",
+                  GID0, uint32_t, i, )
+{
+    if (i != 0u) return;
+    CBlk c = blk(t, gp.ctl);
+    uint32_t at[8] = {gp.w0, gp.w1, gp.w2, gp.w3, gp.w4, gp.w5, gp.w6, gp.w7};
+    bool holds = true;
+    for (uint32_t k = 0u; k < gp.n && k < 8u; k++) {
+        bool set = *(CLIF_BLOCK_SPACE const uint32_t*)(c + BODY_AT + 4u * at[k]) != 0u;
+        if (set == (((gp.negated >> k) & 1u) != 0u)) holds = false;
+    }
+    if (holds) return;
+    for (uint32_t j = 0u; j < gp.w; j++) {
+        for (uint32_t k = 0u; k < DELTA_PHASES; k++) ctl[j * DELTA_STATE_WORDS + DELTA_GO_AT + k] = 0u;
+    }
+}
+
 // The executor's validation mode: the word a launch's kernels count their state reads into (its `kind::WORK` block's
 // body, named by the table's last row, `DESC_WORK_ROW`), or none (0) when the launch is not validated: one load.
 UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(CLIF_BLOCK_SPACE const uint8_t* t) {

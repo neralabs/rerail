@@ -6,13 +6,17 @@
 //!
 //! The run's control words are one block (`kind::CONTROL`), made at the run's start with the layout's first values.
 //! What the device decides is the gate's: its code runs as an operation, `uglycl_gate`, over that block (its twin
-//! `rerail_delta_twins::uglycl`), the code in a block of its own, made once a run for each code. A park is the host's
-//! read of control words through the directory. A launch under a guard of the device's runs only where the guard
-//! holds: on the CPU (its twins) the guard's words are read first, as a park reads them, a read that costs no flush
-//! there; a device's launch under a guard is the device's count kernels' (the page's U6), refused until then.
+//! `rerail_delta_twins::uglycl`, its UKL version `ukl/uglycl/gate.h`'s interpreter, UglyCL's own kernel's), the code in
+//! a block of its own, made once a run for each code. A park is the host's read of control words through the
+//! directory. A launch under a guard of the device's runs only where the guard holds: on the CPU (its twins) the
+//! guard's words are read first, as a park reads them, a read that costs no flush there (and kept until gate code or a
+//! `WORD` row writes them); on a device the guard is its command's first kernel's (`Runner::run_guarded`,
+//! `delta_guard`), with no wait for the host.
 //!
-//! A loop the device ends is launched in batches (`Launcher::batch`): on the CPU a park after each turn, so no turn
-//! past its end is launched; on a device, batches that double.
+//! On a device the run's launches queue into one command (the directory's batch, AD-001, opened by the run where none
+//! is open), the host waiting on it only at a park. A loop the device ends is launched in batches of turns
+//! (`Launcher::batch`): on the CPU a park after each turn, so no turn past its end is launched; on a device, batches
+//! that double, so at most twice the turns it needs.
 
 use crate::dir::{BlockId, Directory};
 use crate::op::{Across, Found, Independence, Mode, Output, ParamsLayout, Phase, Registry, Runner, Signature, Tiling, Version};
@@ -104,10 +108,11 @@ pub fn run(ops: &Runner, dir: &mut Directory, program: &Program, blocks: &[(&str
         let i = params.iter().position(|p| p == name).ok_or_else(|| format!("{}: no parameter {name}", program.checked.program.name))?;
         bound[i] = Some(id);
     }
-    let mut l = Run { ops, dir, program, bound, ctl: None, words: 0, known: Vec::new(), codes: HashMap::new(), stop: None, stopped: None };
+    let mut l = Run { ops, dir, program, bound, ctl: None, words: 0, known: Vec::new(), codes: HashMap::new(), opened: false, stop: None, stopped: None };
     let r = rerail_uglycl::run(&program.checked, scalars, &mut l);
-    l.release();
-    r
+    let closed = l.release();
+    let r = r?;
+    closed.map(|()| r)
 }
 
 /// A launch a run stopped before (`run_until`): its operation, slots and params.
@@ -128,13 +133,14 @@ pub fn run_until(ops: &Runner, dir: &mut Directory, program: &Program, blocks: &
         let i = params.iter().position(|p| p == name).ok_or_else(|| format!("{}: no parameter {name}", program.checked.program.name))?;
         bound[i] = Some(id);
     }
-    let mut l = Run { ops, dir, program, bound, ctl: None, words: 0, known: Vec::new(), codes: HashMap::new(), stop: Some(stop), stopped: None };
+    let mut l = Run { ops, dir, program, bound, ctl: None, words: 0, known: Vec::new(), codes: HashMap::new(), opened: false, stop: Some(stop), stopped: None };
     let r = rerail_uglycl::run(&program.checked, scalars, &mut l);
     match l.stopped.take() {
         Some(s) => Ok(Some(s)),
         None => {
-            l.release();
-            r.map(|_| None)
+            let closed = l.release();
+            r?;
+            closed.map(|()| None)
         }
     }
 }
@@ -152,6 +158,8 @@ struct Run<'a> {
     /// operation only the word its WORD row is passed.
     known: Vec<Option<u32>>,
     codes: HashMap<Vec<u32>, BlockId>,
+    /// Whether the run opened the directory's batch (and closes it at its end).
+    opened: bool,
     /// A test's stop (`run_until`), and the launch it stopped before.
     #[cfg(any(test, feature = "test-hooks"))]
     stop: Option<Stop<'a>>,
@@ -192,13 +200,16 @@ impl Run<'_> {
         self.known.iter_mut().for_each(|k| *k = None);
     }
 
-    fn release(&mut self) {
+    /// The run's blocks let go, the batch it opened closed first (its launches finished): the batch's error, if any.
+    fn release(&mut self) -> Result<(), String> {
+        let closed = if std::mem::take(&mut self.opened) { self.dir.close_batch() } else { Ok(()) };
         for (_, b) in self.codes.drain() {
             self.dir.release(b);
         }
         if let Some(c) = self.ctl.take() {
             self.dir.release(c);
         }
+        closed
     }
 }
 
@@ -216,6 +227,11 @@ impl Launcher for Run<'_> {
         })?;
         self.ctl = Some(ctl);
         self.words = words as u32;
+        // On a device its launches queue into one command (AD-001), the host waiting on it only at a park.
+        if !self.ops.on_cpu() && self.dir.batching().is_none() {
+            self.ops.open_batch(self.dir);
+            self.opened = true;
+        }
         self.known = first.iter().map(|&w| Some(w)).collect();
         Ok(())
     }
@@ -255,15 +271,16 @@ impl Launcher for Run<'_> {
             if g.over.is_some() {
                 return Err("a grid over a word: an operation sizes its own phases".into());
             }
-            if !self.ops.on_cpu() {
-                return Err("a launch under a guard of the device's on a device: the guard in its count kernels is not built (the page's U6)".into());
-            }
-            let slots: Vec<u32> = g.chain.iter().map(|c| c.slot).collect();
-            let words = self.read(&slots)?;
-            if !g.chain.iter().zip(&words).all(|(c, &w)| (w != 0) != c.negated) {
-                return Ok(());
+            if self.ops.on_cpu() {
+                let slots: Vec<u32> = g.chain.iter().map(|c| c.slot).collect();
+                let words = self.read(&slots)?;
+                if !g.chain.iter().zip(&words).all(|(c, &w)| (w != 0) != c.negated) {
+                    return Ok(());
+                }
             }
         }
+        // On a device the guard is its command's first kernel's (`delta_guard`): no read of the host's.
+        let guard = l.gated.as_ref().filter(|_| !self.ops.on_cpu()).map(|g| crate::op::Guard { ctl: self.ctl.expect("begun"), words: g.chain.iter().map(|c| (c.slot, c.negated)).collect() });
         let mut slots = Vec::with_capacity(sig.slots.len());
         let mut written = Vec::new();
         for spec in sig.slots {
@@ -302,7 +319,7 @@ impl Launcher for Run<'_> {
                 *k = None;
             }
         }
-        self.ops.run(self.dir, sig, &slots, &params, Tiling::WHOLE)
+        self.ops.run_guarded(self.dir, sig, &slots, &params, Tiling::WHOLE, guard.as_ref())
     }
 
     fn end(&mut self) -> Result<Vec<u32>, String> {

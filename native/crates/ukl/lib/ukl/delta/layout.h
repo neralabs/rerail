@@ -438,6 +438,8 @@
 #define G_RUNS 2u
 #define G_PICK 10u
 #define G_MORE 11u
+#define G_CTL 0u
+#define G_CODE 1u
 #define MAX_ROUNDS 1024u
 #define S_PICK 5u
 #define PK_N_AT 320u
