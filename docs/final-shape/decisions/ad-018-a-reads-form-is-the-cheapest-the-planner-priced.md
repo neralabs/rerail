@@ -176,6 +176,13 @@ invariant it keeps:
   document). `Rel::index_rest`: this branch's (profiled order writes, `RERAIL_HASH_ORDERS`), that branch's span name.
 - Decision numbers used twice (0724, 0736, 0741, 0742, 0747) are each side's own, from before the merge base.
 
+**Merged** (the merge after c47eb305f2): the trial's resolutions, with this branch's later commits applied over them
+(a three-way merge of 53ff93c8cc, c47eb305f2 and the trial). That branch's records are layers, so the planner's
+readers sum a read over the layers where it lies (`serving::layered_read`, `layered_reads_of`) and copy none: the
+trial's `filed_reads` absorbed every layer into a copy of `Reads` at each read's open. setfix's 244 tests pass. All
+corpus, pinned, three runs each, findings identical to this branch's before the merge in both arms: user CPU today
+85.88 to 86.39 s (117 to 121 before the merge), planned 92.08 to 92.46: the planned arm is 6 s slower than today's.
+
 After the merge, the prices must be measured again with the labs and the run's spikes: that branch's class probe
 (Group asked a chunk's hashes at once, `HashedRows`, repeats passed over) changes what a class's read costs by form.
 That branch's first-order planning (`plan_orders`, priced in rows · log2 rows) and this record's prices (ns) meet at

@@ -9,7 +9,7 @@ use crate::native_cpu_stream::{CompiledStream, Parser, Tier1View};
 /// tier 2 that reads the device's records (`Parser::tier2_at`: their layout's stride, columns where the CPU's are
 /// rows), each node numbered in `lang` (`numbers`), its lines those `terminators` end; or why it is not one (a word
 /// refused the file).
-pub fn image16_on(parser: &Parser, run: &Resident, i: usize, terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &crate::native_cpu_stream::Numbers, z: bool) -> Result<rerail_tape_format::f16::Written, String> {
+pub fn image16_on(parser: &Parser, run: &Resident, i: usize, terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &crate::native_cpu_stream::Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, String> {
     let t2 = parser.tier2_at(run.layout.stride()).ok_or("no tier 2 that reads the device's records")?;
     let (view, n) = tier1_view(parser, t2, run, i);
     let source = &run.sources[i];
@@ -19,7 +19,7 @@ pub fn image16_on(parser: &Parser, run: &Resident, i: usize, terminators: rerail
     let bytes = unsafe { std::slice::from_raw_parts(source.slab.host().add(source.offset), source.len) };
     // SAFETY: as `tier1_view`'s; the source's bytes have `SOURCE_MARGIN` zero bytes after them in its slab, the
     // program's padding at least; the tape is sized for the stream.
-    t2.image16_by(bytes, crate::native_cpu_stream::Out16 { lang, numbers, terminators, z }, t2.tokens(n, source.len), |tape| unsafe { t2.call(bytes.as_ptr(), bytes.len(), view, tape) })
+    t2.image16_by(bytes, crate::native_cpu_stream::Out16 { lang, numbers, terminators, format }, t2.tokens(n, source.len), |tape| unsafe { t2.call(bytes.as_ptr(), bytes.len(), view, tape) })
 }
 
 /// File `i`'s tier 1 records, mask words and totals as tier 2 `t2` reads them in the device's buffers, and its records'

@@ -14,12 +14,52 @@ use std::time::Duration;
 fn stages_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROF").is_some() || std::env::var_os("RERAIL_PROFILE").is_some())
 }
-/// The run's stages (decision 0442: a run's measurement), by name: CPU time and calls.
-#[derive(Default)]
-struct Stages(std::sync::Arc<parking_lot::Mutex<BTreeMap<String, (Duration, usize)>>>);
+type StageMap = BTreeMap<String, (Duration, usize)>;
+type Shard = std::sync::Arc<parking_lot::Mutex<StageMap>>;
 
-fn held() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, BTreeMap<String, (Duration, usize)>> {
-    rerail_context::local::<Stages>().0.lock_arc()
+/// The run's stages (decision 0442: a run's measurement), by name: CPU time and calls. Each thread adds to a shard of
+/// its own (`shard`), folded into `all` as they are read (`held`): one map for every thread, each count and step's
+/// time took the one lock, and the profiled run's joins spent 13% of their samples waiting on it.
+struct Stages {
+    all: Shard,
+    shards: parking_lot::Mutex<Vec<Shard>>,
+    /// Which run's stages a thread's shard is (`shard`): a run's own, from 1.
+    id: u64,
+}
+
+impl Default for Stages {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Stages { all: Shard::default(), shards: Default::default(), id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+    }
+}
+
+/// The stages, every thread's shard folded in: for a reader.
+fn held() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, StageMap> {
+    let s = rerail_context::local::<Stages>();
+    let mut all = s.all.lock_arc();
+    for sh in s.shards.lock().iter() {
+        for (k, (d, n)) in std::mem::take(&mut *sh.lock()) {
+            let e = all.entry(k).or_default();
+            e.0 += d;
+            e.1 += n;
+        }
+    }
+    all
+}
+
+/// This thread's shard of the run's stages, for a writer: its lock taken by no other thread but a reader's fold.
+fn shard() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, StageMap> {
+    thread_local!(static MINE: std::cell::RefCell<Option<(u64, Shard)>> = const { std::cell::RefCell::new(None) });
+    let s = rerail_context::local::<Stages>();
+    MINE.with_borrow_mut(|m| {
+        if m.as_ref().map(|(id, _)| *id) != Some(s.id) {
+            let a = Shard::default();
+            s.shards.lock().push(a.clone());
+            *m = Some((s.id, a));
+        }
+        m.as_ref().expect("this thread's shard").1.lock_arc()
+    })
 }
 
 /// Adds `d` of CPU, and a call, to stage `stage` (a time measured elsewhere: a join's step's, `StepClock`).
@@ -27,10 +67,19 @@ pub fn add_time(stage: String, d: Duration) {
     if !stages_on() {
         return;
     }
-    let mut stages = held();
+    let mut stages = shard();
     let entry = stages.entry(stage).or_default();
     entry.0 += d;
     entry.1 += 1;
+}
+
+/// `d` added to `stage`'s time alone, its calls left as they are: the time of what a count counts (a walk's CPU,
+/// under the count of its runs).
+pub fn add_time_only(stage: String, d: Duration) {
+    if !stages_on() {
+        return;
+    }
+    held().entry(stage).or_default().0 += d;
 }
 
 pub fn time<T>(stage: &str, f: impl FnOnce() -> T) -> T {
@@ -43,7 +92,7 @@ pub fn time<T>(stage: &str, f: impl FnOnce() -> T) -> T {
     let cpu = top.then(process_cpu);
     let out = f();
     let elapsed = thread_cpu().saturating_sub(start);
-    let mut stages = held();
+    let mut stages = shard();
     if let Some(cpu) = cpu {
         let entry = stages.entry(format!("cpu_ms.{stage}")).or_default();
         entry.1 += ((process_cpu() - cpu).as_secs_f64() * 1e3) as usize;
@@ -320,7 +369,7 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if let Some((stage, start, cpu)) = self.0.take() {
-            let mut stages = held();
+            let mut stages = shard();
             if let Some(cpu) = cpu {
                 stages.entry(format!("cpu_ms.{stage}")).or_default().1 += ((process_cpu() - cpu).as_secs_f64() * 1e3) as usize;
             }
@@ -334,7 +383,7 @@ impl Drop for Stage {
 /// Adds `amount` (bytes, records) to `stage`'s count, shown as its calls.
 pub fn count(stage: &'static str, amount: usize) {
     if stages_on() {
-        let mut stages = held();
+        let mut stages = shard();
         stages.entry(stage.to_owned()).or_default().1 += amount;
     }
 }
@@ -357,7 +406,7 @@ pub fn count_named_args(stage: std::fmt::Arguments<'_>, amount: usize) {
     NAME.with_borrow_mut(|name| {
         name.clear();
         let _ = name.write_fmt(stage);
-        let mut stages = held();
+        let mut stages = shard();
         match stages.get_mut(name.as_str()) {
             Some(e) => e.1 += amount,
             None => {
@@ -369,7 +418,7 @@ pub fn count_named_args(stage: std::fmt::Arguments<'_>, amount: usize) {
 
 pub fn count_named(stage: String, amount: usize) {
     if stages_on() {
-        let mut stages = held();
+        let mut stages = shard();
         stages.entry(stage).or_default().1 += amount;
     }
 }
@@ -385,6 +434,105 @@ pub fn stages() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, BTreeMap<St
 /// and marked `copy (0353 step N)` beside it. Bytes and calls are always counted (two relaxed adds); the CPU a copy
 /// takes is timed only when stages are (`on`). A site joins the list at its first copy, so the profile's heading
 /// `copies (decision 0353)` names every site that copied in the run, and a site absent from it copied nothing.
+/// The kept facts a run writes (decision 0117's derived entries, a stage's gathers), a record a put: its relation, its
+/// rows in and packed, its bytes, and the tick counter's ticks of each part of packing it, with this thread's
+/// instructions and cycles where `RERAIL_KEPT_CLOCK=thread` asks (a system call a put, so never the default: the
+/// ticks are one register read). Collected while stages are (`on`); the profile's "Kept facts written" section reads
+/// them, by relation, with every content digest written under more than one name.
+pub mod kept_writes {
+    use std::sync::Mutex;
+
+    /// One put's record.
+    #[derive(Clone, Debug, Default)]
+    pub struct Write {
+        pub rel: String,
+        pub arity: u32,
+        /// The rows given, and the rows packed (distinct).
+        pub rows_in: u64,
+        pub rows: u64,
+        pub bytes: u64,
+        /// Ticks: the rows decoded (a source that decodes a row whole), the order checked and the ranges read, the
+        /// rows sorted and made distinct, the packing planned, the rows placed; and the put's whole, its file's
+        /// metadata and the rows' reads included.
+        pub ticks: [u64; 6],
+        /// This thread's instructions and cycles over the put (`RERAIL_KEPT_CLOCK=thread`); zero otherwise.
+        pub counts: [u64; 2],
+        /// The rows' digest (the content's, whatever the relation's name).
+        pub digest: u64,
+    }
+
+    static ALL: Mutex<Vec<Write>> = Mutex::new(Vec::new());
+
+    /// Whether puts are recorded: while stages are.
+    #[inline]
+    pub fn on() -> bool {
+        super::on()
+    }
+
+    /// Whether a put's thread counters are read (`RERAIL_KEPT_CLOCK=thread`): a system call a put.
+    pub fn thread_clock() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("RERAIL_KEPT_CLOCK").is_ok_and(|v| v == "thread"))
+    }
+
+    pub fn add(w: Write) {
+        ALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(w);
+    }
+
+    /// The puts recorded so far.
+    pub fn all() -> Vec<Write> {
+        ALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The tick counter (`profile::ticks`).
+    #[inline(always)]
+    pub fn ticks() -> u64 {
+        crate::code_rule_dsl::logic::profile::ticks()
+    }
+
+    /// The tick counter's ticks a second: arm64's counter's own frequency (`CNTFRQ_EL0`); x86-64's measured once,
+    /// against the clock over 10 ms.
+    pub fn ticks_per_second() -> f64 {
+        static RATE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        *RATE.get_or_init(rate)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn rate() -> f64 {
+        let f: u64;
+        // SAFETY: reads the counter's frequency.
+        unsafe { core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) f, options(nomem, nostack, preserves_flags)) };
+        f as f64
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    fn rate() -> f64 {
+        let (t0, k0) = (std::time::Instant::now(), ticks());
+        while t0.elapsed() < std::time::Duration::from_millis(10) {}
+        let (dt, dk) = (t0.elapsed().as_secs_f64(), ticks().wrapping_sub(k0));
+        if dk == 0 { 1.0 } else { dk as f64 / dt }
+    }
+
+    /// This thread's instructions and cycles retired so far: macOS's `thread_selfcounts`; elsewhere none. A system
+    /// call: read only where `thread_clock` asks.
+    pub fn thread_counts() -> [u64; 2] {
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn thread_selfcounts(kind: i32, buf: *mut u64, nbytes: usize) -> i32;
+            }
+            let mut b = [0u64; 2];
+            // SAFETY: kind 1 fills two u64s, this thread's instructions and cycles.
+            unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
+            b
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            [0, 0]
+        }
+    }
+}
+
 pub mod copies {
     use std::sync::Mutex;
 
@@ -1027,7 +1175,7 @@ pub mod work {
     pub fn start() {
         START.call_once(|| {
             rerail_context::work::enable();
-            let _ = std::thread::Builder::new().name("rerail-work-sampler".into()).spawn(sample);
+            let _ = rerail_accel::exec::service("rerail-work-sampler", None, sample);
         });
     }
 
@@ -1213,7 +1361,7 @@ pub mod work {
 
     #[cfg(all(test, any(target_vendor = "apple", target_os = "linux")))]
     mod tests {
-        /// The sampler charges a thread's CPU to the word it holds: a thread that spins 300 ms under one word is
+        /// The sampler charges a thread's CPU to the word it holds: a thread that spins 300 ms of its CPU under one word is
         /// charged most of it there, and one that sleeps as long under another is charged next to nothing; a job on
         /// the pool runs under its maker's word.
         #[test]
@@ -1223,10 +1371,27 @@ pub mod work {
             let quiet = super::super::heap::intern("work sampler test: sleeping");
             let spin = std::thread::spawn(move || {
                 super::set_part(super::SPAN, u64::from(span));
-                let t = std::time::Instant::now();
+                // Spun only once the sampler has looked at it (at most 3 s): where the clock lags (macOS), a thread's
+                // CPU is counted from the first look, which on a loaded machine came after most of the spin.
+                let me = super::mine().expect("words on");
+                let at = rerail_context::work::slots().iter().position(|s| std::ptr::eq(*s, me)).expect("this thread's slot");
+                let w = std::time::Instant::now();
+                while w.elapsed() < std::time::Duration::from_secs(3) && super::TABLE.lock().unwrap().get(at).is_none_or(|t| t.first.is_none()) {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                // 300 ms of its own CPU, not of the clock: at nice 19 on a loaded machine, 300 ms of wall gave it 129.
+                let t = crate::thread_cpu();
                 let mut x = 0u64;
-                while t.elapsed() < std::time::Duration::from_millis(300) {
+                while crate::thread_cpu().saturating_sub(t) < std::time::Duration::from_millis(300) {
                     x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+                }
+                // Alive, its word held, until the sampler has charged its CPU (at most 3 s): a thread's CPU since the
+                // sampler's last tick is lost when it ends, and at nice 19 on a loaded machine the ticks came late.
+                let w = std::time::Instant::now();
+                while w.elapsed() < std::time::Duration::from_secs(3)
+                    && super::rows().iter().filter(|r| r.span == "work sampler test: spinning").map(|r| r.cpu_ns).sum::<u64>() <= 200_000_000
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 x
             });

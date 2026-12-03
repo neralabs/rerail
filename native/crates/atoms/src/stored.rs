@@ -142,7 +142,7 @@ impl Stored {
                 Some((_, v)) => v.extend(bound).map_err(io)?,
                 None => {
                     let path = dir.join(&k.name);
-                    let v = checked(AtomsV::open(&path, bound).map_err(io)?, AtomsV::tag, k.tag, &path)?;
+                    let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io)?, AtomsV::tag, k.tag, &path)?;
                     let at = self.views.partition_point(|(_, w)| w.first() < v.first());
                     self.views.insert(at, (k.seq, v));
                 }
@@ -168,7 +168,7 @@ impl Stored {
                 Some((_, v)) => v.set_end(bound).map_err(io)?,
                 None => {
                     let path = dir.join(&r.name);
-                    let v = checked(AtomsV::open(&path, bound).map_err(io)?, AtomsV::tag, r.tag, &path)?;
+                    let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io)?, AtomsV::tag, r.tag, &path)?;
                     let at = self.views.partition_point(|(_, w)| w.first() < v.first());
                     self.views.insert(at, (r.seq, v));
                 }

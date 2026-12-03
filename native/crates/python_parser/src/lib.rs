@@ -284,7 +284,7 @@ impl Compiled {
 
     /// `src`'s tape in format 16 as tier 2 writes it, or why the grammar refuses the file.
     pub fn tape(&self, src: &str) -> Result<Tape, String> {
-        self.parser.image16(src.as_bytes(), lean::TERMINATORS, lang(), self.numbers(), false)
+        self.parser.image16(src.as_bytes(), lean::TERMINATORS, lang(), self.numbers(), rerail_tape_format::Format::from_env())
     }
 
     /// `src`'s tape, or `None` where the grammar refuses the file.
@@ -296,7 +296,7 @@ impl Compiled {
     pub fn interpreted(&self, src: &str) -> Result<Tape, String> {
         let run = self.program.block_programs[0].run(src.as_bytes());
         let nodes = rerail_compiler::stream::run(&self.program, src.as_bytes(), &run).map_err(|why| format!("{why:?}"))?;
-        rerail_compiler::stream::image16_by(&nodes, &self.program.readings.extras, &number, rerail_compiler::stream::Form16 { lang: lang(), terminators: lean::TERMINATORS, tag: TAG, z: false }, src.as_bytes())
+        rerail_compiler::stream::image16_by(&nodes, &self.program.readings.extras, &number, rerail_compiler::stream::Form16 { lang: lang(), terminators: lean::TERMINATORS, tag: TAG, format: rerail_tape_format::Format::from_env() }, src.as_bytes())
     }
 }
 

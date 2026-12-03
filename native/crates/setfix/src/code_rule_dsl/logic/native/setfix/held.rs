@@ -73,7 +73,8 @@ impl Held {
         drop(held);
         let empty = [i64::MAX, i64::MIN];
         let bounds = slot.iter().map(|s| match s { Some(s) => range[usize::from(*s)], None if n > 0 => [0, 0], None => empty }).collect();
-        let rows = rows.freeze(n);
+        // A kept relation's rows read in: sealed only under `RERAIL_SEAL=all` (decision 0622, amended).
+        let rows = crate::code_rule_dsl::facts::rows::frozen_in(rows, n);
         let ib = rows.in_block();
         let k_all = slot.len();
         let kept = OnceLock::new();
@@ -229,6 +230,35 @@ impl Source for Held {
         Some(out)
     }
     fn value(&self, row: usize, c: usize) -> i64 { self.slot[c].map_or(0, |s| self.at(row, s)) }
+    /// Its held columns' rows a chunk at a time where they lie (`Rows::for_rows_in`), at their slots; a column not
+    /// held reads 0.
+    fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        match columns.iter().map(|&c| self.slot[c].map(usize::from)).collect::<Option<Vec<usize>>>() {
+            Some(slots) => self.rows.for_rows_in(range, &slots, each),
+            None => {
+                let mut row = vec![0i64; columns.len()];
+                for r in range {
+                    for (v, &c) in row.iter_mut().zip(columns) {
+                        *v = self.value(r, c);
+                    }
+                    if !each(r, &row) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    /// Each held column's range read where it lies (`Rows::read_range`); a column not held, 0s.
+    fn columns_in(&self, range: std::ops::Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        let len = range.len();
+        for (k, &c) in columns.iter().enumerate() {
+            let o = &mut out[k * stride + at..k * stride + at + len];
+            match self.slot[c] {
+                Some(s) => self.rows.read_range(usize::from(s), range.start as u32, o),
+                None => o.fill(0),
+            }
+        }
+    }
     /// Its rows as one relation where every column is held, at its own place.
     fn in_block(&self) -> Option<InBlock> {
         self.slot.iter().enumerate().all(|(c, s)| *s == Some(c as u16)).then(|| self.ib.clone()).flatten()

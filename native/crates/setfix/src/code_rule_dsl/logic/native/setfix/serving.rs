@@ -39,9 +39,9 @@ pub(super) struct Seen {
 pub(super) struct Reads(BTreeMap<(String, usize, Vec<usize>), Seen>);
 
 /// The chunks that froze each relation (`build_at_freeze`), read or not, by its id (`frozen_id`). A record of its own,
-/// as small as a record can be: every stratum's close writes it, and a stratum's records are its chunk's with its
-/// layers' writes filed over them (`filed::Snapshot::with`), a copy of each record a layer wrote. Kept in `Reads`,
-/// keyed by name, its copies cost the all corpus 11 G cycles in the allocator and 4.6 s of CPU.
+/// as small as a record can be: every stratum's close writes it. Kept in `Reads`, keyed by name, before a stratum's
+/// records were layers (`filed::Snapshot::with` copied each record a layer wrote), its copies cost the all corpus 11 G
+/// cycles in the allocator and 4.6 s of CPU.
 #[derive(Clone, Default)]
 pub(super) struct Frozen(Vec<u32>);
 
@@ -65,18 +65,56 @@ fn frozen_id(name: &str, k: usize) -> usize {
     *ids.entry((name.to_owned(), k)).or_insert(next)
 }
 
+impl Seen {
+    /// `later`'s reads added (a later chunk's, or a later layer's).
+    fn add(&mut self, later: &Seen) {
+        self.probes += later.probes;
+        self.found += later.found;
+        self.tests += later.tests;
+        self.class += later.class;
+        self.rows += later.rows;
+        self.chunks += later.chunks;
+    }
+}
+
 impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Reads {
     fn absorb(&mut self, later: &Self) {
         for (key, s) in &later.0 {
-            let e = self.0.entry(key.clone()).or_default();
-            e.probes += s.probes;
-            e.found += s.found;
-            e.tests += s.tests;
-            e.class += s.class;
-            e.rows += s.rows;
-            e.chunks += s.chunks;
+            self.0.entry(key.clone()).or_default().add(s);
         }
     }
+}
+
+/// The read `key` over the layers filed when this chunk began (its own writes left out), summed as `absorb` would sum
+/// them, without a copy of any layer: `recorded` asks at every read's open.
+fn layered_read(key: &(String, usize, Vec<usize>)) -> Option<Seen> {
+    rerail_prof::code_rule_dsl::logic::profile::filed::read_parts(|base: &[&Reads], _own: Option<&Reads>| {
+        base.iter().filter_map(|l| l.0.get(key)).fold(None, |all: Option<Seen>, s| {
+            let mut all = all.unwrap_or_default();
+            all.add(s);
+            Some(all)
+        })
+    })
+}
+
+/// Each of `rels`' reads (by its name and width) over the layers filed when this chunk began, summed by key set:
+/// `f` of each relation's index in `rels`, its key set and its reads.
+fn layered_reads_of<'a>(rels: impl Iterator<Item = (usize, &'a str, usize)>) -> Vec<(usize, Vec<usize>, Seen)> {
+    let rels: Vec<(usize, &str, usize)> = rels.collect();
+    rerail_prof::code_rule_dsl::logic::profile::filed::read_parts(|base: &[&Reads], _own: Option<&Reads>| {
+        let mut out = Vec::new();
+        for &(i, name, k) in &rels {
+            let mut by: BTreeMap<&Vec<usize>, Seen> = BTreeMap::new();
+            for layer in base {
+                let from = (name.to_owned(), k, Vec::new());
+                for ((_, _, cols), seen) in layer.0.range(from..).take_while(|((n, kk, _), _)| n == name && *kk == k) {
+                    by.entry(cols).or_default().add(seen);
+                }
+            }
+            out.extend(by.into_iter().map(|(cols, seen)| (i, cols.clone(), seen)));
+        }
+        out
+    })
 }
 
 /// A key set as the record keys it: its columns sorted.
@@ -109,9 +147,7 @@ pub(super) fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64
 /// The read of `name` (`k` columns) by `cols` over the chunks filed when this one began, a chunk's average: `None` where
 /// none read it so.
 fn recorded(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
-    let key = (name.to_owned(), k, set_of(cols));
-    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| base.and_then(|b| b.0.get(&key).copied()))
-        .filter(|s| s.chunks > 0 && s.probes > 0)
+    layered_read(&(name.to_owned(), k, set_of(cols))).filter(|s| s.chunks > 0 && s.probes > 0)
 }
 
 /// Why a read's form was not built at its relation's freeze, as its reader makes it (P4): the earlier chunks' record
@@ -168,7 +204,7 @@ fn waves_unread() -> bool {
 pub(super) fn unread(rel: &InRel, cols: &[usize]) -> bool {
     waves_unread() && rel.name.get().is_some_and(|name| {
         let key = (name.clone(), rel.k, set_of(cols));
-        rerail_prof::code_rule_dsl::logic::profile::filed::read(|_base: Option<&Written>, own: Option<&Written>| own.is_some_and(|w| w.0.contains(&key)))
+        rerail_prof::code_rule_dsl::logic::profile::filed::read_parts(|_base: &[&Written], own: Option<&Written>| own.is_some_and(|w| w.0.contains(&key)))
     })
 }
 
@@ -259,21 +295,15 @@ pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
             r.0[id] = 1;
         }
     });
-    let counts: Vec<u32> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Frozen>, _own: Option<&Frozen>| {
-        frozen.iter().map(|&(_, _, id)| base.and_then(|b| b.0.get(id).copied()).unwrap_or(0)).collect()
+    let counts: Vec<u32> = rerail_prof::code_rule_dsl::logic::profile::filed::read_parts(|base: &[&Frozen], _own: Option<&Frozen>| {
+        frozen.iter().map(|&(_, _, id)| base.iter().filter_map(|b| b.0.get(id)).sum()).collect()
     });
-    let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| {
-        let Some(base) = base else { return Vec::new() };
-        let mut out = Vec::new();
-        for (&(rel, name, _), &of) in frozen.iter().zip(&counts) {
-            // Read in every chunk that froze it: else made at its first probe, where a chunk reads it.
-            let from = (name.clone(), rel.k, Vec::new());
-            for ((_, _, cols), _) in base.0.range(from..).take_while(|((n, k, _), _)| n == name && *k == rel.k).filter(|((_, _, cols), s)| s.probes > 0 && !cols.is_empty() && s.chunks >= of) {
-                out.push((rel, cols.clone()));
-            }
-        }
-        out
-    });
+    // Each read made in every chunk that froze its relation: else made at its first probe, where a chunk reads it.
+    let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = layered_reads_of(frozen.iter().enumerate().map(|(i, &(rel, name, _))| (i, name.as_str(), rel.k)))
+        .into_iter()
+        .filter(|(i, cols, s)| s.probes > 0 && !cols.is_empty() && s.chunks >= counts[*i])
+        .map(|(i, cols, _)| (frozen[i].0, cols))
+        .collect();
     static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
     if *SPIKE {
         for rel in rels {
@@ -312,27 +342,20 @@ pub(super) fn written(rels: &mut [Rel]) {
     if !planner_on() {
         return;
     }
-    let wanted: Vec<(usize, Vec<usize>, bool)> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| {
-        let Some(base) = base else { return Vec::new() };
-        let mut out = Vec::new();
-        for (i, rel) in rels.iter().enumerate().filter(|(_, r)| r.k > 0) {
-            let from = (rel.table.clone(), rel.k, Vec::new());
-            for ((name, k, cols), seen) in base.0.range(from..).take_while(|((n, k, _), _)| *n == rel.table && *k == rel.k) {
-                let _ = (name, k);
-                if seen.probes == 0 {
-                    continue;
-                }
-                // Its rows not written yet, a column's distinct values unknown: as many as the rows it held.
-                let distinct = cols.iter().map(|&c| rel.sketches.get(c).map(|s| s.ndv()).filter(|&d| d > 0).map_or(seen.rows as f64, |d| d as f64)).sum();
-                let lies = rel.idx.first().is_some_and(|ix| ix.answers(cols));
-                let (form, _) = access::cheapest(&read_of(*seen, cols.len(), distinct, lies, true));
-                if form.written_by_producer() {
-                    out.push((i, cols.clone(), form == Form::WaveHashOrder));
-                }
-            }
+    let mut wanted: Vec<(usize, Vec<usize>, bool)> = Vec::new();
+    for (i, cols, seen) in layered_reads_of(rels.iter().enumerate().filter(|(_, r)| r.k > 0).map(|(i, r)| (i, r.table.as_str(), r.k))) {
+        if seen.probes == 0 {
+            continue;
         }
-        out
-    });
+        let rel = &rels[i];
+        // Its rows not written yet, a column's distinct values unknown: as many as the rows it held.
+        let distinct = cols.iter().map(|&c| rel.sketches.get(c).map(|s| s.ndv()).filter(|&d| d > 0).map_or(seen.rows as f64, |d| d as f64)).sum();
+        let lies = rel.idx.first().is_some_and(|ix| ix.answers(&cols));
+        let (form, _) = access::cheapest(&read_of(seen, cols.len(), distinct, lies, true));
+        if form.written_by_producer() {
+            wanted.push((i, cols, form == Form::WaveHashOrder));
+        }
+    }
     for (i, cols, hashed) in wanted {
         count(if hashed { "an order led by its hash, its producer's" } else { "an order led by its columns, its producer's" });
         if waves_unread() {

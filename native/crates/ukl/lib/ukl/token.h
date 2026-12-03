@@ -46,7 +46,9 @@ UKL_INLINE void ukl_token_put(UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32
     } else if (t[4] == none && t[0] >= s && t[0] - s < 65536u && t[3] >= s && t[3] - s < 256u && t[1] < UKL_TOKEN_KINDS && t[2] < 16u) {
         w = t[1] | (t[2] << 4) | ((t[3] - s) << 8) | ((t[0] - s) << 16);
     } else {
-        uint32_t slot = ukl_atomic_add(&lx[UKL_LEX_LONGS], 1u);
+        // The pool is coherent (`UklLexPool`, volatile): OpenCL's C has no overload for it, so it is cast, as at the other
+        // atomics on it.
+        uint32_t slot = ukl_atomic_add((UKL_GLOBAL uint32_t*)&lx[UKL_LEX_LONGS], 1u);
         w = UKL_TOKEN_LONG | (slot << 4);
         if (slot < lx[UKL_LEX_LONG_ROOM]) {
             UKL_GLOBAL uint32_t* at = tokens + room + UKL_TOKEN_LONG_WORDS * slot;

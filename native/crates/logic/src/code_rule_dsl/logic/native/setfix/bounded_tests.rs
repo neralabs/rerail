@@ -70,7 +70,8 @@ fn a_bound_the_body_reads_or_the_wrong_side_lowers_as_before() {
 }
 
 /// The bounded step's value is the plain search's on 10⁴ values in 100 groups (ties, and groups with no value) and
-/// 10⁴ probes, each side of the bound, strict or not; a probe whose group has no value on its side has no row.
+/// 10⁴ probes, each side of the bound, strict or not, read at the ends of the group's ordered runs; a probe whose group
+/// has no value on its side has no row.
 #[test]
 fn the_bounded_step_finds_the_plain_searchs_value_for_every_probe() {
     let db = connection();
@@ -84,6 +85,9 @@ fn the_bounded_step_finds_the_plain_searchs_value_for_every_probe() {
         let name = format!("bnd_{step}");
         let body = format!("pos {} v0 v1 v2\n{step} {} v1 _ 1 v2 v3\nhead v0 v3", r("bnd_p"), r("bnd_t"));
         open(&db, &format!("name {name}\nrel {name} ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+        // Its group's values read in their order after the key (`index_then`), the extreme at a run's end: a fold of
+        // the group for each probe read rf_fn_seen's whole scope for each of 886,905 reads.
+        assert_eq!(extremes_at_ends(&db, &name).unwrap(), vec![vec![true]], "{step}: the extreme read at the runs' ends");
         run(&db, &name, 0).unwrap();
         close(&db, &name).unwrap();
         let hit = held(&db, &name).expect("the derived relation");

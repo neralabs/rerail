@@ -329,6 +329,63 @@ fn a_recursive_utility_inside_another_settles() {
     assert_eq!(program.roots(&tape).unwrap(), expected);
 }
 
+/// A walk's text slots that the tape has no rows for are decided in one pass over the file's text (`Micro::texts`,
+/// `text::scan::Batch`), where each made a pass of its own: a module that mentions a word in an identifier, a string or
+/// a comment (the data-layer triggers' shape, three slots of three kinds). Each slot's batched bits are its own pass's at
+/// the nodes of its kind, the clause finds W's roots, and the shared pass ran.
+#[test]
+fn a_walks_text_slots_are_decided_in_one_pass_over_the_file() {
+    let policy = r#"{
+        "format": "rerail.policy/v1", "id": "mentions", "revision": 1, "mode": "steer",
+        "description": "A module that mentions a word.", "scope": { "include": ["**/*"], "exclude": [] },
+        "clauses": [{
+            "id": "mentions",
+            "forbid": { "ast": {
+                "language": "python",
+                "rule": { "kind": "module", "has": { "stopBy": "end", "any": [
+                    { "kind": "identifier", "regex": "runtime_ref|CompiledStep" },
+                    { "kind": "string_content", "regex": "runtime_ref|CompiledStep|def\\ compile" },
+                    { "kind": "comment", "regex": "runtime_ref|CompiledStep|def\\ compile" }
+                ] } }
+            } },
+            "violation": { "anchor": "witness.span", "code": "MENTIONS", "message": "A mention." }
+        }]
+    }"#;
+    let compiled = crate::code_rule_dsl::rule_api::compile(policy, "json", CAPABILITIES).expect("the policy compiles");
+    let (_, grammar) = python_matchers(&compiled).next().expect("a Python clause");
+    let matcher = LoweredMatcher::lower(&match_tree(grammar).expect("the clause lowers")).expect("the tree compiles");
+    let sources = [
+        "x = runtime_refs + 1\n",
+        "def f():\n    \"\"\"Calls def compile later.\"\"\"\n    return 1\n",
+        "# CompiledStep is gone\ny = 2\n",
+        "z = 'nothing here'\n",
+    ];
+    let before = super::compile_micro::TEXTS_BATCHED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut found = Vec::new();
+    for source in sources {
+        let tape = python_tape(source);
+        for program in matcher.walked_programs() {
+            let Some(walk) = super::compile_micro::Micro::of(program).filter(|walk| walk.texts.len() > 1) else { continue };
+            let batched = walk.texts(program, &tape).expect("every slot decided");
+            for (slot, bits) in batched.iter().enumerate() {
+                let alone = walk.slot(program, slot, &tape).expect("the slot alone");
+                let kind = walk.texts[slot].1;
+                for node in (0..tape.transducer_len() as u32).filter(|&node| kind.is_none_or(|kind| tape.transducer_kind(node) == kind)) {
+                    let bit = |b: &Vector<u64>| b[node as usize / 64] >> (node % 64) & 1;
+                    assert_eq!(bit(bits), bit(&alone), "slot {slot} at node {node} of {source:?}");
+                }
+            }
+        }
+        let root = Root::doc(tape.clone());
+        let mut work = usize::MAX;
+        let expected = (0..tape.transducer_len() as u32).filter(|&n| grammar.match_root(node_at(&root, n), &mut work).ok().flatten().is_some()).collect::<BTreeSet<_>>();
+        assert_eq!(matcher.roots(&tape).unwrap(), expected, "{source:?}");
+        found.push(!expected.is_empty());
+    }
+    assert_eq!(found, [true, true, true, false], "a mention in an identifier, a docstring and a comment; none in the last");
+    assert!(super::compile_micro::TEXTS_BATCHED.load(std::sync::atomic::Ordering::Relaxed) > before, "the slots were decided in one pass");
+}
+
 /// The lowerings of t45's plan (decisions 0459, 0460), each a clause: a bare `$X` is the named-node test, not a
 /// pattern label; a clause that is one `inside … end` copies its label; the labels made inside an `all` that tests a
 /// neighbor (`inside` or `has`, by a field or not) start within the set of the nodes it holds at, a formula, not a
@@ -351,6 +408,12 @@ fn seeded_clauses() -> (crate::code_rule_dsl::CompiledCodeRuleDsl, TapeDoc) {
         clause(
             "fstring",
             r#"{"kind": "string", "has": {"kind": "string_start", "regex": "^[fF]", "stopBy": "neighbor"}, "not": {"has": {"kind": "interpolation", "stopBy": "neighbor"}}}"#,
+        ),
+        // A label of an `all` with no kind of its own that tests a neighbor (the dead-code program's
+        // `all[$X, not any[…], inside k by neighbor]`): it starts within the neighbor's set, not at every node.
+        clause(
+            "unpassed",
+            r#"{"not": {"all": [{"pattern": "$X"}, {"not": {"kind": "keyword_argument"}}, {"inside": {"kind": "argument_list", "stopBy": "neighbor"}}]}}"#,
         ),
     ];
     let policy = format!(
@@ -388,12 +451,13 @@ fn seeded_and_copied_labels_find_ws_roots() {
             "named" => assert_eq!(patterns, 0, "named: `$X` is a node test, not a pattern pass"),
             "in-function" => assert!(program.label_copy().is_some(), "in-function: its roots copy the descendant label"),
             "top" => assert!(within, "top: the `not has` label starts within the module's children"),
+            "unpassed" => assert!(within, "unpassed: the `all` label starts within the argument lists' children"),
             "named-function" | "function-name" | "lone" | "fstring" => {}
             other => panic!("an unexpected clause {other}"),
         }
         seen.insert(clause.to_owned());
     }
-    assert_eq!(seen.len(), 7);
+    assert_eq!(seen.len(), 8);
 }
 
 /// The same clauses on Metal: a label-domain pass starts only at the label's members, read from its row on the
@@ -770,6 +834,10 @@ fn a_clause_over_its_budget_goes_to_w_where_w_costs_less_and_runs_again_where_it
     };
     // A slack of 1: the budget is the prediction's floor (`MIN_PREDICTED`), which the large file's root walks outrun.
     let replan = WorkBudget::Replan { slack: 1, doublings: 0 };
+    // Each walk from every candidate of its domain (`RERAIL_ANCHORS=off`): anchored (decision 0365), a walk starts only
+    // where the clause can match, and none of these clauses' walks outran the floor. The replanning at an overrun is the
+    // same either way (`run_budgeted`).
+    let _unanchored = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ANCHORS", "off")]);
     let active = vec![vec![true; tapes.len()]];
     evaluation_costs::keep(true);
     let (mut checked, mut handed, mut overran) = (0, 0, 0);

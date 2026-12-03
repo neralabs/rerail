@@ -65,7 +65,13 @@ fn original_cpython_programs_use_private_projections_and_bounded_join_work() {
                 })
                 .collect();
             let reference = syntax::shaped(&e.store, docs, &syntax::Projection::core()).unwrap();
-            let actual = rows(&mut e, "SELECT * FROM call_target ORDER BY c0,c1");
+            let cells = reference.iter().find_map(|(_, s)| s.cells()).expect("the batch's cells");
+            let table = |rows: Value, out: &dyn Fn(i64) -> i64| {
+                let mut rows: Vec<Vec<i64>> = rows.as_array().unwrap().iter().map(|r| r.as_array().unwrap().iter().map(|v| out(v.as_i64().unwrap())).collect()).collect();
+                rows.sort();
+                rows
+            };
+            let actual = table(rows(&mut e, "SELECT * FROM call_target"), &|v| v);
             e.replace_sources(
                 reference
                     .into_iter()
@@ -74,9 +80,11 @@ fn original_cpython_programs_use_private_projections_and_bounded_join_work() {
             )
             .unwrap();
             e.run(program.into(), "python".into(), None).unwrap();
+            // The original batch's nodes are its cells, which leave it located (decision 0724 §9), as the sharded
+            // facts' do: `call_target`'s two columns are nodes.
             assert_eq!(
                 actual,
-                rows(&mut e, "SELECT * FROM call_target ORDER BY c0,c1"),
+                table(rows(&mut e, "SELECT * FROM call_target"), &|v| cells.located(v)),
                 "sharded facts must match the original batch"
             );
         }
@@ -364,7 +372,7 @@ fn corpus_sql_uses_the_shared_wave_kernel_for_min_lattices() {
     let root = dir.path().join("corpus");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("a.py"), "x=1\n").unwrap();
-    let program = ".decl seed(k:number,v:number)\nseed(1,3). seed(1,8).\n.decl smallest(k:number,v:min<>) widen 10\nsmallest(k,v) :- seed(k,v).\n.output smallest\n";
+    let program = ".decl seed(k:number,v:number)\nseed(1,3). seed(1,8).\n.decl smallest(k:number,v:min<>) cross_file widen 10\nsmallest(k,v) :- seed(k,v).\n.output smallest\n";
     let result = super::super::super::tools::logic(
         &[program.into()],
         &root,
@@ -397,7 +405,7 @@ fn both_sql_entry_points_share_custom_lattices_and_logical_zero_arity_outputs() 
     // The test's run holds the lattice it declares; the executor's run joins it (decision 0442).
     let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     native::declare("shared_sql_test_bits", Arc::new(Bits));
-    let program = ".lattice shared_sql_test_bits<number> { Lub -> @shared_sql_test_bits }\n.decl seed(k:number,v:number)\nseed(1,3). seed(1,8).\n.decl smallest(k:number,v:min<>) widen 10\nsmallest(k,v) :- seed(k,v).\n.decl largest(k:number,v:max<>) widen 10\nlargest(k,v) :- seed(k,v).\n.decl best(v:min<>) widen 10\nbest(v) :- seed(_,v).\n.decl permission(k:number,v:shared_sql_test_bits<>) widen 3\n.decl bit(k:number,v:number)\nbit(1,1). bit(1,2).\npermission(k,v) :- bit(k,v).\n.decl flag()\nflag() :- seed(1,3).\n.decl total(n:number)\ntotal(n) :- n = count : {seed(_,_)}.\n.output smallest,largest,best,permission,flag,total\n";
+    let program = ".lattice shared_sql_test_bits<number> { Lub -> @shared_sql_test_bits }\n.decl seed(k:number,v:number)\nseed(1,3). seed(1,8).\n.decl smallest(k:number,v:min<>) cross_file widen 10\nsmallest(k,v) :- seed(k,v).\n.decl largest(k:number,v:max<>) cross_file widen 10\nlargest(k,v) :- seed(k,v).\n.decl best(v:min<>) cross_file widen 10\nbest(v) :- seed(_,v).\n.decl permission(k:number,v:shared_sql_test_bits<>) cross_file widen 3\n.decl bit(k:number,v:number)\nbit(1,1). bit(1,2).\npermission(k,v) :- bit(k,v).\n.decl flag()\nflag() :- seed(1,3).\n.decl total(n:number)\ntotal(n) :- n = count : {seed(_,_)}.\n.output smallest,largest,best,permission,flag,total\n";
     let (_d, mut e) = executor();
     e.run(program.into(), "python".into(), None).unwrap();
     assert_eq!(rows(&mut e, "SELECT * FROM permission"), json!([[1, 3]]));

@@ -96,7 +96,7 @@ Asked why the device caches relations at all, the user set the rule (2026-11-19)
    A verdict made where a reader reads it needs the symbol's name and the test's automaton in blocks, so step 2 is
    built in this order (2026-11-19):
    - **2a.** The run's pending atoms in atoms blocks (`rerail_blocks::atoms`, the stored chain's format), a chain
-     of anonymous blocks each twice the last. `Interner`'s `buf`, `ends`, `hashes` and `table` go. A block wholly
+     of anonymous blocks each twice the last (each four times the last from 2026-12-02: decision 0749's amendment). `Interner`'s `buf`, `ends`, `hashes` and `table` go. A block wholly
      stored is dropped; its atoms are read in the store's chain.
    - **2b.** A family of reads over the atoms chain, written once in CLIF: an id's bytes, for the Rust host, the
      JIT and the kernels.

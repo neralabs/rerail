@@ -1078,9 +1078,16 @@ fn register_first(t: &str) -> bool {
         let groups: Vec<&str> = e.strip_prefix('[').and_then(|x| x.strip_suffix(']')).map_or(Vec::new(), |x| x.split("][").collect());
         groups.len() >= 2 && groups.iter().all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')) && groups.last().is_some_and(|g| g.bytes().all(|c| c.is_ascii_digit()))
     };
+    // A register of a place through a raw pointer (`(*(x as *mut R<n>))[0]`, `raw_registers`' form).
+    let raw = |e: &str| {
+        e.starts_with("(*(")
+            && closing(e, 0).is_some_and(|c| {
+                e[..c].contains(" as *mut R<") && e[c + 1..].strip_prefix('[').and_then(|x| x.strip_suffix(']')).is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+            })
+    };
     if t.starts_with("(*") {
         let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
-        return top_args(list).iter().all(|e| nested(e));
+        return top_args(list).iter().all(|e| nested(e) || raw(e));
     }
     if !name.is_empty() && !name.starts_with('v') && (rest.starts_with('[') || rest.starts_with('.')) {
         let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];

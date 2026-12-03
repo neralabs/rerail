@@ -310,3 +310,5 @@ pub fn c_tape(source: &Source) -> Result<Tape, Error> {
 mod tests;
 #[cfg(test)]
 mod aux_index_tests;
+#[cfg(test)]
+mod tape_reads_tests;

@@ -31,14 +31,14 @@ engine_test_doc(d) :- doc(d, p, _),
 
 // A module declared out of line (`mod x;`) under a test attribute: its file, and its folder's files, are test code.
 // Its file lies beside its parent's (lib.rs, main.rs, mod.rs: in their folder; a.rs: in a/).
-engine_test_doc(d) :- doc(d, p, _), test_mod_path(f), (p = cat(f, ".rs") ; prefix(cat(f, "/"), p)).
+engine_test_doc(d) :- doc(d, p, _), test_mod_path(_, f), (p = cat(f, ".rs") ; prefix(cat(f, "/"), p)).
 // Its declaration read in its parent's document, which the row names (decision 0729); the paths, names a stage makes
 // before the program, read by every document's rules (0727: the cross part reads no document's facts).
 .decl test_mod_decl(d: doc, f: symbol)
 test_mod_decl(d, cat(b, cat("/", x))) :- engine_test_item(m), kind(m, "mod_item"), !field(m, "body", _), field(m, "name", i),
     text(i, x), docof(m, d), mod_base(d, b).
-.decl test_mod_path(f: symbol) staged  // the path of a test module's file, without `.rs`: "src/heap_watch"
-test_mod_path(f) :- test_mod_decl(_, f).
+.decl test_mod_path(d: doc, f: symbol) staged  // the path of a test module's file, without `.rs`: "src/heap_watch", by its parent's document (RR326)
+test_mod_path(d, f) :- test_mod_decl(d, f).
 .decl mod_base(d: number, b: symbol)  // the folder a document's out-of-line modules lie in
 mod_base(d, @dir(p)) :- doc(d, p, _), (suffix("/lib.rs", p) ; suffix("/main.rs", p) ; suffix("/mod.rs", p)).
 mod_base(d, substr(p, 0, strlen(p) - 3)) :- doc(d, p, _), suffix(".rs", p), !suffix("/lib.rs", p), !suffix("/main.rs", p),
@@ -72,8 +72,8 @@ mark_line(d, l, re) :- engine_mark(re), kind(k, "line_comment"), match(re, k), d
 .decl marked_by(at: node, re: symbol)
 marked_by(at, re) :- engine_mark(re), docof(at, d), node_line_number(at, l), mark_line(d, l, re).
 marked_by(at, re) :- engine_mark(re), docof(at, d), node_line_number(at, l), mark_line(d, m, re), l = m + 1.
-// The marks a rule asks for: each rule that reads marked_by states its pattern here.
-.decl engine_mark(re: symbol)
+// The marks a rule asks for: each rule that reads marked_by states its pattern in its own file (decision 0263).
+.decl engine_mark(re: symbol) extensible
 
 .decl method_call(c: node, x: symbol, at: node)
 method_call(c, x, i) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "field_expression"), field(f, "field", i),

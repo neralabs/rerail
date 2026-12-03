@@ -323,7 +323,7 @@
             let k = (0..placed.len()).find(|&k| bodies[k].rel(bodies[k].head()) == reader).unwrap();
             let i = (0..bodies[k].len()).find(|&l| read_at(&prog, placed.rule(k), l) == read).unwrap();
             let defs: Vec<RuleId> = (0..placed.len()).filter(|&d| bodies[d].rel(bodies[d].head()) == read).map(|d| placed.id(d)).collect();
-            let (cv, made) = inline::copies(&prog, &[(placed.id(k), i)], &defs).unwrap();
+            let (cv, made) = inline::copies(&prog, &[(placed.id(k), i)], &defs, &inline::below(&prog)).unwrap();
             let copies: Vec<Body<'_>> = made[0].iter().map(|&id| Body::of(&cv, cv.rule(id).unwrap())).collect();
             key_lost(&bodies[k], i, &copies)
         };

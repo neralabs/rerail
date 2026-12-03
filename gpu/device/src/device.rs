@@ -527,6 +527,16 @@ impl QueueRoot {
 pub trait Watch: Send + Sync {
     /// Work enqueued now reads (`write` false) or writes `buffer`'s memory, `what` the kernel or operation.
     fn reaches(&self, buffer: &Buffer, write: bool, what: &'static str);
+    /// What the work writes of the memory `[lo, hi)` (host addresses), each range as (address, length): what a device
+    /// keeping its own copy of a buffer writes back at the work's end (decision 0751). None: all of it.
+    fn written(&self, lo: usize, hi: usize) -> Option<Vec<(usize, usize)>> {
+        let _ = (lo, hi);
+        None
+    }
+    /// What memory holds the address `addr`: a report's words (`RERAIL_OPENCL_CHECK_WRITES`).
+    fn describe(&self, addr: usize) -> String {
+        format!("{addr:#x}")
+    }
 }
 
 /// Launches, copies and fills, in order, each buffer they reach seen by the queue's watch (`ComputeQueue::watched`).
@@ -558,7 +568,11 @@ impl ComputeQueue {
 
     /// A queue whose every reach of a buffer `watch` sees first.
     pub fn watched(root: &QueueRoot, watch: std::sync::Arc<dyn Watch>) -> Self {
-        ComputeQueue { watch: Some(watch), ..ComputeQueue::new(root) }
+        let q = ComputeQueue::new(root);
+        if let QueueKind::OpenCl(c) = &q.kind {
+            c.set_watch(watch.clone());
+        }
+        ComputeQueue { watch: Some(watch), ..q }
     }
 
     fn sees(&self, buffer: &Buffer, write: bool, what: &'static str) {
@@ -1037,8 +1051,7 @@ enum ReservedKind {
     /// The host's pages, wrapped over the bytes mapped: every wrap made (the last the one the kernels use now), then
     /// the pages, unmapped after the wraps are dropped (field order).
     Wrapped(std::sync::Mutex<Vec<(Buffer, usize)>>, Device, std::sync::Arc<HostPages>),
-    /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map; an OpenCL
-    /// device's whose wraps are buffers of their own.
+    /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map.
     Fixed(usize),
 }
 
@@ -1173,12 +1186,11 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
             let buffer = Buffer::from(Whole::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? }));
             Ok(Reserved { buffer, kind: ReservedKind::Host(pages, std::sync::atomic::AtomicUsize::new(mapped)) })
         }
-        // OpenCL whose kernels follow the host's addresses (`ClDevice::host_addresses`: a wrap is the host's pages
-        // at their own address, so a larger one is the same mapping): the host's pages wrapped, each `map` a larger
-        // wrap. Elsewhere a wrap is an OpenCL buffer of its own, a second image of the pages, which a launch reaching
-        // the first cannot also bind (`Buffer::one_mapping`): a fixed allocation of its first bytes.
-        Device::OpenCl(d) if d.host_addresses() => wrapped(),
-        Device::OpenCl(_) => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
+        // OpenCL: the host's pages wrapped, each `map` a larger wrap (decision 0731). Where kernels follow the host's
+        // addresses (`ClDevice::host_addresses`) a wrap is the pages at their own address, so a larger one is the same
+        // mapping. Elsewhere a wrap is an OpenCL buffer of its own, as macOS 15's Metal's is: a launch binds the last
+        // (`Reserved::buffer`; a program's kit is bound again, `Binds::rewrap`), never two of them.
+        Device::OpenCl(_) => wrapped(),
         // A discrete CUDA device's memory, which the host cannot map: a fixed allocation of its first bytes.
         #[cfg(not(target_os = "macos"))]
         Device::Native(_) => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
@@ -1194,8 +1206,8 @@ impl Reserved {
         }
     }
 
-    /// Whether `map` can grow it: not an allocation of its first bytes (`Fixed`: a backend with no reservation, as
-    /// OpenCL's). A caller whose room must grow then sizes its first bytes for what it will reach.
+    /// Whether `map` can grow it: not an allocation of its first bytes (`Fixed`: a discrete CUDA device's memory). A
+    /// caller whose room must grow then sizes its first bytes for what it will reach.
     pub fn grows(&self) -> bool {
         !matches!(self.kind, ReservedKind::Fixed(_))
     }

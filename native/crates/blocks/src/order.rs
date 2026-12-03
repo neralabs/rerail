@@ -266,4 +266,23 @@ mod tests {
             }
         }
     }
+    /// A span longer than `PRINTED_SPAN_MOST` (an order whose lead holds one value for most of its rows) is bisected, not
+    /// read print by print, and finds what a scan finds: each key's span, present or absent, printed on both columns.
+    #[test]
+    fn a_long_span_is_bisected_to_a_scans_span() {
+        // Rows (1, j / 3) for 18,000 rows: one lead, a span of nearly the whole order; then (2, 0).
+        let mut rows: Vec<[i64; 2]> = (0..18_000i64).map(|j| [1, j / 3]).collect();
+        rows.push([2, 0]);
+        let n = rows.len();
+        assert!(n > PRINTED_SPAN_MOST);
+        let fences: Vec<i64> = rows.iter().step_by(FENCE).map(|r| r[0]).collect();
+        let both: Vec<u8> = rows.iter().map(|r| print_vals(r.iter().copied())).collect();
+        let held = &rows;
+        let cmp = |key: &[i64]| { let key = key.to_vec(); move |i: usize, m: usize| held[i][..m].cmp(&key[..m]) };
+        let span = |key: &[i64]| (rows.partition_point(|r| r[..key.len()] < *key), rows.partition_point(|r| r[..key.len()] <= *key));
+        for key in [[1, 0], [1, 1], [1, 2999], [1, 5999], [1, 6000], [1, -1], [2, 0], [0, 0]] {
+            let (got, want) = (find(n, &fences, &both, 2, &key, cmp(&key)), span(&key));
+            if want.0 == want.1 { assert_eq!(got.0, got.1, "key {key:?} (absent)") } else { assert_eq!(got, want, "key {key:?}") }
+        }
+    }
 }

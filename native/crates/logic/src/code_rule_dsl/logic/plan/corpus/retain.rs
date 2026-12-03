@@ -3716,6 +3716,30 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
             self.memo.store(memo, Relaxed);
         }
     }
+    /// `GranuleRows::columns_into`'s walk over the ids' runs of consecutive rows (an owner's rows lie together,
+    /// `picked_ids`), each read by `Source::for_rows_in`.
+    fn decodes_whole(&self) -> bool {
+        true
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        let (n, cols): (usize, Vec<usize>) = (self.n(), (0..self.width).collect());
+        assert_eq!(out.len(), n * self.width, "a value a row and column");
+        // The ids read once, a range of their column (`Part::read_range`), not each twice by `get`.
+        let mut idv = vec![0i64; n];
+        self.ids.read_range(0, self.lo, &mut idv);
+        let id = |j: usize| idv[j] as usize;
+        let mut j = 0;
+        while j < n {
+            let (first, mut e) = (id(j), j + 1);
+            while e < n && id(e) == first + (e - j) {
+                e += 1;
+            }
+            // The run's rows into their columns (`Source::columns_in`: where they lie, a column a range, for a
+            // source of rows; a walk of its rows for a view).
+            self.source.columns_in(first..first + (e - j), &cols, out, n, j);
+            j = e;
+        }
+    }
 }
 
 /// A derived relation lent to the keep (decision 0401 F6): its rows as one relation in its block, its dead bits and
@@ -3920,6 +3944,22 @@ impl rerail_blocks::packed::RowsIn for GranuleRows {
             self.memos[k].store(memo, Relaxed);
         }
         x
+    }
+    /// Its runs walked once each (`Source::for_rows_in`: a view of the tape walks the documents a range holds, each
+    /// row's node found once for all its columns), where a value read alone searches the runs, then its document,
+    /// then its node: 6,000 to 11,000 instructions a row of a file's input on its put (idc_db28n on all, m3).
+    fn decodes_whole(&self) -> bool {
+        true
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        let (n, cols): (usize, Vec<usize>) = (self.n, (0..self.width).collect());
+        assert_eq!(out.len(), n * self.width, "a value a row and column");
+        // Each run into the columns (`Source::columns_in`: a relation's rows a column range at a time where they
+        // lie; a view's walked once for every column).
+        for (&(w, at, m), &start) in self.runs.iter().zip(&self.starts) {
+            let (at, start) = (at as usize, start as usize);
+            self.sources[w as usize].columns_in(at..at + m as usize, &cols, out, n, start);
+        }
     }
 }
 

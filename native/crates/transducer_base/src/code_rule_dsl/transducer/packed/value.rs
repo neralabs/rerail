@@ -736,6 +736,75 @@ pub struct ByteNfa {
     pub(super) start: u32,
     pub(super) anchored_start: u32,
     pub states: Vec<NfaState>,
+    /// The literals every match starts with, where the pattern has a finite set of them (`Required::of`): a text with
+    /// none of them matches nowhere, found by one multi-literal scan, not a step of the states per byte.
+    pub(super) required: Option<Required>,
+}
+
+/// The literals one of which starts every match of a pattern (`regex_syntax`'s prefix extraction, a finite set), and
+/// their searcher. A module's text tested by `(?:\bimport_module|\bload_python_module|…)\(…` ran the states over every
+/// byte of every module: 659 + 421 samples of `add_state` and `is_match` in the dead-code program's matcher wave.
+#[derive(Clone, Debug)]
+pub struct Required {
+    literals: Vec<Vec<u8>>,
+    /// The literals are the pattern's every match (`regex_syntax`'s exact literals: no look, class or repeat around
+    /// them), so a text that holds one matches, with no run of the states: a module tested for whether it mentions a
+    /// word (`execute|query|…`, the data-layer programs' tests) held one in most modules, and ran the states over the
+    /// whole text for each.
+    exact: bool,
+    searcher: aho_corasick::AhoCorasick,
+}
+
+impl PartialEq for Required {
+    fn eq(&self, other: &Self) -> bool {
+        self.literals == other.literals
+    }
+}
+impl Eq for Required {}
+
+impl Required {
+    /// The fewest literals worth a scan: at most this many, each at least `LEAST` bytes (a shorter one is everywhere).
+    const MOST: usize = 64;
+    const LEAST: usize = 3;
+
+    /// `source`'s prefix literals, read with the syntax `thompson::NFA::new` reads (its defaults), where every match
+    /// starts with one of a finite set of them, none shorter than `LEAST`; for a pattern that can start anywhere only.
+    /// One anchored at the text's start ends its states at their first mismatch (`is_match_with_work`), so its scan
+    /// would cost more than it saves; its work stays the states' alone, as the device counts it.
+    fn of(source: &str) -> Option<Self> {
+        use regex_syntax::hir::literal::{ExtractKind, Extractor};
+        let hir = regex_syntax::parse(source).ok()?;
+        if hir.properties().look_set_prefix().contains(regex_syntax::hir::Look::Start) {
+            return None;
+        }
+        let mut extractor = Extractor::new();
+        extractor.kind(ExtractKind::Prefix);
+        let seq = extractor.extract(&hir);
+        let literals: Vec<Vec<u8>> = seq.literals()?.iter().map(|literal| literal.as_bytes().to_vec()).collect();
+        if literals.is_empty() || literals.len() > Self::MOST || literals.iter().any(|literal| literal.len() < Self::LEAST) {
+            return None;
+        }
+        // The extractor reads a look (`\b`, `$`) as the empty string, so calls `\bclass\b`'s literal exact: a pattern
+        // with a look is not.
+        let exact = seq.is_exact() && hir.properties().look_set().is_empty();
+        // A module's whole text goes through it: a DFA, a table step a byte, where the literals are few enough for its
+        // table (the builder's own choice is an NFA's states a byte).
+        let bytes: usize = literals.iter().map(Vec::len).sum();
+        let searcher = aho_corasick::AhoCorasick::builder()
+            .kind((bytes <= Self::DFA_BYTES).then_some(aho_corasick::AhoCorasickKind::DFA))
+            .build(&literals)
+            .ok()?;
+        Some(Required { literals, exact, searcher })
+    }
+
+    /// The most literal bytes the searcher is a DFA for: its states are about the literals' bytes, each a row of the
+    /// byte classes, a few megabytes of table at most.
+    const DFA_BYTES: usize = 4096;
+
+    /// Whether `bytes` hold one of the literals: a match can start nowhere else.
+    fn found_in(&self, bytes: &[u8]) -> bool {
+        self.searcher.is_match(bytes)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -825,6 +894,7 @@ impl ByteNfa {
             start: nfa.start_unanchored().as_usize() as u32,
             anchored_start: nfa.start_anchored().as_usize() as u32,
             states,
+            required: Required::of(source),
         })
     }
 
@@ -1008,6 +1078,21 @@ impl ByteNfa {
         work: &mut usize,
         look: &LookMatcher,
     ) -> Result<bool, Error> {
+        // No literal every match starts with: no match. The scan is charged a step per 64 bytes it reads.
+        if let Some(required) = &self.required {
+            let scan = 1 + bytes.len() / 64;
+            if *work + scan > super::MAX_STEPS_PER_PATH {
+                *work = super::MAX_STEPS_PER_PATH + 1;
+                return Err(Error::WorkLimit);
+            }
+            *work += scan;
+            if !required.found_in(bytes) {
+                return Ok(false);
+            }
+            if required.exact {
+                return Ok(true);
+            }
+        }
         let (mut current, mut next, mut pending) = (rerail_blocks::vector::Vector::new(), rerail_blocks::vector::Vector::new(), rerail_blocks::vector::Vector::new());
         let mut seen = vec![0_u32; self.states.len()];
         let generation = 1;
@@ -1100,6 +1185,45 @@ impl ByteNfa {
 pub mod tests {
     use super::*;
     use regex::Regex;
+
+    /// A pattern that can start anywhere and whose every match starts with one of a few literals is answered by a scan
+    /// for them where the text holds none (`Required`): the dead-code program's dynamic import test read every byte of
+    /// every module through the states. The answers are the regex crate's; a long text without the literals costs a
+    /// step per 64 bytes, not a step of the states per byte. An anchored pattern has no scan.
+    #[test]
+    fn a_text_without_the_literals_every_match_starts_with_is_rejected_by_one_scan() {
+        let pattern = r#"(?P<ENTRY>(?:\bimport_module|\bload_python_module|\bimportlib\.import_module)\(\s*['\"](?P<module>[^'\"]+)['\"]\s*\)\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*))"#;
+        let nfa = ByteNfa::compile(pattern).unwrap();
+        assert!(nfa.required.is_some(), "its literals: {:?}", nfa.required);
+        let long = "def f(x):\n    return x + 1\n".repeat(400);
+        for text in [long.as_str(), "m = importlib.import_module('a.b').c", "x = load_python_module(\"pkg\").attr", "import_module('a')", "ximport_module('a').b", ""] {
+            let (found, _) = nfa.test_work_count(text.as_bytes());
+            assert_eq!(found, Ok(Regex::new(pattern).unwrap().is_match(text)), "{text:.40}");
+        }
+        let (_, cost) = nfa.test_work_count(long.as_bytes());
+        assert_eq!(cost, 1 + long.len() / 64, "one scan");
+        assert!(ByteNfa::compile("^import_module").unwrap().required.is_none(), "anchored: no scan");
+    }
+
+    /// A pattern that is its literals (a word list, `execute|query|load_with_includes`) is answered by the scan alone,
+    /// found or not: a long text that holds one costs the scan, not a step of the states per byte. One whose literals
+    /// only start its matches (`\bexecute`, `execute\s*\(`) still runs the states where one is found. The answers are the
+    /// regex crate's.
+    #[test]
+    fn a_pattern_that_is_its_literals_is_answered_by_the_scan() {
+        let long = "def f(x):\n    return x + 1\n".repeat(400);
+        let hit = format!("{long}    db.execute(q)\n");
+        for (pattern, exact) in [("execute|execute_async|query|load_with_includes", true), ("compile", true), (r"\bexecute", false), (r"execute\s*\(", false), (r"execute\(", true)] {
+            let nfa = ByteNfa::compile(pattern).unwrap();
+            assert_eq!(nfa.required.as_ref().map(|required| required.exact), Some(exact), "{pattern}");
+            for text in [long.as_str(), hit.as_str(), "execute", "executes", "xexecute(", ""] {
+                let (found, _) = nfa.test_work_count(text.as_bytes());
+                assert_eq!(found, Ok(Regex::new(pattern).unwrap().is_match(text)), "{pattern} on {text:.40}");
+            }
+            let (_, cost) = nfa.test_work_count(hit.as_bytes());
+            assert_eq!(cost == 1 + hit.len() / 64, exact, "{pattern}: the scan alone where exact ({cost})");
+        }
+    }
 
     #[test]
     fn regex_values_charge_the_inherited_budget_before_acceptance_or_rejection() {

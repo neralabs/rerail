@@ -167,7 +167,7 @@ pub const PROGRAMS: [u64; 8] = [
     0xa217d4ee58f9b65d, // cache
     0xf5eacc95332c3188, // drop
     0x4dcf57fc694226d6, // semi
-    0x54983e11a4b9429a, // k0
+    0x9d348faa1c2296d5, // k0
     0x93a3f01d1ef20b83, // intern
     0x1f3810e4ab93321f, // trace
     0xf37a9e03ca0641c5, // square
@@ -212,7 +212,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("replace_rows_replace_items", semi_replace_rows_replace_items::replace_rows_replace_items_w16 as Kernel),
             ("replace_rows_replace", semi_replace_rows_replace::replace_rows_replace_w16 as Kernel),
         ],
-        0x54983e11a4b9429a => vec![
+        0x9d348faa1c2296d5 => vec![
             ("delta_batch_in", k0_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", k0_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("docs_of_docs_of_items", k0_docs_of_docs_of_items::docs_of_docs_of_items_w16 as Kernel),

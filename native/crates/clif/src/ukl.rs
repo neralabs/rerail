@@ -152,12 +152,12 @@ pub fn translate_view_reads(funcs: &[(u32, ir::Function, &str)], prefix: &str) -
         let pass = format!("t,a0,tt,v,zc,ll,la,cd{args}");
         writeln!(
             each,
-            "{outer}{{\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ({ret},tt,v,zc,{prefix}f16z_{n}({pass}))\n return {prefix}f16_{n}({pass});\n}}"
+            "{outer}{{\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ({ret},tt,v,zc,{prefix}f16z_{n}({pass}))\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return {prefix}f17_{n}({pass});\n return {prefix}f16_{n}({pass});\n}}"
         )
         .unwrap();
     }
     head.push_str(&once);
-    for format in ["f16", "f16z"] {
+    for format in ["f16", "f16z", "f17"] {
         writeln!(head, "#define CLIF_F(name) {prefix}{format}_##name\n#define CLIF_V(name) {prefix}{format}_##name\n#include <ukl/body/view_reads.h>").unwrap();
     }
     head.push_str(&each);

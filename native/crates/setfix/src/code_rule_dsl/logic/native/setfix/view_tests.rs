@@ -130,3 +130,216 @@ fn the_memory_profile_asks_no_view_its_length() {
     let rel = InRel::over_source(Arc::new(Unasked), vec![b'i', b'i']);
     assert_eq!(rows_held(&rel), 0, "a view holds no rows of the run's");
 }
+
+/// A join class reads a source made on lookup (a tree axis) through the source, as the walk does: its rows are named
+/// by how they were made (`within`'s by an outer node from 1 << 31), not by places in its block, and asking a
+/// solvable axis for its block solves the batch: a block is read only where a read made it (`in_block_made`). Read as its block, a class's probe of `within` by its outer node
+/// read id 2,147,500,458 of a 320,999-row solve and panicked.
+#[test]
+fn a_class_reads_a_source_made_on_lookup_through_the_source() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            panic!("a class asked a source made on lookup its order")
+        }
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("a class asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            panic!("a class asked a source made on lookup for its block")
+        }
+        fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            None
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    let v = rel.view.as_ref().expect("a view over the source");
+    assert!(super::class_site::reads_through_source(v), "its rows read through the source");
+}
+
+/// A first step's scan read for each binding reads that binding's rows: a view's chunk read for one binding (`read`,
+/// held by its first place) is not read again for the next, whose rows start at place 0 too. Read again, `child` and
+/// `field` gave the first binding's row for each of 2,234 bindings.
+#[test]
+fn a_scan_for_each_binding_reads_each_bindings_rows() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Rows;
+    impl Source for Rows {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::every(1), &|r, c| self.value(r as usize, c))
+        }
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into()]
+        }
+        fn len(&self) -> usize {
+            100
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            row as i64 * 10 + column as i64
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Rows), vec![b'i']);
+    let v = rel.view.as_ref().expect("a view over the source");
+    let read = super::class_site::scan_reads_each_binding(v, &[vec![3], vec![7], vec![2, 9]]);
+    assert_eq!(read, vec![vec![30], vec![70], vec![20, 90]], "each binding's rows");
+}
+
+/// A class's probe of a source made on lookup (a tree axis) by a key at a time grows no index in a block, however
+/// many keys it asks: the index is of every row, which the axis makes by solving its whole batch, and its length is
+/// not asked (13.7 s of the class-reads workload's 100 s of joins were axes solved for a class).
+#[test]
+fn a_probe_of_a_source_made_on_lookup_grows_no_index() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            panic!("a probe asked a source made on lookup its order")
+        }
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("a probe asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            panic!("a probe asked a source made on lookup for its block")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert!(!super::class_site::grows_a_block(&rel, 64), "no index grown");
+}
+
+/// Naming where the device reads a whole view over a source made on lookup (`device_read`, which a class's plan asks
+/// of every atom to know whether its part reads a view in place) makes none of its rows: a solvable axis answers from
+/// what it is (`whole_in_block`), and the reader of the block makes them. Asked through `in_block_whole`, the plans of
+/// the class-reads workload solved 10.7 s of axes no class read.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn naming_a_views_device_read_makes_no_rows_of_a_source_made_on_lookup() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            panic!("naming a device read asked a source made on lookup its order")
+        }
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("naming a device read asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn whole_in_block(&self) -> bool {
+            true
+        }
+        fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            panic!("naming a device read made a source's rows")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert_eq!(super::device_read(&rel, &[], true, super::STAGE_KEYS), super::DeviceRead::Block, "read in its block, once made");
+}
+
+/// Asking whether the device can read an axis by keys (`device_readable`, which a class's plan asks of a witness's
+/// atoms) chooses nothing: the stage that reads it chooses the batch's solve (`device_reads`, `complete_rows`). Chosen
+/// by the question, every later lookup of `within` by its node read the whole solve: 6.1 s of `del_conditional`'s
+/// class probes, where the walk read 0.2 s.
+#[test]
+fn asking_whether_the_device_reads_an_axis_chooses_no_solve() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            panic!("the question asked a source made on lookup its order")
+        }
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("the question asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn can_complete_rows(&self) -> bool {
+            true
+        }
+        fn complete_rows(&self) -> bool {
+            panic!("the question chose the axis's solve")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert_eq!(super::device_readable(&rel, 1, false), Ok(()), "readable by keys, once solved");
+}

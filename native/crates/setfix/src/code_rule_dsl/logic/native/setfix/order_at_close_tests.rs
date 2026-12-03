@@ -394,6 +394,154 @@ fn a_led_runs_ties_alone_are_put_in_order() {
     }) }
 }
 
+/// A writer whose head leads with its scan's node's document (`head d n x :- in(n, x), docof(n, d)`, the corpus's
+/// `_rr_dk` heads), its reader probing it by `(d, n)`, takes its scan's run as cut where the node passes to a document
+/// of a lower key (`document_starts`): each document's nodes are one range of cells, here located ones, a document's
+/// key above each node's place, so the keys rise with the nodes and the run is not cut. The document does not fall in
+/// the run, so it is a planned run in its reader's order `(d, n, x)`: the relation keeps that order, and no row is put
+/// in order or compared with the last. Before, its plan derived `(n, x)` alone, and pass 1 stored it so, off its
+/// reader's order. By the walk and by the class.
+#[test]
+fn a_heads_document_of_its_scans_node_cuts_its_runs_by_document() {
+    use rerail_blocks::located::Located;
+    for class in [false, true] { with_join_classes(class, || {
+        let db = connection();
+        // Three documents' nodes, 500 each, in one run in order on the node; a node's value falls as its place rises.
+        let flat: Vec<i64> = [3i64, 5, 9].iter().flat_map(|&d| (0..500u32).flat_map(move |p| [Located::of(d, p * 2).0, 1000 - i64::from(p)])).collect();
+        let n = flat.len() / 2;
+        let input = InRel::from_flat_in_order(flat.into_iter().collect(), n, b"ii".to_vec(), &[0, 1]);
+        assert_eq!(input.runs().len(), 1, "one recorded run over the three documents");
+        adopt(&db, "by_doc_in", input);
+        let name = if class { "by_doc_c" } else { "by_doc_w" };
+        let rule = hex(&format!("pos r:{} v0 v1\ndocof v2 v0\nhead v2 v0 v1", hex("by_doc_in")));
+        let reader = hex("pos d0 v0 v1 v2\npos c0 v0 v1 v3\nhead v0 v1");
+        open(&db, &format!("name {name}\nrel {name} iii empty\nrel {name}_r ii empty\nnowrite\nseed 0 {rule}\njoin 1 0 {reader}")).unwrap();
+        let (before, compared) = (runs::ordered_here(), ROWS_COMPARED.with(std::cell::Cell::get));
+        run(&db, name, 0).unwrap();
+        let first = component(&db, name).unwrap().lock().unwrap().store.read().unwrap().rels[0].first_order().to_vec();
+        assert_eq!(first, [0, 1, 2], "{name}: its reader's order kept");
+        close(&db, name).unwrap();
+        let ordered = runs::ordered_here() - before;
+        let compared = ROWS_COMPARED.with(std::cell::Cell::get) - compared;
+        assert_eq!((ordered, compared), (0, 0), "{name}: rows put in order, and compared with the last");
+        let rel = held(&db, name).expect("the head");
+        let got: Vec<[i64; 3]> = (0..rel.len()).map(|i| { let r = rel.at(i); [r.at(0), r.at(1), r.at(2)] }).collect();
+        let want: Vec<[i64; 3]> = [3i64, 5, 9].iter().flat_map(|&d| (0..500u32).map(move |p| [d, Located::of(d, p * 2).0, 1000 - i64::from(p)])).collect();
+        assert_eq!(got, want, "{name}: each node's row, its document first, in order");
+        let m = rel.len() as u32;
+        let known: u32 = rel.sorted.within(&[0, 1, 2], 0, m).iter().map(|(a, b)| b - a).sum();
+        assert_eq!(known, m, "{name}: the order recorded over every row");
+    }) }
+}
+
+/// A run in order on a node column is cut where its node passes to a document whose key is below the last's
+/// (`document_starts`): a document's nodes are one range of cells (`Cells::range`); located nodes' documents are their
+/// keys, which rise with them, so a run of them is not cut. A value of no document is a run's alone.
+#[test]
+fn a_runs_rows_are_cut_where_their_documents_key_falls() {
+    use rerail_blocks::located::Located;
+    let located: Vec<i64> = vec![-5, -1, Located::of(2, 0).0, Located::of(2, 7).0, Located::of(4, 1).0, Located::of(7, 3).0];
+    assert_eq!(document_starts(None, 0, located.len() as u32, &|id| located[id as usize]), vec![0], "keys rising with the nodes");
+    // Based cells: documents keyed 7, 3 and 9 over cells 0..10, 10..20 and 20..30.
+    struct Docs;
+    impl crate::code_rule_dsl::facts::vtab::Cells for Docs {
+        fn document(&self, cell: i64) -> Option<i64> {
+            [(0, 7), (10, 3), (20, 9)].iter().find(|&&(lo, _)| (lo..lo + 10).contains(&cell)).map(|&(_, d)| d)
+        }
+        fn range(&self, doc: i64) -> Option<[i64; 2]> {
+            [(0, 7), (10, 3), (20, 9)].iter().find(|&&(_, d)| d == doc).map(|&(lo, _)| [lo, lo + 10])
+        }
+        fn located(&self, cell: i64) -> i64 {
+            cell
+        }
+        fn cell_of(&self, v: i64) -> i64 {
+            v
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        fn node_view(&self, _: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
+            None
+        }
+    }
+    let based: Vec<i64> = vec![1, 5, 9, 12, 13, 25, 40, 41];
+    assert_eq!(document_starts(Some(&Docs), 0, based.len() as u32, &|id| based[id as usize]), vec![0, 3, 6, 7],
+               "cut at 3's first row (below 7), not at 9's; 40 and 41 in no document, each a run");
+    assert_eq!(document_starts(Some(&Docs), 4, 6, &|id| based[id as usize]), vec![4], "a range of the run: 3 then 9");
+}
+
+/// Pass 1 (`plan_orders`) prices a led run's ties as a sort of its rows: the settle's ties pass costs as much a row as
+/// a whole sort. A relation whose writer's rows arrive led by column 0 alone (`pos in v0 _ v1`, the head `(v0, v1)`)
+/// and whose reader probes it by column 1 keeps the readers' order `[1, 0]`: leading with column 0 would save its
+/// writer no sort, only turn it into its ties' (before, priced at a row each, it took `[0, 1]`, and every reader
+/// of the corpus's 309 relations so moved read them off the order it asked for). Its rows are the input's, recorded
+/// in that order over every row.
+#[test]
+fn a_lead_that_leaves_ties_does_not_move_a_relation_off_its_readers_order() {
+    let db = connection();
+    let flat: Vec<i64> = (0..2000i64).flat_map(|i| [i / 10, i % 10, (i * 7919) % 500]).collect();
+    adopt(&db, "readers_in", InRel::from_flat_in_order(flat.into_iter().collect(), 2000, b"iii".to_vec(), &[0, 1, 2]));
+    let writer = format!("pos r:{} v0 _ v1\nhead v0 v1", hex("readers_in"));
+    let reader = "pos d0 v0 v1\npos c0 v2 v1\nhead v0 v2";
+    let mut spec = super::spec::ComponentSpec::parse(&format!("name readers_kept\nrel readers_kept ii empty\nrel readers_kept_r ii empty\nnowrite\nseed 0 {}\njoin 1 0 {}", hex(&writer), hex(reader))).unwrap();
+    // The writer's rows as its plan estimates them (the run's planner gives each rule its steps' rows).
+    for line in &mut spec.lines {
+        if let super::spec::Line::Seed { est, .. } = line {
+            *est = super::spec::Est(Vector::from(&[2000.0, 2000.0][..]));
+        }
+    }
+    open_spec(&db, &spec.encode()).unwrap();
+    run(&db, "readers_kept", 0).unwrap();
+    let first = component(&db, "readers_kept").unwrap().lock().unwrap().store.read().unwrap().rels[0].first_order().to_vec();
+    assert_eq!(first, [1, 0], "the readers' order kept");
+    close(&db, "readers_kept").unwrap();
+    let rel = held(&db, "readers_kept").expect("the relation");
+    let mut want: Vec<[i64; 2]> = (0..2000i64).map(|i| [i / 10, (i * 7919) % 500]).collect();
+    want.sort_unstable_by_key(|&[a, b]| (b, a));
+    want.dedup();
+    assert_eq!(live(&rel), want, "its rows, in the readers' order");
+    let n = rel.len() as u32;
+    let known: u32 = rel.sorted.within(&[1, 0], 0, n).iter().map(|(a, b)| b - a).sum();
+    assert_eq!(known, n, "that order recorded over every row");
+}
+
+/// A class whose head makes a text (`str_concat`: its rows held until their texts are interned, `MadeHead`) over an
+/// input recorded in five runs: each run's rows a planned run of the head's, started where its rows start as the held
+/// rows are offered. Before, each run was started before any row was offered (all at the head's first row), and the
+/// five runs' rows were taken as one run in order: rows said sorted that were not (`Sorted::note`, the document
+/// rules' `rr_dk` probes, a scan of `dc_key` making node texts). The head's rows lie in order, recorded so.
+#[test]
+fn a_made_heads_held_rows_start_their_planned_runs_in_place() {
+    with_join_classes(true, || {
+        let db = connection();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let syms = symbols(&db).unwrap();
+        // Five runs, each in order, each starting below the last one's end (`Rel::push` records a run so).
+        let mut r = Rel::new("x", b"is", &[0, 1]);
+        for run in 0..5i64 {
+            for i in 0..40i64 {
+                let a = (4 - run) * 100 + i;
+                let s = syms.write().unwrap().id(&format!("n{}", a % 7));
+                r.push(&[a, s]);
+            }
+        }
+        let input = InRel::moved(r);
+        assert_eq!(input.runs().len(), 5, "the input recorded in five runs");
+        adopt(&db, "made_in", Arc::new(input));
+        let rule = hex(&format!("pos r:{} v0 v1\nfunc str_concat v2 v1 x:{}\nhead v0 v2", hex("made_in"), hex("_x")));
+        open(&db, &format!("name made_head\nrel made_head is empty\nnowrite\nseed 0 {rule}")).unwrap();
+        run(&db, "made_head", 0).unwrap();
+        let ran: Vec<u64> = class_runs(&db, "made_head").unwrap().iter().copied().collect();
+        assert!(ran.iter().any(|&n| n > 0), "the rule ran by its class: {ran:?}");
+        close(&db, "made_head").unwrap();
+        let rel = held(&db, "made_head").expect("the head");
+        let m = rel.len() as u32;
+        assert_eq!(m, 200, "a row a input row");
+        let firsts: Vec<i64> = (0..rel.len()).map(|i| rel.at(i).at(0)).collect();
+        assert!(firsts.is_sorted(), "its rows in order: {firsts:?}");
+        let known: u32 = rel.sorted.within(&[0, 1], 0, m).iter().map(|(a, b)| b - a).sum();
+        assert_eq!(known, m, "the order recorded over every row");
+    });
+}
+
 /// A native result (a Rust form's rows, `retain_flat`, `retain_cells`, `retain`) is sorted whole and its repeats
 /// dropped as it is held: its order is recorded over every row, and it is held by its name (AD-014). Before, it was
 /// recorded in none, and each reader's plan took its rows as in no order.

@@ -37,6 +37,8 @@ fn ancestry() -> Program {
         lattices: Vec::new(),
         lattice_operations: BTreeMap::new(),
         column_types: BTreeMap::new(),
+        // `child`'s nodes, which leave each chunk located.
+        node_columns: BTreeMap::from([("anc".into(), vec![0, 1]), ("root".into(), vec![0])]),
     }
 }
 fn none(_: &[Document]) -> StoreResult<Option<PackedDemand>> {
@@ -132,6 +134,7 @@ fn steps_read_the_chunks_demand_batch() {
         lattices: Vec::new(),
         lattice_operations: BTreeMap::new(),
         column_types: BTreeMap::new(),
+        node_columns: BTreeMap::new(),
     };
     let mut batches = 0;
     let mut demand = |_: &[Document]| {
@@ -165,6 +168,7 @@ fn a_program_reading_py_families_records_them_once() {
         lattices: Vec::new(),
         lattice_operations: BTreeMap::new(),
         column_types: BTreeMap::new(),
+        node_columns: BTreeMap::new(),
     };
     let backing = Backing::default();
     for (round, changed) in [(0, 1), (1, 0)] {

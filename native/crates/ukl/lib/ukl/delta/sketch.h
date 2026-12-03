@@ -6,6 +6,9 @@
 #include <ukl/delta/op.h>
 #include <ukl/reads/relation.h>
 #include <ukl/group.h>
+// The relation writer's rows (`rel_own`) and the state's reads (`state_get`).
+#include <ukl/delta/relw.h>
+#include <ukl/delta/trace.h>
 
 #define SK_NO_VALUE (-1ll)
 #define SK_PAST 0xFFFFFFFFFFFFFFFFull

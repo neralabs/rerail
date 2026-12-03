@@ -11,6 +11,14 @@ rerail-blocks = { path = "../blocks" }
 # The thread's CPU clock.
 libc = "0.2.189"
 
+[features]
+# The tests' feature set, in every crate it builds (`check_dev_features`).
+test-hooks = ["rerail-blocks/test-hooks", "rerail-join-classes/test-hooks"]
+
 [[bin]]
 name = "class-lab"
 path = "src/main.rs"
+
+[dev-dependencies]
+# Its own test build turns on its test hooks, as the engine's does (`test-hooks`).
+rerail-class-lab = { path = ".", features = ["test-hooks"] }

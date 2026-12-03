@@ -406,6 +406,12 @@ fn overlapping_readers_child() {
         overlap: bool,
     }
     impl Source for Observed {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            // A run a row: its values are read only as a scan counts them.
+            let mut l = rerail_blocks::order::Laid::no_rows();
+            (0..4).for_each(|_| l.push(1, rerail_blocks::order::Order::every(1)));
+            l
+        }
         fn columns(&self) -> Vec<String> {
             vec!["v".into()]
         }
@@ -552,6 +558,9 @@ fn released_successors_child() {
         wait: bool,
     }
     impl Source for Gate {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::one(1, rerail_blocks::order::Order::every(1))
+        }
         fn columns(&self) -> Vec<String> {
             vec!["v".into()]
         }

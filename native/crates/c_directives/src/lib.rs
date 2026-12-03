@@ -93,24 +93,21 @@ fn table(kinds: usize, own: usize, fields: usize, extras: &[u16]) -> rerail_tape
 const TAG: u8 = rerail_c_pp::tape::TAG;
 const TERMINATORS: rerail_tape_format::newlines::Terminators = rerail_c_pp::tape::LINE_ENDS;
 
-/// A format 16 tape (16z is never asked for here).
-fn written(w: rerail_tape_format::f16::Written) -> Option<Tape16> {
-    match w {
-        rerail_tape_format::f16::Written::F16(t) => Some(t),
-        rerail_tape_format::f16::Written::F16Z(_) => None,
-    }
+/// The format the grammar's tapes are written in: the run's (`RERAIL_TAPE`), the preprocessor tape's.
+fn format() -> rerail_tape_format::Format {
+    rerail_tape_format::Format::from_env()
 }
 
-/// A compiled grammar's tape: format 16, with each block's presence.
-pub type Tape16 = rerail_tape_format::f16::Tape16;
+/// A compiled grammar's tape, in the run's format, with each block's presence.
+pub type Tape = rerail_tape_format::f16::Written;
 
-/// A tape read in place through format 16's reads (`f16::F16`): each node's key (its code's kind and field, `kind |
-/// field << KIND_BITS`), span and subtree.
-pub struct Nodes<'a>(rerail_tape_format::f16::F16<'a>);
+/// A tape read in place through its format's reads (`tape::AnyTape`): each node's key (its code's kind and field,
+/// `kind | field << KIND_BITS`), span and subtree.
+pub struct Nodes<'a>(rerail_tape_format::tape::AnyTape<'a>);
 
 /// Where two tapes of one table differ: their first node of another key, span or subtree, or else their bytes'
 /// first difference (the line index, the presence). For a test's message.
-pub fn difference(a: &Tape16, b: &Tape16, lang: &rerail_tape_format::f16::Lang) -> String {
+pub fn difference(a: &Tape, b: &Tape, lang: &rerail_tape_format::f16::Lang) -> String {
     let (Ok(x), Ok(y)) = (Nodes::of(a, lang), Nodes::of(b, lang)) else { return "a tape that does not read".into() };
     let node = |v: &Nodes<'_>, i: usize| (i < v.len()).then(|| (v.key(i), v.start(i), v.end(i), v.size(i)));
     if let Some(i) = (0..x.len().max(y.len())).find(|&i| node(&x, i) != node(&y, i)) {
@@ -122,7 +119,7 @@ pub fn difference(a: &Tape16, b: &Tape16, lang: &rerail_tape_format::f16::Lang) 
 }
 
 impl<'a> Nodes<'a> {
-    pub fn of(t: &'a Tape16, lang: &'a rerail_tape_format::f16::Lang) -> Result<Self, String> {
+    pub fn of(t: &'a Tape, lang: &'a rerail_tape_format::f16::Lang) -> Result<Self, String> {
         Ok(Nodes(t.reader(lang)?))
     }
     pub fn len(&self) -> usize {
@@ -172,7 +169,7 @@ pub fn interpreted_read(src: &[u8]) -> Option<Read> {
     let (program, lang) = LOWERED.get_or_init(|| lower_kinds(GRAMMAR, KINDS, FIELDS, SEED).map(|l| { let lang = table(KINDS.len(), l.4, FIELDS.len(), &l.0.readings.extras); (l.0, lang) })).as_ref().ok()?;
     let run = program.block_programs[0].run(src);
     let nodes = rerail_compiler::stream::run(program, src, &run).ok()?;
-    let tape = written(rerail_compiler::stream::image16(&nodes, &program.readings.extras, lang, TERMINATORS, TAG, src).ok()?)?;
+    let tape = rerail_compiler::stream::image16(&nodes, &program.readings.extras, lang, TERMINATORS, TAG, format(), src).ok()?;
     read(&Nodes::of(&tape, lang).ok()?).ok()
 }
 
@@ -256,14 +253,13 @@ impl Compiled {
         self.numbers.get_or_init(|| self.parser.tier2.numbers(self.lang()))
     }
 
-    /// `src`'s tape in format 16 as tier 2 writes it, or why the grammar refuses the file.
-    pub fn tape(&self, src: &[u8]) -> Result<Tape16, String> {
-        let w = self.parser.image16(src, TERMINATORS, self.lang(), self.numbers(), false)?;
-        written(w).ok_or_else(|| "a 16z tape where format 16 was asked for".into())
+    /// `src`'s tape in the run's format as tier 2 writes it, or why the grammar refuses the file.
+    pub fn tape(&self, src: &[u8]) -> Result<Tape, String> {
+        self.parser.image16(src, TERMINATORS, self.lang(), self.numbers(), format())
     }
 
     /// `src`'s tape, or `None` where the grammar refuses the file.
-    pub fn image(&self, src: &[u8]) -> Option<Tape16> {
+    pub fn image(&self, src: &[u8]) -> Option<Tape> {
         self.tape(src).ok()
     }
 
@@ -284,10 +280,10 @@ impl Compiled {
     }
 
     /// `src`'s tape by the interpreter: its tier 1 and its tier 2, the program's meaning (`stream::image16`).
-    pub fn interpreter_image(&self, src: &[u8]) -> Option<Tape16> {
+    pub fn interpreter_image(&self, src: &[u8]) -> Option<Tape> {
         let run = self.program.block_programs[0].run(src);
         let nodes = rerail_compiler::stream::run(&self.program, src, &run).ok()?;
-        written(rerail_compiler::stream::image16(&nodes, &self.program.readings.extras, self.lang(), TERMINATORS, TAG, src).ok()?)
+        rerail_compiler::stream::image16(&nodes, &self.program.readings.extras, self.lang(), TERMINATORS, TAG, format(), src).ok()
     }
 
     /// The same for each of `files`, tier 1 on Metal and tier 2 over its buffers; `None` for a
@@ -300,12 +296,12 @@ impl Compiled {
     /// Each of `files`' tapes, tier 1 on Metal and tier 2 over its buffers (`tier2_on::image16_on`); `None` for a
     /// file refused; the device's error where it cannot run the batch.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    pub fn metal_images(&self, files: &[&[u8]]) -> Result<Vec<Option<Tape16>>, rerail_compiler::Error> {
+    pub fn metal_images(&self, files: &[&[u8]]) -> Result<Vec<Option<Tape>>, rerail_compiler::Error> {
         use rerail_metal_programs::block_program::serial::{Segments, run_resident};
         let numbers = self.numbers();
         let batch: Vec<_> = files.iter().map(|f| rerail_compiler::block::BatchFile { bytes: f, program: 0 }).collect();
         match run_resident(&[&self.native], &batch, Segments { blocks: 29, warm: 1 }) {
-            Ok((_, run)) => Ok((0..files.len()).map(|i| rerail_cpu_stream::tier2_on::image16_on(&self.parser, &run, i, TERMINATORS, self.lang(), numbers, false).ok().and_then(written)).collect()),
+            Ok((_, run)) => Ok((0..files.len()).map(|i| rerail_cpu_stream::tier2_on::image16_on(&self.parser, &run, i, TERMINATORS, self.lang(), numbers, format()).ok()).collect()),
             Err(rerail_compiler::Error::BackendCapacity) if files.len() > 1 => {
                 let (a, b) = files.split_at(files.len() / 2);
                 let mut out = self.metal_images(a)?;

@@ -196,10 +196,10 @@ pub fn from_tape(doc: &TapeDoc, lines: Arc<LineTable>, source: Arc<crate::code_r
         typedefs: Default::default(),
         bindings: Default::default(),
     };
-    for (id, parent) in (0..n as u32).zip(doc.transducer_parents()) {
+    doc.transducer_each_parent(|_, parent| f.parent.push(parent.unwrap_or(NONE)));
+    for id in 0..n as u32 {
         let node = doc.node(id);
         f.kind.push(kind_sym(&node.kind()));
-        f.parent.push(parent.unwrap_or(NONE));
         let span = doc.transducer_span(id);
         f.start.push(span.start as u32);
         f.end.push(span.end as u32);

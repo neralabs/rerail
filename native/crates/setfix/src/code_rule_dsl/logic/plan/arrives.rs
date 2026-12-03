@@ -13,6 +13,9 @@ pub enum Runs {
     PerWave,
     /// A run a part of what it read (a writer reading several runs, or several writers' rows).
     Many,
+    /// Each run of the first atom's rows cut where its leading column's node passes to a document whose key is below
+    /// the last's (`of_join_documents`), so that the node's document is one value in a run, or rises with the node.
+    Documents,
 }
 
 /// The order rows arrive in: on `cols` in turn (ascending, ties allowed; one column at least: there is no value for
@@ -49,14 +52,16 @@ impl Arrives {
     }
 
     /// Whether each run's rows lie in order on `want` (its columns in turn): `want`'s columns are the order's leading
-    /// ones, each fixed column anywhere, and each column a function of others (`deps`) anywhere after those.
+    /// ones, each fixed column anywhere, and each column a function of others (`deps`) anywhere after those. A fixed
+    /// column in the order is passed over: one value in a run, it orders nothing.
     pub fn holds(&self, want: &[usize]) -> bool {
+        let cols: Vec<usize> = self.cols.iter().copied().filter(|c| !self.fixed.contains(c)).collect();
         let mut at = 0;
         for (i, c) in want.iter().enumerate() {
             if self.fixed.contains(c) {
                 continue;
             }
-            if self.cols.get(at) == Some(c) {
+            if cols.get(at) == Some(c) {
                 at += 1;
                 continue;
             }
@@ -92,6 +97,33 @@ impl Arrives {
 /// `None`: the head's rows carry no order (no head, or none of its columns in the order's lead).
 pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
                regroup: &mut dyn FnMut(usize) -> Option<usize>) -> Option<Arrives> {
+    of_join_in(spec, pre, skip, input, regroup, false)
+}
+
+/// `of_join` where each run of the first atom's rows is cut where the node its leading column holds passes to a document
+/// whose key is below the last's (`Runs::Documents`): a document's nodes are one range of cells (`Cells::range`,
+/// decision 0724 §9), so a run in order on a node holds each document's rows back to back, and in each run so cut the
+/// node's document does not fall. Taken as fixed, it is in order wherever it stands: first, as it does not fall; after
+/// the node (the order's first column), as one value for each node. That node's document (`docof(n, d)`, the item or
+/// the view's atom, binding it or testing a slot bound before against it). `None` where no column of
+/// the head is fixed so (the runs as they are give the same order, in fewer runs), or a keyed batch puts the bindings
+/// in order (a batch may hold several documents' rows).
+pub fn of_join_documents(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
+                         regroup: &mut dyn FnMut(usize) -> Option<usize>) -> Option<Arrives> {
+    // No document of a node to fix: nothing to find.
+    let docof = |item: &JoinItem| match item {
+        JoinItem::DocOf { .. } => true,
+        JoinItem::Atom { src: Source::Input(key), .. } => key.sql == "docof" || key.sql.ends_with(".docof"),
+        _ => false,
+    };
+    if !spec.items.iter().any(docof) {
+        return None;
+    }
+    of_join_in(spec, pre, skip, input, regroup, true)
+}
+
+fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
+              regroup: &mut dyn FnMut(usize) -> Option<usize>, documents: bool) -> Option<Arrives> {
     use std::collections::{HashMap, HashSet};
     let mut bound: HashSet<usize> = pre.iter().copied().collect();
     let fixed_slots: HashSet<usize> = pre.iter().copied().collect();
@@ -114,6 +146,10 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
     // extend the order.
     let mut closed = false;
     let mut head: Option<&Vec<HeadTok>> = None;
+    // `documents`: the slot the first atom's leading column binds (its runs cut by its node's document), and the
+    // slots fixed as that node's document.
+    let mut lead: Option<usize> = None;
+    let mut of_lead: HashSet<usize> = HashSet::new();
     for (at, item) in spec.items.iter().enumerate() {
         if Some(at) == skip {
             continue;
@@ -123,12 +159,34 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
             _ => None,
         };
         if let Some(s) = regroup(at) {
+            if documents {
+                return None;
+            }
             let s = root(&same, s);
             let kept = if runs.is_none_or(|r| r == Runs::One) { std::mem::take(&mut order) } else { Vec::new() };
             order = std::iter::once(s).chain(kept.into_iter().filter(|&x| x != s)).collect();
             runs = Some(Runs::Many);
         }
         let open = !closed && free.iter().all(|s| order.contains(s));
+        // The document of the node the first atom's runs are cut by: one value in a run, bound so or tested equal to it.
+        let lead_doc = |n: &Tok, d: &Tok| match (lead, n, d) {
+            (Some(l), Tok::Slot(n), Tok::Slot(d)) if root(&same, *n) == l => Some(root(&same, *d)),
+            _ => None,
+        };
+        let docof_atom = match item {
+            JoinItem::Atom { neg: false, src: Source::Input(key), args } if key.sql == "docof" || key.sql.ends_with(".docof") => match args.as_slice() {
+                [Arg::Tok(n), Arg::Tok(d)] => lead_doc(n, d),
+                _ => None,
+            },
+            JoinItem::DocOf { out, n } => lead_doc(n, out),
+            _ => None,
+        };
+        if let Some(d) = docof_atom {
+            fixed_slots.insert(d);
+            of_lead.insert(d);
+            bound.insert(d);
+            continue;
+        }
         match item {
             JoinItem::Atom { neg: false, src, args } => {
                 let keyed: Vec<usize> = args.iter().enumerate().filter(|(_, a)| match a {
@@ -143,6 +201,11 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
                 let arrives = input(at, src, &keyed);
                 if runs.is_none() {
                     runs = Some(arrives.as_ref().map_or(Runs::Many, |a| a.runs));
+                    if documents && let Some(&c) = arrives.as_ref().and_then(|a| a.cols.first()) && !keyed.contains(&c)
+                        && let Some(Arg::Tok(Tok::Slot(s))) = args.get(c)
+                    {
+                        lead = Some(root(&same, *s));
+                    }
                 }
                 if open && let Some(a) = &arrives {
                     for &c in &a.cols {
@@ -259,6 +322,10 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
         }
     }
     let cols = carried(&order, at_head);
+    if documents {
+        let by_lead = head.iter().any(|t| matches!(t, HeadTok::Tok(Tok::Slot(s)) if of_lead.contains(&root(&same, *s))));
+        return (by_lead && !cols.is_empty()).then(|| Arrives { cols, runs: Runs::Documents, fixed, deps });
+    }
     (!cols.is_empty()).then(|| Arrives { cols, runs: runs.unwrap_or(Runs::One), fixed, deps })
 }
 
@@ -400,6 +467,37 @@ mod tests {
         let a = of_join(&spec, &[0, 1], Some(0), &mut |at, _, keyed| { keys.push((at, keyed.to_vec())); Arrives::on(&[1]) }, &mut |_| None).unwrap();
         assert_eq!(keys, vec![(1, vec![0])]);
         assert_eq!((a.cols, a.fixed), (vec![2], vec![0, 1]));
+    }
+
+    /// A scan's runs cut where its leading column's node passes to another document (`of_join_documents`): that node's
+    /// document is one value in a run, fixed, so a head `(d, n)` of `docof(n, d)` lies in order in each run, whether
+    /// `docof` is the item or the view's atom. Not where the head holds no such document, its node does not lead the
+    /// scan's order, or a keyed batch puts the bindings in order (a batch may span documents).
+    #[test]
+    fn a_scans_runs_cut_by_document_fix_its_leading_nodes_document() {
+        use crate::code_rule_dsl::logic::native::setfix::spec::hex;
+        let scan = |at: usize, _: &Source, _: &[usize]| (at == 0).then(|| Arrives::on(&[0, 1])).flatten();
+        let item = JoinSpec::parse("pos d0 v0 v1\ndocof v2 v0\nhead v2 v0 v1").expect("a join's text");
+        let lying = of_join(&item, &[], None, &mut scan.clone(), &mut |_| None).expect("its order as its runs lie");
+        assert!(lying.cols == vec![1, 2] && !lying.holds(&[0, 1, 2]), "as its runs lie, (n, x), the document after the node: {lying:?}");
+        let a = of_join_documents(&item, &[], None, &mut scan.clone(), &mut |_| None).expect("cut by document");
+        assert_eq!((&a.cols, &a.fixed, a.runs), (&vec![1, 2], &vec![0], Runs::Documents));
+        assert!(a.holds(&[0, 1, 2]), "in order on (d, n, x) in each run");
+        let view = JoinSpec::parse(&format!("pos d0 v0 v1\npos t:x:{}:{}:ii v0 v2\nhead v2 v0 v1", hex("docof"), hex("n, d"))).expect("a join's text");
+        assert!(of_join_documents(&view, &[], None, &mut scan.clone(), &mut |_| None).is_some_and(|a| a.fixed == vec![0] && a.holds(&[0, 1, 2])), "the view's atom");
+        // `module_names(d, m, n) :- raw_module_name(w, d, n), docof(w, d), …`: the scan's `d` tested against `w`'s document.
+        let tested = JoinSpec::parse("pos d0 v0 v1 v2\ndocof v1 v0\nhead v1 v0 v2").expect("a join's text");
+        let scan3 = |at: usize, _: &Source, _: &[usize]| (at == 0).then(|| Arrives::on(&[0, 1, 2])).flatten();
+        assert!(!of_join(&tested, &[], None, &mut scan3.clone(), &mut |_| None).unwrap().holds(&[0, 1, 2]));
+        assert!(of_join_documents(&tested, &[], None, &mut scan3.clone(), &mut |_| None).is_some_and(|a| a.fixed == vec![0] && a.holds(&[0, 1, 2])), "a document tested");
+        let no_doc = JoinSpec::parse("pos d0 v0 v1\ndocof v2 v0\nhead v0 v1").expect("a join's text");
+        assert_eq!(of_join_documents(&no_doc, &[], None, &mut scan.clone(), &mut |_| None), None, "no column of the head fixed so");
+        let not_lead = JoinSpec::parse("pos d0 v0 v1\ndocof v2 v1\nhead v2 v0 v1").expect("a join's text");
+        assert_eq!(of_join_documents(&not_lead, &[], None, &mut scan.clone(), &mut |_| None), None, "the document of a node not leading the scan's order");
+        let probed = JoinSpec::parse("pos d0 v0 v1\npos c1 v1 v3\ndocof v2 v0\nhead v2 v0 v3").expect("a join's text");
+        let input = |at: usize, _: &Source, _: &[usize]| Arrives::on(if at == 0 { &[0, 1] } else { &[1] });
+        assert_eq!(of_join_documents(&probed, &[], None, &mut input.clone(), &mut |at| (at == 1).then_some(1)), None, "a keyed batch");
+        assert!(of_join_documents(&probed, &[], None, &mut input.clone(), &mut |_| None).is_some(), "the probe's rows in order");
     }
 
     /// A recursion's waves: a rule reading its relation's delta, which arrives a run a wave, makes its rows a run a

@@ -40,12 +40,14 @@ struct Retiring {
     epoch: u64,
 }
 
-/// A GPU use of one chunk, which the CPU's own access is checked against (R4).
+/// A GPU use of one chunk, which the CPU's own access is checked against (R4), and the fence whose work it is: what
+/// a device keeping its own copy writes back (`written`, decision 0751).
 struct ChunkUse {
     id: u64,
     at: usize,
     len: usize,
     access: Access,
+    fence: usize,
 }
 
 #[derive(Default)]
@@ -91,6 +93,8 @@ pub struct Ledger {
     /// GPU uses of chunks queued now (`State::chunks`' length): with none, a CPU access is checked without the lock
     /// (a block's arrays are read and written at every value, `cpu_read`, `cpu_write`).
     chunk_uses: std::sync::atomic::AtomicUsize,
+    /// Signalled as a GPU use of it ends: what a CPU access gated on one waits for (`cpu_locked`, decision 0751).
+    ended: Condvar,
     /// GPU uses queued now, of the block or a chunk (`State::open`'s counts): whether it is quiet, without the lock (a
     /// thread's stack asks at each pop, `scratch::Stack::settle`).
     uses: std::sync::atomic::AtomicUsize,
@@ -113,6 +117,23 @@ pub struct Ledger {
     /// What a reference to its memory names (`named`, decision 0749): a kernel binds the outermost memory, so a
     /// launch binds few buffers however many leases and blocks lie in them. None: it is outermost itself.
     outer: Option<Arc<Ledger>>,
+}
+
+/// CPU accesses gated on a GPU use of their bytes (`Ledger::cpu_locked`): each waited for its fence.
+static GATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// CPU accesses gated so far on a GPU use of their bytes, each waiting for its fence (decision 0751 §3).
+pub fn gated() -> u64 {
+    GATED.load(Relaxed)
+}
+
+/// Submissions held back at their commit for a conflicting one made before them (`Fence::admit`).
+static ADMITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Submissions held back so far at their commit until a conflicting one made before them was committed (decision
+/// 0751 §3).
+pub fn admitted_after() -> u64 {
+    ADMITTED.load(Relaxed)
 }
 
 /// What is wrong, found under the lock and reported after it is let go (a poisoned ledger would fail every later use).
@@ -195,7 +216,7 @@ impl Ledger {
         let seq = SEQ.fetch_add(1, Relaxed);
         let desc = crate::descriptor::take(base as usize);
         let outer = outermost_holding(base as usize, len.max(1));
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false), outer });
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), ended: Condvar::new(), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false), outer });
         blocks_mut().insert((l.base, seq), (l.base + len, Arc::downgrade(&l)));
         l
     }
@@ -543,9 +564,41 @@ impl Ledger {
         self.cpu_locked(at, len, write);
     }
 
+    /// A CPU access against the GPU uses queued (decision 0751 §3): one that conflicts with a use (overlapping bytes,
+    /// a write against anything, a read against a write) is gated on it, waiting until its fence completes, not run
+    /// beside it and not failed. It fails only where the wait could never end: a use of a fence its own thread has
+    /// not committed yet (its command buffer still being encoded there).
     #[cold]
     fn cpu_locked(&self, at: usize, len: usize, write: bool) {
-        fail(self.cpu_queued(at, len, write));
+        let me = std::thread::current().id();
+        let mut s = self.lock();
+        let v = loop {
+            let Some(u) = s.chunks.iter().find(|u| u.at < at + len && at < u.at + u.len && (write || u.access == Access::Write)) else {
+                break Ok(());
+            };
+            // SAFETY: a use is in `chunks` until its fence completes (`Fence::complete` ends it, under this lock),
+            // and a fence completes before it is dropped: it is alive while its use is listed.
+            let f = unsafe { &*(u.fence as *const Fence) };
+            // Its fence waiting at its commit for one this thread has not committed (`Fence::admit`): a wait for it
+            // could never end either.
+            let cycle = !f.is_committed() && f.admitting.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|w| w.thread == me && !w.is_committed());
+            if (f.thread == me && !f.is_committed()) || cycle {
+                break Err(format!(
+                    "a CPU {} of {len} bytes at {at}, with a GPU {:?} of {} bytes at {} whose fence waits for this thread's commit, or is this thread's, not committed (commit it, then wait for its fence)",
+                    if write { "write" } else { "read" },
+                    u.access,
+                    u.len,
+                    u.at
+                ));
+            }
+            GATED.fetch_add(1, Relaxed);
+            let id = u.id;
+            while s.chunks.iter().any(|u| u.id == id) {
+                s = self.ended.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        drop(s);
+        fail(v);
     }
 
     /// `cpu_write` or `cpu_read` as a result, for a caller that refuses what it cannot start rather than failing
@@ -582,8 +635,22 @@ impl Ledger {
     }
 
     /// A GPU use begins: of the whole block, or of the chunk `len` bytes at `at`. Its id, to end it.
-    fn begin(&self, access: Access, chunk: Option<(usize, usize)>) -> (u64, u64) {
+    /// Also the fences whose uses of the chunk it conflicts with (overlapping bytes, either a write), made before the
+    /// fence `fence` on another thread: what it is committed after (`Fence::admit`, decision 0751 §3).
+    fn begin(&self, access: Access, chunk: Option<(usize, usize)>, fence: usize) -> (u64, u64, Vec<std::sync::Weak<Fence>>) {
         let mut s = self.lock();
+        let mut after = Vec::new();
+        if let Some((at, len)) = chunk {
+            // SAFETY: the fence adding the use, alive across this call; and each listed use's, alive while listed
+            // (`cpu_locked`'s reasoning).
+            let me = unsafe { &*(fence as *const Fence) };
+            for u in s.chunks.iter().filter(|u| u.fence != fence && u.at < at + len && at < u.at + u.len && (access == Access::Write || u.access == Access::Write)) {
+                let f = unsafe { &*(u.fence as *const Fence) };
+                if f.seq < me.seq && f.thread != me.thread && !after.iter().any(|w: &std::sync::Weak<Fence>| std::ptr::eq(w.as_ptr(), f)) {
+                    after.push(f.me.clone());
+                }
+            }
+        }
         let epoch = s.epoch;
         match s.open.last_mut() {
             Some((e, n)) if *e == epoch => *n += 1,
@@ -593,10 +660,10 @@ impl Ledger {
         let id = s.next_id;
         s.next_id += 1;
         if let Some((at, len)) = chunk {
-            s.chunks.push(ChunkUse { id, at, len, access });
+            s.chunks.push(ChunkUse { id, at, len, access, fence });
             self.chunk_uses.store(s.chunks.len(), std::sync::atomic::Ordering::Release);
         }
-        (id, epoch)
+        (id, epoch, after)
     }
 
     /// A GPU use ends: the frees it held finish, and the block's memory goes when it was dropped and none is left.
@@ -605,6 +672,7 @@ impl Ledger {
             let mut s = self.lock();
             s.chunks.retain(|u| u.id != id);
             self.chunk_uses.store(s.chunks.len(), std::sync::atomic::Ordering::Release);
+            self.ended.notify_all();
             if let Some(i) = s.open.iter().position(|(e, _)| *e == epoch) {
                 s.open[i].1 -= 1;
                 self.uses.fetch_sub(1, std::sync::atomic::Ordering::Release);
@@ -863,6 +931,31 @@ pub fn of_address(addr: usize) -> Option<Arc<Ledger>> {
     below(&live, addr).filter(|&(_, end, _)| addr < end).find_map(|(_, _, l)| l.upgrade())
 }
 
+/// The innermost live ledger's memory holding `addr`, in words: its range, its kind (0: a lease's), the offset.
+pub fn describe(addr: usize) -> String {
+    let live = blocks();
+    match below(&live, addr).find(|&(_, end, _)| addr < end) {
+        Some((start, end, l)) => {
+            let Some(l) = l.upgrade() else { return "a ledger gone".to_string() };
+            let kind = l.ext.kind.load(Relaxed);
+            // The tracked chunk holding it: its start (a bit a 64 bytes) and its live bits from there.
+            let st = l.lock();
+            let bit = |v: &[u64], i: usize| v.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 != 0);
+            let i = (addr - start) / 64;
+            let chunk = (st.tracked && bit(&st.live, i)).then(|| {
+                let first = (0..=i).rev().find(|&j| bit(&st.starts, j)).unwrap_or(0);
+                let mut end = i + 1;
+                while bit(&st.live, end) && !bit(&st.starts, end) {
+                    end += 1;
+                }
+                (64 * first, 64 * (end - first))
+            });
+            format!("+{} of {} bytes, kind {kind}, chunk {chunk:?}", addr - start, end - start)
+        }
+        None => "no ledger's".to_string(),
+    }
+}
+
 /// The outermost live ledger holding all of `[base, base + len)`, as `Ledger::named` names it: the innermost one's
 /// own outermost. None where no live ledger holds it all.
 fn outermost_holding(base: usize, len: usize) -> Option<Arc<Ledger>> {
@@ -894,6 +987,66 @@ pub fn placed_outer(addr: usize) -> Option<Placed> {
     Some(Placed { start: o.base, end: *end, kind: o.ext.kind.load(Relaxed), top: o.ext.top.load(Relaxed), anon: o.pages, path: o.ext.path.get().cloned() })
 }
 
+/// What `fence`'s work writes of the memory `[lo, hi)`, each range as (address, length), the lowest first: what a
+/// device keeping its own copy of the buffers it binds writes back at the work's end (decision 0751; OpenCL's `synced`
+/// buffers on a discrete card). Each byte goes by the innermost live ledger holding it: a block's (a ledger of a
+/// block's kind) bytes, the chunks the work declared it writes (`Fence::writes_chunk`), or all of the block where it
+/// declared it written anywhere (`Fence::writes_all`), and nothing of a block it binds and only may write
+/// (`Fence::writes`); a lease's own bytes (a pooled lease's, `Tracked`, which its holder's work alone writes), all of
+/// them; and memory no ledger holds, all of it. Never a block's bytes the work did not declare: the host writes those
+/// meanwhile (another relation's descriptor, rows, a reservation), and a copy written back over them whole put them
+/// back to what they were when the work began (Q265 on the V100).
+pub fn written(fence: &Fence, lo: usize, hi: usize) -> Vec<(usize, usize)> {
+    // Every live ledger overlapping it: its range clipped, its making order, whether it is a block's.
+    let ledgers: Vec<(usize, usize, u64, Option<(Arc<Ledger>, usize)>)> = {
+        let live = blocks();
+        live.iter()
+            .filter(|&(&(start, _), &(end, _))| start < hi && end > lo)
+            .filter_map(|(&(start, seq), (end, l))| {
+                let l = l.upgrade()?;
+                let block = (l.ext.kind.load(Relaxed) != 0).then(|| (l.clone(), *end));
+                Some((start.max(lo), (*end).min(hi), seq, block))
+            })
+            .collect()
+    };
+    // The innermost ledger of a byte: the narrowest holding it, the later made of two the same.
+    let innermost = |a: usize| ledgers.iter().filter(|(s, e, _, _)| *s <= a && a < *e).min_by_key(|(s, e, seq, _)| (e - s, u64::MAX - seq));
+    // Its pieces, cut at every ledger's edges: each piece one innermost ledger's, or none's.
+    let mut cuts: Vec<usize> = ledgers.iter().flat_map(|(s, e, _, _)| [*s, *e]).chain([lo, hi]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        match innermost(a) {
+            Some((_, _, _, Some(_))) => {}
+            _ => out.push((a, b - a)),
+        }
+    }
+    // A block's declared writes, within its own bytes (not a lease's in it).
+    for (_, _, _, block) in &ledgers {
+        let Some((l, end)) = block else { continue };
+        for (a, n) in fence.writes_in(l, *end) {
+            let (a, b) = (a.max(lo), (a + n).min(hi));
+            for w in cuts.windows(2).filter(|w| w[0] < b && w[1] > a) {
+                if innermost(w[0]).is_some_and(|(_, _, _, x)| x.as_ref().is_some_and(|(m, _)| Arc::ptr_eq(m, l))) {
+                    out.push((w[0].max(a), w[1].min(b) - w[0].max(a)));
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    // Merged where they touch or overlap.
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(out.len());
+    for (a, n) in out {
+        match merged.last_mut() {
+            Some((pa, pn)) if a <= *pa + *pn => *pn = (*pn).max(a + n - *pa),
+            _ => merged.push((a, n)),
+        }
+    }
+    merged
+}
+
 /// The live block whose memory holds `addr` (the innermost), where it is (`Placed`).
 pub fn placed_at(addr: usize) -> Option<Placed> {
     let live = blocks();
@@ -922,6 +1075,22 @@ pub struct Fence {
     /// ledger and pinned its region, so a bind of it again does nothing more. A pass binds the same buffers at each of
     /// its launches: one lookup each, not the ledger's and the pins' (decision 0641).
     done_binds: Mutex<std::collections::HashSet<(usize, bool), rustc_hash::FxBuildHasher>>,
+    /// The blocks its work writes anywhere (`writes`), by their ledgers' bases.
+    whole_writes: Mutex<Vec<usize>>,
+    /// The blocks its work binds read-write (`writes`), by their bases.
+    held_writes: Mutex<Vec<usize>>,
+    /// The thread that made it, which encodes its work: a CPU access it gates there before it is committed could
+    /// never end (`Ledger::cpu_locked`).
+    thread: std::thread::ThreadId,
+    /// Its place in the order fences are made: a fence is committed after the conflicting ones made before it.
+    seq: u64,
+    /// Itself, for another fence to be committed after it.
+    me: std::sync::Weak<Fence>,
+    /// The fences made before it on other threads whose uses its own conflict with: its work is committed after
+    /// theirs (`admit`), so it runs after them on the one queue (decision 0751 §3).
+    admit_after: Mutex<Vec<std::sync::Weak<Fence>>>,
+    /// The fence it waits for at its commit now (`admit`).
+    admitting: Mutex<Option<std::sync::Weak<Fence>>>,
     /// The ledgers its uses hold (`uses`), by address: whether it holds one is a lookup, not a read of every use (a
     /// wave of a chunk's units holds thousands, decision 0724 §9).
     holding: Mutex<std::collections::HashSet<usize, rustc_hash::FxBuildHasher>>,
@@ -930,7 +1099,46 @@ pub struct Fence {
 
 impl Fence {
     pub fn new() -> Arc<Fence> {
-        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), holding: Mutex::new(Default::default()), signal: Condvar::new() })
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Arc::new_cyclic(|me| Fence {
+            uses: Mutex::new(Vec::new()),
+            after: Mutex::new(Vec::new()),
+            done: AtomicBool::new(false),
+            committed: AtomicBool::new(false),
+            pinned: Mutex::new(Vec::new()),
+            bound: Mutex::new(Default::default()),
+            done_binds: Mutex::new(Default::default()),
+            whole_writes: Mutex::new(Vec::new()),
+            held_writes: Mutex::new(Vec::new()),
+            thread: std::thread::current().id(),
+            seq: SEQ.fetch_add(1, Relaxed),
+            me: me.clone(),
+            admit_after: Mutex::new(Vec::new()),
+            admitting: Mutex::new(None),
+            holding: Mutex::new(Default::default()),
+            signal: Condvar::new(),
+        })
+    }
+
+    /// Admits its work to the queue (decision 0751 §3): waits until every fence whose uses its own conflict with, made
+    /// before it on another thread, is committed, so its work runs after theirs on the one queue. Before it is
+    /// committed (`rerail_accel::gpu::shared::Queue::flush`).
+    pub fn admit(&self) {
+        let after = std::mem::take(&mut *self.admit_after.lock().unwrap_or_else(|e| e.into_inner()));
+        for w in after {
+            let Some(f) = w.upgrade() else { continue };
+            if f.is_committed() {
+                continue;
+            }
+            ADMITTED.fetch_add(1, Relaxed);
+            *self.admitting.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.clone());
+            let mut g = f.uses.lock().unwrap_or_else(|e| e.into_inner());
+            while !f.is_committed() {
+                g = f.signal.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+            drop(g);
+            *self.admitting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 
     fn add(&self, ledger: &Arc<Ledger>, access: Access, chunk: Option<(usize, usize)>) {
@@ -939,9 +1147,35 @@ impl Fence {
             drop(uses);
             panic!("block ledger: a use registered on a fence already complete");
         }
-        let (id, epoch) = ledger.begin(access, chunk);
+        let (id, epoch, after) = ledger.begin(access, chunk, std::ptr::from_ref(self) as usize);
         uses.push((ledger.clone(), id, epoch));
         self.holding.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(ledger) as usize);
+        if !after.is_empty() {
+            let mut a = self.admit_after.lock().unwrap_or_else(|e| e.into_inner());
+            for w in after {
+                if !a.iter().any(|x| x.ptr_eq(&w)) {
+                    a.push(w);
+                }
+            }
+        }
+    }
+
+    /// What its work writes of `ledger`'s block, each as (address, length): its whole memory where declared so
+    /// (`writes_all`); else the chunks declared (`writes_chunk`, `writes_range`); else, where its work binds the block
+    /// read-write (`writes`) and declares nothing in it, its whole memory: a job's footprint is what it binds, narrowed
+    /// by what it declares (decision 0751).
+    fn writes_in(&self, ledger: &Ledger, end: usize) -> Vec<(usize, usize)> {
+        let whole = vec![(ledger.base, end - ledger.base)];
+        if self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).contains(&ledger.base) {
+            return whole;
+        }
+        let me = std::ptr::from_ref(self) as usize;
+        let chunks: Vec<(usize, usize)> =
+            ledger.lock().chunks.iter().filter(|u| u.fence == me && u.access == Access::Write).map(|u| (ledger.base + u.at, u.len)).collect();
+        if chunks.is_empty() && self.held_writes.lock().unwrap_or_else(|e| e.into_inner()).contains(&ledger.base) {
+            return whole;
+        }
+        chunks
     }
 
     /// Its work reads or writes the block whose memory holds `addr` (a buffer bound for a kernel, by its contents),
@@ -1010,9 +1244,40 @@ impl Fence {
         self.add(block.ledger(), Access::Read, None);
     }
 
-    /// Its work writes `block`, anywhere in it (rows the CPU reserved for it).
+    /// Its work may write `block` (a kernel's bind of it, declared read-write): nothing in it is freed until the fence
+    /// completes. Its footprint in the block, all of it, unless its work declares what it writes there
+    /// (`writes_chunk`, `writes_range`): a device keeping its own copy writes back only that (`written`, decision 0751).
     pub fn writes(&self, block: &crate::Block) {
         self.add(block.ledger(), Access::Write, None);
+        self.held_writes.lock().unwrap_or_else(|e| e.into_inner()).push(block.ledger().base);
+    }
+
+    /// Its work binds `ledger`'s memory read-write (`region::bind_address`): a block's, its footprint all of it
+    /// unless its work declares what it writes there (`writes_in`). A lease's own memory is written back all of it.
+    pub(crate) fn binds_writing(&self, ledger: &Ledger) {
+        if ledger.ext.kind.load(Relaxed) != 0 {
+            let mut held = self.held_writes.lock().unwrap_or_else(|e| e.into_inner());
+            if !held.contains(&ledger.base) {
+                held.push(ledger.base);
+            }
+        }
+    }
+
+    /// Its work writes the `len` bytes at address `addr`: a chunk of the block whose memory holds them
+    /// (`writes_chunk`), found by the address. Nothing where a lease's own memory holds them, or no ledger does: all
+    /// of that is written back (`written`).
+    pub fn writes_range(&self, addr: usize, len: usize) {
+        let Some(l) = of_address(addr) else { return };
+        if l.ext.kind.load(Relaxed) != 0 {
+            self.add(&l, Access::Write, Some((addr - l.base, len)));
+        }
+    }
+
+    /// Its work writes `block` anywhere in it: a device keeping its own copy writes all of it back (`written`), so
+    /// nothing else may write the block meanwhile.
+    pub fn writes_all(&self, block: &crate::Block) {
+        self.add(block.ledger(), Access::Write, None);
+        self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).push(block.ledger().base);
     }
 
     /// Its work reads the chunk `len` bytes at `at` of `block`: the CPU may not write it until the fence completes.
@@ -1053,6 +1318,9 @@ impl Fence {
     /// Its command buffer was committed: its work will complete, so a wait for it ends.
     pub fn mark_committed(&self) {
         self.committed.store(true, Release);
+        // A fence admitted after it waits for this (`admit`).
+        let _g = self.uses.lock().unwrap_or_else(|e| e.into_inner());
+        self.signal.notify_all();
     }
 
     /// Whether a wait for it ends: committed, or already complete.
@@ -1173,8 +1441,112 @@ mod tests {
         assert!(b.ledger().quiet());
     }
 
-    /// R4: the CPU may not write a chunk a queued GPU use reads or writes, nor read one it writes; once the fence
-    /// completes it may.
+    /// Decision 0751 §3: a CPU access that conflicts with a GPU use of a committed fence is gated on it: it waits
+    /// until the fence completes, then runs; an access beside the use runs at once.
+    #[test]
+    fn a_cpu_access_under_a_committed_gpu_use_waits_for_its_fence() {
+        let b = listed();
+        let at = b.try_alloc_chunk(4096, 64).unwrap();
+        let next = b.try_alloc_chunk(4096, 64).unwrap();
+        let w = Fence::new();
+        w.writes_chunk(&b, at, 4096);
+        w.mark_committed();
+        b.ledger().cpu_write(next, 4096);
+        let before = gated();
+        let done = std::thread::spawn({
+            let w = w.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                w.complete();
+            }
+        });
+        b.ledger().cpu_read(at + 8, 8);
+        assert!(w.is_complete(), "the read ran once the write's fence completed");
+        assert!(gated() > before, "counted as gated");
+        done.join().unwrap();
+    }
+
+    /// Decision 0751 §3: a submission whose uses conflict with one made before it on another thread is committed after
+    /// it (`Fence::admit`); one whose uses do not, or one of its own thread's, is not held back.
+    #[test]
+    fn a_conflicting_submission_is_committed_after_the_one_made_before_it() {
+        let b = Arc::new(listed());
+        let at = b.try_alloc_chunk(4096, 64).unwrap();
+        let beside = b.try_alloc_chunk(4096, 64).unwrap();
+        // Made first, on another thread, its work still encoded there.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let first = std::thread::spawn({
+            let b = b.clone();
+            move || {
+                let f = Fence::new();
+                f.writes_chunk(&b, at, 4096);
+                tx.send(f.clone()).unwrap();
+                wait.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                f.mark_committed();
+                f
+            }
+        });
+        let earlier = rx.recv().unwrap();
+        // Beside it: admitted at once.
+        let other = Fence::new();
+        other.writes_chunk(&b, beside, 4096);
+        other.admit();
+        // Reading what it writes: admitted once it is committed.
+        let later = Fence::new();
+        later.reads_chunk(&b, at + 64, 64);
+        let before = admitted_after();
+        go.send(()).unwrap();
+        later.admit();
+        assert!(earlier.is_committed(), "committed after the conflicting submission made before it");
+        assert!(admitted_after() > before);
+        // Its own thread's: program order, not held back.
+        let mine = Fence::new();
+        mine.writes_chunk(&b, beside, 4096);
+        let again = Fence::new();
+        again.writes_chunk(&b, beside, 64);
+        again.admit();
+        for f in [other, later, mine, again] {
+            f.complete();
+        }
+        first.join().unwrap().complete();
+    }
+
+    /// A CPU access gated on a fence that waits at its commit for one this thread has not committed fails, not hangs:
+    /// neither wait could end.
+    #[test]
+    fn a_gate_on_a_fence_admitted_after_this_threads_fails() {
+        let b = Arc::new(listed());
+        let x = b.try_alloc_chunk(4096, 64).unwrap();
+        let y = b.try_alloc_chunk(4096, 64).unwrap();
+        let mine = Fence::new();
+        mine.writes_chunk(&b, x, 4096);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = std::thread::spawn({
+            let b = b.clone();
+            move || {
+                let f = Fence::new();
+                f.writes_chunk(&b, y, 4096);
+                f.reads_chunk(&b, x, 64);
+                tx.send(f.clone()).unwrap();
+                f.admit();
+                f.mark_committed();
+                f
+            }
+        });
+        let theirs = rx.recv().unwrap();
+        while theirs.admitting.lock().unwrap().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(fails(|| b.ledger().cpu_write(y, 8)), "a wait for its fence could never end");
+        mine.mark_committed();
+        other.join().unwrap().complete();
+        mine.complete();
+    }
+
+    /// R4: the CPU may not write a chunk a queued GPU use reads or writes, nor read one it writes, while its own thread
+    /// has not committed the use's fence (a wait that could never end); once the fence completes it may.
     #[test]
     fn a_cpu_write_under_a_queued_gpu_use_fails() {
         let b = listed();
@@ -1194,6 +1566,59 @@ mod tests {
         b.ledger().cpu_read(next, 4096);
         // A use on a complete fence fails.
         assert!(fails(|| r.reads(&b)));
+    }
+
+    /// Decision 0751: what a device keeping its own copy writes back of a block is the chunks the work declared it
+    /// writes, never the bytes beside them the host writes meanwhile (Q265 on the V100: a descriptor beside an index's
+    /// room); all of a block the work declared written anywhere; and nothing of one it only reaches.
+    #[test]
+    fn a_copy_writes_back_only_what_its_work_declared() {
+        let b = listed();
+        let base = b.ledger().base();
+        let end = base + b.reserved();
+        let room = b.try_alloc_chunk(4096, 64).unwrap();
+        let beside = b.try_alloc_chunk(4096, 64).unwrap();
+        let w = Fence::new();
+        w.uses_ledger(b.ledger());
+        w.writes_chunk(&b, room, 4096);
+        assert_eq!(written(&w, base, end), vec![(base + room, 4096)], "the room alone, not the chunk beside it");
+        assert!(written(&w, base + beside, base + beside + 4096).is_empty(), "nothing of the chunk beside it");
+        // Another fence's declared writes are not this one's.
+        let other = Fence::new();
+        other.writes_chunk(&b, beside, 4096);
+        assert_eq!(written(&w, base, end), vec![(base + room, 4096)]);
+        // Only reached: nothing written back.
+        let r = Fence::new();
+        r.uses_ledger(b.ledger());
+        assert!(written(&r, base, end).is_empty());
+        // Bound read-write (`writes`), nothing declared: its footprint is what it binds, all of it.
+        let bound = Fence::new();
+        bound.writes(&b);
+        assert_eq!(written(&bound, base, end), vec![(base, end - base)], "a bind read-write, nothing declared: the block");
+        bound.complete();
+        // Bound read-write and a chunk declared: the chunk alone.
+        let narrowed = Fence::new();
+        narrowed.writes(&b);
+        narrowed.writes_chunk(&b, room, 4096);
+        assert_eq!(written(&narrowed, base, end), vec![(base + room, 4096)], "a bind narrowed by what it declares");
+        narrowed.complete();
+        // Declared written anywhere: all of it.
+        let whole = Fence::new();
+        whole.writes_all(&b);
+        assert_eq!(written(&whole, base, end), vec![(base, end - base)]);
+        // Memory no block lies in: all of it.
+        let mut heap = vec![0u8; 8192];
+        let at = heap.as_mut_ptr() as usize;
+        let f = Fence::new();
+        assert_eq!(written(&f, at, at + 8192), vec![(at, 8192)]);
+        // A lease in a block (a pooled lease's chunk of a scratch block): its own bytes all, the block's beside it none.
+        let lease_at = b.try_alloc_chunk(8192, 64).unwrap();
+        let lease = Tracked::new((), (base + lease_at) as *mut u8, 8192);
+        assert_eq!(written(&f, base, end), vec![(base + lease_at, 8192)]);
+        drop(lease);
+        for f in [w, other, r, whole, f] {
+            f.complete();
+        }
     }
 
     /// R4 through a vector in the block (`Region::guarded`): read freely while nothing is queued on the block

@@ -24,3 +24,9 @@ rerail-python-lean = { path = ".", features = ["test-hooks"] }
 rerail-python-aot = { path = "../python_aot" }
 # Its numbering of the AOT's keys (`aot_key_names`), as the JIT's.
 rerail-python-parser = { path = "../python_parser" }
+# 16z's next form measured (tests/z16_next.rs): JSON's tapes beside Python's, LZ4 with a dictionary, suffix arrays
+# (SA-IS, one thread) and the store's zstd for the sources the text replaces.
+rerail-json-aot = { path = "../json_aot", features = ["test-hooks"] }
+lz4-sys = "=1.11.1"
+libsais-sys = { version = "=0.2.0", default-features = false }
+zstd = "=0.14.4"

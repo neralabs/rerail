@@ -384,6 +384,22 @@ fn renamed_head(p: &Version, to: &str) -> Arc<Version> {
     b.finish().unwrap().0
 }
 
+/// `p` with each body read of `from` read from `to` instead (an existence read's relation, `rr_any_…`, as preparation
+/// writes it, decision 0709 §1).
+fn renamed_reads(p: &Version, from: &str, to: &str) -> Arc<Version> {
+    struct Reads<'s>(&'s Version, &'s str, &'s str);
+    impl crate::code_rule_dsl::logic::program_image::Rewrite for Reads<'_> {
+        fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+            (self.0.rel_name(a.rel()) == self.1).then(|| (self.2.to_owned(), a.neg(), a.gated()))
+        }
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::derive(p);
+    for r in p.rules() {
+        b.rewrite(p, r, &mut Reads(p, from, to)).finish().unwrap();
+    }
+    b.finish().unwrap().0
+}
+
 /// T's `rdl.py sql` front over `v`: prune, demand (`.demand`'s magic sets, or the adornment of every derived relation
 /// for `.demand *`), prune.
 fn front_of(v: Arc<Version>) -> Arc<Version> {
@@ -1361,15 +1377,15 @@ e(a, b, o) :- e0(a, b, o), a > 0.
 t(x) :- e0(_, x, _), x = 30.
 .decl roots(r: number, k: symbol)
 roots(r, k) :- e0(r, _, _), (r = 40, k = "a" ; r = 10, k = "b" ; r = 50, k = "c").
-.decl hit(r: number, h: number, f: number)
+.decl hit(r: number, h: number, f: number) cross_file
 hit(r, h, f) :- dfs_first(r, h, f, e, t).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
 .decl s0(s: symbol)
 s0("é xx xx"). s0("x"). s0("none").
 .decl s(s: symbol)
 s(x) :- s0(x), x != "".
-.decl found(s: symbol, i: number, a: number, b: number, c: symbol)
+.decl found(s: symbol, i: number, a: number, b: number, c: symbol) cross_file
 found(x, i, a, b, c) :- s(x), match_all("(?<c>x+)", x, i, a, b).
 .output hit, hm, found
 "#;
@@ -3845,6 +3861,41 @@ fn kept_distributions_are_near_in_proportion_to_the_nodes() {
     assert!(!near_distributions(&[-2.0, 1.0], &[5.0, 1.0], scale, 1), "proven empty against present");
 }
 
+/// A `bound` directive holds back the literals of its relation that read one of its variables, not the others:
+/// `public_candidate`'s shape (the data layer's `internal_dead_code.rerail`) in small, two reads of `declarations`,
+/// the class's by its id `c` and the method's by its module. `.shape d bound id` holds the method's back until
+/// `decl_class` binds its `id`; the class's read, which has no `id`, is joined as it was. Held back too, the class's
+/// read waited for `dc`, which then crossed in before any read bound its `cn`.
+#[test]
+fn a_bound_directive_holds_back_only_the_reads_of_its_variables() {
+    let rule = ".decl h(o:number,c:number)\n.decl d(id:number,n:number,k:number,m:number)\n.decl dc(id:number,cn:number)\n\
+        .input h, d, dc\n.decl out(o:number,n:number,id:number)\n.output out\n\
+        out(o, n, id) :- h(o, c), d(c, cn, _, cm), d(id, n, 1, cm), dc(id, cn).\n.shape d bound id\n";
+    let p = parse_version(rule).unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: super::ShapeSource::of(&body::Placed::whole(p.clone())), docs_by_shift:false, analysis:Default::default(), stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()), ndv: Default::default(), docof:Default::default(), view_src:Default::default(), inputs:inputs.into(), derived:derived.iter().collect() };
+    // The run's sizes: `hierarchy`, `declarations`, `decl_class`.
+    for (rel, rows, ndv) in [("h", 29632.0, vec![12117.0, 12117.0]), ("d", 79694.0, vec![79694.0, 65192.0, 3.0, 2619.0]), ("dc", 37197.0, vec![32923.0, 7082.0])] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.iter().enumerate() {
+            model.ndv.insert((rel, c), *n);
+            model.stats.fan.insert((rel, c), rows / n);
+        }
+    }
+    model.stats.nodes = 300000.0;
+    // Led by `hierarchy`'s delta, as the stratum's seed is (6,601 rows).
+    model.stats.delta_rows.insert("h", 6601.0);
+    let _plans = KeepPlans::start();
+    let (order, _, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), Some(0)).unwrap();
+    // The body's literals: 0 h, 1 the class's d, 2 the method's d, 3 dc.
+    let at: Vec<usize> = order.iter().map(|s| s.at).filter(|&a| a <= 3).collect();
+    let pos = |l: usize| at.iter().position(|&a| a == l).unwrap();
+    assert!(pos(2) > pos(3), "the method's read waits for dc's id: {at:?}");
+    assert!(pos(1) < pos(3), "the class's read, which has no id, is not held back: {at:?}");
+    assert_eq!(at, vec![0, 1, 3, 2], "hierarchy, the class, its methods by decl_class, each method's row: {at:?}");
+}
+
 /// O-join-shape-directives: `pv__ins`'s shape at O125 in small. With `retparam` tiny, the planner crosses `pv` with
 /// it (no shared variable) before `posarg`; `.shape retparam bound f` holds it back until `cfn` binds `f`, in the rule
 /// as written. With `posarg` sized by no statistic of its own, the guard takes
@@ -3918,6 +3969,25 @@ fn a_join_shape_directive_holds_a_join_back_in_its_rule() {
         crate::code_rule_dsl::logic::profile::set(false);
         assert!(made.iter().any(|(t, x)| t.contains("no longer needed") && x.contains("pv after posarg")), "{made:?}");
         assert!(made.iter().any(|(t, x)| t.starts_with("join shape directives") && x.contains("retparam bound f")), "{made:?}");
+    }
+    // A relation read with wildcards is read from its existence read (`rr_any_retparam_0_1_2`, decision 0709 §1), and
+    // the directive, naming the relation as written, holds that read back too (Q607: it held nothing back).
+    {
+        const ANY: &str = "rr_any_retparam_0_1_2";
+        let any_sizes: Vec<(&str, f64, Vector<f64>)> = sizes.iter().map(|s| if s.0 == "retparam" { (ANY, s.1, s.2.clone()) } else { s.clone() }).collect();
+        let any_order = |text: &str| -> Vec<String> {
+            let p = renamed_reads(&parse_version(text).unwrap(), "retparam", ANY);
+            let model = model_for(&p, &any_sizes);
+            let _plans = KeepPlans::start();
+            let (order, _, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), None).unwrap();
+            order.iter().filter_map(|s| rel_at(&p, 0, s.at)).collect()
+        };
+        let free = any_order(rule);
+        assert!(at(&free, ANY) < at(&free, "cfn"), "without the directive the existence read crosses in early: {free:?}");
+        let o = any_order(&shaped);
+        assert!(at(&o, ANY) > at(&o, "cfn"), "the existence read waits for f: {o:?}");
+        let o = any_order(&format!("{rule}.shape retparam after cfn\n"));
+        assert!(at(&o, ANY) > at(&o, "cfn"), "{o:?}");
     }
     let after = order_of(&format!("{rule}.shape retparam after cfn\n"), &sizes, None, None);
     assert!(at(&after, "retparam") > at(&after, "cfn"), "{after:?}");
@@ -4904,7 +4974,8 @@ scope("function_definition").
 .decl pre(s:symbol)
 .decl suf(s:symbol)
 .decl val(d:number, v:number, s:symbol)
-roots(1). targets(2). docof(2, 1). p(2). q(1). name("a.b"). pre("a"). suf("b"). val(1, 2, "s").
+.decl twice(a:node, b:node)
+roots(1). targets(2). docof(2, 1). p(2). q(1). name("a.b"). pre("a"). suf("b"). val(1, 2, "s"). twice(2, 2).
 .decl seen(f:node,n:node)
 seen(f,n) :- roots(f), nearest(n,f,scope).
 .decl wanted(f:node,n:node)
@@ -4936,7 +5007,7 @@ cmp(a, b) :- q(a), q(b), a < b, a != 3, b >= a, b > 1, a <= 9, c = a + b, c = 5.
 .decl str(s:symbol, t:symbol, n:number)
 str(s, t, n) :- name(s), t = @to_string(s), n = @to_number(s), s = "x" .
 .decl dup(v:node)
-dup(v) :- docof(v, v), p(v), q(3), name("a").
+dup(v) :- twice(v, v), p(v), q(3), name("a").
 .output seen,wanted,early,rng,rngc,sp,ss,se,sk,sk2,ng,ag,agb,cmp,str,dup
 "#;
 
