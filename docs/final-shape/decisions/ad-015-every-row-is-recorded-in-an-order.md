@@ -211,6 +211,18 @@ unplanned path, `Arrives::none`, and `members`.
   debug build), no row out of its plan's order. Join rows' CPU rose, 57.1–58.0 s → 60.9–61.5 s, in "engine run
   (joins)" own time: not yet explained.
 
+- **A hash-led order holds its rows' hashes, 32 bits a row by row id** (`Index::hashes`, `row_hash`): each row's key
+  hashed once as its row is ordered, read by every sort, merge, fence and search (`HashLed`), not hashed again at
+  each comparison; trimmed to its rows when the relation freezes. 32 bits suffice: keys sharing them are ordered by
+  their columns, which follow. Measured, the cost of the producers' orders (one build, `RERAIL_READ_KEYS=off`
+  against on, two profiles each, a Linux farm host): join rows 57.6–58.0 s off, 61.3–61.6 s on. Of the rise: the
+  orders' writes 1.35 s (6,822 waves' runs, about 61 ns a row; 22 M rows over about 30 relations, `RERAIL_HASH_ORDERS`),
+  against 1.35 s of open builds saved; their probes slower than the block's hash table they replace
+  (`rf_bind_rr_dk` by (0, 2, 3): 351 ns a probe off, 758–778 on, 659 with the held hashes); the rest spread over walks
+  (+1.3 s), head rows (+0.6 s) and untagged work. The lab `runs::tests::hash_led_order_costs` (1.3 M rows, 64 waves):
+  an order led by the key's columns 39 ns a row written, 43 merged, 74 a probe; led by the hash 33, 81, 213 before
+  the held hashes, 42, 70, 201 after: a hash order's rows and probes land anywhere in it, a key-led one's near the last.
+
 ## Tests
 
 - `a_waves_planned_runs_are_merged_not_sorted` (`setfix.rs`, renamed from decision 0187's
@@ -227,3 +239,5 @@ unplanned path, `Arrives::none`, and `members`.
 - `arrives::tests::a_binding_given_again_ends_the_order_at_its_atom`: a scan skipping a column ends the head's order
   at its own; an atom binding nothing does not.
 - `runs::tests::a_hash_led_order_finds_each_keys_rows_by_its_hash`.
+- `posted_tests::indexes_are_orders_shared_by_a_maintained_relation`: a frozen hash-led order holds under 9.5 bytes a
+  row (its hashes 4).

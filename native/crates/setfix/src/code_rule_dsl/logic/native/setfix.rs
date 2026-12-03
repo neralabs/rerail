@@ -2076,6 +2076,12 @@ impl Rel {
             let _s = span("close: an order's runs merged (tier)");
             ix.tier(&self.data, k, FROZEN_RUNS);
         }
+        // `RERAIL_HASH_ORDERS=1` (a measurement aid): each hash-led order a relation closes with, and its rows.
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_HASH_ORDERS").is_some()) {
+            for ix in self.idx.iter().filter(|ix| ix.is_hashed()) {
+                eprintln!("RERAIL_HASH_ORDERS {} key {:?} rows {}", self.table, ix.hash_key(), ix.rows());
+            }
+        }
         self.indexed_to_n();
     }
     /// The rows whose columns `keys` hold the values `key` (in that order), in the delta only or in all:
@@ -10839,6 +10845,10 @@ impl ReadKeys {
 /// Each relation holding no row yet takes its later readers' keys (`ReadKeys`) as its readers' (`want_planning`): an
 /// order for each, written with its rows.
 fn written_for_readers(rels: &mut [Rel]) {
+    // `RERAIL_READ_KEYS=off` (a measurement aid): no producer takes its readers' keys; they build theirs at open.
+    if rerail_prof::code_rule_dsl::logic::profile::setting(|| matches!(std::env::var("RERAIL_READ_KEYS").as_deref(), Ok("off"))) {
+        return;
+    }
     let read = crate::code_rule_dsl::logic::run::local::<ReadKeys>();
     for rel in rels.iter_mut().filter(|r| r.n == 0 && r.indexed == 0 && r.k > 0) {
         for set in read.of(&rel.table, rel.k) {
@@ -15382,8 +15392,10 @@ pub mod posted_tests {
         let old = InRel::moved(rel);
         assert!(old.chains.iter().all(|ix| ix.runs() <= FROZEN_RUNS), "a frozen order holds a few runs");
         for ix in &old.chains {
-            // Each order an id and a print of its lead an id (`Index::led`, t56 step 7 C), and its fences.
-            assert!((ix.bytes() as f64) < 5.5 * old.n as f64, "{:?}: {} bytes a row", ix.cols, ix.bytes() as f64 / old.n as f64);
+            // Each order an id and a print of its lead an id (`Index::led`, t56 step 7 C), and its fences; a hash-led
+            // one its rows' hashes too (`Index::hashes`, 4 bytes a row).
+            let held = if ix.is_hashed() { 9.5 } else { 5.5 };
+            assert!((ix.bytes() as f64) < held * old.n as f64, "{:?}: {} bytes a row", ix.cols, ix.bytes() as f64 / old.n as f64);
         }
         let based = Rel::based("t", b"iii", &old, None).expect("a kept relation to start from");
         for (ix, kept) in based.idx.iter().zip(&old.chains) {
