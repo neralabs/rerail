@@ -2904,6 +2904,11 @@
                          (u8_from_uimm8 lane)))
       (mov_vec_elem vec val lane 0 (vector_size vty)))
 
+;;; Rules for `load_lane` (rerail's patch) ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(rule (lower (load_lane vec @ (value_type vty) addr (u8_from_uimm8 lane)))
+      (ld1_lane vec addr lane (vector_size vty)))
+
 ;;; Rules for `stack_addr` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (rule (lower (stack_addr stack_slot offset))

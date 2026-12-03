@@ -136,6 +136,16 @@ fn split(pos: &mut FuncCursor, inst: ir::Inst, memo: &mut HashMap<Value, (Value,
             };
             pos.func.dfg.replace(inst).vconcat(lo, hi);
         }
+        InstructionData::TernaryImm8 { opcode: Opcode::LoadLane, args: [x, p], imm } => {
+            let n = ty.lane_count() as u8;
+            let (lo, hi) = halves_of(pos, x, memo);
+            let (lo, hi) = if imm < n / 2 {
+                (pos.ins().load_lane(lo, p, imm), hi)
+            } else {
+                (lo, pos.ins().load_lane(hi, p, imm - n / 2))
+            };
+            pos.func.dfg.replace(inst).vconcat(lo, hi);
+        }
         InstructionData::Unary { opcode: Opcode::VallTrue, arg } => {
             let (lo, hi) = halves_of(pos, arg, memo);
             let (a, b) = (pos.ins().vall_true(lo), pos.ins().vall_true(hi));

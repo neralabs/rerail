@@ -155,6 +155,10 @@ fn the_label_parents_on_each_cpu_path() {
     let inline = std::env::var("RERAIL_PATHS_INLINE").unwrap_or_default();
     let inlined = |id: u32| inline.split(',').any(|n| n == p.funcs[id as usize].name);
     let ssa = rerail_ukl_vec::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| !inlined(id) && p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{e}"));
+    // `RERAIL_PATHS_SSA=FILE`: the SSA's listing.
+    if let Ok(f) = std::env::var("RERAIL_PATHS_SSA") {
+        std::fs::write(f, ssa.listing()).unwrap();
+    }
     eprintln!("the SSA's functions: {}", ssa.funcs.iter().map(|f| format!("{} ({} values)", f.name, f.insts.len())).collect::<Vec<_>>().join(", "));
     let (ps, files) = (rerail_ukl_vec::pressure::of(&ssa), rerail_ukl_vec::pressure::Files::host());
     let chosen = rerail_ukl_vec::pressure::width(&ps, files);

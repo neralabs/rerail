@@ -2796,6 +2796,34 @@ impl MachInstEmit for Inst {
                 let bit15_10 = 0b000100 | (o2 << 4) | (h << 1);
                 sink.put4(enc_vec_rrr(top11, rm, bit15_10, rn, rd));
             }
+            &Inst::VecLoadLane {
+                rd,
+                ri,
+                rn,
+                idx,
+                size,
+            } => {
+                // `LD1 (single structure)`: `0 Q 0011010 1 0 00000 opc S size Rn Rt`, the lane in `Q:S:size`.
+                debug_assert_eq!(rd.to_reg(), ri);
+                let idx = u32::from(idx);
+                let (q, s, sz, opc) = match size.lane_size() {
+                    ScalarSize::Size8 => (idx >> 3, (idx >> 2) & 1, idx & 3, 0b000),
+                    ScalarSize::Size16 => (idx >> 2, (idx >> 1) & 1, (idx & 1) << 1, 0b010),
+                    ScalarSize::Size32 => (idx >> 1, idx & 1, 0b00, 0b100),
+                    ScalarSize::Size64 => (idx, 0, 0b01, 0b100),
+                    _ => unreachable!(),
+                };
+                debug_assert!(q <= 1);
+                sink.put4(
+                    0x0D40_0000
+                        | q << 30
+                        | opc << 13
+                        | s << 12
+                        | sz << 10
+                        | machreg_to_gpr(rn) << 5
+                        | machreg_to_vec(rd.to_reg()),
+                );
+            }
             &Inst::VecLoadReplicate {
                 rd,
                 rn,

@@ -774,8 +774,11 @@ impl ABIMachineSpec for X64ABIMachineSpec {
         // Restore regs by loading from offsets of RSP. We compute the offset from
         // the same base as above in clobber_save, as RSP won't change between the
         // prologue and epilogue.
-        let mut cur_offset =
-            frame_layout.fixed_frame_storage_size + frame_layout.outgoing_args_size;
+        //
+        // rerail's patch: each offset aligned within the clobber area, as `gen_clobber_save` places it, not
+        // from RSP: a 32-byte vector's alignment (`wide_vectors`) is not the area's base's, and the two differ.
+        let clobber_offset = frame_layout.fixed_frame_storage_size + frame_layout.outgoing_args_size;
+        let mut cur_offset = 0;
         for reg in &frame_layout.clobbered_callee_saves {
             let rreg = reg.to_reg();
             let ty = match rreg.class() {
@@ -790,7 +793,7 @@ impl ABIMachineSpec for X64ABIMachineSpec {
 
             insts.push(Inst::load(
                 ty,
-                Amode::imm_reg(cur_offset.try_into().unwrap(), regs::rsp()),
+                Amode::imm_reg((cur_offset + clobber_offset).try_into().unwrap(), regs::rsp()),
                 Writable::from_reg(rreg.into()),
                 ExtKind::None,
             ));

@@ -1625,6 +1625,16 @@
 (rule (insert_i8x16_lane_pshufd_imm 3) 0b00_01_01_01)
 
 
+;; rerail's patch: `load_lane`, a lane loaded from memory into its vector.
+(rule (lower (load_lane vec @ (value_type $I8X16) addr (u8_from_uimm8 idx)))
+  (x64_pinsrb vec (to_amode (mem_flags_trusted) addr (zero_offset)) idx))
+(rule (lower (load_lane vec @ (value_type $I16X8) addr (u8_from_uimm8 idx)))
+  (x64_pinsrw vec (to_amode (mem_flags_trusted) addr (zero_offset)) idx))
+(rule (lower (load_lane vec @ (value_type $I32X4) addr (u8_from_uimm8 idx)))
+  (x64_pinsrd vec (to_amode (mem_flags_trusted) addr (zero_offset)) idx))
+(rule (lower (load_lane vec @ (value_type $I64X2) addr (u8_from_uimm8 idx)))
+  (x64_pinsrq vec (to_amode (mem_flags_trusted) addr (zero_offset)) idx))
+
 ;; i16x8.replace_lane
 (rule (lower (insertlane vec @ (value_type $I16X8) val (u8_from_uimm8 idx)))
   (x64_pinsrw vec val idx))

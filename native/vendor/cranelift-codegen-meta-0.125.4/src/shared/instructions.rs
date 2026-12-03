@@ -817,6 +817,26 @@ pub(crate) fn define(
 
     ig.push(
         Inst::new(
+            "load_lane",
+            r#"
+        ``x`` with lane ``Idx`` loaded from memory at ``p`` (rerail's patch, decision 0756).
+
+        A gather's lane: a load in order with the others, its value into its vector at once, so no lane's value
+        is held apart from it (AArch64's ``ld1 {v.s}[k], [x]``, x86-64's ``pinsrd``).
+        "#,
+            &formats.ternary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("x", TxN).with_doc("The vector to load a lane of"),
+            Operand::new("p", iAddr),
+            Operand::new("Idx", &imm.uimm8).with_doc("Lane index"),
+        ])
+        .operands_out(vec![Operand::new("a", TxN)])
+        .can_load(),
+    );
+
+    ig.push(
+        Inst::new(
             "store",
             r#"
         Store ``x`` to memory at ``p + Offset``.
