@@ -235,6 +235,18 @@ unplanned path, `Arrives::none`, and `members`.
   row out of its plan's order. Cutting at every document, and wherever a cut lengthened a lead, were measured first:
   the class's window a run (`run_site`) cost 0.74 G more, the merge of the pieces 0.72 G (before `joined`), short
   ties 0.24 G, and the run gained nothing.
+- **Measured, not taken: a keyed relation read at any document as in order past its document** (step 1's B: "a
+  stored relation's leading column, read with `_`"). A rule of another relation reads a keyed relation (decision 0729
+  rule 2, `R_rr_dk`) at any document: `inventory_start(n, x) :- rr_any_inv_0_2_rr_dk(_, n, x)`. Each document's rows
+  are in order past the document, so the scan's run is one run on the rest wherever no document's first row is below
+  the last's, and is cut where one is (sound for any rows). Measured on m3 (`idc_tree_new`, `all`, two runs a side),
+  findings identical, no row out of its plan's order: cut and merged, rows sorted whole 4,881,390 → 4,708,252 but the
+  merge of the cut runs 1.13 → 1.81 G, the run 405.2 / 407.2 G against 405.3 / 405.0 G; taken only where a range
+  stays one run, rows sorted whole 4,881,386 → 4,909,540, the run 405.9 / 406.1 G against 405.5 / 406.1 G. The
+  corpus's nodes are a chunk's cells, whose documents' ranges do not rise with the documents' keys, so a keyed
+  relation in order on its key is seldom in order on its nodes past it: its runs were short, and pass 1's candidate
+  of the order past the key moved relations off their readers' for none. Kept outside the tree
+  (`tmp/ab-spike/keyed-cut-b.patch`).
 
 ## Tests
 
