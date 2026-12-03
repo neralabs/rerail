@@ -13568,8 +13568,8 @@ pub(super) fn order_verify() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_ORDER_VERIFY").as_deref() == Ok("1"))
 }
 
-/// Tests that read a walk's order checks (`ORDER_CHECKED`) in any build: while one holds an `OrderVerified`, every
-/// walk checks its rows' order as a debug build does.
+/// Tests that read a walk's order checks (`ORDER_CHECKED`) or its violations in any build: while one holds an
+/// `OrderVerified`, every walk checks its rows' order as a debug build does, and a row out of it stops the walk.
 #[cfg(any(test, feature = "test-hooks"))]
 pub static ORDER_VERIFY_FORCED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -13592,10 +13592,14 @@ impl Drop for OrderVerified {
     }
 }
 
-/// A row made out of the order its plan says (`order_verify`): a debug build stops; a release build counts it by
-/// relation and says the first one of each.
+/// A row made out of the order its plan says (`order_verify`): a debug build stops, and so does any build while a
+/// test holds `OrderVerified`; a release build counts it by relation and says the first one of each.
 pub(super) fn order_violated(table: &str, on: &[usize], last: &[i64], row: &[i64], spec: &str) {
-    if cfg!(debug_assertions) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let forced = ORDER_VERIFY_FORCED.load(std::sync::atomic::Ordering::Relaxed) > 0;
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let forced = false;
+    if cfg!(debug_assertions) || forced {
         panic!("{table}: a head row out of the order its plan derives ({on:?}): {row:?} after {last:?}\n{spec}");
     }
     static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
@@ -16779,9 +16783,12 @@ pub mod posted_tests {
     /// Every planned run is checked as its rows are offered (`Fresh::verify_row`, debug builds and `order_verify`),
     /// whatever writer offers them: the native CPU path's runs had no check (a run of `rf_def_rr_dk` whose document
     /// fell within it, from a plan that took any node's `docof` as one value a run, changed the findings unseen). A
-    /// led run is checked on its leading columns alone, and each run from its own first row.
+    /// led run is checked on its leading columns alone, and each run from its own first row. Checked, and a row out of
+    /// order stopping the run, in any build (`OrderVerified`): a release build checks only under RERAIL_ORDER_VERIFY,
+    /// and there counts a row out of order.
     #[test]
     fn a_planned_runs_rows_are_checked_against_its_claim_as_offered() {
+        let _verified = OrderVerified::on();
         let rel = Rel::new("t", b"iii", &[0, 1, 2]);
         let mut f = Fresh::default();
         f.plan_run_led(Some(1));
