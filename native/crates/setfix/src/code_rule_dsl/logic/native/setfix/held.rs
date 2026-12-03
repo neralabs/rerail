@@ -250,6 +250,11 @@ impl Source for Held {
     }
     /// Each held column's rows gathered where they lie (`Rows::gather`); a column not held, 0s.
     fn gather_in(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) -> bool {
+        // Every column held: their rows' places found once for all of them (`Rows::gather_cols`).
+        if let Some(slots) = columns.iter().map(|&c| self.slot[c].map(usize::from)).collect::<Option<Vec<usize>>>() {
+            self.rows.gather_cols(ids, &slots, out, stride, at);
+            return true;
+        }
         for (k, &c) in columns.iter().enumerate() {
             let o = &mut out[k * stride + at..k * stride + at + ids.len()];
             match self.slot[c] {
