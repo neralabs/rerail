@@ -119,6 +119,7 @@ jobs:
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       first: ${{ steps.plan.outputs.first }}
+      packs: ${{ steps.plan.outputs.packs }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,7 +169,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.NPM_PACKS_READ_TOKEN || '' }}
         run: node scripts/release/packs-plan.mjs ${{ github.event_name == 'pull_request' && '--all' || '' }}
 
-  # Uploads every pack's test data as this run's artifact for the pack job (.github/actions/pack-test-data,
+  # Uploads every pack's test data as this run's artifact for the validate jobs (.github/actions/pack-test-data,
   # `fetch: "true"`): from S3 under an OIDC token, which GitHub gives no fork's or Dependabot's pull request (those run
   # no dry run). It runs nothing but the pull and never downloads an artifact.
   test-data:
@@ -199,14 +200,13 @@ jobs:
         with:
           fetch: "true"
 
-  # The publish gate and the tarballs. The pack tests need the release native engine, from this job's own cache when
-  # the engine's inputs are unchanged. Only this job saves that cache, and main cannot read one a pull request saved,
-  # so a release run on main usually builds the engine (10 to 25 minutes) before validating every pack (about 25
-  # minutes): the timeout leaves room for both. The pack validation reads every pack's test data, downloaded from what
-  # the test-data job uploaded; this job restores caches, so it holds no OIDC token.
-  pack:
-    name: Validate and pack
-    needs: [plan, test-data]
+  # The release native engine the pack tests need, built once for every validate job and handed to them as this run's
+  # artifact, beside the test-data job. It comes from this job's own cache when the engine's inputs are unchanged; main
+  # cannot read a cache a pull request saved, so a release run on main may build it (10 to 25 minutes). The cache is
+  # saved whenever the build succeeds, whatever the packs' validation then finds.
+  engine:
+    name: Release native engine
+    needs: plan
     if: >-
       ${{
         needs.plan.outputs.publish != '' &&
@@ -216,7 +216,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -226,11 +226,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # Before the cache key, which hashes native/** with the LFS objects in place, and the build, which needs them.
       - uses: ./.github/actions/lfs
-
-      - uses: ./.github/actions/pack-test-data
-        with:
-          fetch: "false"
 
       - id: rust-toolchain
         name: Read pinned Rust toolchain
@@ -269,17 +266,120 @@ jobs:
             rerail-release-${{ runner.os }}-${{ steps.rust-toolchain.outputs.channel }}-
 
       - uses: ./.github/actions/node-deps
+        if: steps.native-cache.outputs.cache-hit != 'true'
 
       - name: Build the native engine
         if: steps.native-cache.outputs.cache-hit != 'true'
         run: npm run build:native
 
-      - name: Validate and pack ${{ needs.plan.outputs.publish }}
+      # Kept as long as the test data, so re-running a failed validate job within that time finds both.
+      - name: Upload the native engine
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-engine
+          path: |
+            native/*.node
+            native/index.js
+            native/index.d.ts
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  # The publish gate, one job per pack the plan names, side by side: the whole pack validation of that pack against the
+  # engine job's native engine and every pack's test data (both this run's artifacts), then its tarball. Not fail-fast:
+  # one pack's failure cancels none of the others, so a run shows every pack that fails, and re-running the failed
+  # jobs validates only those. The pack job needs all of them, so any failure still blocks the tags and the publish.
+  # It restores caches, so it holds no OIDC token. Python's, the largest, validates in about 6 minutes.
+  validate:
+    name: Validate and pack
+    needs: [plan, test-data, engine]
+    if: >-
+      ${{
+        needs.plan.outputs.publish != '' &&
+        (
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        )
+      }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pack: ${{ fromJSON(needs.plan.outputs.packs) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          fetch: "false"
+
+      - name: Download the native engine
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-engine
+          path: native
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Validate and pack ${{ matrix.pack }}
+        env:
+          PACK: ${{ matrix.pack }}
+        run: node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "$PACK"
+
+      - name: Upload the pack tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ matrix.pack }}
+          path: ${{ runner.temp }}/rule-packs
+          if-no-files-found: error
+          overwrite: true
+
+  # Once every validate job has passed, gathers their tarballs into the one artifact the tag and publish jobs read
+  # (collectTarballs in packs.mjs), and fails unless it holds exactly the packs the plan named. A failed validate job
+  # skips it, and with it the tags and the publish.
+  pack:
+    name: Collect the pack tarballs
+    needs: [plan, validate]
+    if: needs.plan.outputs.publish != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # One folder per validate job, each with its own manifest.json.
+      - name: Download each pack's tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packed-*
+          path: ${{ runner.temp }}/packed
+
+      - name: Collect the tarballs the plan named
         env:
           PACKS: ${{ needs.plan.outputs.publish }}
         run: |
           read -ra packs <<< "$PACKS"
-          node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "${packs[@]}"
+          node --input-type=module -e 'import { collectTarballs } from "./scripts/release/packs.mjs"; collectTarballs(...process.argv.slice(1));' \
+            "$RUNNER_TEMP/packed" "$RUNNER_TEMP/rule-packs" "${packs[@]}"
 
       - name: Upload the pack tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -287,6 +387,7 @@ jobs:
           name: rule-packs
           path: ${{ runner.temp }}/rule-packs
           if-no-files-found: error
+          overwrite: true
 
   # A pack's release is its tag and GitHub Release, and never waits on npm: once the publish gate passes, this job tags
   # the released commit `<name>@<version>` for each pack the plan names (packs-tag.mjs), before anything is published.

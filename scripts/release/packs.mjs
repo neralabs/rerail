@@ -4,7 +4,7 @@
 // but not on npm is planned again by every later run (planPacks), so any re-run or the next push publishes it, which
 // npm's refusal to publish over a version it has makes safe.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -516,4 +516,49 @@ export function packIds(args, packs = listPacks()) {
   const unknown = args.filter((id) => !known.has(id));
   if (unknown.length > 0) throw new Error(`not a pack under packs/: ${unknown.join(", ")}`);
   return args;
+}
+
+/**
+ * The one manifest of the packs `ids` names, in that order, from `parts`: each `{ folder, manifest }`, the folder and
+ * packs-pack.ts manifest of one of the release workflow's validate jobs. Throws unless the parts hold each id exactly
+ * once and no other, so nothing is published that the plan left out and no planned pack is silently missing.
+ */
+export function collectPacked(parts, ids) {
+  const { found, failures } = indexPacked(parts);
+  failures.push(...ids.filter((id) => !found.has(id)).map((id) => `${id} was planned but not packed`));
+  failures.push(...[...found.keys()].filter((id) => !ids.includes(id)).map((id) => `${id} was packed but not planned`));
+  if (failures.length > 0) throw new Error(failures.join("\n"));
+  return ids.map((id) => found.get(id));
+}
+
+/** Each packed id's `{ folder, entry }`, and a failure for each id packed twice. */
+function indexPacked(parts) {
+  const found = new Map();
+  const failures = [];
+  for (const { folder, manifest } of parts) {
+    for (const entry of manifest) {
+      if (found.has(entry.id)) failures.push(`${entry.id} was packed twice, in ${found.get(entry.id).folder} and ${folder}`);
+      else found.set(entry.id, { folder, entry });
+    }
+  }
+  return { found, failures };
+}
+
+/**
+ * Gathers the validate jobs' tarballs, downloaded into `parts` one folder each, into the one folder `out` the tag and
+ * publish jobs read: every tarball, and one manifest.json in the order of `ids`, the plan's (collectPacked).
+ */
+export function collectTarballs(parts, out, ...ids) {
+  const read = readdirSync(parts, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => ({ folder: join(parts, entry.name), manifest: JSON.parse(readFileSync(join(parts, entry.name, "manifest.json"), "utf8")) }));
+  const collected = collectPacked(read, ids);
+  mkdirSync(out, { recursive: true });
+  for (const { folder, entry } of collected) {
+    const tarball = join(folder, entry.file);
+    if (!existsSync(tarball)) throw new Error(`${entry.id}: its manifest names ${entry.file}, which ${folder} does not hold`);
+    copyFileSync(tarball, join(out, entry.file));
+    console.log(`collected ${entry.name}@${entry.version}`);
+  }
+  writeFileSync(join(out, "manifest.json"), `${JSON.stringify(collected.map(({ entry }) => entry), null, 2)}\n`);
 }
