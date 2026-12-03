@@ -7600,12 +7600,17 @@ describe("CodeRuleBridge and Git's own writes", () => {
     try {
       const { bridge, auditGeneratedEdits } = await opened(root, checkoutsAt(root, [worktree]), { checkouts: workingIn(worktree) });
       // Git lists the entries again once the walk's verdicts read that checkout's `HEAD`, the first read of it.
+      const headRead = Promise.withResolvers<void>();
       asyncGitCalls.before = args => {
-        if (readsHead(args) && args[args.indexOf("-C") + 1] === worktree) asyncGitCalls.failing = undefined;
+        if (!readsHead(args) || args[args.indexOf("-C") + 1] !== worktree) return;
+        asyncGitCalls.failing = undefined;
+        headRead.resolve();
       };
       await shell(bridge, () => writeFile(join(worktree, "src", "new.py"), "mine\n"));
+      // That read is a walk of the other worktrees', after the shell's result, and the settle can come before the walk
+      // that reads the worktree: a Windows runner settled first (#1413), so the case waits for the read itself.
+      await headRead.promise;
       await bridge.settleWorktreeWalk();
-      expect(asyncGitCalls.failing).toBeUndefined();
       await shell(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nours\nmine\n"));
       await bridge.settleWorktreeWalk();
       expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
