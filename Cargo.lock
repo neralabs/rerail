@@ -6179,6 +6179,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-join-forms"
+version = "0.1.0"
+
+[[package]]
 name = "rerail-join-lab"
 version = "0.1.0"
 dependencies = [
@@ -8369,6 +8373,7 @@ dependencies = [
  "rerail-context",
  "rerail-facts",
  "rerail-join-classes",
+ "rerail-join-forms",
  "rerail-lang",
  "rerail-logic-core",
  "rerail-observe",

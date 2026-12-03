@@ -125,6 +125,8 @@ rerail-context = { path = "../context" }
 # Join classes (the design "Drop-in Join Classes"): a rule whose shape has one runs it in place of its walk, over
 # setfix's own rows and orders (`setfix::class_site`).
 rerail-join-classes = { path = "../join_classes" }
+# A class run's signature (`class_site::signature`): its parts' forms and its head's write, the profile's chain lines.
+rerail-join-forms = { path = "../join_forms" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-jit = { version = "=0.125.4", features = ["selinux-fix"] }

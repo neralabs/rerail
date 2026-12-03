@@ -169,6 +169,53 @@ fn each_rule_of_the_component_has_a_class() {
     assert!(classes.iter().all(|&n| n > 0), "every rule run by its class: {classes:?}");
 }
 
+/// Each rule's class run names its chain by its signature (`class_site::signature`): its parts as the plan and the
+/// generator name them, each reader's form by the layout it reads as it lies, and the head's write.
+#[test]
+fn a_class_runs_chain_line_names_each_parts_form() {
+    let chains = class_site::with_mode(class_site::Mode::On, || {
+        let db = connection();
+        setup(&db);
+        open(&db, &spec()).unwrap();
+        run(&db, "cls", 0).unwrap();
+        let chains = class_chains(&db, "cls").unwrap();
+        close(&db, "cls").unwrap();
+        chains
+    });
+    let chains: Vec<String> = chains.into_iter().map(|c| c.expect("every rule run by its class")).collect();
+    for c in &chains {
+        println!("{c}");
+    }
+    // Each part that reads rows names its form; a filter none.
+    for c in &chains {
+        let line = c.strip_prefix(class_site::CHAIN).expect("a chain line");
+        for part in line.split(" · ") {
+            let name = part.split('<').next().unwrap();
+            let reads = matches!(name, "Scan" | "Probe" | "Semi" | "Anti" | "Agg" | "Emit");
+            assert_eq!(part.contains('<'), reads, "{part} in {line}");
+        }
+    }
+    // Each rule's, as today's layouts lie: `edge` and `node` probed by their sorted hash (the whole key, `Hashed`),
+    // `reach` by its one key-led run; rule 4's comparisons fused into its scan, narrowed by their range; a head whose
+    // rows lead with none of its first order written sorted.
+    let want = [
+        "Scan<Wave> · Probe<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Semi<Search<HashLed>> · Anti<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Probe<Search<HashLed>> · Probe<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Probe<Search<HashLed>> · Semi<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<RangedScan> · Probe<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Probe<Search<HashLed>> · Anti<Search<HashLed>> · Emit<Led<1>>",
+        "Scan<Wave> · Map · Semi<Search<HashLed>> · Probe<Search<KeyLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Agg<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Agg<Search<HashLed>> · Emit<Planned>",
+        "Scan<Wave> · Agg<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Semi<Search<KeyLed>> · Emit<Planned>",
+        "Scan<Wave> · Semi<Search<KeyLed>> · Emit<Planned>",
+    ];
+    let got: Vec<&str> = chains.iter().map(|c| c.strip_prefix(class_site::CHAIN).unwrap()).collect();
+    assert_eq!(got, want);
+}
+
 /// A sum past 64 bits is the walk's (its pending sum, an error where a step or the head reads it): the class runs the
 /// rule, leaves it to the walk after it where a binding's sum passes them (`class_site::run`'s `None`), and the run
 /// ends as the walk's does. A sum within them is the class's, its rows the walk's.

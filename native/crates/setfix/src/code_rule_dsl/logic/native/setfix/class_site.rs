@@ -830,6 +830,31 @@ impl<'a> Grows<'a> {
     }
 }
 
+impl Form<'_> {
+    /// Its form in a class's signature (`rerail_join_forms::Form`): the layout it reads, as it lies.
+    fn sig(&self) -> rerail_join_forms::Form {
+        use rerail_join_forms::Form as F;
+        match self {
+            // One run of a key-led order holds a key's rows together; several runs, or rows past it, each searched.
+            Form::Runs { order, wave, pending, .. } => if pending.is_none() && order.runs_of(*wave) == 1 { F::SearchKeyLed } else { F::RunsKeyLed },
+            Form::All(..) => F::All,
+            Form::Holds(..) => F::ViewHolds,
+            Form::Own { .. } => F::NodeOwn,
+            Form::Keyed(..) => F::Exact,
+            Form::Group(..) => F::Group,
+            Form::Listed(..) => F::Listed,
+            Form::Places(..) => F::Places,
+            Form::Source(..) => F::ViewSource,
+            Form::Tested(..) => F::ViewTested,
+            Form::ByValue(..) => F::ByValue,
+            Form::Ranged(..) => F::Ranged,
+            Form::Hashed(..) => F::SearchHashLed,
+            Form::Read { .. } => F::ViewRead,
+            Form::None => F::Nothing,
+        }
+    }
+}
+
 impl Ordered<'_> {
     /// Its form's name, as a profile's span names it: `Group` is the block's hashed index the join program read.
     fn form_name(&self) -> &'static str {
@@ -2930,6 +2955,61 @@ struct ChunkBufs {
     found: Vec<u8>,
 }
 
+/// The profile's line of a class run's chain (`signature`): its runs and CPU under it, then its rows in and out and
+/// its keys (`CHAIN_ROWS_IN`, `CHAIN_ROWS_OUT`, `CHAIN_KEYS`), each summed over the runs of the same signature.
+pub const CHAIN: &str = "setfix.class chain: ";
+pub const CHAIN_ROWS_IN: &str = "setfix.class chain rows in: ";
+pub const CHAIN_ROWS_OUT: &str = "setfix.class chain rows out: ";
+pub const CHAIN_KEYS: &str = "setfix.class chain keys: ";
+
+/// A class run's signature (`ClassSig`, the design "Join Class Crates" §2): each part's forms, by the layouts its step
+/// reads as they lie (a probe's `form_of`, its reader's; a scan's by its source's recorded runs), and the head's write
+/// as the run's plan opens it (`order`; collected, aside, or a lattice's). `first`: the first atom probed by a key, its
+/// probe's form; `ranged`: the first scan narrowed by a range; `paired`: a level's pairs first.
+#[allow(clippy::too_many_arguments)]
+fn signature(j: &JoinRule, store: &Store, kinds: &[Kind], spans: &[(usize, usize)], parts: &[Part<'_, SetfixSite>], paired: bool, first: Option<rerail_join_forms::Form>, ranged: bool, emit: rerail_join_forms::Emit) -> rerail_join_forms::ClassSig {
+    use rerail_join_forms::{Form as F, PartSig};
+    let scan = |q: usize| -> Vec<F> {
+        if paired && q == 0 {
+            return vec![F::Pairs];
+        }
+        let (i, _) = spans[q];
+        match (&j.steps[i], &parts[q]) {
+            _ if kinds[q] == Kind::Bindings => vec![F::Bindings],
+            (Step::Atom { neg: true, .. }, _) => vec![F::Bindings],
+            _ if ranged => vec![F::RangedScan],
+            _ if let Some(f) = first => vec![F::Keyed, f],
+            (_, Part::Scan(s)) if s.rel.ids.is_some() => vec![F::Ids],
+            (Step::Atom { src, .. }, _) => {
+                let (_, _, lo, hi, _, _, _) = rows_of(j, store, src, true);
+                let runs = match src {
+                    Src::Delta(_) => return vec![F::Wave],
+                    Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi).len(),
+                    Src::In(r, _) => j.bound(r).orders().ranges(lo, hi).len(),
+                };
+                vec![if runs > 1 { F::RunWindows } else { F::OneRun }]
+            }
+            _ => Vec::new(),
+        }
+    };
+    let parts = parts
+        .iter()
+        .enumerate()
+        .map(|(q, p)| PartSig {
+            part: p.name(),
+            forms: match p {
+                Part::Scan(_) => scan(q),
+                Part::Probe(s) | Part::Anti(s) | Part::Semi(s) => vec![s.probed.form.sig()],
+                Part::Agg(a) => vec![a.probe.probed.form.sig()],
+                Part::ViewScan(v) | Part::ViewJoin(v) | Part::ViewSemi(v) | Part::ViewAnti(v) => vec![v.reader().probed.form.sig()],
+                Part::Witness(w) => w.readers().map(|r| r.probed.form.sig()).collect(),
+                _ => Vec::new(),
+            },
+        })
+        .collect();
+    rerail_join_forms::ClassSig { parts, emit }
+}
+
 /// The probe of step `src` by keys of the columns `kcols`, as the walk's probe takes them (`cands::candidates`):
 /// a component relation's best order and the rows no order holds (`Rel::probe_at`); an input's order or chain
 /// (`Csr::runs`), keyed column, or block index (`Csr::get`).
@@ -2937,18 +3017,15 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
     ordered_as(j, store, src, kcols, cols, range, false, true)
 }
 
-/// `ordered`, of a probe that only tests its keys where `test` (a semi or anti reading no column, testing nothing
-/// else): a view's membership test (`Form::Tested`) where the walk's probe takes it. A node read that binds reads its
-/// rows into a batch of its own (`Form::Own`'s `rows`) only where `batch`: its places then the batch's, which a reader
-/// of the probe's places as the view's rows (`First`) cannot take.
+/// The form of the probe of step `src` by keys of the columns `kcols`, reading `cols` (`ordered_as`'s; `ranged`: a
+/// later comparison's range narrows it): which of the relation's layouts, as it lies, gives a key's candidates. The
+/// signature's (`Form::sig`) and the site's reader both made by it.
 #[allow(clippy::too_many_arguments)]
-fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool, batch: bool) -> Ordered<'a> {
-    // Its end where it is read whole (no key): a keyed form reads the rows its keys find.
-    let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src, kcols.is_empty());
-    let some_dead = dead.any();
+fn form_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: &[usize], ranged: bool, test: bool, batch: bool) -> Form<'a> {
+    let (_, _, lo, hi, _, wave, comp) = rows_of(j, store, src, kcols.is_empty());
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
-    let form = match (src, comp) {
-        _ if kcols.is_empty() && range.is_some() => Form::Ranged(j, store, src),
+    match (src, comp) {
+        _ if kcols.is_empty() && ranged => Form::Ranged(j, store, src),
         // A view's places are its rows' ids among its source's (`View::ids`).
         (Src::In(r, x), _) if kcols.is_empty() && let Some(ids) = j.src_in(r, x).0.view.as_ref().and_then(|v| v.ids()) => Form::Listed(&ids[lo as usize..hi as usize]),
         _ if kcols.is_empty() => Form::All(lo, hi),
@@ -2983,7 +3060,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
             // them (`cands::ask_derived_chunk`). A lookup by sorted runs (`Form::Runs`) searched three columns a key:
             // `home_rr_dk(0,1,2)` was 71 ms where the walk's whole step took 36. Not a lookup with a range: the runs
             // narrow a key's rows to it (`p0_cand(f, at, n, r, _), q < r`), the walk's count.
-            if rel.view.is_none() && (test || range.is_none()) && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
+            if rel.view.is_none() && (test || !ranged) && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
                 let runs = ix.runs_made().then(|| ix.runs(rel)).flatten().map(|index| (index, perm(index, index.cols.iter().take_while(|c| ix.cols.contains(c)).count()))).filter(|(_, p)| p.len() == kcols.len());
                 Form::Hashed(LazyHash { rel, ix, runs, asked: Cell::new(0) }, at, &ix.cols, !test)
@@ -3012,7 +3089,19 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
             None => Form::All(lo, hi),
         },
         _ => unreachable!("a component's source has its relation"),
-    };
+    }
+}
+
+/// `ordered`, of a probe that only tests its keys where `test` (a semi or anti reading no column, testing nothing
+/// else): a view's membership test (`Form::Tested`) where the walk's probe takes it. A node read that binds reads its
+/// rows into a batch of its own (`Form::Own`'s `rows`) only where `batch`: its places then the batch's, which a reader
+/// of the probe's places as the view's rows (`First`) cannot take.
+#[allow(clippy::too_many_arguments)]
+fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool, batch: bool) -> Ordered<'a> {
+    // Its end where it is read whole (no key): a keyed form reads the rows its keys find.
+    let (data, k, _, _, dead, _, _) = rows_of(j, store, src, kcols.is_empty());
+    let some_dead = dead.any();
+    let form = form_of(j, store, src, kcols, &cols, range.is_some(), test, batch);
     // The range narrows a key's rows where the order holds its column after the key's: the walk's (`probe_at`).
     let range = range.filter(|r| match &form {
         Form::Runs { order, perm, .. } => perm.len() == kcols.len() && order.cols.get(perm.len()) == Some(&r.col),
@@ -4184,6 +4273,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     if let Some(o) = order.as_ref().filter(|o| o.runs) {
         fresh[head].plan_run_led(o.led);
     }
+    // Profiled (and in setfix's own tests), its signature (`signature`): its chain line, which its runs, CPU, rows and
+    // keys are counted under.
+    let chain = (crate::code_rule_dsl::prof::on() || cfg!(test)).then(|| {
+        use rerail_join_forms::Emit;
+        let emit = match &order {
+            _ if collect.is_some() => Emit::Collect,
+            _ if aside => Emit::Aside,
+            _ if store.rels.get(head).is_some_and(|r| r.lat.is_some()) => Emit::Lattice,
+            Some(o) if o.runs => match o.led {
+                None => Emit::Planned,
+                Some(0) => Emit::WriterSorted,
+                Some(m) => Emit::Led(m.min(u8::MAX as usize) as u8),
+            },
+            _ => Emit::Unplanned,
+        };
+        let first = first.as_ref().map(|f| f.probed.form.sig());
+        let sig = signature(j, store, kinds, &spans, &parts, shift == 1, first, ranged_first.is_some(), emit);
+        // The plan's chain (its kinds), the site's parts and the generator's built chain are one.
+        debug_assert!(paired.is_some() || sig.names() == kinds.iter().map(|k| k.name()).collect::<Vec<_>>(), "the signature's parts {:?} the plan's {:?}", sig.names(), kinds);
+        debug_assert!(rerail_join_classes::class::built(&sig.names()), "the signature's chain built: {sig}");
+        sig.to_string()
+    });
+    if let Some(c) = &chain {
+        *j.class_chain.lock().unwrap() = Some(format!("{CHAIN}{c}"));
+    }
     let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new(), order };
     heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
@@ -4402,6 +4516,16 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     if let Some(k) = clock {
         k.0.borrow_mut().end(j, "class");
+    }
+    // Profiled, its chain line's counts (`CHAIN`): a run, and its rows in (the first step's after its source), out
+    // (the head's rows made) and its keys (its parts' distinct keys looked up).
+    if let Some(c) = &chain {
+        use crate::code_rule_dsl::prof::count_named_args;
+        count_named_args(format_args!("{CHAIN}{c}"), 1);
+        count_named_args(format_args!("{CHAIN_ROWS_IN}{c}"), counts[0].get() as usize);
+        count_named_args(format_args!("{CHAIN_ROWS_OUT}{c}"), heads.st.borrow().n as usize);
+        let keys: u64 = parts.iter().flat_map(|p| p.lookups()).map(|l| l.distinct().unwrap_or(0)).sum();
+        count_named_args(format_args!("{CHAIN_KEYS}{c}"), keys as usize);
     }
     // Profiled, its parts' lookups into the join's, each at the step it looks up for (`JoinRule::step_lookups`), as the
     // walk counts its own; and the parts that ran.

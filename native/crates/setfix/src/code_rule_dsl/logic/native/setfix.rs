@@ -6486,6 +6486,17 @@ pub fn passed_over(conn: &Connection, name: &str) -> Result<Vector<u64>> {
 
 /// Per probe, the runs of its join class since it was last asked (`JoinRule::class_runs`): in place of its walk,
 /// or checked beside it.
+/// Per probe, its last class run's chain line (`class_site::signature`: its parts' forms and its head's write), taken;
+/// made where profiled, and in setfix's own tests.
+pub fn class_chains(conn: &Connection, name: &str) -> Result<Vec<Option<String>>> {
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body {
+        Body::Join(j) => j.class_chain.lock().unwrap().take(),
+        Body::Sql(_) | Body::Unplanned => None,
+    }).collect())
+}
+
 pub fn class_runs(conn: &Connection, name: &str) -> Result<Vector<u64>> {
     let comp = component(conn, name)?;
     let comp = comp.lock().unwrap();
@@ -11003,6 +11014,9 @@ pub struct JoinRule {
     /// `class::UNBUILT`, the chain's parts): what `join-lab gen-classes --unfit` reads, each chain with its runs and
     /// their CPU. Set at its first such run.
     pub unbuilt: OnceLock<String>,
+    /// Profiled: the stage its class run's CPU is added to (`StepClock::end`), its signature's chain line
+    /// (`class_site::CHAIN`): set at each class run, as its forms are those of the layouts it read then.
+    pub class_chain: std::sync::Mutex<Option<String>>,
     /// Profiled: its id in the CPU sampler's words (`rerail_prof::work::join`), its steps named as `shape_key` names
     /// them; made at its first profiled walk.
     pub work_id: OnceLock<u16>,
@@ -11064,6 +11078,7 @@ impl JoinRule {
             walk_why: Default::default(),
             walked: Default::default(),
             unbuilt: OnceLock::new(),
+            class_chain: Default::default(),
             work_id: OnceLock::new(),
             est: Vector::new(),
             on_device: Count::default(),
@@ -11790,6 +11805,11 @@ impl StepClock {
         // A walk for want of a class of its chain: its CPU, every place's, under the chain's count of runs (its morsels'
         // too, each ending its own clock).
         if by == "walk" && let Some(stage) = j.unbuilt.get() {
+            let all: f64 = (0..self.ticks.len()).map(|k| self.own(k)).sum();
+            rerail_prof::add_time_only(stage.clone(), std::time::Duration::from_nanos((all * ns) as u64));
+        }
+        // A class run: its CPU, every place's, under its signature's chain line (`class_site::CHAIN`).
+        if by == "class" && let Some(stage) = j.class_chain.lock().unwrap().as_ref() {
             let all: f64 = (0..self.ticks.len()).map(|k| self.own(k)).sum();
             rerail_prof::add_time_only(stage.clone(), std::time::Duration::from_nanos((all * ns) as u64));
         }

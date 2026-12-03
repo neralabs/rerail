@@ -491,6 +491,11 @@ struct WitnessBufs {
 }
 
 impl<'a, D: Site> WitnessSetup<'a, D> {
+    /// Its readers: its first atom's, then each probe's.
+    pub fn readers(&self) -> impl Iterator<Item = &D::View<'a>> {
+        core::iter::once(&self.main).chain(self.probes.iter().map(|p| &p.0))
+    }
+
     /// A witness of `main` (its site's reader) by `keys`, its probes each `(reader, keys, anti)`.
     pub fn over(main: D::View<'a>, keys: Vec<Val>, probes: Vec<(D::View<'a>, Vec<WKey>, bool)>) -> Self {
         let passed = core::cell::RefCell::new(vec![0; 1 + probes.len()]);
