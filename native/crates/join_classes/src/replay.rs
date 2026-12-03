@@ -21,7 +21,6 @@ pub struct Blocked;
 impl Site for Blocked {
     type Rows<'a> = BlockRows<'a>;
     type Probed<'a> = BlockProbe<'a>;
-    type Sink<'a> = Collect;
     type View<'a> = crate::view::NoView;
 }
 
@@ -138,6 +137,13 @@ impl Drop for Count<'_> {
 #[derive(Default)]
 pub struct Collect {
     pub rows: RefCell<Vec<i64>>,
+}
+
+/// The replay's emit form: its rows collected (`Collect`).
+pub struct Collecting;
+
+impl crate::parts::EmitForm for Collecting {
+    type Out<'o> = Collect;
 }
 
 impl Sink for Collect {
@@ -298,7 +304,7 @@ pub struct Ran {
 /// A class run over the blocks' site: its parts, each step's rows in, its emit; false where none of its chain is built.
 /// The caller's (the lab passes `class::run_site`, every class): this crate's library instantiates none over `Blocked`,
 /// so a crate that never replays builds no copy of the classes for it.
-pub type Runner<'r> = &'r dyn Fn(&[Part<'_, Blocked>], &[core::cell::Cell<u64>; STEPS_MOST], &EmitSetup<'_, Blocked>) -> bool;
+pub type Runner<'r> = &'r dyn Fn(&[Part<'_, Blocked>], &[core::cell::Cell<u64>; STEPS_MOST], &EmitSetup<'_, Collecting>) -> bool;
 
 /// `c` run once by its class (`class`, the caller's) over its blocks, `atoms` its atoms' directory
 /// (`AtomsDir::root`). Why not: a part the replay has no form of, or no class built of its chain.

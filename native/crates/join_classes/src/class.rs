@@ -443,7 +443,7 @@ pub const UNBUILT: &str = "no class of the parts ";
 /// The class of `parts` run at its own site (`Site`): its rows taken by `emit`'s sink, each step's rows in added to
 /// `counts` (the step after the source's at 0), each part's own time to its place on `clock` (`Clock`; `()` keeps
 /// none). False where no class of those parts is built.
-pub fn run_site<D: Site, K: crate::parts::Clock>(parts: &[Part<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+pub fn run_site<D: Site, K: crate::parts::Clock, F: crate::parts::EmitForm>(parts: &[Part<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, F>) -> bool {
     crate::classes::run(parts, counts, clock, emit)
 }
 

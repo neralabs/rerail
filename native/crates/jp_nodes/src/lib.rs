@@ -761,7 +761,6 @@ mod tests {
     impl Site for Test {
         type Rows<'a> = &'a rerail_blocks::relation::Relation;
         type Probed<'a> = rerail_join_site::InPlace<'a>;
-        type Sink<'a> = rerail_join_site::Out;
         type View<'a> = &'a Held;
     }
 

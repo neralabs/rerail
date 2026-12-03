@@ -249,6 +249,35 @@ const MIX_LANES: usize = 8;
 /// Each of `h`'s hashes with its key's next value `vals` mixed in (`rerail_blocks::mix`), `MIX_LANES` keys a vector
 /// (`rerail_ukl_rust::lanes::key_mix`: 32-bit multiplies), the rest one at a time. A key's hash is its values mixed
 /// in turn into `rerail_blocks::SEED`, a value a pass over its keys.
+/// `mix_lanes` of column `col` at rows `rows` (`h[i]` mixed with `col[rows[i]]`): a chunk's column read where it lies,
+/// through its live rows, a lane's values loaded from their rows.
+#[inline(never)]
+pub fn mix_lanes_at(h: &mut [u64], col: &[i64], rows: &[u16]) {
+    use rerail_ukl_rust::lanes::{V, key_mix};
+    let (mut hs, mut rs) = (h.chunks_exact_mut(MIX_LANES), rows.chunks_exact(MIX_LANES));
+    for (h, r) in (&mut hs).zip(&mut rs) {
+        let v: [u64; MIX_LANES] = core::array::from_fn(|i| col[r[i] as usize] as u64);
+        key_mix(V::<MIX_LANES>::from_slice(h), V::<MIX_LANES>::from_slice(&v)).copy_to_slice(h);
+    }
+    for (h, &r) in hs.into_remainder().iter_mut().zip(rs.remainder()) {
+        *h = rerail_blocks::mix(*h, col[r as usize]);
+    }
+}
+
+/// `mix_lanes` of one value `v` for every row (a constant head term's).
+#[inline(never)]
+pub fn mix_lanes_const(h: &mut [u64], v: i64) {
+    use rerail_ukl_rust::lanes::{V, key_mix};
+    let vs = V::<MIX_LANES>::from_slice(&[v as u64; MIX_LANES]);
+    let mut hs = h.chunks_exact_mut(MIX_LANES);
+    for h in &mut hs {
+        key_mix(V::<MIX_LANES>::from_slice(h), vs).copy_to_slice(h);
+    }
+    for h in hs.into_remainder() {
+        *h = rerail_blocks::mix(*h, v);
+    }
+}
+
 #[inline(never)]
 pub fn mix_lanes(h: &mut [u64], vals: &[i64]) {
     use rerail_ukl_rust::lanes::{V, key_mix};
@@ -319,7 +348,6 @@ pub trait Probed: At {
 pub trait Site: 'static {
     type Rows<'a>: RelRows;
     type Probed<'a>: Probed;
-    type Sink<'a>: Sink;
     /// A view's rows as the site reads them (a view part's, `view::ViewRead`).
     type View<'a>: ViewRead;
 }
@@ -355,7 +383,6 @@ pub struct Program;
 impl Site for Program {
     type Rows<'a> = &'a Relation;
     type Probed<'a> = InPlace<'a>;
-    type Sink<'a> = Out;
     type View<'a> = NoView;
 }
 

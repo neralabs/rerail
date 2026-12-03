@@ -386,7 +386,7 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
     }
     f.push_str(&format!("// Made by: join-lab gen-classes {invocation}\n"));
     f.push_str("// Each chain of parts a class (`Join<(..., Emit)>`, its own type), in its crate (`rerail-jc`'s); `run` the one of\n// a run's parts.\n\n");
-    f.push_str("use crate::class::Part as P;\nuse crate::parts::{Clock, EmitSetup, STEPS_MOST, Site};\n\n");
+    f.push_str("use crate::class::Part as P;\nuse crate::parts::{Clock, EmitForm, EmitSetup, STEPS_MOST, Site};\n\n");
     f.push_str("/// The chains of parts a class is built of.\npub const BUILT: &[&[&str]] = &[\n");
     for c in &chains {
         f.push_str(&format!("    &[{}],\n", c.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")));
@@ -396,7 +396,7 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
     f.push_str("/// on `clock` (`Clock`): false where none is built. Each class is a function in a module of its own (`c<i>`, `i`\n");
     f.push_str("/// its place in `BUILT`) in a crate of its families' chains (`rerail_jc::<families>_<n>`): a build forms a codegen\n");
     f.push_str("/// unit a module, so the classes are optimized apart, in parallel.\n");
-    f.push_str("pub fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {\n    match parts {\n");
+    f.push_str("pub fn run<D: Site, K: Clock, F: EmitForm>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, F>) -> bool {\n    match parts {\n");
     let mut mods: std::collections::BTreeMap<&String, String> = std::collections::BTreeMap::new();
     let mut uses: std::collections::BTreeMap<&String, std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
     for (i, c) in chains.iter().enumerate() {
@@ -409,7 +409,7 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
         f.push_str(&format!("        [{}] => rerail_jc::{at}::c{i}::run(parts, counts, clock, emit),\n", any.join(", ")));
         uses.entry(at).or_default().extend(c.iter().cloned());
         mods.entry(at).or_default().push_str(&format!(
-            "\npub mod c{i} {{\n    use super::*;\n\n    pub fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {{\n        let [{}] = parts else {{ return false }};\n        rerail_jp_chain::run_chain!(counts, clock; {}, (Emit<D>, emit));\n        true\n    }}\n}}\n",
+            "\npub mod c{i} {{\n    use super::*;\n\n    pub fn run<D: Site, K: Clock, F: EmitForm>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, F>) -> bool {{\n        let [{}] = parts else {{ return false }};\n        rerail_jp_chain::run_chain!(counts, clock; {}, (Emit<F>, emit));\n        true\n    }}\n}}\n",
             pat.join(", "),
             types.iter().zip(&args).map(|(t, a)| format!("({t}, {a})")).collect::<Vec<_>>().join(", ")
         ));
@@ -425,7 +425,7 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
         let mut cargo = format!("# {GENERATED}: DO NOT EDIT.\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\ndescription = \"Join classes of chains of the families {}.\"\n\n[dependencies]\n", fs.join(", "));
         cargo.push_str("rerail-join-site = { path = \"../../join_site\" }\nrerail-jp-chain = { path = \"../../jp_chain\" }\nrerail-jp-emit = { path = \"../../jp_emit\" }\nrerail-jp-part = { path = \"../../jp_part\" }\n");
         let mut lib = format!("//! Join classes of chains of the families {} (`join_classes`' `BUILT`: each `c<i>` its place there).\n\n// {GENERATED}: DO NOT EDIT.\n// Made by: join-lab gen-classes {invocation}\n\n", fs.join(", "));
-        lib.push_str("use rerail_join_site::Site;\nuse rerail_jp_chain::{Clock, STEPS_MOST};\nuse rerail_jp_emit::{Emit, EmitSetup};\nuse rerail_jp_part::{Part as P, SLOTS};\n");
+        lib.push_str("use rerail_join_site::Site;\nuse rerail_jp_chain::{Clock, STEPS_MOST};\nuse rerail_jp_emit::{Emit, EmitForm, EmitSetup};\nuse rerail_jp_part::{Part as P, SLOTS};\n");
         for fam in fs {
             cargo.push_str(&format!("rerail-jp-{fam} = {{ path = \"../../jp_{fam}\" }}\n"));
             let names: Vec<&String> = uses[at].iter().filter(|n| family(n) == *fam).collect();

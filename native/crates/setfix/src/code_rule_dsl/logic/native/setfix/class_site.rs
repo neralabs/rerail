@@ -26,7 +26,6 @@ pub(super) struct SetfixSite;
 impl Site for SetfixSite {
     type Rows<'a> = Scanned<'a>;
     type Probed<'a> = Ordered<'a>;
-    type Sink<'a> = Heads<'a>;
     type View<'a> = Viewed<'a>;
 }
 
@@ -1426,16 +1425,15 @@ struct HeadState<'a> {
     cap: usize,
     n: u64,
     error: Option<Error>,
-    row: Vec<i64>,
     collect: Option<&'a mut Vector<i64>>,
     /// The check's (`Mode::Check`): the rows made, kept here, none offered.
     aside: Option<Vec<i64>>,
-    /// A chunk's head columns where gathered (`take`), its live rows' places, their hashes and the rows kept
-    /// (`Fresh::offer_columns`'s): kept between chunks.
-    batch: Vec<i64>,
+    /// A chunk's live rows' places, their hashes and the rows kept (`Fresh::offer_columns`'s), and its made texts'
+    /// columns as atoms (`made_columns`, laid as the chunk's): kept between chunks.
     live: Vec<u16>,
     hashes: Vec<u64>,
-    kept: Vec<u32>,
+    kept: Vec<u16>,
+    made_cols: Vec<Vec<i64>>,
     /// The order its plan says its rows arrive in (`planned_arrives`, AD-010): its rows a planned run of the head's
     /// fresh rows where it covers the head's first order, and debug builds check each row offered by it.
     order: Option<HeadOrder>,
@@ -1458,11 +1456,11 @@ struct HeadOrder {
     spec: String,
 }
 
-/// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each row held with its
-/// made terms' indexes into `order` (the book's places in first-read order), then the texts not yet interned
-/// interned in one `intern_all`, the held rows' indexes read as their atoms, and the rows passed on. Per text, under
-/// the arena's lease and write lock, `syms.id` was the class's head's whole cost (91.7 ms of `reference_def`'s
-/// 0.26 s; the walk's 0.6 ms).
+/// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each chunk's made terms
+/// read as their indexes into `order` (the book's places in first-read order), the texts not yet interned interned in
+/// one `intern_all`, then the indexes read as their atoms (`HeadState::made_columns`). Per text, under the arena's
+/// lease and write lock, `syms.id` was the class's head's whole cost (91.7 ms of `reference_def`'s 0.26 s; the walk's
+/// 0.6 ms).
 struct MadeHead<'a> {
     book: Texts,
     /// Per book place, its index in `order` plus one (0: not read yet).
@@ -1470,7 +1468,6 @@ struct MadeHead<'a> {
     order: Vec<usize>,
     /// The atoms of `order`'s first texts, interned so far.
     atoms: Vec<i64>,
-    held: Vec<i64>,
     syms: &'a SharedSyms<'a>,
 }
 
@@ -1489,7 +1486,7 @@ impl MadeHead<'_> {
         }
         i64::from(self.index[at] - 1)
     }
-    /// The texts read since the last settle interned, one batch (a morsel's deferred values where the walk defers).
+    /// The texts read since the last chunk interned, one batch (a morsel's deferred values where the walk defers).
     fn intern(&mut self) {
         let new = &self.order[self.atoms.len()..];
         if new.is_empty() {
@@ -1516,74 +1513,48 @@ impl MadeHead<'_> {
 }
 
 impl HeadState<'_> {
-    /// A row made (`row`): set aside, collected, or offered to the head's fresh rows up to the run's width cap.
-    fn emit(&mut self) {
-        if let Some(out) = &mut self.aside {
-            out.extend_from_slice(&self.row);
-            return;
+    /// The chunk's made texts' columns (`made_cols`, a made term each, laid as the chunk's), as atoms: each live row's
+    /// made terms read in turn as their texts' indexes (`MadeHead::index`, first-read order), the new texts interned
+    /// in one batch, the indexes read as their atoms.
+    fn made_columns<const S: usize>(&mut self, c: &Chunk<S>, live: &[u16]) {
+        let Some(m) = self.made.as_mut() else { return };
+        let made: Vec<usize> = self.terms.iter().filter_map(|t| if let Out::Made(s) = *t { Some(s) } else { None }).collect();
+        self.made_cols.resize_with(made.len(), || vec![0; CHUNK]);
+        for &r in live {
+            for (col, &s) in self.made_cols.iter_mut().zip(&made) {
+                col[r as usize] = m.index(c.cols[s][r as usize] as usize);
+            }
         }
-        if let Some(out) = &mut self.collect {
-            out.extend_from_slice(&self.row);
-            return;
-        }
-        let rel = self.rel.expect("a head relation where nothing collects");
-        if self.fresh[self.head].n + rel.n >= self.cap {
-            self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
-            return;
-        }
-        self.fresh[self.head].emitted += 1;
-        check_order(&mut self.order, rel, &self.row);
-        self.fresh[self.head].offer(&self.row, rel);
-    }
-    /// The held rows (`MadeHead`) passed on, their texts interned in one batch.
-    fn settle(&mut self) {
-        let Some(mut m) = self.made.take() else { return };
         m.intern();
-        let w = self.terms.len();
-        // Offered together where nothing sets them aside or collects them: the emit form `Emit<Columns>`, as
-        // `Heads::take`'s, the held rows made a column at a time (a made text's column its atoms).
-        if self.aside.is_none() && self.collect.is_none() && self.error.is_none() {
-            let rel = self.rel.expect("a head relation where nothing collects");
-            let n = m.held.len() / w.max(1);
-            let mut buf = std::mem::take(&mut self.batch);
-            buf.clear();
-            for (q, t) in self.terms.iter().enumerate() {
-                let col = m.held.iter().skip(q).step_by(w.max(1)).take(n);
-                if matches!(t, Out::Made(_)) {
-                    buf.extend(col.map(|&v| m.atoms[v as usize]));
-                } else {
-                    buf.extend(col.copied());
-                }
+        for col in &mut self.made_cols {
+            for &r in live {
+                col[r as usize] = m.atoms[col[r as usize] as usize];
             }
-            let cols: Vec<&[i64]> = (0..w).map(|q| &buf[q * n..q * n + n]).collect();
-            let (mut hashes, mut kept) = (std::mem::take(&mut self.hashes), std::mem::take(&mut self.kept));
-            let fresh = &mut self.fresh[self.head];
-            fresh.emitted += n as u64;
-            if !fresh.offer_columns(&cols, n, &mut hashes, &mut kept, rel, self.cap) {
-                self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
-            }
-            drop(cols);
-            (self.hashes, self.kept, self.batch) = (hashes, kept, buf);
-            m.held.clear();
-            self.made = Some(m);
-            return;
         }
-        for r in m.held.chunks_exact(w) {
-            if self.error.is_some() {
-                break;
-            }
-            self.row.clear();
-            self.row.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
-            self.emit();
-        }
-        m.held.clear();
-        self.made = Some(m);
     }
-    /// The rows made so far, held ones too.
+    /// The rows made so far, set aside or collected.
     fn aside_len(&self) -> usize {
-        let kept = self.aside.as_ref().map(Vec::len).or_else(|| self.collect.as_ref().map(|c| c.len()));
-        kept.unwrap_or(0) + self.made.as_ref().map_or(0, |m| if kept.is_some() { m.held.len() } else { 0 })
+        self.aside.as_ref().map(Vec::len).or_else(|| self.collect.as_ref().map(|c| c.len())).unwrap_or(0)
     }
+    /// The chunk's live rows (`live`) and its made texts' columns, taken for its emit.
+    fn live_of<const S: usize>(&mut self, c: &Chunk<S>) -> Vec<u16> {
+        let mut live = std::mem::take(&mut self.live);
+        live.clear();
+        c.each_live(|r| live.push((r & (CHUNK - 1)) as u16));
+        self.made_columns(c, &live);
+        live
+    }
+}
+
+/// The head's terms as the chunk's emit reads them where they lie: a slot's column of the chunk, a constant, or a
+/// made text's column of atoms (`made_cols`, in made-term order).
+fn terms_of<'t, const S: usize>(terms: &[Out], c: &'t Chunk<S>, made_cols: &'t [Vec<i64>]) -> Vec<super::EmitCol<'t>> {
+    let mut made = made_cols.iter();
+    terms.iter().map(|t| match *t {
+        Out::Slot(s) => super::EmitCol::Col(&c.cols[s][..]),
+        Out::Const(v) => super::EmitCol::Const(v),
+        Out::Made(_) => super::EmitCol::Col(&made.next().expect("a made term's column")[..]),
+    }).collect()
 }
 
 /// Row `row` of the head checked against its plan's order (AD-010), where checks are on: no row after one past it on
@@ -1614,95 +1585,73 @@ enum Out {
     Made(usize),
 }
 
+/// The emit form `Emit<InOrder>`: the chunk's rows offered to the head's fresh rows where they lie
+/// (`Fresh::offer_columns`), in the run its plan opened, up to the run's width cap.
 impl Sink for Heads<'_> {
     fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
         let st = &mut *self.st.borrow_mut();
-        // The chunk's rows offered as one batch, where every term is a slot or a constant and the rows go to the head.
-        if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel {
-            // The emit form `Emit<Columns>` (`Fresh::offer_columns`): the head's columns a term each, read where they
-            // lie in the chunk where every row is live, else gathered at its live rows a column at a time; their
-            // hashes made a column at a time, the wave's table sized once, the rows kept written a column at a time.
-            let mut live = std::mem::take(&mut st.live);
-            live.clear();
-            c.each_live(|r| live.push((r & (CHUNK - 1)) as u16));
-            let n = live.len();
-            let whole = n == CHUNK;
-            let mut buf = std::mem::take(&mut st.batch);
-            buf.clear();
-            if !whole {
-                for t in &st.terms {
-                    match *t {
-                        Out::Slot(s) => buf.extend(live.iter().map(|&r| c.cols[s][r as usize])),
-                        Out::Const(v) => buf.extend(core::iter::repeat_n(v, n)),
-                        Out::Made(_) => unreachable!("a made text's head holds its rows"),
-                    }
-                }
-            } else {
-                // A constant's column alone is made, every slot's read in place.
-                for t in &st.terms {
-                    if let Out::Const(v) = *t {
-                        buf.extend(core::iter::repeat_n(v, n));
-                    }
-                }
-            }
-            let mut consts = 0;
-            let cols: Vec<&[i64]> = st.terms.iter().enumerate().map(|(q, t)| match *t {
-                Out::Slot(s) if whole => &c.cols[s][..],
-                Out::Const(_) if whole => {
-                    consts += 1;
-                    &buf[(consts - 1) * n..consts * n]
-                }
-                _ => &buf[q * n..q * n + n],
-            }).collect();
-            st.n += n as u64;
-            if (cfg!(debug_assertions) || super::order_verify()) && st.order.is_some() && !st.terms.is_empty() {
-                let mut row = Vec::with_capacity(cols.len());
-                for i in 0..n {
-                    row.clear();
-                    row.extend(cols.iter().map(|col| col[i]));
-                    check_order(&mut st.order, rel, &row);
-                }
-            }
-            let (mut hashes, mut kept) = (std::mem::take(&mut st.hashes), std::mem::take(&mut st.kept));
-            let fresh = &mut st.fresh[st.head];
-            fresh.emitted += n as u64;
-            if !fresh.offer_columns(&cols, n, &mut hashes, &mut kept, rel, st.cap) {
-                st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
-            }
-            drop(cols);
-            (st.hashes, st.kept, st.live, st.batch) = (hashes, kept, live, buf);
+        if st.error.is_some() {
             return;
         }
-        // Its live rows read off its mask (`each_live`): a chunk's places listed into an array made zeroed, 2 KB a
-        // chunk, cost more than the few rows annotation_reachable's chunks hold.
-        c.each_live(|r| {
-            if st.error.is_some() {
-                return;
+        let rel = st.rel.expect("a head relation: a class run in order offers to its head");
+        let live = st.live_of(c);
+        let n = live.len();
+        st.n += n as u64;
+        let terms = terms_of(&st.terms, c, &st.made_cols);
+        if (cfg!(debug_assertions) || super::order_verify()) && st.order.is_some() {
+            let mut row = Vec::with_capacity(terms.len());
+            for &r in &live {
+                row.clear();
+                row.extend(terms.iter().map(|t| t.at(r)));
+                check_order(&mut st.order, rel, &row);
             }
-            let r = r & (CHUNK - 1);
-            st.row.clear();
-            for t in &st.terms {
-                st.row.push(match *t {
-                    Out::Slot(s) => c.cols[s][r],
-                    Out::Const(v) => v,
-                    Out::Made(s) => st.made.as_mut().expect("a made text's book").index(c.cols[s][r] as usize),
-                });
-            }
-            st.n += 1;
-            if let Some(m) = &mut st.made {
-                m.held.extend_from_slice(&st.row);
-                // A runaway's guard: the rows held are past the run's width cap.
-                if let Some(rel) = st.rel
-                    && m.held.len() / st.terms.len().max(1) >= st.cap
-                {
-                    st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
-                    return;
-                }
-                return;
-            }
-            st.emit();
-        });
+        }
+        let (mut hashes, mut kept) = (std::mem::take(&mut st.hashes), std::mem::take(&mut st.kept));
+        let fresh = &mut st.fresh[st.head];
+        fresh.emitted += n as u64;
+        if !fresh.offer_columns(&terms, &live, &mut hashes, &mut kept, rel, st.cap) {
+            st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
+        }
+        drop(terms);
+        (st.hashes, st.kept, st.live) = (hashes, kept, live);
     }
+}
+
+/// The emit form `Emit<Collect>`: the chunk's rows appended, a row at a time, to the run's collected rows (a join run
+/// for each value's, `Args::collect`) or to the rows it sets aside (the check's).
+pub(super) struct Collects<'a>(&'a Heads<'a>);
+
+impl Sink for Collects<'_> {
+    fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
+        let st = &mut *self.0.st.borrow_mut();
+        let live = st.live_of(c);
+        st.n += live.len() as u64;
+        let terms = terms_of(&st.terms, c, &st.made_cols);
+        let mut row = Vec::with_capacity(terms.len());
+        for &r in &live {
+            row.clear();
+            row.extend(terms.iter().map(|t| t.at(r)));
+            match (&mut st.aside, &mut st.collect) {
+                (Some(out), _) => out.extend_from_slice(&row),
+                (None, Some(out)) => out.extend_from_slice(&row),
+                (None, None) => unreachable!("a collecting class run collects or sets aside"),
+            }
+        }
+        drop(terms);
+        st.live = live;
+    }
+}
+
+/// The site's emit forms (`EmitForm`): `Emit<InOrder>` (`Heads`), `Emit<Collect>` (`Collects`).
+pub(super) struct InOrder;
+pub(super) struct Collect;
+
+impl rerail_join_classes::parts::EmitForm for InOrder {
+    type Out<'o> = Heads<'o>;
+}
+
+impl rerail_join_classes::parts::EmitForm for Collect {
+    type Out<'o> = Collects<'o>;
 }
 
 /// How a step runs in its class.
@@ -3616,6 +3565,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let syms: &SharedSyms<'_> = &RefCell::new(syms);
     // The head, which reads the interner too: declared before the parts, so dropped after them.
     let heads;
+    // Its collecting form's sink (`Collects`), a reference to `heads` for as long as the parts hold theirs.
+    let collected;
     let mut parts: Vec<Part<'_, SetfixSite>> = Vec::with_capacity(kinds.len());
     let side = |k: Key| match val(k) {
         Val::Slot(s) => Ok(s),
@@ -4088,7 +4039,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         terms.extend(ys.iter().map(|&y| preset_of(y).map_or(Out::Slot(y), Out::Const)));
     }
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
-    let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
+    let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), syms });
     // The rows a first scan going on from a cut reads (decision 0206), where they are those it left in place (in
     // the order they lie): the recorded runs hold them as they hold the range's.
     let left_in_place = match parts.first() {
@@ -4367,7 +4318,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     if let Some(c) = &chain {
         *j.class_chain.lock().unwrap() = Some(format!("{CHAIN}{c}"));
     }
-    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new(), live: Vec::new(), hashes: Vec::new(), kept: Vec::new(), order };
+    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, collect, aside: aside.then(Vec::new), live: Vec::new(), hashes: Vec::new(), kept: Vec::new(), made_cols: Vec::new(), order };
     heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
@@ -4404,7 +4355,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let whole_batch = batched && (first.is_some() || bindings) && matches!(parts[0], Part::Scan(_));
     drop(setup);
     {
-        let emit = EmitSetup::<SetfixSite> { slots: Vec::new(), out: &heads };
+        // Its emit form, once for the run (`Emit<InOrder>`, `Emit<Collect>`), the class's chain compiled for each.
+        let collects = { let st = heads.st.borrow(); st.aside.is_some() || st.collect.is_some() };
+        let emit = EmitSetup::<InOrder> { slots: Vec::new(), out: &heads };
+        collected = Collects(&heads);
+        let emit_collect = EmitSetup::<Collect> { slots: Vec::new(), out: &collected };
         // A run a binding: the walk's once, for each value `next` gives, or for each a walk took.
         loop {
             match &mut drive {
@@ -4412,7 +4367,6 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Drive::Once => {}
                 Drive::Each(_, next) => {
                     let st = &mut *heads.st.borrow_mut();
-                    st.settle();
                     let out = st.collect.as_deref_mut().expect("a join run for each value collects");
                     if !next(out, &mut vals) {
                         break;
@@ -4425,20 +4379,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     if runs == *n {
                         break;
                     }
-                    // The binding before's held rows passed on before this one's are made (`aside_len`'s ends).
-                    heads.st.borrow_mut().settle();
                     let k = runs as usize * ys.len();
                     vals.copy_from_slice(&all[k..k + ys.len()]);
                 }
             }
             runs += 1;
-            // Each binding's rows after the first: a planned run of their own. The rows held for their made texts
-            // (`MadeHead`) are the run before's: passed on first, so each lands in its own run.
+            // Each binding's rows after the first: a planned run of their own.
             if runs > 1 {
                 let st = &mut *heads.st.borrow_mut();
-                if st.order.is_some() && st.error.is_none() {
-                    st.settle();
-                }
                 if let Some(o) = st.order.as_mut() {
                     o.last = None;
                     // A scan of several parts: its window at the binding's first row starts the run (below).
@@ -4545,11 +4493,6 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 // A planned run a recorded run of the scan: its window ends where the next run starts.
                 {
                     let st = &mut *heads.st.borrow_mut();
-                    // A part starting here: the rows held for their made texts (`MadeHead`) are the part before's,
-                    // passed on first, so each lands in its own run.
-                    if st.error.is_none() && st.order.as_ref().is_some_and(|o| o.parts.len() > 1 && at > 0 && o.parts.iter().any(|p| p.0 == at)) {
-                        st.settle();
-                    }
                     if let Some(o) = st.order.as_mut().filter(|o| o.parts.len() > 1) {
                         let k = o.parts.partition_point(|p| p.0 <= at);
                         if let Some(next) = o.parts.get(k) {
@@ -4575,7 +4518,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     Part::ViewScan(v) if windowed => *v.rows.borrow_mut() = Some(view_rows[at as usize..end as usize].to_vec()),
                     _ => {}
                 }
-                let ran = rerail_join_classes::class::run_site(&parts, &counts, &Clocked(clock.as_ref()), &emit);
+                let ran = if collects {
+                    rerail_join_classes::class::run_site(&parts, &counts, &Clocked(clock.as_ref()), &emit_collect)
+                } else {
+                    rerail_join_classes::class::run_site(&parts, &counts, &Clocked(clock.as_ref()), &emit)
+                };
                 if !ran {
                     unreachable!("a planned class is built");
                 }
@@ -4657,9 +4604,6 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let out = step_outs(&parts, &kinds, &spans, &counts, steps, entered, shift, lefts);
     let work = class_work(&out, &parts, &spans);
     let st = &mut *heads.st.borrow_mut();
-    if st.error.is_none() {
-        st.settle();
-    }
     // Its planned run ends with it.
     if st.order.take().is_some_and(|o| o.runs) {
         st.fresh[st.head].plan_end();

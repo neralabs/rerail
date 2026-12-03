@@ -2375,6 +2375,25 @@ impl Cands<'_> {
     }
 }
 
+/// A head term as a chunk's emit reads it (`Fresh::offer_columns`): a column of the chunk (row `r` at `col[r]`),
+/// read where it lies, or a constant.
+#[derive(Clone, Copy)]
+pub(super) enum EmitCol<'a> {
+    Col(&'a [i64]),
+    Const(i64),
+}
+
+impl EmitCol<'_> {
+    /// Its value at the chunk's row `r`.
+    #[inline(always)]
+    pub(super) fn at(&self, r: u16) -> i64 {
+        match *self {
+            EmitCol::Col(c) => c[r as usize],
+            EmitCol::Const(v) => v,
+        }
+    }
+}
+
 /// The tuples of one relation derived in a wave, not yet checked against it (decision 0112: the dedup test a batch
 /// at a time), written where they will lie: in the relation's wave room (`Rel::wave_room`, decision 0353 step 6, row
 /// 8), spans of it claimed as they come (`WAVE_SPAN` slots each; its slot `q` is span `q / WAVE_SPAN`'s). Slots
@@ -2884,18 +2903,21 @@ impl Fresh {
     pub fn set_dedup(&mut self, method: rerail_join_classes::dedup::DedupMethod) {
         self.dedup = method;
     }
-    /// A chunk's head rows (the emit form `Emit<Columns>`): `cols` its `rel.k` columns, row `i` at `cols[c][i]`, `n`
-    /// rows, read where they lie (a chunk all live gives its slots' columns themselves). Offered in order as `offer`
-    /// offers each, made a column at a time: their hashes (`mix_lanes`, the key map's hash `Seen::hash` makes a row
-    /// at a time), the wave's table sized once for them (`Seen::reserve`), then each row's place in it and the
-    /// relation's set (`Rel::holds`) asked, a row repeated within the chunk compared with its first in `cols`; the rows
-    /// kept written a column at a time into the wave's spans. `hashes` and `kept` are the caller's, kept between
-    /// chunks. False where the wave's rows and the relation's reach `cap` (the rows before written).
+    /// A chunk's head rows (the emit form `Emit<InOrder>`), read where they lie: `terms` its `rel.k` columns, each a
+    /// column of the chunk (row `r` at `col[r]`) or a constant, its rows `rows` (the chunk's live rows, in order).
+    /// Offered in order as `offer` offers each, made a column at a time: their hashes (`mix_lanes_at`, the key map's
+    /// hash `Seen::hash` makes a row at a time), the wave's table sized once for them (`Seen::reserve`), then each
+    /// row's place in it and the relation's set (`Rel::holds`) asked, a row repeated within the chunk compared with
+    /// its first where both lie; the rows kept written a column at a time into the wave's spans. `hashes` and `kept`
+    /// are the caller's, kept between chunks. False where the wave's rows and the relation's reach `cap` (the rows
+    /// before written).
     #[allow(clippy::too_many_arguments)]
-    fn offer_columns(&mut self, cols: &[&[i64]], n: usize, hashes: &mut Vec<u64>, kept: &mut Vec<u32>, rel: &Rel, cap: usize) -> bool {
+    pub(super) fn offer_columns(&mut self, terms: &[EmitCol<'_>], rows: &[u16], hashes: &mut Vec<u64>, kept: &mut Vec<u16>, rel: &Rel, cap: usize) -> bool {
         use rerail_join_classes::dedup::DedupMethod;
+        use rerail_join_classes::parts::{mix_lanes_at, mix_lanes_const};
         let k = rel.k;
-        debug_assert_eq!(cols.len(), k, "a head column a term");
+        debug_assert_eq!(terms.len(), k, "a head column a term");
+        let n = rows.len();
         if n == 0 {
             return true;
         }
@@ -2908,39 +2930,43 @@ impl Fresh {
         }
         hashes.clear();
         hashes.resize(n, rerail_blocks::SEED);
-        for c in cols {
-            rerail_join_classes::parts::mix_lanes(&mut hashes[..n], &c[..n]);
+        for t in terms {
+            match *t {
+                EmitCol::Col(c) => mix_lanes_at(&mut hashes[..n], c, rows),
+                EmitCol::Const(v) => mix_lanes_const(&mut hashes[..n], v),
+            }
         }
-        debug_assert_eq!(hashes[0], Seen::hash(cols.iter().map(|c| c[0])), "a chunk's hash the row's");
+        debug_assert_eq!(hashes[0], Seen::hash(terms.iter().map(|t| t.at(rows[0]))), "a chunk's hash the row's");
         // The dedup's form chosen once a chunk: its first row alone (`One`), or each row asked of the wave's table
         // (`Whole`, `BitmapSort`) or not (`Proven`), a loop each.
-        let n = match self.dedup {
-            DedupMethod::One if self.one_taken => 0,
+        let rows = match self.dedup {
+            DedupMethod::One if self.one_taken => &rows[..0],
             DedupMethod::One => {
                 self.one_taken = true;
-                1
+                &rows[..1]
             }
-            _ => n,
+            _ => rows,
         };
         let full = if matches!(self.dedup, DedupMethod::Whole | DedupMethod::BitmapSort) {
-            self.seen.reserve(n);
-            self.keep::<true>(cols, n, hashes, kept, rel, cap)
+            self.seen.reserve(rows.len());
+            self.keep::<true>(terms, rows, hashes, kept, rel, cap)
         } else {
-            self.keep::<false>(cols, n, hashes, kept, rel, cap)
+            self.keep::<false>(terms, rows, hashes, kept, rel, cap)
         };
-        self.write_columns(cols, kept, rel);
+        self.write_columns(terms, kept, rel);
         if self.unchecked && self.n - self.settled >= FRESH_BATCH.max(self.settled) {
             self.settle(rel);
         }
         !full
     }
-    /// `offer_columns`' rows `0..n` kept or not, `TABLED` where the wave's table is asked of each: true where the
-    /// wave's rows and the relation's reached `cap`.
+    /// `offer_columns`' rows `rows` kept or not, `TABLED` where the wave's table is asked of each: true where the
+    /// wave's rows and the relation's reached `cap`. Its constants are set in the row once; the columns it reads, and
+    /// compares a chunk's repeated row by, are its terms that vary.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    fn keep<const TABLED: bool>(&mut self, cols: &[&[i64]], n: usize, hashes: &[u64], kept: &mut Vec<u32>, rel: &Rel, cap: usize) -> bool {
+    fn keep<const TABLED: bool>(&mut self, terms: &[EmitCol<'_>], rows: &[u16], hashes: &[u64], kept: &mut Vec<u16>, rel: &Rel, cap: usize) -> bool {
         const AHEAD: usize = 16;
-        let k = rel.k;
+        let (k, n) = (rel.k, rows.len());
         for &h in &hashes[..n.min(AHEAD)] {
             if TABLED {
                 self.seen.prefetch(h);
@@ -2949,9 +2975,10 @@ impl Fresh {
         }
         kept.clear();
         let q0 = self.end as u32;
-        let mut row: Vec<i64> = Vec::with_capacity(k);
+        let mut row: Vec<i64> = terms.iter().map(|t| if let EmitCol::Const(v) = *t { v } else { 0 }).collect();
+        let vary: Vec<(usize, &[i64])> = terms.iter().enumerate().filter_map(|(q, t)| if let EmitCol::Col(c) = *t { Some((q, c)) } else { None }).collect();
         let mut full = false;
-        for i in 0..n {
+        for (i, &r) in rows.iter().enumerate() {
             if i + AHEAD < n {
                 if TABLED {
                     self.seen.prefetch(hashes[i + AHEAD]);
@@ -2963,17 +2990,18 @@ impl Fresh {
                 break;
             }
             let h = hashes[i];
-            row.clear();
-            row.extend(cols.iter().map(|c| c[i]));
+            for &(q, c) in &vary {
+                row[q] = c[r as usize];
+            }
             if TABLED {
                 let q = q0 + kept.len() as u32;
                 let Fresh { seen, room, spans, span_cols, .. } = &mut *self;
-                let kept_now = &*kept;
+                let (kept_now, vary) = (&*kept, &vary);
                 let same = |p: u32| {
                     if p >= q0 {
-                        // A row of this chunk, kept before this one: compared where it lies in the chunk.
+                        // A row of this chunk, kept before this one: compared where both lie in the chunk.
                         let j = kept_now[(p - q0) as usize] as usize;
-                        return cols.iter().all(|c| c[j] == c[i]);
+                        return vary.iter().all(|&(_, c)| c[j] == c[r as usize]);
                     }
                     let (s, o) = ((p / rows::WAVE_SPAN) as usize, p % rows::WAVE_SPAN);
                     span_cols[s * k..s * k + k].iter().zip(&row).enumerate().all(|(c, (e, &v))| match e.at(o) {
@@ -3005,14 +3033,18 @@ impl Fresh {
             } else {
                 self.untagged = true;
             }
-            kept.push(i as u32);
+            kept.push(r);
         }
         full
     }
-    /// Rows `kept` of `cols` (`offer_columns`') written at the next slots, a column at a time where a span's columns
-    /// lie resolved (`SpanCol`), else a row at a time (`write`).
-    fn write_columns(&mut self, cols: &[&[i64]], kept: &[u32], rel: &Rel) {
-        let k = cols.len();
+    /// The chunk's rows `kept` (`offer_columns`') of `terms` written at the next slots, a column at a time where a
+    /// span's columns lie resolved (`SpanCol`), else a row at a time (`write`).
+    fn write_columns(&mut self, terms: &[EmitCol<'_>], kept: &[u16], rel: &Rel) {
+        // A chunk with no new row claims no room (as `offer`, which claims it at a row's write).
+        if kept.is_empty() {
+            return;
+        }
+        let k = terms.len();
         let room = Arc::clone(self.room.get_or_insert_with(|| rel.wave_room()));
         let mut j = 0;
         while j < kept.len() {
@@ -3028,19 +3060,19 @@ impl Fresh {
             let len = ((rows::WAVE_SPAN - o0) as usize).min(kept.len() - j);
             let span = &self.span_cols[s * k..s * k + k];
             if span.iter().all(|e| e.at(o0 + len as u32 - 1).is_some()) {
-                for (e, col) in span.iter().zip(cols) {
-                    for (t, &i) in kept[j..j + len].iter().enumerate() {
+                for (e, t) in span.iter().zip(terms) {
+                    for (o, &r) in kept[j..j + len].iter().enumerate() {
                         // SAFETY: the slot is this writer's span's, past every row it wrote; its value where it lies.
-                        unsafe { *e.at(o0 + t as u32).expect("resolved") = col[i as usize] };
+                        unsafe { *e.at(o0 + o as u32).expect("resolved") = t.at(r) };
                     }
                 }
                 self.end += len;
                 self.n += len;
             } else {
                 let mut row: Vec<i64> = Vec::with_capacity(k);
-                for &i in &kept[j..j + len] {
+                for &r in &kept[j..j + len] {
                     row.clear();
-                    row.extend(cols.iter().map(|c| c[i as usize]));
+                    row.extend(terms.iter().map(|t| t.at(r)));
                     self.write(&row, rel);
                 }
             }
@@ -16154,52 +16186,89 @@ pub mod posted_tests {
         }
     }
 
-    /// The emit form `Emit<Columns>` (`Fresh::offer_columns`) against a row at a time (`offer`): a wave's rows a
-    /// chunk's columns at a time (chunks whole and part, repeats within a chunk and across, rows the relation holds,
-    /// a wave past the table's first size and one past `FRESH_BATCH`) give the same rows, in the same slots, with the
-    /// same tags, and the relation the same after each wave.
+    /// The emit form `Emit<InOrder>` (`Fresh::offer_columns`) against a row at a time (`offer`), for each dedup
+    /// method (`Whole`, `BitmapSort`, `Proven`, `One`): a wave's rows a chunk at a time, read where they lie (chunks
+    /// whole and part live, a constant column), in waves of rows sorted, repeated within a chunk and across, held by
+    /// the relation already (a wave of earlier waves' rows), over a relation of several waves' runs, a wave past the
+    /// table's first size and one past `FRESH_BATCH`, give the same rows, in the same slots, with the same tags, and
+    /// the relation the same after each wave. A wave stopped at its cap writes the rows before it, under the cap.
     #[test]
     fn a_chunks_head_columns_offer_the_rows_a_row_at_a_time_offers() {
+        use rerail_join_classes::CHUNK;
+        use rerail_join_classes::dedup::DedupMethod;
         let mut x: u64 = 23;
         let mut next = |m: u64| {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((x >> 33) % m) as i64
         };
-        let (mut by_cols, mut by_rows) = (Rel::new("t", b"iii", &[0, 1, 2]), Rel::new("t", b"iii", &[0, 1, 2]));
-        let (mut hashes, mut kept) = (Vec::new(), Vec::new());
-        for w in 0..5 {
-            let (mut f, mut g) = (Fresh::default(), Fresh::default());
-            f.plan_open();
-            g.plan_open();
-            let rows = match w {
-                3 => 2 * FRESH_BATCH + 999,
-                1 => 300,
-                _ => 9000,
-            };
-            let mut made = 0;
-            while made < rows {
-                // A chunk whole or part.
-                let n = if next(3) == 0 { rerail_join_classes::CHUNK } else { 1 + next(1000) as usize }.min(rows - made);
-                let cols: Vec<Vec<i64>> = vec![(0..n).map(|_| next(40)).collect(), (0..n).map(|_| next(30)).collect(), (0..n).map(|_| next(20)).collect()];
-                let refs: Vec<&[i64]> = cols.iter().map(|c| &c[..]).collect();
-                assert!(f.offer_columns(&refs, n, &mut hashes, &mut kept, &by_cols, usize::MAX));
-                for i in 0..n {
-                    g.offer(&[cols[0][i], cols[1][i], cols[2][i]], &by_rows);
+        for method in [DedupMethod::Whole, DedupMethod::BitmapSort, DedupMethod::Proven, DedupMethod::One] {
+            let (mut by_cols, mut by_rows) = (Rel::new("t", b"iii", &[0, 1, 2]), Rel::new("t", b"iii", &[0, 1, 2]));
+            let (mut hashes, mut kept) = (Vec::new(), Vec::new());
+            let mut earlier: Vec<[i64; 3]> = Vec::new();
+            for w in 0..7 {
+                let (mut f, mut g) = (Fresh::default(), Fresh::default());
+                f.set_dedup(method);
+                g.set_dedup(method);
+                f.plan_open();
+                g.plan_open();
+                let total = match w {
+                    3 => 2 * FRESH_BATCH + 999,
+                    1 => 300,
+                    _ => 9000,
+                };
+                // The wave's rows: random with repeats; sorted (wave 2); every one an earlier wave's (wave 4); one
+                // value repeated (wave 5); a constant middle column (wave 6).
+                let mut all: Vec<[i64; 3]> = (0..total).map(|_| [next(40), next(30), next(20)]).collect();
+                match w {
+                    2 => all.sort_unstable(),
+                    4 if !earlier.is_empty() => all = (0..total).map(|_| earlier[next(earlier.len() as u64) as usize]).collect(),
+                    5 => all.iter_mut().for_each(|r| *r = [7, 8, next(2)]),
+                    _ => {}
                 }
-                made += n;
-            }
-            assert_eq!((f.n, f.end, f.settled), (g.n, g.end, g.settled), "wave {w}: the rows kept");
-            assert_eq!((f.untagged, &f.tags[..]), (g.untagged, &g.tags[..]), "wave {w}: the tags");
-            let (fs, gs) = (f.slots().map(|s| f.live_from(0).iter().map(|&q| s.row(q, 3).to_vec()).collect::<Vec<_>>()), g.slots().map(|s| g.live_from(0).iter().map(|&q| s.row(q, 3).to_vec()).collect::<Vec<_>>()));
-            assert_eq!(fs, gs, "wave {w}: the same rows in the same slots");
-            by_cols.push_fresh(f, false);
-            by_rows.push_fresh(g, false);
-            assert_eq!((by_cols.n, by_cols.data.to_vec(0, by_cols.n, 3)), (by_rows.n, by_rows.data.to_vec(0, by_rows.n, 3)), "wave {w}: the relation");
-            for rel in [&mut by_cols, &mut by_rows] {
-                let (lo, hi) = (rel.indexed, rel.n);
-                rel.set_delta(lo, hi);
+                let konst = w == 6;
+                let mut made = 0;
+                while made < total {
+                    // A chunk whole or part, its rows at some of its places (a part-live chunk's).
+                    let n = if next(3) == 0 { CHUNK } else { 1 + next(1000) as usize }.min(total - made);
+                    let spread = n < CHUNK / 2 && next(2) == 0;
+                    let live: Vec<u16> = (0..n).map(|i| if spread { 2 * i as u16 } else { i as u16 }).collect();
+                    let mut cols = vec![vec![-1i64; CHUNK]; 3];
+                    for (i, &r) in live.iter().enumerate() {
+                        for c in 0..3 {
+                            cols[c][r as usize] = all[made + i][c];
+                        }
+                    }
+                    let terms: Vec<EmitCol<'_>> = (0..3).map(|c| if konst && c == 1 { EmitCol::Const(all[made][1]) } else { EmitCol::Col(&cols[c][..]) }).collect();
+                    assert!(f.offer_columns(&terms, &live, &mut hashes, &mut kept, &by_cols, usize::MAX));
+                    for &r in &live {
+                        g.offer(&[terms[0].at(r), terms[1].at(r), terms[2].at(r)], &by_rows);
+                    }
+                    made += n;
+                }
+                assert_eq!((f.n, f.end, f.settled), (g.n, g.end, g.settled), "{method:?} wave {w}: the rows kept");
+                assert_eq!((f.untagged, &f.tags[..]), (g.untagged, &g.tags[..]), "{method:?} wave {w}: the tags");
+                let (fs, gs) = (f.slots().map(|s| f.live_from(0).iter().map(|&q| s.row(q, 3).to_vec()).collect::<Vec<_>>()), g.slots().map(|s| g.live_from(0).iter().map(|&q| s.row(q, 3).to_vec()).collect::<Vec<_>>()));
+                assert_eq!(fs, gs, "{method:?} wave {w}: the same rows in the same slots");
+                by_cols.push_fresh(f, false);
+                by_rows.push_fresh(g, false);
+                assert_eq!((by_cols.n, by_cols.data.to_vec(0, by_cols.n, 3)), (by_rows.n, by_rows.data.to_vec(0, by_rows.n, 3)), "{method:?} wave {w}: the relation");
+                for rel in [&mut by_cols, &mut by_rows] {
+                    let (lo, hi) = (rel.indexed, rel.n);
+                    rel.set_delta(lo, hi);
+                }
+                earlier.extend(all.iter().copied().take(500));
             }
         }
+        // The cap: a chunk of 1000 new rows over a relation of none, capped at 600, writes 600 and says it stopped.
+        let rel = Rel::new("t", b"ii", &[0, 1]);
+        let mut f = Fresh::default();
+        f.plan_open();
+        let cols: Vec<Vec<i64>> = vec![(0..CHUNK as i64).collect(), (0..CHUNK as i64).map(|v| v * 3).collect()];
+        let live: Vec<u16> = (0..1000).collect();
+        let terms = [EmitCol::Col(&cols[0][..]), EmitCol::Col(&cols[1][..])];
+        let (mut hashes, mut kept) = (Vec::new(), Vec::new());
+        assert!(!f.offer_columns(&terms, &live, &mut hashes, &mut kept, &rel, 600));
+        assert_eq!(f.n, 600, "the rows before the cap");
     }
 
     /// The dedup test a wave at a time (decision 0112): a wave's derived rows, in any order, repeated, and some
