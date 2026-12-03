@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -739,7 +739,7 @@ describe("the export's plan", () => {
   });
 
   it("in a local run, reads <out>/export, where the plan step left its plan", () => {
-    expect(exportFolders({}, "/o")).toEqual({ out: "/o", export: "/o/export" });
+    expect(exportFolders({}, "/o")).toEqual({ out: resolve("/o"), export: join(resolve("/o"), "export") });
     expect(() => exportFolders({}, undefined)).toThrow(/usage/u);
   });
 
