@@ -85,33 +85,23 @@ impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Reads {
     }
 }
 
-/// The read `key` over the layers filed when this chunk began (its own writes left out), summed as `absorb` would sum
-/// them, without a copy of any layer: `recorded` asks at every read's open.
-fn layered_read(key: &(String, usize, Vec<usize>)) -> Option<Seen> {
-    rerail_prof::code_rule_dsl::logic::profile::filed::read_parts(|base: &[&Reads], _own: Option<&Reads>| {
-        base.iter().filter_map(|l| l.0.get(key)).fold(None, |all: Option<Seen>, s| {
-            let mut all = all.unwrap_or_default();
-            all.add(s);
-            Some(all)
-        })
-    })
+/// The read `key` as the run had filed it when this chunk began: the chunks' before it (`filed::read_run`, one record,
+/// no layer walked: `recorded` asks at every read's open). Summing it over a stratum's layers cost the all corpus 20 G
+/// cycles in searches of each layer, and the layers past the first are this chunk's own strata's writes, which the
+/// plan does not read (a chunk's plan is the chunks' before it).
+fn filed_read(key: &(String, usize, Vec<usize>)) -> Option<Seen> {
+    rerail_prof::code_rule_dsl::logic::profile::filed::read_run(|run: Option<&Reads>| run.and_then(|r| r.0.get(key).copied()))
 }
 
-/// Each of `rels`' reads (by its name and width) over the layers filed when this chunk began, summed by key set:
-/// `f` of each relation's index in `rels`, its key set and its reads.
-fn layered_reads_of<'a>(rels: impl Iterator<Item = (usize, &'a str, usize)>) -> Vec<(usize, Vec<usize>, Seen)> {
-    let rels: Vec<(usize, &str, usize)> = rels.collect();
-    rerail_prof::code_rule_dsl::logic::profile::filed::read_parts(|base: &[&Reads], _own: Option<&Reads>| {
+/// Each of `rels`' reads (its index in them, name and width) as the run had filed them when this chunk began, by key
+/// set.
+fn filed_reads_of<'a>(rels: impl Iterator<Item = (usize, &'a str, usize)>) -> Vec<(usize, Vec<usize>, Seen)> {
+    rerail_prof::code_rule_dsl::logic::profile::filed::read_run(|run: Option<&Reads>| {
+        let Some(run) = run else { return Vec::new() };
         let mut out = Vec::new();
-        for &(i, name, k) in &rels {
-            let mut by: BTreeMap<&Vec<usize>, Seen> = BTreeMap::new();
-            for layer in base {
-                let from = (name.to_owned(), k, Vec::new());
-                for ((_, _, cols), seen) in layer.0.range(from..).take_while(|((n, kk, _), _)| n == name && *kk == k) {
-                    by.entry(cols).or_default().add(seen);
-                }
-            }
-            out.extend(by.into_iter().map(|(cols, seen)| (i, cols.clone(), seen)));
+        for (i, name, k) in rels {
+            let from = (name.to_owned(), k, Vec::new());
+            out.extend(run.0.range(from..).take_while(|((n, kk, _), _)| n == name && *kk == k).map(|((_, _, cols), seen)| (i, cols.clone(), *seen)));
         }
         out
     })
@@ -147,7 +137,7 @@ pub(super) fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64
 /// The read of `name` (`k` columns) by `cols` over the chunks filed when this one began, a chunk's average: `None` where
 /// none read it so.
 fn recorded(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
-    layered_read(&(name.to_owned(), k, set_of(cols))).filter(|s| s.chunks > 0 && s.probes > 0)
+    filed_read(&(name.to_owned(), k, set_of(cols))).filter(|s| s.chunks > 0 && s.probes > 0)
 }
 
 /// Why a read's form was not built at its relation's freeze, as its reader makes it (P4): the earlier chunks' record
@@ -295,11 +285,11 @@ pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
             r.0[id] = 1;
         }
     });
-    let counts: Vec<u32> = rerail_prof::code_rule_dsl::logic::profile::filed::read_parts(|base: &[&Frozen], _own: Option<&Frozen>| {
-        frozen.iter().map(|&(_, _, id)| base.iter().filter_map(|b| b.0.get(id)).sum()).collect()
+    let counts: Vec<u32> = rerail_prof::code_rule_dsl::logic::profile::filed::read_run(|run: Option<&Frozen>| {
+        frozen.iter().map(|&(_, _, id)| run.and_then(|r| r.0.get(id).copied()).unwrap_or(0)).collect()
     });
     // Each read made in every chunk that froze its relation: else made at its first probe, where a chunk reads it.
-    let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = layered_reads_of(frozen.iter().enumerate().map(|(i, &(rel, name, _))| (i, name.as_str(), rel.k)))
+    let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = filed_reads_of(frozen.iter().enumerate().map(|(i, &(rel, name, _))| (i, name.as_str(), rel.k)))
         .into_iter()
         .filter(|(i, cols, s)| s.probes > 0 && !cols.is_empty() && s.chunks >= counts[*i])
         .map(|(i, cols, _)| (frozen[i].0, cols))
@@ -343,7 +333,7 @@ pub(super) fn written(rels: &mut [Rel]) {
         return;
     }
     let mut wanted: Vec<(usize, Vec<usize>, bool)> = Vec::new();
-    for (i, cols, seen) in layered_reads_of(rels.iter().enumerate().filter(|(_, r)| r.k > 0).map(|(i, r)| (i, r.table.as_str(), r.k))) {
+    for (i, cols, seen) in filed_reads_of(rels.iter().enumerate().filter(|(_, r)| r.k > 0).map(|(i, r)| (i, r.table.as_str(), r.k))) {
         if seen.probes == 0 {
             continue;
         }

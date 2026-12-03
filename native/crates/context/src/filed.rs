@@ -67,13 +67,14 @@ pub fn snapshot() -> Snapshot {
 impl Snapshot {
     /// These records with `layers`' writes filed over them, in order (decision 0742 §2: a stratum's, from its
     /// chunk's as it began and the writes of the strata it reads from): each layer's writes a layer of its own, over
-    /// the records shared. With none written, the snapshot itself, shared.
+    /// the records shared. With none written, the snapshot itself, shared. A record's first layer is always the run's
+    /// as filed (empty where the run had none: `read_run` reads it).
     pub fn with(&self, layers: &[&ChunkFiled]) -> Snapshot {
         let mut records: Option<Records> = None;
         for layer in layers {
             let own = layer.own.lock();
             for (k, o) in own.iter() {
-                records.get_or_insert_with(|| Records::clone(&self.0)).entry(*k).or_default().push(Arc::from(o.boxed()));
+                records.get_or_insert_with(|| Records::clone(&self.0)).entry(*k).or_insert_with(|| vec![Arc::from(o.empty())]).push(Arc::from(o.boxed()));
             }
         }
         records.map_or_else(|| self.clone(), |r| Snapshot(Arc::new(r)))
@@ -137,6 +138,20 @@ pub fn read<T: Filed, R>(f: impl FnOnce(&[&T]) -> R) -> R {
             let run = run.0.lock();
             let layers: Vec<&T> = run.get(&TypeId::of::<T>()).map(|r| of::<T>(&**r)).into_iter().collect();
             f(&layers)
+        }
+    })
+}
+
+/// `f` of record `T` as the run had filed it when this thread's chunk began: the chunks' before it, without the writes
+/// of its own strata (a snapshot's first layer, `Snapshot::with`); outside a chunk, the run's. One record, no layer
+/// walked: for a reader that asks often (the order planner's recorded reads, at every read's open).
+pub fn read_run<T: Filed, R>(f: impl FnOnce(Option<&T>) -> R) -> R {
+    crate::with_bound(|c: &InChunk| match &c.0 {
+        Some(c) => f(c.at.0.get(&TypeId::of::<T>()).and_then(|l| l.first()).and_then(|r| r.as_any().downcast_ref::<T>())),
+        None => {
+            let run = crate::local::<Run>();
+            let run = run.0.lock();
+            f(run.get(&TypeId::of::<T>()).and_then(|r| r.as_any().downcast_ref::<T>()))
         }
     })
 }
@@ -214,5 +229,28 @@ mod tests {
         assert_eq!(read_seen(), vec![1, 3, 2], "the chunk's as it began, then each layer in the order given");
         let none = ChunkFiled::new(at.with(&[]));
         assert!(Arc::ptr_eq(&none.at.0, &at.0), "no layer wrote: the snapshot it began from, shared");
+    }
+
+    /// `read_run`: the run's record as filed when the chunk began, never a stratum's layer over it, whether the run
+    /// had the record or not.
+    #[test]
+    fn read_run_is_the_runs_record_as_the_chunk_began_without_its_strata() {
+        let _run = crate::test_run();
+        let empty = snapshot();
+        let stratum = ChunkFiled::new(empty.clone());
+        {
+            let _s = bind(&stratum);
+            write(|s: &mut Seen| s.0.push(7));
+        }
+        let over = ChunkFiled::new(empty.with(&[&stratum]));
+        {
+            let _o = bind(&over);
+            assert_eq!(read_run(|s: Option<&Seen>| s.map(|s| s.0.clone())), Some(vec![]), "the run had none: its empty layer, not the stratum's");
+            assert_eq!(read_seen(), vec![7], "the layers read whole: the stratum's write");
+        }
+        write(|s: &mut Seen| s.0.push(1));
+        let filed = ChunkFiled::new(snapshot().with(&[&stratum]));
+        let _f = bind(&filed);
+        assert_eq!(read_run(|s: Option<&Seen>| s.map(|s| s.0.clone())), Some(vec![1]), "the run's as filed");
     }
 }
