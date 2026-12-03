@@ -348,8 +348,9 @@ jobs:
       # (packedPackRefusals in core.mjs): the Release pull request raised the range for the commit it was opened on, and
       # this can be a later one whose rules such a core refuses. A floor not on npm yet passes only on the commit that
       # releases that core. Only a release runs it, a push or the Release pull request's dry run: another pull request
-      # holds packs whose range the next Release pull request has yet to raise. After the upload, so the tarball the tag
-      # and publish jobs read is fixed before any released core's code runs here; a failure still stops them.
+      # holds packs whose range the next Release pull request has yet to raise. After the upload, so the tarball is packed
+      # before a released core runs; a failure still stops the tag and publish jobs. The released cores' code runs in
+      # this job and could reach its artifact token, so it is trusted as Rerail's own npm releases are.
       - name: Load ${{ matrix.pack }} with each published core its range admits
         if: github.event_name == 'push' || github.head_ref == 'changeset-release/main'
         env:

@@ -4,7 +4,7 @@
 // CHANGELOG.md's section for it from the entries pending in .changelog/, by change type, below the lead written under
 // the unreleased heading. Each released core version is marked by the git tag `v<version>`, which release.yml publishes.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import semver from "semver";
@@ -663,11 +663,19 @@ export function packedPackRefusals(folder, { commit, coreVersion, published = pu
 }
 
 /** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
-function packedRefusals(folder, { id, name, version, file }, context) {
-  const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${id}-`));
-  // The archive relative to its folder: GNU tar reads a drive letter's colon as a remote host.
-  execFileSync("tar", ["-xzf", file, "-C", unpacked], { cwd: folder });
-  const directory = join(unpacked, "package");
+function packedRefusals(folder, entry, context) {
+  const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${entry.id}-`));
+  try {
+    // The archive relative to its folder: GNU tar reads a drive letter's colon as a remote host.
+    execFileSync("tar", ["-xzf", entry.file, "-C", unpacked], { cwd: folder });
+    return unpackedRefusals(join(unpacked, "package"), entry, context);
+  } finally {
+    rmSync(unpacked, { recursive: true, force: true });
+  }
+}
+
+/** Why the pack unpacked at `directory` from manifest entry `entry` can't be published (packedRefusals). */
+function unpackedRefusals(directory, { id, name, version }, context) {
   const range = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).peerDependencies?.[CORE_NAME];
   const pack = `${name}@${version}`;
   if (range === undefined) return [`${pack}: its package.json has no core range`];
