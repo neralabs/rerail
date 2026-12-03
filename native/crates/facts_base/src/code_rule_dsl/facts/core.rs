@@ -1052,6 +1052,16 @@ impl<'a> FactsIn<'a> {
         let index = self.index();
         on_tape!(self, |t| index.place(t, id))
     }
+    /// SPIKE (E steps from the tape): `Tape::held_e`.
+    #[inline]
+    pub fn held_e(&self, id: u32) -> Option<Option<u32>> {
+        on_tape!(self, |t| t.held_e(id as usize))
+    }
+    /// SPIKE: `Tape::held_e_escaped`.
+    #[inline]
+    pub fn held_e_escaped(&self, id: u32) -> Option<bool> {
+        on_tape!(self, |t| t.held_e_escaped(id as usize))
+    }
     /// The nodes whose code is in the set `codes` makes of the tape's table, by id. The set is a kind's or a class's
     /// numbers from the table's index (`CodeTable::of_kind`), not a test of every entry: on format 16 the table is the
     /// language's (decision 0336 §7). The document's index (`index`) answers whether it holds one, and lists the nodes

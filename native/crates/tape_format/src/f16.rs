@@ -889,6 +889,7 @@ impl<'a> StoredPresence<'a> {
     /// The presence `buf` holds after its tape, checked to fill it, of `lang`'s kinds and fields; `None` where it holds
     /// none (a tape stored without one) or is no format 16 or 16z tape's home.
     pub fn of(buf: &'a [u8], lang: &Lang) -> Option<Self> {
+        let buf = &buf[..g17::home_end(buf)];
         let (end, blocks) = if buf.starts_with(MAGIC17) {
             g17::end_and_blocks(buf)?
         } else {

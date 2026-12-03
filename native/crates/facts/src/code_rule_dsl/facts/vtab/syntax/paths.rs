@@ -594,9 +594,32 @@ fn cuts_of(lens: &[Option<(Len, bool)>]) -> Vec<usize> {
 pub struct EOrds {
     differ: Vec<(u32, u32)>,
     escaped: Vec<u32>,
+    /// Read from the tape's E list (`g17::e_list`), its writer's: nothing made here.
+    tape: bool,
+}
+
+/// SPIKE: language `tag`'s E plan for format 17's writer (`g17::EPlan`), from its node path tables (`Codes`).
+pub fn e_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::EPlan> {
+    let d = super::Dialect::new(tag).ok()?;
+    let fields = d.catalog.field_count() + 1;
+    let (mut rows, mut slots) = (Vec::with_capacity(d.names.len()), Vec::new());
+    for k in 0..d.names.len() {
+        match d.paths.parent(k as u16) {
+            Some(p) => {
+                rows.push((slots.len() / fields) as u32);
+                slots.extend((0..fields).map(|f| p.slot(f as u16).map_or(0u8, |s| if p.slots[s].grouped { 2 } else { 1 })));
+            }
+            None => rows.push(u32::MAX),
+        }
+    }
+    Some(rerail_tape_format::f16::g17::EPlan { fields, rows, slots })
 }
 
 impl EOrds {
+    /// The tape's E list, where its writer laid one.
+    pub fn from_tape(f: FactsIn<'_>) -> Option<EOrds> {
+        f.held_e(0).map(|_| EOrds { differ: Vec::new(), escaped: Vec::new(), tape: true })
+    }
     pub fn of(f: FactsIn<'_>, dialect: &super::Dialect) -> EOrds {
         let codes = &dialect.paths;
         let (mut differ, mut escaped) = (Vec::new(), Vec::new());
@@ -638,7 +661,7 @@ impl EOrds {
             }
         }
         differ.sort_unstable();
-        EOrds { differ, escaped }
+        EOrds { differ, escaped, tape: false }
     }
     /// The entries (nodes whose E ordinal is not their place) and the escaped parents.
     pub fn sizes(&self) -> (usize, usize) {
@@ -646,6 +669,12 @@ impl EOrds {
     }
     /// A coded step's ordinal: its entry's, else its place.
     fn ordinal(&self, f: FactsIn<'_>, c: u32) -> (u32, bool) {
+        if self.tape {
+            return match f.held_e(c).flatten() {
+                Some(o) => (o, true),
+                None => (f.place(c), false),
+            };
+        }
         match self.differ.binary_search_by_key(&c, |e| e.0) {
             Ok(i) => (self.differ[i].1, true),
             Err(_) => (f.place(c), false),
@@ -681,7 +710,7 @@ fn step_at<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, eo: &EOrds, q: u32
     let parent = codes.parent(dialect.code(f, q));
     let n = parent.map_or(0, |p| p.slots.len());
     let field = f.field(c);
-    let escaped = eo.escaped.binary_search(&q).is_ok();
+    let escaped = if eo.tape { f.held_e_escaped(q) == Some(true) } else { eo.escaped.binary_search(&q).is_ok() };
     let slot = parent.and_then(|p| p.slot(field));
     let w = width(if escaped { n + 1 } else { n });
     let mut b = B::default();
@@ -856,8 +885,10 @@ impl DocPaths {
     pub fn new(p: &super::Projected, dialect: &super::Dialect, path: &str) -> Option<DocPaths> {
         let keys = p.path_keyed(dialect)?.1.clone();
         let eords = e_tape().then(|| {
-            let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: E ordinals made (the tape's, SPIKE)".into());
-            EOrds::of(p.f(), dialect)
+            EOrds::from_tape(p.f()).unwrap_or_else(|| {
+                let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: E ordinals made (the tape's, SPIKE)".into());
+                EOrds::of(p.f(), dialect)
+            })
         });
         Some(DocPaths { path: path.to_owned(), keys, by_key: Default::default(), bases: Default::default(), eords, granule_atoms: Default::default() })
     }

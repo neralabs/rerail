@@ -33,6 +33,8 @@ pub(crate) const BLOCKS: usize = 52;
 pub(crate) const CODES_AT: usize = 56;
 pub(crate) const PLACES_HELD: usize = 60;
 pub(crate) const LINE_GROUPS_AT: usize = 64;
+/// SPIKE (E steps from the tape): where the E list lies in the home, past its presence and index; 0 for none.
+pub const E_AT: usize = 68;
 /// The view's format number.
 pub const FORMAT: u32 = rerail_reads::view::F17_FORMAT;
 
@@ -341,6 +343,7 @@ pub struct Tape17 {
     at: [usize; 9],
     presence: usize,
     aux: usize,
+    e: usize,
 }
 
 impl Tape17 {
@@ -361,12 +364,17 @@ impl Tape17 {
     /// Home `buf` read where it lies, checked (`Head17::of`).
     pub fn from_home(buf: impl Into<crate::home::Home>) -> Result<Self, String> {
         let buf: crate::home::Home = buf.into();
-        let Head17 { n, mark, source_len, newlines, at, presence, aux } = Head17::of(&buf)?;
-        Ok(Tape17 { buf, n, mark, source_len, newlines, at, presence, aux })
+        let Head17 { n, mark, source_len, newlines, at, presence, aux, e } = Head17::of(&buf)?;
+        Ok(Tape17 { buf, n, mark, source_len, newlines, at, presence, aux, e })
     }
 
     fn head(&self) -> Head17 {
-        Head17 { n: self.n, mark: self.mark, source_len: self.source_len, newlines: self.newlines, at: self.at, presence: self.presence, aux: self.aux }
+        Head17 { n: self.n, mark: self.mark, source_len: self.source_len, newlines: self.newlines, at: self.at, presence: self.presence, aux: self.aux, e: self.e }
+    }
+
+    /// Where its home's presence and index end: its E list's start, else its end.
+    fn home_end(&self) -> usize {
+        if self.e != 0 { self.e } else { self.buf.len() }
     }
 }
 
@@ -380,6 +388,14 @@ struct Head17 {
     at: [usize; 9],
     presence: usize,
     aux: usize,
+    /// SPIKE: its E list's start (`E_AT`), 0 for none.
+    e: usize,
+}
+
+/// SPIKE: where a format 17 home's presence and index end: its E list's start (`E_AT`), else its end.
+pub fn home_end(buf: &[u8]) -> usize {
+    let e = if buf.len() >= HEAD && buf.starts_with(MAGIC17) { u32_at(buf, E_AT) as usize } else { 0 };
+    if e != 0 && e <= buf.len() { e } else { buf.len() }
 }
 
 /// The view (`Tape17::view`) of the format 17 home `bytes`, read where they lie (a room's in a slab), checked as
@@ -392,7 +408,7 @@ pub fn view_of(bytes: &[u8], lang: &Lang) -> Result<TapeView, String> {
 /// `Tape17::from_home` and `Tape17::reader` check it, nothing copied (format 16's `read_in_place`).
 pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F17<'a>, String> {
     let h = Head17::of(bytes)?;
-    let presence = (h.presence != 0).then(|| &bytes[h.presence..if h.aux == 0 { bytes.len() } else { h.aux }]);
+    let presence = (h.presence != 0).then(|| &bytes[h.presence..if h.aux == 0 { home_end(bytes) } else { h.aux }]);
     presence::of_lang(presence, lang)?;
     Ok(F17 { t: h, b: bytes, lang, view: h.view(lang)? })
 }
@@ -433,9 +449,13 @@ impl Head17 {
                 return Err(bad());
             }
         }
-        let (presence, aux) = presence::find(bytes, end, blocks)?;
+        let e_at = u32_at(bytes, E_AT) as usize;
+        if e_at != 0 && (e_at % 8 != 0 || e_at + 16 > bytes.len()) {
+            return Err(bad());
+        }
+        let (presence, aux) = presence::find(&bytes[..home_end(bytes)], end, blocks)?;
         let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
-        Ok(Head17 { n, mark, source_len, newlines, at, presence, aux })
+        Ok(Head17 { n, mark, source_len, newlines, at, presence, aux, e: e_at })
     }
 
     fn group_nodes(&self) -> u32 {
@@ -511,11 +531,11 @@ impl Tape17 {
     }
     /// Its auxiliary index's bytes in its home, if it has one.
     pub fn aux_bytes(&self) -> Option<&[u8]> {
-        (self.aux != 0).then(|| &self.bytes()[self.aux..])
+        (self.aux != 0).then(|| &self.bytes()[self.aux..self.home_end()])
     }
     /// Its presence's bytes in its home, if it has one.
     pub fn presence_bytes(&self) -> Option<&[u8]> {
-        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.buf.len() } else { self.aux }])
+        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.home_end() } else { self.aux }])
     }
     /// Its groups' first byte's address (a multiple of 64 where its home is at a cache line).
     pub fn groups_addr(&self) -> usize {
@@ -602,6 +622,14 @@ impl Tape for F17<'_> {
         self.s().place(i as u32)
     }
     #[inline(always)]
+    fn held_e(&self, i: usize) -> Option<Option<u32>> {
+        (self.t.e != 0).then(|| e_find(self.b, self.t.e, 0, i as u32))
+    }
+    #[inline(always)]
+    fn held_e_escaped(&self, i: usize) -> Option<bool> {
+        (self.t.e != 0).then(|| e_find(self.b, self.t.e, 1, i as u32).is_some())
+    }
+    #[inline(always)]
     fn held_line(&self, i: usize) -> Option<u32> {
         self.s().line(i as u32)
     }
@@ -680,3 +708,133 @@ impl Tape for F17<'_> {
     }
 }
 
+
+/// SPIKE (E steps from the tape, decision 0722 §2's form E): what a language's node path tables say of each slot, by
+/// its parent's kind code and the child's field: 0 the parent's table lacks the field, 1 listed, 2 listed and
+/// kind-grouped; a kind with no table has no row. Made by the engine from its path tables (`set_e_planner`).
+pub struct EPlan {
+    pub fields: usize,
+    /// Each kind code's row in `slots`, `u32::MAX` for a kind with no table.
+    pub rows: Vec<u32>,
+    pub slots: Vec<u8>,
+}
+
+impl EPlan {
+    fn slot(&self, kind: u16, field: u16) -> Option<u8> {
+        let row = *self.rows.get(usize::from(kind))?;
+        (row != u32::MAX).then(|| self.slots.get(row as usize * self.fields + usize::from(field)).copied().unwrap_or(0))
+    }
+}
+
+static E_PLANNER: std::sync::OnceLock<fn(u8) -> Option<EPlan>> = std::sync::OnceLock::new();
+
+/// SPIKE: the engine's maker of a language's `EPlan`, by tape tag (`boot`).
+pub fn set_e_planner(f: fn(u8) -> Option<EPlan>) {
+    let _ = E_PLANNER.set(f);
+}
+
+/// SPIKE: language `tag`'s plan, made once (a fixed table of its grammar, as `f16::lang`'s).
+fn e_plan(tag: u8) -> Option<&'static EPlan> {
+    static PLANS: [std::sync::OnceLock<Option<EPlan>>; 256] = [const { std::sync::OnceLock::new() }; 256];
+    PLANS[usize::from(tag)].get_or_init(|| E_PLANNER.get().and_then(|f| f(tag))).as_ref()
+}
+
+/// SPIKE: whether format 17's writer lays the E list (`RERAIL_E_TAPE=1`).
+pub fn e_tape() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RERAIL_E_TAPE").is_ok_and(|v| v == "1"))
+}
+
+/// SPIKE: list `k` (0 the ordinals, 1 the escaped parents) of the E list at `e`: node `i`'s value, if it has one.
+#[inline(always)]
+fn e_find(b: &[u8], e: usize, k: usize, i: u32) -> Option<u32> {
+    let (starts, entries) = (u32_at(b, e + 8 * k) as usize, u32_at(b, e + 8 * k + 4) as usize);
+    let blk = (i / SIDE_BLOCK) as usize;
+    let (mut lo, mut hi) = (u32_at(b, starts + 4 * blk) as usize, u32_at(b, starts + 4 * blk + 4) as usize);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if u32_at(b, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
+    }
+    (lo < u32_at(b, starts + 4 * blk + 4) as usize && u32_at(b, entries + 8 * lo) == i).then(|| u32_at(b, entries + 8 * lo + 4))
+}
+
+/// SPIKE: the E list of the format 17 home `home` (its tape, presence and index, as written), laid at `at` (a
+/// multiple of 8 past its end): its two lists' (starts, entries), then each list's starts a block of `SIDE_BLOCK`
+/// nodes and its entries, as the side lists are laid. One pass over its parents: each path child's E ordinal (among
+/// its slot's children of its kind where the slot is kind-grouped, else among its slot's), listed where its step
+/// codes one and it is not its held place; each listed parent with a path child in a field its table lacks.
+pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, String> {
+    let Some(plan) = e_plan(home[head::LANGUAGE]) else { return Ok(None) };
+    let t = read_in_place(home, lang)?;
+    let (n, table, named) = (t.len(), t.table(), lang.named_codes());
+    let is_named = |c: u32| named.get(c as usize / 64).is_some_and(|w| w >> (c % 64) & 1 != 0);
+    let (mut differ, mut escaped): (Vec<(u32, u32)>, Vec<(u32, u32)>) = (Vec::new(), Vec::new());
+    let mut in_field: Vec<(u16, u32)> = Vec::new();
+    let mut in_kind: Vec<((u16, u16), u32)> = Vec::new();
+    let mut kids: Vec<(u32, u32, u16, bool)> = Vec::new();
+    for q in 0..n {
+        let end = t.subtree_end(q);
+        if end == q + 1 {
+            continue;
+        }
+        let pe = table.entry(t.code(q));
+        let pkind = if pe.flags & crate::CODE_ERROR != 0 { u16::MAX } else { pe.kind };
+        in_field.clear();
+        in_kind.clear();
+        kids.clear();
+        let mut esc = false;
+        let mut c = q + 1;
+        while c < end {
+            let code = t.code(c);
+            let e = table.entry(code);
+            if is_named(code) && e.flags & crate::CODE_EXTRA == 0 {
+                let field = e.field;
+                let slot = plan.slot(pkind, field);
+                esc |= slot == Some(0);
+                let grouped = slot == Some(2);
+                let k = match in_field.iter_mut().find(|x| x.0 == field) {
+                    Some(x) => { x.1 += 1; x.1 - 1 }
+                    None => { in_field.push((field, 1)); 0 }
+                };
+                let ord = if grouped {
+                    let kind = if e.flags & crate::CODE_ERROR != 0 { u16::MAX } else { e.kind };
+                    match in_kind.iter_mut().find(|x| x.0 == (field, kind)) {
+                        Some(x) => { x.1 += 1; x.1 - 1 }
+                        None => { in_kind.push(((field, kind), 1)); 0 }
+                    }
+                } else { k };
+                kids.push((c as u32, ord, field, grouped));
+            }
+            c = t.subtree_end(c);
+        }
+        if esc {
+            escaped.push((q as u32, 0));
+        }
+        for &(c, ord, field, grouped) in &kids {
+            let coded = grouped || in_field.iter().any(|x| x.0 == field && x.1 > 1);
+            if coded && Some(ord) != t.held_place(c as usize) {
+                differ.push((c, ord));
+            }
+        }
+    }
+    let blocks = n.div_ceil(SIDE_BLOCK as usize);
+    let mut out = vec![0u8; 16];
+    for (k, list) in [&differ, &escaped].into_iter().enumerate() {
+        let starts = at + out.len();
+        let mut j = 0;
+        for blk in 0..=blocks {
+            while j < list.len() && (list[j].0 as usize) < blk * SIDE_BLOCK as usize {
+                j += 1;
+            }
+            out.extend_from_slice(&(j as u32).to_le_bytes());
+        }
+        let entries = at + out.len();
+        for &(node, value) in list.iter() {
+            out.extend_from_slice(&node.to_le_bytes());
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out[8 * k..8 * k + 4].copy_from_slice(&(starts as u32).to_le_bytes());
+        out[8 * k + 4..8 * k + 8].copy_from_slice(&(entries as u32).to_le_bytes());
+    }
+    Ok(Some(out))
+}

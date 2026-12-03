@@ -529,6 +529,17 @@ pub trait Tape {
     fn held_place(&self, _i: usize) -> Option<u32> {
         None
     }
+    /// SPIKE (E steps from the tape): `None` where the tape holds no E list; else node `i`'s E ordinal where it is not
+    /// its place (`Some(Some)`), `Some(None)` where it is (`g17::e_list`).
+    #[inline(always)]
+    fn held_e(&self, _i: usize) -> Option<Option<u32>> {
+        None
+    }
+    /// SPIKE: whether parent `i` has a path child in a field its table lacks, where the tape holds the E list.
+    #[inline(always)]
+    fn held_e_escaped(&self, _i: usize) -> Option<bool> {
+        None
+    }
     /// `p`'s first child whose code is in `set`, or `None` (`field(p, f, c)`: the set the codes with field `f`):
     /// the children in order, a hop a child. (A search of format 17's code column was slower: AD-008.)
     fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
@@ -879,6 +890,14 @@ impl Tape for AnyTape<'_> {
     #[inline]
     fn held_place(&self, i: usize) -> Option<u32> {
         with_tape!(self, |t| t.held_place(i))
+    }
+    #[inline]
+    fn held_e(&self, i: usize) -> Option<Option<u32>> {
+        with_tape!(self, |t| t.held_e(i))
+    }
+    #[inline]
+    fn held_e_escaped(&self, i: usize) -> Option<bool> {
+        with_tape!(self, |t| t.held_e_escaped(i))
     }
     #[inline]
     fn held_line(&self, i: usize) -> Option<u32> {
