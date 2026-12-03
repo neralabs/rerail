@@ -12,6 +12,7 @@
 
 #include <ukl/chain.h>
 #include <ukl/blocks.h>
+#include <ukl/rel_far.h>
 
 #define CP_NONE 0xffffffffu
 // A class's slots (`class::SLOTS`), and a queue item's longs: the slots, then the candidate's place.
@@ -168,7 +169,10 @@ typedef struct ClassPart {
     // blocks through its bound buffers alone, each named by its descriptor): a part's relation's block (`blk`); and
     // the emit's, the head's block (`hblk`), the block of the rows it holds (`hheld`), the atoms' directory's root
     // (`atoms_ref`), the automata's block (`autos_ref`) and the rolling cache (`kept_ref`), each a reference (0 none).
-    uint32_t blk, hblk, hheld, blk_pad;
+    // `flink`: the offset in `blk` of its relation's chain's far link (decision 0353 step 6: rows that continue another
+    // block's, as an export's parts do; `<ukl/rel_far.h>`), whose base the kernel resolves among the launch's bound
+    // blocks; 0 none, its chain in `blk` alone.
+    uint32_t blk, hblk, hheld, flink;
     uint64_t atoms_ref, autos_ref, kept_ref;
     // A view read in place (decision 0353 step 4d, `ClassPart::viewed`; `vdir` 0: a relation's part): its directory's
     // reference, its walk's table's (a `has` axis's set, `node`'s table by kind; 0 none), its read (1 + its number,
@@ -251,7 +255,11 @@ UKL_INLINE int64_t cp_col(CPP p, CPB b, uint32_t row, uint32_t c CPV_PARAMS) {
         return vread(AB, has ? 1u : p->vkind, d, row, has ? 1u : p->cols[c], &memo);
     }
 #endif
-    return (int64_t)clif_rel_get(b, p->rel, row, p->cols[c], p->rel);
+    if (p->flink == 0u) return (int64_t)clif_rel_get(b, p->rel, row, p->cols[c], 0ul);
+    // Its chain's far base (`flink`, decision 0353 step 6): named by block and offset in its link, resolved among the
+    // launch's bound blocks (`<ukl/rel_far.h>`).
+    CPB l = b + p->flink;
+    return (int64_t)ukl_rel_get_far(b, (uint32_t)p->rel, cp_at(AB, ukl_far_block(l)), ukl_far_off(l), ukl_far_rows(l), row, p->cols[c]);
 }
 
 // A read's value (`RowProg::read`): a column of the row, a slot of the binding, or a constant; its top half if `doc`.
@@ -1140,6 +1148,7 @@ UKL_DEFINE_KERNEL(classes, class_bits,
 #define IW_MARKS 8u
 #define IW_DN 9u
 #define IW_TILES 10u
+#define IW_FLINK 11u
 #define IW_KEY 12u
 #define IW_DONE 24u
 #define IW_DIGITS 4u
@@ -1154,22 +1163,30 @@ UKL_DEFINE_KERNEL(classes, class_bits,
 #define CI_MARK_REACH 8u
 
 // Row `id`'s key's hash (`key_hash`).
-UKL_INLINE uint64_t ci_hash(CPB b, uint32_t rel, uint32_t id, UKL_GLOBAL const uint32_t* iw)
+// Row `id`'s key column `i` (`IW_KEY`): in its relation's block `b`, or its far base's, `far`, where it lies there
+// (`IW_FLINK`'s link: `frows` its rows).
+UKL_INLINE uint64_t ci_get(CPB b, uint32_t rel, CPB far, uint32_t far_at, uint32_t frows, uint32_t id, UKL_GLOBAL const uint32_t* iw, uint32_t i)
+{
+    return ukl_rel_get_far(b, rel, far, far_at, frows, id, iw[IW_KEY + i]);
+}
+
+UKL_INLINE uint64_t ci_hash(CPB b, uint32_t rel, uint32_t id, UKL_GLOBAL const uint32_t* iw, CPB far, uint32_t far_at, uint32_t frows)
 {
     uint64_t h = CP_SEED;
-    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) h = clif_rel_key_mix(b, rel, h, clif_rel_get(b, rel, id, iw[IW_KEY + i], (uint64_t)rel));
+    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) h = clif_rel_key_mix(b, rel, h, ci_get(b, rel, far, far_at, frows, id, iw, i));
     return h;
 }
 
-UKL_INLINE bool ci_same(CPB b, uint32_t rel, uint32_t x, uint32_t y, UKL_GLOBAL const uint32_t* iw)
+UKL_INLINE bool ci_same(CPB b, uint32_t rel, uint32_t x, uint32_t y, UKL_GLOBAL const uint32_t* iw, CPB far, uint32_t far_at, uint32_t frows)
 {
     bool same = true;
-    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) same = same && clif_rel_get(b, rel, x, iw[IW_KEY + i], (uint64_t)rel) == clif_rel_get(b, rel, y, iw[IW_KEY + i], (uint64_t)rel);
+    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) same = same && ci_get(b, rel, far, far_at, frows, x, iw, i) == ci_get(b, rel, far, far_at, frows, y, iw, i);
     return same;
 }
 
 UKL_DEFINE_KERNEL(classes, class_index,
                RWBUFFER, uint8_t,  blk,     "[the relation's block]",
+               ROBUFFER, uint8_t,  fblk,    "[the block its chain's far base lies in (`IW_FLINK`): `blk` again where none]",
                RWBUFFER, uint32_t, iw,      "[IW_WORDS]",
                RWBUFFER, uint64_t, keys,    "[the rows]",
                RWBUFFER, uint32_t, values,  "[the rows]",
@@ -1190,6 +1207,12 @@ UKL_DEFINE_KERNEL(classes, class_index,
     UklTiles t;
     t.tiles = iw[IW_TILES]; t.tile = g; t.lid = l; t.lsz = JOIN_TG;
     CPB b = (CPB)blk;
+    // Its relation's far base (decision 0353 step 6), through its chain's far link `IW_FLINK` bytes into `blk` (0:
+    // none), which names it by its offset in `fblk` (`<ukl/rel_far.h>`).
+    uint32_t fl = iw[IW_FLINK];
+    CPB far = fl != 0u ? (CPB)fblk : b;
+    uint32_t far_at = fl != 0u ? ukl_far_off(b + fl) : 0u;
+    uint32_t frows = fl != 0u ? ukl_far_rows(b + fl) : 0u;
     uint32_t n = iw[IW_N], first = iw[IW_BASE], rel = iw[IW_REL], mask = iw[IW_MASK], dn = iw[IW_DN];
     uint32_t rf = ukl_tiles_first(t, n, g), re = ukl_tiles_first(t, n, g + 1u);
     UklSortRows s;
@@ -1204,7 +1227,7 @@ UKL_DEFINE_KERNEL(classes, class_index,
     UKL_GLOBAL uint32_t* marks = (UKL_GLOBAL uint32_t*)(blk + iw[IW_MARKS]);
     if (stage == IW_KEYS) {
         for (uint32_t r = rf + l; r < re; r += JOIN_TG) {
-            s.keys[r] = ci_hash(b, rel, first + r, iw) & (uint64_t)mask;
+            s.keys[r] = ci_hash(b, rel, first + r, iw, far, far_at, frows) & (uint64_t)mask;
             s.values[r] = r;
         }
     } else if (stage == IW_PLACE) {
@@ -1221,14 +1244,14 @@ UKL_DEFINE_KERNEL(classes, class_index,
     } else if (stage == IW_MARK) {
         for (uint32_t p = rf + l; p < re; p += JOIN_TG) {
             uint32_t id = first + sv[p];
-            uint32_t tag = (uint32_t)(ci_hash(b, rel, id, iw) >> 32) & ~CI_MARK_SAME;
+            uint32_t tag = (uint32_t)(ci_hash(b, rel, id, iw, far, far_at, frows) >> 32) & ~CI_MARK_SAME;
             uint32_t bk = (uint32_t)sk[p], same = 0u;
             for (uint32_t back = 1u; back <= CI_MARK_REACH && back <= p; back++) {
                 uint32_t u = p - back;
                 if ((uint32_t)sk[u] != bk) break;
                 uint32_t uid = first + sv[u];
-                if (((uint32_t)(ci_hash(b, rel, uid, iw) >> 32) & ~CI_MARK_SAME) == tag) {
-                    same = ci_same(b, rel, uid, id, iw) ? CI_MARK_SAME : 0u;
+                if (((uint32_t)(ci_hash(b, rel, uid, iw, far, far_at, frows) >> 32) & ~CI_MARK_SAME) == tag) {
+                    same = ci_same(b, rel, uid, id, iw, far, far_at, frows) ? CI_MARK_SAME : 0u;
                     break;
                 }
             }

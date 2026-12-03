@@ -4517,6 +4517,11 @@ pub struct DeviceClass {
     pub chain: Vec<&'static str>,
     pub parts: Vec<rerail_join_classes::device::ClassPart>,
     pub blocks: Vec<crate::code_rule_dsl::facts::rows::InBlock>,
+    /// The far base of each of `blocks`' relations' chains (`InBlock::far`, decision 0353 step 6: an export's parts,
+    /// each batch's rows in its own block), at its place: the block it lies in, bound beside it, and the chain's far
+    /// link's offset in the relation's block (`InBlock::far_link_at`), which the kernel reads it through
+    /// (`RuleRun::fars`).
+    pub fars: Vec<Option<(std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>, usize)>>,
     /// The head's slots (its columns not constants).
     pub slots: Vec<usize>,
     /// Whether a part of it reads or makes texts (`MadeText`, `TextIs`, `TextOp`, `Func`): its run binds the atoms'
@@ -4645,7 +4650,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new(), views: Vec::new() };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), fars: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new(), views: Vec::new() };
     // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
     // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
     let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
@@ -5115,6 +5120,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
     }).collect();
     c.parts.push(ClassPart::emit_of(0, &head)?.head_texts(&made)?);
     c.texts |= !made.is_empty();
+    c.fars = c.blocks.iter().map(|b| b.far().zip(b.far_link_at())).collect();
     Ok(c)
 }
 

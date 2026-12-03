@@ -752,9 +752,27 @@ pub(in crate::code_rule_dsl) struct DevRel {
     /// A live relation's rows mapped and its indexes' buckets (`DevRel::mapped`): its indexes' room is for those rows,
     /// grown with them between its program's launches (`Batch::gate`'s rooms), where `rows` is its bound.
     mapped: Option<(usize, usize)>,
-    /// The block its chain's far base lies in (decision 0353 step 6, `InBlock::far`), bound beside its own: the
-    /// kernels make its offset from the two bindings (`rel_b`).
+    /// The block its chain's far base lies in (decision 0353 step 6, `InBlock::far`), bound beside its own, and its
+    /// chain's far link's offset in its own block (`InBlock::far_link_at`): the kernels read the link's base by block
+    /// and offset, resolved among their bound blocks (`<ukl/rel_far.h>`, `rel_b`).
     far: Option<Held>,
+    far_at: u64,
+}
+
+/// A relation's chain's far link (`DevRel::far_link`): the far base's block, and the link's buffer and offset.
+#[derive(Clone)]
+pub(in crate::code_rule_dsl) struct FarLink {
+    pub far: Buffer,
+    pub near: Buffer,
+    pub at: u64,
+}
+
+/// The reference of far link `l` for `job` (`JobDesc::rf`, `wf`), its far base's block bound for the job beside the
+/// link's (the kernel resolves the base among them); 0 for none.
+fn reach_far(job: &mut Job, l: Option<&FarLink>) -> Result<u64, Error> {
+    let Some(l) = l else { return Ok(0) };
+    job.reach(&l.far, 0, false)?;
+    job.reach(&l.near, l.at, false)
 }
 
 impl DevRel {
@@ -796,7 +814,7 @@ impl DevRel {
         let buffer = held_block(device, part.facts(), Box::new(part.facts().clone()))?;
         debug_assert_eq!(part.rows_at(), part.rel_at() + REL_ROWS as usize);
         let home = Some(part.facts().clone());
-        Ok(DevRel { buffer, rows, cols, at: part.rel_at() as u64, dead: 0, part: Some(part), home, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None }.noted())
+        Ok(DevRel { buffer, rows, cols, at: part.rel_at() as u64, dead: 0, part: Some(part), home, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None, far_at: 0 }.noted())
     }
 
     /// A view of `cols` columns and `rows` rows read in place (decision 0353 step 4d): a relation of no columns of
@@ -913,7 +931,7 @@ impl DevRel {
 
     /// The words of `buffer`, `words` of them (not a relation).
     fn raw(buffer: Held, words: usize) -> DevRel {
-        DevRel { buffer, rows: words, cols: 1, at: 0, dead: 0, part: None, home: None, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None }
+        DevRel { buffer, rows: words, cols: 1, at: 0, dead: 0, part: None, home: None, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None, far_at: 0 }
     }
 
     /// Whether it is a relation read where it lies (`in_block`): it holds the relation's block while it lives.
@@ -930,19 +948,46 @@ impl DevRel {
         // The block, the relation and its pages: not given back while the device reads them (decisions 0342, Q76).
         let buffer = held_block(device, &b.facts, Box::new(b.clone()))?;
         let far = b.far().map(|f| held_block(device, &f, Box::new(f.clone()))).transpose()?;
-        Ok(DevRel { buffer, rows: b.rows as usize, cols, at: b.at as u64, dead: b.dead as u64, part: None, home: Some(b.facts.clone()), view: None, made: (0, 0), from: 0, kept: b.part.clone(), has: None, has_axis: 0, live: false, mapped: None, far }.noted())
+        let far_at = match (&far, b.far_link_at()) {
+            (None, _) => 0,
+            (Some(_), Some(at)) => at as u64,
+            (Some(_), None) => return Err(Error::UnsupportedFeature("a far base of no far link in its block")),
+        };
+        // The link's reference, resolved as a kernel resolves it (`<ukl/rel_far.h>`, `ukl_ref`: the descriptor's first
+        // byte and the offset from it), is the far base's descriptor in the far block.
+        #[cfg(debug_assertions)]
+        if let Some(f) = b.far() {
+            // SAFETY: the far link's descriptor lies at `far_at` of `b`'s block, kept by `buffer`.
+            let link = unsafe { &*b.facts.block.ptr::<rerail_blocks::relation::Relation>(far_at as usize) };
+            let (d, off) = link.far().expect("a far link");
+            let resolved = rerail_blocks::descriptor::host_base(d) + u64::from(link.base_block_at) + off as u64;
+            let base = f.block.ptr::<u8>(off) as u64;
+            debug_assert_eq!(resolved, base,"the far link's reference is its far base's ({:?})", rerail_blocks::descriptor::of_address(f.block.ptr::<u8>(0) as usize));
+        }
+        Ok(DevRel { buffer, rows: b.rows as usize, cols, at: b.at as u64, dead: b.dead as u64, part: None, home: Some(b.facts.clone()), view: None, made: (0, 0), from: 0, kept: b.part.clone(), has: None, has_axis: 0, live: false, mapped: None, far, far_at }.noted())
     }
 
-    /// The buffer its kernels bind as its far base's block (`far`): `bound`, the buffer its own reads bind, when its
-    /// chain reaches no other block.
+    /// Its chain's far link (`<ukl/rel_far.h>`): its far base's block, which a kernel reading it binds, and the link's
+    /// place, its own block's buffer and the link's offset there. None when its chain lies in its block alone.
+    pub(in crate::code_rule_dsl) fn far_link(&self) -> Option<FarLink> {
+        self.far.as_ref().map(|f| FarLink { far: f.buffer.clone(), near: self.buffer.buffer.clone(), at: self.far_at })
+    }
+
+    /// The buffer of its far base's block (`far`): `bound`, the buffer its own reads bind, when its chain lies in its
+    /// block alone.
     pub(in crate::code_rule_dsl) fn far_or<'a>(&'a self, bound: &'a Buffer) -> &'a Buffer {
         self.far.as_ref().map_or(bound, |f| &f.buffer)
     }
 
-    /// The reference of its far base's block for a job that reads it (`JobDesc::rf`): 0, none, when its chain reaches
-    /// no other block (the kernels then read its own).
+    /// Its chain's far link's offset in its block (`far_link`), 0 when it has none.
+    pub(in crate::code_rule_dsl) fn far_link_at(&self) -> u32 {
+        if self.far.is_some() { self.far_at as u32 } else { 0 }
+    }
+
+    /// The reference of its far link for a job that reads it (`JobDesc::rf`, `wf`), its far base's block bound for the
+    /// job: 0, none, when its chain lies in its block alone.
     fn far_reach(&self, job: &mut Job) -> Result<u64, Error> {
-        self.far.as_ref().map_or(Ok(0), |f| job.reach(&f.buffer, 0, false))
+        reach_far(job, self.far_link().as_ref())
     }
 
     /// Rows `from..from + rows` of `b`'s relation, of `cols` columns, read where they lie (`in_block`): a fixpoint's
@@ -3260,7 +3305,7 @@ impl Batch {
         // Its lookups' blocks and relations, bound as a witness's probes are.
         let mut probes = [Stage::default(); WITNESS_PROBES];
         let mut look_bufs: Vec<Buffer> = Vec::new();
-        let mut look_fars: Vec<Buffer> = Vec::new();
+        let mut look_fars: Vec<Option<FarLink>> = Vec::new();
         for (k, (b, rel, ix)) in looks.iter().enumerate() {
             let mut b = *b;
             let rel = ix.map_or(*rel, |ix| ix.of(rel));
@@ -3268,7 +3313,7 @@ impl Batch {
             rel.resident_in(self.open()?);
             probes[k] = b;
             let bound = rel.wrap()?;
-            look_fars.push(rel.far_or(&bound).clone());
+            look_fars.push(rel.far_link());
             look_bufs.push(bound);
         }
         self.bind_node_texts(&mut stage)?;
@@ -3305,7 +3350,7 @@ impl Batch {
             job.probes = Some(Box::new(probes));
             for k in 0..looks.len() {
                 job.desc.w[k] = job.reach(&look_bufs[k], 0, false)?;
-                job.desc.wf[k] = job.reach(&look_fars[k], 0, false)?;
+                job.desc.wf[k] = reach_far(&mut job, look_fars[k].as_ref())?;
             }
         }
         if let Some((rel, index)) = right {
@@ -3369,11 +3414,11 @@ impl Batch {
         let rel = right.1.map_or(right.0, |ix| ix.of(right.0));
         bind_right(&mut stage, rel, right.1);
         let a = rel.wrap()?;
-        let a_far = rel.far_or(&a).clone();
+        let a_far = rel.far_link();
         let fbuf = self.screen(&mut stage, screen);
         let mut probes = [Stage::default(); WITNESS_PROBES];
         let mut bufs: Vec<Buffer> = Vec::new();
-        let mut fars: Vec<Buffer> = Vec::new();
+        let mut fars: Vec<Option<FarLink>> = Vec::new();
         for (k, (b, rel, ix)) in rest.iter().enumerate() {
             let mut b = *b;
             let rel = ix.map_or(*rel, |ix| ix.of(rel));
@@ -3381,7 +3426,7 @@ impl Batch {
             b.cap_in = left.room() as u32;
             probes[k] = b;
             let bound = rel.wrap()?;
-            fars.push(rel.far_or(&bound).clone());
+            fars.push(rel.far_link());
             bufs.push(bound);
         }
         // The bindings with a witness out as they are: a semi-join's scatter (mode 1 writes the binding alone).
@@ -3412,16 +3457,13 @@ impl Batch {
         job.m = (Some(job.desc.totals), left.room());
         job.desc.l = left.reach_by(&mut job, false)?;
         job.desc.r = job.reach(&a, 0, false)?;
-        job.desc.rf = job.reach(&a_far, 0, false)?;
+        job.desc.rf = reach_far(&mut job, a_far.as_ref())?;
         job.desc.totals = totals.reach(&mut job, 0, true)?;
         job.desc.o = out.reach_by(&mut job, true)?;
         job.desc.f = job.reach(&fbuf, 0, false)?;
         for k in 0..WITNESS_PROBES {
             job.desc.w[k] = job.reach(bufs.get(k).unwrap_or(&dummy), 0, false)?;
-            job.desc.wf[k] = match fars.get(k) {
-                Some(f) => job.reach(f, 0, false)?,
-                None => 0,
-            };
+            job.desc.wf[k] = reach_far(&mut job, fars.get(k).and_then(Option::as_ref))?;
         }
         // A semi-join's scatter reads no arena, counters or names.
         job.desc.a = job.reach(&dummy, 0, false)?;
@@ -6733,9 +6775,9 @@ struct JobDesc {
     cnt: u64,
     /// Its words, some its level's size script writes (`word_at!`).
     at: JobWords,
-    /// The blocks the far bases of the relations it reads lie in (decision 0353 step 6, `DevRel::far`), by address:
-    /// `rf` the stage's probed relation's (a copy's or an index's, `l`'s), `wf` the witness probes'. 0: none, its own
-    /// block.
+    /// The far links of the relations it reads (decision 0353 step 6, `DevRel::far_link`, `reach_far`): each a
+    /// reference to the link in its relation's block, its far base's block bound beside. `rf` the stage's probed
+    /// relation's (a copy's or an index's, `l`'s), `wf` the witness probes'. 0: a chain in its own block alone.
     rf: u64,
     wf: [u64; WITNESS_PROBES],
 }
@@ -8000,7 +8042,7 @@ pub mod tests {
         let distinct = batch.table(2, cap).unwrap();
         batch.dedup(&t, &[2, 1], 0, 1, &totals, &distinct).unwrap();
         // The second, cut from it: its rows copied by its count.
-        batch.cut().unwrap();
+        batch.cut("the test's second program").unwrap();
         batch.copy(Rows::Table(&distinct), cap, Some((1, &totals)), &[Col::From(0), Col::From(1)], Rows::Table(&out), 0, None).unwrap();
         let done = batch.finish().unwrap();
         assert!(done.remaps > 0 && done.programs >= 2, "the first program parked at its arena, the second cut from it: {:?}", (done.remaps, done.programs));

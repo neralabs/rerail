@@ -2612,7 +2612,7 @@ pub fn column_stats(cols: &[StatColumn<'_>], k: usize) -> Result<(Vec<ColumnStat
         .map(|((c, d), g)| match (c, d, g) {
             (StatColumn::Values(v), _, _) => StatCol::Host(v),
             // Every relation the device holds lies in a block (decision 0325 step 5), read there.
-            (StatColumn::Rel(..), Some((d, at)), _) => StatCol::Device { buffer: &d.held().buffer, at: d.at as usize, rows: d.rows, col: Some(*at as u32), far: d.far_or(&d.held().buffer) },
+            (StatColumn::Rel(..), Some((d, at)), _) => StatCol::Device { buffer: &d.held().buffer, at: d.at as usize, rows: d.rows, col: Some(*at as u32), far: d.far_or(&d.held().buffer), link: d.far_link_at() },
             (_, _, g) => StatCol::Host(g.as_deref().expect("gathered")),
         })
         .collect();
@@ -3501,7 +3501,7 @@ impl ClassStratum {
     /// Its rules and heads as the device runs them.
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
-        let runs = self.cs.iter().zip(&self.of).zip(&self.most).zip(&self.builds).zip(&self.views).map(|(((((_, c, _), &at), &most), builds), views)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: views.as_ref() }).collect();
+        let runs = self.cs.iter().zip(&self.of).zip(&self.most).zip(&self.builds).zip(&self.views).map(|(((((_, c, _), &at), &most), builds), views)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), fars: c.fars.iter().map(|f| f.as_ref().map(|(f, at)| (&*f.block, *at as u32))).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: views.as_ref() }).collect();
         let hruns = self.heads.iter().zip(&self.sorts).map(|((_, _, hb, held), sort)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block), rows: 0, sort: sort.as_deref(), lat: None }).collect();
         (runs, hruns)
     }
@@ -5605,7 +5605,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     let automata = cs.iter().any(|c| c.2.automata).then(crate::code_rule_dsl::text::automata::automata);
     let kept = names.atoms.kept();
     let views = cs.iter().map(|(_, _, c, _)| view_binds(c)).collect::<Result<Vec<_>, String>>()?;
-    let runs = |seed: bool| cs.iter().zip(&builds).zip(&views).filter(|((c, _), _)| c.1 == seed).map(|(((_, _, c, i), builds), views)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: (c.automata || c.kept).then(|| (kept.block(), kept.at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: views.as_ref() }).collect::<Vec<_>>();
+    let runs = |seed: bool| cs.iter().zip(&builds).zip(&views).filter(|((c, _), _)| c.1 == seed).map(|(((_, _, c, i), builds), views)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), fars: c.fars.iter().map(|f| f.as_ref().map(|(f, at)| (&*f.block, *at as u32))).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: (c.automata || c.kept).then(|| (kept.block(), kept.at())), indexes: builds, screens: c.screens.iter().map(|k| &*k.in_block().facts().block).collect(), views: views.as_ref() }).collect::<Vec<_>>();
     let (sr, dr) = (runs(true), runs(false));
     // Each head's rows as measured before its run (decision 0747 step 5, `set_rows_before`): its room made at once.
     // Each round's rows sorted into its first order on the device where it is a set's of every column's order (no

@@ -11,6 +11,7 @@
 #include <ukl/backend.h>
 #include <ukl/simd.h>
 #include <ukl/reads/relation.h>
+#include <ukl/rel_far.h>
 #include <ukl/blocks.h>
 // `join_common.h` before it (`join.rs`: `JoinP`, `join_tg_prefix`).
 
@@ -34,11 +35,16 @@ UKL_DEFINE_KERNEL(join, pair_keys,
 // ---- A device column's span and its keys (`column_stats_of`). ----
 
 // Value `r` of a column: at `at` of `src`, or (`rel_col` its number + 1) column `rel_col - 1` of the relation whose
-// descriptor is `at` bytes into the block `src` binds; a base of its chain in another block read in `far`, the block
-// bound beside it (decision 0353 step 6: `src` again when it has none), its offset made from the two bindings.
-UKL_INLINE int64_t col_value(UKL_GLOBAL const int64_t* src, UKL_GLOBAL const uint8_t* far, uint64_t at, uint32_t rel_col, uint32_t r)
+// descriptor is `at` bytes into the block `src` binds; a base of its chain in another block (decision 0353 step 6)
+// read in `far`, the block bound beside it, through the chain's far link `link` bytes into `src`'s block (0: none),
+// which names the base by its offset there (`<ukl/rel_far.h>`).
+UKL_INLINE int64_t col_value(UKL_GLOBAL const int64_t* src, UKL_GLOBAL const uint8_t* far, uint32_t link, uint64_t at, uint32_t rel_col, uint32_t r)
 {
-  return rel_col == 0u ? src[at + r] : (int64_t)clif_rel_get((UKL_GLOBAL const uint8_t*)src, at, r, rel_col - 1u, (uint64_t)(far - (UKL_GLOBAL const uint8_t*)src));
+  if (rel_col == 0u) return src[at + r];
+  UKL_GLOBAL const uint8_t* b = (UKL_GLOBAL const uint8_t*)src;
+  if (link == 0u) return (int64_t)clif_rel_get(b, (uint32_t)at, r, rel_col - 1u, 0ul);
+  UKL_GLOBAL const uint8_t* l = b + link;
+  return (int64_t)ukl_rel_get_far(b, (uint32_t)at, far, ukl_far_off(l), ukl_far_rows(l), r, rel_col - 1u);
 }
 
 #define JOIN_LEAST ((int64_t)0x8000000000000000UL)
@@ -55,7 +61,8 @@ UKL_INLINE void join_tg_span(UKL_LOCAL int64_t* L, UKL_LOCAL int64_t* H, uint32_
   }
 }
 
-// Each tile's least and greatest into `part`. p: the rows, `at` (low, high), the relation's column + 1 (0: values).
+// Each tile's least and greatest into `part`. p: the rows, `at` (low, high), the relation's column + 1 (0: values),
+// its chain's far link (`col_value`).
 UKL_DEFINE_KERNEL(join, col_span,
                   ROBUFFER, int64_t,  src,  "[rows]",
                   RWBUFFER, int64_t,  part, "[2 * tiles]",
@@ -72,7 +79,7 @@ UKL_DEFINE_KERNEL(join, col_span,
   for (uint32_t i = 0u; i < JOIN_PER; i++) {
     uint32_t r = g * JOIN_TILE + i * JOIN_TG + t;
     if (r >= n) break;
-    int64_t v = col_value(src, far, at, a.p3, r);
+    int64_t v = col_value(src, far, a.p4, at, a.p3, r);
     lo = v < lo ? v : lo;
     hi = v > hi ? v : hi;
   }
@@ -99,7 +106,8 @@ UKL_DEFINE_KERNEL(join, col_base,
   if (t == 0u) { span[0] = L[0]; span[1] = (((uint64_t)H[0] - (uint64_t)L[0]) >> 32) != 0u ? 1 : 0; }
 }
 
-// Each value less the base as a sort key: 32 bits wide, or 64 when p[3]. p: the rows, `at`, wide, the column + 1.
+// Each value less the base as a sort key: 32 bits wide, or 64 when p[3]. p: the rows, `at`, wide, the column + 1, its
+// chain's far link (`col_value`).
 UKL_DEFINE_KERNEL(join, col_narrow,
                   ROBUFFER, int64_t,  src,  "[rows]",
                   ROBUFFER, int64_t,  span, "[2]",
@@ -111,7 +119,7 @@ UKL_DEFINE_KERNEL(join, col_narrow,
   uint32_t n = a.p0;
   if (r >= n) return;
   uint64_t at = (uint64_t)a.p1 | ((uint64_t)a.p2 << 32);
-  uint64_t d = (uint64_t)col_value(src, far, at, a.p4, r) - (uint64_t)span[0];
+  uint64_t d = (uint64_t)col_value(src, far, a.p5, at, a.p4, r) - (uint64_t)span[0];
   if (a.p3 == 0u) ((UKL_GLOBAL uint32_t*)keys)[r] = (uint32_t)d; else ((UKL_GLOBAL uint64_t*)keys)[r] = d;
 }
 
