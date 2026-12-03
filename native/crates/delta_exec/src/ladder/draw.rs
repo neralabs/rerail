@@ -55,50 +55,95 @@ pub struct Features {
     pub strata: bool,
     /// A linear recursion (R8): a head with a rule that reads it once.
     pub recursion: bool,
+    /// Mutual and non-linear recursion (R10): two heads in one recursive part, and a recursive rule that reads its part
+    /// twice.
+    pub mutual: bool,
 }
 
 impl Features {
     /// The features of every rung up to `rung`.
     pub fn of(rung: u32) -> Features {
         // R8's recursion only adds (its edits add rows): no negation, whose rows added take derivations away.
-        Features { atoms: match rung { 0 | 1 => 1, 2 | 3 => 2, _ => 4 }, self_join: rung >= 4, filters: rung >= 3, unions: rung >= 5, neg: rung == 7 || rung >= 9, strata: rung >= 6, recursion: rung >= 8 }
+        Features {
+            atoms: match rung { 0 | 1 => 1, 2 | 3 => 2, _ => 4 },
+            self_join: rung >= 4,
+            filters: rung >= 3,
+            unions: rung >= 5,
+            neg: rung == 7 || rung >= 9,
+            strata: rung >= 6,
+            recursion: rung >= 8,
+            mutual: rung >= 10,
+        }
     }
 }
 
 /// A program of one to three rules over the schema, drawn from `f`; with recursion, one head's base rule and its
-/// recursive rule besides.
+/// recursive rule besides. With R10's, the recursive rule may read its part twice, and its part may hold a second head
+/// (mutual recursion: the rule reads the second head, whose rule reads the first); a program that negates its own
+/// recursive part (not stratified, R11's refusal) is drawn again.
 pub fn program(rng: &mut Rng, f: Features) -> Program {
+    loop {
+        let p = program_once(rng, f);
+        if !f.mutual || stratified(&p) {
+            return p;
+        }
+    }
+}
+
+/// Whether no rule negates a relation of its own head's recursive part.
+fn stratified(p: &Program) -> bool {
+    p.strata().iter().all(|part| p.rules.iter().filter(|r| part.contains(&r.head)).all(|r| !r.body.iter().any(|l| matches!(l, Lit::Atom { rel, neg: true, .. } if part.contains(rel)))))
+}
+
+fn program_once(rng: &mut Rng, f: Features) -> Program {
     let n = 1 + rng.below(3);
     let mut rules = Vec::new();
     let mut heads = BTreeSet::new();
     if f.recursion {
         let h = rng.below(OUTPUTS.len());
         heads.insert(h);
-        rules.push(rule(rng, f, h, false));
-        rules.push(rule(rng, f, h, true));
+        rules.push(rule(rng, f, h, None));
+        let (twice, mutual) = if f.mutual { (rng.odds(40), rng.odds(40)) } else { (false, false) };
+        if mutual {
+            let other = (h + 1 + rng.below(OUTPUTS.len() - 1)) % OUTPUTS.len();
+            heads.insert(other);
+            rules.push(rule(rng, f, h, Some((other, twice))));
+            rules.push(rule(rng, f, other, Some((h, false))));
+        } else {
+            rules.push(rule(rng, f, h, Some((h, twice))));
+        }
     }
     for _ in 0..n {
         let free: Vec<usize> = (0..OUTPUTS.len()).filter(|h| f.unions || !heads.contains(h)).collect();
         let Some(&h) = free.get(rng.below(free.len())) else { break };
         heads.insert(h);
-        rules.push(rule(rng, f, h, false));
+        rules.push(rule(rng, f, h, None));
     }
     Program { rules }
 }
 
-/// A rule of output `head`; `own`, a recursive one: its first atom its head's relation (read once: a linear recursion).
-fn rule(rng: &mut Rng, f: Features, head: usize, own: bool) -> Rule {
+/// A rule of output `head`; `own`, a recursive one: its first atom output `own.0`'s relation (its head's, or another of
+/// its part), read once (a linear recursion), or with `own.1` again at a later atom.
+fn rule(rng: &mut Rng, f: Features, head: usize, own: Option<(usize, bool)>) -> Rule {
     let mut bound: Vec<String> = Vec::new();
     let mut body = Vec::new();
-    let atoms = 1 + rng.below(f.atoms);
+    let mut atoms = 1 + rng.below(f.atoms);
+    // A part read twice: at a later atom too.
+    let again = match own {
+        Some((_, true)) => {
+            atoms = atoms.max(2);
+            Some(1 + rng.below(atoms - 1))
+        }
+        _ => None,
+    };
     let mut used = BTreeSet::new();
     // The relations a body reads: the inputs, and with strata the outputs before its head's.
     let rels: Vec<(&str, usize)> = INPUTS.iter().copied().chain(OUTPUTS[..if f.strata { head } else { 0 }].iter().copied()).collect();
     for i in 0..atoms {
         let choices: Vec<usize> = (0..rels.len()).filter(|r| f.self_join || !used.contains(r)).collect();
-        let r = if own && i == 0 { usize::MAX } else { choices[rng.below(choices.len())] };
+        let r = if own.is_some() && (i == 0 || again == Some(i)) { usize::MAX } else { choices[rng.below(choices.len())] };
         used.insert(r);
-        let (name, arity) = if r == usize::MAX { OUTPUTS[head] } else { rels[r] };
+        let (name, arity) = if r == usize::MAX { OUTPUTS[own.map_or(head, |o| o.0)] } else { rels[r] };
         let mut args = Vec::new();
         let mut here: Vec<String> = Vec::new();
         for _ in 0..arity {
@@ -162,12 +207,21 @@ pub enum Kind {
     ToEmpty,
     Rewrite,
     Undo,
+    /// A row's support taken while another derivation holds (R10): a live row `(a, b)` of a pair input gone, and a way
+    /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
+    /// higher level.
+    Support,
 }
 
 /// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from the rest; each a set
 /// change of the live rows.
 pub fn chain(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
     chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo])
+}
+
+/// A chain whose edits add, remove and take a row's support while another derivation holds (R10).
+pub fn supported(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support])
 }
 
 /// A chain whose edits only add (R8: Δfix's adds), the first from ∅.
@@ -235,6 +289,18 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     step[p].push((r, -1));
                     if !live[p].contains(&n) {
                         step[p].push((n, 1));
+                    }
+                }
+            }
+            Kind::Support => {
+                let p = rng.below(2);
+                if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    let c = rng.value();
+                    step[p].push((r.clone(), -1));
+                    for n in [vec![r[0], c], vec![c, r[1]]] {
+                        if n != r && !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
+                            step[p].push((n, 1));
+                        }
                     }
                 }
             }

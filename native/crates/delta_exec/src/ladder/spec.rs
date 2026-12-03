@@ -214,7 +214,7 @@ impl Program {
     /// work over a doubled state only where it is keyed. A recursive head's rules are walked from the head too (its
     /// candidates' rechecks: the head given, then the positive atoms in body order). And a head with a constant that a
     /// body reads is a value the doubled state's copy shares (each copy's rows reach the other's by it), so its program
-    /// is not keyed.
+    /// is not keyed; nor is one that negates an atom of `_` alone (whether the relation is empty: both copies' rows).
     pub fn keyed(&self) -> bool {
         let vars = |a: &[Term]| a.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.clone()) } else { None }).collect::<Vec<_>>();
         let read: BTreeSet<&str> = self.rules.iter().flat_map(|r| r.body.iter()).filter_map(|l| if let Lit::Atom { rel, .. } = l { Some(rel.as_str()) } else { None }).collect();
@@ -229,7 +229,10 @@ impl Program {
                 })
             };
             let shared = read.contains(r.head.as_str()) && r.args.iter().any(|t| matches!(t, Term::Num(_)));
-            !shared && (0..atoms.len()).all(|s| walk(Some(s))) && (!self.recursive(&r.head) || walk(None))
+            // A negation of `_` alone asks whether its relation is empty: a question of the whole relation, which the
+            // doubled state's copy answers too.
+            let whole = atoms.iter().any(|(args, neg)| *neg && args.iter().all(|t| matches!(t, Term::Wild)));
+            !shared && !whole && (0..atoms.len()).all(|s| walk(Some(s))) && (!self.recursive(&r.head) || walk(None))
         })
     }
 

@@ -217,8 +217,15 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
         }
     };
     let steps = 4 + rng.below(4);
-    // R8's recursion (no negation) is drawn edits that only add (Δfix's adds); from R9, edits that remove too.
-    let draw = if f.recursion && !f.neg { super::draw::adding } else { super::draw::chain };
+    // R8's recursion (no negation) is drawn edits that only add (Δfix's adds); from R9, edits that remove too; from R10,
+    // edits that take a row's support while another derivation holds.
+    let draw = if f.recursion && !f.neg {
+        super::draw::adding
+    } else if f.mutual {
+        super::draw::supported
+    } else {
+        super::draw::chain
+    };
     let (chain, kinds) = draw(&mut rng, steps);
     let (edits, _) = draw(&mut rng, 5);
     let drop_at = 1 + rng.below(steps);
@@ -377,6 +384,14 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
 
 /// R8's program: a closure (`reach(x, z) :- reach(x, y), edge(y, z)`, in the schema's names).
 pub const R8_PROGRAM: &str = "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n";
+
+/// R10's programs: two relations in one component (mutual recursion: `q` and `r` reach each other, each rule reading
+/// the part once), and a body that reads its part twice (non-linear: a round's source one atom, the other probing the
+/// run's rows by their pattern's index).
+pub const R10_PROGRAMS: [&str; 2] = [
+    "q(x, y) :- e(x, y).\nr(x, z) :- q(x, y), f(y, z).\nq(x, z) :- r(x, y), e(y, z).\n",
+    "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), q(y, z).\n",
+];
 
 /// R0's programs: J3's four rules and J4's two negations, in the schema's names.
 pub const R0_PROGRAMS: [&str; 2] = [

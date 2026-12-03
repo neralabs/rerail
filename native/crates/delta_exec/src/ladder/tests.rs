@@ -301,11 +301,11 @@ fn r8_a_closure_keeps_every_invariant() {
     }
 }
 
-/// R8: what the rounds cannot run yet is refused by name at lowering: a rule that reads its recursive part twice (R10),
-/// one that negates it (not stratified).
+/// R8: what the rounds cannot run is refused by name at lowering: a rule that negates its recursive part (not
+/// stratified).
 #[test]
 fn r8_refusals_are_named() {
-    for (text, why) in [("q(x, z) :- q(x, y), q(y, z).\nq(x, y) :- e(x, y).", "twice"), ("q(x, y) :- e(x, y), !q(y, x).", "negates")] {
+    for (text, why) in [("q(x, y) :- e(x, y), !q(y, x).", "negates")] {
         let (mut bench, atoms) = bench();
         let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
         assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
@@ -382,4 +382,63 @@ fn r9_a_closure_keeps_every_invariant() {
 #[test]
 fn r9_grid() {
     grid(9, 16);
+}
+
+
+/// Chains over `e` and `f`: each step's rows, each with its relation (0 `e`, 1 `f`) and diff.
+fn ef_edits(steps: &[Vec<(usize, i64, i64, i32)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        for &(k, a, b, d) in rows {
+            step[k].push((vec![a, b], d));
+        }
+        step
+    }).collect()
+}
+
+/// R10: mutual recursion: a ring through both relations, cut and restored.
+#[test]
+fn r10_mutual_recursion() {
+    let prog = parse(super::check::R10_PROGRAMS[0]).unwrap();
+    let start: Vec<(usize, i64, i64, i32)> = vec![(0, 0, 1, 1), (1, 1, 2, 1), (0, 2, 3, 1), (1, 3, 4, 1), (0, 4, 1, 1), (0, 9, 2, 1)];
+    let chain = ef_edits(&[start, vec![(0, 0, 1, -1)], vec![(1, 3, 4, -1), (0, 0, 1, 1)], vec![(1, 3, 4, 1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+
+/// R10: the non-linear closure over a path, cut in its middle, a way round added, and the cut undone.
+#[test]
+fn r10_non_linear_recursion() {
+    let prog = parse(super::check::R10_PROGRAMS[1]).unwrap();
+    let path: Vec<(i64, i64, i32)> = (0..9).map(|i| (i, i + 1, 1)).collect();
+    let chain = e_edits(&[path, vec![(4, 5, -1)], vec![(2, 7, 1)], vec![(4, 5, 1), (8, 0, 1)], vec![(2, 7, -1), (1, 2, -1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R10: other support. `0 → 1 → 2` and `0 → 2`: `q(0, 2)` is level 1 by its edge. The edge removed, `q(0, 2)` goes
+/// for now and comes back at level 2, from `q(0, 1)` and `q(1, 2)`; then the edge back, and it is level 1 again.
+#[test]
+fn r10_other_support() {
+    let prog = parse(super::check::R10_PROGRAMS[1]).unwrap();
+    let chain = e_edits(&[vec![(0, 1, 1), (1, 2, 1), (0, 2, 1), (2, 3, 1)], vec![(0, 2, -1)], vec![(0, 2, 1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R10: a row back at its old level. `0 → 1 → 3`: `q(0, 3)` is level 2. One step removes `1 → 3` and adds `0 → 2 → 3`:
+/// `q(0, 3)` goes for now and comes back at level 2, so its change cancels at commit, while `q(1, 3)` goes.
+#[test]
+fn r10_a_row_back_at_its_old_level() {
+    let prog = parse(super::check::R10_PROGRAMS[1]).unwrap();
+    let chain = e_edits(&[vec![(0, 1, 1), (1, 3, 1), (3, 4, 1)], vec![(1, 3, -1), (0, 2, 1), (2, 3, 1)], vec![(1, 3, 1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R10's grid: mutual and non-linear recursion, with negation over the strata below, its edits adding and removing.
+#[test]
+fn r10_grid() {
+    grid(10, 16);
 }

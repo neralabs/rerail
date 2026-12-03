@@ -131,12 +131,13 @@ pub fn frame_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -
 }
 
 /// `head`'s written slots by meaning: its frame's tuples without their tags (which candidate of a row claimed it
-/// first is the device's race), its set (none: a scratch table), the candidates as a set (without their places: the
+/// first is the device's race), its set (none: a scratch table), the component's map (`map_facts`), the candidates as a set (without their places: the
 /// claimants' order), and each output's `(row, diff)` pairs as a set.
 pub fn head_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::H_IN => frame_rows(bytes, false, false),
-        twin::H_SET | twin::H_MAP => Vec::new(),
+        twin::H_SET => Vec::new(),
+        twin::H_MAP => twin::map_facts(bytes),
         twin::H_CANDS => cands_rows(bytes, false),
         _ => runs_rows(bytes),
     }
@@ -153,11 +154,11 @@ pub fn gate_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) ->
     vec![vec![n as i64], picks]
 }
 
-/// `retract`'s: the candidates with their places, and each output's pairs as a set.
+/// `retract`'s: the candidates with their places, the component's map (`map_facts`), and each output's pairs as a set.
 pub fn retract_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::R_CANDS => cands_rows(bytes, true),
-        twin::R_MAP => Vec::new(),
+        twin::R_MAP => twin::map_facts(bytes),
         _ => runs_rows(bytes),
     }
 }
@@ -455,6 +456,7 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
 #[allow(clippy::too_many_arguments)]
 pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], stratum: Option<u32>, cold: bool) -> Result<crate::contract::Work, String> {
     let lang = crate::intern::language(ops, dir)?;
+    let fix = fix_group(shapes)?;
     let rels_id = rels_block(dir, rels, shapes, stratum)?;
     let docs = crate::k0::empty_docs(dir)?;
     let s = Scratch::new(dir);
@@ -470,7 +472,6 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     // rounds are left.
     let mut head = Err(String::new());
     let ran = (|| {
-        let fix = fix_group(shapes)?;
         queue(dir, cross_launches(&on, longest, cold, fix))?;
         let mut batches = 1;
         loop {

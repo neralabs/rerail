@@ -144,8 +144,8 @@ pub fn staged_shapes<const LV: bool>() -> Vec<Shape> {
 
 /// `prog` staged by strata on `bench`: a head's stratum one past the highest of the heads its rules read outside its
 /// own recursive part (0: inputs alone), a part's heads one stratum (Δfix's rounds run it), each stratum a document of
-/// its rules with that stratum in `k_order`, lowered once, a wave each. A recursive rule that reads its part twice is
-/// refused (the rounds' in-run indexes, R10), and so is a part that negates itself (not stratified).
+/// its rules with that stratum in `k_order`, lowered once, a wave each. A part that negates itself is refused (not
+/// stratified).
 pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Strata<LV>, String> {
     let heads: Vec<&str> = OUTPUTS.iter().map(|o| o.0).collect();
     let mut level: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -153,10 +153,6 @@ pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Prog
         let rules = || prog.rules.iter().filter(|r| part.contains(&r.head));
         for r in rules() {
             let text = || spec::Program { rules: vec![r.clone()] }.to_string().trim_end().to_string();
-            let own = r.body.iter().filter(|l| matches!(l, spec::Lit::Atom { rel, .. } if part.contains(rel))).count();
-            if own > 1 {
-                return Err(format!("refused: rule {} reads its recursive part twice (the rounds' in-run indexes, R10)", text()));
-            }
             if r.body.iter().any(|l| matches!(l, spec::Lit::Atom { rel, neg: true, .. } if part.contains(rel))) {
                 return Err(format!("refused: rule {} negates its own recursive part (not stratified)", text()));
             }

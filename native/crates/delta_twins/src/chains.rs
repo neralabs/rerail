@@ -366,6 +366,12 @@ fn rule_of(k: &Kf<'_>, item: usize) -> Option<(i64, i64, i64)> {
     (id < Read::end(v) && Read::live(v, id)).then(|| (k.get(RULE, id, 0), k.get(RULE, id, 1), k.get(RULE, id, 2)))
 }
 
+/// Whether relation `rel` is a rule's head (a relation the program derives): the program's rules read, its size.
+fn derived(k: &Kf<'_>, rel: i64) -> bool {
+    let n = k.v[RULE].as_ref().map_or(0, |v| Read::end(v).get() as usize);
+    (0..n).any(|j| rule_of(k, j).is_some_and(|r| r.2 == rel))
+}
+
 /// Whether rule `(m, rule)` runs in the single-file wave: a step, and every step that reads a relation reads a view
 /// whose document is one variable.
 fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
@@ -608,9 +614,10 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         } else {
             // A cross-file chain's step that binds nothing but has a `_` joins: each of its rows is a derivation of its
             // own, so a counted head's count is its rows' tuples. A recheck asks only whether one exists. A step that
-            // reads its rule's own head (a recursive relation, 0364) joins too, bound or not: the row it reads gives the
-            // derivation's level, which a test of existence would not keep.
-            let each = binds || (wild && !single && !recheck) || (!single && rel == head);
+            // reads a relation the program derives (its rule's own head, another of its recursive part: 0364) joins
+            // too, bound or not: the row it reads gives the derivation's level, which a test of existence would not
+            // keep. Bound, a set's row is one at most: what the test cost.
+            let each = binds || (wild && !single && !recheck) || (!single && (rel == head || derived(k, rel)));
             let op = if source || (each && first) {
                 OP_SOURCE
             } else if each {
@@ -912,7 +919,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                     let o = word::<u32>(ch, dir + 4 * (chain + x)) as usize;
                     let l = list_of(ch, o);
                     counts[l] += u32::from(!(counted && l == 3));
-                    rounds += u32::from(l == 2 && round_chain(ch, o));
+                    rounds += u32::from(l == 2 && round_chain(ch, rules, dir, o));
                 }
             }
         }
@@ -949,7 +956,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
                 unported += u32::from(port == NONE32 && l == 0);
                 widest = widest.max(word::<u32>(ch, o + 28));
-                if l == 2 && round_chain(ch, o) {
+                if l == 2 && round_chain(ch, rules, dir, o) {
                     set_word::<u32>(ch, places[l] + 4 * filled_rounds as usize, (chain + x) as u32);
                     filled_rounds += 1;
                 } else {
@@ -1056,11 +1063,17 @@ fn item_reads(ch: &[u8], dir: usize, j: usize, rel: u32) -> bool {
     false
 }
 
-/// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it. The items
-/// whose heads are reached are marked (`ITEM_MARK`), a pass over the rules at a time until none is new: the
-/// program's size, no data's. The marks are cleared again.
+/// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it.
 fn recursive(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
     let h = item_head(ch, dir, i);
+    reaches(ch, rules, dir, h, h)
+}
+
+/// Whether relation `from` reaches relation `to`: `to` is read by `from`'s rules, by the rules of the relations they
+/// read, and so on. The items whose heads are reached are marked (`ITEM_MARK`), a pass over the rules at a time until
+/// none is new: the program's size, no data's. The marks are cleared again.
+fn reaches(ch: &mut [u8], rules: usize, dir: usize, from: u32, to: u32) -> bool {
+    let h = from;
     let flag = |ch: &[u8], j: usize| word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8);
     for j in 0..rules {
         set_word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8, flag(ch, j) & !ITEM_MARK);
@@ -1083,15 +1096,17 @@ fn recursive(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
     }
     let mut rec = false;
     for j in 0..rules {
-        rec |= flag(ch, j) & ITEM_MARK != 0 && item_head(ch, dir, j) == h;
+        rec |= flag(ch, j) & ITEM_MARK != 0 && item_head(ch, dir, j) == to;
         set_word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8, flag(ch, j) & !ITEM_MARK);
     }
     rec
 }
 
-/// Whether the chain at byte `o` (a term) is a round chain: its source, its first step, reads its head's relation.
-fn round_chain(ch: &[u8], o: usize) -> bool {
-    word::<u32>(ch, o + 4 * CHAIN_WORDS + 4) == word::<u32>(ch, o + 8)
+/// Whether the chain at byte `o` (a term) is a round chain: its source, its first step, reads a relation of its head's
+/// recursive part (one that reaches the head: the head itself, or another relation of a mutual recursion).
+fn round_chain(ch: &mut [u8], rules: usize, dir: usize, o: usize) -> bool {
+    let (source, head) = (word::<u32>(ch, o + 4 * CHAIN_WORDS + 4), word::<u32>(ch, o + 8));
+    source == head || reaches(ch, rules, dir, source, head)
 }
 
 /// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.

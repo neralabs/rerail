@@ -86,15 +86,15 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case], shape: None },
-    Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case], shape: None },
+    Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd], shape: None },
-    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_square, wave_join_mutual, wave_join_square_gone], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
-    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd], shape: None },
+    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd], shape: None },
-    Ukl { sig: &crate::wave::GATE, module: "wave", cases: &[wave_gate_fix1, wave_gate_fix2, wave_gate_remove_terms, wave_gate_recheck, wave_gate_remove, wave_gate_readd], shape: None },
+    Ukl { sig: &crate::wave::GATE, module: "wave", cases: &[wave_gate_fix1, wave_gate_fix2, wave_gate_remove_terms, wave_gate_recheck, wave_gate_remove, wave_gate_readd, wave_gate_square2], shape: None },
 ];
 
 /// Module `module`'s source (`text`, its kernels): its operations' params' declarations, then its kernels.
@@ -881,6 +881,15 @@ fn chains_refused_case(dir: &mut Directory) -> Case {
     ])
 }
 
+/// Recursive parts: a linear closure (`s`), and a mutual recursion (`q` and `r`) whose terms over each other are its
+/// round chains, listed first among the terms.
+fn chains_recursive_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[(
+        "a.rerail",
+        "q(x, y) :- e(x, y).\nr(x, z) :- q(x, y), f(y, z).\nq(x, z) :- r(x, y), e(y, z).\ns(x, z) :- s(x, y), e(y, z).\ns(x, y) :- f(x, y).\nt(x) :- s(x, _), q(x, _).\n",
+    )])
+}
+
 /// Two of the data layer's lint programs (more rules than a group of lanes): most of their rules refused for stepping
 /// on node views across files, the rest lowered into chains of terms.
 fn chains_real_case(dir: &mut Directory) -> Case {
@@ -1212,6 +1221,93 @@ fn removal_at(dir: &mut Directory, mode: u32, phase: u32) -> Cross {
     Cross { chains, binds, shapes: vec![levelled.encode().expect("a shape")], runs, fix: Some(0), round: 1, mode: Some(mode), phase: Some(phase) }
 }
 
+/// A levelled relation of two 64-bit columns, its level the third, indexed on each column.
+fn levelled_pair() -> Shape {
+    let mut s = Shape::run(vec![ColType::I64, ColType::I64, ColType::I32], vec![0, 1, 2], None);
+    s.levels = true;
+    s.indexes = vec![rerail_blocks::layer::IndexSpec::Hash(vec![0]), rerail_blocks::layer::IndexSpec::Hash(vec![1])];
+    s
+}
+
+/// A non-linear closure (R10: its body reads the component twice) over an edit that adds two edges to a path, its
+/// rounds' launches from round `round`: the path `0 → 1 → 2 → 3` closed (each row its cold level, one more than its
+/// halves'), then `3 → 4` and `4 → 5` added. A round's join reads the run's rows by their pattern's index.
+fn square_at(dir: &mut Directory, round: u32) -> Cross {
+    let p = kform_of(dir, &[("square.rerail", "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), q(y, z).\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let edge: Vec<Vec<i64>> = [[0, 1], [1, 2], [2, 3]].iter().map(|r| r.to_vec()).collect();
+    let q: Vec<Vec<i64>> = [[0, 1, 1], [1, 2, 1], [2, 3, 1], [0, 2, 2], [1, 3, 2], [0, 3, 3]].iter().map(|r| r.to_vec()).collect();
+    let e = two_states(dir, &pair_shape(), &edge, &[(vec![3, 4], 1), (vec![4, 5], 1)]);
+    let (q_b, _) = two_states(dir, &levelled_pair(), &q, &[] as &[(Vec<i64>, i32)]);
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "e"), arity: 2, before: e.0, after: e.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "q"), arity: 3, before: q_b, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let runs = vec![Trace::new(&levelled_pair()).expect("a trace").open(dir, 256)];
+    Cross { chains, binds, shapes: vec![levelled_pair().encode().expect("a shape")], runs, fix: Some(0), round, mode: None, phase: None }
+}
+
+/// A non-linear closure's removal (R10): the path `0 → 1 → 2 → 3` closed, then `0 → 1` and `1 → 2` removed. Both go
+/// in one round (level 1), and its terms lose `q(0, 2)` through the pair: the term whose source is `q(0, 1)` reads
+/// `q(1, 2)`, gone in the same round, at its before state.
+fn square_gone(dir: &mut Directory) -> Cross {
+    let p = kform_of(dir, &[("square.rerail", "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), q(y, z).\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let edge: Vec<Vec<i64>> = [[0, 1], [1, 2], [2, 3]].iter().map(|r| r.to_vec()).collect();
+    let q: Vec<Vec<i64>> = [[0, 1, 1], [1, 2, 1], [2, 3, 1], [0, 2, 2], [1, 3, 2], [0, 3, 3]].iter().map(|r| r.to_vec()).collect();
+    let e = two_states(dir, &pair_shape(), &edge, &[(vec![0, 1], -1), (vec![1, 2], -1)]);
+    let (q_b, _) = two_states(dir, &levelled_pair(), &q, &[] as &[(Vec<i64>, i32)]);
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "e"), arity: 2, before: e.0, after: e.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "q"), arity: 3, before: q_b, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let runs = vec![Trace::new(&levelled_pair()).expect("a trace").open(dir, 256)];
+    let (mode, phase) = (rerail_delta_twins::wave::MODE_TERMS, rerail_delta_twins::wave::PH_REMOVE);
+    Cross { chains, binds, shapes: vec![levelled_pair().encode().expect("a shape")], runs, fix: Some(0), round: 2, mode: Some(mode), phase: Some(phase) }
+}
+
+/// Mutual recursion (R10: `q` reads `r`, `r` reads `q`, one component of two outputs) over an edit that adds `f(3, 4)`
+/// and `e(4, 5)`: `e` `0 → 1`, `2 → 3` and `f` `1 → 2` closed (each row its cold level), its rounds' launches from
+/// round `round`.
+fn mutual_at(dir: &mut Directory, round: u32) -> Cross {
+    let p = kform_of(dir, &[("mutual.rerail", "q(x, y) :- e(x, y).\nr(x, z) :- q(x, y), f(y, z).\nq(x, z) :- r(x, y), e(y, z).\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let e_rows: Vec<Vec<i64>> = [[0, 1], [2, 3]].iter().map(|r| r.to_vec()).collect();
+    let f_rows: Vec<Vec<i64>> = vec![vec![1, 2]];
+    let q: Vec<Vec<i64>> = [[0, 1, 1], [2, 3, 1], [0, 3, 3]].iter().map(|r| r.to_vec()).collect();
+    let r: Vec<Vec<i64>> = vec![vec![0, 2, 2]];
+    let e = two_states(dir, &pair_shape(), &e_rows, &[(vec![4, 5], 1)]);
+    let f = two_states(dir, &pair_shape(), &f_rows, &[(vec![3, 4], 1)]);
+    let (q_b, _) = two_states(dir, &levelled_pair(), &q, &[] as &[(Vec<i64>, i32)]);
+    let (r_b, _) = two_states(dir, &levelled_pair(), &r, &[] as &[(Vec<i64>, i32)]);
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "e"), arity: 2, before: e.0, after: e.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "f"), arity: 2, before: f.0, after: f.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "q"), arity: 3, before: q_b, after: None, out: Some(0), docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "r"), arity: 3, before: r_b, after: None, out: Some(1), docs: None, counts: None },
+    ];
+    let runs = (0..2).map(|_| Trace::new(&levelled_pair()).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: (0..2).map(|_| levelled_pair().encode().expect("a shape")).collect(), runs, fix: Some(0), round, mode: None, phase: None }
+}
+
+fn square_r1(dir: &mut Directory) -> Cross {
+    square_at(dir, 1)
+}
+
+fn square_r2(dir: &mut Directory) -> Cross {
+    square_at(dir, 2)
+}
+
+fn mutual_r2(dir: &mut Directory) -> Cross {
+    mutual_at(dir, 2)
+}
+
 fn removal_terms(dir: &mut Directory) -> Cross {
     removal_at(dir, rerail_delta_twins::wave::MODE_TERMS, rerail_delta_twins::wave::PH_REMOVE)
 }
@@ -1290,6 +1386,15 @@ cross_cases! {
     wave_head_readd, readd_check, crate::wave::HEAD;
     wave_retract_readd, readd_check, crate::wave::RETRACT;
     wave_source_readd, readd_terms, crate::wave::SOURCE;
+    wave_head_square1, square_r1, crate::wave::HEAD;
+    wave_gate_square2, square_r2, crate::wave::GATE;
+    wave_seed_square, square_r2, crate::wave::SEED;
+    wave_join_square, square_r2, crate::wave::JOIN;
+    wave_head_square2, square_r2, crate::wave::HEAD;
+    wave_join_mutual, mutual_r2, crate::wave::JOIN;
+    wave_head_mutual, mutual_r2, crate::wave::HEAD;
+    wave_join_square_gone, square_gone, crate::wave::JOIN;
+    wave_head_square_gone, square_gone, crate::wave::HEAD;
 }
 
 /// A five-line `.rerail` file: facts, a rule, a negation, a comparison and a string.
@@ -2120,6 +2225,16 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("MAP_SHIFT", wave_twin::MAP_SHIFT as usize),
         ("MAP_CAND", wave_twin::MAP_CAND as usize),
         ("MAP_PLACE", wave_twin::MAP_PLACE as usize),
+        ("MAP_CAP_AT", wave_twin::MAP_CAP_AT),
+        ("PX_MAX", wave_twin::PX_MAX),
+        ("PX_WORDS", wave_twin::PX_WORDS),
+        ("PX_K", wave_twin::PX_K),
+        ("PX_MASK", wave_twin::PX_MASK),
+        ("PX_NB", wave_twin::PX_NB),
+        ("PX_BUCKETS", wave_twin::PX_BUCKETS),
+        ("PX_NEXT", wave_twin::PX_NEXT),
+        ("RUN_ROW", wave_twin::RUN_ROW as usize),
+        ("WHY_FIX_PATTERNS", wave_twin::WHY_FIX_PATTERNS as usize),
         ("S_CHAIN", wave_twin::S_CHAIN),
         ("S_DOCS", wave_twin::S_DOCS),
         ("S_OUT", wave_twin::S_OUT),
@@ -2215,7 +2330,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("WHY_NEG_TERM", wave_twin::WHY_NEG_TERM as usize),
         ("WHY_COUNT_BELOW", wave_twin::WHY_COUNT_BELOW as usize),
         ("WHY_COUNTS_GROUP", wave_twin::WHY_COUNTS_GROUP as usize),
-        ("WHY_FIX_TWICE", wave_twin::WHY_FIX_TWICE as usize),
         ("CACHE_DEAD", cache_twin::DEAD as usize),
     ]
 }

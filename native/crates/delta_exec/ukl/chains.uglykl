@@ -115,6 +115,15 @@ UKL_INLINE uint32_t ch_rule_row(Kf k, uint32_t item) {
     return item;
 }
 
+// Whether relation `rel` is a rule's head (a relation the program derives): the program's rules read, its size (the
+// twin's `derived`).
+UKL_INLINE bool ch_derived(Kf k, int64_t rel) {
+    if (k.rule == NONE) return false;
+    for (uint32_t j = 0u, n = state_end(k.t, k.rule); j < n; j++)
+        if (state_live(k.t, k.rule, j) && state_get(k.t, k.rule, j, 2u) == rel) return true;
+    return false;
+}
+
 // Whether rule `(m, rule)` runs in the single-file wave: a step, and every step that reads a relation reads a view
 // whose document is one variable.
 UKL_INLINE bool ch_single(Kf k, CBlk ch, int64_t m, int64_t rule) {
@@ -336,9 +345,10 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
             neg = 1u;
         } else {
             // A cross-file chain's step that binds nothing but has a `_` joins: each of its rows a derivation. A step
-            // that reads its rule's own head (a recursive relation, 0364) joins too, bound or not: the row it reads gives
-            // the derivation's level, which a test of existence would not keep.
-            bool each = binds || (wild && !single && !recheck) || (!single && rel == head);
+            // that reads a relation the program derives (its rule's own head, another of its recursive part: 0364)
+            // joins too, bound or not: the row it reads gives the derivation's level, which a test of existence would
+            // not keep. Bound, a set's row is one at most: what the test cost.
+            bool each = binds || (wild && !single && !recheck) || (!single && (rel == head || ch_derived(k, rel)));
             op = (source || (each && first)) ? CH_OP_SOURCE : each ? CH_OP_JOIN : CH_OP_SEMI;
             wh = view == NONE ? CH_WHERE_TRACE : view;
         }
@@ -605,11 +615,10 @@ UKL_INLINE bool ch_item_reads(CBlk ch, uint32_t dir, uint32_t j, uint32_t rel) {
     return false;
 }
 
-// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it. The items whose
-// heads are reached are marked (CH_ITEM_MARK), a pass over the rules at a time until none is new (the program's size,
-// no data's), and the marks cleared again.
-UKL_INLINE bool ch_recursive(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
-    uint32_t h = ch_item_head(ch, dir, i);
+// Whether relation `h` reaches relation `to`: `to` is read by `h`'s rules, by the rules of the relations they read, and
+// so on. The items whose heads are reached are marked (CH_ITEM_MARK), a pass over the rules at a time until none is
+// new (the program's size, no data's), and the marks cleared again.
+UKL_INLINE bool ch_reaches(Blk ch, uint32_t rules, uint32_t dir, uint32_t h, uint32_t to) {
     for (uint32_t j = 0u; j < rules; j++) U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) & ~CH_ITEM_MARK;
     for (bool fresh = true; fresh;) {
         fresh = false;
@@ -626,10 +635,16 @@ UKL_INLINE bool ch_recursive(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
     }
     bool rec = false;
     for (uint32_t j = 0u; j < rules; j++) {
-        if ((ch_item_flags(ch, j) & CH_ITEM_MARK) != 0u && ch_item_head(ch, dir, j) == h) rec = true;
+        if ((ch_item_flags(ch, j) & CH_ITEM_MARK) != 0u && ch_item_head(ch, dir, j) == to) rec = true;
         U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) & ~CH_ITEM_MARK;
     }
     return rec;
+}
+
+// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it.
+UKL_INLINE bool ch_recursive(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
+    uint32_t h = ch_item_head(ch, dir, i);
+    return ch_reaches(ch, rules, dir, h, h);
 }
 
 // The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
@@ -640,8 +655,12 @@ UKL_INLINE uint32_t ch_list_of(CBlk ch, uint32_t o) {
     return U32(ch, o + 16u) == NONE ? 1u : 2u;
 }
 
-// Whether the chain at byte `o` (a term) is a round chain: its source, its first step, reads its head's relation.
-UKL_INLINE bool ch_round_chain(CBlk ch, uint32_t o) { return U32(ch, o + 4u * CH_CHAIN_WORDS + 4u) == U32(ch, o + 8u); }
+// Whether the chain at byte `o` (a term) is a round chain: its source, its first step, reads a relation of its head's
+// recursive part (one that reaches the head: the head itself, or another relation of a mutual recursion).
+UKL_INLINE bool ch_round_chain(Blk ch, uint32_t rules, uint32_t dir, uint32_t o) {
+    uint32_t source = U32(ch, o + 4u * CH_CHAIN_WORDS + 4u), head = U32(ch, o + 8u);
+    return source == head || ch_reaches(ch, rules, dir, source, head);
+}
 
 // A pattern's place in the table: its two words mixed (the twin's `pattern_hash`).
 UKL_INLINE uint32_t ch_pattern_hash(uint32_t rel, uint32_t am) {
@@ -700,7 +719,7 @@ DELTA_ONE(chains_finish)
             uint32_t o = U32(ch, dir + 4u * (chain + x)), l = ch_list_of(ch, o);
             if (counted && l == 3u) continue;
             if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else n3++;
-            if (l == 2u && ch_round_chain(ch, o)) rounds++;
+            if (l == 2u && ch_round_chain(ch, rules, dir, o)) rounds++;
         }
     }
     uint32_t p0 = slist, p1 = p0 + 4u * n0, p2 = p1 + 4u * n1, p3 = p2 + 4u * n2;
@@ -729,7 +748,7 @@ DELTA_ONE(chains_finish)
             if (U32(ch, o + 28u) > widest) widest = U32(ch, o + 28u);
             if (l == 0u) U32(ch, p0 + 4u * f0++) = chain + x;
             else if (l == 1u) U32(ch, p1 + 4u * f1++) = chain + x;
-            else if (l == 2u && ch_round_chain(ch, o)) U32(ch, p2 + 4u * fr++) = chain + x;
+            else if (l == 2u && ch_round_chain(ch, rules, dir, o)) U32(ch, p2 + 4u * fr++) = chain + x;
             else if (l == 2u) U32(ch, p2 + 4u * f2++) = chain + x;
             else U32(ch, p3 + 4u * f3++) = chain + x;
             for (uint32_t q = 0u; q < steps; q++) {
