@@ -2,7 +2,7 @@
 //! that makes them, carried from the order of what it reads, noted where the rows land (`runs::Sorted`), and read by
 //! the plans of the relation's readers. No writer sorts its rows or scans them to find their order.
 
-use crate::code_rule_dsl::logic::native::setfix::spec::{Arg, HeadTok, JoinItem, JoinSpec, Source, Tok};
+use crate::spec::{Arg, HeadTok, JoinItem, JoinSpec, Source, Tok};
 
 /// How many runs a relation's rows arrive in, each in the order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,7 +475,7 @@ mod tests {
     /// scan's order, or a keyed batch puts the bindings in order (a batch may span documents).
     #[test]
     fn a_scans_runs_cut_by_document_fix_its_leading_nodes_document() {
-        use crate::code_rule_dsl::logic::native::setfix::spec::hex;
+        use crate::spec::hex;
         let scan = |at: usize, _: &Source, _: &[usize]| (at == 0).then(|| Arrives::on(&[0, 1])).flatten();
         let item = JoinSpec::parse("pos d0 v0 v1\ndocof v2 v0\nhead v2 v0 v1").expect("a join's text");
         let lying = of_join(&item, &[], None, &mut scan.clone(), &mut |_| None).expect("its order as its runs lie");

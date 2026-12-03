@@ -5372,6 +5372,14 @@ name = "rerail-error"
 version = "0.1.0"
 
 [[package]]
+name = "rerail-exec"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-section",
+]
+
+[[package]]
 name = "rerail-facts"
 version = "0.1.0"
 dependencies = [
@@ -8045,6 +8053,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-compiler",
  "rerail-context",
+ "rerail-exec",
  "rerail-facts",
  "rerail-join-classes",
  "rerail-join-forms",

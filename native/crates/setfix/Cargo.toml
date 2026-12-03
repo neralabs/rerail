@@ -116,6 +116,8 @@ rerail-blocks = { path = "../blocks" }
 rerail-reads = { path = "../reads" }
 # The planner's and the facts' keyed tables and records (`rerail_section`, decision 0628 §1).
 rerail-section = { path = "../section" }
+# The planning and execution interface: the spec and arrives, re-exported at their old paths.
+rerail-exec = { path = "../exec" }
 rerail-compiler = { path = "../compiler" }
 # The join program's stage record (`rowcode::encode_program`: a fused program as the device and the walk's classes
 # read it).

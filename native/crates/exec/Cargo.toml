@@ -1,0 +1,10 @@
+[package]
+name = "rerail-exec"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The planning and execution interface below setfix (the Class Executor plan, S1): a component's spec and the order its writers' rows arrive in, which setfix and the class executor both read."
+
+[dependencies]
+rerail-blocks = { path = "../blocks" }
+rerail-section = { path = "../section" }

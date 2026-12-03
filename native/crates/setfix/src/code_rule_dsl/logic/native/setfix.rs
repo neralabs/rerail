@@ -81,7 +81,8 @@ use std::time::Instant;
 pub mod lab;
 /// The join lab's scalar replay: strata known across runs, and what they made (`replay`).
 pub mod replay;
-pub mod spec;
+/// A component's spec as values (`rerail-exec`).
+pub use rerail_exec::spec;
 pub mod steps;
 #[cfg(test)]
 mod survivor_tests;

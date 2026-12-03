@@ -89,13 +89,18 @@ pub fn check(name: &str) -> Result<(), String> {
     }
 }
 
+/// No part's arm: a part kind with no form.
+fn no_arm(_: &str) -> Option<&'static str> {
+    None
+}
+
 /// A part's pattern in a run's parts, its value bound `a{i}`; its pattern bound to nothing; its type in the chain.
 fn part_code(name: &str, i: usize) -> (String, String, String) {
     let k = kind(name);
     let arm = form(name).and_then(match k {
         "Scan" => scan_arm,
         "Probe" | "Anti" | "Semi" | "Agg" => keyed_arm,
-        _ => |_: &str| None,
+        _ => no_arm,
     });
     match (k, arm) {
         ("Pass", _) => ("P::Pass".to_owned(), "P::Pass".to_owned(), "Pass".to_owned()),
