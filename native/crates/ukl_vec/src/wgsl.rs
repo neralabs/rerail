@@ -16,7 +16,7 @@
 //!
 //! A construct this printer does not write yet is an error naming it and its place in the source, never a guess.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::ctape::C;
@@ -119,6 +119,16 @@ impl T {
     }
 
     /// The type a value of this type is read as: C's integer promotion.
+    /// The type's name in a function's copy's name (`u32`, `u64`).
+    fn c_name(&self) -> String {
+        match self {
+            T::Wide { signed: false } => "u64".into(),
+            T::Wide { signed: true } => "i64".into(),
+            T::Narrow { bits, signed } => format!("{}{bits}", if *signed { "i" } else { "u" }),
+            t => t.wgsl(),
+        }
+    }
+
     fn read(&self) -> T {
         match self {
             T::Narrow { signed: false, .. } | T::Bool => T::Small,
@@ -376,6 +386,9 @@ struct Unit<'a, 't> {
     structs: HashMap<String, usize>,
     /// A function's name, and its definition.
     functions: HashMap<String, usize>,
+    /// The names defined more than once (C's overloads, `UKL_OVERLOAD`): every definition, a call taking the one its
+    /// arguments' types fit best.
+    overloads: HashMap<String, Vec<usize>>,
     /// The kernels' definitions, in order.
     kernels: Vec<usize>,
     /// The functions that only pass their parameters on to another (`return g(b, a);`): the callee, and which
@@ -385,7 +398,7 @@ struct Unit<'a, 't> {
 
 impl<'a, 't> Unit<'a, 't> {
     fn new(c: &'a C<'t>, source: &'a Source) -> R<Self> {
-        let mut u = Unit { c, source, typedefs: HashMap::new(), structs: HashMap::new(), functions: HashMap::new(), kernels: Vec::new(), forwarders: HashMap::new() };
+        let mut u = Unit { c, source, typedefs: HashMap::new(), structs: HashMap::new(), functions: HashMap::new(), overloads: HashMap::new(), kernels: Vec::new(), forwarders: HashMap::new() };
         for d in c.named_children(c.root()) {
             match c.kind(d) {
                 "type_definition" => {
@@ -403,6 +416,8 @@ impl<'a, 't> Unit<'a, 't> {
                     let name = u.function_name(d)?;
                     if u.has_attr(d, "ukl_kernel") {
                         u.kernels.push(d);
+                    } else if let Some(&first) = u.functions.get(&name) {
+                        u.overloads.entry(name).or_insert_with(|| vec![first]).push(d);
                     } else {
                         u.functions.insert(name, d);
                     }
@@ -413,7 +428,7 @@ impl<'a, 't> Unit<'a, 't> {
                 k => return Err(u.err(d, &format!("a `{k}` at file scope"))),
             }
         }
-        let fs: Vec<(String, usize)> = u.functions.iter().map(|(n, &d)| (n.clone(), d)).collect();
+        let fs: Vec<(String, usize)> = u.functions.iter().filter(|(n, _)| !u.overloads.contains_key(*n)).map(|(n, &d)| (n.clone(), d)).collect();
         for (n, d) in fs {
             if let Some(f) = u.forwarder(d)
                 && f.0 != n
@@ -477,13 +492,33 @@ impl<'a, 't> Unit<'a, 't> {
         }
         seen.push(f.to_string());
         let c = self.c;
-        (d..d + c.size(d)).all(|i| match c.kind(i) {
+        let ds = self.overloads.get(f).cloned().unwrap_or_else(|| vec![d]);
+        ds.into_iter().all(|d| (d..d + c.size(d)).all(|i| match c.kind(i) {
             "assignment_expression" | "update_expression" => {
                 let t = c.child(i, if c.kind(i) == "assignment_expression" { "left" } else { "argument" });
                 t.is_some_and(|t| c.kind(t) == "identifier")
             }
             "call_expression" => c.child(i, "function").is_some_and(|g| c.kind(g) == "identifier" && self.pure(c.text(g), seen)),
             _ => true,
+        }))
+    }
+
+    /// Whether function `f` (any of its overloads) has a loop, or calls a function that has.
+    fn loops(&self, f: &str, seen: &mut Vec<String>) -> bool {
+        let f = self.target(f);
+        let Some(&d) = self.functions.get(f) else { return false };
+        if seen.iter().any(|s| s == f) {
+            return false;
+        }
+        seen.push(f.to_string());
+        let c = self.c;
+        let ds = self.overloads.get(f).cloned().unwrap_or_else(|| vec![d]);
+        ds.into_iter().any(|d| {
+            (d..d + c.size(d)).any(|i| match c.kind(i) {
+                "for_statement" | "while_statement" | "do_statement" => true,
+                "call_expression" => c.child(i, "function").is_some_and(|g| c.kind(g) == "identifier" && self.loops(c.text(g), seen)),
+                _ => false,
+            })
         })
     }
 
@@ -764,11 +799,24 @@ struct Writer<'u, 'a, 't> {
     lane: bool,
     /// The 64-bit operations' functions the kernel calls (`HELPERS`).
     helpers: BTreeSet<&'static str>,
+    /// The rows the function copy being written names directly (its pointer parameters' bases).
+    rows: HashSet<String>,
+    /// Where the statement being written evaluates its expressions once: the statements a `?:` written as an `if`
+    /// puts before it (`None` where it may not: a loop's condition, the right of `&&`). And the temporaries made.
+    pre: Option<Vec<String>>,
+    temps: usize,
 }
 
 impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn new(u: &'u Unit<'a, 't>, options: Options) -> Self {
-        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false, helpers: BTreeSet::new() }
+        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false, helpers: BTreeSet::new(), rows: HashSet::new(), pre: None, temps: 0 }
+    }
+
+    /// A local's or a parameter's name in WGSL: in a function's copy, apart from the rows it names directly where C
+    /// passed them (`ukl_ld_window`'s byte `a` beside the row `a` its copy reads).
+    fn local(&self, n: &str) -> String {
+        let w = name(n);
+        if self.rows.contains(&w) { format!("{w}_") } else { w }
     }
 
     fn err(&self, i: usize, what: &str) -> Error {
@@ -893,9 +941,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         Base::Null => return Err(self.err(p, "an atomic on the null pointer")),
                     }
                 } else if builtin(fname).is_none() {
-                    let Some(&d) = self.u.functions.get(fname) else {
-                        return Err(self.err(x, &format!("a call of `{fname}`, which neither the program nor WGSL defines")));
-                    };
+                    let d = self.resolve(x, fname, &args)?;
                     let params = self.params(d)?;
                     if params.len() != args.len() {
                         return Err(self.err(x, &format!("a call of `{fname}` with {} arguments for {} parameters", args.len(), params.len())));
@@ -904,7 +950,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     for (&a, &p) in args.iter().zip(&params) {
                         bases.push(if self.pointer_param(p)?.is_some() { Some(self.base_of(a)?) } else { None });
                     }
-                    if self.spec_of(fname, &bases).is_none() {
+                    if self.spec_of(d, &bases).is_none() {
                         let k = self.specs.len();
                         let n = params.len();
                         self.specs.push(Spec { func: fname.to_string(), d, bases, offset: vec![false; n], wgsl: String::new() });
@@ -924,9 +970,103 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         Ok(())
     }
 
-    /// The copy of `f` for pointer arguments of these bases.
-    fn spec_of(&self, f: &str, bases: &[Option<Base>]) -> Option<usize> {
-        self.specs.iter().position(|s| s.func == f && s.bases.iter().zip(bases).all(|(a, b)| a.as_ref().map(Base::key) == b.as_ref().map(Base::key)))
+    /// The definition a call of `f` on `args` reaches: its one, or of its overloads the one whose parameters' types
+    /// the arguments' fit best (each the same type, else an integer for an integer).
+    fn resolve(&self, x: usize, f: &str, args: &[usize]) -> R<usize> {
+        let Some(&d) = self.u.functions.get(f) else {
+            return Err(self.err(x, &format!("a call of `{f}`, which neither the program nor WGSL defines")));
+        };
+        let Some(ds) = self.u.overloads.get(f) else { return Ok(d) };
+        let mut best: Vec<(u32, usize)> = Vec::new();
+        'defs: for &d in ds {
+            let params = self.params(d)?;
+            if params.len() != args.len() {
+                continue;
+            }
+            let mut score = 0;
+            for (&a, &p) in args.iter().zip(&params) {
+                if self.pointer_param(p)?.is_some() {
+                    continue;
+                }
+                let pt = self.u.ty(self.child(p, "type")?)?;
+                let at = self.ty_of(a)?.read();
+                let same = at == pt || (at == T::Abstract && matches!(pt, T::I32 | T::U32)) || (at == T::Small && pt == T::U32);
+                score += if same {
+                    2
+                } else if at.int() && pt.int() {
+                    1
+                } else {
+                    continue 'defs;
+                };
+            }
+            best.push((score, d));
+        }
+        best.sort_by_key(|a| std::cmp::Reverse(a.0));
+        match best.as_slice() {
+            [(_, d)] => Ok(*d),
+            [(a, d), (b, _), ..] if a > b => Ok(*d),
+            [] => Err(self.err(x, &format!("a call of `{f}` that none of its definitions takes"))),
+            _ => Err(self.err(x, &format!("a call of `{f}` that two of its definitions take alike"))),
+        }
+    }
+
+    /// The C type of expression `x`, without writing it: what a call's overload is chosen by.
+    fn ty_of(&self, x: usize) -> R<T> {
+        let x = self.bare(x);
+        Ok(match self.kind(x) {
+            "identifier" => match self.lookup(self.text(x)) {
+                Some(Sym::Value { ty, .. }) => ty.clone(),
+                Some(_) => T::U32,
+                None => return Err(self.err(x, &format!("the unknown name `{}`", self.text(x)))),
+            },
+            "number_literal" => literal(self.text(x)).ok_or_else(|| self.err(x, "a number WGSL has no literal for"))?.ty,
+            "char_literal" => T::Abstract,
+            "true" | "false" => T::Bool,
+            "cast_expression" => {
+                let t = self.child(x, "type")?;
+                if self.c.child(t, "declarator").is_some() { T::U32 } else { self.u.ty(self.child(t, "type")?)? }
+            }
+            "binary_expression" => match Form::of(self.op(x)?) {
+                Form::Rel | Form::And | Form::Or => T::Bool,
+                Form::Shift => self.ty_of(self.child(x, "left")?)?.read(),
+                _ => T::common(&self.ty_of(self.child(x, "left")?)?.read(), &self.ty_of(self.child(x, "right")?)?.read()),
+            },
+            "unary_expression" => {
+                if self.op(x)? == "!" {
+                    T::Bool
+                } else {
+                    self.ty_of(self.child(x, "argument")?)?.read()
+                }
+            }
+            "conditional_expression" => T::common(&self.ty_of(self.child(x, "consequence")?)?, &self.ty_of(self.child(x, "alternative")?)?),
+            "subscript_expression" => self.pointee(self.child(x, "argument")?)?,
+            "pointer_expression" if self.op(x)? == "*" => self.pointee(self.child(x, "argument")?)?,
+            "field_expression" => {
+                let a = self.child(x, "argument")?;
+                let st = if self.op(x)? == "->" { self.pointee(a)? } else { self.ty_of(a)? };
+                let T::Struct(sn) = st else { return Err(self.err(x, "a field of what is not a structure")) };
+                self.field_ty(x, &sn, self.text(self.child(x, "field")?))?
+            }
+            "call_expression" => {
+                let f = self.u.target(self.text(self.bare(self.child(x, "function")?)));
+                match self.u.functions.get(f) {
+                    Some(_) => {
+                        let args = self.c.named_children(self.child(x, "arguments")?);
+                        let d = self.resolve(x, f, &args)?;
+                        self.u.ty(self.child(d, "type")?)?
+                    }
+                    None => T::U32,
+                }
+            }
+            "assignment_expression" => self.ty_of(self.child(x, "left")?)?,
+            "update_expression" => self.ty_of(self.child(x, "argument")?)?,
+            _ => T::U32,
+        })
+    }
+
+    /// The copy of the function defined at `d` for pointer arguments of these bases.
+    fn spec_of(&self, d: usize, bases: &[Option<Base>]) -> Option<usize> {
+        self.specs.iter().position(|s| s.d == d && s.bases.iter().zip(bases).all(|(a, b)| a.as_ref().map(Base::key) == b.as_ref().map(Base::key)))
     }
 
     /// Copy `k`'s body walked, its pointer parameters declared with their bases. A pointer parameter the body moves
@@ -968,6 +1108,22 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     /// The base a pointer expression points into, found without writing it.
+    /// Whether `x` is a pointer: a pointer or array named, an address, a pointer moved, a cast to a pointer.
+    fn is_pointer(&self, x: usize) -> bool {
+        let x = self.bare(x);
+        match self.kind(x) {
+            "identifier" => matches!(self.lookup(self.text(x)), Some(Sym::Ptr { .. } | Sym::Array { .. } | Sym::LocalArray { .. })),
+            "pointer_expression" => self.op(x).is_ok_and(|o| o == "&"),
+            "binary_expression" => {
+                self.op(x).is_ok_and(|o| o == "+" || o == "-")
+                    && (self.c.child(x, "left").is_some_and(|l| self.is_pointer(l)) || self.c.child(x, "right").is_some_and(|r| self.is_pointer(r)))
+            }
+            "cast_expression" => self.c.child(x, "type").and_then(|t| self.c.child(t, "declarator")).is_some(),
+            "conditional_expression" => self.c.child(x, "consequence").is_some_and(|c| self.is_pointer(c)),
+            _ => false,
+        }
+    }
+
     /// The type a pointer expression points to.
     fn pointee(&self, x: usize) -> R<T> {
         let x = self.bare(x);
@@ -988,8 +1144,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 }
             }
             "binary_expression" => {
-                let l = self.pointee(self.child(x, "left")?);
-                if l.is_ok() { l } else { self.pointee(self.child(x, "right")?) }
+                let l = self.child(x, "left")?;
+                self.pointee(if self.is_pointer(l) { l } else { self.child(x, "right")? })
             }
             "cast_expression" => {
                 let t = self.child(x, "type")?;
@@ -1007,7 +1163,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "identifier" => match self.lookup(self.text(x)) {
                 Some(Sym::Array { row, .. }) => Ok(Base::Global { name: name(self.text(x)), row: *row }),
                 Some(Sym::Ptr { base, .. }) => Ok(base.clone()),
-                Some(Sym::LocalArray { .. }) => Ok(Base::Private { name: name(self.text(x)) }),
+                Some(Sym::LocalArray { .. }) => Ok(Base::Private { name: self.local(self.text(x)) }),
                 _ => Err(self.err(x, "a value used as a pointer")),
             },
             "pointer_expression" if self.op(x)? == "&" => {
@@ -1015,7 +1171,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 match self.kind(a) {
                     "subscript_expression" => self.base_of(self.child(a, "argument")?),
                     "identifier" => match self.lookup(self.text(a)) {
-                        Some(Sym::Value { .. }) => Ok(Base::Local { pass: format!("&{}", name(self.text(a))), deref: name(self.text(a)) }),
+                        Some(Sym::Value { .. }) => Ok(Base::Local { pass: format!("&{}", self.local(self.text(a))), deref: self.local(self.text(a)) }),
                         _ => Err(self.err(x, "the address of what is not a local value")),
                     },
                     _ => Err(self.err(x, "the address of a structure's field")),
@@ -1204,10 +1360,24 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         // Each copy's name: the function's, or with its arrays' where it has several copies.
         for k in 0..self.specs.len() {
             let f = self.specs[k].func.clone();
-            let copies = self.specs.iter().filter(|s| s.func == f).count();
+            let d = self.specs[k].d;
             let mut n = name(&f);
+            // An overload's: its parameters' types where the definitions used differ in them.
+            let defs: BTreeSet<usize> = self.specs.iter().filter(|s| s.func == f).map(|s| s.d).collect();
+            if defs.len() > 1 {
+                let types = |w: &Self, d: usize| -> R<Vec<String>> { w.params(d)?.into_iter().map(|p| Ok(w.u.ty(w.child(p, "type")?)?.c_name())).collect() };
+                let mine = types(&self, d)?;
+                let others: Vec<Vec<String>> = defs.iter().filter(|&&e| e != d).map(|&e| types(&self, e)).collect::<R<_>>()?;
+                for (j, t) in mine.iter().enumerate() {
+                    if others.iter().any(|o| o.get(j) != Some(t)) {
+                        n.push('_');
+                        n.push_str(t);
+                    }
+                }
+            }
+            let copies = self.specs.iter().filter(|s| s.d == d).count();
             if copies > 1 {
-                let differs = |j: usize| self.specs.iter().filter(|s| s.func == f).any(|s| s.bases[j] != self.specs[k].bases[j]);
+                let differs = |j: usize| self.specs.iter().filter(|s| s.d == d).any(|s| s.bases[j] != self.specs[k].bases[j]);
                 for b in self.specs[k].bases.iter().enumerate().filter(|&(j, _)| differs(j)).filter_map(|(_, b)| b.as_ref()) {
                     n.push('_');
                     n.push_str(match b {
@@ -1227,6 +1397,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             self.ret = T::Void;
             body_text.clear();
             functions.clear();
+            self.temps = 0;
             self.block_body(body, 1, &mut body_text)?;
             // The functions it reaches, each copy once, in the source's order.
             let mut order: Vec<(usize, usize)> = self.specs.iter().enumerate().map(|(k, s)| (s.d, k)).collect();
@@ -1308,8 +1479,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 continue;
             }
             let t = self.u.ty(self.child(f, "type")?)?;
-            if !matches!(t, T::U32 | T::I32 | T::F32 | T::Wide { .. }) {
-                return Err(self.err(f, "a structure's field that is not a 32- or 64-bit scalar"));
+            // Fields lie where C's do: 32- and 64-bit scalars, and structures of them (aligned as their widest field,
+            // in WGSL as in C).
+            if !matches!(t, T::U32 | T::I32 | T::F32 | T::Wide { .. } | T::Struct(_)) {
+                return Err(self.err(f, "a structure's field that is not a 32- or 64-bit scalar or a structure"));
             }
             for n in self.c.children_in(f, "declarator") {
                 if self.kind(n) != "field_identifier" {
@@ -1323,6 +1496,14 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     fn function(&mut self, k: usize, out: &mut String) -> R<()> {
+        self.rows = self.specs[k].bases.iter().flatten().filter_map(|b| if let Base::Global { name, .. } = b { Some(name.clone()) } else { None }).collect();
+        let r = self.function_text(k, out);
+        self.rows.clear();
+        r
+    }
+
+    fn function_text(&mut self, k: usize, out: &mut String) -> R<()> {
+        self.temps = 0;
         let d = self.specs[k].d;
         let ret = self.u.ty(self.child(d, "type")?)?;
         self.note_type(&ret);
@@ -1340,7 +1521,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         if !self.specs[k].offset[j] {
                             None
                         } else {
-                            let mut i = name(&pn);
+                            let mut i = self.local(&pn);
                             if i == *array {
                                 i.push_str("_at");
                             }
@@ -1359,12 +1540,12 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         if assigned {
                             return Err(self.err(p, "a pointer to a function variable that the function moves"));
                         }
-                        ps.push(format!("{}: ptr<function, {}>", name(&pn), elem.wgsl()));
+                        ps.push(format!("{}: ptr<function, {}>", self.local(&pn), elem.wgsl()));
                         None
                     }
                 };
                 let base = match base {
-                    Base::Local { .. } => Base::Local { pass: name(&pn), deref: format!("*{}", name(&pn)) },
+                    Base::Local { .. } => Base::Local { pass: self.local(&pn), deref: format!("*{}", self.local(&pn)) },
                     b => b,
                 };
                 self.declare(&pn, Sym::Ptr { elem, base, index, decl: p });
@@ -1374,10 +1555,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             self.note_type(&t);
             // A parameter the body assigns: WGSL's are values, so it is a `var` of the argument.
             if assigned {
-                ps.push(format!("{}_in: {}", name(&pn), t.wgsl()));
-                copies.push(format!("var {} = {}_in;", name(&pn), name(&pn)));
+                ps.push(format!("{}_in: {}", self.local(&pn), t.wgsl()));
+                copies.push(format!("var {} = {}_in;", self.local(&pn), self.local(&pn)));
             } else {
-                ps.push(format!("{}: {}", name(&pn), t.wgsl()));
+                ps.push(format!("{}: {}", self.local(&pn), t.wgsl()));
             }
             self.declare(&pn, Sym::Value { ty: t, decl: p });
         }
@@ -1412,7 +1593,16 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     /// An `if` (`chained`: an `else if` of one before it, whose `}` it writes): a branch its condition decides
     /// (a pointer's test) written alone, the other left out.
     fn if_stmt(&mut self, s: usize, depth: usize, out: &mut String, chained: bool) -> R<()> {
-        let c = self.cond(self.child(s, "condition")?)?;
+        // The first condition of a chain is evaluated once, before it; an `else if`'s only where it is reached.
+        let c = if chained {
+            self.cond(self.child(s, "condition")?)?
+        } else {
+            let (c, pre) = self.hoisting(|w| w.cond(w.child(s, "condition")?))?;
+            for l in pre {
+                Self::line(out, depth, &l);
+            }
+            c
+        };
         let cons = self.child(s, "consequence")?;
         let alt = self.c.child(s, "alternative").map(|a| self.c.named_children(a).first().copied().unwrap_or(a));
         let otherwise = |w: &mut Self, a: usize, out: &mut String| -> R<()> {
@@ -1468,6 +1658,30 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         }
     }
 
+    /// `f` with the statements a `?:` it writes as an `if` collected, to be written before its statement.
+    fn hoisting<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<(X, Vec<String>)> {
+        let saved = self.pre.replace(Vec::new());
+        let r = f(self);
+        let pre = std::mem::replace(&mut self.pre, saved).unwrap_or_default();
+        Ok((r?, pre))
+    }
+
+    /// `f` where nothing may be put before the statement.
+    fn unhoisted<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        let saved = self.pre.take();
+        let r = f(self);
+        self.pre = saved;
+        r
+    }
+
+    /// Whether `x` calls a function of the program that loops (or calls one that does): one `select` should not
+    /// run where C would not.
+    fn calls_program(&self, x: usize) -> bool {
+        (x..x + self.c.size(x)).any(|i| {
+            self.kind(i) == "call_expression" && self.c.child(i, "function").is_some_and(|f| self.u.loops(self.text(self.bare(f)), &mut Vec::new()))
+        })
+    }
+
     fn line(out: &mut String, depth: usize, s: &str) {
         for _ in 0..depth {
             out.push_str("    ");
@@ -1485,13 +1699,18 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 Self::line(out, depth, "}");
             }
             "declaration" => {
-                for l in self.declaration(s)? {
-                    Self::line(out, depth, &l);
+                let (lines, pre) = self.hoisting(|w| w.declaration(s))?;
+                for l in pre.iter().chain(&lines) {
+                    Self::line(out, depth, l);
                 }
             }
             "expression_statement" => {
                 if let Some(&e) = self.c.named_children(s).first() {
-                    for l in self.effects(e)? {
+                    let (lines, pre) = self.hoisting(|w| w.effects(e))?;
+                    for l in pre {
+                        Self::line(out, depth, &l);
+                    }
+                    for l in lines {
                         Self::line(out, depth, &format!("{l};"));
                     }
                 }
@@ -1515,8 +1734,32 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "return_statement" => match self.c.named_children(s).first() {
                 Some(&e) => {
                     let ret = self.ret.clone();
-                    let v = convert(&self.expr(e)?, &ret);
-                    Self::line(out, depth, &format!("return {};", v.s));
+                    // `return c ? a : b` of an arm that must not run where C does not: a return in each branch.
+                    let b = self.bare(e);
+                    if self.kind(b) == "conditional_expression" {
+                        let (ax, bx) = (self.child(b, "consequence")?, self.child(b, "alternative")?);
+                        if !self.effect_free(ax) || !self.effect_free(bx) || self.calls_program(ax) || self.calls_program(bx) {
+                            let (c, pre) = self.hoisting(|w| w.cond(w.child(b, "condition")?))?;
+                            for l in pre {
+                                Self::line(out, depth, &l);
+                            }
+                            Self::line(out, depth, &format!("if ({c}) {{"));
+                            for (arm, last) in [(ax, false), (bx, true)] {
+                                let (v, pre) = self.hoisting(|w| w.expr(arm))?;
+                                for l in pre {
+                                    Self::line(out, depth + 1, &l);
+                                }
+                                Self::line(out, depth + 1, &format!("return {};", convert(&v, &ret).s));
+                                Self::line(out, depth, if last { "}" } else { "} else {" });
+                            }
+                            return Ok(());
+                        }
+                    }
+                    let (v, pre) = self.hoisting(|w| w.expr(e))?;
+                    for l in pre {
+                        Self::line(out, depth, &l);
+                    }
+                    Self::line(out, depth, &format!("return {};", convert(&v, &ret).s));
                 }
                 None => Self::line(out, depth, "return;"),
             },
@@ -1547,10 +1790,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         // The value's own type is the declared one in WGSL (a narrow value read is a `u32`): WGSL
                         // infers it.
                         Some(v) if !matches!(v.ty, T::Abstract | T::AbstractFloat) => {
-                            format!("{keyword} {} = {};", name(&n), convert(&v, &base).s)
+                            format!("{keyword} {} = {};", self.local(&n), convert(&v, &base).s)
                         }
-                        Some(v) => format!("{keyword} {}: {} = {};", name(&n), base.wgsl(), convert(&v, &base).s),
-                        None => format!("var {}: {};", name(&n), base.wgsl()),
+                        Some(v) => format!("{keyword} {}: {} = {};", self.local(&n), base.wgsl(), convert(&v, &base).s),
+                        None => format!("var {}: {};", self.local(&n), base.wgsl()),
                     };
                     lines.push(line);
                     self.declare(&n, Sym::Value { ty: base.clone(), decl: d });
@@ -1560,7 +1803,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         return Err(self.err(d, "an array's initializer"));
                     }
                     let size = self.expr(self.child(inner, "size")?)?;
-                    lines.push(format!("var {}: array<{}, {}>;", name(&n), base.wgsl(), size.s));
+                    lines.push(format!("var {}: array<{}, {}>;", self.local(&n), base.wgsl(), size.s));
                     self.declare(&n, Sym::LocalArray { elem: base.clone() });
                 }
                 "pointer_declarator" => {
@@ -1573,8 +1816,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     }
                     let index = if assigned || place.at.is_some() {
                         let at = place.at.clone().map_or_else(|| "0u".to_string(), |e| convert(&e, &T::U32).s);
-                        lines.push(format!("{} {} = {at};", if assigned { "var" } else { "let" }, name(&n)));
-                        Some(name(&n))
+                        lines.push(format!("{} {} = {at};", if assigned { "var" } else { "let" }, self.local(&n)));
+                        Some(self.local(&n))
                     } else {
                         None
                     };
@@ -1685,8 +1928,9 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         let e = self.bare(e);
         Ok(match self.kind(e) {
             "comma_expression" => {
+                // The right after the left's effects: nothing of it put before the statement.
                 let mut v = self.effects(self.child(e, "left")?)?;
-                v.extend(self.effects(self.child(e, "right")?)?);
+                v.extend(self.unhoisted(|w| w.effects(w.child(e, "right")?))?);
                 v
             }
             "assignment_expression" => {
@@ -1724,7 +1968,9 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     _ => {
                         let o = &op[..op.len() - 1];
                         let common = if matches!(o, "<<" | ">>") { l.ty.clone() } else { T::common(&l.ty, &right.ty) };
-                        if common == l.ty {
+                        // WGSL's own compound assignment where the types agree; never on a 64-bit value, whose
+                        // operations are on its words.
+                        if common == l.ty && !l.ty.wide() {
                             let r = if matches!(o, "<<" | ">>") { shift_amount(&right) } else { convert(&right, &l.ty) };
                             return Ok(vec![format!("{} {op} {}", l.s, r.s)]);
                         }
@@ -1990,7 +2236,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "identifier" => match self.lookup(self.text(x)).cloned() {
                 Some(Sym::Array { elem, row }) => Ok(Place { base: Base::Global { name: name(self.text(x)), row }, elem, at: None }),
                 Some(Sym::Ptr { elem, base, index, .. }) => Ok(Place { base, elem, at: index.map(|i| E::new(i, T::U32, Form::Primary)) }),
-                Some(Sym::LocalArray { elem }) => Ok(Place { base: Base::Private { name: name(self.text(x)) }, elem, at: None }),
+                Some(Sym::LocalArray { elem }) => Ok(Place { base: Base::Private { name: self.local(self.text(x)) }, elem, at: None }),
                 _ => Err(self.err(x, "a value used as a pointer")),
             },
             "pointer_expression" if self.op(x)? == "&" => {
@@ -1999,7 +2245,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     "subscript_expression" => self.element_place(a)?.ok_or_else(|| self.err(x, "the address of a local array's element")),
                     "identifier" => match self.lookup(self.text(a)) {
                         Some(Sym::Value { ty, .. }) => {
-                            let n = name(self.text(a));
+                            let n = self.local(self.text(a));
                             Ok(Place { base: Base::Local { pass: format!("&{n}"), deref: n }, elem: ty.clone(), at: None })
                         }
                         _ => Err(self.err(x, "the address of what is not a local value")),
@@ -2009,7 +2255,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             }
             "binary_expression" if matches!(self.op(x)?, "+" | "-") => {
                 let sub = self.op(x)? == "-";
-                let (pl, kx) = if self.base_of(self.child(x, "left")?).is_ok() { (self.child(x, "left")?, self.child(x, "right")?) } else { (self.child(x, "right")?, self.child(x, "left")?) };
+                let (pl, kx) = if self.is_pointer(self.child(x, "left")?) { (self.child(x, "left")?, self.child(x, "right")?) } else { (self.child(x, "right")?, self.child(x, "left")?) };
                 let p = self.place(pl)?;
                 let k = self.expr(kx)?;
                 if !k.ty.int() {
@@ -2062,7 +2308,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn lvalue(&mut self, x: usize) -> R<E> {
         match self.kind(x) {
             "identifier" => match self.lookup(self.text(x)) {
-                Some(Sym::Value { ty, .. }) => Ok(E::new(name(self.text(x)), ty.clone(), Form::Primary)),
+                Some(Sym::Value { ty, .. }) => Ok(E::new(self.local(self.text(x)), ty.clone(), Form::Primary)),
                 _ => Err(self.err(x, "an assignment to what is not a local")),
             },
             "subscript_expression" | "field_expression" | "pointer_expression" => self.expr(x),
@@ -2129,12 +2375,21 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "identifier" => {
                 let n = self.text(x);
                 match self.lookup(n) {
-                    Some(Sym::Value { ty, .. } | Sym::Uniform { ty }) => E::new(name(n), ty.clone(), Form::Primary),
+                    Some(Sym::Value { ty, .. }) => E::new(self.local(n), ty.clone(), Form::Primary),
+                    Some(Sym::Uniform { ty }) => E::new(name(n), ty.clone(), Form::Primary),
                     Some(Sym::Array { .. } | Sym::LocalArray { .. } | Sym::Ptr { .. }) => return Err(self.err(x, "a pointer used as a value")),
                     None => return Err(self.err(x, &format!("the unknown name `{n}`"))),
                 }
             }
-            "number_literal" => literal(self.text(x)).ok_or_else(|| self.err(x, "a number WGSL has no literal for (64-bit, or a suffix)"))?,
+            // A sign the parser took into the literal (`-2`): C's negation of the constant.
+            "number_literal" if let Some(t) = self.text(x).strip_prefix('-') => {
+                let v = literal(t).ok_or_else(|| self.err(x, "a number WGSL has no literal for"))?;
+                match v.ty {
+                    T::Abstract | T::I32 | T::F32 | T::AbstractFloat => E::new(format!("-{}", v.s), v.ty, Form::Unary),
+                    _ => self.binary("-", E::new("0", T::Abstract, Form::Primary), v)?,
+                }
+            }
+            "number_literal" => literal(self.text(x)).ok_or_else(|| self.err(x, "a number WGSL has no literal for"))?,
             "char_literal" => {
                 let t = self.text(x);
                 let b = t.as_bytes();
@@ -2168,7 +2423,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "binary_expression" => {
                 let op = self.op(x)?;
                 let l = self.expr(self.child(x, "left")?)?;
-                let r = self.expr(self.child(x, "right")?)?;
+                // The right of `&&` and `||` is evaluated only where the left leaves it to decide.
+                let r = if matches!(op, "&&" | "||") { self.unhoisted(|w| w.expr(w.child(x, "right")?))? } else { self.expr(self.child(x, "right")?)? };
                 self.binary(op, l, r).map_err(|e| Error(format!("{} ({})", e.0, self.err(x, "here").0)))?
             }
             "unary_expression" => {
@@ -2216,16 +2472,53 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     return Err(self.err(x, "a cast to a pointer"));
                 }
                 let to = self.u.ty(tn)?;
-                let v = self.expr(self.child(x, "value")?)?;
+                let value = self.child(x, "value")?;
+                if self.is_pointer(value) && to.int() {
+                    // A pointer as an integer: its place's byte in its row (a row binds at an offset WebGPU aligns to
+                    // 256 bytes, so its low bits are the address's).
+                    let p = self.place(value)?;
+                    let at = match p.at {
+                        None => E::u("0u"),
+                        Some(a) => {
+                            let size = self.size_of(x, &p.elem)?;
+                            let a = convert(&a, &T::U32);
+                            if size == 1 { a } else { self.binary("*", a, E::u(format!("{size}u")))? }
+                        }
+                    };
+                    return Ok(convert(&at, &to));
+                }
+                let v = self.expr(value)?;
                 convert(&v, &to)
             }
             "conditional_expression" => {
+                let (ax, bx) = (self.child(x, "consequence")?, self.child(x, "alternative")?);
+                // An arm that calls a function of the program, or has an effect, is run only where C runs it: a
+                // `var` set by an `if` before the statement, where the statement evaluates its expressions once.
+                let heavy = |w: &Self, arm: usize| !w.effect_free(arm) || w.calls_program(arm);
+                if self.pre.is_some() && (heavy(self, ax) || heavy(self, bx)) {
+                    let c = self.cond(self.child(x, "condition")?)?;
+                    let (a, apre) = self.hoisting(|w| w.expr(ax))?;
+                    let (b, bpre) = self.hoisting(|w| w.expr(bx))?;
+                    let t = if a.ty == T::Bool && b.ty == T::Bool { T::Bool } else { T::common(&a.ty, &b.ty) };
+                    let t = if t == T::Abstract { T::I32 } else { t };
+                    let v = format!("pick_{}", self.temps);
+                    self.temps += 1;
+                    let mut lines = vec![format!("var {v}: {};", t.wgsl()), format!("if ({c}) {{")];
+                    lines.extend(apre.iter().map(|l| format!("    {l}")));
+                    lines.push(format!("    {v} = {};", convert(&a, &t).s));
+                    lines.push("} else {".into());
+                    lines.extend(bpre.iter().map(|l| format!("    {l}")));
+                    lines.push(format!("    {v} = {};", convert(&b, &t).s));
+                    lines.push("}".into());
+                    self.pre.as_mut().expect("hoisting").extend(lines);
+                    return Ok(E::new(v, t, Form::Primary));
+                }
                 let c = self.cond(self.child(x, "condition")?)?;
-                let a = self.expr(self.child(x, "consequence")?)?;
-                let b = self.expr(self.child(x, "alternative")?)?;
-                for arm in [self.child(x, "consequence")?, self.child(x, "alternative")?] {
+                let a = self.expr(ax)?;
+                let b = self.expr(bx)?;
+                for arm in [ax, bx] {
                     if !self.effect_free(arm) {
-                        return Err(self.err(arm, "an arm of `?:` with an effect (its `if` form is not written yet)"));
+                        return Err(self.err(arm, "an arm of `?:` with an effect where its statement cannot run it first (a loop's condition)"));
                     }
                 }
                 let t = if a.ty == T::Bool && b.ty == T::Bool { T::Bool } else { T::common(&a.ty, &b.ty) };
@@ -2465,6 +2758,19 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 if narrow && !signed {
                     return self.binary(op, ll, rl);
                 }
+                // Against a value whose high word is 0 (a 32-bit one widened): the other's high word decides, else
+                // the low words.
+                if !signed && (rh.is("0u") || lh.is("0u")) {
+                    let ((vl, vh), k, op) = if rh.is("0u") { ((&ll, &lh), &rl, op) } else { ((&rl, &rh), &ll, match op { "<" => ">", ">" => "<", "<=" => ">=", _ => "<=" }) };
+                    let low = self.binary(op, vl.clone(), k.clone())?;
+                    return if matches!(op, "<" | "<=") {
+                        let hi0 = self.binary("==", vh.clone(), E::u("0u"))?;
+                        self.binary("&&", hi0, low)
+                    } else {
+                        let hi = self.binary("!=", vh.clone(), E::u("0u"))?;
+                        self.binary("||", hi, low)
+                    };
+                }
                 let f = if signed { "i64_lt" } else { "u64_lt" };
                 let (a, b, not) = match op {
                     "<" => (&l, &r, false),
@@ -2475,6 +2781,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 let lt = self.helper(f, &[a, b], T::Bool);
                 if not { E::new(format!("!{}", lt.s), T::Bool, Form::Unary) } else { lt }
             }
+            "+" if ll.is("0u") && lh.is("0u") => r,
+            "+" | "-" if rl.is("0u") && rh.is("0u") => l,
             "+" => self.helper("u64_add", &[&l, &r], t),
             "-" => self.helper("u64_sub", &[&l, &r], t),
             "*" if narrow => E { ty: t, ..self.helper("u32_mul_wide", &[&ll, &rl], T::Wide { signed }) },
@@ -2512,7 +2820,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     fn call_program(&mut self, x: usize, f: &str, args: &[usize]) -> R<E> {
-        let d = *self.u.functions.get(f).ok_or_else(|| self.err(x, &format!("a call of `{f}`, which neither the program nor WGSL defines")))?;
+        let d = self.resolve(x, f, args)?;
         let params = self.params(d)?;
         if params.len() != args.len() {
             return Err(self.err(x, &format!("a call of `{f}` with {} arguments for {} parameters", args.len(), params.len())));
@@ -2522,7 +2830,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             places.push(if self.pointer_param(p)?.is_some() { Some(self.place(a)?) } else { None });
         }
         let bases: Vec<Option<Base>> = places.iter().map(|p| p.as_ref().map(|p| p.base.clone())).collect();
-        let k = self.spec_of(f, &bases).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
+        let k = self.spec_of(d, &bases).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
         let mut out = Vec::new();
         for (j, (&a, &p)) in args.iter().zip(&params).enumerate() {
             match &places[j] {
@@ -2614,7 +2922,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let v = self.call_named(x, &inner, passed, &picked)?;
             return Ok(convert(&v, &ret));
         }
-        let k = self.spec_of(f, &vec![None; conv.len()]).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
+        let k = self.spec_of(d, &vec![None; conv.len()]).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
         Ok(E::new(format!("{}({})", self.specs[k].wgsl, join(&conv)), ret, Form::Primary))
     }
 }
@@ -2786,12 +3094,13 @@ fn literal(t: &str) -> Option<E> {
         return Some(E::wide(E::u(word_literal(value as u32)), E::u(word_literal((value >> 32) as u32)), signed));
     }
     let shown = if hex { format!("0x{}", &digits[2..]) } else { value.to_string() };
+    let fits = (64 - value.leading_zeros()).max(1);
     if suffix == "u" {
-        Some(E::new(format!("{shown}u"), T::U32, Form::Primary))
+        Some(E::new(format!("{shown}u"), T::U32, Form::Primary).fitting(fits))
     } else if value > i32::MAX as u64 {
         // C's type of a constant too large for `int`: an unsigned one (hex), or `long` (decimal).
         if hex { Some(E::new(format!("{shown}u"), T::U32, Form::Primary)) } else { None }
     } else {
-        Some(E::new(shown, T::Abstract, Form::Primary))
+        Some(E::new(shown, T::Abstract, Form::Primary).fitting(fits))
     }
 }
