@@ -239,6 +239,8 @@ describe("supported host plugin manifests", () => {
       "SessionStart",
       "Stop",
       "StopFailure",
+      "SubagentStart",
+      "SubagentStop",
       "UserPromptSubmit",
     ]);
     for (const [event, groups] of Object.entries(claude.hooks)) {

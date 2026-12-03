@@ -746,7 +746,10 @@ describe.runIf(process.platform === "win32")("A session in a Windows folder outs
       await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "omp", sessionId: "spelled", cwd: spelled } });
       await runtime.codeRulesOpened("spelled");
       afterOpen?.(databasePath);
-      await runtime.ingest({ kind: "call", eventId: "call", sessionId: "spelled", toolCallId: "w1", toolName: "write", input: { path: "created.py", content: "" } });
+      await runtime.ingest({
+        kind: "call", eventId: "call", sessionId: "spelled", toolCallId: "w1", toolName: "write", input: { path: "created.py", content: "" },
+        effect: { kind: "edit", files: ["created.py"] },
+      });
       await writeFile(join(stored, "created.py"), "NEEDLE = 1\n");
       const deliveries = await runtime.ingest({ kind: "result", eventId: "result", sessionId: "spelled", toolCallId: "w1", toolName: "write", output: "written" });
       const reader = openRerailDatabase(databasePath);

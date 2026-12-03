@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, unlink } from "node:fs/promises";
-import { Agent, createServer, request, type ClientRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { Agent, request, Server, type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
 import { dirname, resolve as resolvePath } from "node:path";
 import { setFlagsFromString } from "node:v8";
@@ -411,11 +411,13 @@ function suspendedSessions(state: EngineRoutingState, runtimeKey: string): Suspe
 /**
  * Takes the suspended session `sessionId` out of the service, and ends the wait for the write lock its open for a scan
  * met (`retryResume`): a session opened or ended otherwise needs no such open, and the wait's worker would go on until
- * the lock is given back.
+ * the lock is given back. Its suspension no longer keeps its steers (`SessionSuspension.steerOwner`): a runtime that
+ * took it back owns them already, and an ended session has none.
  */
 function takeSuspended(state: EngineRoutingState, sessionId: string): SuspendedEntry | undefined {
   const entry = state.suspended.get(sessionId);
   state.suspended.delete(sessionId);
+  if (entry !== undefined) state.worktreeWalks.readers.disown(sessionId, entry.suspension.steerOwner);
   state.resumeRetries.get(sessionId)?.abort();
   state.resumeRetries.delete(sessionId);
   return entry;
@@ -938,6 +940,7 @@ function failScans(suspension: SessionSuspension, reason: string): void {
 function endSuspended(state: EngineRoutingState): void {
   const entries = [...state.suspended.values()];
   state.suspended.clear();
+  for (const { suspension } of entries) state.worktreeWalks.readers.disown(suspension.descriptor.sessionId, suspension.steerOwner);
   endEntries(entries);
 }
 
@@ -1057,10 +1060,10 @@ const STALLED_REQUEST_MS = 1_000;
  * check that enforces the server's request and headers timeouts. A connection that owes an answer to a request whose
  * body has arrived is never cut, whatever came in after that request: its event runs and its hook gets the whole
  * answer; a next request that stalls is cut after that answer. Idle connections are left to `server.close()`, which
- * ends them once as the close begins: Node counts a connection whose answer is ended but still being written as idle,
- * so ending idle ones at each look would cut an answer larger than the socket's buffer. Each look runs after the event
- * loop has read what arrived meanwhile (`setImmediate`), so a loop kept busy past the wait cuts off nothing that came
- * in time. Returns the function that stops the looks.
+ * ends them once as the close begins (`EngineServer`): Node counts a connection whose answer is ended but still being
+ * written as idle, so ending idle ones at each look would cut an answer larger than the socket's buffer. Each look runs
+ * after the event loop has read what arrived meanwhile (`setImmediate`), so a loop kept busy past the wait cuts off
+ * nothing that came in time. Returns the function that stops the looks.
  */
 function cutStalledRequests(connections: ReadonlyMap<Socket, ConnectionState>): () => void {
   let seen = new Map<Socket, number>();
@@ -1136,6 +1139,24 @@ export function trackConnections(server: Server): ReadonlyMap<Socket, Connection
     });
   });
   return connections;
+}
+
+/**
+ * The engine's HTTP server, with each open connection's `ConnectionState` (`trackConnections`). Its close ends the
+ * connections idle between requests as Node's does, but leaves one that has sent nothing yet to the close's looks
+ * (`cutStalledRequests`), so a hook whose request is still on its way gets the time to send it and its answer. Node 26
+ * counts such a connection as idle too (nodejs/node#63470) and cuts it as the close begins, losing that hook's event.
+ * While one is open, the close ends as idle each connection whose last request had all arrived and been answered and
+ * that has sent nothing since.
+ */
+class EngineServer extends Server {
+  readonly states = trackConnections(this);
+
+  override closeIdleConnections(): void {
+    const silent = [...this.states].some(([socket, state]) => state === undefined && socket.bytesRead === 0);
+    if (!silent) return super.closeIdleConnections();
+    for (const [socket, state] of this.states) if (typeof state === "number" && socket.bytesRead === state) socket.destroy();
+  }
 }
 
 function listen(server: Server, socketPath: string): Promise<void> {
@@ -1495,9 +1516,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     },
     recordReceipt: (receipt, configuration) => recordHandedReceipt(routing, options, receipt, configuration),
   };
-  const server = createServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
+  const server = new EngineServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
   let socketPath = options.socketPath;
-  const connections = trackConnections(server);
+  const connections = server.states;
   const engineService: EngineService = {
     get socketPath() {
       return socketPath;
@@ -1609,8 +1630,9 @@ function endAbandonedSessions(databasePath: string, idleMs: number, now: () => n
  * Writes `body` as the answer and says whether it reaches a client that still waits for it, decided by what the
  * connection does, never by a time limit. Refused when the connection had already closed or ended (a hook past its own
  * limit closes it), or the write failed at once (EPIPE: the daemon wrote before it read the hook's close). Else heard
- * once the answer is all handed to the connection (`finish`), and not when the connection closes first. An answer queued
- * behind an earlier one on its connection is written on it once that one is.
+ * once the answer is all handed to the connection (`finish`) with no error on it, and not when the connection closes
+ * first. Node 26 also finishes an answer whose write failed as its hook closed the connection (EPIPE), which leaves that
+ * error on the connection. An answer queued behind an earlier one on its connection is written on it once that one is.
  */
 function answered(response: ServerResponse, body: string): AnswerFate {
   const connection = response.req.socket;
@@ -1622,7 +1644,7 @@ function answered(response: ServerResponse, body: string): AnswerFate {
     response.once("finish", () => {
       // A connection carries many answers: each leaves nothing on it once written.
       connection.off("close", onClose);
-      done(true);
+      done(connection.errored === null);
     });
   });
   response.end(body);
@@ -1649,15 +1671,16 @@ export async function ingestEngineEvent(
 /**
  * The daemon's whole answer to `event`: its deliveries and, from a daemon that has them, the facts a hook builds the
  * session-start note and a steer's link from (`EVENT_ANSWER_HEADER`). Sent over a connection of `agent`'s, or of its own
- * (`false`) that closes after the answer.
+ * (`false`) that closes after the answer. `written` is called once the request is written.
  */
 export async function ingestEngineEventAnswer(
   endpoint: EngineEndpoint,
   event: AdapterEvent,
   configuration?: EngineRuntimeConfiguration,
   agent: Agent | false = false,
+  written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
-  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_FACTS) } });
+  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_FACTS) } }, written);
 }
 
 async function postEngineEvent(
@@ -1665,9 +1688,12 @@ async function postEngineEvent(
   event: AdapterEvent,
   configuration: EngineRuntimeConfiguration | undefined,
   call: EngineCall,
+  written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
   const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
+  // Once the whole body is handed to the connection.
+  if (written !== undefined) sent.once("finish", written);
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
@@ -1778,8 +1804,8 @@ async function handEngineReceipt(
  * again. A connection kept open between requests never keeps the hook's process alive.
  */
 export interface EngineLink {
-  /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`). */
-  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): Promise<RerailEventSuccessFrame>;
+  /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`); `written` once it is sent. */
+  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration, written?: () => void): Promise<RerailEventSuccessFrame>;
   /**
    * Hands `receipt` to the service that answered the events (`handEngineReceipt`); false when it did not take it.
    * `signal` ends the wait for its answer.
@@ -1790,7 +1816,7 @@ export interface EngineLink {
 export function engineLink(endpoint: EngineEndpoint): EngineLink {
   const agent = new Agent({ keepAlive: true });
   return {
-    ingest: (event, configuration) => ingestEngineEventAnswer(endpoint, event, configuration, agent),
+    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
     handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
   };
 }

@@ -205,7 +205,7 @@ export function closePanel() {
 /* ---------- navigation ---------- */
 
 /** What a route can carry within its view, each of which runs the view's `enter(route)` again. */
-const CARRIED = ["filterRule", "outcome", "session", "sessionFilter", "conflict", "section"];
+const CARRIED = ["filterRule", "outcome", "attribution", "session", "sessionFilter", "conflict", "section"];
 
 /** Whether `route` leaves the view shown: another view, or another pack's page. */
 const leavesView = route => route.view !== ui.view || (route.view === "pack" && route.pack !== ui.pack);
@@ -242,7 +242,10 @@ let pendingRule = null;
 /** Mirror the page into the URL (`replaceState`): the view, its pack, rule or chip, the open rule sheet and the selected session. */
 export function syncUrl() {
   if (pendingSession !== null) return; // the deep link is still to be applied; a render must not overwrite it
-  const route = { view: ui.view, pack: ui.pack ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, sessionFilter: ui.sessFilter, rule: panelRuleId() ?? undefined };
+  const route = {
+    view: ui.view, pack: ui.pack ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, attribution: ui.histAttribution ?? undefined,
+    sessionFilter: ui.sessFilter, rule: panelRuleId() ?? undefined,
+  };
   const href = urlFor(location.href, route, ui.view === "sessions" ? ui.selectedSession : null);
   if (href !== location.href) history.replaceState(null, "", href);
 }
@@ -252,6 +255,7 @@ function resetRepositoryView() {
   ui.welcomeDismissed = false;
   ui.actRule = null;
   ui.histOutcome = "all";
+  ui.histAttribution = null;
   pendingRule = null;
   closePanel();
 }

@@ -127,8 +127,8 @@ body[data-panel="open"] .sess > aside{display:none}
 .rail .line{position:absolute;left:11px;top:0;bottom:0;width:2px;background:var(--border)}
 .rail .tick{position:absolute;left:6px;width:12px;height:12px;border-radius:50%;background:var(--steer-fg);border:2px solid var(--card);box-shadow:0 0 0 1px var(--steer-fg);cursor:pointer;transform:translateY(-6px)}
 .rail .tick:hover{transform:translateY(-6px) scale(1.25)}
-/* A tick takes its card's outcome: yellow for steered, the quiet grey of a logged card. */
-.rail .tick[data-outcome="logged"]{background:var(--log-fg);box-shadow:0 0 0 1px var(--log-fg)}
+/* A tick takes its card's outcome: yellow for steered, the quiet grey of a logged or not-sent card. */
+.rail .tick:is([data-outcome="logged"],[data-outcome="unsent"]){background:var(--log-fg);box-shadow:0 0 0 1px var(--log-fg)}
 .tl{grid-column:2;padding:6px 16px 16px 8px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .tl .turns{display:flex;flex-direction:column;gap:4px}
 .bound{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted-foreground);text-transform:uppercase;letter-spacing:.05em;padding:8px 0}
@@ -153,7 +153,7 @@ body[data-panel="open"] .sess > aside{display:none}
 /* On the card's first title line (its 13px padding, a 20px line), where the rail's tick centres too. */
 .corr > .spk{top:13px;line-height:20px}
 .corr{position:relative;margin:6px 0 6px 48px;border-radius:var(--radius-xl);background:var(--card);padding:13px 15px;scroll-margin-top:90px}
-.corr[data-outcome="logged"]{background:var(--log-bg)}
+.corr:is([data-outcome="logged"],[data-outcome="unsent"]){background:var(--log-bg)}
 .corr[data-outcome="steered"]{background:var(--steer-bg)}
 .corr.hit{animation:hit 1.2s ease-out}
 @keyframes hit{0%{box-shadow:0 0 0 6px var(--brand-subtle-hover)}100%{box-shadow:0 0 0 0 transparent}}

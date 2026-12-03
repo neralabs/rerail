@@ -14,9 +14,19 @@ import {
 
 export { presentationDaemonSchema, rulesDashboardScopeSchema, rulesDashboardUrl, type RulesDashboardScope };
 
+/** One agent: a session's own (`agentId` absent), or a subagent of it. */
+export const agentRefSchema = z.object({
+  sessionId: z.string().min(1),
+  agentId: z.string().min(1).optional().describe("The subagent; absent for the session's own agent."),
+}).strict();
+
 /** Shared by HTTP/OpenAPI and passive native readers, without importing server handlers. */
 export const sessionSummarySchema = createSelectSchema(sessions)
-  .extend({ eventCount: z.number().int().nonnegative() });
+  .omit({ dispatchedBySessionId: true, dispatchedByAgentId: true })
+  .extend({
+    eventCount: z.number().int().nonnegative(),
+    dispatchedBy: agentRefSchema.nullable().describe("The agent whose command started the session (its lineage); null where none was told."),
+  });
 export const sessionResponseSchema = z.object({
   session: sessionSummarySchema,
   hud: sessionHudSchema,

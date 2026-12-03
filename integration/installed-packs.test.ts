@@ -5,9 +5,10 @@
  * `rerail start --relay`) and `rerail start --json` (OMP and Pi), then `rerail packs` upgrading, downgrading and
  * removing a published pack while the repository's settings stand.
  *
- * The packs are restricted, so this reads them with the npm credentials in the environment: CI's `installed-packs`
- * job sets `RERAIL_INSTALLED_PACKS_NPM=1` with a read-only token. Without it the file is skipped. Each run gets its
- * own `HOME`, so no coding agent on this machine is connected, and keeps npm's own user config for the token.
+ * The packs set-up offers are public, so this reads them with no npm login, as a person who installs Rerail does: npm's
+ * user config is empty (`os.devNull`), so no token on this machine or in CI is sent. CI's `installed-packs` job sets
+ * `RERAIL_INSTALLED_PACKS_NPM=1`; without it the file is skipped. Each run gets its own `HOME`, so no coding agent on
+ * this machine is connected.
  *
  * The core is this build, whose version can be one npm's `latest` does not have yet: from the merge of a Release pull
  * request to its promotion, main is that release, published (or to be published) under `next` beside the pack versions
@@ -17,7 +18,7 @@
  */
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import semver from "semver";
@@ -38,9 +39,12 @@ interface Manifest {
   peerDependencies?: Record<string, string>;
 }
 
-/** `npm view <args> --json`, with the npm credentials in the environment. */
+/** npm's environment here: no user config, so npm reads the registry with no login. */
+const NO_NPM_LOGIN: NodeJS.ProcessEnv = { ...process.env, NPM_CONFIG_USERCONFIG: devNull };
+
+/** `npm view <args> --json`, with no npm login. */
 function npmView(args: readonly string[]): unknown {
-  return JSON.parse(execFileSync("npm", ["view", ...args, "--json"], { encoding: "utf8" })) as unknown;
+  return JSON.parse(execFileSync("npm", ["view", ...args, "--json"], { env: NO_NPM_LOGIN, encoding: "utf8" })) as unknown;
 }
 
 /** This build's manifest: its version is the core every pack's range is checked against, as `rerail` reports it. */
@@ -86,10 +90,9 @@ beforeEach(() => {
   // The channel set-up fetches packs under, as `rerail update --channel` records it.
   writeFileSync(join(home, UPDATE_STATE_FILE), JSON.stringify({ schemaVersion: 1, channel, current: { version: CORE.version, packageRoot: PACKAGE_ROOT } }));
   environment = {
-    ...process.env,
+    ...NO_NPM_LOGIN,
     RERAIL_HOME: home,
     HOME: userHome,
-    NPM_CONFIG_USERCONFIG: process.env.NPM_CONFIG_USERCONFIG ?? join(homedir(), ".npmrc"),
     BROWSER: "none",
     RERAIL_AUTOSTART: "0",
   };
@@ -176,14 +179,19 @@ function publishedManifest(spec: string): Manifest | undefined {
   }
 }
 
-/** The lines set-up prints under "Rule packs set-up could not use:", one per pack, grouped by problem. */
-function unusable(stdout: string): string[] {
+/**
+ * The packs set-up names under "Rule packs set-up could not use:", one line per pack, grouped by problem, and how many
+ * more its closing "…and N more." line counts when there were more than it shows.
+ */
+function unusable(stdout: string): { shown: string[]; more: number } {
   const lines = stdout.split("\n");
   const heading = lines.indexOf("  Rule packs set-up could not use:");
-  if (heading < 0) return [];
+  if (heading < 0) return { shown: [], more: 0 };
   const block = lines.slice(heading + 1);
   const end = block.findIndex(line => !line.startsWith("    "));
-  return (end < 0 ? block : block.slice(0, end)).map(line => line.trim());
+  const shown = (end < 0 ? block : block.slice(0, end)).map(line => line.trim());
+  const more = /^…and (\d+) more\.$/u.exec(shown.at(-1) ?? "");
+  return more === null ? { shown, more: 0 } : { shown: shown.slice(0, -1), more: Number(more[1]) };
 }
 
 interface RepositoryRules {
@@ -220,11 +228,12 @@ describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS
     // A TypeScript project: the TypeScript pack fits its dependency, complexity its *.ts source, and JavaScript its
     // source too, holding eslint-eqeqeq, which the pack starts off and the lint config turns on. Every published pack
     // loads; a listed pack never released yet (neverReleasedUnusable) is named as not published, or, published by hand
-    // for the next release's core, as needing a newer Rerail.
+    // for the next release's core, as needing a newer Rerail: the first few by name and the rest counted.
     for (const id of ["javascript", "typescript", "complexity"]) expect(confirm.stdout).toMatch(new RegExp(`--packs \\S*\\b${id}@\\d+\\.\\d+\\.\\d+`, "u"));
     const expected = neverReleasedUnusable();
-    expect(unusable(confirm.stdout)).toHaveLength(expected.length);
-    expect(unusable(confirm.stdout)).toEqual(expect.arrayContaining(expected));
+    const { shown, more } = unusable(confirm.stdout);
+    expect(shown.length + more).toBe(expected.length);
+    expect(expected).toEqual(expect.arrayContaining(shown));
     expect(confirm.stdout).toContain("eslint-eqeqeq starts on");
     expect(existsSync(join(home, "packs", "package.json"))).toBe(false);
 

@@ -869,7 +869,10 @@ Nothing it deletes can be restored, so export your rules first if you may want t
 <summary>What it deletes</summary>
 
 - **Databases:** `rerail.sqlite` and `harness.sqlite` in the Rerail home, with every file named after them (`-wal`,
-  `-shm`, journals).
+  `-shm`, journals). Set-up keeps `harness.sqlite`, the coding agents' recovery records, in `~/.rerail` whatever the
+  Rerail home, so with `RERAIL_HOME` elsewhere it is deleted from `~/.rerail`, and `~/.rerail` too once it held nothing
+  else. When `~/.rerail` is another Rerail home (it holds `rerail.sqlite` or `current`), the records stay for that
+  home's own uninstall, and the output says so.
 - **Backups:** every earlier backup, `~/.rerail-clean-*`.
 - **Session ledgers:** `<checkout>/.rerail/sessions` of every checkout the database recorded (read before the
   database goes), and the checkout's `.rerail` when the ledgers were all it held. A checkout that no longer exists is

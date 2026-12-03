@@ -8,6 +8,7 @@ import { RerailRuntime, SqliteSessionReader } from "../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { testCodeRuleCatalog } from "../support/repository-rules.js";
 import { startTestRepository } from "../support/started-repository.js";
+import { effectOf } from "../support/engine/tool-effects.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-follow-gitignore-");
 
@@ -122,7 +123,7 @@ async function toolCall(
   input: unknown,
   act: () => Promise<void>,
 ): Promise<void> {
-  await runtime.ingest({ kind: "call", eventId: `${id}-call`, sessionId, toolCallId: id, toolName, input });
+  await runtime.ingest({ kind: "call", eventId: `${id}-call`, sessionId, toolCallId: id, toolName, input, effect: effectOf(toolName, input) });
   await act();
   await runtime.ingest({ kind: "result", eventId: `${id}-result`, sessionId, toolCallId: id, toolName, output: "" });
 }

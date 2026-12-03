@@ -208,10 +208,13 @@ the Django pack 4.7–5.1 s, the Python pack 13–17 s in 2.4 GB.
   runs in one process, killed at memory or deadline, its directory removed), the enforcer's
   (`code-rule-enforcer-mechanical.test.ts`: each owner's write goes to the session), and the engine's
   `rr_host::tests::a_sessions_run_after_an_edit_finds_what_a_run_with_nothing_kept_finds`.
-- Integration: `integration/rerail-pack-rules.test.ts` steers in the edit's own answer on the shipped complexity
-  pack's rule, the shipped node pack's import rule (resolved against the checkout's other files), the fixture's
-  cross-file rule and a finding it causes in a file the edit did not write; it checks the shipped Django pack's model
+- Integration: `integration/rerail-pack-rules.test.ts` steers in the edit's answer or a later one, at the latest the
+  turn's `Stop`, on the shipped complexity pack's rule, the shipped node pack's import rule (resolved against the
+  checkout's other files), the fixture's cross-file rule and a finding it causes in a file the edit did not write
+  (`test/runtime/runtime.test.ts` checks that the edit's own answer carries the steer when its check ends within that
+  answer's wait); it checks the shipped Django pack's model
   rule across files at each edit, in the file written and in the view whose model the edit changed, its steer in the
   answer or a step later (above); and with the session lost at its deadline, the runs after edits record the rules'
   failure. `integration/claude-hook-rules.test.ts` and `integration/daemon/hook-write-lock.test.ts` run the shipped
-  `.rerail` complexity pack again, and steer at each edit's own answer.
+  `.rerail` complexity pack again: the first reads each edit's steer in every hook answer to the agent that made the
+  edit, from the edit's to its turn's Stop, the second at each edit's own answer.

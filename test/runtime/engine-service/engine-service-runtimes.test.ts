@@ -18,6 +18,7 @@ import { testEmbedder } from "../../support/hook-events.js";
 import { setUpTestRepository, type TestRepositoryRules } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 type CodeRuleEditBatch = Parameters<CodeRuleAuditor["auditGeneratedEdits"]>[1];
 
@@ -651,7 +652,7 @@ describe("the engine service's idle close", () => {
       writes: async (sessionId: string, toolCallId: string, toolName: "Write" | "Bash", path: string, text: string) => {
         const tool = { sessionId, session: session(sessionId), toolCallId, toolName } as const;
         const input = toolName === "Write" ? { file_path: path, content: text } : { command: "python generate.py" };
-        await send({ kind: "call", eventId: `${sessionId}:${toolCallId}:call`, ...tool, input });
+        await send({ kind: "call", eventId: `${sessionId}:${toolCallId}:call`, ...tool, input, effect: effectOf(toolName, input) });
         await writeFile(path, text);
         await send({ kind: "result", eventId: `${sessionId}:${toolCallId}:result`, ...tool, output: "ok" });
       },
@@ -1611,8 +1612,9 @@ describe("the engine service's idle close", () => {
   }, 20_000);
 
   // At base the quiet session's next walk found another writer's change to a file the session had edited and recorded
-  // it in Log; after the idle close the reopened session's first walk took it as its baseline and recorded nothing.
-  it("records another writer's change to a file the session edited, made while the session was quiet, as its open walk did", async () => {
+  // it in Log; after the idle close the reopened session's first walk took it as its baseline and recorded nothing. Each
+  // change no agent made meanwhile is recorded as unattributed, as the open session's walk records it.
+  it("records as unattributed each change made while the session was quiet, as its open walk did", async () => {
     const { create, batches, lookedAt } = recordingAuditor();
     const { first, clock, service, start, prompt, writes, turnEnd } = await idleService({ createAuditor: create });
     const [changed, removed, untouched] = [join(first, "app.py"), join(first, "gone.py"), join(first, "other.py")];
@@ -1631,20 +1633,21 @@ describe("the engine service's idle close", () => {
     await service.closeIdleSessions();
     expect(service.openRuntimes()).toBe(0);
     // Another writer (a person's editor, a background process) changes one of them and removes the other meanwhile,
-    // and changes a file the session never edited, which the open session's walk did not record either.
+    // and changes a file the session never edited.
     await writeFile(changed, "x = 3\n");
     await rm(removed);
     await writeFile(untouched, "z = 3\n");
     await prompt("a", "back");
     await vi.waitFor(() => {
-      const logged = batches.filter(batch => batch.mode === "log").flatMap(batch => batch.edits);
+      const logged = batches.filter(batch => batch.mode === "log" && batch.attributed?.attribution === "unattributed").flatMap(batch => batch.edits);
       expect(logged).toEqual(expect.arrayContaining([
-        expect.objectContaining({ path: "app.py", generatedText: "x = 3\n", previousText: "x = 3\n" }),
+        expect.objectContaining({ path: "app.py", generatedText: "x = 3\n" }),
         expect.objectContaining({ path: "gone.py", deleted: true }),
+        expect.objectContaining({ path: "other.py", generatedText: "z = 3\n" }),
       ]));
     }, { timeout: 10_000, interval: 50 });
     await turnEnd("a", "turn2");
-    expect(batches.flatMap(batch => batch.edits.map(item => item.path))).not.toContain("other.py");
+    expect(batches.flatMap(batch => batch.edits.map(item => item.path)).filter(path => path === "other.py")).toEqual(["other.py"]);
   }, 20_000);
 
   // At base the open session kept the text of each file it edited, so its next shell write to one was measured from
@@ -1712,7 +1715,10 @@ describe("the engine service's idle close", () => {
     // The read back of app.py is slow: it goes on once the agent's command has run, or after 2 s.
     const readBack = holdOpen(await realpath(app));
     const tool = { sessionId: "a", session: session("a"), toolCallId: "t2", toolName: "Bash" } as const;
-    const command = send({ kind: "call", eventId: "a:t2:call", ...tool, input: { command: "python generate.py" } })
+    const command = send({
+      kind: "call", eventId: "a:t2:call", ...tool, input: { command: "python generate.py" },
+      effect: { kind: "command", command: "python generate.py", shell: "posix", background: false },
+    })
       .then(() => writeFile(app, "x = 2\ny = 3\n"));
     await readBack.entered;
     await Promise.race([command, delay(2_000)]);
@@ -1743,7 +1749,10 @@ describe("the engine service's idle close", () => {
     clock.now += 60_000;
     await service.closeIdleSessions();
     const tool = { sessionId: "a", session: session("a"), toolCallId: "t2", toolName: "Bash" } as const;
-    await send({ kind: "call", eventId: "a:t2:call", ...tool, input: { command: "rm made.py" } });
+    await send({
+      kind: "call", eventId: "a:t2:call", ...tool, input: { command: "rm made.py" },
+      effect: { kind: "command", command: "rm made.py", shell: "posix", background: false },
+    });
     await reopened;
     await rm(made);
     await send({ kind: "result", eventId: "a:t2:result", ...tool, output: "" });
@@ -1762,7 +1771,10 @@ describe("the engine service's idle close", () => {
     const tool = { sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash" } as const;
     await start("a");
     // A long command, or a permission prompt the user has not answered: the session sends nothing meanwhile.
-    await send({ kind: "call", eventId: "a:call", ...tool, input: { command: "npm test" } });
+    await send({
+      kind: "call", eventId: "a:call", ...tool, input: { command: "npm test" },
+      effect: { kind: "command", command: "npm test", shell: "posix", background: false },
+    });
     clock.now += 60_000;
     await service.closeIdleSessions();
     expect(service.openRuntimes()).toBe(1);
@@ -1801,7 +1813,10 @@ describe("the engine service's idle close", () => {
     const hour = 60 * 60_000;
     await start("a");
     // Claude Code closed while the call waited for the user's permission: its result and its end never come.
-    await send({ kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" } });
+    await send({
+      kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" },
+      effect: { kind: "command", command: "rm -rf build", shell: "posix", background: false },
+    });
     clock.now += 23 * hour;
     await service.closeIdleSessions();
     expect(service.openRuntimes()).toBe(1);
@@ -1835,7 +1850,10 @@ describe("the engine service's idle close", () => {
     const { clock, service, session, send, start, prompt, ended, steer } = await steeringService();
     await start("a");
     // Left at a permission prompt overnight: the session waits on a tool call, so only the day closes it.
-    await send({ kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" } });
+    await send({
+      kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" },
+      effect: { kind: "command", command: "rm -rf build", shell: "posix", background: false },
+    });
     await steer("a", "Fix a.py.");
     clock.now += 24 * 60 * 60_000;
     await service.closeIdleSessions();
@@ -1992,7 +2010,10 @@ describe("the engine service's idle close", () => {
   ])("drops the steer a session quiet for a day owed when its end comes from a repository stopped since, %s", async (_case, resumed) => {
     const { first, clock, service, session, send, start, prompt, steer, databasePath } = await steeringService();
     await start("a");
-    await send({ kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" } });
+    await send({
+      kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" },
+      effect: { kind: "command", command: "rm -rf build", shell: "posix", background: false },
+    });
     await steer("a", "Fix a.py.");
     clock.now += 24 * 60 * 60_000;
     await service.closeIdleSessions();
@@ -2019,7 +2040,10 @@ describe("the engine service's idle close", () => {
       },
     });
     await start("a");
-    await send({ kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" } });
+    await send({
+      kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" },
+      effect: { kind: "command", command: "rm -rf build", shell: "posix", background: false },
+    });
     await delivery!.requestSteer("a", "steer", "Fix a.py.", { revision: 0, scope: [], ruleIds: ["test:owed"], rules: [{ id: "test:owed", state: "steered" }] });
     clock.now += 24 * 60 * 60_000;
     await service.closeIdleSessions();
@@ -2038,7 +2062,10 @@ describe("the engine service's idle close", () => {
   ])("gives or drops a steer owed across a daemon restart as %s", async (_case, end) => {
     const { first, service, session, send, start, steer, databasePath } = await steeringService();
     await start("a");
-    await send({ kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" } });
+    await send({
+      kind: "call", eventId: "a:call", sessionId: "a", session: session("a"), toolCallId: "t1", toolName: "Bash", input: { command: "rm -rf build" },
+      effect: { kind: "command", command: "rm -rf build", shell: "posix", background: false },
+    });
     await steer("a", "Fix a.py.");
     services.splice(services.indexOf(service), 1);
     await service.close();

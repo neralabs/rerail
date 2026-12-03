@@ -31,7 +31,7 @@ import { fakeSetupEnvironment } from "../support/fake-setup-environment.js";
 import { SETUP_CANCELLED } from "../../src/harness/index.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
-withExperiments("REPOSITORY_SCAN", "HEADLESS_SCAN");
+withExperiments("REPOSITORY_SCAN");
 
 const NO_PRINT = codeRuleSchema.parse({
   format: "rerail.policy/v1", id: "test:no-print", revision: 1, mode: "block",
@@ -387,6 +387,7 @@ describe("rerail scan and settings CLI", () => {
     // The agent writes and commits them with a command: what is stamped while its call runs is the session's own.
     await runtime.ingest({
       kind: "call", eventId: "write-broken", sessionId: "s1", toolCallId: "write-broken", toolName: "bash", input: { command: "./write-broken.sh" },
+      effect: { kind: "command", command: "./write-broken.sh", shell: "posix", background: false },
     });
     await Promise.all(Array.from({ length: 25 }, (_, index) =>
       writeFile(join(root, `api/broken-${String(index).padStart(2, "0")}.py`), "value = 1\ndef (\n")));
@@ -429,7 +430,7 @@ describe("rerail scan and settings CLI", () => {
     try {
       await runtime.ingest({
         kind: "call", eventId: "write-start", sessionId: "s1",
-        toolCallId: "write", toolName: "write", input: { path: "api/clean.py" },
+        toolCallId: "write", toolName: "write", input: { path: "api/clean.py" }, effect: { kind: "edit", files: ["api/clean.py"] },
       });
       const request = (await controls.requestAudit("s1", { scope: "repository" }));
       await expect.poll(() => controls.listAuditRequests("s1").find(item => item.id === request.id)?.status).toBe("running");

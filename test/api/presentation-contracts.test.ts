@@ -11,7 +11,7 @@ const answer = {
   context: {
     daemon: { pid: 4242, database: { path: "/home/.rerail/rerail.sqlite", exists: true }, native: { ok: true }, workspaceRoot: "/work/repo" },
     session: {
-      session: { sessionId: "s1", host: "claude-code", cwd: "/work/repo", repositoryId: "clone:git:repository", startedAt: 1, endedAt: null, eventCount: 3 },
+      session: { sessionId: "s1", host: "claude-code", cwd: "/work/repo", repositoryId: "clone:git:repository", startedAt: 1, endedAt: null, eventCount: 3, dispatchedBy: null },
       hud: { activeRuleCount: 417, steeringCount: 2, overlays: ["worktree"] },
       audit: {
         workspaceRoot: "/work/repo", scope: "ai-output", mode: "steer", status: "failed", violationCount: 0, failureCount: 1,

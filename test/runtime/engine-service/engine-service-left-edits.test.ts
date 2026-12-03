@@ -10,6 +10,7 @@ import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startTestRepository } from "../../support/started-repository.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 /*
  * A property of the tool calls a session's daemon checks after they ran (their hooks left them while it did not read):
@@ -427,7 +428,8 @@ async function liveStep(service: Service, model: Model, step: Step, index: numbe
   }
   if (stepText(model.text(step.path), step) === undefined) return;
   const tool = { sessionId: SESSION, toolCallId: `live-${index}`, toolName: step.tool } as const;
-  await service.send({ kind: "call", eventId: `live-${index}:call`, ...tool, input: inputOf(step) });
+  const input = inputOf(step);
+  await service.send({ kind: "call", eventId: `live-${index}:call`, ...tool, input, effect: effectOf(step.tool, input) });
   writeStep(service, model, step);
   await service.send({ kind: "result", eventId: `live-${index}:result`, ...tool, output: "ok" });
 }
@@ -452,7 +454,8 @@ function holdStep(service: Service, model: Model, step: Step, index: number, tic
 
 async function leaveCall(service: Service, call: LeftCall): Promise<void> {
   const tool = { sessionId: SESSION, toolCallId: `left-${call.index}`, toolName: call.step.tool } as const;
-  await service.leave({ kind: "call", eventId: `left-${call.index}:call`, ...tool, input: inputOf(call.step) }, call.callAt);
+  const input = inputOf(call.step);
+  await service.leave({ kind: "call", eventId: `left-${call.index}:call`, ...tool, input, effect: effectOf(call.step.tool, input) }, call.callAt);
   await service.leave({ kind: "result", eventId: `left-${call.index}:result`, ...tool, output: "ok" }, call.resultAt);
 }
 
