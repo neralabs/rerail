@@ -345,10 +345,14 @@ relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the ma
   programs and the stage tests, the same. An exit is a relation, not its component: a stage hands on some of
   points-to's one component (decision 0747) and holds the rest alone; by component, `cone_of` took all 48 others for
   exits.
-- The versions are built per layer as before (each stage's program and the program it leaves), from the program the
-  last left, so every stage's program, name, exports, probes and shares are the loop's byte for byte, and the cut's
-  kept rows (`rerail/stage-cut/v1`, decision 0764) are unchanged. Built once over the first program instead, the
-  probes' and shares' walks (0.03 s a layer) would be rewritten over renamed reads: not done.
+- **The versions are built per layer** (each stage's program and the program it leaves), from the program the last
+  left, so every stage's program, name, exports, probes and shares are the loop's byte for byte, and the cut's kept
+  rows (`rerail/stage-cut/v1`, decision 0764) are unchanged. Built once from the first program they could not be:
+  the program a layer leaves reads each export renamed (`<stage>::<export>`), declares those as inputs, and holds the
+  layer's probes as new rules and outputs; the next stage's name is a digest of its rules as renamed, and its walks
+  (`demanded`, the probes) read those. Built from the first program, every later stage's name, program and kept row
+  would change. What they cost: the stage's and the left program's builders, `Shape::of` and the settings, 25 to 35
+  of `stage`'s 670 samples over the data layer's run, at most 15 to 20 ms. Not done.
 - **Checked:** `RERAIL_CUT_CHECK=1` (a test's switch too, `switches::set`) cuts by the loop of whole stages too, a
   kept cut read from the store compared as a made one, and fails on any difference in a layer (its
   name, exports, probes, exports read whole, shares, its program's image) or the program left. The data layer: 43
