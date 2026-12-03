@@ -204,7 +204,8 @@ describe("an open that needs a step while another process upgrades the file (#13
 
     expect(performance.now() - began).toBeGreaterThanOrEqual(4_500);
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
-    expect((error as Error).message).toBe(
+    // The record is read after the wait, 65 s and the open's own time after it began; a slow runner rounds that up.
+    expect((error as Error).message.replace(/ for 1 min [56] s so far\./, " for 1 min 5 s so far.")).toBe(
       `Rerail is upgrading ${path} in another process (pid ${upgrader}) with this Rerail's schema steps (audit-attribution), `
         + "for 1 min 5 s so far. On a large database this takes minutes; run the command again once it is done.",
     );

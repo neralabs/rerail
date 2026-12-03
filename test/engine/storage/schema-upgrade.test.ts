@@ -50,13 +50,15 @@ describe("the record of a schema upgrade under way", () => {
     expect(existsSync(schemaUpgradeFile(path))).toBe(false);
   });
 
-  it("fails no upgrade when the record cannot be removed", async () => {
+  // A folder's mode stops no removal on Windows, nor for root.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("fails no upgrade when the record cannot be removed", async () => {
     const path = await databasePath();
     const ended = recordSchemaUpgrade(path, WHAT);
-    // A folder no file can be removed from, as a read-only folder or Windows' sharing violations leave it.
+    // A folder no file can be removed from, as a read-only one is.
     chmodSync(dirname(path), 0o500);
     try {
       expect(() => ended()).not.toThrow();
+      expect(existsSync(schemaUpgradeFile(path))).toBe(true);
     } finally {
       chmodSync(dirname(path), 0o700);
     }
