@@ -997,6 +997,29 @@ pub(super) unsafe fn i3b540b39b17fb2e5(l: &Launch, lid0: u32, tab: *const u8, sl
 	}
 }
 
+/// `replace_rows_clear_items_n`.
+pub(super) unsafe fn i3b74f24a86b543c2(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: *const u8, x2: *const u8, ph: &PhaseP, x4: *const u8, x5: *const u8) -> u32 {
+	let mut x6: u32 = 0;
+	let mut x7: u32 = 0;
+	let mut live = k;
+	let mut res: u32 = 0;
+	if !any(&live) { return res; }
+	x6 = 0u32;
+	let t0: u32;
+	if ((((((x2.wrapping_add(36usize) as *const u32).read_unaligned()).wrapping_shr((0u32) as u32)) & (1u32))) != (0u32)) {
+		let t1 = if229e26828adcf7e(l, lid0, live, x0, (x1.wrapping_add(2u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
+		t0 = i89f7e6ca57b9b54c(l, lid0, live, t1);
+	} else {
+		t0 = 0u32;
+	}
+	x7 = t0;
+	if ((x7) > (x6)) {
+		x6 = x7;
+	}
+	res = x6;
+	return res;
+}
+
 /// `enc_rel`.
 pub(super) unsafe fn i3bbe33aa12310106(l: &Launch, lid0: u32, k: R<2>, x0: R<4>, x1: R<2>, x2: R<2>) -> R<2> {
 	let mut x4: u32 = 0;

@@ -359,8 +359,11 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
 /// `answer_load` over `asks`, its rooms in slab `slab`: each ask's fact, and how many files it read.
 pub fn answer_load(ops: &Runner, dir: &mut Directory, slab: BlockId, root: &std::path::Path, observer: &std::path::Path, asks: &[Ask]) -> Result<(Vec<[i64; FACT_WORDS]>, u64), String> {
     let plan = plan_block(ops, dir, root, observer, asks)?;
-    // Its two words zero, as a new block reads (AD-003 A4): the operation writes them.
-    let control = dir.make(kind::CONTROL, 16);
+    // Its two counters, begun at zero here (explicit: its memory may hold earlier bytes); the operation adds to them.
+    let control = ops.input(dir, kind::CONTROL, 16, |b| {
+        put_word(b, 0, 0);
+        put_word(b, 1, 0);
+    })?;
     let facts = dir.make(kind::FACTS, 8 * FACT_WORDS * asks.len().max(1));
     let ran = ops.run(dir, &ANSWER_LOAD, &[plan, slab, control, facts], &[], Tiling::WHOLE).and_then(|()| {
         let l = dir.read("answer_load's facts", &[facts, control])?;

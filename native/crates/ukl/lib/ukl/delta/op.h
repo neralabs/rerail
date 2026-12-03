@@ -354,6 +354,13 @@ UKL_INLINE void delta_refer(Blk b, UKL_GLOBAL const uint32_t* pairs, uint32_t n)
     U32(b, REFS_AT + 4u) = k;
 }
 
+// A begun runs block's index words (its slots' keys and nets, each key column's buckets and nexts: from its keys to its
+// body's end), which its first writer clears where its memory may hold earlier bytes (the twins' `runs_index`). Its
+// offsets' low words: a block's offsets are 32 bits.
+UKL_INLINE uint32_t delta_runs_index_words(Blk r) {
+    return (BODY_AT + U32(r, BODY_AT) - U32(r, RUNS_KEYS_AT)) / 4u;
+}
+
 // Runs block `r`'s rows' shape, the runs region `g`'s (a block start: its header at BODY_AT): a `RUNS` row's `like`.
 UKL_INLINE void delta_runs_shape_like(Blk r, CBlk g) {
     for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = U32(g, RUNS_SHAPE_AT + 4u * k);

@@ -466,6 +466,29 @@ pub(super) unsafe fn i051ac368436600e5(l: &Launch, lid0: u32, k: R<2>, x0b: *con
 	res
 }
 
+/// `drop_parts_clear_items_n`.
+pub(super) unsafe fn i0539efd004741f0f(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: *const u8, x2: *const u8, ph: &PhaseP, x4: *const u8, x5: *const u8) -> u32 {
+	let mut x6: u32 = 0;
+	let mut x7: u32 = 0;
+	let mut live = k;
+	let mut res: u32 = 0;
+	if !any(&live) { return res; }
+	x6 = 0u32;
+	let t0: u32;
+	if ((((((x2.wrapping_add(20usize) as *const u32).read_unaligned()).wrapping_shr((0u32) as u32)) & (1u32))) != (0u32)) {
+		let t1 = if229e26828adcf7e(l, lid0, live, x0, (x1.wrapping_add(2u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
+		t0 = i89f7e6ca57b9b54c(l, lid0, live, t1);
+	} else {
+		t0 = 0u32;
+	}
+	x7 = t0;
+	if ((x7) > (x6)) {
+		x6 = x7;
+	}
+	res = x6;
+	return res;
+}
+
 /// `ord_place_pass`.
 pub(super) unsafe fn i054aeef4f7e8a6ee(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: *const u8, x2: u32, x3: *const u8, x4: u32, x5: u32, x6: u32, x7: u32) {
 	let mut x8: u32 = 0;
