@@ -329,15 +329,25 @@ relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the ma
 - **A later layer's split is whole**, over that one program. A cone of what the last layer took is not enough: a
   relation declared `staged` and made by no stage is every file's rows, so taking one moves relations that do not read
   it, and a pass reads its own relations (`rr_pass_…`) by name, outside any rule (`RERAIL_SPLIT_CHECK` found both).
-- **The read graph** (`analyses::ReadGraph`, each relation's rules and their reads, held by the version): the cut's
-  walks read it, and a layer's walk of the program it leaves builds the next layer's.
+- **The read graph is the cones' one** (`program_image::cones::Graph`, decision 0765, held by the version): its
+  components, their reads (rules' and natives') and readers, what leaves the program, and each relation's rules and
+  their reads, which the cut's walks read. A layer's walk of the program it leaves builds the next layer's.
+- **A stage's relations alone are the internals of the cone of its exports** (`Graph::cone_leaving`), where what
+  leaves is what the stage leaves the program: its exports, every relation the program keeps (a rule's or a native's,
+  live or not), and the guest requests the run reads by name. It replaced the walk from the program's outputs and
+  kept rules (`still_read`); under `RERAIL_CUT_CHECK` the two were compared on every stage of the data layer's 43
+  programs and the stage tests, the same. An exit is a relation, not its component: a stage hands on some of
+  points-to's one component (decision 0747) and holds the rest alone; by component, `cone_of` took all 48 others for
+  exits.
 - The versions are built per layer as before (each stage's program and the program it leaves), from the program the
   last left, so every stage's program, name, exports, probes and shares are the loop's byte for byte, and the cut's
   kept rows (`rerail/stage-cut/v1`, decision 0764) are unchanged. Built once over the first program instead, the
   probes' and shares' walks (0.03 s a layer) would be rewritten over renamed reads: not done.
-- **Checked:** `RERAIL_CUT_CHECK=1` cuts by the loop of whole stages too and fails on any difference in a layer (its
+- **Checked:** `RERAIL_CUT_CHECK=1` (a test's switch too, `switches::set`) cuts by the loop of whole stages too, a
+  kept cut read from the store compared as a made one, and fails on any difference in a layer (its
   name, exports, probes, exports read whole, shares, its program's image) or the program left. The data layer: 43
-  programs, the 5-layer one included, the same, under `RERAIL_SPLIT_CHECK=1` too; the stage tests the same.
+  programs, the 5-layer one included, the same, under `RERAIL_SPLIT_CHECK=1` too; the stage tests the same,
+  `three_stage_layers_are_cut_in_one_pass_as_the_loop_cuts_them` and the two-layer test checking it.
   In a session too: a session's run takes its session after its phases (decision 0738, 2026-12-03); before, the
   check's slower cut let the run hold it while it waited for its phases, which waited for it.
 - **Measured**, the 50-file data layer, same-time pairs against the loop: later layers 0.25 s → 0.15 s each, the cut
