@@ -33,6 +33,9 @@
 typedef ViewBases Bases;
 UKL_INLINE JSPACE uint8_t* ref_p(Bases JB, uint64_t r) { return (JSPACE uint8_t*)ukl_ref(JB, r); }
 #define REF(T, r) ((T)ref_p(JB, (r)))
+// A count's word, as another group of the dispatch may have claimed it in a phase before (decision 0603): an atomic
+// load, which a device answering plain loads from a cache another group's write has not reached (Apple's OpenCL) sees.
+#define JCOUNT(r) ukl_atomic_poll(REF(JSPACE uint32_t*, (r)))
 
 typedef struct Stage {
     int64_t key_const[8];
@@ -789,6 +792,12 @@ UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t o
     // Its bytes seen by the group, then by every thread before its place is: another group reads them once it finds
     // the place.
     ukl_sg_barrier();
+#if defined(UKL_DISPATCH_INCOHERENT)
+    // Its group's plain writes are not seen by the dispatch's other groups (ukl/backend.h): its length and bytes
+    // written again where they lie, by the coherent stores, which they are (`ukl_stc_*`).
+    for (uint32_t k = lane; k < len + 4u; k += SGW) ukl_stc_u8((UKL_COHERENT uint8_t*)arena_bytes(A), off - 4u + k, (uint64_t)mine[(int32_t)k - 4]);
+    ukl_sg_barrier();
+#endif
     ukl_fence_device();
     uint32_t h = 0x811c9dc5u;
     if (lane == 0) for (uint32_t i = 0; i < len; i++) h = (h ^ (uint32_t)mine[i]) * 0x01000193u;
@@ -803,12 +812,22 @@ UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t o
             if (lane == 0) ukl_atomic_add(&T[1], 1u);
             return arena_value(off, len);
         }
-        // Another group's text: read coherently (`ukl/grid.h`'s rule).
+        // Another group's text: read coherently (`ukl/grid.h`'s rule). Where a plain load of the space, `volatile`, is
+        // answered from a cache its write has not reached (Apple's OpenCL), by the coherent loads (`ukl_ldc_*`): an
+        // equal text was kept twice there.
         UKL_COHERENT const uint8_t* theirs = (UKL_COHERENT const uint8_t*)(arena_bytes(A) + (e - 1u));
+#if defined(UKL_DISPATCH_INCOHERENT)
+        uint32_t elen = ukl_ldc_u32(theirs - 4, 0u);
+#else
         uint32_t elen = (uint32_t)theirs[-4] | ((uint32_t)theirs[-3] << 8) | ((uint32_t)theirs[-2] << 16) | ((uint32_t)theirs[-1] << 24);
+#endif
         if (elen != len) continue;
         bool diff = false;
+#if defined(UKL_DISPATCH_INCOHERENT)
+        for (uint32_t k = lane; k < len; k += SGW) diff = diff || ukl_ldc_u8(theirs, k) != mine[k];
+#else
         for (uint32_t k = lane; k < len; k += SGW) diff = diff || theirs[k] != mine[k];
+#endif
         if (ukl_sg_ballot(diff __UKL_ARGS) == 0u) return arena_value(e - 1u, len);
     }
     if (lane == 0) {
@@ -2235,7 +2254,7 @@ UKL_LARGE void rows_copy_one(Bases JB, JSPACE const uint8_t* S, JSPACE uint8_t* 
 {
     uint32_t n = c->count_slot == NONE ? c->n : ukl_min(totals[c->count_slot], c->n);
     if (t >= n) return;
-    uint32_t at = c->dst_off + ((c->flags & 1u) != 0u ? *REF(JSPACE const uint32_t*, c->off) : 0u) + ((c->flags & 2u) != 0u ? clif_rows_len((JSPACE const uint8_t*)D, c->dst_rows_at) : 0u) + t;
+    uint32_t at = c->dst_off + ((c->flags & 1u) != 0u ? JCOUNT(c->off) : 0u) + ((c->flags & 2u) != 0u ? clif_rows_len((JSPACE const uint8_t*)D, c->dst_rows_at) : 0u) + t;
     uint32_t memo = NONE;
     for (uint32_t k = 0; k < c->ncols && k < 16; k++) {
         uint32_t from = c->src[k];
@@ -3462,7 +3481,7 @@ UKL_LARGE void sum_one(Bases JB, JSPACE const SumP* p, uint32_t t)
     uint32_t at = 0u;
     for (uint32_t i = 0u; i < p->m; i++) {
         *REF(JSPACE uint32_t*, p->part[i].off) = at;
-        at += *REF(JSPACE const uint32_t*, p->part[i].src);
+        at += JCOUNT(p->part[i].src);
     }
     *REF(JSPACE uint32_t*, p->total) = at;
 }
@@ -3479,7 +3498,7 @@ UKL_LARGE void gate_one(Bases JB, JSPACE const GateP* p, UKL_GLOBAL uint32_t* ct
     // Its fields read through `p` (coherent, `JSPACE`), not whole (`clif_struct`): it holds pointers, and a coherent
     // load of a structure holding pointers crashed the M1's Metal compiler (`UKL_WORD_RECORD`, ukl/backend.h).
     JSPACE const GateCheck* c = &p->check[t];
-    uint64_t n = (uint64_t)*REF(JSPACE const uint32_t*, c->count) + ((c->has & 1u) != 0u ? (uint64_t)*REF(JSPACE const uint32_t*, c->plus) : 0u);
+    uint64_t n = (uint64_t)JCOUNT(c->count) + ((c->has & 1u) != 0u ? (uint64_t)JCOUNT(c->plus) : 0u);
     // A room mapped as its rows reach it (`has`' bit 1, `Batch::gate_rooms`): past it the program parks (flag 128),
     // and the host maps more of it and goes on from the phase after the gate.
     if (n > (uint64_t)c->cap) ukl_atomic_or(&ctl[6], (c->has & 2u) != 0u ? 128u : 2u);
@@ -3504,10 +3523,10 @@ UKL_LARGE void round_one(Bases JB, JSPACE const RoundP* p, UKL_GLOBAL uint32_t* 
     bool any = false;
     uint64_t work = 0u;
     for (uint32_t i = 0u; i < p->nops; i++) {
-        if (p->ops[i].op == 4u && *REF(JSPACE const uint32_t*, p->ops[i].from) != 0u) any = true;
-        if (p->ops[i].op == 6u) work += (uint64_t)*REF(JSPACE const uint32_t*, p->ops[i].from);
+        if (p->ops[i].op == 4u && JCOUNT(p->ops[i].from) != 0u) any = true;
+        if (p->ops[i].op == 6u) work += (uint64_t)JCOUNT(p->ops[i].from);
     }
-    uint32_t cur = *REF(JSPACE uint32_t*, p->round);
+    uint32_t cur = JCOUNT(p->round);
     for (uint32_t i = 0u; i < p->nops; i++) {
         // Its fields read through `p` (coherent), not whole (`clif_struct`): it holds pointers (as `gate_one`'s).
         JSPACE uint32_t* to = REF(JSPACE uint32_t*, p->ops[i].to);
@@ -3613,7 +3632,7 @@ UKL_INLINE uint32_t seg_groups(Bases JB, UKL_GLOBAL const Seg* g, uint32_t cap)
 {
     uint32_t per = g->per & ~SEG_EMPTY;
     if (per == 0u) return g->items;
-    uint64_t need = ((uint64_t)*REF(JSPACE const uint32_t*, g->count) + g->plus + per - 1u) / per;
+    uint64_t need = ((uint64_t)JCOUNT(g->count) + g->plus + per - 1u) / per;
     return need < (uint64_t)cap ? (uint32_t)need : cap;
 }
 
@@ -3740,7 +3759,7 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
     if (it.seg != 0u && segs[it.seg - 1u].per != 0u) {
         UKL_GLOBAL const Seg* sg = &segs[it.seg - 1u];
         step = seg_groups(JB, sg, seg_cap(phases[4u * it.phase + 3u])) * JOIN_TG;
-        lim = *REF(JSPACE const uint32_t*, sg->count) + sg->plus;
+        lim = JCOUNT(sg->count) + sg->plus;
     }
     if (kind == PK_SIZE) return l != 0u || size_one(JB, script + x, g, 0u);
     if (kind == PK_SCAN_SUMS || kind == PK_SCAN_TILES) {
@@ -4066,8 +4085,9 @@ UKL_INLINE uint32_t phase_after(UKL_GLOBAL uint32_t* ctl, uint32_t p, uint32_t e
 
 // Phase `next - 1` (0: none) reset (`phase_reset`) and made the one running (`ctl[0]`, `ctl[3]` its `none`); its
 // groups. A phase whose segments' counts start no group (`SEG_EMPTY`) is passed over as run, to the one after it: its
-// count its items', as a phase run whole has it (the host's check of the program's last phase).
-UKL_INLINE uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
+// count its items', as a phase run whole has it (the host's check of the program's last phase). A call on NVIDIA's
+// OpenCL (`UKL_OPENCL_NV_APART`).
+UKL_OPENCL_NV_APART uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
                                 UKL_GLOBAL uint32_t* target, uint32_t next, uint32_t end, uint32_t nphases)
 {
     for (uint32_t k = 0u; k <= nphases && next != 0u; k++) {
@@ -4084,8 +4104,14 @@ UKL_INLINE uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL c
 
 // A finisher runs its next phase itself where that is one group, or a few whose items are each one group's rows
 // (`phase_light`): a dispatch is not worth so little work (decision 0674 step 3). At most `JOIN_INLINE` phases a
-// dispatch, of at most `JOIN_INLINE_GROUPS` groups each.
+// dispatch, of at most `JOIN_INLINE_GROUPS` groups each. The next phase reads what the finished one's groups wrote: run
+// here, it reads them in the same dispatch, which a device whose groups do not see each other's writes there
+// (`UKL_DISPATCH_INCOHERENT`, Apple's OpenCL) cannot. There one phase a dispatch: the next dispatch's.
+#if defined(UKL_DISPATCH_INCOHERENT)
+#define JOIN_INLINE 1u
+#else
 #define JOIN_INLINE 256u
+#endif
 #define JOIN_INLINE_GROUPS 4u
 
 // Whether phase `q`'s groups each run at most one stride of their rows: no segment's groups past its cap
@@ -4096,7 +4122,7 @@ UKL_INLINE bool phase_light(Bases JB, UKL_GLOBAL const uint32_t* phases, UKL_GLO
     for (uint32_t s = 0u; s < ns; s++) {
         UKL_GLOBAL const Seg* g = &segs[s0 + s];
         uint32_t per = g->per & ~SEG_EMPTY;
-        if (per != 0u && ((uint64_t)*REF(JSPACE const uint32_t*, g->count) + g->plus + per - 1u) / per > (uint64_t)cap) return false;
+        if (per != 0u && ((uint64_t)JCOUNT(g->count) + g->plus + per - 1u) / per > (uint64_t)cap) return false;
     }
     return true;
 }

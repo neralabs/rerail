@@ -23,24 +23,24 @@ UKL_INLINE Rr rr_of(CBlk src, uint64_t src_at, CBlk tape, uint64_t tape_at, CBlk
     return r;
 }
 
-// The tape's reads take a 16z cache's first byte (decision 0749 step 3'd): a tape of format 16 alone passes its own,
-// which no read reaches.
+// The tape's reads, each its format's by the view's (`clif_tape_*`: format 16's or 17's, AD-011), take a 16z cache's
+// first byte (decision 0749 step 3'd): a tape read in place passes its own, which no read reaches.
 
 // Node `n`'s entry in the language's table: its kind, its field, whether it is extra (a comment).
-UKL_INLINE uint32_t rr_entry(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->lang, LANG_CODES_AT + 4u * clif_f16_number(r->tape, r->v, r->tape, n)); }
+UKL_INLINE uint32_t rr_entry(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->lang, LANG_CODES_AT + 4u * clif_tape_number(r->tape, r->v, r->tape, n)); }
 UKL_INLINE uint32_t rr_kind(UKL_PRIVATE const Rr* r, uint32_t n) { return rr_entry(r, n) & 0xFFFFu; }
 UKL_INLINE uint32_t rr_field(UKL_PRIVATE const Rr* r, uint32_t n) { return (rr_entry(r, n) & ~LANG_EXTRA) >> LANG_FIELD; }
 UKL_INLINE bool rr_extra(UKL_PRIVATE const Rr* r, uint32_t n) { return (rr_entry(r, n) & LANG_EXTRA) != 0u; }
 
 // Whether node `n` is counted (named, no comment), and whether it is a leaf (no children, no comment).
 UKL_INLINE bool rr_counted(UKL_PRIVATE const Rr* r, uint32_t n) { return !rr_extra(r, n) && rr_kind(r, n) < FIRST_ANONYMOUS; }
-UKL_INLINE bool rr_leaf(UKL_PRIVATE const Rr* r, uint32_t n) { return !rr_extra(r, n) && clif_f16_first_child(r->tape, r->v, r->tape, n) == CLIF_T_NONE; }
+UKL_INLINE bool rr_leaf(UKL_PRIVATE const Rr* r, uint32_t n) { return !rr_extra(r, n) && clif_tape_first_child(r->tape, r->v, r->tape, n) == CLIF_T_NONE; }
 
 // Node `p`'s first child, and the child after `c`; NONE past the last.
-UKL_INLINE uint32_t rr_first(UKL_PRIVATE const Rr* r, uint32_t p) { return clif_f16_first_child(r->tape, r->v, r->tape, p); }
+UKL_INLINE uint32_t rr_first(UKL_PRIVATE const Rr* r, uint32_t p) { return clif_tape_first_child(r->tape, r->v, r->tape, p); }
 UKL_INLINE uint32_t rr_next(UKL_PRIVATE const Rr* r, uint32_t p, uint32_t c) {
-    uint32_t e = clif_f16_end_of(r->tape, r->v, r->tape, c);
-    return e < clif_f16_end_of(r->tape, r->v, r->tape, p) ? e : NONE;
+    uint32_t e = clif_tape_end_of(r->tape, r->v, r->tape, c);
+    return e < clif_tape_end_of(r->tape, r->v, r->tape, p) ? e : NONE;
 }
 #define RR_CHILDREN(r, p, c) for (uint32_t c = rr_first(r, p); c != NONE; c = rr_next(r, p, c))
 
@@ -52,7 +52,7 @@ UKL_INLINE uint32_t rr_child(UKL_PRIVATE const Rr* r, uint32_t p, uint32_t f) {
 
 // Node `n`'s source text.
 UKL_INLINE Text rr_text(UKL_PRIVATE const Rr* r, uint32_t n) {
-    Text x = {r->src, clif_f16_start(r->tape, r->v, r->tape, n), clif_f16_end(r->tape, r->v, r->tape, n), false};
+    Text x = {r->src, clif_tape_start(r->tape, r->v, r->tape, n), clif_tape_end(r->tape, r->v, r->tape, n), false};
     return x;
 }
 

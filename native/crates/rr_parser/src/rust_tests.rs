@@ -63,18 +63,18 @@ type Nodes = Vec<(u32, u64, u64, usize)>;
 /// The parser as Rust's tape of `buf[..n]` (`rerail_rr_aot::parse`, `buf` padded), in format 16 through the lean
 /// parser's sink; or the byte it refused the file at.
 fn aot_tape(buf: &[u8], n: usize) -> Result<crate::Tape, u32> {
-    rerail_rr_aot::parse(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(false, true)).map(|t| crate::written(t.expect("a format 16 tape").tape).expect("format 16"))
+    rerail_rr_aot::parse(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).map(|t| t.expect("a tape").tape)
 }
 
 /// `aot_tape` by tier 2's device form, the one loop (`rerail_rr_aot::parse_loop`): the same tape.
 fn aot_loop_tape(buf: &[u8], n: usize) -> Result<crate::Tape, u32> {
-    rerail_rr_aot::parse_loop(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(false, true)).map(|t| crate::written(t.expect("a format 16 tape").tape).expect("format 16"))
+    rerail_rr_aot::parse_loop(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).map(|t| t.expect("a tape").tape)
 }
 
 /// The tape compiled parser `p` (its tiers as the JIT runs them) writes of `text`, its keys numbered in the `.rerail`
 /// table (as `Compiled::image`), or why it wrote none.
 fn parser_tape(p: &rerail_cpu_stream::native_cpu_stream::Parser, text: &str) -> Result<crate::Tape, String> {
-    crate::written(p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), false)?)
+    p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), rerail_tape_format::Format::from_env())
 }
 
 /// A format 16 tape's nodes, read in place.
@@ -546,4 +546,66 @@ fn rr_aot_against_jit() {
     row("the engine's hand-written reader", best[3]);
     let load = std::process::Command::new("uptime").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
     eprintln!("  load: {load}");
+}
+
+/// The lean parser's tapes of the corpus in 16 and 17p, each file's SHA-256 against `LEAN_GOLDEN`'s (written there
+/// where it is missing), and the lean parse's time (least of 7 rounds) in each: a writer's change keeps every byte.
+#[test]
+#[ignore]
+fn lean_tapes_golden() {
+    use sha2::Digest as _;
+    let files = crate::tests::corpus();
+    let bytes: usize = files.iter().map(String::len).sum();
+    let mut lines = Vec::new();
+    // `LEAN_FORMATS`: the formats written (`16,17p`, the default); a profile's run takes one.
+    let formats = std::env::var("LEAN_FORMATS").unwrap_or_else(|_| "16,17p".into());
+    for name in formats.split(',') {
+        let format = rerail_tape_format::Format::parse(name).expect("a format");
+        let tape = |f: &str| rerail_rr_syntax::lean::tape_into(f, &mut rerail_rr_syntax::lean::Sink16::new(format, true)).expect("a tape").tape;
+        for f in &files {
+            // The parse's digest of the source (`SourceHash`, taken by its lexer): its SHA-256.
+            let done = rerail_rr_syntax::lean::tape_into(f, &mut rerail_rr_syntax::lean::Sink16::new(format, true)).expect("a tape");
+            let s = sha2::Sha256::digest(f.as_bytes());
+            assert_eq!(done.digest.and_then(|d| d.of_source(f.as_bytes())).as_ref().map(|d| &d[..]), Some(&s[..]), "the parse's digest");
+            let t = sha2::Sha256::digest(done.tape.as_bytes());
+            lines.push(format!("{name} {s:x} {t:x}"));
+        }
+        let mut least = std::time::Duration::MAX;
+        for _ in 0..7 {
+            let at = std::time::Instant::now();
+            for f in &files {
+                std::hint::black_box(tape(f));
+            }
+            least = least.min(at.elapsed());
+        }
+        eprintln!("lean {name}: {} files, {bytes} bytes, {least:?}, {:.2} ns/byte", files.len(), least.as_nanos() as f64 / bytes as f64);
+    }
+    lines.sort();
+    lines.dedup();
+    for name in ["16", "17p"] {
+        let mut h = sha2::Sha256::new();
+        lines.iter().filter(|l| l.split(' ').next() == Some(name)).for_each(|l| h.update(l.as_bytes()));
+        eprintln!("tapes {name}: {:x}", h.finalize());
+    }
+    let Ok(path) = std::env::var("LEAN_GOLDEN") else { return };
+    match std::fs::read_to_string(&path) {
+        Ok(want) => {
+            let want: std::collections::HashMap<(&str, &str), &str> = want.lines().map(|l| {
+                let p: Vec<&str> = l.split(' ').collect();
+                ((p[0], p[1]), p[2])
+            }).collect();
+            let (mut same, mut differ) = (0, Vec::new());
+            for l in &lines {
+                let p: Vec<&str> = l.split(' ').collect();
+                match want.get(&(p[0], p[1])) {
+                    Some(&t) if t == p[2] => same += 1,
+                    Some(_) => differ.push(l.clone()),
+                    None => {}
+                }
+            }
+            eprintln!("golden: {same} the same, {} differ", differ.len());
+            assert!(differ.is_empty(), "tapes differ: {:?}", &differ[..differ.len().min(5)]);
+        }
+        Err(_) => std::fs::write(&path, lines.join("\n")).expect("writes the golden"),
+    }
 }

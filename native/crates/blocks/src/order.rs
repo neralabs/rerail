@@ -292,7 +292,7 @@ mod tests {
             }
         }
     }
-    /// A span longer than `PRINTS_READ` (an order whose lead holds one value for most of its rows) is bisected, not
+    /// A span longer than `PRINTED_SPAN_MOST` (an order whose lead holds one value for most of its rows) is bisected, not
     /// read print by print, and finds what a scan finds: each key's span, present or absent, printed on both columns.
     #[test]
     fn a_long_span_is_bisected_to_a_scans_span() {
@@ -300,7 +300,7 @@ mod tests {
         let mut rows: Vec<[i64; 2]> = (0..18_000i64).map(|j| [1, j / 3]).collect();
         rows.push([2, 0]);
         let n = rows.len();
-        assert!(n > PRINTS_READ);
+        assert!(n > PRINTED_SPAN_MOST);
         let fences: Vec<i64> = rows.iter().step_by(FENCE).map(|r| r[0]).collect();
         let both: Vec<u8> = rows.iter().map(|r| print_vals(r.iter().copied())).collect();
         let held = &rows;

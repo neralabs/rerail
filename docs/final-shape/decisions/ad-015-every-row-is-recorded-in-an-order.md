@@ -196,6 +196,12 @@ unplanned path, `Arrives::none`, and `members`.
   order of their columns; statistics and leads read its groups of one column's value (`Index::groups_on`). Findings
   identical, no row out of its plan's order (release single-threaded; a debug build). The inputs' orders built at
   first probe (`Csr`) are not yet the producer's.
+- **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
+  rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
+  any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first
+  part's order. Each start is now noted at its first held row, and the held rows are offered a run at a time
+  (`HeadState::settle`). Found by the document rules' test programs (`rr_probe_*_rr_dk`: a scan of `dc_key`, a row
+  a run, making node texts).
 
 ## Tests
 
@@ -208,3 +214,5 @@ unplanned path, `Arrives::none`, and `members`.
 - `block_index_tests::a_probe_skips_the_dead_rows_of_the_blocks_index`: a held relation's index on its first column is
   its recorded order.
 - Every walk and class run in a debug build checks each head row against its planned run's order.
+- `order_at_close_tests::a_made_heads_held_rows_start_their_planned_runs_in_place`: a class making a text over an
+  input in five runs writes five planned runs, its rows in order and recorded so.

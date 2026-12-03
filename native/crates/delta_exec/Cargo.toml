@@ -34,5 +34,10 @@ rerail-delta-exec = { path = ".", features = ["test-hooks"] }
 # The file layer's tests narrow the observer's racy window (`RERAIL_RACY_MS`), as the engine's do.
 rerail-context = { path = "../context", features = ["test-hooks"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dev-dependencies]
+# A replica's buffer in the executor's tests of launches on a device's domain (`region::Mirror::device_buffer`): the
+# device layer's type, which the blocks' table binds (decision 0749). The library itself names no device.
+rerail-device = { path = "../../../gpu/device" }
+
 # The device side (its kernels, the device table read by one, UKL versions checked on a device) is
 # rerail-delta-device's, above this crate.

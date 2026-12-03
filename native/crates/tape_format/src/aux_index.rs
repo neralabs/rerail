@@ -368,6 +368,9 @@ fn head(w: [u32; 4]) -> Vec<u8> {
 /// the root). From the last every-K-th named sibling at or before it, the tape's siblings stepped to it, at most K - 1
 /// named ones and the tokens between. `ukl_aux_place` is the same in UKL.
 pub fn place<T: Tape + ?Sized>(t: &T, aux: &AuxIndex, node: u32) -> u32 {
+    if let Some(p) = t.held_place(node as usize) {
+        return p;
+    }
     let Some(p) = t.parent(node as usize) else { return 0 };
     let (k, from) = match aux.eighth_at_or_before(p as u32, node) {
         (_, NONE) => (0, p as u32 + 1),
@@ -675,7 +678,7 @@ mod tests {
         let number: Vec<u32> = crate::f16::numbers(&lang, &d.table).unwrap();
         for z in [false, true] {
             let mut w = crate::f16::write_from_present(&lang, &d, &number, &d.source, crate::newlines::Terminators::Lf, 0, z).unwrap();
-            let (tape, presence) = (match &w { Written::F16(t) => t.as_bytes().to_vec(), Written::F16Z(t) => t.as_bytes().to_vec() }, w.presence_bytes().unwrap().to_vec());
+            let (tape, presence) = (match &w { Written::F16(t) => t.as_bytes().to_vec(), Written::F16Z(t) => t.as_bytes().to_vec(), Written::F17(_) => unreachable!("17 was not asked for") }, w.presence_bytes().unwrap().to_vec());
             assert!(w.aux_bytes().is_none());
             let aux = build(&d, &d.source, 7, &sample::codes(), Sections::ALL).unwrap();
             w.lay_aux(&aux).unwrap();

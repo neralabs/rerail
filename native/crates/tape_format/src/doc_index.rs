@@ -101,6 +101,13 @@ impl<'a> DocIndex<'a> {
         self.aux.term_of_text(text, source) != NONE || memchr::memmem::find(source, text).is_some()
     }
 
+    /// The leaves whose text is `text`, in preorder: its term (the vocabulary's hash, then the text compared in
+    /// `source`) and the leaves of that term (NAMES, a byte a leaf). None where no leaf has it.
+    pub fn leaves_with_text(&self, text: &[u8], source: &[u8]) -> impl Iterator<Item = u32> + '_ {
+        let t = self.aux.term_of_text(text, source);
+        (t != NONE).then(|| self.aux.nodes_with_term(t)).into_iter().flatten()
+    }
+
     // Terms.
 
     /// The document's distinct leaf texts: a term is below this.

@@ -539,6 +539,62 @@ at(p, s, \"open\") :- call_open(c), node(d, c, _, s, _), doc(d, p, _).
     let _ = std::fs::remove_dir_all(&rule_dir);
 }
 
+/// A stage's held relations a guest's rows reach are decided by the rows of every entry, a memo hit's too (decision
+/// 0734). Run again with an output added above the stage, every file's entry of the stage is a hit, `pkg/model.py`'s
+/// among them, whose quoted return annotation `-> "Node"` is read as its code, and the program evaluates every file,
+/// taking the stage's rows. The hit's entry is not decoded in the stage's run, and its `ann_tree` rows name the
+/// annotation's nodes, which the program's chunk, admitting no value, never made: were they held, the program's chunk
+/// would refuse them. The entry noted them (`memo::GUESTS`), so the stage drops them as the cold run's did.
+#[test]
+fn a_hit_s_guest_rows_are_not_held_for_the_program() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("guesthit");
+    let pkg = dir.join("ws/pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("__init__.py"), "").unwrap();
+    std::fs::write(pkg.join("model.py"), "class Node:\n    def label(self) -> str:\n        return \"n\"\n\n\ndef make() -> \"Node\":\n    return Node()\n").unwrap();
+    std::fs::write(pkg.join("use.py"), "from pkg.model import make\n\n\ndef walk() -> str:\n    return make().label()\n").unwrap();
+    let rule = "
+#include \"python/calls.rerail\"
+.decl at(p: symbol, s: number, what: symbol)
+at(p, s, \"target\") :- call_target(c, _), node(d, c, _, s, _), doc(d, p, _).
+at(p, s, \"open\") :- call_open(c), node(d, c, _, s, _), doc(d, p, _).
+.output at
+";
+    let ws = dir.join("ws");
+    // A run of `rule` over the store `store`, its rows: each call's line and whether it has its target.
+    let run = |rule: &str, store: &str| -> (corpus::Report, BTreeSet<(String, String, u64)>) {
+        let path = dir.join("rule.rerail");
+        std::fs::write(&path, rule).unwrap();
+        let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&path).unwrap()).unwrap();
+        corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join(store)));
+        let out = dir.join(format!("out-{store}"));
+        let report = corpus::run_with_options(&[&text], &ws, None, &out, "program", Binding::Cpu, 1 << 18, &corpus::Typing::default(), &serde_json::json!({})).unwrap();
+        let rows = Outputs::open(&out)
+            .unwrap()
+            .rows("at")
+            .into_iter()
+            .map(|r| {
+                let p = r.get(0).text().unwrap().to_owned();
+                let src = std::fs::read_to_string(ws.join(&p)).unwrap();
+                (p, r.get(2).text().unwrap().to_owned(), line(&src, r.get(1).int().unwrap() as usize))
+            })
+            .collect();
+        (report, rows)
+    };
+    let (first, cold) = run(rule, "store");
+    assert!(cold.contains(&("pkg/use.py".to_owned(), "target".to_owned(), 5)), "make().label() through the quoted annotation: {cold:?}");
+    let more = format!("{rule}.decl trees(p: symbol)\ntrees(p) :- ann_tree(_, s), docof(s, d), doc(d, p, _).\n.output trees\n");
+    let (again, got) = run(&more, "store");
+    let shared = |r: &corpus::Report| r.stage_shared + r.phase_runs.iter().map(|p| p.report.stage_shared).sum::<usize>();
+    assert!(shared(&first) > 0, "the program takes the stage's rows");
+    assert_eq!(shared(&again), shared(&first), "the stage's hits hold what its evaluated files held");
+    assert_eq!(got, cold, "the second program's rows");
+    let trees = output::shown(&dir.join("out-store"), "trees").unwrap_or_default();
+    assert_eq!(trees, vec![vec!["pkg/model.py".to_owned()]], "the annotation's tree, its file's");
+    corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn imports_resolve_into_a_library_and_load_its_stubs() {
     // fixtures/python/typing/world_load: ws/main.py imports os.path, json and collections; ws/rerail.env says `lib =

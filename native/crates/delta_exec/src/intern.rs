@@ -101,7 +101,7 @@ pub(crate) fn launch(dir: &mut Directory, atoms: Atoms, src: Placed, tape: Place
     let view = {
         let l = dir.read("intern's tape", &[tape.block])?;
         let bytes = &l.block(0)[tape.at..tape.at + tape.len];
-        let v = rerail_rr_syntax::tape_format::f16::placement(bytes)?.view(rerail_rr_syntax::tape::lang(), 0)?;
+        let v = rerail_rr_syntax::tape_format::f16::view_in_place(bytes, rerail_rr_syntax::tape::lang())?;
         // SAFETY: a view is `VIEW_WORDS` u32s (`TapeView`, `repr(C)`), its size checked by the transmute.
         unsafe { core::mem::transmute::<rerail_rr_syntax::tape_format::reads::TapeView, [u32; twin::VIEW_WORDS]>(v) }
     };

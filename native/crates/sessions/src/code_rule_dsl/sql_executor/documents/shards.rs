@@ -66,6 +66,88 @@ impl Stats {
 pub(super) struct Part {
     source: Arc<dyn Source>,
     stats: Stats,
+    at: Locate,
+}
+impl Part {
+    fn new(key: u32, source: Arc<dyn Source>, cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>) -> Self {
+        Self { stats: Stats::of(source.as_ref()), at: Locate::new(key, source.as_ref(), cells), source }
+    }
+    #[inline]
+    fn out(&self, v: i64) -> i64 {
+        self.at.out(v)
+    }
+    #[inline]
+    fn cell(&self, v: i64) -> i64 {
+        self.at.cell(v)
+    }
+    #[allow(clippy::type_complexity)]
+    fn bounds(&self, k: u32, lo: Option<(i64, bool)>, hi: Option<(i64, bool)>) -> Option<(Option<(i64, bool)>, Option<(i64, bool)>)> {
+        self.at.bounds(k, lo, hi)
+    }
+}
+/// How a document's rows' nodes leave its part, and come back: its batch's cells are its own (decision 0724 §9), so a
+/// node leaves located, its document's key above its tape position, and a located node is read back as its cell.
+#[derive(Clone)]
+pub(super) struct Locate {
+    /// Its batch's cells (`Source::cells`).
+    cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
+    /// Its document's key above 0 and its nodes' cells `[first, past)` (`Cells::range`): a cell of its own document
+    /// is located with no search of the batch's directory, a guest's through `cells`.
+    own: Option<(i64, i64, i64)>,
+}
+impl Locate {
+    /// Document `key`'s, of `source`'s cells or else `cells`.
+    pub(super) fn new(key: u32, source: &dyn Source, cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>) -> Self {
+        let cells = source.cells().or(cells);
+        let own = cells.as_ref().and_then(|c| c.range(i64::from(key))).map(|[first, past]| (rerail_blocks::located::Located::new(key, 0).0, first, past));
+        Self { cells, own }
+    }
+    /// Node `v` as it leaves the part: located.
+    #[inline]
+    fn out(&self, v: i64) -> i64 {
+        match self.own {
+            Some((high, first, past)) if (first..past).contains(&v) => high | (v - first),
+            _ => self.cells.as_ref().map_or(v, |cells| cells.located(v)),
+        }
+    }
+    /// A located node `v` as the part's rows hold it: its cell (`out`'s inverse); any other value as it is.
+    #[inline]
+    fn cell(&self, v: i64) -> i64 {
+        match self.own {
+            Some((high, first, past)) if v >> 32 == high >> 32 && first + (v & 0xffff_ffff) < past => first + (v & 0xffff_ffff),
+            _ => self.cells.as_ref().map_or(v, |cells| cells.cell_of(v)),
+        }
+    }
+    /// `source`'s rows as they leave the part, the columns in `nodes` (a bit a column, `node_columns`) located.
+    pub(super) fn rows_out(&self, source: &dyn Source, nodes: u64) -> BTreeSet<Vector<i64>> {
+        let width = source.columns().len();
+        (0..source.len())
+            .map(|r| (0..width).map(|c| if c < 64 && nodes >> c & 1 != 0 { self.out(source.value(r, c)) } else { source.value(r, c) }).collect())
+            .collect()
+    }
+    /// Range bounds `lo`, `hi` of a node column as the part's cells, its document's key `k`: `None` where no node of
+    /// it is in the range. A located bound of an earlier document (a later one's for `hi`) leaves its side open.
+    #[allow(clippy::type_complexity)]
+    fn bounds(&self, k: u32, lo: Option<(i64, bool)>, hi: Option<(i64, bool)>) -> Option<(Option<(i64, bool)>, Option<(i64, bool)>)> {
+        if self.cells.is_none() {
+            // Rows of no batch's cells: their nodes are as they leave.
+            return Some((lo, hi));
+        }
+        let own = |b: Option<(i64, bool)>, low: bool| -> Option<Option<(i64, bool)>> {
+            let Some((v, inclusive)) = b else { return Some(None) };
+            let cell = self.cell(v);
+            if !rerail_blocks::located::is_located(cell) {
+                return Some(Some((cell, inclusive)));
+            }
+            match rerail_blocks::located::Located::key_wide(cell).cmp(&i64::from(k)) {
+                std::cmp::Ordering::Less => low.then_some(None),
+                std::cmp::Ordering::Greater => (!low).then_some(None),
+                // Past its document's cells.
+                std::cmp::Ordering::Equal => (!low).then_some(None),
+            }
+        };
+        Some((own(lo, true)?, own(hi, false)?))
+    }
 }
 impl Measure<u32> for Part {
     type Summary = Stats;
@@ -127,22 +209,43 @@ fn domains(name: &str) -> (&'static [usize], &'static [usize]) {
         _ => (&[], &[]),
     }
 }
+/// Whether column `c` (`column`) of a native relation holds nodes: located as its rows leave their files' batches
+/// (decision 0724 §9), and a family's lookup on it probes the one shard its value names. The producers' schemas above,
+/// and every column a base relation declares a node.
+pub fn located_column(name: &str, c: usize, column: &str) -> bool {
+    domains(name).0.contains(&c) || rerail_rr::code_rule_dsl::logic::rr::place_type::base_node_column(name, c, column)
+}
+/// Relation `name`'s columns that hold nodes, a bit a column: its place columns (`located_column`, the one definition)
+/// and the columns its batch makes nodes of the row's document (`syntax::source_node_columns`). A node leaves its part
+/// located (`Locate::out`).
+pub fn node_columns(name: &str, source: &dyn Source) -> u64 {
+    let made = crate::code_rule_dsl::facts::vtab::syntax::source_node_columns(name, source);
+    let placed = source.columns().iter().enumerate().filter(|(c, column)| located_column(name, *c, column)).map(|(c, _)| c).collect::<Vec<_>>();
+    placed.iter().chain(&made).filter(|&&c| c < 64).fold(0, |bits, &c| bits | 1 << c)
+}
 pub(super) struct Family {
     root: Link<u32, Arc<Part>>,
     empty: Arc<dyn Source>,
     columns: Vec<String>,
     doc: Option<usize>,
-    locations: &'static [usize],
+    name: Arc<str>,
+    /// Its node columns (`node_columns`): its template's and each part's (a batch of no documents names fewer).
+    nodes: u64,
+    locations: Vec<usize>,
     documents: &'static [usize],
     scan: OnceLock<Vec<Scan>>,
     probes: parking_lot::Mutex<Probes>,
 }
 impl Family {
     pub fn empty(name: &str, source: Arc<dyn Source>) -> Self {
-        let (locations, documents) = domains(name);
+        let columns = source.columns();
+        let locations = columns.iter().enumerate().filter(|(c, column)| located_column(name, *c, column)).map(|(c, _)| c).collect();
+        let documents = domains(name).1;
         Self {
-            columns: source.columns(),
+            columns,
             doc: source.doc_column(),
+            nodes: node_columns(name, source.as_ref()),
+            name: name.into(),
             locations,
             documents,
             empty: source,
@@ -154,21 +257,24 @@ impl Family {
             }),
         }
     }
+    /// Its node columns (`node_columns`), a bit a column.
+    pub fn nodes(&self) -> u64 {
+        self.nodes
+    }
     pub fn changed(
         &self,
-        changes: &[(u32, Option<Arc<dyn Source>>)],
+        changes: &[(u32, Option<(Arc<dyn Source>, Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>)>)],
         work: &mut usize,
     ) -> Option<Self> {
         let mut root = self.root.clone();
+        let mut nodes = self.nodes;
         for (key, source) in changes {
+            if let Some((source, _)) = source {
+                nodes |= node_columns(&self.name, source.as_ref());
+            }
             let part = source
                 .as_ref()
-                .map(|source| {
-                    Arc::new(Part {
-                        stats: Stats::of(source.as_ref()),
-                        source: source.clone(),
-                    })
-                })
+                .map(|(source, cells)| Arc::new(Part::new(*key, source.clone(), cells.clone())))
                 .filter(|p| p.stats.lazy != 0 || p.stats.rows != 0);
             if part.is_some() || Tree::get(&root, key).is_some() {
                 root = Tree::set(&root, *key, part, work)
@@ -187,7 +293,9 @@ impl Family {
             empty: self.empty.clone(),
             columns: self.columns.clone(),
             doc: self.doc,
-            locations: self.locations,
+            name: self.name.clone(),
+            nodes,
+            locations: self.locations.clone(),
             documents: self.documents,
             scan: OnceLock::new(),
             probes: parking_lot::Mutex::new(Probes {
@@ -198,6 +306,10 @@ impl Family {
     }
     fn stats(&self) -> Option<&Stats> {
         self.root.as_ref().map(|n| &n.summary)
+    }
+    #[inline]
+    fn is_node(&self, c: usize) -> bool {
+        c < 64 && self.nodes >> c & 1 != 0
     }
     fn lazy(&self) -> bool {
         self.stats().is_some_and(|s| s.lazy > 0)
@@ -270,14 +382,14 @@ impl Family {
         }
         None
     }
-    fn collect(&self, probe: impl Fn(&dyn Source) -> Option<rerail_blocks::vector::Vector<usize>>) -> Option<rerail_blocks::vector::Vector<usize>> {
+    fn collect(&self, probe: impl Fn(&Part) -> Option<rerail_blocks::vector::Vector<usize>>) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.collect_in(0, u32::MAX, probe)
     }
     fn collect_in(
         &self,
         lo: u32,
         hi: u32,
-        probe: impl Fn(&dyn Source) -> Option<rerail_blocks::vector::Vector<usize>>,
+        probe: impl Fn(&Part) -> Option<rerail_blocks::vector::Vector<usize>>,
     ) -> Option<rerail_blocks::vector::Vector<usize>> {
         let mut rows = rerail_blocks::vector![];
         let mut indexed = true;
@@ -286,7 +398,7 @@ impl Family {
             0,
             lo,
             hi,
-            &mut |key, p, base| match probe(p.source.as_ref()) {
+            &mut |key, p, base| match probe(p) {
                 Some(found) => rows.extend(found.into_iter().map(|r| self.probe(key, p, base, r))),
                 None => indexed = false,
             },
@@ -358,6 +470,7 @@ impl Source for Family {
                 let encoded = if location { rerail_blocks::located::Located::key_wide(v) } else { v };
                 if let Ok(key) = u32::try_from(encoded)
                     && let Some((p, base)) = self.get(key) {
+                        let v = if location { p.cell(v) } else { v };
                         rows.extend(
                             p.source
                                 .lookup(c, &[v])?
@@ -367,8 +480,14 @@ impl Source for Family {
                     }
             }
             Some(rows)
+        } else if self.is_node(c) {
+            // A node column no document routes (a guest's node may be in its host's part): each part's own cells.
+            self.collect(|p| {
+                let cells: Vec<i64> = values.iter().map(|&v| p.cell(v)).collect(); // copy: not block data (a probe's keys)
+                p.source.lookup(c, &cells)
+            })
         } else {
-            self.collect(|s| s.lookup(c, values))
+            self.collect(|p| p.source.lookup(c, values))
         }
     }
     fn lookup_in(&self, c: usize, values: &[i64], doc: i64) -> Option<rerail_blocks::vector::Vector<usize>> {
@@ -377,6 +496,13 @@ impl Source for Family {
         };
         let Some((p, base)) = self.get(key) else {
             return Some(rerail_blocks::vector![]);
+        };
+        let cells: Vec<i64>;
+        let values = if self.is_node(c) {
+            cells = values.iter().map(|&v| p.cell(v)).collect(); // copy: not block data (a probe's keys)
+            &cells[..]
+        } else {
+            values
         };
         Some(
             p.source
@@ -394,32 +520,48 @@ impl Source for Family {
     ) -> Option<rerail_blocks::vector::Vector<usize>> {
         let location = self.locations.contains(&c);
         let document = self.documents.contains(&c) || self.doc == Some(c);
+        let (mut lower, mut upper) = (0, i64::from(u32::MAX));
         if (location || document)
             && lo.is_some_and(|(v, _)| v >= 0)
             && hi.is_none_or(|(v, _)| v >= 0)
         {
             let key = |v: i64| if location { rerail_blocks::located::Located::key_wide(v) } else { v };
-            let lower = key(lo.unwrap().0);
+            lower = key(lo.unwrap().0);
             if lower > i64::from(u32::MAX) {
                 return Some(rerail_blocks::vector![]);
             }
-            let upper = hi
-                .map_or(i64::from(u32::MAX), |(v, _)| key(v))
-                .min(i64::from(u32::MAX));
-            return self.collect_in(lower as u32, upper as u32, |s| s.range_lookup(c, lo, hi));
+            upper = hi.map_or(upper, |(v, _)| key(v)).min(upper);
+            if !location {
+                return self.collect_in(lower as u32, upper as u32, |p| p.source.range_lookup(c, lo, hi));
+            }
         }
-        self.collect(|s| s.range_lookup(c, lo, hi))
+        if !self.is_node(c) {
+            return self.collect(|p| p.source.range_lookup(c, lo, hi));
+        }
+        // A part's bounds are its own cells (`Part::bounds`), its parts past the range's none.
+        let mut rows = rerail_blocks::vector![];
+        let mut indexed = true;
+        Self::visit(&self.root, 0, lower as u32, upper as u32, &mut |k, p, base| {
+            let Some((lo, hi)) = p.bounds(k, lo, hi) else { return };
+            match p.source.range_lookup(c, lo, hi) {
+                Some(found) => rows.extend(found.into_iter().map(|r| self.probe(k, p, base, r))),
+                None => indexed = false,
+            }
+        });
+        indexed.then_some(rows)
     }
     fn value(&self, r: usize, c: usize) -> i64 {
+        let located = self.is_node(c);
+        let out = |part: &Part, v: i64| if located { part.out(v) } else { v };
         if self.lazy() {
             if r & PROBE != 0 {
                 let p = self.probes.lock();
                 let (part, row) = &p.rows[r & !PROBE];
-                return part.source.value(*row, c);
+                return out(part, part.source.value(*row, c));
             }
             let scan = self.scan();
             let i = scan.partition_point(|s| s.end <= r);
-            return scan[i].part.source.value(r - scan[i].start, c);
+            return out(&scan[i].part, scan[i].part.source.value(r - scan[i].start, c));
         }
         let mut node = self.root.as_deref().expect("row in nonempty family");
         let mut r = r;
@@ -428,7 +570,7 @@ impl Source for Family {
             if r < left {
                 node = node.left.as_deref().unwrap()
             } else if r < left + node.value.stats.rows {
-                return node.value.source.value(r - left, c);
+                return out(&node.value, node.value.source.value(r - left, c));
             } else {
                 r -= left + node.value.stats.rows;
                 node = node.right.as_deref().unwrap()
@@ -447,6 +589,9 @@ pub mod tests {
         probes: Arc<AtomicUsize>,
     }
     impl Source for Counted {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::one(1, rerail_blocks::order::Order::every(self.row.len()))
+        }
         fn columns(&self) -> Vec<String> {
             (0..self.row.len()).map(|i| format!("c{i}")).collect()
         }
@@ -520,7 +665,7 @@ pub mod tests {
                     }) as Arc<dyn Source>
                 };
                 let family = Family::empty(name, make(0));
-                let updates = (1..=count).map(|d| (d, Some(make(d)))).collect::<Vec<_>>();
+                let updates = (1..=count).map(|d| (d, Some((make(d), None)))).collect::<Vec<_>>();
                 let family = family.changed(&updates, &mut 0).unwrap();
                 for &c in &locations {
                     assert_eq!(

@@ -384,119 +384,151 @@ UKL_COLD uint32_t clif_view_value(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GL
 #define CLIF_F(name) clif_f16z_##name
 #define CLIF_V(name) clif_f16z_##name
 #include <ukl/body/view_reads.h>
+#define CLIF_F(name) clif_f17_##name
+#define CLIF_V(name) clif_f17_##name
+#include <ukl/body/view_reads.h>
 UKL_COLD uint64_t clif_view_node(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_node(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_node(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_node(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_child(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_child(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_child(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_child(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_field(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_field(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_field(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_field(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_INLINE uint64_t clif_view_core(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_core(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_core(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_core(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_INLINE uint64_t clif_view_line(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_line(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_line(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_line(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_loc_line(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_loc_line(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_loc_line(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_loc_line(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_loc_end(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_loc_end(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_loc_end(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_loc_end(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_loc_col(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_loc_col(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_loc_col(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_loc_col(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_loc_docof(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_loc_docof(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_loc_docof(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_loc_docof(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint32_t clif_view_child_first(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_child_first(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_child_first(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_child_first(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_child_next(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_child_next(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_child_next(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_child_next(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_up(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_up(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_up(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_up(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_field_first(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_field_first(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_field_first(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_field_first(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_field_next(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_field_next(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_field_next(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_field_next(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_end(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_end(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_end(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_end(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_unit_root(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_unit_root(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_unit_root(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_unit_root(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_unit_wrapped(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_unit_wrapped(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_unit_wrapped(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_unit_wrapped(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_unit_step(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_unit_step(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_unit_step(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_unit_step(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint64_t clif_view_tape(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_tape(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_tape(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_tape(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_depth(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_depth(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_depth(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_depth(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_INLINE uint64_t clif_view_order(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_order(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_order(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_order(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_op(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_op(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_op(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_op(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_text_span(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_text_span(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_text_span(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_text_span(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_INLINE uint64_t clif_view_visit(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_visit(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_visit(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_visit(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_text(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_text(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_text(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_text(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_unit(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_unit(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_unit(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_unit(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }
 UKL_COLD uint64_t clif_view_label(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint64_t,tt,v,zc,clif_f16z_view_label(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_label(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_label(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_kind_flags(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_kind_flags(t,a0,tt,v,zc,ll,la,cd,a6))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_kind_flags(t,a0,tt,v,zc,ll,la,cd,a6);
  return clif_f16_view_kind_flags(t,a0,tt,v,zc,ll,la,cd,a6);
 }
 UKL_COLD uint32_t clif_view_op_at(UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a6,uint32_t a7){
  if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ(uint32_t,tt,v,zc,clif_f16z_view_op_at(t,a0,tt,v,zc,ll,la,cd,a6,a7))
+ if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return clif_f17_view_op_at(t,a0,tt,v,zc,ll,la,cd,a6,a7);
  return clif_f16_view_op_at(t,a0,tt,v,zc,ll,la,cd,a6,a7);
 }

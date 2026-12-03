@@ -49,19 +49,19 @@ pub unsafe fn k0_pass_scan_w16(argv: *const *const u8, l: &Launch) {
 	let x28: u32 = (*argv.add(28) as *const u32).read_unaligned();
 	let mut tg = [0u64; 546];
 	let arg29: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t1898: bool = !arg27.is_null();
-	if t1898 {
-		let mut t1899: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t1899 {
-			t1899 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t2107: bool = !arg27.is_null();
+	if t2107 {
+		let mut t2108: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t2108 {
+			t2108 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t1900: bool = t1899;
-		if !t1900 {
-			t1900 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t2109: bool = t2108;
+		if !t2109 {
+			t2109 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t1898 = t1900;
+		t2107 = t2109;
 	}
-	if t1898 {
+	if t2107 {
 		return;
 	}
 	{
@@ -69,7 +69,7 @@ pub unsafe fn k0_pass_scan_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i97cd883bc2293ddd(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, arg29, arg29.wrapping_add(272), l.group[0], lid0, l.block[0]);
+			ife59a74bca71e14a(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, arg29, arg29.wrapping_add(272), l.group[0], lid0, l.block[0]);
 		}
 	}
 }

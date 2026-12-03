@@ -39,7 +39,7 @@ pub const RELATION_COLUMNS: &[(&str, &[usize])] = &[
     ("nullary", &[1]),
     ("qualifier", &[1]),
     ("tape_column", &[1]),
-    ("doc_column", &[1]),
+    ("column_type", &[1]),
     ("demand", &[2]),
 ];
 

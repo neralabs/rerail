@@ -73,6 +73,13 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     // Not keyed: the cone of requests (a request and what it reads, asked in the cross-file part's fixpoint, decision
     // 0065 §2a: it reads no base relation), a callable (a route, answered where its ask is), and a reach and what it
     // reads (a native closure, `demand::ReachForm`, of one shape).
+    // The rules by their heads, once: asked per relation (`view` per rule, in every round), every rule was scanned for
+    // each, and the pass was a quarter of a prepared program's passes.
+    let mut by_head: std::collections::HashMap<&str, Vec<crate::code_rule_dsl::logic::program_image::RuleRef<'_>>> = std::collections::HashMap::new();
+    for r in v.rules() {
+        by_head.entry(v.rel_name(r.head().rel())).or_default().push(r);
+    }
+    let rules_of = |rel: &str| by_head.get(rel).map_or(&[][..], Vec::as_slice);
     let mut held: BTreeSet<String> = crate::code_rule_dsl::logic::rr::WORLD.iter().map(|&(_, q)| q.to_owned()).collect();
     held.extend(f.answers().iter().map(|&(q, _)| v.rel_name(q).to_owned()));
     // The engine's requests (`rr_value_req`, `rr_dir_req`, under a program's prefix too): read by their names.
@@ -85,7 +92,7 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     held.extend(reaches.iter().cloned());
     let mut todo: Vec<String> = held.iter().cloned().collect();
     while let Some(x) = todo.pop() {
-        for r in v.rules().filter(|r| v.rel_name(r.head().rel()) == x) {
+        for r in rules_of(&x) {
             for a in r.reads() {
                 let y = v.rel_name(a.rel());
                 if f.derives(y) && !held.contains(y) {
@@ -99,10 +106,10 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     // document's already, and it is held in place (decisions 0329, 0353), not made a relation of each document.
     let view = |h: &str| {
         let holds_place = f.declared(h) && f.types(h).iter().any(|t| is_place(t));
-        let mut rules = v.rules().filter(|r| v.rel_name(r.head().rel()) == h).peekable();
+        let rules = rules_of(h);
         holds_place
-            && rules.peek().is_some()
-            && rules.all(|r| {
+            && !rules.is_empty()
+            && rules.iter().all(|r| {
                 let body: Vec<_> = r.body().collect();
                 matches!(body.as_slice(), [l] if matches!(l.view(), L::Atom(a) if !a.neg() && document_facts(f, v.rel_name(a.rel())) && a.args().all(|t| matches!(t, TermRef::Var(_) | TermRef::Wild))))
             })
@@ -112,26 +119,34 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     // over every document would put `doc` in the cross part.
     let staged = |x: &str| f.qualified(x, crate::code_rule_dsl::typing::file_local::STAGED);
     let routed: BTreeSet<&str> = v.rules().filter(|r| r.reads().any(|a| staged(v.rel_name(a.rel())))).map(|r| v.rel_name(r.head().rel())).collect();
-    let per_file = |r: &str| per_file(r) && !held.contains(r) && !view(r) && !routed.contains(r);
+    // Each head that may be keyed, decided once; then the least set, by a worklist over the readers: a head is keyed
+    // once one of its rules reads a document's facts or a keyed relation.
+    let eligible: BTreeSet<&str> = by_head.keys().copied().filter(|h| per_file(h) && !held.contains(*h) && !view(h) && !routed.contains(h)).collect();
+    let mut readers: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
     let mut out: BTreeSet<String> = BTreeSet::new();
-    loop {
-        let before = out.len();
-        for r in v.rules() {
-            let h = v.rel_name(r.head().rel());
-            if out.contains(h) || !per_file(h) {
-                continue;
-            }
-            if r.reads().any(|a| {
+    let mut todo: Vec<&str> = Vec::new();
+    for &h in &eligible {
+        for r in rules_of(h) {
+            for a in r.reads() {
                 let x = v.rel_name(a.rel());
-                out.contains(x) || document_facts(f, x)
-            }) {
-                out.insert(h.to_owned());
+                if document_facts(f, x) {
+                    if out.insert(h.to_owned()) {
+                        todo.push(h);
+                    }
+                } else {
+                    readers.entry(x).or_default().push(h);
+                }
             }
-        }
-        if out.len() == before {
-            return out;
         }
     }
+    while let Some(y) = todo.pop() {
+        for &h in readers.get(y).map_or(&[][..], Vec::as_slice) {
+            if out.insert(h.to_owned()) {
+                todo.push(h);
+            }
+        }
+    }
+    out
 }
 
 /// Whether `rel` holds a document's facts: an input with a document column or a place column, not one of the run's
@@ -180,9 +195,14 @@ struct Each<'k> {
     names: &'k dyn Fn(AtomRef<'_>) -> String,
     /// A run-level rule's head (`run_level`): a keyed relation's, written by its name, with no document column.
     kept_head: Option<u32>,
+    /// The `docof` reads the key answers (`Ties::known`), left out.
+    known: BTreeSet<u32>,
 }
 
 impl Rewrite for Each<'_> {
+    fn keep(&mut self, l: crate::code_rule_dsl::logic::program_image::LitRef<'_>) -> bool {
+        !self.known.contains(&l.node())
+    }
     fn head_as(&mut self, a: AtomRef<'_>) -> Option<String> {
         let rel = (self.names)(a);
         (self.inside && self.keyed.contains(&rel) && !self.own.contains_key(&rel)).then(|| self.head.clone().unwrap_or_else(|| keyed_name(&rel)))
@@ -223,6 +243,9 @@ struct Ties {
     apart: BTreeSet<u32>,
     /// The head's columns that hold another document's place (`far`): a variable `foreign` here.
     far_head: BTreeSet<usize>,
+    /// The rule's `docof(n, d)` whose node a keyed atom of the rule's own document binds (`known`): that row's places
+    /// are its document's, so `d` is the rule's document, written `rr_dk = d` (`equal`) and the read left out.
+    known: BTreeSet<u32>,
 }
 
 /// Each keyed relation's columns that hold another document's place in every rule of it (a guest's node, reached
@@ -367,6 +390,15 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             }
         }
     }
+    // The places the rule tests for ones `@place` made (`x < -1`: a path and a line, below `unset` and every id, as
+    // `findings`' lowering writes a finding's place read through a relation): of no document.
+    let made: BTreeSet<Slot> = r
+        .body()
+        .filter_map(|l| match l.view() {
+            L::Cmp { l: TermRef::Var(x), op: CmpOp::Lt, r: TermRef::Int(k) } if k <= -1 => Some(x),
+            _ => None,
+        })
+        .collect();
     for l in r.body() {
         match l.view() {
             L::Atom(a) if t.apart.contains(&a.node()) => {}
@@ -391,9 +423,11 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
                         t.equal.push(name(x));
                         tied.insert(x);
                     }
-                } else if document_facts(f, rel) || (f.derives(rel) && !places.is_empty()) {
+                } else if document_facts(f, rel) || (f.derives(rel) && places.iter().any(|x| !made.contains(x))) {
                     // A document's fact, or a per-file relation left unkeyed (one the requests read) holding a place:
-                    // its place is the rule's one document's too.
+                    // its place is the rule's one document's too. Not a place the rule tests for one `@place` made
+                    // (`made`): no document's, `docof` has no row of it.
+                    let places = if document_facts(f, rel) { places } else { places.into_iter().filter(|x| !made.contains(x)).collect() };
                     let doc = crate::code_rule_dsl::typing::file_local::document_column(rel).and_then(|c| a.args().nth(c).map(|x| (a.node(), c, x.var())));
                     let wild = a.args().enumerate().find(|(c, x)| matches!(x, TermRef::Wild) && types.get(*c).is_some_and(|t| is_place(t))).map(|(c, _)| (a.node(), c));
                     facts.push(Fact { doc, places, wild });
@@ -450,6 +484,29 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             t.named.insert(w, n);
             t.through.push(n.to_owned());
             bound = true;
+        }
+    }
+    // A `docof` of a place a keyed atom binds asks what the key says: a keyed row's places are its document's (node
+    // ids never cross files). Read beside the key, it was a lookup a row: `decorator_at(p, d, n) :-
+    // raw_decorator_rr_dk(rr_dk, o, n), rr_dk = d, docof(o, d)`, and in `parameter_annotation_at`, inlined, two.
+    for l in r.body() {
+        if let L::Atom(a) = l.view()
+            && !a.neg()
+            && v.rel_name(a.rel()) == "docof"
+            && let Some(x) = var_at(a, 0)
+            && tied.contains(&x)
+            && !foreign.contains(&x)
+        {
+            match a.args().nth(1) {
+                Some(TermRef::Var(d)) if !foreign.contains(&d) => {
+                    if !t.equal.contains(&name(d)) {
+                        t.equal.push(name(d));
+                    }
+                    t.known.insert(l.node());
+                }
+                Some(TermRef::Wild) => drop(t.known.insert(l.node())),
+                _ => {}
+            }
         }
     }
     t.every = !bound && !head_tied;
@@ -524,7 +581,7 @@ impl ProgramPass for DocKey {
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
             if let Some(t) = ties_of.remove(&r.id().0) {
-                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names, kept_head: None };
+                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names, kept_head: None, known: t.known.clone() };
                 let mut rb = b.rewrite(v, r, &mut each);
                 for x in &t.equal {
                     rb = rb.cmp(T::Var(DOC), CmpOp::Eq, T::Var(x.as_str()));
@@ -551,7 +608,7 @@ impl ProgramPass for DocKey {
             }
             // A run-level rule's head is its keyed relation's own name (`run_level`).
             let kept_head = keyed.contains(head).then(|| r.head().node());
-            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head };
+            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head, known: BTreeSet::new() };
             b.rewrite(v, r, &mut each).finish()?;
         }
         // Each keyed relation's layout (decision 0361) is its keyed form's, its columns one place on: `.layout start

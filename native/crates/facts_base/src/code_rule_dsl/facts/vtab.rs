@@ -413,6 +413,10 @@ pub trait Source: Send + Sync {
     /// `node_read`, a text lent where the source holds it, with none made: what a join's walk reads
     /// (`NodeRead::Text`).
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<NodeRead<'_>> { self.node_read(name, n, more).map(NodeRead::Value) }
+    /// `name` read of the nodes `ns` made together, ahead of their `node_read`s (a join's chunk of rows): where a
+    /// source makes them so, each read after is the one already made. `@node_path`'s new bases are interned in one
+    /// batch, not one under the atoms' lease each. Nothing by default.
+    fn node_reads_ahead(&self, _name: &str, _ns: &[i64]) {}
     /// Decision 0706 E1: node `n`'s text as `name` reads it, as its value, read where the text lies, no text made: the value `held` gives
     /// it (the atom it has, or a value the reader gave it), else, with `make`, its atom made (as the `text` view's reads
     /// make it). `None` where the source has no such read, or the text has no value and none is made (a reader then
@@ -451,12 +455,6 @@ pub trait Source: Send + Sync {
     fn as_any(&self) -> Option<&dyn std::any::Any> { None }
     fn columns(&self) -> Vec<String>;
     fn len(&self) -> usize;
-    /// The rows a scan of it lists (decision 0431 §8: no scan lists a value): `len`, but a source whose rows past its
-    /// own are reached only by lookup (a chunk's tape values admitted in the fixpoint, `values::Layered`) lists its
-    /// own alone, the rows it held when bound.
-    fn scan_len(&self) -> usize {
-        self.len()
-    }
     /// Whether it has no row: `len() == 0` by default; a source that counts its rows by a walk (an axis) stops at the
     /// first.
     fn holds_none(&self) -> bool {
@@ -503,6 +501,12 @@ pub trait Source: Send + Sync {
     /// cursor is the caller's, kept from batch to batch (the source's hints, node memo and plan of the reads).
     /// `false` where the source has no such read of `column` (nothing written); asked with no values, whether it has
     /// one.
+    /// Whether `read_own_batch` gives a node's row whether or not a lookup made it before (made on lookup, its rows
+    /// read by their own id agree with any it scanned or filtered before): a view its constants filter may read it
+    /// so (`View::read_by_own`). `within::NearestChild`: a node's one row, its solve's or its climb's.
+    fn reads_own_whenever(&self) -> bool {
+        !self.made_on_lookup()
+    }
     fn read_own_batch(&self, _column: usize, _values: &[i64], _reads: &[usize], _out: &mut [i64], _found: &mut [u8], _cursor: &mut ProbeCursor) -> bool {
         false
     }
@@ -728,6 +732,11 @@ pub trait Source: Send + Sync {
     /// (`device_view`, `row_at`).
     fn in_block(&self) -> Option<super::rows::InBlock> {
         None
+    }
+    /// `in_block` where it is had without making rows: a source made on lookup whose whole rows no read has made yet
+    /// answers `None`, and is read a value at a time (`value`) as its lookups make its rows. By default `in_block`.
+    fn in_block_made(&self) -> Option<super::rows::InBlock> {
+        self.in_block()
     }
     /// `in_block`, for a reader about to read every row (the device's stage over a whole view): a source whose rows are
     /// made later (a batch's documents, decision 0494) makes them now, the whole read the reader does, where
@@ -1067,6 +1076,194 @@ pub trait Cells: Send + Sync + std::any::Any {
     /// view holds alive (these cells). `None` where the batch's directory is on no device.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<ViewInPlace>;
+}
+
+/// A chunk's `sources` as their rows leave it (decision 0724 §9: a node leaves its file as `Located`), for a reader that
+/// keeps them past it: each column declared a node's (`node_column(relation, column, its name)`, the declarations' types: a source of no
+/// kinds says only that a column may hold one, and a sibling's `a`, a node or -1, says it holds none) gives its cells located (`Cells::located`), and a probe of
+/// one is asked of the cells it names (`Cells::cell_of`). The chunk's sources share its cells, which a plain relation of
+/// its (`intval`) does not hold: they are the first source's that does. A chunk's cells are its growth's, and the next
+/// chunk's growth hands the same cells to other documents: SQL's waves keep a program's rows in tables across its
+/// chunks, and a session's families hold each file's batch beside the others', where two documents' nodes were one
+/// value and their rows one. The sources as they are where none holds cells.
+pub fn leaving_chunk<N: AsRef<str>>(sources: impl IntoIterator<Item = (N, Arc<dyn Source>)>, node_column: &dyn Fn(&str, usize, &str) -> bool) -> Vec<(N, Arc<dyn Source>)> {
+    let sources: Vec<(N, Arc<dyn Source>)> = sources.into_iter().collect();
+    let Some(cells) = sources.iter().find_map(|(_, s)| s.cells()) else { return sources };
+    sources
+        .into_iter()
+        .map(|(name, source)| {
+            let nodes: Vec<bool> = source.columns().iter().enumerate().map(|(c, col)| node_column(name.as_ref(), c, col)).collect();
+            if !nodes.contains(&true) {
+                return (name, source);
+            }
+            let located: Arc<dyn Source> = Arc::new(LeavingChunk { inner: source, cells: Arc::clone(&cells), nodes });
+            (name, located)
+        })
+        .collect()
+}
+
+/// `leaving_chunk`'s source: `inner`'s rows, their node columns (`nodes`) located by `cells`. Only what maps a node's
+/// value is read through; an order or a range over a node column is not `inner`'s (a located node orders by its
+/// document's key, a cell by its growth's making order), so neither is given.
+struct LeavingChunk {
+    inner: Arc<dyn Source>,
+    cells: Arc<dyn Cells>,
+    nodes: Vec<bool>,
+}
+
+impl LeavingChunk {
+    fn node(&self, column: usize) -> bool {
+        self.nodes.get(column).copied().unwrap_or(false)
+    }
+    /// A probe's value of `column` as `inner` holds it.
+    fn asked(&self, column: usize, v: i64) -> i64 {
+        if self.node(column) { self.cells.cell_of(v) } else { v }
+    }
+}
+
+impl Source for LeavingChunk {
+    /// `inner`'s runs, each order cut before its first node column: a located node does not lie in its cell's order.
+    /// A run led by a node column (or by a hash, which reads the values) is stated again as its located values lie,
+    /// on every column (`Laid::stated`).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Lead, Order};
+        let k = self.inner.columns().len();
+        let mut l = Laid::no_rows();
+        for (a, b, o) in self.inner.laid().runs() {
+            match o.lead() {
+                &Lead::Col(c) if !self.node(c) => {
+                    let then: Vec<usize> = o.value_cols().skip(1).take_while(|&c| !self.node(c)).collect();
+                    l.push(b - a, Order::on(c, &then));
+                }
+                _ => l.extend(&Laid::stated(b - a, Order::every(k), &|r, c| self.value((a + r) as usize, c))),
+            }
+        }
+        l
+    }
+    fn columns(&self) -> Vec<String> {
+        self.inner.columns()
+    }
+    // What says nothing of a value is `inner`'s as it is: a source made on lookup (a session family's lazy part) is so
+    // through this one too, its length and documents its own.
+    fn revision(&self) -> Option<u64> {
+        self.inner.revision()
+    }
+    fn made_on_lookup(&self) -> bool {
+        self.inner.made_on_lookup()
+    }
+    fn complete_rows(&self) -> bool {
+        self.inner.complete_rows()
+    }
+    fn estimated_len(&self) -> usize {
+        self.inner.estimated_len()
+    }
+    fn known_len(&self) -> Option<usize> {
+        self.inner.known_len()
+    }
+    fn may_hold_rows(&self) -> bool {
+        self.inner.may_hold_rows()
+    }
+    fn lookup_cost(&self, column: usize) -> f64 {
+        self.inner.lookup_cost(column)
+    }
+    fn scan_cost(&self) -> f64 {
+        self.inner.scan_cost()
+    }
+    fn expect_lookups(&self, column: usize, keys: f64) {
+        self.inner.expect_lookups(column, keys)
+    }
+    fn prepare_lookup(&self, columns: &[usize]) {
+        self.inner.prepare_lookup(columns)
+    }
+    fn prepare_index(&self, columns: &[usize]) {
+        self.inner.prepare_index(columns)
+    }
+    fn doc_column(&self) -> Option<usize> {
+        self.inner.doc_column()
+    }
+    fn kept_to_doc(&self, column: usize) -> bool {
+        self.inner.kept_to_doc(column)
+    }
+    fn rows_of_own_documents(&self) -> bool {
+        self.inner.rows_of_own_documents()
+    }
+    fn rows_of_documents(&self, docs: &std::collections::BTreeSet<u32>) -> Option<rerail_blocks::vector::Vector<usize>> {
+        self.inner.rows_of_documents(docs)
+    }
+    fn failure(&self) -> Option<String> {
+        self.inner.failure()
+    }
+    fn failed(&self) -> Option<String> {
+        self.inner.failed()
+    }
+    // A probe by value is asked of the cells its node columns' values name.
+    fn lookup_in(&self, column: usize, values: &[i64], doc: i64) -> Option<rerail_blocks::vector::Vector<usize>> {
+        let asked: Vec<i64> = values.iter().map(|&v| self.asked(column, v)).collect();
+        self.inner.lookup_in(column, &asked, doc)
+    }
+    fn lookup_all(&self, equal: &[(usize, i64)]) -> Option<rerail_blocks::vector::Vector<usize>> {
+        let equal: Vec<(usize, i64)> = equal.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.lookup_all(&equal)
+    }
+    fn holds(&self, equal: &[(usize, i64)]) -> Option<bool> {
+        let equal: Vec<(usize, i64)> = equal.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.holds(&equal)
+    }
+    fn has_value(&self, column: usize, value: i64) -> Option<bool> {
+        self.inner.has_value(column, self.asked(column, value))
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn estimated_matches(&self, column: usize, batch: bool) -> usize {
+        self.inner.estimated_matches(column, batch)
+    }
+    fn indexed(&self, column: usize) -> bool {
+        self.inner.indexed(column)
+    }
+    fn range_indexed(&self, column: usize) -> bool {
+        !self.node(column) && self.inner.range_indexed(column)
+    }
+    fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<Vector<usize>> {
+        if self.node(column) { None } else { self.inner.range_lookup(column, lower, upper) }
+    }
+    fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+        if !self.node(column) {
+            return self.inner.lookup(column, values);
+        }
+        let asked: Vec<i64> = values.iter().map(|&v| self.cells.cell_of(v)).collect();
+        self.inner.lookup(column, &asked)
+    }
+    fn keys_rows(&self, column: usize) -> bool {
+        self.inner.keys_rows(column)
+    }
+    fn key_row(&self, column: usize, value: i64) -> Option<usize> {
+        self.inner.key_row(column, self.asked(column, value))
+    }
+    fn keys_nodes(&self, column: usize) -> bool {
+        self.node(column)
+    }
+    fn keys_documents(&self, column: usize) -> bool {
+        self.inner.keys_documents(column)
+    }
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> OneRow {
+        let keyed: Vec<(usize, Option<i64>)> = keyed.iter().map(|&(c, v)| (c, v.map(|v| self.asked(c, v)))).collect();
+        self.inner.names_one_row(&keyed)
+    }
+    fn lookup_eq(&self, column: usize, value: i64, eqs: &[(usize, i64)]) -> Option<Vector<usize>> {
+        let eqs: Vec<(usize, i64)> = eqs.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.lookup_eq(column, self.asked(column, value), &eqs)
+    }
+    fn text_column(&self, column: usize) -> bool {
+        self.inner.text_column(column)
+    }
+    fn row_id(&self, row: usize) -> i64 {
+        self.inner.row_id(row)
+    }
+    fn value(&self, row: usize, column: usize) -> i64 {
+        let v = self.inner.value(row, column);
+        if self.node(column) { self.cells.located(v) } else { v }
+    }
 }
 
 /// Binds the node cells of the chunk `db`'s per-file program runs over (`Cells`), or none.
@@ -2263,7 +2460,7 @@ impl Relation {
     pub fn growable(mut self) -> Self {
         self.grows = true;
         if let Some(cells) = self.cells.take() {
-            let _ = self.cells.set(cells.freeze(self.rows));
+            let _ = self.cells.set(super::rows::frozen_in(cells, self.rows));
         }
         self
     }
@@ -2360,7 +2557,7 @@ impl Relation {
             None => staged.into_inner().unwrap_or_else(|e| e.into_inner()).chunks_exact(k).for_each(|row| r.push(row)),
         }
         let cells = r.cells.take().expect("the grown rows");
-        let _ = r.cells.set(cells.freeze(r.rows));
+        let _ = r.cells.set(super::rows::frozen_in(cells, r.rows));
         r
     }
     /// A relation of `rows`, which its producer makes in no order of their values (a configuration's settings, each a
@@ -2438,7 +2635,7 @@ impl Relation {
             let mut cells = super::rows::Rows::living(self.columns.len(), super::rows::Life::Source);
             cells.reserve(staged.len());
             cells.extend_from_slice(&staged);
-            if self.grows { cells.freeze(self.rows) } else { cells }
+            if self.grows { super::rows::frozen_in(cells, self.rows) } else { cells }
         })
     }
     fn index(&self, column: usize) -> &ColumnIndex {

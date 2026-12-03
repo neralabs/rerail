@@ -345,6 +345,50 @@ fn children_of(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> Children {
     Children { kids, escaped }
 }
 
+/// A walk's reads of its nodes by their tape codes (`FactsIn::each_child_code`): each code's path-child test, field
+/// and kind code (`Dialect::code`'s), read from the tape's table once a code, not once a node (`DocPaths::anchors`
+/// read each node's kind three times and its flags once, each a lookup of its code's entry).
+#[derive(Default)]
+struct CodeMemo(Vec<u64>);
+
+impl CodeMemo {
+    /// Code `t`'s: whether its nodes are path children, their field and their kind code.
+    fn get(&mut self, f: FactsIn<'_>, t: u32) -> (bool, u16, u16) {
+        const KNOWN: u64 = 1 << 63;
+        let i = t as usize;
+        if i >= self.0.len() {
+            self.0.resize(i + 1, 0);
+        }
+        let mut v = self.0[i];
+        if v == 0 {
+            let (atom, field) = f.code_entry(t);
+            let path = f.code_flags(t) & (NAMED | EXTRA) == NAMED;
+            let kind = crate::code_rule_dsl::facts::core::kind_code(atom);
+            v = KNOWN | u64::from(path) << 32 | u64::from(field) << 16 | u64::from(kind);
+            self.0[i] = v;
+        }
+        (v >> 32 & 1 == 1, (v >> 16) as u16, v as u16)
+    }
+}
+
+/// `children_of` of parent `q` of kind code `code`, its children's codes read in `memo`, each path child handed to
+/// `each` with its kind code as it is read (`DocPaths::anchors`: its walk's own, in the same pass).
+fn children_coded(f: FactsIn<'_>, dialect: &super::Dialect, q: u32, code: u16, memo: &mut CodeMemo, mut each: impl FnMut(u32, u16)) -> Children {
+    let parent = dialect.paths.parent(code);
+    let mut kids = Vec::new();
+    f.each_child_code(q, |c, t| {
+        let (path, field, code) = memo.get(f, t);
+        if path {
+            let k = if code == u16::MAX { dialect.names.len() as u16 } else { code };
+            kids.push((c, parent.and_then(|p| p.slot(field)), field, k));
+            each(c, code);
+        }
+    });
+    debug_assert_eq!(kids, children_of(f, dialect, q).kids, "a child read by its code is read as by its node");
+    let escaped = kids.iter().any(|k| k.1.is_none());
+    Children { kids, escaped }
+}
+
 /// A parent's path children and each one's step (decision 0722 §2, as built), made in one pass: a slot's ordinals
 /// counted as they go, so a parent of many children costs one read of them, not one each. Its only child, where that
 /// step costs no bits (one child, in its kind's one slot, not kind-grouped): a path down a run of them codes how far it
@@ -374,33 +418,85 @@ impl Sink for Bits {
     }
 }
 
-/// A step's bits counted, not written: `DocPaths::anchors` places anchors by lengths alone.
+/// A step's bits as a number and its length (`DocPaths::anchors` places anchors by lengths, and keeps each node's low
+/// bits): the bits past the low 64 are lost, and a step that long is never a word's (`WORD_STEPS`).
 #[derive(Default, Clone, Copy)]
-struct Len(u32);
+struct Len(u32, u64);
+
+/// `v` with `n` bits put after it: `0` where they push all of it out.
+fn shl(v: u64, n: u32) -> u64 {
+    v.checked_shl(n).unwrap_or(0)
+}
 
 impl Sink for Len {
-    fn put(&mut self, _: u64, n: u32) {
+    fn put(&mut self, v: u64, n: u32) {
         self.0 += n;
+        self.1 = shl(self.1, n) | if n >= 64 { v } else { v & ((1u64 << n) - 1) };
     }
     fn gamma(&mut self, v: u32) {
-        self.0 += gamma_len(v + 1);
+        // `Bits::gamma`: `v + 1`'s length less one in zeros, then `v + 1`.
+        let n = gamma_len(v + 1);
+        self.0 += n;
+        self.1 = shl(self.1, n) | (u64::from(v) + 1);
     }
 }
 
 /// Parent `q`'s children and each one's step, written into `B`: the one encoding of a step (`Steps::of`'s bits,
 /// `Lengths::of`'s counts).
 fn steps_into<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> (Children, Vec<B>) {
-    let codes = &dialect.paths;
-    let parent = codes.parent(dialect.code(f, q));
-    let n = parent.map_or(0, |p| p.slots.len());
     let ch = children_of(f, dialect, q);
-    let w = width(if ch.escaped { n + 1 } else { n });
-    let mut held: FxHashMap<u16, u32> = FxHashMap::default();
-    for k in &ch.kids {
-        *held.entry(k.2).or_default() += 1;
+    let mut bits = Vec::new();
+    steps_of(dialect, dialect.code(f, q), &ch, &mut Tallies::default(), &mut bits);
+    (ch, bits)
+}
+
+/// A parent's counts as its steps are made (`steps_of`): kept from parent to parent of a walk, their room reused.
+#[derive(Default)]
+struct Tallies {
+    held: Tally<u16>,
+    in_slot: Tally<u16>,
+    of_kind: Tally<(u16, u16)>,
+    lens: Vec<Len>,
+}
+
+/// A running count by key: few keys a parent (its fields, its fields' kinds), found by a scan of them.
+#[derive(Default)]
+struct Tally<K>(Vec<(K, u32)>);
+
+impl<K: PartialEq + Copy> Tally<K> {
+    /// The count of `k` so far, then one more.
+    fn bump(&mut self, k: K) -> u32 {
+        match self.0.iter_mut().find(|e| e.0 == k) {
+            Some(e) => {
+                e.1 += 1;
+                e.1 - 1
+            }
+            None => {
+                self.0.push((k, 1));
+                0
+            }
+        }
     }
-    let (mut in_slot, mut of_kind): (FxHashMap<u16, u32>, FxHashMap<(u16, u16), u32>) = Default::default();
-    let mut bits = Vec::with_capacity(ch.kids.len());
+    fn get(&self, k: K) -> u32 {
+        self.0.iter().find(|e| e.0 == k).map_or(0, |e| e.1)
+    }
+}
+
+/// The steps to its children `ch` of a parent of kind code `code` into `bits` (`steps_into`'s), counted in `t`.
+fn steps_of<B: Sink>(dialect: &super::Dialect, code: u16, ch: &Children, t: &mut Tallies, bits: &mut Vec<B>) {
+    let codes = &dialect.paths;
+    let parent = codes.parent(code);
+    let n = parent.map_or(0, |p| p.slots.len());
+    let w = width(if ch.escaped { n + 1 } else { n });
+    let Tallies { held, in_slot, of_kind, .. } = t;
+    held.0.clear();
+    in_slot.0.clear();
+    of_kind.0.clear();
+    for k in &ch.kids {
+        held.bump(k.2);
+    }
+    bits.clear();
+    bits.reserve(ch.kids.len());
     for &(_, slot, field, kind) in &ch.kids {
         let mut b = B::default();
         match slot {
@@ -410,12 +506,8 @@ fn steps_into<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> (Chi
                 b.put(u64::from(field), codes.field_bits);
             }
         }
-        let before = in_slot.entry(field).or_default();
-        let ordinal = *before;
-        *before += 1;
-        let before_kind = of_kind.entry((field, kind)).or_default();
-        let ordinal_kind = *before_kind;
-        *before_kind += 1;
+        let ordinal = in_slot.bump(field);
+        let ordinal_kind = of_kind.bump((field, kind));
         match slot.and_then(|s| parent.map(|p| &p.slots[s])).filter(|s| s.grouped) {
             Some(sc) => {
                 let name = dialect.code_name(if usize::from(kind) == dialect.names.len() { u16::MAX } else { kind });
@@ -428,29 +520,29 @@ fn steps_into<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> (Chi
                 }
                 b.gamma(ordinal_kind);
             }
-            None if held[&field] > 1 => b.gamma(ordinal),
+            None if held.get(field) > 1 => b.gamma(ordinal),
             None => {}
         }
         bits.push(b);
     }
-    (ch, bits)
 }
 
 /// Parent `q`'s steps as lengths: each child's, and its only child (`Steps::only`). What anchors are placed by.
 struct Lengths {
-    kids: Vec<(u32, u32)>,
+    /// Each child, its step's length and its bits.
+    kids: Vec<(u32, u32, u64)>,
     only: Option<u32>,
 }
 
 impl Lengths {
-    fn of(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> Lengths {
-        let (ch, lens) = steps_into::<Len>(f, dialect, q);
-        let kids: Vec<(u32, u32)> = ch.kids.iter().zip(&lens).map(|(k, l)| (k.0, l.0)).collect();
+    /// A parent's of kind code `code`, its children `ch` read (`children_coded`), counted in `t`.
+    fn of(dialect: &super::Dialect, code: u16, ch: &Children, t: &mut Tallies) -> Lengths {
+        let mut lens = std::mem::take(&mut t.lens);
+        steps_of::<Len>(dialect, code, ch, t, &mut lens);
+        let kids: Vec<(u32, u32, u64)> = ch.kids.iter().zip(&lens).map(|(k, l)| (k.0, l.0, l.1)).collect();
+        t.lens = lens;
         let only = (kids.len() == 1 && kids[0].1 == 0).then(|| kids[0].0);
         Lengths { kids, only }
-    }
-    fn to(&self, c: u32) -> Option<u32> {
-        self.kids.iter().find(|k| k.0 == c).map(|k| k.1)
     }
 }
 
@@ -489,6 +581,24 @@ pub const ANCHOR_REACH: u32 = 16;
 pub trait Atoms {
     fn atom(&self, text: &str) -> u32;
     fn text(&self, atom: u32) -> Option<String>;
+    /// What these atoms are, for a cache of their ids: the table's own place where the reader is a view of one
+    /// (a reader made for each call has an address of its own each time).
+    fn table(&self) -> usize {
+        self as *const Self as *const () as usize
+    }
+    /// The atoms of `texts`, made together.
+    fn atoms(&self, texts: &[&str]) -> Vec<u32> {
+        texts.iter().map(|t| self.atom(t)).collect()
+    }
+}
+
+/// A base's key in a document's paths (`DocPaths::encode`): its granule, its deepest anchor, and the atoms.
+pub type BaseKey = (u32, u32, usize);
+
+/// A node's path, placed (`DocPaths::ahead`): its base's atom, or its text where it has none yet, and its low bits.
+pub enum Ahead {
+    Word(u64),
+    Base { key: BaseKey, text: String, low: u32 },
 }
 
 /// A base's text less its anchors' (`\t@<hex>.<bits>` each, after its granule's): its granule's base text.
@@ -531,14 +641,36 @@ pub fn root_of(text: &str) -> Option<&str> {
 pub struct DocPaths {
     path: String,
     keys: Vec<String>,
-    by_key: HashMap<String, u32>,
-    anchors: std::sync::Mutex<FxHashMap<u32, std::sync::Arc<std::collections::BTreeSet<u32>>>>,
+    /// Its granules by key: made the first time a path is read back or spelled, not by every document whose paths
+    /// are only made.
+    by_key: std::sync::OnceLock<HashMap<String, u32>>,
+    anchors: std::sync::Mutex<FxHashMap<u32, std::sync::Arc<Granule>>>,
     /// Each parent's steps, made the first time a path passes it.
     steps: std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Steps>>>,
     /// Each base's atom (`encode`), by its granule, its deepest anchor (the granule's start where none) and the atoms.
     bases: std::sync::RwLock<FxHashMap<(u32, u32, usize), u32>>,
     /// The parents whose step lengths the anchors' walks counted (`Lengths`), over all of them: a parent once a walk.
     walked: std::sync::atomic::AtomicU64,
+}
+
+/// A granule's paths, made by one walk of it (`DocPaths::anchors`): its anchors, and each node its paths reach with
+/// its base's last node (its deepest anchor, the granule's start where none) and its stop bit and steps below it.
+struct Granule {
+    anchors: std::collections::BTreeSet<u32>,
+    /// By node, ascending (the walk's preorder: tape ids are), where `sorted`.
+    placed: Vec<(u32, u32, u32)>,
+    sorted: bool,
+}
+
+/// A node of a granule's walk (`DocPaths::anchors`), as its low bits are made once its anchors are all placed: its
+/// parent's (`u32::MAX`: the start), whether that parent has an only child, else its step (`None` where none), and
+/// whether it is an anchor.
+struct Visit {
+    x: u32,
+    up: u32,
+    only: bool,
+    step: Option<(u32, u64)>,
+    anchor: bool,
 }
 
 /// A node placed in its document's paths (`DocPaths::place`).
@@ -556,9 +688,8 @@ struct Placed {
 impl DocPaths {
     /// `p`'s paths, the document at `path`; `None` where it has no granules (`RERAIL_NODE_IDS=preorder`).
     pub fn new(p: &super::Projected, dialect: &super::Dialect, path: &str) -> Option<DocPaths> {
-        let keys = p.path_table(dialect)?.keys(p, dialect);
-        let by_key = keys.iter().enumerate().map(|(g, k)| (k.clone(), g as u32)).collect();
-        Some(DocPaths { path: path.to_owned(), keys, by_key, anchors: Default::default(), steps: Default::default(), bases: Default::default(), walked: Default::default() })
+        let keys = p.path_keyed(dialect)?.1.clone();
+        Some(DocPaths { path: path.to_owned(), keys, by_key: Default::default(), anchors: Default::default(), steps: Default::default(), bases: Default::default(), walked: Default::default() })
     }
 
     /// The work its paths took (tests): the parents the anchors' walks counted, and the parents whose full steps are
@@ -625,6 +756,10 @@ impl DocPaths {
         Some(x)
     }
 
+    fn by_key(&self) -> &HashMap<String, u32> {
+        self.by_key.get_or_init(|| self.keys.iter().enumerate().map(|(g, k)| (k.clone(), g as u32)).collect())
+    }
+
     /// The text of granule `g`'s base atom: the document's path, a tab, its key.
     fn base_text(&self, g: usize) -> String {
         format!("{}\t{}", self.path, self.keys[g])
@@ -633,22 +768,61 @@ impl DocPaths {
     /// Node `x`'s path: its base's atom, then its stop bit and steps. `None` for a node no path reaches (an extra, an
     /// anonymous node, one outside the document's granules).
     pub fn encode(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, x: u32) -> Option<u64> {
-        let at = self.place(p, dialect, x)?;
+        let (g, from, low) = self.placed(p, dialect, x)?;
         // A base is its granule's and its deepest anchor's: every node below that anchor shares it. Spelled and
         // interned once a base (by these atoms), not once a node: as text, every path was a string made and interned
         // under the run's atoms' lock.
-        let key = (at.g as u32, at.from, atoms as *const dyn Atoms as *const () as usize);
+        let key = (g as u32, from, atoms.table());
         let known = self.bases.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).copied();
         let atom = match known {
             Some(a) => a,
             None => {
-                let a = atoms.atom(&self.base_of(p.f(), dialect, &at)?);
+                let a = atoms.atom(&self.base_at(p, dialect, x, g, from)?);
                 self.bases.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, a);
                 a
             }
         };
         // The one encoding of a node path (`located::path`, 0b23621012): no hand split of its bits.
-        Some(rerail_blocks::located::path(i64::from(atom), at.low as u32) as u64)
+        Some(rerail_blocks::located::path(i64::from(atom), low as u32) as u64)
+    }
+
+    fn key_of(at: &Placed, atoms: &dyn Atoms) -> BaseKey {
+        (at.g as u32, at.from, atoms.table())
+    }
+
+    /// Node `x`'s granule, its base's last node and its low bits, as its granule's walk made them (`Granule::placed`):
+    /// `place`'s, read, not made again up its chain. `None` for a node no path reaches.
+    fn placed(&self, p: &super::Projected, dialect: &super::Dialect, x: u32) -> Option<(usize, u32, u64)> {
+        let table = p.path_table(dialect)?;
+        let g = table.granule_of(x)?;
+        let (start, _) = table.start_up(g);
+        let made = if x == start {
+            Some((g, start, 1))
+        } else {
+            let gr = self.anchors(p, dialect, g);
+            if !gr.sorted {
+                return self.place(p, dialect, x).map(|at| (at.g, at.from, at.low));
+            }
+            gr.placed.binary_search_by_key(&x, |e| e.0).ok().map(|i| (g, gr.placed[i].1, u64::from(gr.placed[i].2)))
+        };
+        debug_assert_eq!(made, self.place(p, dialect, x).map(|at| (at.g, at.from, at.low)), "a node's walk placed it as `place` does");
+        made
+    }
+
+    /// Node `x` placed as `encode` places it: its word where its base has an atom, else its base's key and text, for
+    /// a batch of them to be interned at once (`keep_base`). `None` for a node no path reaches.
+    pub fn ahead(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, x: u32) -> Option<Ahead> {
+        let (g, from, low) = self.placed(p, dialect, x)?;
+        let key = (g as u32, from, atoms.table());
+        if let Some(&a) = self.bases.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+            return Some(Ahead::Word(rerail_blocks::located::path(i64::from(a), low as u32) as u64));
+        }
+        Some(Ahead::Base { key, text: self.base_at(p, dialect, x, g, from)?, low: low as u32 })
+    }
+
+    /// A base's atom, made in a batch (`ahead`), kept as `encode` keeps one.
+    pub fn keep_base(&self, key: BaseKey, atom: u32) {
+        self.bases.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, atom);
     }
 
     /// Node `x`'s path as its parts (`encode`'s, its base's text not yet an atom): the base's text, and the stop bit
@@ -675,13 +849,24 @@ impl DocPaths {
             c = f.parent(c)?;
         }
         chain.reverse();
-        let anchors = self.anchors(p, dialect, g);
+        let anchors = &self.anchors(p, dialect, g).anchors;
         let cuts: Vec<usize> = chain.iter().enumerate().filter(|(_, c)| anchors.contains(c)).map(|(i, _)| i).collect();
         let (from, at) = cuts.last().map_or((start, 0), |&i| (chain[i], i + 1));
         let steps = self.down(f, dialect, from, &chain[at..])?;
         debug_assert!(steps.len() <= WORD_STEPS, "anchors keep a path's steps in its word");
         let low = steps.0.iter().fold(1u64, |a, &b| a << 1 | u64::from(b));
         Some(Placed { g, start, chain, cuts, from, low })
+    }
+
+    /// Node `x`'s base text, its granule `g` and its base's last node `from` (`placed`'s): the granule's where `from`
+    /// is its start (no anchor above `x`), else spelled from its chain (`place`, `base_of`).
+    fn base_at(&self, p: &super::Projected, dialect: &super::Dialect, x: u32, g: usize, from: u32) -> Option<String> {
+        if p.path_table(dialect)?.start_up(g).0 == from {
+            return Some(self.base_text(g));
+        }
+        let at = self.place(p, dialect, x)?;
+        debug_assert_eq!((at.g, at.from), (g, from));
+        self.base_of(p.f(), dialect, &at)
     }
 
     /// A placed node's base text: the granule's, then each anchor's steps from the one above it.
@@ -717,7 +902,7 @@ impl DocPaths {
         if path != self.path {
             return None;
         }
-        let g = *self.by_key.get(key)? as usize;
+        let g = *self.by_key().get(key)? as usize;
         let (mut x, _) = table.start_up(g);
         let n = (u32::BITS - 1).checked_sub(low.leading_zeros())?;
         let mut own = Bits::default();
@@ -748,7 +933,7 @@ impl DocPaths {
             let (kind, name) = base.split_once(':')?;
             let kind = dialect.names.iter().copied().find(|k| *k == kind).unwrap_or("");
             let mut unit = if name.is_empty() { quote(rerail_lang::code_rule_dsl::path_tables::kind_label(tables, kind)) } else { quote(name) };
-            if self.by_key.contains_key(&format!("{parent}/{base}#1")) {
+            if self.by_key().contains_key(&format!("{parent}/{base}#1")) {
                 unit = format!("{unit}#{ord}");
             }
             units.push(unit);
@@ -803,7 +988,7 @@ impl DocPaths {
     /// word's makes its deepest ancestor within `ANCHOR_REACH` bits of that base an anchor (the shallowest below it
     /// where none is, itself at worst), again until its steps fit. A node's base is its nearest anchor at or above
     /// it, else the granule's start. Nested granules' nodes are theirs.
-    fn anchors(&self, p: &super::Projected, dialect: &super::Dialect, g: usize) -> std::sync::Arc<std::collections::BTreeSet<u32>> {
+    fn anchors(&self, p: &super::Projected, dialect: &super::Dialect, g: usize) -> std::sync::Arc<Granule> {
         if let Some(a) = self.anchors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&(g as u32)) {
             return std::sync::Arc::clone(a);
         }
@@ -817,39 +1002,50 @@ impl DocPaths {
         // parent's steps under the document's lock (50 M lookups for 2.9 M steps on `all`, a third of the dead-code
         // program's run). The lengths are counted (`Lengths`), each parent's once a walk: its full steps, each child's
         // bits and their maps, are made only for a path's own chain.
-        let (mut chain, mut marks, mut downs): (Vec<u32>, Vec<bool>, Vec<Down>) = (Vec::new(), Vec::new(), Vec::new());
-        let mut stack: Vec<(u32, usize)> = vec![(start, 0)];
-        // Each parent's step lengths, made once for this walk: the shared `steps` hold full steps, for paths' own.
-        let lengths: std::cell::RefCell<FxHashMap<u32, std::rc::Rc<Lengths>>> = Default::default();
-        let lengths_of = |q: u32| -> std::rc::Rc<Lengths> {
-            if let Some(l) = lengths.borrow().get(&q) {
-                return std::rc::Rc::clone(l);
-            }
-            let l = std::rc::Rc::new(Lengths::of(f, dialect, q));
-            debug_assert!({
-                let st = Steps::of(f, dialect, q);
-                st.only == l.only && st.kids.iter().zip(&st.bits).all(|(&c, b)| l.to(c) == Some(b.len()))
-            }, "a step's length is its bits'");
-            lengths.borrow_mut().insert(q, std::rc::Rc::clone(&l));
-            l
-        };
+        // Each chain node's place among its parent's path children (`ords`), and each one's step lengths (`lens`:
+        // made as its children are pushed, from the same read of them; the start's `start_lens`). Its children are
+        // read once a walk, and a child's step found by its place, not looked for among its siblings' (a module's
+        // body of many statements was a scan of them for each).
+        let (mut chain, mut marks, mut downs, mut ords, mut lens): (Vec<u32>, Vec<bool>, Vec<Down>, Vec<u32>, Vec<Lengths>) = Default::default();
+        let mut start_lens: Option<Lengths> = None;
+        let mut stack: Vec<(u32, usize, u32, u16)> = vec![(start, 0, 0, dialect.code(f, start))];
+        let mut memo = CodeMemo::default();
+        let mut walked = 0u64;
+        let mut tallies = Tallies::default();
+        // The walk's nodes in its order (`Visit`), and each chain node's place among them: once the anchors are all
+        // placed, each node's low bits are made from its parent's, a node at a time (an anchor below a node placed
+        // after it moves that node's base).
+        let mut visits: Vec<Visit> = Vec::new();
+        let mut vis: Vec<u32> = Vec::new();
         // Chain index `i`'s `Down`, from the one above it (or its base's start).
-        let down_at = |chain: &[u32], downs: &[Down], base: usize, i: usize| {
-            let (from, before) = if i == base { (if base == 0 { start } else { chain[base - 1] }, Down::START) } else { (chain[i - 1], downs[i - 1]) };
-            let d = before.then(&lengths_of(from), chain[i]);
+        let down_at = |chain: &[u32], downs: &[Down], ords: &[u32], lens: &[Lengths], start_lens: &Lengths, base: usize, i: usize| {
+            let before = if i == base { Down::START } else { downs[i - 1] };
+            let st = if i == 0 { start_lens } else { &lens[i - 1] };
+            let d = before.then(st, ords[i] as usize);
             debug_assert_eq!(d.len(), self.down(f, dialect, if base == 0 { start } else { chain[base - 1] }, &chain[base..=i]).map_or(u32::MAX, |b| b.len()), "a carried length is `down`'s");
             d
         };
-        while let Some((x, depth)) = stack.pop() {
+        while let Some((x, depth, ord, code)) = stack.pop() {
             // The chain holds x's ancestors below the start, then x (at `depth - 1`): an earlier sibling's branch goes.
-            chain.truncate(depth.saturating_sub(1));
-            marks.truncate(depth.saturating_sub(1));
-            downs.truncate(depth.saturating_sub(1));
+            let keep = depth.saturating_sub(1);
+            chain.truncate(keep);
+            marks.truncate(keep);
+            downs.truncate(keep);
+            ords.truncate(keep);
+            lens.truncate(keep);
+            vis.truncate(keep);
             if depth > 0 {
                 chain.push(x);
                 marks.push(false);
+                ords.push(ord);
+                let sl = start_lens.as_ref().expect("the start's lengths, made first");
+                let st = if chain.len() == 1 { sl } else { &lens[chain.len() - 2] };
+                let up = if chain.len() == 1 { u32::MAX } else { vis[chain.len() - 2] };
+                let step = st.kids.get(ord as usize).map(|&(_, n, v)| (n, v));
+                vis.push(visits.len() as u32);
+                visits.push(Visit { x, up, only: st.only.is_some(), step, anchor: false });
                 let base = marks.iter().rposition(|&m| m).map_or(0, |b| b + 1);
-                let d = down_at(&chain, &downs, base, chain.len() - 1);
+                let d = down_at(&chain, &downs, &ords, &lens, sl, base, chain.len() - 1);
                 downs.push(d);
                 loop {
                     let base = marks.iter().rposition(|&m| m).map_or(0, |b| b + 1);
@@ -861,50 +1057,101 @@ impl DocPaths {
                     let a = at.unwrap_or(base);
                     marks[a] = true;
                     anchors.insert(chain[a]);
+                    visits[vis[a] as usize].anchor = true;
                     // Below the new anchor, each node's bits are from it.
                     for i in a + 1..chain.len() {
-                        downs[i] = down_at(&chain, &downs, a + 1, i);
+                        downs[i] = down_at(&chain, &downs, &ords, &lens, sl, a + 1, i);
                     }
                 }
             }
-            path_children(f, x, |c, _| {
+            // Its children, each with its place among them, and its step lengths from the same read.
+            let mut k = 0u32;
+            let ch = children_coded(f, dialect, x, code, &mut memo, |c, code| {
                 if table.granule_of(c) == Some(g) {
-                    stack.push((c, depth + 1));
+                    stack.push((c, depth + 1, k, code));
                 }
+                k += 1;
             });
+            // A leaf's none: no child's step is asked of it.
+            let l = if ch.kids.is_empty() {
+                Lengths { kids: Vec::new(), only: None }
+            } else {
+                walked += 1;
+                Lengths::of(dialect, code, &ch, &mut tallies)
+            };
+            debug_assert!(ch.kids.is_empty() || {
+                let st = Steps::of(f, dialect, x);
+                st.only == l.only && st.bits.iter().zip(&l.kids).all(|(b, k)| b.len() == k.1 && (k.1 > 64 || b.0.iter().fold(0u64, |a, &x| shl(a, 1) | u64::from(x)) == k.2))
+            }, "a step's length is its bits'");
+            if depth == 0 {
+                start_lens = Some(l);
+            } else {
+                lens.push(l);
+            }
             // Children in order: the stack pops the first first.
             let n = stack.iter().rev().take_while(|e| e.1 == depth + 1).count();
             let len = stack.len();
             stack[len - n..].reverse();
         }
-        self.walked.fetch_add(lengths.borrow().len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let anchors = std::sync::Arc::new(anchors);
+        self.walked.fetch_add(walked, std::sync::atomic::Ordering::Relaxed);
+        // Each node's low bits, from its parent's (its base's start where the parent is an anchor or the start).
+        let mut made: Vec<(Down, u32)> = Vec::with_capacity(visits.len());
+        let mut placed = Vec::with_capacity(visits.len());
+        let mut sorted = true;
+        for v in &visits {
+            let (before, from) = match visits.get(v.up as usize) {
+                None => (Down::START, start),
+                Some(u) if u.anchor => (Down::START, u.x),
+                Some(_) => made[v.up as usize],
+            };
+            let (d, from) = if v.anchor { (Down::START, v.x) } else { (before.step(v.only, v.step), from) };
+            made.push((d, from));
+            let (bits, n) = d.value();
+            if n <= WORD_STEPS {
+                sorted &= placed.last().is_none_or(|&(y, _, _)| y < v.x);
+                placed.push((v.x, from, (1u32 << n) | bits as u32));
+            }
+        }
+        let anchors = std::sync::Arc::new(Granule { anchors, placed, sorted });
         self.anchors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(g as u32, std::sync::Arc::clone(&anchors));
         anchors
     }
 }
 
-/// `DocPaths::down`'s bits from a base to a node, as a length, carried a step at a time (`DocPaths::anchors`): the
-/// bits of the steps closed, and the run of only children open (written as its length less one, in gamma, when it
-/// closes). `None` where `down` makes none.
+/// `DocPaths::down`'s bits from a base to a node, carried a step at a time (`DocPaths::anchors`): the bits of the
+/// steps closed (their length and, while they fit 64, their value), and the run of only children open (written as
+/// its length less one, in gamma, when it closes). `None` where `down` makes none.
 #[derive(Clone, Copy)]
-struct Down(Option<(u32, u32)>);
+struct Down(Option<(u32, u64, u32)>);
 
 impl Down {
     /// At the base: no bits.
-    const START: Down = Down(Some((0, 0)));
+    const START: Down = Down(Some((0, 0, 0)));
     /// The bits `down` makes after this, one step further, to `c` below the parent whose steps are `st`.
-    fn then(self, st: &Lengths, c: u32) -> Down {
-        let Some((closed, run)) = self.0 else { return self };
-        if st.only.is_some() {
-            // An only child continues the run; another node under a parent of one is no path step.
-            return Down((st.only == Some(c)).then_some((closed, run + 1)));
+    /// `k`: the child's place among the parent's path children.
+    fn then(self, st: &Lengths, k: usize) -> Down {
+        self.step(st.only.is_some(), st.kids.get(k).map(|&(_, n, v)| (n, v)))
+    }
+    /// `then`, the parent's steps read: whether it has an only child, else the child's step (`None`: none).
+    fn step(self, only: bool, step: Option<(u32, u64)>) -> Down {
+        let Some((closed, bits, run)) = self.0 else { return self };
+        if only {
+            // An only child continues the run.
+            return Down(Some((closed, bits, run + 1)));
         }
-        Down(st.to(c).map(|n| (closed + gamma_len(run) + n, 0)))
+        let (bits, _) = self.value();
+        Down(step.map(|(n, v)| (closed + gamma_len(run) + n, shl(bits, n) | v, 0)))
     }
     /// Its bits' length (`u32::MAX` where none).
     fn len(self) -> u32 {
-        self.0.map_or(u32::MAX, |(closed, run)| closed + gamma_len(run))
+        self.0.map_or(u32::MAX, |(closed, _, run)| closed + gamma_len(run))
+    }
+    /// Its bits as a number (the low 64 where longer) and their length: the run open closed.
+    fn value(self) -> (u64, u32) {
+        self.0.map_or((0, u32::MAX), |(closed, bits, run)| {
+            let g = gamma_len(run);
+            (if run == 0 { bits } else { shl(bits, g) | u64::from(run) }, closed + g)
+        })
     }
 }
 

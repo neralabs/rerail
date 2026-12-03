@@ -502,11 +502,18 @@ impl AtomRead for AtomsW {
     }
 }
 
-/// An atoms block mapped read-only, read up to an end it is told (the store's committed end within it).
+/// An atoms block mapped read-only, read up to an end it is told (the store's committed end within it). Each atom is
+/// checked as it is first read up to (`check`): a block whose bytes are not what its root says is refused, never read
+/// as strings. A store of a layout its format did not name (a root of 16-byte references read as 8-byte ones, before
+/// format 3) read an atom's string out of its block's `ends`, and its appends wrote there.
 pub struct AtomsV {
     _block: std::sync::Arc<Block>,
     raw: Raw,
     end: u32,
+    /// The store's hash of a string, which each atom's kept hash must be.
+    hash: fn(&str) -> u64,
+    /// Ids below this are checked.
+    checked: u32,
 }
 
 // SAFETY: read-only; reads are of atoms below `end`, written before it was told.
@@ -515,12 +522,39 @@ unsafe impl Sync for AtomsV {}
 
 impl AtomsV {
     /// The block at `path`, read up to `end` (at most what it holds).
-    pub fn open(path: &Path, end: u32) -> io::Result<AtomsV> {
+    /// The block at `path`, read up to `end` (at most what it holds); `hash` the store's hash of a string.
+    pub fn open(path: &Path, end: u32, hash: fn(&str) -> u64) -> io::Result<AtomsV> {
         let block = Block::map_file(path, kind::ATOMS, false)?;
         let raw = Raw::of(&block);
-        let mut v = AtomsV { _block: std::sync::Arc::new(block), raw, end: raw.first };
+        let mut v = AtomsV { _block: std::sync::Arc::new(block), raw, end: raw.first, hash, checked: raw.first };
         v.extend(end)?;
         Ok(v)
+    }
+
+    /// Checks the atoms from `checked` to `end`, each read where it lies before any is read as a string: its end
+    /// past the one before and within the strings, its bytes UTF-8, its kept hash its string's. `InvalidData` names
+    /// the first that is not.
+    fn check(&mut self, end: u32) -> io::Result<()> {
+        let bad = |id: u32, what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("atom {id} {what}: the block's bytes are not what its root says"));
+        let raw = &self.raw;
+        // The strings' room, at most what the file maps (a frozen block's is truncated past its strings).
+        let room = raw.bytes_cap.min((self._block.reserved() - self._block.offset_of(raw.strings)) as u64);
+        for id in self.checked.max(raw.first)..end {
+            let i = (id - raw.first) as usize;
+            // SAFETY: `i` is below the block's room (`extend` checked `end` against its cap); the regions are mapped.
+            let (start, stop, kept) = unsafe { (if i == 0 { 0 } else { *raw.ends.add(i - 1) }, *raw.ends.add(i), *raw.hashes.add(i)) };
+            if stop < start || stop > room {
+                return Err(bad(id, &format!("ends at {stop}, after {start} (room for {room})")));
+            }
+            // SAFETY: within the strings' room, checked above.
+            let bytes = unsafe { std::slice::from_raw_parts(raw.strings.add(start as usize), (stop - start) as usize) };
+            let Ok(text) = std::str::from_utf8(bytes) else { return Err(bad(id, "is not UTF-8")) };
+            if (self.hash)(text) != kept {
+                return Err(bad(id, "is not the string its hash was kept for"));
+            }
+        }
+        self.checked = self.checked.max(end);
+        Ok(())
     }
 
     /// Reads up to `end` now: a later commit of the block's writer.
@@ -530,6 +564,7 @@ impl AtomsV {
         }
         // What the writer wrote before the commit that named `end` is visible once its count is.
         let _ = self._block.root::<AtomsRoot>().count.load(Acquire);
+        self.check(end)?;
         self.end = self.end.max(end);
         Ok(())
     }
@@ -649,7 +684,7 @@ pub struct AtomsDir {
     block: Block,
 }
 
-// SAFETY: written once when made, before any reader is given it; read-only after.
+// SAFETY: written when made, before any reader is given it; after, only its runs' ends, which only grow (`grow`).
 unsafe impl Send for AtomsDir {}
 unsafe impl Sync for AtomsDir {}
 
@@ -684,6 +719,30 @@ impl AtomsDir {
     /// Its block (a device binds its wrap at `root`'s offset).
     pub fn block(&self) -> &Block {
         &self.block
+    }
+
+    /// Its runs' ends moved up to `runs`', where `runs` are its runs (each from the same first id, in the same block)
+    /// ending no earlier: true. Atoms are only appended, each written before its run's end passes it, so a reader of
+    /// it, before or after (a launch already running), finds every atom it found and those appended since, in the
+    /// blocks it binds already. Otherwise false, and it is as it was: a reader keeps a directory made apart.
+    /// A batch's stages each made a directory of their own as the store's atoms grew, a block each, which a program of
+    /// them all bound: 11 of a launch's 20 block slots, past them on the dead-code run (decision 0749).
+    pub fn grow(&self, runs: &[Run]) -> bool {
+        let root = self.block.root::<AtomsDirRoot>();
+        let entries = root.entries.as_ptr().cast_mut();
+        let same = root.n as usize == runs.len()
+            && runs.iter().enumerate().all(|(k, r)| {
+                // SAFETY: entry `k` of its `n`, written when it was made.
+                let e = unsafe { &*entries.add(k) };
+                e.first == r.first && e.end <= r.end && Some(e.run) == crate::descriptor::of_address(r.root as usize)
+            });
+        if same {
+            for (k, r) in runs.iter().enumerate() {
+                // SAFETY: entry `k`'s end, a word readers load as a whole; it only grows.
+                unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*entries.add(k)).end).store(r.end, std::sync::atomic::Ordering::Release) };
+            }
+        }
+        same
     }
 
     /// The root's offset in its block.
@@ -826,6 +885,35 @@ mod tests {
         }
     }
 
+    /// A directory grown in place (`AtomsDir::grow`): its runs appended to read their new atoms through the same
+    /// root, which a launch already bound reads too; other runs (another block, another first id) are refused, and it
+    /// reads as it did.
+    #[test]
+    fn a_directory_grows_in_place_over_its_runs_appended_and_refuses_other_runs() {
+        use super::{AtomsDir, AtomsW, find_through, str_in};
+        let mut a = AtomsW::anon(1, 16, 1024);
+        a.append("one", k_hash("one")).unwrap();
+        let dir = AtomsDir::new(&[a.run_from(1)]);
+        let root = dir.root();
+        a.append("two", k_hash("two")).unwrap();
+        // SAFETY: a host directory over a block that lives here.
+        unsafe { assert_eq!(str_in(root, 2), None, "appended, not yet in the directory") };
+        assert!(dir.grow(&[a.run_from(1)]), "its own run, appended");
+        assert_eq!(dir.root(), root, "the same directory");
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(str_in(root, 2), Some(&b"two"[..]));
+            assert_eq!(find_through(root, b"two", k_hash("two")), Some(2));
+        }
+        let mut b = AtomsW::anon(3, 16, 1024);
+        b.append("three", k_hash("three")).unwrap();
+        assert!(!dir.grow(&[a.run_from(1), b.run_from(3)]), "a run more");
+        assert!(!dir.grow(&[b.run_from(3)]), "another block's run");
+        assert!(!dir.grow(&[a.run_from(2)]), "from another first id");
+        // SAFETY: as above.
+        unsafe { assert_eq!(str_in(root, 3), None, "refused: as it was") };
+    }
+
     fn k_hash(s: &str) -> u64 {
         s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3))
     }
@@ -886,7 +974,7 @@ mod tests {
             w.append(s, h(s));
         }
         w.sync().unwrap();
-        let mut v = AtomsV::open(&path, 2).unwrap();
+        let mut v = AtomsV::open(&path, 2, h).unwrap();
         assert_eq!(v.find("b", h("b")), Some(1));
         assert_eq!(v.find("c", h("c")), None, "past the end it was told");
         assert_eq!(v.str(2), None);
@@ -902,7 +990,7 @@ mod tests {
         assert_eq!(again.append("e", h("e")), Some(3), "its id is the next writer's");
         assert_eq!(again.find("e", h("e")), Some(3));
         // A view at the old end still finds what it read before (the stale slot of "d" is passed over).
-        let old = AtomsV::open(&path, 3).unwrap();
+        let old = AtomsV::open(&path, 3, h).unwrap();
         assert_eq!(old.find("c", h("c")), Some(2));
         assert_eq!(old.find("e", h("e")), None);
         for (s, id) in [("a", 0), ("b", 1), ("c", 2)] {
@@ -916,7 +1004,7 @@ mod tests {
         let before = std::fs::metadata(&path).unwrap().len();
         again.freeze().unwrap();
         let after = std::fs::metadata(&path).unwrap().len();
-        let frozen = AtomsV::open(&path, 4).unwrap();
+        let frozen = AtomsV::open(&path, 4, h).unwrap();
         assert_eq!(after, frozen._block.header().length, "the frozen file is its header's length");
         #[cfg(any(unix, windows))]
         assert!(after < before, "the mapping's unwritten tail is given back");
@@ -924,6 +1012,45 @@ mod tests {
         assert_eq!(frozen.find("e", h("e")), Some(3));
         assert_eq!(frozen.str(0), Some("a"));
         assert!(AtomsW::reopen(&path, 4, Flush::Synced).is_err(), "a frozen block takes no appends");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A block whose bytes are not what its root says is refused as it is read up to, never read as strings: an atom's
+    /// end lost (zero), a string's bytes not UTF-8, or not its hash's.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_block_is_refused_as_it_is_read() {
+        use std::os::unix::fs::FileExt;
+        let d = dir("damaged");
+        let path = d.join("d0.blk");
+        let mut w = AtomsW::create(&path, 0, 7, 64, 4096, Flush::Synced).unwrap();
+        for s in ["alpha", "beta", "gamma"] {
+            w.append(s, h(s));
+        }
+        w.sync().unwrap();
+        let (ends, strings) = (w.block.offset_of(w.raw.ends) as u64, w.block.offset_of(w.raw.strings) as u64);
+        drop(w);
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let write = |at: u64, bytes: &[u8]| f.write_all_at(bytes, at).unwrap();
+        assert!(AtomsV::open(&path, 3, h).is_ok(), "whole, it reads");
+        // The end of "beta" lost: "gamma" would read from 0 back to its end.
+        write(ends + 8, &0u64.to_le_bytes());
+        assert!(AtomsV::open(&path, 1, h).is_ok(), "below the damage it reads");
+        let mut v = AtomsV::open(&path, 1, h).unwrap();
+        let e = v.extend(3).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(v.str(2), None, "a refused extension reads no further");
+        assert!(AtomsV::open(&path, 3, h).is_err());
+        write(ends + 8, &9u64.to_le_bytes());
+        // A string's bytes lost or changed: not UTF-8, or not the string its hash was kept for.
+        write(strings + 5, &[0xFF]);
+        assert!(AtomsV::open(&path, 3, h).is_err(), "not UTF-8");
+        write(strings + 5, b"B");
+        assert!(AtomsV::open(&path, 3, h).is_err(), "not its hash's string");
+        write(strings + 5, &[0; 4]);
+        assert!(AtomsV::open(&path, 3, h).is_err(), "a page read as zeros");
+        write(strings + 5, b"beta");
+        assert_eq!(AtomsV::open(&path, 3, h).unwrap().str(1), Some("beta"), "mended, it reads");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

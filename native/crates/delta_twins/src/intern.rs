@@ -35,7 +35,7 @@ crate::params! {
 }
 
 /// A tape's view, in words (`rerail_clif::view::TapeView`): its reads' offsets from the tape's first byte
-/// (`f16::Placement::view` at base 0), what the device's tape reads read it by (`<ukl/reads/tape.h>`). A fact of the
+/// (`f16::view_in_place`: format 16's or 17's), what the device's tape reads read it by (`<ukl/reads/tape.h>`). A fact of the
 /// tape's bytes alone, written once into its document's symbols block.
 pub const VIEW_WORDS: usize = 34;
 

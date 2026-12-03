@@ -580,6 +580,35 @@ pub(super) fn served(shape: Shape) -> impl Iterator<Item = &'static str> {
     [DOC, NAMED, VISIT].into_iter().chain(TOKENS.into_iter().chain(STRUCTURAL).chain([DIGEST]).filter(move |_| shape == Shape::Core))
 }
 
+/// Relation `name`'s columns that hold a node's or a token's cell (`syntax::node_columns`), where `served` serves it:
+/// those its kind says are nodes, and of those of no kind said, its own and its parent's, and a token relation's token.
+/// `None` for a relation it does not serve.
+pub(super) fn node_columns(name: &str) -> Option<Vec<usize>> {
+    fn of(rows: &impl TapeRows) -> Vec<usize> {
+        (0..rows.columns().len())
+            .filter(|&c| match rows.col_kind(c) {
+                Some(ColKind::Node | ColKind::NodeOrNone) => true,
+                Some(_) => false,
+                None => c == rows.own() || Some(c) == rows.parent(),
+            })
+            .collect()
+    }
+    let rels = [TokRel::First, TokRel::Last, TokRel::Before, TokRel::After];
+    Some(match name {
+        DOC => of(&DocRow),
+        NAMED => of(&NamedChild),
+        VISIT => of(&VisitIndex),
+        DIGEST => of(&TreeDigest),
+        _ => match (rels.into_iter().find(|&r| TOKENS[r as usize] == name), STRUCTURAL.iter().position(|t| *t == name)) {
+            // A node and its token, whose id is a cell as a node's is (decision 0724 §9).
+            (Some(rel), _) => (0..TokenNeighbour(rel).columns().len()).collect(),
+            (_, Some(0)) => of(&Gap(Side::Before)),
+            (_, Some(_)) => of(&Gap(Side::After)),
+            _ => return None,
+        },
+    })
+}
+
 /// The views `served` names over `batch`.
 pub(super) fn views(batch: &Arc<Batch>) -> Vec<(&'static str, Arc<dyn Source>)> {
     let mut out: Vec<(&'static str, Arc<dyn Source>)> = vec![
@@ -633,7 +662,7 @@ pub(super) fn count(batch: &Batch, doc: usize, counts: &ViewCounts, by: &mut [us
 
 /// Document `doc`'s derived columns that its program reads, made before a device reads its view entry (`ViewDoc`'s
 /// runs point at them; an executor reads them as the host does).
-pub(super) fn derive(batch: &Batch, doc: usize) {
+pub(super) fn derive(batch: &Batch, doc: usize, device: bool) {
     let at = At { batch, doc };
     let wants = |rel: &str| batch.projection.wants(rel);
     if batch.shape == Shape::Core {
@@ -662,8 +691,12 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     if wants("def_unit") || wants("name") || wants("op_at") {
         unit_flags(batch, doc);
     }
-    // `value`'s values (`view_value`, `@rr_node_value` on the device): a valued document's, read once off its tape.
-    if batch.projection.derived.contains(super::VALUE_REQ) {
+    // `value`'s values (`view_value`, `@rr_node_value` on the device): a valued document's, read once off its tape,
+    // here where a device reads the directory (its kernels cannot ask for them later). The host's readers make a
+    // document's at their first ask (`value_any`), its entry's run then pointed at them: a directory read by the host
+    // alone (the join classes', which read no values) made every document's (data layer, 50 files: 81 samples, the
+    // walk's 14 of the documents it read).
+    if device && batch.projection.derived.contains(super::VALUE_REQ) {
         values(batch, doc);
     }
     // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).

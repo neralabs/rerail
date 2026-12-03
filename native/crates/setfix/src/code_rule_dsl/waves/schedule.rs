@@ -79,6 +79,11 @@ pub struct Program {
     pub lattice_operations: BTreeMap<String, LatticeOperations>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub column_types: BTreeMap<String, Vec<String>>,
+    /// Each relation's columns that hold a node's cell (decision 0724 §9): a chunk's cells are its batch's, the next
+    /// chunk's numbered from the same base, so its rows leave it located (§6), their document's key above their tape
+    /// position (`batches::run_over`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_columns: BTreeMap<String, Vec<usize>>,
 }
 
 impl Program {
@@ -114,6 +119,9 @@ impl Program {
         }
         if !self.lattice_operations.is_empty() {
             hash.update(serde_json::to_vec(&self.lattice_operations).expect("lattice SQL operations serialize"));
+        }
+        if !self.node_columns.is_empty() {
+            hash.update(serde_json::to_vec(&self.node_columns).expect("node columns serialize"));
         }
         hash.finalize().into()
     }

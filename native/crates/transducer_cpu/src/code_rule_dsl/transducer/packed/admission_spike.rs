@@ -221,6 +221,10 @@ fn non_query_multiplicity_and_operand_errors_remain_observable() {
 }
 
 fn document(source: &str) -> TapeDoc {
+    // A run bound to the device, so the document lies where the device reads it: a CPU run's tapes take no device room
+    // (t57 step 3), and the Metal backend refuses a document held apart (`admit_docs`).
+    #[cfg(test)]
+    let _device = crate::code_rule_dsl::logic::plan::placement::set_device(true);
     let grammar = Grammar::new(SupportLang::Python).unwrap();
     let native = StrDoc::new(source, SupportLang::Python);
     let image = TapeImage::encode(native.tree.root_node(), &grammar, source, &|| false).unwrap();

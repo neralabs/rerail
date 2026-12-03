@@ -76,8 +76,19 @@ mn_control(w) :- raw_module_name(w, d, _), ast(d, w, {"language": "python", "rul
 // raw_modules projects `file.module`, which needs the package roots: the missing `module_of` facts.
 .decl raw_module(d: number, module: symbol)
 raw_module(d, m) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": {"kind": "module"}}), module_of(d, m).
-.decl raw_dynamic_import(d: doc, entry: symbol)
-raw_dynamic_import(d, e) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": {"all": [{"kind": "module"}, {"regex": "(?P<ENTRY>(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\\\"](?P<module>[^'\\\"]+)['\\\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*))"}]}}, ENTRY: e), docof(x, d).
+// `import_module("pkg.mod").attr`, `load_python_module(…)`, by name or as an attribute (`importlib.import_module`):
+// the call's one argument a plain quoted string, its result's attribute read at once. Read from the syntax, where each
+// call is, with a regex over its argument list's text alone; the rule's SQL matched one regex over every module's
+// whole text (`(?:\bimport_module|\bload_python_module|…)\(\s*['"]([^'"]+)['"]\s*\)\.(…)`).
+// The calls, found by the matcher from their callee's name (rare), before any join: a join from the names paired them
+// with every attribute of a call first (2.4 G of joins on `all`).
+.decl dynamic_import_call(c: node)
+dynamic_import_call(c) :- ast(d, c, {"language": "python", "syntax": "valid", "rule": {"kind": "call", "has": {"field": "function", "stopBy": "neighbor", "any": [{"kind": "identifier", "regex": "^(?:import_module|load_python_module)$"}, {"kind": "attribute", "has": {"field": "attribute", "stopBy": "neighbor", "regex": "^(?:import_module|load_python_module)$"}}]}}}).
+.decl raw_dynamic_import(d: doc, module: symbol, attr: symbol)
+raw_dynamic_import(d, m, a) :- dynamic_import_call(c), field(c, "function", f), field(c, "arguments", al),
+    node(d, f, _, _, fe), node(d, al, _, fe, ae), text(al, t), @rx_matches(t, "^\\(\\s*['\"][^'\"]+['\"]\\s*\\)$") = 1,
+    m = @rx_extract(t, "['\"]([^'\"]+)['\"]", 1),
+    field(x, "object", c), kind(x, "attribute"), field(x, "attribute", an), node(d, an, _, s, _), @sub(s, ae) = 1, text(an, a).
 
 // ---- inventory, declarations ----
 // Placement is declared (decision 0729): a relation over one file's nodes is that file's, handing a definition on
@@ -225,6 +236,10 @@ excluded_method("validate_legacy_delegates"). excluded_method("versioned_read").
 .decl public_candidate(owner: symbol, name: symbol, symbol: symbol, len: number, route: symbol) cross_file
 public_candidate(o, n, id, l, r) :- hierarchy(o, c, r), declarations(c, _, _, cn, _, cm, _), declarations(id, p, d, n, "method", cm, _),
     decl_class(id, cn), @substr(n, 0, 1) != "_", !excluded_method(n), !property_like(p, d), l = @length(r).
+// A method's declaration read by its id once `decl_class` gives it, not every method of the class's module first:
+// 160 K rows against 555 K on the data layer's idc_tree_new. The planner's own order, but for a runner-up a slow
+// line put on (fixed: Q80 measures an order by every cut it ran, 40bb2c2d9a); this holds it (decision 0137).
+.shape declarations bound id
 // row_number() OVER (PARTITION BY owner, name ORDER BY depth, route) = 1, as two aggregates.
 .decl public_len(owner: symbol, name: symbol, len: number) cross_file
 public_len(o, n, l) :- public_candidate(o, n, _, l, _).
@@ -323,10 +338,7 @@ imported_modules(q) :- imported_module(m), m = @dot(q, x).
 dead_roots(s) :- exported_roots(s).
 dead_roots(s) :- public_methods(o, _, s), exported_roots(o).
 dead_roots(s) :- imported_modules(m), s = @concat("@module:", m).
-dead_roots(s) :- raw_dynamic_import(_, e), resolved_names(fq, s),
-    mod = @rx_extract(e, "(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\"](?P<module>[^'\"]+)['\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*)", 1),
-    attr = @rx_extract(e, "(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\"](?P<module>[^'\"]+)['\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*)", 2),
-    fq = @concat(mod, ".", attr).
+dead_roots(s) :- raw_dynamic_import(_, mod, attr), fq = @concat(mod, ".", attr), resolved_names(fq, s).
 
 // ---- reach_edges ----
 // A definition's reference graph symbol by its node path and document (per file).
@@ -346,6 +358,10 @@ reach_edges(id, s) :- declarations(id, _, _, _, _, m, _), s = @concat("@module:"
 reach_edges(s, id) :- module_names(_, m, n), declarations(id, _, _, n, _, m, _), s = @concat("@module:", m).
 reach_edges(s, id) :- module_names(_, m, n), imports(_, m, n, t, "symbol"), declarations(id, _, _, _, _, _, t), !local_name(m, n), s = @concat("@module:", m).
 reach_edges(mid, oid) :- structural_protocol(c), class_id(mid, c), dead_traits(mid, _, _, n, _, _, _), dead_traits(oid, _, _, n, "method", _, _), class_id(oid, oc), oc != c.
+// The join by method name starts from the protocols' members (about 1.9 K rows), never from every class's methods.
+// Method names are skewed (`__init__`, …: 536 methods a name where 102 were priced); the two orders priced near even,
+// and a run led by the methods did 20 M rows of work for 3.15 s without being flagged slow (Q607).
+.shape dead_traits after structural_protocol
 .decl constructor_hook(name: symbol)
 constructor_hook("__new__"). constructor_hook("__init__"). constructor_hook("__init_subclass__"). constructor_hook("__post_init__").
 constructor_hook("__set_name__"). constructor_hook("__class_getitem__").
@@ -358,16 +374,26 @@ sibling_name(b, n) :- dead_traits(_, _, _, _, _, _, b), n = @concat(b, "_lazy").
 local_name(m, n) :- declarations(_, _, _, n, _, m, _).
 
 // ---- reachable: a set recursion over (symbol, dispatch) states ----
-// flow(node, NULL) is flow0(node); flow(node, method) is flowd(node, method).
+// flow(node, NULL) is flow0(node); flow(node, method) is flowd(node, the method's class).
 .decl flow0(node: symbol) cross_file
+// The walk from a reached method's class reads the method for its class alone, and the step that reaches a method
+// of a class walked to reads it for its name alone: flowd carries the class, and flow_dispatch the reached methods'
+// names by class. Carrying the method walked each class's hierarchy once per reached method of it (RR105).
+.decl flow_dispatch(class: symbol, name: symbol) cross_file
 .decl flowd(node: symbol, dispatch: symbol) cross_file
 flow0(s) :- dead_roots(s).
 flow0(t) :- flow0(n), reach_edges(n, t).
-flowd(o, n) :- flow0(n), dead_traits(n, _, _, _, "method", _, _), class_id(n, cid), base_edges(o, cid, _).
-flowd(o, p) :- flowd(n, p), base_edges(o, n, _).
-flowd(b, p) :- flowd(n, p), base_edges(n, b, _), class_id(p, pc), b != pc.
-flow0(m) :- flowd(n, p), declarations(n, _, _, cn, _, cm, _), dead_traits(p, _, _, pn, _, _, _),
-    dead_traits(m, _, _, pn, _, cm, _), decl_class(m, cn).
+flow_dispatch(c, pn) :- flow0(p), dead_traits(p, _, _, pn, "method", _, _), class_id(p, c).
+flowd(o, c) :- flow_dispatch(c, _), base_edges(o, c, _).
+flowd(o, c) :- flowd(n, c), base_edges(o, n, _).
+flowd(b, c) :- flowd(n, c), base_edges(n, b, _), b != c.
+flow0(m) :- flowd(n, c), flow_dispatch(c, pn), declarations(n, _, _, cn, _, cm, _), dead_traits(m, _, _, pn, _, cm, _),
+    decl_class(m, cn).
+// A class's methods are read by their name and module, then tested for the class: walked from the class
+// (`decl_class` first), each class walked to read all its methods to test each one's name against flow_dispatch,
+// 0.36 s against 0.12 s on idc_tree_new. flow_dispatch is a relation of the rule's own recursion, with no
+// statistics when the order is chosen (decision 0137).
+.shape decl_class bound m
 .decl reachable(symbol: symbol) cross_file
 reachable(s) :- flow0(s).
 

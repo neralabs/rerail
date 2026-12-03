@@ -108,7 +108,7 @@ repository's were, and the check has no exemption.
   a rule file, the engine refuses in a program, each break by its code, its relation and the rewrite
   (`the_engine_refuses_at_load_what_decision_0729s_lints_find`). It reads a module's includes held once by their
   columns and qualifiers, as the lowering seeds them; a `.callable` relation is a route, as a staged one is. A
-  printed program keeps its `doc` columns (`doc_column`, beside `tape_column`), so a handed or combined program loads
+  printed program keeps its `doc` columns (`column_type`, beside `tape_column`), so a handed or combined program loads
   again. The check found what the lints could not see: programs put together from pieces (`format!`), a library's
   relation derived in another file (`c_tu`, `py_module_path`, `handed_obj`, now `staged`), and programs in T's shape
   that declare the engine's facts as their own inputs. The lints read the last two now too (`dc_rows` by the
@@ -300,3 +300,14 @@ repository's were, and the check has no exemption.
     `pattern_doc`: 50 parses). A projection now keeps its spans only where it reads `rx_span`, its patterns only where
     it reads `ast_match` (a match's id and a pattern's node are found only in those). The data layer: 541.76 G
     instructions, output identical.
+
+## Each column's declared type (2026-12-02)
+
+`doc_column` became `column_type` (`Field::ColumnTypes`): each column's declared type where the engine's names
+collapse it (`rr::lower::ty`), so the program keeps a place's (`node`, `line`, `match`, `token`, `place`), a document
+key's (`doc`), a `float`'s, an `unsigned`'s, a `tape`'s, a `digest`'s and a `blob`'s type, not `doc` alone. `docs` reads
+its `doc` columns. A program prints each column as it was declared; only a column no declaration typed (a relation
+a pass made) is printed as `place`. A corpus run records each memo relation's columns by these types, and the SQL
+executor's corpus reads a value of a place or `doc` column as naming one document: a lookup on either decodes that
+document's frame alone (`a_corpus_runs_memoised_rows_bind_by_name_from_their_frames`,
+`a_columns_declared_type_is_the_programs_and_prints_as_declared`).

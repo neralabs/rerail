@@ -1023,6 +1023,7 @@ UKL_INLINE uint32_t phase_row(UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const u
 // node) is a head: the heads go on a list (`heads`), and the group's threads take them one each, the tape's search
 // (`tape_parent`) from that sibling. Then the links in the block are followed by pointer jumping: a run of siblings
 // between two that name the parent is at most `K - 1`, so three rounds resolve every one, and no hop is read twice.
+// Format 17 holds each node's step to its parent in its group (AD-004): one read, no link.
 #define PHASE_HEADS 256u
 // The entry of `up` of the block's node `k` (word `k / 32`, bit `k % 32`): a bit's entries of the block's words lie
 // side by side, so the group's threads' entries of one bit are one row (a SIMD group's load or store of them is one,
@@ -1035,7 +1036,9 @@ UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,Tape
   ukl_tg_barrier();
   for(uint32_t b=0u;b<32u;b++){
     uint32_t n=lw*32u+b,e=TAPE_NONE;
-    if(((valid>>b)&1u)!=0u&&n>0u){
+    if(((valid>>b)&1u)!=0u&&n>0u&&clif_view((CLIF_VIEW_SPACE const uint32_t*)&d,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT){
+      e=clif_tape_parent(t,(CLIF_VIEW_SPACE const uint32_t*)&d,chunk->zc,n);
+    }else if(((valid>>b)&1u)!=0u&&n>0u){
       uint32_t v=(uint32_t)clif_tape_slot(t,(CLIF_VIEW_SPACE const uint32_t*)&d,chunk->zc,n-1u);
       e=(v&1u)==0u?n-1u:((v&2u)!=0u?n-(v>>2u):(PHASE_LINK|(n-(v>>2u))));
       // A link out of the block: a head, for whichever thread takes it (past the list's room, this thread's own).
