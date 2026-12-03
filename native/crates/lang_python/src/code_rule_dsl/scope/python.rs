@@ -161,23 +161,25 @@ fn tag(name: &str) -> Tag {
     }
 }
 
-struct Fields {
-    name: u16,
-    alias: u16,
-    left: u16,
-    right: u16,
-    value: u16,
-    body: u16,
-    parameters: u16,
-    type_parameters: u16,
-    return_type: u16,
-    superclasses: u16,
-    ty: u16,
-    object: u16,
-    alternative: u16,
-    module_name: u16,
-    condition: u16,
-    consequence: u16,
+pub(crate) struct Fields {
+    pub(crate) name: u16,
+    pub(crate) alias: u16,
+    pub(crate) left: u16,
+    pub(crate) right: u16,
+    pub(crate) value: u16,
+    pub(crate) body: u16,
+    pub(crate) parameters: u16,
+    pub(crate) type_parameters: u16,
+    pub(crate) return_type: u16,
+    pub(crate) superclasses: u16,
+    pub(crate) ty: u16,
+    pub(crate) object: u16,
+    pub(crate) alternative: u16,
+    pub(crate) module_name: u16,
+    pub(crate) condition: u16,
+    pub(crate) consequence: u16,
+    pub(crate) attribute: u16,
+    pub(crate) function: u16,
 }
 
 struct Python {
@@ -191,6 +193,8 @@ fn python() -> &'static Python {
         let grammar = Grammar::new(GrammarDialect::Python, tag);
         let fields = Fields {
             name: grammar.field("name"),
+            attribute: grammar.field("attribute"),
+            function: grammar.field("function"),
             alias: grammar.field("alias"),
             left: grammar.field("left"),
             right: grammar.field("right"),
@@ -218,11 +222,11 @@ pub(crate) fn identifier<'r, S: Syntax<'r>>(node: &S) -> std::borrow::Cow<'r, st
     python_name(node.text())
 }
 
-fn fields() -> &'static Fields {
+pub(crate) fn fields() -> &'static Fields {
     &python().fields
 }
 
-fn field<'r, S: Syntax<'r>>(node: &S, id: u16) -> Option<S> {
+pub(crate) fn field<'r, S: Syntax<'r>>(node: &S, id: u16) -> Option<S> {
     if id == 0 {
         None
     } else {

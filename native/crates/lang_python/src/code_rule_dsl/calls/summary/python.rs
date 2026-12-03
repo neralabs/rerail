@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::code_rule_dsl::identifier::python_name;
-use crate::code_rule_dsl::scope::python::identifier;
+use crate::code_rule_dsl::scope::python::{fields, identifier};
 use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::scope::options::{DEFAULT_PYTHON_MINOR, PythonOptions};
 
@@ -284,13 +284,13 @@ impl<'t> Extractor<'t> {
                     && parent.as_ref().is_some_and(|parent| {
                         parent.kind() == "attribute"
                             && parent
-                                .field("object")
+                                .child_by_field_id(fields().object)
                                 .is_some_and(|object| object.range() == node.range())
                     });
                 let call_target = parent.as_ref().is_some_and(|parent| {
                     parent.kind() == "call"
                         && parent
-                            .field("function")
+                            .child_by_field_id(fields().function)
                             .is_some_and(|function| function.range() == node.range())
                 });
                 let parameter_value = kind == "identifier"
@@ -307,11 +307,11 @@ impl<'t> Extractor<'t> {
                             })
                     });
                 let expression = if kind == "call" {
-                    node.field("function")
+                    node.child_by_field_id(fields().function)
                 } else if (kind == "attribute"
                     && !call_target
                     && node
-                        .field("object")
+                        .child_by_field_id(fields().object)
                         .is_some_and(|object| object.kind() == "identifier"))
                     || (kind == "identifier"
                         && !head_of_attribute
@@ -400,7 +400,7 @@ impl<'t> Extractor<'t> {
                 Some(inner) => {
                     // A function's body runs in its own context, a class body in the class's; the
                     // rest (decorators, defaults, bases) where the definition is.
-                    let body = node.field("body").map(|body| body.range());
+                    let body = node.child_by_field_id(fields().body).map(|body| body.range());
                     contexts.push(inner);
                     let inner = contexts.len() - 1;
                     for child in node.children() {
@@ -472,7 +472,7 @@ impl<'t> Extractor<'t> {
         let qualified = format!(
             "{}{}",
             outer.prefix,
-            identifier(&node.field("name")?)
+            identifier(&node.child_by_field_id(fields().name)?)
         );
         let mut flags = if class {
             CLASS
@@ -509,13 +509,13 @@ impl<'t> Extractor<'t> {
                 };
                 let mut expression = unparenthesized(&expression);
                 if expression.kind() == "call" {
-                    let Some(function) = expression.field("function") else {
+                    let Some(function) = expression.child_by_field_id(fields().function) else {
                         continue;
                     };
                     expression = unparenthesized(&function);
                 }
                 let terminal = if expression.kind() == "attribute" {
-                    expression.field("attribute")
+                    expression.child_by_field_id(fields().attribute)
                 } else {
                     Some(expression)
                 };
@@ -601,7 +601,7 @@ impl<'t> Extractor<'t> {
                 let expression = unparenthesized(&expression);
                 let called = expression.kind() == "call";
                 let Some(callee) = (if called {
-                    expression.field("function")
+                    expression.child_by_field_id(fields().function)
                 } else {
                     Some(expression)
                 }) else {
@@ -647,14 +647,14 @@ impl<'t> Extractor<'t> {
     /// denotes (`builtins.X` for a builtin; `object` is every class's), and a splat or a base no
     /// name denotes as `UNKNOWN_BASE`. Other class keywords go to `__init_subclass__`.
     fn bases<'r, S: Syntax<'r>>(&mut self, class: &S, key: u32, outer: &Context) {
-        let Some(arguments) = class.field("superclasses") else {
+        let Some(arguments) = class.child_by_field_id(fields().superclasses) else {
             return;
         };
         for argument in arguments
             .named().filter(|child| !child.kind().ends_with("comment"))
         {
             let (expression, kind) = match argument.kind().as_ref() {
-                "keyword_argument" => match (argument.field("name"), argument.field("value")) {
+                "keyword_argument" => match (argument.child_by_field_id(fields().name), argument.child_by_field_id(fields().value)) {
                     (Some(name), Some(value)) if identifier(&name) == "metaclass" => {
                         (value, METACLASS)
                     }
@@ -669,7 +669,7 @@ impl<'t> Extractor<'t> {
             let mut head = unparenthesized(&expression);
             // `Generic[T]`, `Base[int]`: the class the alias gives as its MRO entry.
             if head.kind() == "subscript"
-                && let Some(value) = head.field("value")
+                && let Some(value) = head.child_by_field_id(fields().value)
             {
                 head = unparenthesized(&value);
             }
@@ -876,7 +876,7 @@ impl<'t> Extractor<'t> {
                         } else {
                             (
                                 "module-imported",
-                                node.field("name")
+                                node.child_by_field_id(fields().name)
                                     .unwrap_or(node.clone())
                                     .text()
                                     .into_owned(),
@@ -1060,7 +1060,7 @@ impl<'t> Extractor<'t> {
             {
                 continue;
             }
-            let Some(from) = statement.field("module_name") else {
+            let Some(from) = statement.child_by_field_id(fields().module_name) else {
                 continue;
             };
             let text = python_name(from.text());
@@ -1130,7 +1130,7 @@ fn enclosing_scope<'r, S: Syntax<'r>>(node: &S) -> Option<S> {
             scope.kind().as_ref(),
             "function_definition" | "class_definition"
         ) && scope
-            .field("body")
+            .child_by_field_id(fields().body)
             .is_some_and(|body| body.range().contains(&at))
     })
 }
@@ -1146,7 +1146,7 @@ fn callee<'r, S: Syntax<'r>>(
     follow(
         table,
         path,
-        &call.field("function")?,
+        &call.child_by_field_id(fields().function)?,
         receiver,
         Vec::new(),
         0,
@@ -1175,7 +1175,7 @@ fn follow<'r, S: Syntax<'r>>(
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Follow, 1, 0);
     while head.kind() == "attribute" {
         rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::Follow, 1, 0);
-        let (Some(attribute), Some(object)) = (head.field("attribute"), head.field("object"))
+        let (Some(attribute), Some(object)) = (head.child_by_field_id(fields().attribute), head.child_by_field_id(fields().object))
         else {
             return Some(Found::Open);
         };
@@ -1261,7 +1261,7 @@ fn follow_reference<'r, S: Syntax<'r>>(
 ) -> Option<Found> {
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::FollowReference, 1, 0);
     if let (Some(object), Some(attribute)) =
-        (expression.field("object"), expression.field("attribute"))
+        (expression.child_by_field_id(fields().object), expression.child_by_field_id(fields().attribute))
     {
         if object.kind() == "identifier"
             && matches!(identifier(&object).as_ref(), "self" | "cls")
@@ -1271,11 +1271,11 @@ fn follow_reference<'r, S: Syntax<'r>>(
             });
         }
         if object.kind() == "attribute"
-            && object.field("object").is_some_and(|base| {
+            && object.child_by_field_id(fields().object).is_some_and(|base| {
                 base.kind() == "identifier"
                     && matches!(identifier(&base).as_ref(), "self" | "cls")
             })
-            && let Some(field) = object.field("attribute")
+            && let Some(field) = object.child_by_field_id(fields().attribute)
         {
             return class.map(|class| {
                 Found::Name(format!(
@@ -1286,7 +1286,7 @@ fn follow_reference<'r, S: Syntax<'r>>(
             });
         }
         if object.kind() == "call"
-            && object.field("function").is_some_and(|function| {
+            && object.child_by_field_id(fields().function).is_some_and(|function| {
                 function.kind() == "identifier" && identifier(&function) == "super"
             })
         {
@@ -1295,7 +1295,7 @@ fn follow_reference<'r, S: Syntax<'r>>(
             });
         }
     }
-    if let Some(object) = expression.field("object") {
+    if let Some(object) = expression.child_by_field_id(fields().object) {
         if object.kind() != "identifier" {
             return None;
         }
@@ -1316,7 +1316,7 @@ fn follow_reference<'r, S: Syntax<'r>>(
     }
     let mut head = unparenthesized(expression);
     while head.kind() == "attribute" {
-        head = unparenthesized(&head.field("object")?);
+        head = unparenthesized(&head.child_by_field_id(fields().object)?);
     }
     if head.kind() == "identifier"
         && let Some(reference) = table.reference(&head.range())
@@ -1342,7 +1342,7 @@ fn declared_parameter_reference<'r, S: Syntax<'r>>(
     binding: &Binding,
     parameter_owner: Option<u32>,
 ) -> Option<Found> {
-    let attribute = expression.field("attribute")?;
+    let attribute = expression.child_by_field_id(fields().attribute)?;
     let parameter = binding.site.node?.locate(&expression.document())?;
     if parameter_owner.is_some_and(|owner| {
         parameter
@@ -1553,7 +1553,7 @@ fn node_at<'r, S: Syntax<'r>>(
 /// Whether `function` returns its first parameter, unrebound, on every path: its body ends in a
 /// `return`, every `return` returns the parameter, and it neither yields nor binds the name.
 fn returns_its_argument<'r, S: Syntax<'r>>(function: &S) -> bool {
-    let (Some(parameter), Some(body)) = (first_parameter(function), function.field("body")) else {
+    let (Some(parameter), Some(body)) = (first_parameter(function), function.child_by_field_id(fields().body)) else {
         return false;
     };
     let named = |node: &S| -> Vec<S> {
@@ -1583,11 +1583,11 @@ fn returns_its_argument<'r, S: Syntax<'r>>(function: &S) -> bool {
                 _ => return false,
             },
             "assignment" | "augmented_assignment" | "for_statement"
-                if is_parameter(node.field("left")) =>
+                if is_parameter(node.child_by_field_id(fields().left)) =>
             {
                 return false;
             }
-            "named_expression" if is_parameter(node.field("name")) => return false,
+            "named_expression" if is_parameter(node.child_by_field_id(fields().name)) => return false,
             _ => stack.extend(node.children()),
         }
     }
@@ -1655,7 +1655,7 @@ fn receiver_parameter<'r, S: Syntax<'r>>(function: &S) -> Option<(String, bool)>
     let class_bound = decorators
         .iter()
         .any(|decorator| decorator == "classmethod")
-        || function.field("name").is_some_and(|name| {
+        || function.child_by_field_id(fields().name).is_some_and(|name| {
             matches!(
                 identifier(&name).as_ref(),
                 "__new__" | "__init_subclass__" | "__class_getitem__"
@@ -1666,12 +1666,12 @@ fn receiver_parameter<'r, S: Syntax<'r>>(function: &S) -> Option<(String, bool)>
 
 /// A function's first parameter, where it is a plain or typed name.
 fn first_parameter<'r, S: Syntax<'r>>(function: &S) -> Option<String> {
-    let parameters = function.field("parameters")?;
+    let parameters = function.child_by_field_id(fields().parameters)?;
     let first = parameters.named().next()?;
     let name = match first.kind().as_ref() {
         "identifier" => first,
         "typed_parameter" => first.children().find(|c| c.kind() == "identifier")?,
-        "default_parameter" | "typed_default_parameter" => first.field("name")?,
+        "default_parameter" | "typed_default_parameter" => first.child_by_field_id(fields().name)?,
         _ => return None,
     };
     Some(identifier(&name).into_owned())
