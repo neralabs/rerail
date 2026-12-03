@@ -46,6 +46,8 @@ pub(super) struct Reads(BTreeMap<(String, usize, Vec<usize>), Seen>);
 pub(super) struct Frozen(Vec<u32>);
 
 impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Frozen {
+    /// Read as the run filed it (`read_run`) or as its own stratum wrote it: never as layers.
+    const LAYERED: bool = false;
     fn absorb(&mut self, later: &Self) {
         if self.0.len() < later.0.len() {
             self.0.resize(later.0.len(), 0);
@@ -78,6 +80,8 @@ impl Seen {
 }
 
 impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Reads {
+    /// Read as the run filed it (`read_run`) or as its own stratum wrote it: never as layers.
+    const LAYERED: bool = false;
     fn absorb(&mut self, later: &Self) {
         for (key, s) in &later.0 {
             self.0.entry(key.clone()).or_default().add(s);
@@ -179,6 +183,8 @@ pub(super) fn planner_on() -> bool {
 struct Written(std::collections::BTreeSet<(String, usize, Vec<usize>)>);
 
 impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Written {
+    /// Read as the run filed it (`read_run`) or as its own stratum wrote it: never as layers.
+    const LAYERED: bool = false;
     fn absorb(&mut self, later: &Self) {
         self.0.extend(later.0.iter().cloned());
     }

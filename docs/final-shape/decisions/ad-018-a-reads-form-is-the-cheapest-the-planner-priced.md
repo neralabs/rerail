@@ -183,6 +183,16 @@ trial's `filed_reads` absorbed every layer into a copy of `Reads` at each read's
 corpus, pinned, three runs each, findings identical to this branch's before the merge in both arms: user CPU today
 85.88 to 86.39 s (117 to 121 before the merge), planned 92.08 to 92.46: the planned arm is 6 s slower than today's.
 
+The 6 s was the planner's records read and filed as that branch's layers, not its forms (both arms' probes differed
+by milliseconds):
+- **Read as the run filed them** (`filed::read_run`, the snapshot's first layer): summed over a stratum's layers at
+  every read's open, the reads cost 20 G cycles in searches of each layer. The layers past the first are the chunk's
+  own strata's writes, which a chunk's plan does not read. Planned 89.0 s.
+- **Never layered** (`Filed::LAYERED`, false for `Reads`, `Frozen`, `Written`): a chunk's layers are filed one by one
+  (`Snapshot::with`), each a copy of the record map and its layers' shared counts, and the planner's records, written
+  in most strata, made most strata a layer: 6 G cycles in contended reference counts. Their writes reach the run when
+  their chunk is filed. Planned 85.52 to 85.72 s, today 85.46 to 85.75: level.
+
 After the merge, the prices must be measured again with the labs and the run's spikes: that branch's class probe
 (Group asked a chunk's hashes at once, `HashedRows`, repeats passed over) changes what a class's read costs by form.
 That branch's first-order planning (`plan_orders`, priced in rows · log2 rows) and this record's prices (ns) meet at

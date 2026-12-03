@@ -19,6 +19,12 @@ use std::sync::Arc;
 /// A record filed in the chunks' order: `absorb` adds a later chunk's writes to the record before them.
 pub trait Filed: Clone + Default + Send + Sync + 'static {
     fn absorb(&mut self, later: &Self);
+    /// Whether a stratum reads the writes of the strata it reads from (`Snapshot::with`'s layers). A record no
+    /// stratum reads so (one read as the run filed it, `read_run`, or as its own stratum wrote it) is not layered:
+    /// its writes reach the run when their chunk is filed, and no snapshot copies them. A chunk's layers are filed
+    /// one by one, each a copy of the record map: the order planner's records, written in most strata, made that
+    /// copy cost the all corpus 6 G cycles in shared reference counts.
+    const LAYERED: bool = true;
 }
 
 /// Each record as a snapshot reads it: its layers, in their order (the run's as filed, then each later layer's writes).
@@ -33,6 +39,7 @@ trait Record: Any + Send + Sync {
     fn boxed(&self) -> Box<dyn Record>;
     fn empty(&self) -> Box<dyn Record>;
     fn absorb_record(&mut self, later: &dyn Record);
+    fn layered(&self) -> bool;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -46,6 +53,9 @@ impl<T: Filed> Record for T {
     }
     fn absorb_record(&mut self, later: &dyn Record) {
         self.absorb(later.as_any().downcast_ref::<T>().expect("a record's type is its key"));
+    }
+    fn layered(&self) -> bool {
+        T::LAYERED
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -73,7 +83,7 @@ impl Snapshot {
         let mut records: Option<Records> = None;
         for layer in layers {
             let own = layer.own.lock();
-            for (k, o) in own.iter() {
+            for (k, o) in own.iter().filter(|(_, o)| o.layered()) {
                 records.get_or_insert_with(|| Records::clone(&self.0)).entry(*k).or_insert_with(|| vec![Arc::from(o.empty())]).push(Arc::from(o.boxed()));
             }
         }
@@ -202,6 +212,33 @@ mod tests {
         fn absorb(&mut self, later: &Self) {
             self.0.extend(&later.0);
         }
+    }
+
+    /// A record no stratum reads as layers.
+    #[derive(Clone, Default, Debug, PartialEq)]
+    struct RunOnly(Vec<u32>);
+    impl Filed for RunOnly {
+        fn absorb(&mut self, later: &Self) {
+            self.0.extend(&later.0);
+        }
+        const LAYERED: bool = false;
+    }
+
+    /// `Filed::LAYERED` false: a stratum's writes make no layer over the snapshot (it is shared, not copied), and
+    /// reach the run's record when filed.
+    #[test]
+    fn an_unlayered_record_makes_no_layer_and_is_filed_to_the_run() {
+        let _run = crate::test_run();
+        let at = snapshot();
+        let stratum = ChunkFiled::new(at.clone());
+        {
+            let _s = bind(&stratum);
+            write(|r: &mut RunOnly| r.0.push(4));
+        }
+        let over = at.with(&[&stratum]);
+        assert!(Arc::ptr_eq(&over.0, &at.0), "no layer: the snapshot shared");
+        stratum.file();
+        assert_eq!(read(|l: &[&RunOnly]| l.iter().flat_map(|r| r.0.clone()).collect::<Vec<_>>()), vec![4], "filed to the run");
     }
 
     fn read_seen() -> Vec<u32> {
