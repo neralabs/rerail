@@ -715,6 +715,14 @@ an event it could not check, and is removed where it can be. While events wait, 
 has checked them it says how many it checked late, and how many it could not check. In Cursor, prompts and answers
 read from the transcript stay unread until the next hook the daemon answers, which checks them.
 
+A steer that cannot reach the agent at the hook that found it, such as one found at the person's prompt in Claude
+Code or at a turn's end Rerail does not continue, waits in a file of `<host>-pending/` under the checkout's
+`.rerail/sessions/` for the session's next hook that can carry it. When a hand edit or a system crash just after
+Rerail wrote that file leaves it unreadable, the line's reason is `<path>, where Rerail holds steers for the coding
+agent's next turn, is no JSON` (or `is not the list Rerail writes there`) `: the steers it held are dropped`. The hook
+still records its event, gives the agent its own steers and holds the next ones in a new file, so the line is written
+once. The steers the damaged file held are lost, since Rerail keeps them nowhere else.
+
 With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
 nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
 Code, Codex, OMP and Pi show the line under the session's start, and Cursor's agent is asked to begin its first reply
