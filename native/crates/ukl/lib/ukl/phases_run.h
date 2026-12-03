@@ -5,7 +5,8 @@
 // order of arrival: a leaf stores its record and arrives at its parent, the second child to arrive merging the two
 // (`<ukl/lex_run.h>`'s arrival tree, here over records of any width and any merge); a
 // leaf's sum is walked down from the top in a later phase, the left siblings' values merged in file order. Nothing is
-// carried from one item to the next.
+// carried from one item to the next. A node is a message (`<ukl/msg.h>`, under the run's epoch): the second child to
+// arrive reads the first's while both run; each is read into the thread's own words and merged there.
 //
 // The grammar's, declared here: the merges and their units by op (`ukl_ph_merge`, `ukl_ph_unit`, the printer's from
 // the Rust the CPU's phases run), and the program's items (`ukl_ph_item`, `ukl_ph_items`).
@@ -15,6 +16,7 @@
 
 #pragma once
 #include <ukl/simd.h>
+#include <ukl/msg.h>
 
 typedef UKL_COHERENT uint32_t* UklPhPool;
 
@@ -36,6 +38,10 @@ typedef UKL_COHERENT uint32_t* UklPhPool;
 // A tree of `n` leaves' nodes at most: its leaves and each level's half the one below, rounded up (under `2n` plus a
 // node a level), the arrivals' stride too.
 #define UKL_PH_NODES(n) (2u * (n) + 40u)
+// A record's words at most.
+#define UKL_PH_WMAX 64u
+// A node's words read: a bounded wait (on WebGPU they may arrive after the arrival they come before).
+#define UKL_PH_SPIN (1u << 20)
 
 // The program's own fields (`UKL_PH_FIELDS`, defined before this is included: its inputs).
 #ifndef UKL_PH_FIELDS
@@ -48,13 +54,13 @@ typedef struct UklPh {
     UKL_PH_FIELDS
 } UklPh;
 
-// Merge `a · b` of op `op` into `out` (never `a` or `b`); op `op`'s unit into `out`.
-UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out);
-UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out);
+// Merge `a · b` of op `op` into `out` (never `a` or `b`); op `op`'s unit into `out`. The thread's own words.
+UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_PRIVATE const uint32_t* a, UKL_PRIVATE const uint32_t* b, UKL_PRIVATE uint32_t* out);
+UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_PRIVATE uint32_t* out);
 
 // The runner's own op: a sum of the record's words, each added (`UKL_PH_OP_ADD`; the grammar's ops are below it).
 #define UKL_PH_OP_ADD 1000u
-UKL_INLINE void ukl_ph_merge_w(uint32_t op, uint32_t w, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
+UKL_INLINE void ukl_ph_merge_w(uint32_t op, uint32_t w, UKL_PRIVATE const uint32_t* a, UKL_PRIVATE const uint32_t* b, UKL_PRIVATE uint32_t* out)
 {
     if (op == UKL_PH_OP_ADD) {
         for (uint32_t k = 0u; k < w; k++)
@@ -63,7 +69,7 @@ UKL_INLINE void ukl_ph_merge_w(uint32_t op, uint32_t w, UKL_COHERENT const uint3
         ukl_ph_merge(op, a, b, out);
     }
 }
-UKL_INLINE void ukl_ph_unit_w(uint32_t op, uint32_t w, UKL_COHERENT uint32_t* out)
+UKL_INLINE void ukl_ph_unit_w(uint32_t op, uint32_t w, UKL_PRIVATE uint32_t* out)
 {
     if (op == UKL_PH_OP_ADD) {
         for (uint32_t k = 0u; k < w; k++)
@@ -73,16 +79,36 @@ UKL_INLINE void ukl_ph_unit_w(uint32_t op, uint32_t w, UKL_COHERENT uint32_t* ou
     }
 }
 
-// The program's: tree `t`'s layout, word `k`: its values' offset in the pool (`UKL_PH_NODES(leaves)` nodes, `width`
-// words each), its sums' (two records a leaf), its width, its leaves, its op. A function of what the run is given,
+// The program's: tree `t`'s layout, word `k`: its values' offset in the pool (`UKL_PH_NODES(leaves)` nodes,
+// `UKL_MSG_WORDS(width)` words each), word 1 unused (a leaf's sum is the thread's own words), its width (at most
+// `UKL_PH_WMAX`), its leaves, its op. A function of what the run is given,
 // computed where it is read; nothing lays it out first.
 UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k);
 UKL_INLINE uint32_t ukl_ph_t(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k) { return ukl_ph_tree(r, t, k); }
 UKL_INLINE uint32_t ukl_ph_width(UKL_PRIVATE UklPh* r, uint32_t t) { return ukl_ph_t(r, t, 2u); }
 UKL_INLINE uint32_t ukl_ph_leaves(UKL_PRIVATE UklPh* r, uint32_t t) { return ukl_ph_t(r, t, 3u); }
-// Tree `t`'s node `x` (leaves first, then each level's nodes): its record.
-UKL_INLINE UklPhPool ukl_ph_node(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t x) { return r->m + ukl_ph_t(r, t, 0u) + x * ukl_ph_width(r, t); }
-UKL_INLINE UklPhPool ukl_ph_leaf(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t c) { return ukl_ph_node(r, t, c); }
+// Tree `t`'s node `x` (leaves first, then each level's nodes): its record, a message under the run's tag.
+UKL_INLINE UklMsg ukl_ph_node(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t x)
+{
+    return ukl_msg(r->m + ukl_ph_t(r, t, 0u) + x * UKL_MSG_WORDS(ukl_ph_width(r, t)));
+}
+UKL_INLINE uint32_t ukl_ph_tag(UKL_PRIVATE UklPh* r) { return ukl_msg_tag(r->m[UKL_PH_EPOCH]); }
+// Node `x`'s record into `v`, from `v` (a leaf's: the item's own record, `ukl_ph_up` after).
+UKL_INLINE void ukl_ph_read(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t x, UKL_PRIVATE uint32_t* v)
+{
+    UklMsg n = ukl_ph_node(r, t, x);
+    uint32_t tag = ukl_ph_tag(r), w = ukl_ph_width(r, t);
+    for (uint32_t k = 0u; k < w; k++)
+        for (uint32_t i = 0u; i < UKL_PH_SPIN && !ukl_msg_get(n, k, tag, &v[k]); i++) {
+        }
+}
+UKL_INLINE void ukl_ph_write(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t x, UKL_PRIVATE const uint32_t* v)
+{
+    UklMsg n = ukl_ph_node(r, t, x);
+    uint32_t tag = ukl_ph_tag(r), w = ukl_ph_width(r, t);
+    for (uint32_t k = 0u; k < w; k++)
+        ukl_msg_set(n, k, v[k], tag);
+}
 
 UKL_INLINE void ukl_ph_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_atomic_cas(&r->m[UKL_PH_FAIL], 0u, code); }
 
@@ -90,16 +116,12 @@ UKL_INLINE void ukl_ph_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_atomic_ca
 UKL_INLINE bool ukl_ph_meet(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t x)
 {
     uint32_t epoch = r->m[UKL_PH_EPOCH];
-    ukl_fence_device();
+    UklMsg n = ukl_ph_node(r, t, x);
+    ukl_msg_release(n);
     bool last = ukl_atomic_exchange(&r->meet[t * r->m[UKL_PH_MS] + x], epoch) == epoch;
-    ukl_fence_device();
+    if (last)
+        ukl_msg_acquire(n);
     return last;
-}
-
-UKL_INLINE void ukl_ph_copy(UKL_COHERENT const uint32_t* a, UKL_COHERENT uint32_t* out, uint32_t w)
-{
-    for (uint32_t k = 0u; k < w; k++)
-        out[k] = a[k];
 }
 
 // The levels of a tree of `n` leaves above its leaves.
@@ -111,49 +133,57 @@ UKL_INLINE uint32_t ukl_ph_levels(uint32_t n)
     return levels;
 }
 
-// Leaf `c` of tree `t`, its record stored: up while this item is the second child to arrive; the root (the file's
-// record) is the last node.
-UKL_INLINE void ukl_ph_up(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t c)
+// Leaf `c` of tree `t`, its record `v` (the item's): stored, and up while this item is the second child to arrive; the
+// root (the file's record) is the last node.
+UKL_INLINE void ukl_ph_up(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t c, UKL_PRIVATE const uint32_t* v)
 {
     uint32_t lv = ukl_ph_leaves(r, t), base = 0u, w = ukl_ph_width(r, t), op = ukl_ph_t(r, t, 4u);
-    ukl_fence_device();
+    uint32_t a[UKL_PH_WMAX], b[UKL_PH_WMAX], out[UKL_PH_WMAX];
+    for (uint32_t k = 0u; k < w; k++)
+        out[k] = v[k];
+    ukl_ph_write(r, t, c, out);
     for (uint32_t level = 0u; level < 40u && lv > 1u; level++) {
         uint32_t up = base + lv, p = c >> 1;
         bool two = 2u * p + 1u < lv;
         if (two && !ukl_ph_meet(r, t, up + p))
             return;
-        if (two)
-            ukl_ph_merge_w(op, w, ukl_ph_node(r, t, base + 2u * p), ukl_ph_node(r, t, base + 2u * p + 1u), ukl_ph_node(r, t, up + p));
-        else
-            ukl_ph_copy(ukl_ph_node(r, t, base + 2u * p), ukl_ph_node(r, t, up + p), w);
-        ukl_fence_device();
+        // This thread's record is the one it holds (`out`); its sibling's, the message.
+        if (two) {
+            bool left = (c & 1u) == 0u;
+            ukl_ph_read(r, t, base + (left ? 2u * p + 1u : 2u * p), left ? b : a);
+            for (uint32_t k = 0u; k < w; k++) {
+                if (left)
+                    a[k] = out[k];
+                else
+                    b[k] = out[k];
+            }
+            ukl_ph_merge_w(op, w, a, b, out);
+        }
+        ukl_ph_write(r, t, up + p, out);
         base = up;
         lv = (lv + 1u) >> 1;
         c = p;
     }
 }
 
-// Tree `t`'s root: the merge of every leaf (its last node).
-UKL_INLINE UklPhPool ukl_ph_total(UKL_PRIVATE UklPh* r, uint32_t t)
+// Tree `t`'s root, the merge of every leaf (its last node), into `v`: a phase after the tree's.
+UKL_INLINE void ukl_ph_total(UKL_PRIVATE UklPh* r, uint32_t t, UKL_PRIVATE uint32_t* v)
 {
     uint32_t lv = ukl_ph_leaves(r, t), base = 0u;
     while (lv > 1u) {
         base += lv;
         lv = (lv + 1u) >> 1;
     }
-    return ukl_ph_node(r, t, base);
+    ukl_ph_read(r, t, base, v);
 }
 
-// Leaf `c`'s sum of tree `t` (the leaves before it merged, in file order), walked down from the top into its two sum
-// records: the one it ends in.
-UKL_INLINE UklPhPool ukl_ph_sum(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t c)
+// Leaf `c`'s sum of tree `t` (the leaves before it merged, in file order), walked down from the top, into `v`: a phase
+// after the tree's.
+UKL_INLINE void ukl_ph_sum(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t c, UKL_PRIVATE uint32_t* v)
 {
     uint32_t n = ukl_ph_leaves(r, t), w = ukl_ph_width(r, t), op = ukl_ph_t(r, t, 4u), levels = ukl_ph_levels(n);
-    UklPhPool s[2];
-    s[0] = r->m + ukl_ph_t(r, t, 1u) + 2u * w * c;
-    s[1] = s[0] + w;
-    uint32_t cur = 0u;
-    ukl_ph_unit_w(op, w, s[0]);
+    uint32_t left[UKL_PH_WMAX], before[UKL_PH_WMAX];
+    ukl_ph_unit_w(op, w, v);
     for (uint32_t l = levels; l > 0u; l--) {
         uint32_t below = 0u, size = n;
         for (uint32_t k = 0u; k + 1u < l; k++) {
@@ -163,10 +193,11 @@ UKL_INLINE UklPhPool ukl_ph_sum(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t c)
         uint32_t x = c >> (l - 1u);
         if (x % 2u == 0u)
             continue;
-        ukl_ph_merge_w(op, w, s[cur], ukl_ph_node(r, t, below + x - 1u), s[1u - cur]);
-        cur = 1u - cur;
+        ukl_ph_read(r, t, below + x - 1u, left);
+        for (uint32_t k = 0u; k < w; k++)
+            before[k] = v[k];
+        ukl_ph_merge_w(op, w, before, left, v);
     }
-    return s[cur];
 }
 
 // The program's: phase `ph`'s item `c`, and its items.
@@ -190,10 +221,8 @@ UKL_INLINE void ukl_ph_worker(UKL_PRIVATE UklPh* r, uint32_t lane __UKL_PARAMS)
         if (t0 >= n)
             break;
         uint32_t c = t0 + lane;
-        if (c < n) {
-            ukl_fence_device();
+        if (c < n)
             ukl_ph_item(r, ph, c);
-        }
     }
 }
 
@@ -210,7 +239,6 @@ UKL_INLINE void ukl_ph_worker_sg(UKL_PRIVATE UklPh* r, uint32_t lane __UKL_PARAM
         c = ukl_sg_broadcast(c, 0u __UKL_ARGS);
         if (c >= n)
             break;
-        ukl_fence_device();
         ukl_ph_item_sg(r, ph, c, lane __UKL_ARGS);
     }
 }
