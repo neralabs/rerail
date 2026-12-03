@@ -214,9 +214,40 @@ UKL_INLINE uint32_t ch_bound(CBlk ch, uint32_t o, uint32_t upto, int64_t name) {
     return NONE;
 }
 
+// Rule `rule`'s `x`-th step in key order (NONE: none).
+UKL_INLINE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
+    uint32_t id = ch_next_step(k, m, rule, true, 0, 0);
+    for (uint32_t q = 0u; q < x && id != NONE; q++) id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id));
+    return id;
+}
+
+// Whether step `id` of rule `rule` is a test where it would be written, at word `s` of the chain at byte `o` (its
+// variables those the entries before `s` bound): a comparison, a negation or an atom that binds no variable and adds
+// no row (`ch_lower`'s filter, anti-join or semi-join: an atom with a `_` in a cross-file chain, or of a relation the
+// program derives, joins). A term that is no test, or refused, is not one (the twin's `is_test`).
+UKL_INLINE bool ch_is_test(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, uint32_t id, bool single, bool recheck, int64_t head) {
+    int64_t sk = ch_sk(k, id), sj = ch_sj(k, id);
+    int64_t kind = state_get(k.t, k.step, id, 4u), rel = state_get(k.t, k.step, id, 5u);
+    bool binds = false, wild = false;
+    for (uint32_t i = 0u, arity = ch_arity(k, m, rule, sk, sj); i < arity; i++) {
+        uint32_t x = ch_arg(k, m, rule, sk, sj, i);
+        if (x == NONE) return false;
+        int64_t name;
+        uint32_t tag = ch_term(k, m, (int64_t)x, &name);
+        if (tag == 0u) return false;
+        if (tag == CH_TAG_BIND && ch_bound(ch, o, s, name) == NONE) binds = true;
+        if (tag == CH_TAG_WILD) wild = true;
+    }
+    if (binds) return false;
+    if (kind == ch_name(ch, CH_N_CMP)) return !wild;
+    return kind == ch_name(ch, CH_N_NOT) || !((wild && !single && !recheck) || (!single && (rel == head || ch_derived(k, rel))));
+}
+
 // Rule item `item`'s chain `c` written at byte `o` of the chain block (its words `ch_measure` counted): its steps, the
-// term's first when it is one (`c > 0`: the `c`-th step in key order that reads a relation); a cross-file rule's last
-// chain its recheck chain (the head given, then the body over the after side). Why it is refused (0: not).
+// term's first when it is one (`c > 0`: the `c`-th step in key order that reads a relation), each test as soon as its
+// variables are bound (`ch_is_test`; the joins design pass's §4.2 and §4.8); a cross-file rule's last chain its recheck
+// chain (the head given, then the body over the after side). A step's side is its place in key order's. Why it is
+// refused (0: not).
 UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o) {
     if (ch_rule_row(k, item) == NONE) return 0u;
     int64_t m = state_get(k.t, k.rule, item, 0u), rule = state_get(k.t, k.rule, item, 1u), head = state_get(k.t, k.rule, item, 2u);
@@ -253,8 +284,8 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
     CW(10u) = c;
     CW(11u) = 0u;
     uint32_t s = CH_CHAIN_WORDS, width = 0u;
-    bool from = true, first = true;
-    int64_t ak = 0, aj = 0;
+    bool first = true;
+    uint64_t placed = 0u;
     if (recheck) {
         // The given step: the candidate's row id in frame column 0, each head column bound there (a repeat tested
         // against its first, a constant against the row).
@@ -294,28 +325,25 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         first = false;
     }
     for (uint32_t p = 0u; p < n; p++) {
-        // The step at place `p`: the term's first, then the rest in key order.
-        uint32_t id;
+        // The step at place `p`: the term's first; then the first test left in key order, once a step has bound a
+        // variable (`ch_is_test`); else the first step left in key order. `q`: its place in key order.
+        uint32_t q = NONE;
         if (p == 0u && term != NONE) {
-            id = term;
+            q = term_at;
         } else {
-            id = ch_next_step(k, m, rule, from, ak, aj);
-            if (id == term) {
-                ak = ch_sk(k, id);
-                aj = ch_sj(k, id);
-                from = false;
-                id = ch_next_step(k, m, rule, from, ak, aj);
-            }
-            ak = ch_sk(k, id);
-            aj = ch_sj(k, id);
-            from = false;
+            bool lead = p > 0u || term != NONE || recheck;
+            for (uint32_t x = 0u; x < n && q == NONE && lead; x++)
+                if ((placed >> x & 1u) == 0u && ch_is_test(k, ch, o, s, m, rule, ch_key_step(k, m, rule, x), single, recheck, head)) q = x;
+            for (uint32_t x = 0u; x < n && q == NONE; x++)
+                if ((placed >> x & 1u) == 0u) q = x;
         }
+        placed |= (uint64_t)1u << q;
+        uint32_t id = ch_key_step(k, m, rule, q);
         int64_t sk = ch_sk(k, id), sj = ch_sj(k, id);
         int64_t kind = state_get(k.t, k.step, id, 4u), rel = state_get(k.t, k.step, id, 5u);
         uint32_t arity = ch_arity(k, m, rule, sk, sj);
         bool source = p == 0u && term != NONE;
-        // Its place in key order: the term's first, the rest around it; a step before the term's reads the kept rows.
-        uint32_t q = (term == NONE || p == 0u) ? p : p - 1u + (p > term_at ? 1u : 0u);
+        // A step before the term's in key order reads the kept rows.
         uint32_t side = (term == NONE || kind == cmp) ? CH_SIDE_AFTER : source ? CH_SIDE_CHANGE : q < term_at ? CH_SIDE_KEPT : CH_SIDE_SIGNED;
         // Its terms, and whether it binds a variable no earlier entry did.
         bool binds = false, wild = false;
@@ -332,8 +360,8 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         uint32_t op, wh, neg = 0u;
         if (kind == cmp) {
             uint32_t code = NONE;
-            for (uint32_t q = 0u; q < 6u && code == NONE; q++)
-                if (ch_name(ch, 7u + q) != 0 && ch_name(ch, 7u + q) == rel) code = q;
+            for (uint32_t cq = 0u; cq < 6u && code == NONE; cq++)
+                if (ch_name(ch, 7u + cq) != 0 && ch_name(ch, 7u + cq) == rel) code = cq;
             if (code == NONE) return CH_WHY_BAD_OP;
             if (binds || wild) return CH_WHY_CMP_UNBOUND;
             op = CH_OP_FILTER;

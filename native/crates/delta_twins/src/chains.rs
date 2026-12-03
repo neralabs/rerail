@@ -1,7 +1,10 @@
 //! `chains` (decision 0736; the join phase's build, §4, J1): a program's K-form lowered into its chains, the data the
 //! join operators run. It applies the Bootstrap's §3 sentences and nothing else: a rule's steps in key order; a
 //! variable bound at its first occurrence and read at every later one; an `atom` step a join on its bound columns
-//! (a test when it binds nothing), a `not` step a semi-join with `neg`, a `cmp` step a filter.
+//! (a test when it binds nothing), a `not` step a semi-join with `neg`, a `cmp` step a filter. A chain runs its tests
+//! as soon as their variables are bound (the joins design pass's §4.2 and §4.8: every filter, semi-join and anti-join at
+//! the outermost level where its last variable is bound): after its first step, each next step is the first test in
+//! key order (`is_test`), else the first step left in key order. A step's side is its place in key order's.
 //!
 //! A rule whose atoms all read one document's views runs in that document's single-file wave: one chain, every step
 //! on its document's tape. Any other rule runs in the cross-file wave: its chain over every step's after side (a cold
@@ -493,8 +496,48 @@ impl W<'_> {
     }
 }
 
+/// Rule `rule`'s steps in key order, and how many.
+fn key_steps(k: &Kf<'_>, m: i64, rule: i64) -> ([RowId; MAX_STEPS], usize) {
+    let (mut out, mut n, mut at) = ([RowId::new(0); MAX_STEPS], 0, None);
+    while let Some(id) = k.next_step(m, rule, at) {
+        at = Some(k.key(id));
+        if n < MAX_STEPS {
+            out[n] = id;
+        }
+        n += 1;
+    }
+    (out, n)
+}
+
+/// Whether step `id` of rule `rule` is a test where it would be written, at word `s` of the chain (its variables those
+/// the entries before `s` bound): a comparison, a negation or an atom that binds no variable and adds no row (`lower`'s
+/// filter, anti-join or semi-join: an atom with a `_` in a cross-file chain, or of a relation the program derives,
+/// joins). A term that is no test, or refused, is not one.
+#[allow(clippy::too_many_arguments)]
+fn is_test(k: &Kf<'_>, names: &[i64; NAMES], w: &W<'_>, s: usize, m: i64, rule: i64, id: RowId, single: bool, recheck: bool, head: i64) -> bool {
+    let (sk, sj) = k.key(id);
+    let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
+    let (mut binds, mut wild) = (false, false);
+    for i in 0..k.arity(m, rule, sk, sj) {
+        let Some((tag, name)) = k.arg(m, rule, sk, sj, i).map(|t| k.term(m, t)) else { return false };
+        if tag == 0 {
+            return false;
+        }
+        binds |= tag == TAG_BIND && w.bound(s, name).is_none();
+        wild |= tag == TAG_WILD;
+    }
+    if binds {
+        false
+    } else if kind == names[N_CMP] {
+        !wild
+    } else {
+        kind == names[N_NOT] || !((wild && !single && !recheck) || (!single && (rel == head || derived(k, rel))))
+    }
+}
+
 /// Chain `c` of rule item `item` written at byte `o` of `b` (its words `measure` counted): its steps, the term's first
-/// when it is one (`c > 0`: the `c`-th step in key order that reads a relation). Why it is refused (0: not).
+/// when it is one (`c > 0`: the `c`-th step in key order that reads a relation), each test as soon as its variables are
+/// bound (`is_test`). Why it is refused (0: not).
 #[allow(clippy::too_many_lines)]
 fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o: usize) -> u32 {
     let Some((m, rule, head)) = rule_of(k, item) else { return 0 };
@@ -528,7 +571,9 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n + u32::from(recheck), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
         w.set(x, v);
     }
-    let (mut s, mut width, mut at, mut first) = (CHAIN_WORDS, 0u32, None, true);
+    let (mut s, mut width, mut first) = (CHAIN_WORDS, 0u32, true);
+    let (keys, _) = key_steps(k, m, rule);
+    let mut placed = 0u64;
     if recheck {
         // The given step: the candidate's row id in frame column 0, each head column bound there (a repeat tested
         // against its first, a constant against the row).
@@ -562,24 +607,22 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         (width, first) = (1, false);
     }
     for p in 0..n {
-        // The step at place `p`: the term's first, then the rest in key order.
-        let id = if let (0, Some(t)) = (p, term) {
-            t
+        // The step at place `p`: the term's first; then the first test left in key order, once a step has bound a
+        // variable (`is_test`); else the first step left in key order.
+        let left = |x: &usize| placed >> x & 1 == 0;
+        let q = if let (0, Some(_)) = (p, term) {
+            term_at as usize
         } else {
-            let mut id = k.next_step(m, rule, at).expect("a step counted");
-            if Some(id) == term {
-                at = Some(k.key(id));
-                id = k.next_step(m, rule, at).expect("a step counted");
-            }
-            at = Some(k.key(id));
-            id
+            let lead = p > 0 || term.is_some() || recheck;
+            (0..n as usize).filter(left).find(|&x| lead && is_test(k, names, &w, s, m, rule, keys[x], single, recheck, head)).or_else(|| (0..n as usize).find(left)).expect("a step left")
         };
+        placed |= 1 << q;
+        let id = keys[q];
+        let q = q as u32;
         let (sk, sj) = k.key(id);
         let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
         let arity = k.arity(m, rule, sk, sj);
         let source = p == 0 && term.is_some();
-        // Its place in key order: the term's first, the rest around it.
-        let q = if term.is_none() || p == 0 { p } else { p - 1 + u32::from(p > term_at) };
         let side = if term.is_none() || kind == names[N_CMP] {
             SIDE_AFTER
         } else if source {

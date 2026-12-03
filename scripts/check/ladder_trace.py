@@ -15,6 +15,8 @@ Five reports, each a list of the problem areas it finds, worst first:
    the work that grows with the state (C8's doubling).
 5. walked twice: an operation's count and write phases that walk the same rows in one edit (the count re-walking what
    the write walks), by operation: their rows and the edits they cost most in.
+6. turns: each edit past k (or each `--turns CASE:EDIT`), turn by turn at N, from FILE.turns: the operation and phase,
+   its launch's params (a wave's position p, open, mode, group), its items and rows walked.
 """
 
 import argparse
@@ -43,6 +45,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("trace")
     ap.add_argument("--top", type=int, default=15)
+    ap.add_argument("--turns", action="append", default=[], help="CASE:EDIT, e.g. 'named seed 3:5'")
+    ap.add_argument("--program", default="", help="only turns of programs holding this text")
     a = ap.parse_args()
 
     broken = []
@@ -53,7 +57,7 @@ def main():
             broken.append(r)
             continue
         key = (r["case"], r["program"], r["size"], r["edit"])
-        e = edits.setdefault(key, {"atoms": r["atoms"], "keyed": r["keyed"], "parts": (r["edited"], r["d_out"], r["touched"]), "stages": {}, "phases": {}})
+        e = edits.setdefault(key, {"atoms": r["atoms"], "keyed": r["keyed"], "parts": (r["edited"], r["d_out"], r["touched"]), "change": r.get("change") or "", "stages": {}, "phases": {}})
         e["stages"][r["stage"]] = (r["read"], r["probes"], r["written"], r["walked"])
         e["phases"][(r["stage"], r["phase"])] = (r["launches"], r["items"], r["phase_walked"])
 
@@ -90,6 +94,7 @@ def main():
         print(f"  {k:6.2f}  {case} edit {edit}: {short(prog)}")
         print(f"          work (read, probes, written, walked) {tuple(w)} over (edited, δout, touched) {e['parts']}, {e['atoms']} atoms")
         print(f"          walked: {dict(sorted(walked.items(), key=lambda x: -x[1]))}")
+        print(f"          change: {short(e['change'], 200)}")
 
     print("\n== 3. phases: rows walked against the edits' measure (at N, past the first edit)")
     ph = collections.defaultdict(lambda: [0, 0, 0.0, None])
@@ -145,6 +150,24 @@ def main():
         at.sort(key=lambda x: -x[0])
         worst = "; ".join(f"{c} edit {ed}: {v} over {parts}" for _, c, ed, v, parts in at[:3])
         print(f"  {op}: {walked} rows walked again by its write, in {n} edits; most per measure: {worst}")
+
+    wanted = [(c, int(e), a.program) for c, _, e in (t.rpartition(":") for t in a.turns)] or [(case, edit, prog) for _, case, prog, edit, _, _ in past[: a.top]]
+    print("\n== 6. turns, at N (seq op.phase [p open mode group] items walked)")
+    try:
+        f = open(a.trace + ".turns", newline="")
+    except OSError:
+        print("  no turns file")
+        return
+    by = collections.defaultdict(list)
+    with f:
+        for r in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
+            for w in wanted:
+                if r["size"] == "N" and (r["case"], int(r["edit"])) == w[:2] and w[2] in r["program"]:
+                    by[w].append(r)
+    for w in wanted:
+        print(f"  {w[0]} edit {w[1]}: {short(w[2], 100)}")
+        for r in by.get(w, []):
+            print(f"    {r['seq']:>4} {r['op']}.{r['phase']:<8} [{r['p']} {r['open']} {r['mode']} {r['group']}] {r['items']:>5} {r['walked']:>5}")
 
 
 if __name__ == "__main__":

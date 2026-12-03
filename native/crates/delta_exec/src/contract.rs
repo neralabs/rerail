@@ -1157,8 +1157,9 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// A stage's step at a state: its work, its launches, and in the validation mode its phases' ledger (`take_work`).
-pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>);
+/// A stage's step at a state: its work, its launches, in the validation mode its phases' ledger (`take_work`), and
+/// where the turn log is on its turns (`dir::take_turns`).
+pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>, Vec<crate::dir::TurnWork>);
 
 #[cfg(any(test, feature = "test-hooks"))]
 /// A pipeline's check at each state (`pipeline_laws_with`): the state, each stage's composed outputs, each stage's step,
@@ -1262,8 +1263,9 @@ pub fn pipeline_laws_with(
             let identity = k > 0 && src.iter().all(|p| p.1 == p.2) && gs.iter().all(GlobalIn::is_identity);
             let launched = cx.ops.launches();
             cx.dir.take_work();
+            crate::dir::take_turns();
             let work = st.step(&mut cx, &src, &gs).map_err(|e| fail("L6", k, format!("stage {s}: {e}")))?;
-            steps.push((work.clone(), cx.ops.launches() - launched, cx.dir.take_work()));
+            steps.push((work.clone(), cx.ops.launches() - launched, cx.dir.take_work(), crate::dir::take_turns()));
             if identity {
                 seen.cutoffs += 1;
                 if !work.is_checks_only() || cx.ops.launches() != launched {

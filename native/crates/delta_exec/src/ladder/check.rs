@@ -162,10 +162,12 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
         let mut phases = Vec::new();
         bench.dir.take_work();
         bench.dir.validate(true);
+        super::trace::start();
         for k in 0..chain.len() {
             let ports: Vec<InPort<'_>> = ins.iter().enumerate().map(|(p, t)| (t, heads[k][p], heads[k + 1][p])).collect();
             let got = inst.step(&op, &mut bench.cx(), &ports, &[], None).map_err(|e| broken("C8", format!("step {k}: {e}")))?;
             let ledger = own_phases(bench.dir.take_work());
+            super::trace::step(k);
             let launches = wave_launches(&ledger);
             let host: u64 = ledger.iter().filter(|l| l.0.ends_with(".host")).map(|l| l.1).sum();
             if host > 1 {
@@ -173,10 +175,11 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
             }
             w.push((got.rows_read, got.probes, got.rows_written, launches, walked(&ledger)));
             if let Some(&m) = parts.get(k) {
-                super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, m, &[(&got, walked(&ledger), &ledger)]);
+                super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, &super::trace::change(&chain[k]), m, &[(&got, walked(&ledger), &ledger)]);
             }
             phases.push(ledger);
         }
+        super::trace::stop();
         bench.dir.validate(false);
         works.push(w);
         ledgers.push(phases);
@@ -354,6 +357,7 @@ fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program
     let n = st.waves.len();
     let mut steps: StagedWork = Vec::new();
     bench.dir.validate(true);
+    super::trace::start();
     let mut check = |k: usize, composed: &[Vec<Rows>], at: &[crate::contract::StageStep], whole: &[Vec<Rows>]| -> Result<(), crate::contract::Broken> {
         let law = |b: Broken| crate::contract::Broken { law: b.id, step: k, what: b.what };
         let mut got: Vec<Rows> = vec![Rows::new(); 2 * OUTPUTS.len()];
@@ -374,13 +378,15 @@ fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program
         if k == 0 {
             return Ok(());
         }
-        steps.push(at.iter().map(|(w, _, l)| {
+        super::trace::keep(k - 1, at.iter().flat_map(|s| s.3.iter().cloned()).collect());
+        steps.push(at.iter().map(|(w, _, l, _)| {
             let own = own_phases(l.clone());
             (w.clone(), wave_launches(&own), own)
         }).collect());
         Ok(())
     };
     let ran = crate::contract::pipeline_laws_with(bench, &ins, &heads, &vec![Vec::new(); heads.len()], &mut stages, &st.wires, &vec![Vec::new(); n], &mut check);
+    super::trace::stop();
     bench.dir.validate(false);
     ran.map_err(|b| broken(b.law, format!("step {}: {}", b.step, b.what)))?;
     Ok(steps)
@@ -405,7 +411,7 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
             let parts = measure_parts(prog, c).map_err(|e| broken("oracle", e))?;
             for (k, stages) in staged.iter().enumerate() {
                 let rows: Vec<(&crate::contract::Work, u64, &[PhaseRow])> = stages.iter().map(|s| (&s.0, walked(&s.2), s.2.as_slice())).collect();
-                super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, parts.get(k).copied().unwrap_or_default(), &rows);
+                super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, &super::trace::change(&c[k]), parts.get(k).copied().unwrap_or_default(), &rows);
             }
         }
         works.push(staged);

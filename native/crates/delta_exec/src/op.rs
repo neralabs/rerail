@@ -1418,6 +1418,7 @@ fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: 
                         charge_header(sig, dir, reran == 0)?;
                         twin_header(sig, &mut ctx);
                     }
+                    crate::dir::turn_params(params);
                     let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
                     let drove = drive(sig, v, tiling, dir, slots, &mut runs, reran == 0)?;
                     // Each written slot's used body bytes, as the operation said them (AD-003 A4: `Ctx::seal`).

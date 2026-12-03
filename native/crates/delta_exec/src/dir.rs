@@ -236,6 +236,41 @@ pub struct PhaseWork {
     pub stopped: u64,
 }
 
+/// A turn's work, as the turn log keeps it (`log_turns`): its operation and phase, its launch's first four params words
+/// (a wave's position, whether it opens, its mode and its group), its items and rows walked.
+#[derive(Clone, Debug)]
+pub struct TurnWork {
+    pub op: &'static str,
+    pub phase: &'static str,
+    pub params: [u32; 4],
+    pub items: u64,
+    pub walked: u64,
+}
+
+std::thread_local! {
+    /// The turn log, where it is on: every turn the ledger counts, in the order run, on the thread that runs it (the
+    /// ladder's trace mode: where an edit's work goes, launch by launch). A twin's tiles run on the launching thread.
+    static TURNS: RefCell<Option<Vec<TurnWork>>> = const { RefCell::new(None) };
+    /// The params of the launch whose turns are being counted.
+    static PARAMS: Cell<[u32; 4]> = const { Cell::new([0; 4]) };
+}
+
+/// The turn log turned on (emptied) or off, on this thread.
+pub fn log_turns(on: bool) {
+    TURNS.with(|t| *t.borrow_mut() = on.then(Vec::new));
+}
+
+/// The turns logged since last taken, on this thread (none where the log is off).
+pub fn take_turns() -> Vec<TurnWork> {
+    TURNS.with(|t| t.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// The params of the launch whose turns follow, for the turn log.
+pub(crate) fn turn_params(params: &[u8]) {
+    let w = |i: usize| params.get(4 * i..4 * i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("four bytes")));
+    PARAMS.with(|p| p.set([w(0), w(1), w(2), w(3)]));
+}
+
 /// The validation mode: whether it is on, the count its launches' state reads go into, and the ledger.
 #[derive(Default)]
 struct Work {
@@ -421,6 +456,13 @@ impl Directory {
         w.reads += reads;
         w.walked += walked;
         w.stopped += u64::from(stopped);
+        if items > 0 || walked > 0 {
+            TURNS.with(|t| {
+                if let Some(log) = t.borrow_mut().as_mut() {
+                    log.push(TurnWork { op, phase, params: PARAMS.with(Cell::get), items, walked });
+                }
+            });
+        }
     }
 
     /// A phase's run's items and rows walked moved to its stopped runs: the launch stopped at a capacity and runs
@@ -431,6 +473,13 @@ impl Directory {
             w.walked -= walked;
             w.stopped += 1;
         }
+        TURNS.with(|t| {
+            if let Some(log) = t.borrow_mut().as_mut()
+                && let Some(i) = log.iter().rposition(|w| w.op == op && w.phase == phase && w.items == items && w.walked == walked)
+            {
+                log.remove(i);
+            }
+        });
     }
 
     /// The work ledger since it was last taken, by operation and phase in the order first run; emptied.
