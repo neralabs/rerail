@@ -142,9 +142,18 @@ On the all corpus, findings identical to today's: forms built at freeze 1,986, r
 runs each: on one Linux farm host today 119.46 to 121.02 s, planned 118.18 to 119.28; on another, profiled, planned
 +2.0 G cycles of 441 G (+0.45%): the order work the planner still chooses (`first_print`, `Run::of`, its searches,
 about +1 G) against the block hash indexes it no longer builds (-1.5 G). Before the two fixes above planned was 1.2 s
-slower. Not yet done: the early chunks' reads, planned from no record (about 16 of 65 chunks begin before any chunk
-filed its reads); orders made in walks (`at_most_one`'s measure at the plan, on relations frozen outside `close` and
-`input_of`; ranged orders, `index_then`).
+slower.
+
+- **What a reader still makes, by reason** (`serving::why_unbuilt`, in each `O125 built at open` line and the
+  profile's count). On the all corpus: read in some of the chunks that froze the relation, so the plan makes it at its
+  first probe: 586 block hash indexes (4.2 M rows), 975 orders, 56 value bitmaps (0.24 M rows, at their open); no
+  record, the chunk having begun before any chunk that read it was filed (about 16 of 65 chunks begin at once): 1,364
+  block hash indexes (7.1 M rows) and 255 orders.
+- **A read with no record takes today's shape, made at its first probe.** The design's first chunk "plans from
+  estimates, as the join search does now"; the search prices every probe of a derived relation alike (`lookup_cost`
+  1), and the executed plan carries no estimate a step's read could be priced by. So a read with no record has no
+  price to choose by, and takes the form the search's own assumption describes: today's, which costs what today's
+  run pays. P5, the search pricing each probe by its form, gives these reads their estimates.
 
 ## Integration with the sync-integration-hub-tape branch
 

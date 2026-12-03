@@ -7366,7 +7366,8 @@ impl Csr {
     fn block_of(&self, rel: &InRel) -> Option<&(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         self.block.as_ref().or_else(|| {
             self.lazy.then(|| self.made.get_or_init(|| {
-                access::built_at_open(rel.name.get().map_or("?", String::as_str), &self.cols, &format!("a block hash index, at its first probe, {} rows", rel.len()));
+                let name = rel.name.get().map_or("?", String::as_str);
+                access::built_at_open(name, &self.cols, &format!("a block hash index, at its first probe, {}, {} rows, at {:p}", serving::why_unbuilt(name, rel.k, &self.cols), rel.len(), std::ptr::from_ref(rel)));
                 rel.block_index(&self.cols, true).or_else(|| rel.home_index(&self.cols))
             }).as_ref()).flatten()
         })
@@ -7555,7 +7556,8 @@ impl Csr {
                 // A reader's (decision 0706 E5: its component's plans' orders are built ahead, `access::orders_ahead`).
                 let by_reader = access::count_order_made();
                 if by_reader && !rel.base && rel.view.is_none() {
-                    access::order_made_by_reader(rel.name.get().map_or("?", String::as_str), &self.cols);
+                    let name = rel.name.get().map_or("?", String::as_str);
+                    access::order_made_by_reader(name, &self.cols, serving::why_unbuilt(name, rel.k, &self.cols));
                 }
                 if by_reader && env_set!("RERAIL_SPIKE_ORDER_BT") {
                     static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -10321,8 +10323,9 @@ impl InRel {
                 if matches!(took.get(), 10 | 16) && !m.lazy {
                     let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
                     let kept = match self.idx.try_lock() { Ok(idx) => if idx.contains_key(&mask) { "kept another order" } else { "none kept" }, Err(_) => "at its first open" };
-                    let what = format!("{}, {kept}, {} rows, at {:p}", if took.get() == 10 { "a block hash index" } else { "value bitmaps" }, self.len(), self as *const InRel);
-                    access::built_at_open(self.name.get().map_or("?", String::as_str), cols, &what);
+                    let name = self.name.get().map_or("?", String::as_str);
+                    let what = format!("{}, {}, {kept}, {} rows, at {:p}", if took.get() == 10 { "a block hash index" } else { "value bitmaps" }, serving::why_unbuilt(name, self.k, cols), self.len(), self as *const InRel);
+                    access::built_at_open(name, cols, &what);
                 }
             }
             if self.view.is_none() && crate::code_rule_dsl::logic::profile::on() {

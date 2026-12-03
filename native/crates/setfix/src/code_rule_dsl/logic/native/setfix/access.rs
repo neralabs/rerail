@@ -406,8 +406,8 @@ pub(super) fn count_order_made() -> bool {
 }
 
 /// A reader made `name`'s order by `cols` in its walk (`count_order_made`): its form built at its open (P4).
-pub(super) fn order_made_by_reader(name: &str, cols: &[usize]) {
-    built_at_open(name, cols, "an order")
+pub(super) fn order_made_by_reader(name: &str, cols: &[usize], why: &str) {
+    built_at_open(name, cols, &format!("an order, {why}"))
 }
 /// Runs `f` as a build ahead of its readers (the level's, `serving::ahead_items`): what it makes is not a reader's.
 pub(super) fn as_ahead<R>(f: impl FnOnce() -> R) -> R {

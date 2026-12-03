@@ -114,6 +114,16 @@ fn recorded(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
         .filter(|s| s.chunks > 0 && s.probes > 0)
 }
 
+/// Why a read's form was not built at its relation's freeze, as its reader makes it (P4): the earlier chunks' record
+/// of the read: none (the chunk began before any chunk that read it was filed), or made in some of the chunks that
+/// froze its relation (the plan makes it where a chunk reads it, at its first probe).
+pub(super) fn why_unbuilt(name: &str, k: usize, cols: &[usize]) -> &'static str {
+    if !planner_on() {
+        return "today's";
+    }
+    if recorded(name, k, cols).is_some() { "read in some chunks" } else { "no record" }
+}
+
 /// `seen` as the planner prices it: a chunk's probes and finds, over the rows the relation held a chunk, with the
 /// key's columns' distinct values (`distinct`), whether its rows lie in an order the key leads, and whether a
 /// producer of the run writes it.
