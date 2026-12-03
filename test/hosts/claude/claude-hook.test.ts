@@ -1099,6 +1099,32 @@ describe("Claude Code one-shot hook", () => {
     expect(receipts).toEqual([["b"], ["a"]]);
   });
 
+  it("keeps a subagent going once past held steers that do not parse, naming the file for its SubagentStop, and gives it its steer at its next call", async () => {
+    const root = await temporaryDirectory();
+    const common = { session_id: "claude-session", cwd: root };
+    const { serve } = receiptServer(join(root, "sessions"));
+    const held = join(root, "sessions", "claude-code-pending", `${createHash("sha256").update("claude-session").digest("hex")}.json`);
+    await mkdir(join(held, ".."), { recursive: true });
+    // A hand edit left the session's held steers no JSON.
+    await writeFile(held, `[{"sessionId":"claude-session","requested":"steer","content":#Fix b."}]`);
+    const forSubagent = { ...delivery("steer", editSteer("a", "Fix a."), ["a"]), agentId: "agent-1" };
+    const subagent = { agent_id: "agent-1", agent_type: "Explore" };
+
+    expect(await serve({ ...common, ...subagent, hook_event_name: "SubagentStop", last_assistant_message: "Fixed.", stop_hook_active: true }, scriptedLoop({ "agent-stop": [forSubagent] })))
+      .toEqual({});
+    const log = await readFile(join(process.env.RERAIL_HOME!, "hook-failures.jsonl"), "utf8");
+    const reason = `${held}, where Rerail holds steers for the coding agent's next turn, is no JSON: the steers it held are dropped`;
+    expect(log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as unknown))
+      .toEqual([expect.objectContaining({ host: "claude-code", event: "SubagentStop", reason })]);
+    expect(await serve({ ...common, ...subagent, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "tool-1", tool_input: {} }, scriptedLoop({}))).toEqual({
+      systemMessage: "◆ R E R A I L · a  steered",
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: editSteer("a", "Fix a.").replace("Rerail found 1 problem in your last edit:", "Rerail finished checking your earlier edits after you moved on:"),
+      },
+    });
+  });
+
   it("leaves held steers held and counts nothing at a Stop without prompt_id, as Claude Code before 2.1.196 sends it", async () => {
     const root = await temporaryDirectory();
     const common = { session_id: "claude-session", cwd: root };

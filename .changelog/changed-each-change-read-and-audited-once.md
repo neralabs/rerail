@@ -1,1 +1,0 @@
-Sessions in one checkout, whichever of its folders they start in, share one read of it, and each change is judged once for all of them: a command that `cd`s into another session's worktree is steered for what it writes there, and a change two sessions' calls could have made is audited once, recorded as a tie, and steers both.

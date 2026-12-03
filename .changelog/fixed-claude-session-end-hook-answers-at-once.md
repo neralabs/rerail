@@ -1,1 +1,0 @@
-Claude Code no longer reports "SessionEnd hook … failed: Hook cancelled" when the Rerail daemon is slow to end a session. The hook hands the session's end to the daemon and stops waiting after half a second; the daemon still records and closes the session.
