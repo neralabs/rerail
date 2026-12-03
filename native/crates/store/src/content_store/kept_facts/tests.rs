@@ -27,6 +27,12 @@ impl KeptRows for Lent {
     fn levels(&self) -> &[u32] {
         &[]
     }
+    /// Its rows as they lie: runs in order on every column.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let rel = self.relation();
+        let view = if rel.continues() { rerail_blocks::relation::View::new(rel.base(), rel) } else { rerail_blocks::relation::View::full(rel) };
+        rerail_blocks::order::Laid::stated(rel.len_all(), rerail_blocks::order::Order::every(rel.arity as usize), &|r, c| view.get(r, c))
+    }
 }
 
 fn lent(rows: &[(i64, i64)]) -> Box<dyn KeptRows> {

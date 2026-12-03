@@ -7430,11 +7430,11 @@ impl View {
             let r = runs.partition_point(|&(_, b, _)| b <= id);
             let goes_on = last.is_some_and(|(lr, lid)| lr == r && lid < id);
             match &runs[r].2 {
-                Some(o) => out.push_joined(1, o.clone(), goes_on),
+                Some(o) => out.push_joined(1, o, goes_on),
                 None => {
                     *compared += 1;
                     let joins = goes_on && last.is_some_and(|(_, lid)| every.le(&val(lid), &val(id)));
-                    out.push_joined(1, every.clone(), joins);
+                    out.push_joined(1, &every, joins);
                 }
             }
             *last = Some((r, id));
@@ -9713,6 +9713,22 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
             _ => {}
         }
         crate::code_rule_dsl::facts::vtab::columns_by_rows(self, range, columns, out, stride, at)
+    }
+    /// Its own rows (no view, nothing held): each column's rows gathered where they lie; a view's, through its
+    /// source where it views every row.
+    fn gather_in(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) -> bool {
+        match &self.0.view {
+            _ if self.2.is_some() => false,
+            None => {
+                crate::code_rule_dsl::facts::vtab::gather_by_columns(&self.0.rows, ids, columns, out, stride, at);
+                true
+            }
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                v.src.gather_in(ids, &cols, out, stride, at)
+            }
+            _ => false,
+        }
     }
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
         // The held index counts dead rows too: with dead rows, the live ones are counted here.
@@ -16871,7 +16887,7 @@ pub mod posted_tests {
             for (i, v) in (0..2).flat_map(|c| rows.iter().map(move |r| r[c])).enumerate() {
                 c[i] = v;
             }
-            prepare(s, c, 3, 2, &spec, Some(&levels[..]), Order::Column).place_in(&block).0
+            prepare(s, c, 3, 2, &spec, Some(&levels[..]), Order::Column, None, false).place_in(&block).0
         });
         assert_eq!((0..3).map(|i| [packed.get(i, 0), packed.get(i, 1)]).collect::<Vec<_>>(), rows, "ties as they came");
         let old = InRel::kept_leveled(packed, b"ii".to_vec()).expect("kept with levels");
@@ -17813,6 +17829,7 @@ pub mod fresh_tests {
     fn a_waves_rows_read_a_stretch_at_a_time_are_those_read_a_value_at_a_time() {
         let rel = Rel::new("t", b"iii", &[0, 1, 2]);
         let mut f = Fresh::default();
+        // Its writer's rows a run it sorts (AD-015).
         f.plan_open();
         let n = 5 * rows::WAVE_SPAN as i64 + 77;
         for i in 0..n {
@@ -17839,6 +17856,7 @@ pub mod fresh_tests {
         let row = |i: i64| [i % 1500, i / 3];
         let mut rel = Rel::new("t", b"ii", &[0, 1]);
         let mut f = Fresh::default();
+        // Each writer's rows a run it sorts (AD-015).
         f.plan_open();
         for i in (0..9000).step_by(7) {
             f.offer(&row(i), &rel);

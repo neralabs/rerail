@@ -155,6 +155,39 @@ impl ColDir {
         }
     }
 
+    /// Rows `first..`'s low bits `low` into `out` with their runs' high bits: the run of row `first` searched once
+    /// (`high`'s search), then the runs walked as the rows pass each next run's first row, not a search a value.
+    ///
+    /// # Safety
+    /// The column has runs, the first from row 0.
+    #[inline]
+    pub unsafe fn with_high(&self, first: u32, low: &[u32], out: &mut [i64]) {
+        // SAFETY: the caller's, as `high`'s: the count, then each run's high bits and the next run's first row.
+        let (t, count) = unsafe { self.runs_table() };
+        let at = |k: usize| unsafe { *t.add(k) };
+        let (mut lo, mut hi) = (0u32, count);
+        while lo < hi {
+            let m = lo + (hi - lo) / 2;
+            if at(2 + 2 * m as usize) <= first { lo = m + 1 } else { hi = m }
+        }
+        let next = |m: u32| if m < count { at(2 + 2 * m as usize) } else { u32::MAX };
+        let (mut bound, mut high) = (next(lo), i64::from(at(2 * lo as usize + 1)) << 32);
+        let mut j = 0usize;
+        let n = low.len().min(out.len());
+        while j < n {
+            // The rows of this run in one span, then the next run's.
+            let end = (bound.saturating_sub(first) as usize).clamp(j, n);
+            for (o, &v) in out[j..end].iter_mut().zip(&low[j..end]) {
+                *o = high | i64::from(v);
+            }
+            j = end;
+            if j < n {
+                lo += 1;
+                (bound, high) = (next(lo), i64::from(at(2 * lo as usize + 1)) << 32);
+            }
+        }
+    }
+
     /// The key runs' table: its count, and run `m`'s first row and high bits (`high`'s table), where the column has
     /// runs.
     ///
@@ -557,9 +590,11 @@ impl Rows {
                     // SAFETY: the chunk holds its rows' 4-byte values from `p`, `place + len` of them reserved.
                     let s = unsafe { core::slice::from_raw_parts((p as *const u32).add(place), len) };
                     if d.has_runs() {
-                        for (j, (o, &v)) in o.iter_mut().zip(s).enumerate() {
-                            // SAFETY: the column's runs are set (`set_runs`).
-                            *o = i64::from(unsafe { d.high(i + j as u32) }) << 32 | i64::from(v);
+                        // SAFETY: the column's runs are set (`set_runs`).
+                        unsafe { d.with_high(i, s, o) };
+                    } else if d.is_signed() {
+                        for (o, &v) in o.iter_mut().zip(s) {
+                            *o = i64::from(v as i32);
                         }
                     } else {
                         for (o, &v) in o.iter_mut().zip(s) {
@@ -619,10 +654,8 @@ impl Rows {
             } else if w == 4 {
                 let s = unsafe { core::slice::from_raw_parts(p as *const u32, len) };
                 if d.has_runs() {
-                    for (j, (o, &v)) in o.iter_mut().zip(s).enumerate() {
-                        // SAFETY: the column's runs are set (`set_runs`).
-                        *o = i64::from(unsafe { d.high(first as u32 + j as u32) }) << 32 | i64::from(v);
-                    }
+                    // SAFETY: the column's runs are set (`set_runs`).
+                    unsafe { d.with_high(first as u32, s, o) };
                 } else if d.is_signed() {
                     for (o, &v) in o.iter_mut().zip(s) {
                         *o = i64::from(v as i32);

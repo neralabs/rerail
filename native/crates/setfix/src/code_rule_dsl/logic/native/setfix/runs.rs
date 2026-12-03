@@ -408,7 +408,9 @@ impl Sorted {
     }
     /// How rows `0..n` lie (the design "Planned Row Orders", step 4): its ranges back to back from row 0, each in its
     /// order, a range read where it begins past the last one's end. Every row is in one: a row in none, or a range of
-    /// no columns, is a writer that recorded no order, and `Err` gives its rows.
+    /// no columns, is a writer that recorded no order, and `Err` gives its rows. Each range a run of its own: two
+    /// ranges in one order are two because the second's first row is below the first's last (`note` joins them where
+    /// it is not), so they are never joined here (a recursion's rounds, each sorted, read as one run were not).
     pub(super) fn laid(&self, n: u32) -> std::result::Result<rerail_blocks::order::Laid, (u32, u32)> {
         let mut laid = rerail_blocks::order::Laid::no_rows();
         let mut at = 0;
@@ -420,7 +422,7 @@ impl Sorted {
                 return Err((at, a));
             }
             let order = rerail_blocks::order::Order::of_cols(&c).ok_or((at, b))?;
-            laid.push_joined(b - at, order, true);
+            laid.push(b - at, order);
             at = b;
         }
         if at < n {
@@ -2260,6 +2262,20 @@ mod index_spike;
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Rows noted in one order a range at a time (`Sorted::note`): a range that goes on from the one before joins it;
+    /// one whose first row is below the last's is a run of its own, in `laid` too (a recursion's rounds, each sorted).
+    #[test]
+    fn ranges_in_one_order_are_runs_of_their_own_unless_they_go_on() {
+        let data: Vec<i64> = [[1, 0], [2, 0], [3, 0], [4, 1], [1, 5], [2, 5]].into_iter().flatten().collect();
+        let mut s = Sorted::no_rows();
+        s.note(&data[..], 2, &[0, 1], 0, 3);
+        s.note(&data[..], 2, &[0, 1], 3, 4);
+        s.note(&data[..], 2, &[0, 1], 4, 6);
+        let laid = s.laid(6).unwrap();
+        let runs: Vec<(u32, u32)> = laid.runs().map(|(a, b, _)| (a, b)).collect();
+        assert_eq!(runs, vec![(0, 4), (4, 6)], "the range that goes on joined, the one below it not");
+    }
 
     /// Rows that lie strictly sorted on every column in turn (a kept entry's canonical order) give `Index::of_lex`,
     /// the rows as they lie, the order on every column a sort of the rows gives: the same ids in the same order.

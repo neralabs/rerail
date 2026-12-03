@@ -475,6 +475,14 @@ mod tests {
         let mut back = vec![0i64; vals.len()];
         rows.read_col(0, n, &mut back);
         assert_eq!(back, vals);
+        // A range read sign-extends as the row reads do, the unsigned column beside it does not.
+        for (from, len) in [(0u32, 1usize), (1_000, 3_000), (4_999, 1)] {
+            let mut got = vec![0i64; len];
+            rows.read_range(0, from, &mut got);
+            assert_eq!(got, vals[from as usize..from as usize + len], "rows {from}..+{len}");
+            rows.read_range(1, from, &mut got);
+            assert!(got.iter().all(|&v| v == i64::from(u32::MAX)), "column 1's rows {from}..+{len}");
+        }
         for key in [i64::from(i32::MIN) - 1, i64::from(i32::MIN), -1, 0, vals[1234], vals[1234] + 1, i64::from(i32::MAX)] {
             assert_eq!(rows.lower_bound(0, 0, n, key), vals.partition_point(|&v| v < key) as u32, "lower {key}");
         }
@@ -560,6 +568,12 @@ mod tests {
         let mut back = vec![0i64; vals.len()];
         rows.read_col(0, n, &mut back);
         assert_eq!(back, vals);
+        // A range from inside a run, across runs and chunks, and one of the single-row run's.
+        for (from, len) in [(0u32, 1usize), (1, 1), (2_899, 3), (2_000, 9_000), (19_998, 2), (7_000, 13_000)] {
+            let mut got = vec![0i64; len];
+            rows.read_range(0, from, &mut got);
+            assert_eq!(got, vals[from as usize..from as usize + len], "rows {from}..+{len}");
+        }
         // The searches, the runs searched once and then a run's low bits (`lower_bound_in_runs`), raw and then sealed
         // (a sealed chunk holds whole values, searched by the whole key). Keys between runs, inside a run, past its
         // last low bits, and below and past every row. The rows are in their values' order, as `i64`s, which the searches

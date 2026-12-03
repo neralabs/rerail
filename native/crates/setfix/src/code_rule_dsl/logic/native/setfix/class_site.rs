@@ -1638,7 +1638,7 @@ impl HeadState<'_> {
                         if let Some(last) = &o.last {
                             let on: &[usize] = if o.runs { &rel.idx[0].cols[..o.led.unwrap_or(rel.k)] } else { &o.cols };
                             if runs::cmp_vals(on, last, row).is_gt() {
-                                super::order_violated(&rel.table, on, last, row, &o.spec);
+                                super::order_violated(&rel.table, on, last, row, if o.spec.is_empty() { "a class's" } else { &o.spec });
                             }
                         }
                         o.last = Some(row.to_vec());
@@ -4409,8 +4409,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         scan.rel.bind_rows(ids, true);
                     } else if let Some(f) = &ranged_first {
                         let (ids, source) = f.ids(ys, &vals);
-                        // Each part's first place among the binding's ids.
-                        if let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
+                        // Each part's first place among the binding's ids, where they are the view's places (the
+                        // parts' starts are; a source's rows are not).
+                        if !source && let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
                             for (p, &at) in o.parts.iter_mut().zip(starts) {
                                 p.0 = ids.partition_point(|&id| id < at) as u32;
                             }

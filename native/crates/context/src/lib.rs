@@ -13,6 +13,7 @@
 //!
 //! Outside a run, each gives a value of its own that nothing keeps.
 
+pub mod account;
 pub mod filed;
 pub mod mldb;
 pub mod work;
@@ -397,21 +398,34 @@ fn context_here() -> Context {
 /// run under way and its context (`job_run`). A loop's items split by rayon's `join`, and a half another thread steals
 /// runs in its maker's run, whichever runs share the pool (decision 0442, Q300). Nothing where the thread holds no
 /// run: a thread the engine gave none (in a test build, a test's own thread carries the tests' object).
+/// The work account open where the job was made goes with it (`account`), whether or not a run does.
 fn carry() -> Option<rayon_core::Carried> {
+    let account = account::current();
     if RUN.try_with(|r| r.borrow().is_none()).unwrap_or(true) {
         #[cfg(feature = "test-hooks")]
         if on_a_tests_thread() {
-            return Some(Box::new(job_run()));
+            return Some(Box::new((job_run(), account)));
         }
-        return None;
+        return account.map(|a| Box::new((None::<std::sync::Arc<dyn RunOwn>>, Some(a))) as rayon_core::Carried);
     }
-    Some(Box::new(job_run()))
+    Some(Box::new((job_run(), account)))
 }
 
 /// Enters what a job carried (`carry`) on the thread that runs it, until the guard drops; nothing where the thread
-/// holds that run and context already.
+/// holds that run and context already. The job's work is charged to its account where another is open here, or
+/// none and one is (`account::enter_job`).
 fn enter_carried(carried: rayon_core::Carried) -> Box<dyn std::any::Any> {
-    let job = *carried.downcast::<Option<std::sync::Arc<dyn RunOwn>>>().expect("rerail: the engine's job carrier carries a job's run");
+    let (job, acct) = *carried.downcast::<(Option<std::sync::Arc<dyn RunOwn>>, Option<std::sync::Arc<account::Account>>)>().expect("rerail: the engine's job carrier carries a job's run and account");
+    let charge = account::enter_job(acct);
+    Box::new((enter_job_run(job), charge))
+}
+
+/// `enter_carried`'s run: entered, or its maker's word alone where it is held here.
+fn enter_job_run(job: Option<std::sync::Arc<dyn RunOwn>>) -> Box<dyn std::any::Any> {
+    // A job made outside any run carries its account alone: the thread's run stays as it is.
+    if job.is_none() {
+        return Box::new(());
+    }
     if holds(&job) {
         // The run is here already; the job's word of what its maker was doing still goes on the thread (`work`).
         struct WordBack(Option<u64>);
@@ -1644,8 +1658,12 @@ mod stolen_halves {
                     start.wait();
                     let mut wrong = 0usize;
                     let mut threads = std::collections::HashSet::new();
-                    // Several loops, so the two callers' loops are in the pool together.
-                    for _ in 0..8 {
+                    // Several loops, so the two callers' loops are in the pool together; more until another thread
+                    // stole a half (a loaded machine's idle threads may wake late).
+                    for round in 0..200 {
+                        if round >= 8 && threads.len() > 1 {
+                            break;
+                        }
                         let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
                             (0..1024)
                                 .into_par_iter()
@@ -1685,7 +1703,7 @@ mod stolen_halves {
         // Loops until one has a half stolen: on a loaded machine a loop of 1024 items can end on its own thread before
         // any other wakes (1 run in 5 here, at a load of 50). Each loop's items are checked.
         let mut stolen = super::threads() == 1;
-        for _ in 0..50 {
+        for _ in 0..200 {
             let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
                 (0..1024)
                     .into_par_iter()
@@ -1710,5 +1728,57 @@ mod stolen_halves {
             on_cores(|| (0..1024).into_par_iter().map(|_| std::sync::Arc::ptr_eq(&local::<Mark>(), &mark)).collect::<Vec<_>>())
         });
         assert!(all.iter().all(|&same| same), "a loop started on a pool thread lost its run");
+    }
+}
+
+#[cfg(test)]
+mod work_accounts {
+    use super::*;
+
+    /// Work the size of `units`: a loop the optimizer keeps.
+    fn work(units: u64) -> u64 {
+        (0..units * 20_000).fold(0u64, |a, x| std::hint::black_box(a.wrapping_mul(31).wrapping_add(x)))
+    }
+
+    /// An account open on a thread whose parallel loop runs on the pool's threads is charged that loop's work: about
+    /// its items' own counts, each read on the thread that ran it (the same code at the same time, whatever a JIT's
+    /// tiers do); and two accounts' loops in the pool at once (sizes 1 and 4) are each charged their own items', not
+    /// each other's, nor the waits.
+    #[test]
+    fn an_account_is_charged_its_loops_work_on_every_thread_and_no_others() {
+        if account::thread_counts()[0] == 0 {
+            return; // no thread counters here
+        }
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let callers: Vec<_> = [1u64, 4]
+            .into_iter()
+            .map(|size| {
+                let start = std::sync::Arc::clone(&start);
+                std::thread::spawn(move || {
+                    let _run = test_run();
+                    let a = std::sync::Arc::new(account::Account::default());
+                    let items = std::sync::atomic::AtomicU64::new(0);
+                    start.wait();
+                    let s = account::open(a.clone());
+                    on_cores(|| {
+                        use rayon::prelude::*;
+                        (0..256u64).into_par_iter().for_each(|_| {
+                            let c0 = account::thread_counts()[0];
+                            std::hint::black_box(work(size));
+                            items.fetch_add(account::thread_counts()[0] - c0, std::sync::atomic::Ordering::Relaxed);
+                        });
+                    });
+                    drop(s);
+                    (a.counts()[0], items.into_inner())
+                })
+            })
+            .collect();
+        for (size, c) in [1, 4].into_iter().zip(callers) {
+            let (charged, items) = c.join().expect("a caller's thread");
+            let r = charged as f64 / items as f64;
+            // At least its items (none missed), and less than another loop's (four times as much) beside: the loop's
+            // own splitting and joining are charged too, more in a JIT's first tiers.
+            assert!((0.95..2.0).contains(&r), "a loop of size {size} charged {charged} instructions, its items ran {items}");
+        }
     }
 }
