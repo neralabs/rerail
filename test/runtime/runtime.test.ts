@@ -461,8 +461,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
    * waits for an edit's check, as for a `.rerail` check that cannot end within the host's wait: only a wait for the
    * checks no boundary waited for (`settleUnwaitedChecks`, which `unwaitedAsked` says was asked) does. With
    * `rulesWarming`, each wait for the run of rules a reload started (`settleRulesWarming`) waits for what it returns.
-   * With `checkEndsAtTurnEnd`, `check` opens as a turn end's source walk ends (the auditor's `turnEnded`), while that
-   * turn end still waits for the session's edit checks.
+   * With `checkEndsAtTurnEnd`, `check` opens as a turn end's source walk ends (the auditor's `turnEnded`).
    */
   async function hookSession(
     host: "claude-code" | "codex" | "cursor" | "omp" | "pi" = "claude-code",
@@ -1066,10 +1065,13 @@ describe("Rerail tool results waiting for their edit's check", () => {
     }
   }, 30_000);
 
-  // A check that outlasts the end of an OMP or Pi run can end at the next run's turn end, at a model call, which waits
-  // for the session's edit checks: the end of the run before already answered for that edit, so its steer is led late.
+  // A check that outlasts the end of an OMP or Pi run can end at the next run's turn end, at a model call. That turn
+  // end waits behind the overdue run end (`waitsBehind`), not for the checks: the end of the run before already
+  // answered for that edit, so its steer is led late.
   it.each(["omp", "pi"] as const)("leads late the steer of a check that outlasts the end of a %s run and ends at the next run's turn end", async host => {
-    const { runtime, root, session, check, checking, turnEnd } = await hookSession(host, { checkEndsAtTurnEnd: true });
+    const { runtime, root, session, check, checking, steered, turnEnd } = await hookSession(host, { checkEndsAtTurnEnd: true });
+    const checkpoint = CodeRuleBridge.prototype.checkpoint;
+    const walk = vi.spyOn(CodeRuleBridge.prototype, "checkpoint");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       // A call whose result never came is checked as the run ends, and its check outlasts that wait.
@@ -1082,8 +1084,15 @@ describe("Rerail tool results waiting for their edit's check", () => {
       expect(await ending).toEqual([]);
       vi.useRealTimers();
 
+      // The turn end's walk ends only once the steer is placed, so the steer comes while that turn end waits.
+      walk.mockImplementationOnce(async function (this: CodeRuleBridge, at) {
+        const response = await checkpoint.call(this, at);
+        await steered.promise;
+        return response;
+      });
       expect((await turnEnd("next-run")).map(delivery => delivery.content)).toEqual([LATE]);
     } finally {
+      walk.mockRestore();
       vi.useRealTimers();
       check.resolve();
       await runtime.dispose();
