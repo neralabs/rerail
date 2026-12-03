@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-fastapi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rerail rule pack: Rerail's own FastAPI rules, from the FastAPI docs and maintainers' review advice, for safe dependencies, routes, lifespans and async endpoints.",
   "keywords": [
     "rerail",

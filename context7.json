@@ -31,7 +31,32 @@
     "transducer-design.md",
     "windows.md",
     "publishing-the-engine-packages.md",
-    "cursor-cloud-agents-prd.md"
+    "cursor-cloud-agents-prd.md",
+    "ENGINE-GAPS.md",
+    "NOTES-alembic.md",
+    "NOTES-celery.md",
+    "NOTES-django-stack.md",
+    "NOTES-drf.md",
+    "NOTES-fastapi.md",
+    "NOTES-next.md",
+    "NOTES-postgres-migrations.md",
+    "NOTES-prisma.md",
+    "NOTES-pydantic.md",
+    "NOTES-pytest.md",
+    "NOTES-python-practice.md",
+    "NOTES-python-security.md",
+    "NOTES-sqlalchemy.md",
+    "NOTES-tanstack-query.md",
+    "REVIEW-alembic.md",
+    "REVIEW-celery.md",
+    "REVIEW-django-stack.md",
+    "REVIEW-drf.md",
+    "REVIEW-fastapi.md",
+    "REVIEW-pydantic.md",
+    "REVIEW-pytest.md",
+    "REVIEW-python-practice.md",
+    "REVIEW-python-security.md",
+    "REVIEW-sqlalchemy.md"
   ],
   "rules": [
     "Install with `npx @neralabs/rerail setup` in the repository. A coding agent runs `npx @neralabs/rerail setup --relay` and asks the person each question it prints, as written.",
@@ -50,6 +75,6 @@
     "A rule pack's `pack.json` may give a rule `dimensions`: `risk`, `layer` and `severity` together, from the fixed values in docs/rule-dimensions.md, and an optional `hazard` id. Cores before 0.2.2 refuse the field. Side packs are a design, not built.",
     "A rule for one worktree only is a rule document in that worktree's `.rerail/rules/`, as `<name>.json` or `<name>.rerail`: it runs there and in no other checkout, needs no install or add, and `rerail packs list` run there shows whether it loaded.",
     "When Rerail seems not to record or steer, `rerail status` says whether the daemon runs and what to do; `rerail daemon stop`, then `rerail daemon start`, restarts it. `/rerail-bug-report` helps fix the person's own rule or report a Rerail bug.",
-    "The features in docs/internal-testing.md, `rerail scan`, conversation rules and `block` mode among them, are unsupported and off until their `RERAIL_EXPERIMENTAL_<FEATURE>` variable is set. Suggest one only when the person asks for it."
+    "The features in docs/internal-testing.md, `rerail scan --session`, conversation rules and `block` mode among them, are unsupported and off until their `RERAIL_EXPERIMENTAL_<FEATURE>` variable is set. Suggest one only when the person asks for it."
   ]
 }

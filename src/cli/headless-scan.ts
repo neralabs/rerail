@@ -1,5 +1,5 @@
 /**
- * Internal testing: the headless `rerail scan` (no `--session`). It audits one checkout in this process, with no daemon
+ * The headless `rerail scan` (no `--session`). It audits one checkout in this process, with no daemon
  * and no session, and reports a stable JSON document (`rerail.scan/1`, docs/headless-scan.md) a CI job or another tool
  * can read. Nothing is added to the Rerail database's session history: the audit is recorded in memory. (With the
  * home's configuration it opens that database as the daemon would, which applies this version's schema to it.)
@@ -535,7 +535,8 @@ async function runScanAudits(
     progress(auditId, result) { audits[Number(auditId)]!.result = { status: "interrupted", ...result }; },
     interrupt() {},
   };
-  const catalogs = new CheckoutCatalogs(databasePath, ruleCatalog === undefined ? {} : { ruleCatalog });
+  // The scan's packs are its own (`scan-packs.ts`, `--pack`): the working tree's packs.json never adds to them.
+  const catalogs = new CheckoutCatalogs(databasePath, { listedPacks: false, ...ruleCatalog === undefined ? {} : { ruleCatalog } });
   const owners = new CheckoutOwners();
   const start = startingCheckout(owners, root).checkoutRoot;
   const router = new CheckoutCodeRuleRouter({

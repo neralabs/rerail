@@ -687,9 +687,9 @@ file of its own beside the session's held steers. When a hand edit or a system c
 leaves it unreadable, the reason is `<path>, where Rerail keeps how far it read this Cursor session's transcript, is no
 JSON` (or `is not what Rerail writes there`). The hook still records its event: Rerail starts that file again from the
 transcript's first line, and the daemon records only the lines it did not have. The line is written once. That file
-also says whether the session sends its own prompts and replies, as the Cursor IDE and cloud agents do: where the
-damaged file still says so, the session goes on as before; where it does not, its prompts and replies are recorded a
-second time until its next prompt.
+also says whether the session sends its own prompts and replies, as the Cursor IDE and cloud agents do: such a session
+has its prompts and replies recorded a second time until its next prompt. Rerail flushes that file to the disk before
+it puts it in place, so a crash leaves the old file or the new one, whole.
 
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
@@ -714,6 +714,14 @@ an event it could not check, and is removed where it can be. While events wait, 
 `Hooks: N hook events wait in untaken-events for the Rerail daemon, which has not read since <time>`; once the daemon
 has checked them it says how many it checked late, and how many it could not check. In Cursor, prompts and answers
 read from the transcript stay unread until the next hook the daemon answers, which checks them.
+
+A steer that cannot reach the agent at the hook that found it, such as one found at the person's prompt in Claude
+Code or at a turn's end Rerail does not continue, waits in a file of `<host>-pending/` under the checkout's
+`.rerail/sessions/` for the session's next hook that can carry it. When a hand edit or a system crash just after
+Rerail wrote that file leaves it unreadable, the line's reason is `<path>, where Rerail holds steers for the coding
+agent's next turn, is no JSON` (or `is not the list Rerail writes there`) `: the steers it held are dropped`. The hook
+still records its event, gives the agent its own steers and holds the next ones in a new file, so the line is written
+once. The steers the damaged file held are lost, since Rerail keeps them nowhere else.
 
 With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
 nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude

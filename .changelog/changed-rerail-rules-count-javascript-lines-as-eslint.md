@@ -1,1 +1,0 @@
-In JavaScript and TypeScript files, `.rerail` rules count lines as ESLint does: a U+2028 or U+2029 character or a lone carriage return ends a line too, so `line`, `col` and every finding after one are on ESLint's line and column.

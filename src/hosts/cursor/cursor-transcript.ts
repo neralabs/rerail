@@ -58,10 +58,9 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
  * The session's sidecar at `path`, or the transcript's start where there is none. A sidecar that does not parse, as a
  * hand edit or a system crash right after its write can leave it, holds no offset the reader can trust, so the reader
  * starts again from the transcript's first line, as for a session with no sidecar: each line keeps its event id
- * (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones it never had. A session that
- * sends its own text (`sendsOwnText`) reads no transcript, and stays so where the text still reads
- * `"nativeTextMode":true`, the one thing read from it; where it does not, the session reads its transcript until its
- * next prompt, and the prompts and replies its hooks sent are recorded once more under the transcript's ids. The
+ * (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones it never had. Nothing is read
+ * from the damaged text: a session that sends its own text (`sendsOwnText`) reads its transcript until its next prompt
+ * marks it again, and the prompts and replies its hooks sent are recorded once more under the transcript's ids. The
  * sidecar is named once in the hook failure log, which `rerail status` prints, for the hook `event`, by a fixed reason
  * and never its text (the parser's message quotes the characters around the damage, the agent's last reply among them),
  * and replaced by the start, so no later hook meets it. The caller holds the session's lock.
@@ -77,7 +76,7 @@ async function readState(path: string, event: string): Promise<CursorTranscriptS
   const state = parsedState(text);
   if (typeof state !== "string") return state;
   recordHookFailure({ host: "cursor", event, reason: `${path}, where Rerail keeps how far it read this Cursor session's transcript, ${state}: Rerail starts it again from the transcript's first line` });
-  const start = { ...INITIAL_STATE, nativeTextMode: /"nativeTextMode"\s*:\s*true/.test(text) };
+  const start = { ...INITIAL_STATE };
   await writeState(path, start);
   return start;
 }
@@ -196,6 +195,7 @@ async function ingestCompleteLines(
   descriptor: AdapterSession,
   runtime: RerailEventLoop,
   pending: string,
+  hook: string,
 ): Promise<SkippedLine[]> {
   // A whole line that holds no record costs only itself: it is passed over, the lines after it are read, and it is
   // returned with a fixed reason (`lineRecord`). The line Cursor may still be writing is never here: it has no newline
@@ -226,6 +226,7 @@ async function ingestCompleteLines(
     await persistPending(
       pending,
       (await runtime.ingest(event)).filter((delivery) => steers(delivery.requested)),
+      hook,
     );
     if (event.kind === "assistant-message") state.latestAssistantText = event.text;
   }
@@ -409,6 +410,7 @@ export async function ingestCursorTranscript(
     descriptor,
     runtime,
     pendingPath(storageRoot, "cursor", descriptor.sessionId),
+    hookName(input),
   );
 
   state.offset += complete.length;

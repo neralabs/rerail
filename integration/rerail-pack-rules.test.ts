@@ -209,7 +209,7 @@ async function rerailAuditOf(path: string, rule = "rr-sample-assert", sessionId?
  * One of `answers`, an edit's answer and the session's later ones up to its turn's Stop's, steered on `rule`, naming
  * `file`, and each hook answered without an error. An edit's result waits at most a second for its check, and while a
  * check runs past that the results behind it answer at once, so a slow check's steer rides a later answer, a later
- * edit's PreToolUse among them. The Stop waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its
+ * edit's PreToolUse among them. The Stop waits for every check of the turn (within `RUN_END_WAIT_MS`), so its
  * answer is the last a steer needs.
  */
 function expectSteeredByStop(answers: readonly HookAnswer[], rule: string, file: string): void {
@@ -451,7 +451,7 @@ describe("rules written in .rerail, against a daemon of this build", () => {
   }, 240_000);
 
   it("reports the .rerail rules' findings in rerail scan", async () => {
-    const report = JSON.parse(await rerail(["scan", "--repo", repo, "--json", "--no-send"], { RERAIL_EXPERIMENTAL_HEADLESS_SCAN: "1" })) as {
+    const report = JSON.parse(await rerail(["scan", "--repo", repo, "--json", "--no-send"])) as {
       rules: { ruleId: string }[]; violations: { ruleId: string; path: string; start: { line: number } | null }[];
     };
     expect(report.rules.map(rule => rule.ruleId)).toEqual(expect.arrayContaining(["rr-sample-assert", "rr-sample-deprecated-call", COMPLEXITY_RULE]));

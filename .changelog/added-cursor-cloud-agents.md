@@ -1,1 +1,0 @@
-`rerail start --cursor-cloud` sets up a Cursor cloud agent's VM: it writes Rerail's hooks into the repository's `.cursor/hooks.json`, keeps that file out of Git, and starts the daemon. A steer still waiting when the agent finishes reaches it before it stops. Cursor never sends a new agent's opening prompt, so the dashboard shows a placeholder.
