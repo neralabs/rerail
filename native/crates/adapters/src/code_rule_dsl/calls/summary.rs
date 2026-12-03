@@ -203,6 +203,9 @@ impl Summary {
                 def.flags &= !SHADOWED;
             }
         }
+        if !summary.names.linked() {
+            summary.names.link_parents();
+        }
         summary
     }
     pub fn name(&self, id: u32) -> &str {
@@ -410,14 +413,24 @@ impl<'a> Reader<'a> {
 // Python's extraction of a file's summary (`python`, the Python crate's).
 // cratify: `python` is rerail-lang-python's (it mounts it)
 
-/// A summary's names: each text once in one arena, numbered in order, of one family. File-local: nothing is
-/// interned when a summary is made or read back; a graph makes them its own when it links the file.
+/// A summary's names: each text once in one arena, numbered in order, of one family, each with its parent (the name
+/// of its text up to its last dot: one of these, a prefix no other name gave added as a name). File-local: nothing is
+/// interned when a summary is made or read back; a graph makes each name its own by one probe, (its parent's id, its
+/// last segment), parents first (`closure::ids_of`; interning every name's text segment by segment was 1,990 samples
+/// on idc_db28n).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SummaryNames {
     pub family: Family,
     bytes: String,
     ends: Vec<u32>,
+    /// How many names the summary gave: those after are prefixes `link_parents` added (not encoded, not listed).
+    given: u32,
+    /// Each name's parent (`NO_PARENT`: none); made by `link_parents`, empty before.
+    parents: Vec<u32>,
 }
+
+/// A name with no dot.
+pub const NO_PARENT: u32 = u32::MAX;
 
 impl Default for SummaryNames {
     fn default() -> Self {
@@ -427,22 +440,89 @@ impl Default for SummaryNames {
 
 impl SummaryNames {
     pub fn new(family: Family) -> Self {
-        Self { family, bytes: String::new(), ends: Vec::new() }
+        Self { family, bytes: String::new(), ends: Vec::new(), given: 0, parents: Vec::new() }
     }
 
+    /// `texts` (distinct), each with its parent.
     pub fn from_texts<'t>(family: Family, texts: impl IntoIterator<Item = &'t str>) -> Self {
         let mut names = Self::new(family);
         for text in texts {
-            names.push(text);
+            names.bytes.push_str(text);
+            names.ends.push(names.bytes.len() as u32);
         }
+        names.given = names.ends.len() as u32;
+        names.link_parents();
         names
     }
 
-    /// Adds `text` (not already here: the caller keeps them distinct) and returns its number.
+    /// Adds `text` (not already here: the caller keeps them distinct) and returns its number; its parents are found
+    /// again (`link_parents`).
     pub fn push(&mut self, text: &str) -> u32 {
+        // The added prefixes go: the given names stay numbered from 0, and this one after them.
+        let given = self.given as usize;
+        self.bytes.truncate(if given == 0 { 0 } else { self.ends[given - 1] as usize });
+        self.ends.truncate(given);
         self.bytes.push_str(text);
         self.ends.push(self.bytes.len() as u32);
-        self.ends.len() as u32 - 1
+        self.given += 1;
+        self.parents.clear();
+        self.given - 1
+    }
+
+    /// Finds each name's parent by its text's hash in a map of this file's names, adding a prefix no name gave.
+    pub fn link_parents(&mut self) {
+        use std::hash::BuildHasher;
+        let state = foldhash::fast::FixedState::with_seed(3);
+        let mut heads = HashMap::<u64, u32>::with_capacity(self.ends.len() * 2);
+        // Each name's next of the same hash.
+        let mut chain = Vec::with_capacity(self.ends.len() * 2);
+        for id in 0..self.ends.len() as u32 {
+            chain.push(heads.insert(state.hash_one(self.text(id)), id).unwrap_or(NO_PARENT));
+        }
+        self.parents.clear();
+        let mut id = 0;
+        while (id as usize) < self.ends.len() {
+            let text = self.text(id);
+            let parent = match text.rfind('.') {
+                None => NO_PARENT,
+                Some(dot) => {
+                    let prefix = &text[..dot];
+                    let hash = state.hash_one(prefix);
+                    let mut at = heads.get(&hash).copied().unwrap_or(NO_PARENT);
+                    while at != NO_PARENT && self.text(at) != prefix {
+                        at = chain[at as usize];
+                    }
+                    if at == NO_PARENT {
+                        let prefix = prefix.to_owned();
+                        self.bytes.push_str(&prefix);
+                        self.ends.push(self.bytes.len() as u32);
+                        at = self.ends.len() as u32 - 1;
+                        chain.push(heads.insert(hash, at).unwrap_or(NO_PARENT));
+                    }
+                    at
+                }
+            };
+            self.parents.push(parent);
+            id += 1;
+        }
+    }
+
+    /// Name `id`'s parent (`NO_PARENT`: none); `link_parents` first.
+    #[inline]
+    pub fn parent(&self, id: u32) -> u32 {
+        self.parents[id as usize]
+    }
+
+    /// Name `id`'s last segment.
+    #[inline]
+    pub fn segment(&self, id: u32) -> &str {
+        let text = self.text(id);
+        text.rfind('.').map_or(text, |dot| &text[dot + 1..])
+    }
+
+    /// Whether each name's parent is known (`link_parents` since the last `push`).
+    pub fn linked(&self) -> bool {
+        self.parents.len() == self.ends.len()
     }
 
     #[inline]
@@ -452,16 +532,23 @@ impl SummaryNames {
         &self.bytes[start..end]
     }
 
+    /// How many names the summary gave.
     pub fn len(&self) -> usize {
+        self.given as usize
+    }
+
+    /// How many names with the prefixes `link_parents` added: the ids a parent may be.
+    pub fn all(&self) -> usize {
         self.ends.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ends.is_empty()
+        self.given == 0
     }
 
+    /// The names the summary gave, in order.
     pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
-        (0..self.ends.len() as u32).map(|id| self.text(id))
+        (0..self.given).map(|id| self.text(id))
     }
 }
 

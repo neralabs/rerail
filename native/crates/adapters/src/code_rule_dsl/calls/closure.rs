@@ -232,8 +232,30 @@ impl Contribution {
 
 /// `summary`'s names as the graph's ids, in order.
 fn ids_of(names: &LinkNames, summary: &Summary) -> Box<[LinkId]> {
-    let family = summary.names.family;
-    summary.names.iter().map(|name| names.intern(family, name)).collect()
+    let local = &summary.names;
+    let family = local.family;
+    if !local.linked() {
+        return local.iter().map(|name| names.intern(family, name)).collect();
+    }
+    const UNMADE: LinkId = LinkId(u32::MAX);
+    let mut ids = vec![UNMADE; local.all()];
+    let mut pending = Vec::new();
+    for id in 0..local.len() as u32 {
+        // Parents first: a parent added as a prefix is numbered after its children.
+        let mut at = id;
+        while ids[at as usize] == UNMADE {
+            let parent = local.parent(at);
+            if parent != super::summary::NO_PARENT && ids[parent as usize] == UNMADE {
+                pending.push(at);
+                at = parent;
+                continue;
+            }
+            let parent = (parent != super::summary::NO_PARENT).then(|| ids[parent as usize]);
+            ids[at as usize] = names.child(family, parent, local.segment(at));
+            at = pending.pop().unwrap_or(at);
+        }
+    }
+    ids.into_boxed_slice()
 }
 
 /// Entries by name, each with the slot of the file it comes from.
