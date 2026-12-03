@@ -64,6 +64,9 @@ pub struct Program<'i> {
     input: &'i Version,
     pub made: Option<Arc<Version>>,
     pub(super) f: Fields,
+    /// Each relation's readers in the version as it is (`upstream::reader_graph`), made at its first ask: every
+    /// restriction tried asks, and most leave the version as it is.
+    readers: std::sync::OnceLock<Arc<BTreeMap<String, Vec<String>>>>,
 }
 
 /// A part of a rule's body a demand reads (`Context`): a guard the rule is given (`guard`), or its literal `i`.
@@ -92,7 +95,7 @@ pub fn rewritten<'b, 'p>(first: bool, v: &Version, r: RuleRef<'_>, b: &'b mut Bu
 impl<'i> Program<'i> {
     /// The pass's input, not rewritten yet.
     pub fn of(input: &'i Version) -> Program<'i> {
-        Program { input, made: None, f: Fields::of(input) }
+        Program { input, made: None, f: Fields::of(input), readers: std::sync::OnceLock::new() }
     }
 
     /// The version as the rewrites have made it.
@@ -146,6 +149,7 @@ impl<'i> Program<'i> {
     fn set(&mut self, v: Arc<Version>) {
         self.f = Fields::of(&v);
         self.made = Some(v);
+        self.readers = std::sync::OnceLock::new();
     }
 
     /// Each rule, as `show_rule` writes it, of relation `rel` (all of them: `None`): what a test reads.
