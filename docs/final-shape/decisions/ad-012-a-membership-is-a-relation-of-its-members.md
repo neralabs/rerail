@@ -1,7 +1,4 @@
-# AD-019: A membership of a kind or field is a relation of its members, not a rule per member
-
-Numbered AD-012 where it was written (v16-tape-completion, e0612bbd30); renumbered at its merge, where AD-012 was
-already "a probe's rows arrive in its read's order".
+# AD-012: A membership of a kind or field is a relation of its members, not a rule per member
 
 Status: built (2026-12-02).
 

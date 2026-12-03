@@ -114,7 +114,7 @@ fn atom_domains<'d>(v: &Version, r: RuleRef<'_>, cols: &'d HashMap<&str, Vec<Opt
 /// starts from the members (each a lookup of the atom reading `$k`) where that is cheapest, else tests `$k` against
 /// them. It was a rule per member, each comparing `$k` to one: every copy walked what the others walked (UP034's
 /// `attempt`, 6 kinds of one node by 3 of another, 18 joins of every first child). A membership that must not hold
-/// is a comparison per member (`$k != "a"`). AD-019.
+/// is a comparison per member (`$k != "a"`). AD-012.
 #[derive(Default)]
 struct Memberships {
     domains: Option<Domains>,
