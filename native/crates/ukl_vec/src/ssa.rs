@@ -3316,31 +3316,40 @@ pub fn regions(f: &Func, dec: &[bool]) -> (Vec<Option<Lab>>, Vec<bool>) {
     let last: Vec<Option<Lab>> = (0..nb)
         .map(|b| f.blocks[b].insts.iter().rev().find_map(|&x| match splits(f, dec, b, x) { 0 => None, n => Some(Lab::Split(x, n - 1)) }))
         .collect();
-    let (mut lab, mut resume) = (vec![None; nb], vec![false; nb]);
+    // The labels of the region starts `resume`, from none (a label of an earlier set of starts is no label of this
+    // one's: kept, a loop inside one whose header became a start saw its old label on its back edge, and became a
+    // start of its own); then the first block in order whose predecessors' differ a start too, until none differ.
+    let mut resume = vec![false; nb];
     loop {
-        let mut changed = false;
-        for &b in &order {
-            let e = if b == 0 {
-                Lab::Start
-            } else if resume[b] {
-                Lab::Join(b)
-            } else {
-                let ends: Vec<Lab> = preds[b].iter().filter_map(|&p| last[p].or(lab[p])).collect();
-                if ends.iter().all(|&e| e == ends[0]) {
-                    ends[0]
+        let mut lab: Vec<Option<Lab>> = vec![None; nb];
+        let mut differ = None;
+        for _ in 0..=2 * nb {
+            let mut changed = false;
+            differ = None;
+            for &b in &order {
+                let e = if b == 0 {
+                    Some(Lab::Start)
+                } else if resume[b] {
+                    Some(Lab::Join(b))
                 } else {
-                    resume[b] = true;
+                    let ends: Vec<Lab> = preds[b].iter().filter_map(|&p| last[p].or(lab[p])).collect();
+                    if ends.iter().any(|&e| e != ends[0]) {
+                        differ = differ.or(Some(b));
+                    }
+                    ends.first().copied()
+                };
+                if lab[b] != e {
+                    lab[b] = e;
                     changed = true;
-                    Lab::Join(b)
                 }
-            };
-            if lab[b] != Some(e) {
-                lab[b] = Some(e);
-                changed = true;
+            }
+            if !changed {
+                break;
             }
         }
-        if !changed {
-            return (lab, resume);
+        match differ {
+            Some(b) => resume[b] = true,
+            None => return (lab, resume),
         }
     }
 }

@@ -233,6 +233,96 @@ fn a_constant_of_static_storage_is_its_value() {
     assert!(f.insts.iter().any(|i| i.op == super::ssa::O::Load), "the table's load:\n{}", s.listing());
 }
 
+/// A loop with no barrier inside one whose body has one (`label_parents`' pointer jumping, its rounds between
+/// barriers) starts no region of a chunked kernel at its header: its chunks run it through, each in turn, rather than
+/// take turns at each time round (`ssa::regions`, its labels from none for each set of starts). As many regions start
+/// as with the inner loop unrolled, and each runs as interpreted at every width.
+#[test]
+fn a_loop_inside_one_with_a_barrier_starts_no_region() {
+    let body = |inner: &str| {
+        format!(
+            "    uint32_t x = lid;\n    for (uint32_t r = 0u; r < 3u; r++) {{\n        uint32_t s = 0u;\n{inner}        ukl_tg_barrier();\n        out[lid] = s ^ x;\n        ukl_tg_barrier();\n        x = out[(lid + 5u) & 63u] + r;\n    }}\n    out[lid] = x;"
+        )
+    };
+    let looped = body("        for (uint32_t k = 0u; k < 4u; k++)\n            if (((lid >> k) & 1u) != 0u) s += out[(lid * 4u + k) & 63u];\n");
+    let unrolled = body(&(0..4).map(|k| format!("        if (((lid >> {k}u) & 1u) != 0u) s += out[(lid * 4u + {k}u) & 63u];\n")).collect::<String>());
+    let starts = |b: &str| {
+        let (p, k) = kernel_of(b);
+        let s = ssa_of(&p, &k);
+        let f = &s.funcs[0];
+        let (_, resume) = super::ssa::regions(f, &super::ssa::group_decisions(&s, f));
+        resume.iter().filter(|&&r| r).count()
+    };
+    assert_eq!(starts(&looped), starts(&unrolled), "the regions that start, with the inner loop and unrolled");
+    let want = ran_with("", &unrolled);
+    assert_eq!(ran_with("", &looped), want, "the loop against its unrolled form");
+}
+
+/// Kernel `t_rows` of body `body` over `rows` (64 rows of 12 words) and `out`, run by the interpreter and the
+/// compiled SSA at each width, which must agree; each width's code for a chunk whose lanes all run, to `code`.
+fn rows_kernel_runs(body: &str, code: &mut dyn FnMut(u32, &str)) {
+    let text = format!(
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
+UKL_DEFINE_KERNEL(rule, t_rows,\n\
+                  RWBUFFER, uint32_t, rows, \"[768]\",\n\
+                  RWBUFFER, uint32_t, out, \"[64]\",\n\
+                  LID0,     uint32_t, lid, ,\n\
+                  LANE,     uint16_t, lane, )\n\
+{{\n{body}\n}}\n"
+    );
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rows").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let run = |k: &super::vector::Kernel, exec| {
+        let mut rows: Vec<u32> = (0..768u32).map(|x| x.wrapping_mul(0x9e37_79b9) >> 5).collect();
+        let mut out = vec![0u32; 64];
+        let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
+        let args = [ptr(rows.as_mut_ptr().cast()), ptr(out.as_mut_ptr().cast()), super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4])];
+        super::run::run(&p, k, &args, super::run::Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec }).unwrap_or_else(|e| panic!("{exec:?}: {}", e.0));
+        (rows, out)
+    };
+    let want = run(&k, super::run::Exec::Interpret);
+    let ssa = ssa_of(&p, &k);
+    for w in [1u32, 2, 4, 8, 16, 32] {
+        let (c, _) = super::cl::compile_listed(&ssa, &k.name, w, &super::exec::places()).unwrap_or_else(|e| panic!("{e}"));
+        code(w, c.listing.last().expect("the kernel's code for a chunk whose lanes all run"));
+        let at = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = at.cl.set(Ok(c));
+        assert_eq!(run(&at, super::run::Exec::Ssa), want, "{body}: the compiled SSA at width {w}");
+    }
+}
+
+/// Loads and stores whose lanes are evenly apart (each lane's row of 12 words), every lane's and a masked store:
+/// each lane's place a constant past lane 0's (`cl::Cg::strided`), as the AOT's Rust reads and writes a stride. The
+/// code for a chunk whose lanes all run scales no lane's index into an address for them: only the kernel's own such
+/// addresses, as many at every width.
+#[test]
+fn loads_and_stores_evenly_apart_are_each_a_constant_past_the_first() {
+    let mut counts = Vec::new();
+    rows_kernel_runs(
+        "    uint32_t s = rows[lid * 12u + 3u] * 3u + rows[lid * 12u + 7u];\n    rows[lid * 12u + 5u] = s;\n    if ((lid % 3u) != 0u)\n        rows[lid * 12u + 9u] = s;\n    out[lid] = s;",
+        &mut |w, code| {
+            if w >= 4 && cfg!(target_arch = "aarch64") {
+                counts.push(code.lines().filter(|l| l.contains("LSL 2") || l.contains("LSL #2") || l.contains("UXTW #2")).count());
+            }
+        },
+    );
+    // The chunk's and its group's places: 5 (4 at 32 lanes, one chunk); a lane's index scaled is 1 to 3 a lane.
+    assert!(counts.iter().all(|&c| c <= 5), "addresses of a lane's index scaled at 4, 8, 16, 32 lanes: {counts:?}");
+}
+
+/// Masked loads whose lanes are evenly apart: where a chunk's lanes all run (`lid < 37`: some chunks, not others),
+/// each lane's place a constant past lane 0's; else each running lane's own (a lane that does not run may have no
+/// place: `lid % 3`, in no chunk all). Each runs as interpreted at every width.
+#[test]
+fn masked_loads_evenly_apart_read_a_stride_where_every_lane_runs() {
+    rows_kernel_runs(
+        "    uint32_t s = 0u, t = 0u;\n    if ((lid % 3u) != 0u)\n        s = rows[lid * 12u + 1u];\n    if (lid < 37u)\n        t = rows[lid * 12u + 2u];\n    out[lid] = s * 3u + t;",
+        &mut |_, _| {},
+    );
+}
+
 /// Kernel `t_rows`: each lane copies a row of `rows` (48 bytes) whole, `rows[pick]`, and reads it: directly, by
 /// value in an inlined function, and through its address in a function that is not (`pick_word`, passed the row and
 /// the tape-like base `rows`). With `write`, the kernel writes `rows` too (after its reads, lane 0, a row no lane

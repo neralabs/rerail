@@ -936,6 +936,8 @@ struct Cg<'a, 'b> {
     /// then which blocks' branches are the group's (`ssa::group_decisions`); the block being made.
     chunked: bool,
     group_dec: Vec<bool>,
+    /// A masked load of lanes evenly apart being made for a chunk not all of whose lanes run (`load_lanes`).
+    strided_off: bool,
     cur_block: usize,
     /// The kernel's function for a chunk whose lanes all run: its entry's mask all lanes, a constant.
     full: bool,
@@ -1027,6 +1029,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             helper_sigs: HashMap::new(),
             chunked: false,
             group_dec: Vec::new(),
+            strided_off: false,
             cur_block: 0,
             full: false,
             ones: std::collections::HashSet::new(),
@@ -3611,6 +3614,15 @@ impl<'a, 'b> Cg<'a, 'b> {
         (st.step == i64::from(bytes) && (bytes == 4 || bytes == 8)).then(|| self.sum(&st.first))
     }
 
+    /// The address of lane 0 and the bytes from each lane's address to the next's when `addr`'s lanes are evenly
+    /// apart (its steps', a stride a 32-bit offset reaches at every lane): each lane's place a constant past lane 0's,
+    /// as the AOT's Rust reads and writes a strided row (no lane's index out of its vector).
+    fn strided(&mut self, addr: V) -> Option<(Value, i64)> {
+        let st = self.steps.get(&addr)?.clone();
+        let far = st.step.checked_mul(i64::from(self.w))?;
+        (self.w > 1 && st.step != 0 && i32::try_from(far).is_ok()).then(|| (self.sum(&st.first), st.step))
+    }
+
     fn bin_lanes(&mut self, op: Op, m: M, a: V, x: V, mask: V) -> (Vec<Value>, Option<Vec<Value>>) {
         let pa = self.lanes(a, m);
         if matches!(op, Op::Div | Op::Rem) && !m.float() {
@@ -4010,12 +4022,46 @@ impl<'a, 'b> Cg<'a, 'b> {
             if let Some(r) = self.load_bytes(m, addr) {
                 return r;
             }
+            // Evenly apart: each lane's load a constant past lane 0's address.
+            if let Some((at, step)) = self.strided(addr) {
+                return self.gather(m, &mut |g, j| g.b.ins().iadd_imm(at, step * i64::from(j)));
+            }
             // Every lane's address one: its value, in every lane.
             if let Some(st) = self.steps.get(&addr).filter(|st| st.step == 0).cloned() {
                 let at = self.sum(&st.first);
                 let u = self.load_u(m, at, 0);
                 return self.splat(u, m);
             }
+        }
+        // Evenly apart where some lanes may not run (a bound's test): where every lane of the chunk runs, each lane's
+        // load a constant past lane 0's address; else as below (a lane that does not run may have no place to read).
+        // As the AOT's Rust: its `all` of the mask, then its loads of a stride.
+        let parts_full = w >= self.r.lanes_of(M::U32) && matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg();
+        if !full && !self.strided_off && parts_full && let Some((at, step)) = self.strided(addr) {
+            let all = k[1..].iter().fold(k[0], |a, &x| self.b.ins().band(a, x));
+            let all = self.b.ins().vall_true(all);
+            let (yes, no, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+            let (n, t) = self.r.parts(m);
+            let ps: Vec<Value> = (0..n).map(|_| self.b.append_block_param(join, t)).collect();
+            self.b.ins().brif(all, yes, &[], no, &[]);
+            self.b.switch_to_block(yes);
+            self.splats.clear();
+            self.masks64.clear();
+            let r = self.gather(m, &mut |g, j| g.b.ins().iadd_imm(at, step * i64::from(j)));
+            let args: Vec<BlockArg> = r.iter().map(|&x| BlockArg::Value(x)).collect();
+            self.b.ins().jump(join, &args);
+            self.b.switch_to_block(no);
+            self.splats.clear();
+            self.masks64.clear();
+            self.strided_off = true;
+            let r = self.load_lanes(m, addr, mask);
+            self.strided_off = false;
+            let args: Vec<BlockArg> = r.iter().map(|&x| BlockArg::Value(x)).collect();
+            self.b.ins().jump(join, &args);
+            self.b.switch_to_block(join);
+            self.splats.clear();
+            self.masks64.clear();
+            return ps;
         }
         if w > 1 && let Some(a) = self.based(addr) {
             // A uniform base and each lane's 32-bit index: a lane's load of base and the index, extended and
@@ -4358,13 +4404,17 @@ impl<'a, 'b> Cg<'a, 'b> {
         // Each lane's address as written by hand: the first lane's plus the lane's place (consecutive), a uniform
         // base plus the lane's 32-bit index scaled (`str w, [x, w, uxtw #2]`), else the lane's of the addresses.
         let k = self.mask(mask);
+        let full = (mask == self.entry_v && self.kernel) || self.all(mask);
         enum Each {
             Next(Value),
+            Strided(Value, i64),
             Based(At),
             Lanes(Vec<Value>),
         }
         let at = if let Some(a) = self.consecutive(addr, m.bytes()) {
             Each::Next(a)
+        } else if let Some((a, step)) = self.strided(addr) {
+            Each::Strided(a, step)
         } else if let Some(a) = self.based(addr).filter(|_| w > 1) {
             Each::Based(a)
         } else {
@@ -4373,8 +4423,16 @@ impl<'a, 'b> Cg<'a, 'b> {
         let px = self.lanes(x, m);
         let scratch = self.b.ins().load(I64, mf(), self.env, self.pl.scratch);
         for j in 0..w {
+            if full && let Each::Strided(a, step) = at {
+                // Every lane runs: each lane's store at its constant past lane 0's.
+                let s = self.extract(&px, m, j);
+                let u = self.uniform_of(s, m);
+                self.store_u(m, a, u, (step * i64::from(j)) as i32);
+                continue;
+            }
             let a = match &at {
                 Each::Next(a) => self.b.ins().iadd_imm(*a, i64::from(j * m.bytes())),
+                Each::Strided(a, step) => self.b.ins().iadd_imm(*a, step * i64::from(j)),
                 Each::Based(a) => self.at_lane(a, j),
                 Each::Lanes(pa) => self.extract(pa, M::PTR, j),
             };
