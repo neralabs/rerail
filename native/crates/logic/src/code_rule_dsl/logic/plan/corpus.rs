@@ -2202,6 +2202,7 @@ fn run_observed_within(
         }
         declared = d;
     }
+    cones_report(&v, programs)?;
     // A stage's layers and the relations they share with the program (`cut_stages`).
     let (_stages, _shared) = cut_stages(&mut v, options, &texts, &reader_keys_digest)?;
     shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
@@ -13800,6 +13801,43 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
             cols[c].push(*v);
         }
     }
+}
+
+/// The program's cones (decision 0765), as a table, where RERAIL_CONES_REPORT names a file: the whole program, before
+/// the stage cut makes each layer's exports its outputs, each relation's module the library file of the run's
+/// programs that declares it (`rr::modules`). Appended, after a line naming its outputs.
+fn cones_report(v: &crate::code_rule_dsl::logic::program_image::Version, programs: &[&str]) -> Result<()> {
+    let Ok(to) = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT") else { return Ok(()) };
+    let (_, _, text) = cones_table(v, programs)?;
+    use std::io::Write as _;
+    std::fs::OpenOptions::new().create(true).append(true).open(&to).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{to}: {e}")))
+}
+
+/// The program's cones (`cones_report`): its graph, its cones, and their table after a line naming its outputs and one
+/// naming each module.
+pub fn cones_table(v: &crate::code_rule_dsl::logic::program_image::Version, programs: &[&str]) -> Result<(crate::code_rule_dsl::logic::program_image::cones::Graph, crate::code_rule_dsl::logic::program_image::cones::Cones, String)> {
+    use crate::code_rule_dsl::logic::program_image::cones;
+    let mut module: HashMap<String, usize> = HashMap::new();
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for text in programs {
+        let Ok(Some(m)) = crate::code_rule_dsl::logic::rr::modules(text) else { continue };
+        for (path, _, declared) in m.files {
+            let at = files.iter().position(|f| *f == path).unwrap_or_else(|| {
+                files.push(path.clone());
+                files.len() - 1
+            });
+            for rel in declared {
+                module.entry(rel).or_insert(at);
+            }
+        }
+    }
+    let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let g = cones::Graph::of(v, &about, &|_| false, &|r| module.get(r).copied()).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+    let outputs: Vec<String> = v.outputs().map(|a| v.text(a).to_owned()).collect();
+    let names: Vec<String> = files.iter().enumerate().map(|(i, f)| format!("# module {i}: {}", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect();
+    let all = g.cones();
+    let text = format!("# program: {}\n{}\n{}", outputs.join(" "), names.join("\n"), cones::table(&g, &all));
+    Ok((g, all, text))
 }
 
 /// A run's stages, held in the order they were cut (each binds the run's stages with its own added) and let go in the

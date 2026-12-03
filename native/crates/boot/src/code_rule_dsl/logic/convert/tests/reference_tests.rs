@@ -457,3 +457,43 @@ fn reference_graph_by_rules_against_ws_rust_on_a_corpus() {
     assert!(rules_edges == rust_edges, "edges: rules only {:?}, Rust only {:?}", only(&rules_edges, &rust_edges), only(&rust_edges, &rules_edges));
     assert!(rules_open == rust_open, "open: rules only {:?}, Rust only {:?}", rules_open.difference(&rust_open).take(5).collect::<Vec<_>>(), rust_open.difference(&rules_open).take(5).collect::<Vec<_>>());
 }
+
+/// The reference graph's cones (decision 0765), as a run reports them (`RERAIL_CONES_REPORT`) on a small package: scopes.rerail is a module cone whose exits are what the rest reads of it (`look`,
+/// `binding`, `asg`, ...), its other relations read only inside it. `RERAIL_CONES_KEEP` names a file the report is
+/// copied to, for a report's attribution of samples.
+#[test]
+fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [("pkg/__init__.py", ""), ("pkg/a.py", "def helper():\n    return 1\n\n\nclass Base:\n    def run(self):\n        return helper()\n")] {
+        let at = dir.path().join("src").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    // The reference graph alone, under `internal_dead_code`'s policy (`bare_graph`'s program): the program whose cones
+    // these are, scopes, names and references.
+    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
+    let idc = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
+    let policy = idc.lines().find(|l| l.starts_with(".policy")).expect("internal_dead_code's .policy line");
+    let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
+    let report = dir.path().join("cones.tsv");
+    let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
+    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
+    crate::code_rule_dsl::logic::plan::corpus::run(&text, &dir.path().join("src"), None, &dir.path().join("out"), "program", Binding::Cpu, 1 << 18).unwrap();
+    let table = std::fs::read_to_string(&report).unwrap();
+    if let Ok(to) = std::env::var("RERAIL_CONES_KEEP") {
+        std::fs::write(&to, &table).unwrap();
+    }
+    // The run's own program: the first table whose outputs are the graph.
+    let own = table.split("# program: ").find(|t| t.starts_with("reference_edge reference_open\n")).unwrap_or_else(|| panic!("no table of the run's program:\n{table}"));
+    let scopes: Vec<&str> = own
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|c| c.len() >= 10 && c[1] == "Module" && c[8].split(' ').any(|e| e == "look"))
+        .map(|c| c[8])
+        .collect();
+    let [exits] = scopes[..] else { panic!("one module cone exits by `look`, not {scopes:?}:\n{own}") };
+    for e in ["look", "binding", "asg"] {
+        assert!(exits.split(' ').any(|x| x == e), "scopes' exits: {exits}");
+    }
+    eprintln!("scopes' exits: {exits}");
+}
