@@ -29,7 +29,7 @@ The package ships no rules. Each rule is one of:
 
 - **By Rerail**: from a Rerail rule pack, an npm package (`@neralabs/rerail-pack-<id>`) installed into `$RERAIL_HOME/packs`.
 - **By its publisher** (`By @acme`): from a third party's pack (`rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`), not reviewed by Rerail.
-- **Created by you**: stored once per machine in the library.
+- **Custom rules**: on this computer, stored once per machine in the library; or in the repo, in a checkout's `.rerail/rules` folder ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)).
 
 `rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
 

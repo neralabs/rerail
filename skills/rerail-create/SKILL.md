@@ -102,11 +102,11 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    Left out: <candidate>: <why, in one line>
 
    To change a rule's mode, turn it off or remove it, open its page in the dashboard: <the link rules add printed>.
-   The dashboard also lists them in Created by you. Want one changed, or to see one's rule file? Say which.
+   The dashboard also lists them in Custom rules. Want one changed, or to see one's rule file? Say which.
    ```
 
-   - Each block opens with the rule's `.description` word for word, so the person finds it by that name in Created by
-     you. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders in Tested
+   - Each block opens with the rule's `.description` word for word, so the person finds it by that name in Custom
+     rules. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders in Tested
      where `repository.folders` is not `[""]`. A row you are unsure of reads `Not sure`, and that rule's Mode is Log.
    - **Tells the agent** is every message the rule can steer with, quoted exactly: a rule set to Steer sends it to the
      coding agent from now on. Put `Reviewed: by me only` above the list when no fresh subagent reviewed the drafts.

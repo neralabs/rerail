@@ -6,7 +6,7 @@ A rule pack is a named set of rules, published as its own npm package. Core ship
 |---|---|---|
 | **By Rerail** | Rerail's | `@neralabs/rerail-pack-<id>` |
 | **By** publisher (`By @acme`) | a third party's, not reviewed by Rerail ([Third parties' packs](#third-parties-packs)) | `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` |
-| **Created by you** | yours, in no pack | none |
+| **Custom rules** | yours, in no pack: on this computer, or in the repo's `.rerail/rules` | none |
 
 Rerail installs the packs you choose into `$RERAIL_HOME/packs`. A pack runs only where a repository adds it ([Rule scoping](rule-scoping.md)).
 
@@ -260,7 +260,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
   - `rerail packs list`, in the checkout: its rules and left-out files, plus a `Not running:` line while Rerail is off there or the repository is not set up.
   - `rerail rules test <file>`: validates the file and runs the repository pass with no cases.
   - `GET /api/rule-packs?checkout=<path>` (`rule_packs_list`; MCP calls use the calling agent's checkout): the pack with publisher `worktree`, left-out files in `skipped`. `GET /api/repository/rules` for the checkout lists its rules as the pack's.
-  - Dashboard, scoped to the checkout: **In this worktree**, never among packs to add, with no Remove pack. Overview names each left-out file with why. Its switches write this checkout's settings, not the repository's.
+  - Dashboard, scoped to the checkout: in **Custom rules**, beside the rules on this computer, which carry the On this computer tag. Never among packs to add, with no Remove pack. Overview names each left-out file with why. Its switches write this checkout's settings, not the repository's.
   - Steer note: `From this worktree's own rules.`
 - **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent. Rerail has not reviewed it, and an edit applies at once; code review of the branch is the check on what it says ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)). To keep rules to one worktree, exclude the folder from Git (`.git/info/exclude`).
 

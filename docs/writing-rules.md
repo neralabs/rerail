@@ -11,7 +11,7 @@ Start with `/rerail-create` in your coding agent (`$rerail-create` in Codex):
 | `/rerail-create use our logger, not console.log` | The agent writes that rule |
 | `/rerail-create the no-sync rule keeps telling you to use fs/promises in our CLI` | The agent tunes that rule, or offers to switch it to Log |
 
-The agent tests each draft. A rule you asked for is read back and added only after you say yes. Rules it suggests are added once they pass, and listed for you with what each one tells the agent. Every rule the agent adds runs as it is set at once. The dashboard lists them in Created by you, where a rule's page sets it to Log, turns it off or removes it. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): rules created by you live on this machine, so no pull request shows them.
+The agent tests each draft. A rule you asked for is read back and added only after you say yes. Rules it suggests are added once they pass, and listed for you with what each one tells the agent. Every rule the agent adds runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log, turns it off or removes it. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): the rules it adds live on this computer, so no pull request shows them.
 
 <details>
 <summary>Where the agent's method comes from</summary>
