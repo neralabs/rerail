@@ -986,17 +986,23 @@ impl KeptGather {
     /// did, and replaced, the wave's last record was the program's, so the next run asked the others' entries again,
     /// and wrote its record (a warm run's write). A held partition is put whole (`HOLDER`): its earlier puts of this
     /// wave go with it, its reader records kept.
-    fn add(&mut self, space: [u8; 32], puts: Vec<KeptPut>) {
+    ///
+    /// The puts it replaces are returned, for the caller to drop: a put's blocks are let go as it drops (a `munmap`), and
+    /// the store's writer holds its state's lock over the add (`ContentStore::gather`), which every input's job of a
+    /// run takes at its end (the 50-file data layer's most waited-on lock once others were cut).
+    fn add(&mut self, space: [u8; 32], puts: Vec<KeptPut>) -> Vec<KeptPut> {
+        let mut gone = Vec::new();
         let (list, at) = self.spaces.entry(space).or_default();
         let held: BTreeSet<i64> = puts.iter().filter(|p| p.rel == HOLDER && !matches!(p.what, KeptWhat::Gone)).map(|p| p.part).collect();
         if !held.is_empty() && list.iter().any(|p| held.contains(&p.part) && p.rel != READERS) {
             let (kept, dropped): (Vec<KeptPut>, Vec<KeptPut>) = std::mem::take(list).into_iter().partition(|p| !held.contains(&p.part) || p.rel == READERS);
             self.bytes -= dropped.iter().map(held_bytes).sum::<usize>();
             self.packing -= dropped.iter().map(|p| expected_bytes(&p.what)).sum::<usize>();
+            gone.extend(dropped);
             *list = kept;
             *at = list.iter().enumerate().map(|(i, p)| ((p.rel.clone(), p.ident, p.part), i)).collect();
         }
-        for p in puts {
+        for mut p in puts {
             self.bytes += held_bytes(&p);
             self.packing += expected_bytes(&p.what);
             let key = (p.rel.clone(), p.ident, p.part);
@@ -1006,13 +1012,15 @@ impl KeptGather {
                     if p.rel == READERS {
                         // A reader record only grows (decision 0401 step 8): two of a wave are one, naming both's.
                         let all: BTreeSet<[u8; 32]> = put_idents(was).into_iter().chain(put_idents(&p)).collect();
-                        *was = readers_put(p.ident, &all);
+                        gone.push(std::mem::replace(was, readers_put(p.ident, &all)));
+                        gone.push(p);
                     } else if matches!(p.what, KeptWhat::Reads) && !matches!(was.what, KeptWhat::Reads | KeptWhat::Gone) {
-                        was.reads = p.reads;
+                        was.reads = std::mem::take(&mut p.reads);
+                        gone.push(p);
                     } else {
                         // A put replaced: its rows are no longer packed.
                         self.packing -= expected_bytes(&was.what);
-                        *was = p;
+                        gone.push(std::mem::replace(was, p));
                     }
                 }
                 None => {
@@ -1021,6 +1029,7 @@ impl KeptGather {
                 }
             }
         }
+        gone
     }
 }
 
@@ -1099,7 +1108,10 @@ impl super::ContentStore {
         }
         let mut puts = Some(puts);
         let forked = self.atoms.forked();
-        if self.gather("kept facts", || KeptGather { forked, ..Default::default() }, |g| g.add(space, puts.take().expect("the puts"))) {
+        // The puts the gather's replace are dropped here, once the writer's state is let go (`KeptGather::add`).
+        let mut gone = Vec::new();
+        if self.gather("kept facts", || KeptGather { forked, ..Default::default() }, |g| gone = g.add(space, puts.take().expect("the puts"))) {
+            drop(gone);
             return;
         }
         // Outside a run's waves (or with no writer): its own job, its puts folded as a wave's are (a later put of a key

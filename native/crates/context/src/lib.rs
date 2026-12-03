@@ -60,13 +60,15 @@ pub type AnyArc = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 /// The value of type `T` in `values`, made the first time it is asked for. It is made with the lock let go: a value's
 /// default may ask for another of the same values (a map's room, `rerail_blocks::maps::default_room`), and the lock is
 /// not reentrant. Two threads that both find none may both make one: the first put in is kept, and the other dropped.
-fn made<T: Default + Send + Sync + 'static>(values: &parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>) -> AnyArc {
+/// Found under a read lock: every pool job is a run of its own (`job_run`), whose first read of each value comes here,
+/// and under a mutex the 50-file data layer's jobs waited on one another (with `setting_slow`'s, 480 samples).
+fn made<T: Default + Send + Sync + 'static>(values: &parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>) -> AnyArc {
     let key = std::any::TypeId::of::<T>();
-    if let Some(v) = values.lock().get(&key) {
+    if let Some(v) = values.read().get(&key) {
         return std::sync::Arc::clone(v);
     }
     let fresh: AnyArc = std::sync::Arc::new(T::default());
-    std::sync::Arc::clone(values.lock().entry(key).or_insert(fresh))
+    std::sync::Arc::clone(values.write().entry(key).or_insert(fresh))
 }
 
 
@@ -76,8 +78,8 @@ type SettingPlace = (&'static str, u32, u32, std::any::TypeId);
 /// A run's settings, by the place that reads each, and its own values, by type (decision 0442).
 #[derive(Default)]
 pub struct RunValues {
-    settings: parking_lot::Mutex<std::collections::HashMap<SettingPlace, AnyArc>>,
-    locals: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    settings: parking_lot::RwLock<std::collections::HashMap<SettingPlace, AnyArc>>,
+    locals: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
 }
 
 /// What is shared by design (decision 0442): a store's resources, learned models, executors, interners. A caller makes
@@ -86,7 +88,7 @@ pub struct RunValues {
 /// trust hold different objects.
 #[derive(Default)]
 pub struct Shared {
-    values: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    values: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
     /// The machine it runs on (`Machine`).
     machine: std::sync::Arc<Machine>,
 }
@@ -97,7 +99,7 @@ pub struct Shared {
 /// `Machine`, with one pool and one model of the machine. A job on the pool carries its own caller's run and `Shared`.
 #[derive(Default)]
 pub struct Machine {
-    values: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    values: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
 }
 
 impl Machine {
@@ -131,7 +133,7 @@ impl Shared {
     }
     /// Its value of type `T`, if it was made.
     pub fn get_if_any<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
-        self.values.lock().get(&std::any::TypeId::of::<T>()).cloned()?.downcast::<T>().ok()
+        self.values.read().get(&std::any::TypeId::of::<T>()).cloned()?.downcast::<T>().ok()
     }
 }
 
@@ -1093,13 +1095,13 @@ pub fn setting<T: Clone + Send + Sync + 'static>(read: impl FnOnce() -> T) -> T 
 fn setting_slow<T: Clone + Send + Sync + 'static>(at: &'static std::panic::Location<'static>, site: usize, read: impl FnOnce() -> T) -> T {
     let Some(run) = run_own() else { return read() };
     let key = (at.file(), at.line(), at.column(), std::any::TypeId::of::<T>());
-    let kept = run.values().settings.lock().get(&key).map(|v| v.downcast_ref::<T>().expect("a setting's type is its key's").clone());
+    let kept = run.values().settings.read().get(&key).map(|v| v.downcast_ref::<T>().expect("a setting's type is its key's").clone());
     let v = match kept {
         Some(v) => v,
         None => {
             // Read outside the lock: a setting's read may read another.
             let v = read();
-            run.values().settings.lock().entry(key).or_insert_with(|| std::sync::Arc::new(v.clone())).downcast_ref::<T>().expect("a setting's type is its key's").clone()
+            run.values().settings.write().entry(key).or_insert_with(|| std::sync::Arc::new(v.clone())).downcast_ref::<T>().expect("a setting's type is its key's").clone()
         }
     };
     let _ = SEEN.try_with(|seen| seen.borrow_mut().of(&run).settings.insert(site, Box::new(v.clone())));
@@ -1168,7 +1170,7 @@ fn with_local_slow<T: Default + Send + Sync + 'static, R>(f: impl FnOnce(&T) -> 
 /// The run's own value of type `T`, if the run under way made it (a report reads what the run wrote, and makes none).
 pub fn local_if_any<T: Send + Sync + 'static>() -> Option<std::sync::Arc<T>> {
     let run = run_own()?;
-    let v = run.values().locals.lock().get(&std::any::TypeId::of::<T>()).cloned()?;
+    let v = run.values().locals.read().get(&std::any::TypeId::of::<T>()).cloned()?;
     v.downcast::<T>().ok()
 }
 

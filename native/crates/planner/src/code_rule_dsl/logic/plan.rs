@@ -2647,7 +2647,7 @@ impl<'a> Run<'a, '_> {
     /// request, and runs no native operator. The relations `held_too` (a component's earlier members', decision 0113
     /// §2) are taken as held. `Err`: why it runs here.
     fn strand_reads_with(&self, scc: &super::front::Comp, rules: &[RuleKey], held_too: &BTreeSet<String>) -> std::result::Result<BTreeSet<String>, &'static str> {
-        if std::env::var_os("RERAIL_RELATIONAL_LAB").is_some() {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_RELATIONAL_LAB").is_some()) {
             return Err("the relational lab");
         }
         if self.model.inputs.atoms.is_none() {
@@ -4248,7 +4248,7 @@ impl<'a> Run<'a, '_> {
         // 0094 §4). Only a positive atom counts: a negation of it holds, and an aggregate over no rows is a row.
         // A relation a request may fill during the stratum is never taken as empty. `RERAIL_KEEP_EMPTY_JOINS` runs
         // them all (to measure what leaving them out saves).
-        let rules: Vec<RuleKey> = if std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_some() { rules } else {
+        let rules: Vec<RuleKey> = if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_some()) { rules } else {
             let fillable: BTreeSet<&str> = f.answers().iter().map(|&(_, p)| f.rel_name(p)).flat_map(|p| [Some(p), f.request_of(p)]).flatten().collect();
             // A program that answers no request grows no source while it runs (a tape value's rows are admitted as a
             // request asks, decision 0431 §8): an input it has bound already holds all its rows. The cross-file part's
@@ -4316,7 +4316,7 @@ impl<'a> Run<'a, '_> {
         // `RERAIL_KEEP_EMPTY_JOINS` opens it as before.
         let asks = scc.iter().any(|r| f.request(r) || f.produced(r));
         let facts = scc.iter().any(|r| f.has_facts(r));
-        if rules.is_empty() && gates.is_empty() && !asks && !facts && std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_none() {
+        if rules.is_empty() && gates.is_empty() && !asks && !facts && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_none()) {
             for r in &rels {
                 super::native::component::hold_empty(self.db, r, types(r).into_bytes());
             }
@@ -4342,7 +4342,7 @@ impl<'a> Run<'a, '_> {
             // first reads them (`InPlaceView`, `SourceView`), unless its base's are held.
             let n = self.hold_view_in_place(&base, rel, &src, &cols, types(rel).into_bytes());
             let form = "held in place";
-            if std::env::var_os("RERAIL_SHAPE_TRACE").is_some() {
+            if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SHAPE_TRACE").is_some()) {
                 let (v, rule) = vs.rule_at(*r);
                 let body: Vec<&str> = rule.body().filter_map(|l| l.atom()).map(|a| v.rel_name(a.rel())).collect();
                 eprintln!("RERAIL_SHAPE_TRACE {rel}: a view of {base}{cols:?} ({form}; its rule reads {body:?}, {n} rows)");
@@ -4402,7 +4402,7 @@ impl<'a> Run<'a, '_> {
         // marked dead in place (`Rel::based`); its other rules add to it. Its readers read it in one literal, and no
         // row of `x` is copied or derived again.
         let based: Option<(String, String, String, RuleKey)> = (rels.len() == 1 && !f.has_facts(rels[0]) && !f.produced(rels[0])
-            && std::env::var_os("RERAIL_NO_BASED").is_none())
+            && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_NO_BASED").is_none()))
             .then(|| seeds.iter().find_map(|&r| based_rule(&vs, r, &|rel: &str| native_rels.contains(rel) && !scc.contains(rel), &|rel: &str| super::native::component::held(self.db, rel).map(|h| h.rows()))))
             .flatten();
         let seeds: Vec<RuleKey> = seeds.into_iter().filter(|&r| based.as_ref().is_none_or(|b| b.3 != r)).collect();
@@ -4473,7 +4473,7 @@ impl<'a> Run<'a, '_> {
                 Some(got) => got,
                 None => self.model.plan_rule_reused(pf, b, None)?,
             };
-            if std::env::var("RERAIL_PLAN_SHOW").is_ok_and(|w| scc.iter().any(|r| w.split(',').any(|n| n == r))) {
+            if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PLAN_SHOW").ok()).is_some_and(|w| scc.iter().any(|r| w.split(',').any(|n| n == r))) {
                 eprintln!("plan show seed of {scc:?} head {}: work {work:.1} rows {rows:.1}: {}", b.show_head(), b.shown(&order).join(" , "));
             }
             let took = if profiling { super::profile::now() - t0 } else { 0.0 };
@@ -4745,7 +4745,7 @@ impl<'a> Run<'a, '_> {
         let mut spec = ComponentSpec { name: name.clone(), lines };
         drop(spec_span);
         // The O125 spike (`RERAIL_SPIKE_SPECS=<dir>`): each stratum named as it starts, its spec written out.
-        if let Some(dir) = std::env::var_os("RERAIL_SPIKE_SPECS") {
+        if let Some(dir) = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SPIKE_SPECS")) {
             let cpu = { let (u, s) = crate::code_rule_dsl::prof::thread_usage(); u + s };
             eprintln!("O125 stratum {name} ({} relations, {} rules) at {:.1} s CPU", rels.len(), rules.len(), cpu);
             let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}.spec")), format!("{}\n\n{}", rules.iter().map(|&r| { let (v, rule) = self.versions.rule_at(r); v.show_rule(rule) }).collect::<Vec<_>>().join("\n"), spec.to_text()));
@@ -4830,7 +4830,7 @@ impl<'a> Run<'a, '_> {
         // Members that start with rows (a maintained stratum's survivors, rows SQL wrote): the whole plans run in the
         // first wave, before the first chunk's live counts replan them, so they are planned again here from the
         // members' rows as the component opened (`Stats::sized`). `RERAIL_SIZED_AT_OPEN=off` plans them as before.
-        if !(placed.gpu && not_taken.is_none()) && std::env::var("RERAIL_SIZED_AT_OPEN").map_or(true, |v| v != "off") {
+        if !(placed.gpu && not_taken.is_none()) && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SIZED_AT_OPEN").map_or(true, |v| v != "off")) {
             let text_symbols = |i: usize, c: usize| self.model.inputs.atoms.is_none() && f.types(rels[i]).get(c) == Some(&"sym");
             let live = self.fx().stats(&name, &text_symbols)?;
             let started: Vec<(String, LiveRel)> = rels.iter().zip(live).filter(|(_, l)| l.n > 0).map(|(r, l)| ((*r).to_owned(), l)).collect();
@@ -4874,7 +4874,7 @@ impl<'a> Run<'a, '_> {
         // One wave first: the seeds' rows give live statistics before the next wave, the first in which most
         // relations' deltas are all their rows and the probes run their whole plans.
         // RDL_WAVE_TRACE: the component's planned joins, in probe order, before it runs (a stalled probe is named).
-        if std::env::var_os("RDL_WAVE_TRACE").is_some() {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RDL_WAVE_TRACE").is_some()) {
             let line_bodies: Vec<Body<'_>> = orders.iter().map(|(r, _)| vs.at(*r)).chain(probes.iter().map(|p| vs.at(p.0))).collect();
             for (k, o) in orders.iter().map(|(_, o)| o).chain(probes.iter().map(|p| &p.2)).zip(&line_bodies).map(|(o, b)| Order::new(b, o)).enumerate() {
                 eprintln!("    {name} probe {k}: {}", shown(o).join(" , "));

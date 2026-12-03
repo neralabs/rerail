@@ -220,7 +220,17 @@ pub(super) fn items(reads: &BTreeSet<String>, held: impl Fn(&str) -> Option<Arc<
             eprintln!("RERAIL_INDEX_TRACE level wants {a:?} {u:?} held {held:?} pays {:?}", held.map(|(n, _, _)| access::pays(&a.kind, n as u64, *u)));
         }
     }
-    let wanted: Vec<(Access, Use)> = o.0.lock().unwrap().iter().filter(|(a, _)| reads.contains(&a.rel)).map(|(a, u)| (a.clone(), *u)).collect();
+    // Each read relation's range of the run's accesses (ordered by relation, its least kind the empty order), in
+    // the map's order: every access of the run walked under the lock, the level's strata's scans (`observe`)
+    // waited on it (the 50-file data layer, 316 samples blocked).
+    let wanted: Vec<(Access, Use)> = {
+        let all = o.0.lock().unwrap();
+        reads
+            .iter()
+            .flat_map(|rel| all.range(Access { rel: rel.clone(), kind: Kind::Order(Vec::new()) }..).take_while(move |(a, _)| a.rel == *rel))
+            .map(|(a, u)| (a.clone(), *u))
+            .collect()
+    };
     let mut out = Vec::new();
     for (a, u) in wanted {
         // A view's value index (E4), on the source the view is bound to.

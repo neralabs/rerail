@@ -2686,22 +2686,37 @@ impl InBlock {
         if self.dead != 0 || (r.base_rows != 0 && !r.continues()) || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY || self.far().is_some() {
             return None;
         }
-        let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = r.find_index(cols, self.rows) {
-            return Some(i);
-        }
         if !build {
-            return None;
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            return r.find_index(cols, self.rows);
         }
-        // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        let room = unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?;
-        // SAFETY: the room was just reserved under the lock, and nothing reads it until it is marked built.
+        // The block's lock is held to find the index and reserve its room, not while it is built: built under it, every
+        // other relation of the block waited for the build (the 50-file data layer's strata, 96 samples). Its
+        // relation's build lock keeps a second reader of the same relation from building it again meanwhile.
+        let _b = building(r).lock();
+        let room = {
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = r.find_index(cols, self.rows) {
+                return Some(i);
+            }
+            // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
+            unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?
+        };
+        // SAFETY: the room was reserved under the lock and is this caller's: no reader finds it until it is marked
+        // built (`find_index` skips it), and no other builder of the relation runs (its build lock).
         unsafe {
             r.build_index(&room);
             r.index_built(&room);
         }
         Some(room.index)
     }
+}
+
+/// The build lock of relation `r`'s indexes (`InBlock::own_index_if`), one of a few shared by address: held while
+/// its index is built outside its block's lock, so that one relation's index is built once.
+fn building(r: &Relation) -> &'static parking_lot::Mutex<()> {
+    static LOCKS: [parking_lot::Mutex<()>; 64] = [const { parking_lot::Mutex::new(()) }; 64];
+    &LOCKS[(std::ptr::from_ref(r) as usize >> 6) % LOCKS.len()]
 }
 
 impl Clone for Rows {
