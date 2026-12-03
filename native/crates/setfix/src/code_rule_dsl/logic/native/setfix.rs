@@ -6799,11 +6799,11 @@ impl View {
             let r = runs.partition_point(|&(_, b, _)| b <= id);
             let goes_on = last.is_some_and(|(lr, lid)| lr == r && lid < id);
             match &runs[r].2 {
-                Some(o) => out.push_joined(1, o.clone(), goes_on),
+                Some(o) => out.push_joined(1, o, goes_on),
                 None => {
                     *compared += 1;
                     let joins = goes_on && last.is_some_and(|(_, lid)| every.le(&val(lid), &val(id)));
-                    out.push_joined(1, every.clone(), joins);
+                    out.push_joined(1, &every, joins);
                 }
             }
             *last = Some((r, id));

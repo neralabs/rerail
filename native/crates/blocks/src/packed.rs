@@ -1048,8 +1048,8 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
 /// `set`: the rows are distinct already (`Order::Set`).
 /// `laid`: how they lie as their writers recorded them (AD-015). Where every run is led by one column's values, the
 /// same column's (`led_runs`), that column is the sort column whatever the spec's: one run is kept as it lies, its
-/// order recorded (no pass reads whether it is in order); several are merged on it (`sort::merge_runs`), never
-/// sorted. Else (runs led by several columns, or by a hash) as with none.
+/// order recorded (no pass reads whether it is in order); two are merged on it (`sort::merge_runs`), more sorted on
+/// it (`MERGE_RUNS`). Else (runs led by several columns, or by a hash) as with none.
 #[allow(clippy::too_many_arguments)]
 fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
     let t0 = ticks();
@@ -1143,7 +1143,7 @@ fn led_runs(laid: &crate::order::Laid) -> Option<(usize, Vec<u32>, Vec<u16>)> {
 /// Where the rows (and their `levels`, a set's) fit a word each (`WORD_SORT_BITS`), they are sorted as words, and
 /// `ids` then hold no order: the last item returned is then the levels in the rows' order (`None`: `ids` hold it).
 /// `lies`: the rows' recorded runs' ends, each run in order on `want`'s column (`led_runs`): one lies in it, nothing
-/// read to find it so; several are merged (`sort::merge_runs`), not sorted. `None`: no order recorded (the order
+/// read to find it so; two are merged (`sort::merge_runs`, `MERGE_RUNS`), more sorted on it. `None`: no order recorded (the order
 /// found as above).
 #[allow(clippy::too_many_arguments)]
 fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, set: bool, ids: &mut [u32], par: bool, levels: Option<&[u32]>, lies: Option<&[u32]>) -> Sorted<'s> {
@@ -1160,6 +1160,9 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
         },
     };
     let key = on.unwrap_or(c);
+    // Runs to merge: as few as `MERGE_RUNS` (a merge's round a pass over every row, slower a pass than a digit's);
+    // more are sorted on the column as rows recorded in no order are.
+    let merge = lies.filter(|e| e.len() > 1 && e.len() <= MERGE_RUNS);
     let mut buf = [0i64; crate::col::CHUNK];
     // The sort's keys, sorted: the sort column's values less its least, in the rows' new order.
     let mut sorted: Option<&[u64]> = None;
@@ -1167,7 +1170,7 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
     let mut words: Option<Words<'_>> = None;
     let moved = on.is_none() && {
         let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
-        if n > 1 && bits > 0 && lies.is_none() && bits <= WORD_SORT_BITS && !par && (set || levels.is_none()) && let Some(w) = rows_as_words(scratch, src, n, a, c, (lo, bits), levels) {
+        if n > 1 && bits > 0 && merge.is_none() && bits <= WORD_SORT_BITS && !par && (set || levels.is_none()) && let Some(w) = rows_as_words(scratch, src, n, a, c, (lo, bits), levels) {
             words = Some(w);
             true
         } else if n > 1 && bits > 0 {
@@ -1182,7 +1185,7 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
                 i += k;
             }
             let (tk, ti) = (scratch.take::<u64>(n), scratch.take::<u32>(n));
-            match lies {
+            match merge {
                 // The recorded runs, each in order on the column, merged.
                 Some(ends) => sorted = Some(crate::sort::merge_runs(keys, ids, ends, tk, ti)),
                 None => {
@@ -1277,6 +1280,10 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
         None => (n, on.or(Some(c)), cols, whole, worded),
     }
 }
+
+/// The most recorded runs merged (`sort::merge_runs`) rather than sorted: one round. idc_db28n on m3, a recursion's
+/// rounds merged in pairs (flowd, 488K rows): 11 ns a row sorted and made distinct, against 5 sorted by digits.
+const MERGE_RUNS: usize = 2;
 
 /// The sort column's bits at most for its rows to be sorted as words (`rows_as_words`): past them, the rows' keys
 /// and ids sort as fast (kept_lab_spike_word_sort: a 30-bit sort column's words were slower).

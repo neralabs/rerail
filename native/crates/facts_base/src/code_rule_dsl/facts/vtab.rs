@@ -2407,7 +2407,7 @@ impl Relation {
         // A row below the last in its producer's order starts a run (`laid`).
         let prev_of = |c: usize| last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
         let joins = last.is_some() && self.order.le(&|c| prev_of(c).expect("a last row"), &|c| row[c]);
-        self.laid.push_joined(1, self.order.clone(), joins);
+        self.laid.push_joined(1, &self.order, joins);
         for (c, o) in self.cols.iter_mut().map(|c| &mut c.ordered).enumerate() {
             let prev = prev_of(c);
             *o = match (*o, prev) {

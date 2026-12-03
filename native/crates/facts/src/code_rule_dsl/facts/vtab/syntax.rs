@@ -5838,9 +5838,10 @@ impl Viewed {
         let walk = |laid: &mut rerail_blocks::order::Laid, lo: u32, hi: u32| {
             let p = &self.batch.docs[doc];
             let mut last: Option<i64> = None;
+            let lead = on(0, &[]);
             for i in lo..hi {
                 let v = self.value_at(p, i as usize, 0);
-                laid.push_joined(1, on(0, &[]), last.is_some_and(|l| l <= v));
+                laid.push_joined(1, &lead, last.is_some_and(|l| l <= v));
                 last = Some(v);
             }
         };

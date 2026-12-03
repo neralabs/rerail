@@ -68,7 +68,7 @@ impl Held {
         let val = |r: usize, c: usize| slot.get(c).copied().flatten().and_then(|s| held[usize::from(s)].get(r).copied()).unwrap_or(0);
         let mut laid = rerail_blocks::order::Laid::no_rows();
         for r in 0..n {
-            laid.push_joined(1, order.clone(), r > 0 && order.le(&|c| val(r - 1, c), &|c| val(r, c)));
+            laid.push_joined(1, &order, r > 0 && order.le(&|c| val(r - 1, c), &|c| val(r, c)));
         }
         drop(held);
         let empty = [i64::MAX, i64::MIN];
