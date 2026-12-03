@@ -140,6 +140,20 @@ impl FileLocal {
     /// stage, nor what they read. `constants`: the relations the run folds before the program (`constants::fold`, decision
     /// 0094 §6), a stage's own run among them: an answer read only through one of those (the Python version, by
     /// `pyvenv.cfg`; the stubs' directories) is a fact by then, and what reads it may be staged (decision 0727).
+    /// The version's location columns, by derived relation (`placing`): its split's (the analysis's), made by the
+    /// split's fixpoints alone, for a pass that reads nothing else of it (`phases::existence_reads`, before each
+    /// stage of the 50-file data layer: a whole split of 2,700 relations, which no other pass then read).
+    pub fn locations_of(v: &std::sync::Arc<Version>) -> Result<BTreeMap<String, Vector<usize>>, String> {
+        let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<FieldsData>(v)?;
+        let p = Program::of(v, Fields::over(v, &d));
+        if p.given_split().is_some() {
+            return Ok(crate::code_rule_dsl::logic::program_image::manager::analysis::<FileLocal>(v)?.locations.clone());
+        }
+        let in_scope: Vec<bool> = (0..p.rels.n as u32).map(|r| p.rels.is_derived(r)).collect();
+        let (_, real, _) = p.columns(&Forms::new(&p), &in_scope, None);
+        Ok((0..p.rels.n as u32).filter(|&r| p.rels.is_derived(r)).map(|r| (p.name(r).to_owned(), real[r as usize].clone())).collect())
+    }
+
     pub fn staging(v: &std::sync::Arc<Version>, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> Result<Staging, String> {
         let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<FieldsData>(v)?;
         let f = Fields::over(v, &d);
@@ -1086,26 +1100,20 @@ impl<'v> Program<'v> {
         constant
     }
 
-    /// The split, computed for the derived relations in `scope` only (every one where `None`: the whole split), every
-    /// other keeping its place in `prev`. That is exact when `scope` holds every relation whose rules changed since
-    /// `prev` and every relation that reads one, transitively (`maintain`): a relation outside reads none inside, so its
-    /// place in each fixpoint is what it was, and each fixpoint inside starts from the top with that boundary fixed.
-    fn split(&self, scope: Option<&BTreeSet<u32>>, prev: Option<&FileLocal>) -> FileLocal {
+    /// The split's fixpoints (`split`, with its scope and the split before it): each relation's placing columns, its
+    /// location columns among them, and its nullable location columns.
+    fn columns(&self, forms: &Forms<'_, 'v>, in_scope: &[bool], prev: Option<&FileLocal>) -> (Vec<Vector<usize>>, Vec<Vector<usize>>, Vec<Vector<usize>>) {
         let rels = &self.rels;
         let n = rels.n;
-        let in_scope: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && scope.is_none_or(|s| s.contains(&r))).collect();
         let was = |r: usize| prev.filter(|_| !in_scope[r]);
-        let forms = Forms::new(self);
         let rank = self.tarjan().1;
-        let constant = self.constants(&forms, &in_scope, prev.map(|p| &p.constants));
-        let placeless: Vec<bool> = (0..n).map(|r| rels.fact[r] || constant[r] || rels.placeless_input[r] || rels.chunk_value[r] || rels.test[r]).collect();
         // The placing columns, the location columns and the nullable ones, found again with the nullable ones the last
         // round found: a rule testing a nullable column's variable set places it (`Form::set`, decision 0708). Each
         // round is sound, its nullable columns proven over placing columns at least the last round's, and the placing
         // and nullable columns together only grow, so the rounds end.
         let mut hint: Vec<Vector<usize>> = vec![Vector::new(); n];
         let tests_set = (0..self.rules.len()).any(|k| !forms.get(k).set.is_empty());
-        let (locs, real, nulls) = loop {
+        loop {
             // A derived relation's placing columns: those every rule fills from a location or a file's path (decision
             // 0665). The split places by these; what it publishes as locations is those filled from a location (`real`).
             let mut locs: Vec<Vector<usize>> = (0..n)
@@ -1177,10 +1185,25 @@ impl<'v> Program<'v> {
                 changed
             }, |r| rels.heads_reading(std::iter::once(r), |_| true));
             if nulls == hint || !tests_set {
-                break (locs, real, nulls);
+                return (locs, real, nulls);
             }
             hint = nulls;
-        };
+        }
+    }
+
+    /// The split, computed for the derived relations in `scope` only (every one where `None`: the whole split), every
+    /// other keeping its place in `prev`. That is exact when `scope` holds every relation whose rules changed since
+    /// `prev` and every relation that reads one, transitively (`maintain`): a relation outside reads none inside, so its
+    /// place in each fixpoint is what it was, and each fixpoint inside starts from the top with that boundary fixed.
+    fn split(&self, scope: Option<&BTreeSet<u32>>, prev: Option<&FileLocal>) -> FileLocal {
+        let rels = &self.rels;
+        let n = rels.n;
+        let in_scope: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && scope.is_none_or(|s| s.contains(&r))).collect();
+        let was = |r: usize| prev.filter(|_| !in_scope[r]);
+        let forms = Forms::new(self);
+        let constant = self.constants(&forms, &in_scope, prev.map(|p| &p.constants));
+        let placeless: Vec<bool> = (0..n).map(|r| rels.fact[r] || constant[r] || rels.placeless_input[r] || rels.chunk_value[r] || rels.test[r]).collect();
+        let (locs, real, nulls) = self.columns(&forms, &in_scope, prev);
         let derived = || (0..n as u32).filter(|&r| rels.is_derived(r));
         // The split places by the placing columns; it publishes those filled from a location (decision 0665).
         let locations: BTreeMap<String, Vector<usize>> = derived().map(|r| (self.name(r).to_owned(), real[r as usize].clone())).collect();

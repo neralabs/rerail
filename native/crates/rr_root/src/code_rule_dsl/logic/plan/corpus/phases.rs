@@ -1593,7 +1593,8 @@ pub const ANY: &str = rerail_rr_syntax::code_rule_dsl::logic::front::ast::ANY_RE
 fn existence_reads(v: &std::sync::Arc<Version>) -> Result<Option<std::sync::Arc<Version>>> {
     use crate::code_rule_dsl::logic::program_image::fields::FieldsMut;
     use crate::code_rule_dsl::logic::program_image::{Builder, Lit, TermRef, build::{T, t_of}};
-    let whole = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::typing::file_local::FileLocal>(v).map_err(Error::Plan)?;
+    // Its location columns alone (`FileLocal::locations_of`): the split's fixpoints, not the whole split.
+    let locations = crate::code_rule_dsl::typing::file_local::FileLocal::locations_of(v).map_err(Error::Plan)?;
     // The relations rules derive, once: asked per atom of each rule, the rules were scanned for each.
     let derived: BTreeSet<_> = v.rules().map(|q| q.head().rel()).collect();
     let callables: BTreeSet<String> = rerail_corpus_prep::code_rule_dsl::logic::plan::corpus::preparation::callable::names(v).into_iter().collect();
@@ -1609,7 +1610,7 @@ fn existence_reads(v: &std::sync::Arc<Version>) -> Result<Option<std::sync::Arc<
     // The read's relation and the columns it keeps, where it is one.
     let open = |a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>| -> Option<(String, Vec<usize>)> {
         let rel = v.rel_name(a.rel());
-        let placing = whole.placing(rel);
+        let placing = locations.get(rel).cloned().unwrap_or_default();
         // A finding's place (`rr_place_…`, also under a combined run's prefix, `p31_rr_place_…`: a path and a line,
         // decision 0290) is read to place its finding, not asked of every file: through a relation of its path and
         // line, its reader was no output, and the split refused the move that places it.
