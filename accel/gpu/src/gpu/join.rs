@@ -2207,9 +2207,9 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
     uint32_t p = fin[0];\n\
     if (l == 0u && p < 5u && g < 2048u) ukl_atomic_add(&seen[p * 2048u + g], g + 1u);\n\
     ukl_tg_barrier_device();\n\
-    if (l == 0u) fin[1] = ukl_chain_finish(&done[p], groups) ? 1u : 0u;\n\
+    if (l == 0u) fin[1] = ukl_chain_count(&done[p], groups, &ctl[4u + 4u * (p + 1u)]) == UKL_CHAIN_LAST ? 1u : 0u;\n\
     ukl_tg_barrier();\n\
-    if (l == 0u && fin[1] != 0u) { ukl_chain_set(&ctl[4u + 4u * (p + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); ukl_fence_device(); }\n\
+    if (l == 0u && fin[1] != 0u) { ukl_chain_set(&ctl[4u + 4u * (p + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); }\n\
 }\n";
         let pipe = pipeline("chain", "chain_test", || SRC.to_owned()).unwrap();
         let (ctl, done, seen, plan) = (Held::zeroed(4 * (4 + 4 * 256)).unwrap(), Held::zeroed(4 * 256).unwrap(), Held::zeroed(4 * 5 * 2048).unwrap(), Held::zeroed(4 * 8).unwrap());

@@ -17,8 +17,8 @@
 //   once a tag; a later tag may reuse the storage (a reader of the earlier one then gets "not yet" on WebGPU, and
 //   its protocol word says so elsewhere).
 // - What a reader expects a value under is known to it: the run's epoch, a phase, a round, a slot's turn.
-// - A message's words are read and written by these operations only. `ukl_msg_release` and `ukl_msg_acquire` are the
-//   library's only device fences: no other code orders memory between groups.
+// - A message's words are read and written by these operations only. `ukl_msg_release` and `ukl_msg_acquire` (and
+//   `ukl_share_*`, below) are the library's only device fences: no other code orders memory between groups.
 // - Storage: `UKL_MSG_WORDS(n)` words for `n` values; a 64-bit value is two. Coherent (`UKL_COHERENT`): Metal sees
 //   another group's plain stores in a dispatch only in coherent memory, after the fences.
 #pragma once
@@ -79,6 +79,22 @@ UKL_INLINE void ukl_msg_acquire(UklMsg m)
     (void)m;
     ukl_msg_fence_device();
 }
+#endif
+
+// Plain data shared between groups within a dispatch (an array filled, a group's results, a cache's blocks: more than a
+// message's few values): where the backend orders it, `UKL_SHARE` is 1 and the data's writer calls
+// `ukl_share_release()` before the store that tells others, its reader `ukl_share_acquire()` after the load that saw
+// it. On WebGPU nothing orders it: `UKL_SHARE` is 0 and neither is defined, so code that shares so takes its other
+// path there (reading only what earlier dispatches wrote: the library's and the runtime's dispatch boundary), and
+// code that does not ask does not compile.
+#if defined(UKL_WEBGPU)
+#define UKL_SHARE 0
+#else
+#define UKL_SHARE 1
+UKL_INLINE void ukl_share_release() { ukl_msg_fence_device(); }
+UKL_INLINE void ukl_share_acquire() { ukl_msg_fence_device(); }
+// Both: code written where one fence orders either way (CLIF's `fence`, the reads' generated code).
+UKL_INLINE void ukl_share_fence() { ukl_msg_fence_device(); }
 #endif
 
 // The common protocol: one flag word that holds the tag once the values are set (`post`), and is seen holding it

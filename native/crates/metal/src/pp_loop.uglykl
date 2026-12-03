@@ -1738,7 +1738,7 @@ UKL_INLINE void lp_args_post(UKL_GLOBAL LpRun* r, Ux u, Ar a, UKL_GLOBAL LpCall*
         a.psrc[rq + 5u] = d0; a.pst[rq + 5u] = nd; a.pn[rq + 5u] = lb; a.pexp[rq + 5u] = r->rq_lvl + 1u;
         a.psrc[rq + 6u] = r->s0; a.pst[rq + 6u] = 0u; a.pn[rq + 6u] = 0u; a.pexp[rq + 6u] = 0u;
         a.psrc[rq + 7u] = 0u; a.pst[rq + 7u] = 0u;
-        ukl_fence_device();
+        ukl_share_release();
         if (!ukl_wq_push(lp_wq(a), LQ_REQ | rq)) return;
         a.pexp[e] = rq | LP_HOLDRQ;
         ukl_atomic_add(&a.lpq[5], 1u);
@@ -1749,7 +1749,7 @@ UKL_INLINE void lp_args_post(UKL_GLOBAL LpRun* r, Ux u, Ar a, UKL_GLOBAL LpCall*
 UKL_INLINE bool lp_arg_take(UKL_GLOBAL LpRun* r, Ar a, uint32_t rq, uint32_t e) {
     rq = LP_ROW(rq);
     if (ukl_atomic_load(&a.psrc[rq + 4u]) != RQ_DONEW) return false;
-    ukl_fence_device();
+    ukl_share_acquire();
     uint32_t fl = a.pn[rq + 2u];
     if ((fl & RQ_INLINE) != 0u) return false;
     a.pst[e] = 0u; a.pn[e] = a.pst[rq + 2u]; a.pexp[e] = a.psrc[rq + 2u];
@@ -1960,7 +1960,7 @@ UKL_INLINE uint32_t lp_memo_find(UKL_GLOBAL const LpRun* r, Ar a, uint32_t mt, u
         uint32_t c = ukl_atomic_load(&a.psrc[b]);
         if (c == 0u) return LP_NONE;
         if (c == k1) {
-            ukl_fence_device();
+            ukl_share_acquire();
             if (ukl_atomic_load(&a.pst[b]) != k2 || ukl_atomic_load(&a.pn[b]) != m) continue;
             uint64_t off = lp_off_hash(r, a, nf, a.psrc[b + 2u]);
             if ((uint32_t)(off) == a.psrc[b + 3u] && (uint32_t)(off >> 32) == a.pst[b + 3u]) return b;
@@ -1988,7 +1988,7 @@ UKL_INLINE bool lp_memo_put(Ar a, uint32_t mt, uint64_t key, uint32_t m, uint32_
         uint32_t c = ukl_atomic_cas(&a.psrc[b], 0u, 1u);
         // Kept already (another group's, expanded at the same time, its disabled macros alike): kept once.
         if (c == k1) {
-            ukl_fence_device();
+            ukl_share_acquire();
             if (ukl_atomic_load(&a.pst[b]) == k2 && ukl_atomic_load(&a.pn[b]) == m && a.psrc[b + 3u] == (uint32_t)(off) && a.pst[b + 3u] == (uint32_t)(off >> 32)) return false;
         }
         if (c != 0u) continue;
@@ -1996,7 +1996,7 @@ UKL_INLINE bool lp_memo_put(Ar a, uint32_t mt, uint64_t key, uint32_t m, uint32_
         a.psrc[b + 1u] = w0; a.pst[b + 1u] = n; a.pn[b + 1u] = c1; a.pexp[b + 1u] = c2;
         a.psrc[b + 2u] = lb; a.pst[b + 2u] = 0u; a.pn[b + 2u] = 0u; a.pexp[b + 2u] = 0u;
         a.psrc[b + 3u] = (uint32_t)(off); a.pst[b + 3u] = (uint32_t)(off >> 32); a.pn[b + 3u] = tr; a.pexp[b + 3u] = tn;
-        ukl_fence_device();
+        ukl_share_release();
         ukl_atomic_store(&a.psrc[b], k1);
         return true;
     }
@@ -2294,14 +2294,14 @@ UKL_INLINE void lp_void(Ar a, uint32_t s0, bool line) {
     for (uint32_t k = 0u; k < nu; k++) if (a.cnt[2u + 2u * k] == s0) a.tf.cslot[(line ? a.tf.cap : 0u) + k] = PP_NONE;
     uint32_t nr = ukl_min(ukl_atomic_load(&a.tf.n[0]), a.tf.cap);
     for (uint32_t k = 0u; k < nr; k++) if ((a.tf.ty[k] >> 2) == s0 + 1u) a.tf.ty[k] = 0u;
-    ukl_fence_device();
+    ukl_share_fence();
 }
 // A piece's holes all done and its reading too (its count 0): read again inline where a result asks it
 // (`RQ_*`), once.
 UKL_INLINE void lp_piece_done(Ar a, uint32_t s0) {
-    ukl_fence_device();
+    ukl_share_release();
     if (ukl_atomic_sub(&lp_preq(a)[s0], 1u) != 1u) return;
-    ukl_fence_device();
+    ukl_share_acquire();
     if ((ukl_atomic_load(&lp_pflag(a)[s0]) & 1u) == 0u) return;
     ukl_atomic_add(&a.lpq[6], 1u);
     if (!ukl_wq_push(lp_wq(a), LQ_AGAIN | s0)) px_refuse(a.ctl, X_ROOM);
@@ -2309,9 +2309,9 @@ UKL_INLINE void lp_piece_done(Ar a, uint32_t s0) {
 // A request's count of what it waits on (its reading, its holes) down: the last pushes its end (`LQ_FIN`,
 // `lp_rq_finish`), a worker's item like any other (finished results wake their waiters through the queue).
 UKL_INLINE void lp_rq_dec(Ar a, uint32_t rq) {
-    ukl_fence_device();
+    ukl_share_release();
     if (ukl_atomic_sub(&a.pexp[rq + 3u], 1u) != 1u) return;
-    ukl_fence_device();
+    ukl_share_fence();
     if (!ukl_wq_push(lp_wq(a), LQ_FIN | rq)) px_refuse(a.ctl, X_ROOM);
 }
 // A holder (`LP_HOLDRQ`: a piece or a request) waits on one more hole, one less (never its last: its own
@@ -2454,7 +2454,7 @@ UKL_INLINE bool lp_rq_post(UKL_GLOBAL LpRun* r, UKL_PRIVATE LpOut* o, Ux u, Ar a
                 c = ukl_atomic_poll(&a.psrc[b]);
             }
             if (c != k1) continue;
-            ukl_fence_device();
+            ukl_share_acquire();
             if (ukl_atomic_load(&a.pst[b]) != k2 || ukl_atomic_load(&a.pn[b]) != m) continue;
             // A hit: the holder one of its waiters (`RQ_DONEW`: it is done, its flags read), with its disabled macros.
             uint32_t q = ukl_atomic_load(&a.pexp[b]);
@@ -2469,13 +2469,13 @@ UKL_INLINE bool lp_rq_post(UKL_GLOBAL LpRun* r, UKL_PRIVATE LpOut* o, Ux u, Ar a
                 done = old == RQ_DONEW;
                 if (done) break;
                 a.pn[h] = old;
-                ukl_fence_device();
+                ukl_share_release();
                 waits = ukl_atomic_cas(&a.psrc[q + 4u], old, h) == old;
             }
             if (!waits) {
                 lp_hold_sub(a, me);
                 if (!done) break;
-                ukl_fence_device();
+                ukl_share_acquire();
                 uint32_t fl = ukl_atomic_load(&a.pn[q + 2u]), lb = a.pn[q + 5u];
                 // Its result not this call's (a tail it reads past, its place's own, other disabled macros it
                 // looks up): the call is its own request.
@@ -2528,12 +2528,12 @@ UKL_INLINE bool lp_rq_post(UKL_GLOBAL LpRun* r, UKL_PRIVATE LpOut* o, Ux u, Ar a
         // Its entry in the requests' table, claimed above: written, then marked (a reader sees all of it or none).
         if (eb != LP_NONE) {
             a.pst[eb] = (uint32_t)(key >> 32); a.pn[eb] = m; a.pexp[eb] = rq;
-            ukl_fence_device();
+            ukl_share_release();
             ukl_atomic_store(&a.psrc[eb], ((uint32_t)(key)) | LP_MEMO_DONE);
         }
         lp_hold_add(a, me);
         ukl_atomic_add(&a.lpq[5], 1u);
-        ukl_fence_device();
+        ukl_share_release();
         if (!ukl_wq_push(lp_wq(a), LQ_REQ | rq)) { px_refuse(a.ctl, X_ROOM); r->stop = LP_REFUSED; return false; }
         rid = rq;
     }
@@ -2670,7 +2670,7 @@ UKL_INLINE void lp_rq_end(UKL_GLOBAL LpRun* r, Ux u, Ar a, uint32_t step) {
         ukl_atomic_add(&a.lpq[7], step);
         if (r->mem[0].cap != 0u && lp_rq_owns(r, a, 0u, r->mem[0].base)) { r->sc_base = r->mem[0].base; r->sc_cap = r->mem[0].cap; }
         if (r->mem[1].cap != 0u) lp_spare(r, r->mem[1].base, r->mem[1].cap);
-        ukl_fence_device();
+        ukl_share_release();
         ukl_atomic_store(&a.psrc[rq + 4u], RQ_DONEW);
         return;
     }
@@ -2730,7 +2730,7 @@ UKL_INLINE uint32_t lp_node_sum(Ux u, Ar a, uint32_t nb) {
 // in them), the hash of its disabled macros it looked up; its holder told (its flags, its looked-up set), then
 // its waiters (their holders: a reread where the result is not theirs), their list closed (`RQ_DONEW`).
 UKL_INLINE void lp_rq_finish(Ux u, Ar a, PP_GLOBAL uint32_t* trn, uint32_t rq) {
-    ukl_fence_device();
+    ukl_share_fence();
     // Its result's live names: its own, its holes' (done), one for a node with any; written, then its flags read
     // with its mark (`RQ_FIN`): a rescan that marked it before is seen here, one after reads them.
     uint32_t at = a.psrc[rq + 2u], live = a.pn[rq + 6u];
@@ -2743,7 +2743,7 @@ UKL_INLINE void lp_rq_finish(Ux u, Ar a, PP_GLOBAL uint32_t* trn, uint32_t rq) {
     // Its delimiters' summary, for a hole taken whole into arguments (`lp_collect_hole`).
     uint32_t sum = at == LP_NONE ? 0u : lp_entries_sum(u, a, at, a.pst[rq + 2u]);
     a.pexp[rq + 6u] = sum;
-    ukl_fence_device();
+    ukl_share_fence();
     uint32_t fl = ukl_atomic_or(&a.pn[rq + 2u], RQ_FIN), lb = a.pn[rq + 5u];
     bool ok = at != LP_NONE && (fl & RQ_INLINE) == 0u;
     if (ok) {
@@ -2757,7 +2757,7 @@ UKL_INLINE void lp_rq_finish(Ux u, Ar a, PP_GLOBAL uint32_t* trn, uint32_t rq) {
     if (kept) ukl_atomic_add(&trn[29], 1u);
     uint32_t m = a.psrc[rq], mt = trn[30];
     if ((fl & RQ_OWN) != 0u && mt != 0u) ukl_atomic_or(&a.psrc[LP_ROW(LP_MEMO_STRIDE * mt + LP_MEMO_HOT + ((m >> 5) & (LP_MEMO_HOT - 1u)))], 1u << (m & 31u));
-    ukl_fence_device();
+    ukl_share_fence();
     uint32_t hd = a.pn[rq + 3u];
     // A guess of its delimiters wrong: its holders read again.
     if (((fl & RQ_DELIM) != 0u && (sum & LN_BALANCED) == 0u) || ((fl & RQ_NOCOMMA) != 0u && (sum & LN_COMMA) != 0u)) ok = false;
@@ -2768,7 +2768,7 @@ UKL_INLINE void lp_rq_finish(Ux u, Ar a, PP_GLOBAL uint32_t* trn, uint32_t rq) {
     lp_hold_done(a, hd);
     uint32_t h = ukl_atomic_exchange(&a.psrc[rq + 4u], RQ_DONEW);
     for (uint32_t k = 0u; h != 0u && h != RQ_DONEW && k < a.tok_cap; k++) {
-        ukl_fence_device();
+        ukl_share_acquire();
         uint32_t w = a.psrc[h], next = a.pn[h];
         if (!ok || lp_rq_again(fl, (a.pst[h] & RQ_NEXTP) != 0u, true) || lp_dead_hash(a, a.pexp[h], a.psrc[h + 1u], lb) != hf || ((fl & RQ_RESCAN) != 0u && live != 0u)) lp_hold_again(a, w);
         else {
@@ -3167,7 +3167,7 @@ UKL_INLINE __attribute__((always_inline)) bool lp_collect_hole(UKL_GLOBAL LpRun*
     uint32_t q = LP_ROW(e.st);
     uint32_t old = ukl_atomic_or(&a.pn[q + 2u], RQ_DELIM | (rest ? 0u : RQ_NOCOMMA));
     if ((old & RQ_FIN) == 0u) return true;
-    ukl_fence_device();
+    ukl_share_acquire();
     uint32_t sum = a.pexp[q + 6u];
     return (sum & LN_BALANCED) != 0u && (rest || (sum & LN_COMMA) == 0u);
 }
@@ -3497,7 +3497,7 @@ UKL_INLINE void lp_piece(Ux u, Ar a, PP_GLOBAL const uint32_t* ops, PP_GLOBAL ui
                     uint32_t q = LP_ROW(t.st);
                     uint32_t old = ukl_atomic_or(&a.pn[q + 2u], RQ_RESCAN);
                     if ((old & RQ_FIN) != 0u) {
-                        ukl_fence_device();
+                        ukl_share_acquire();
                         if (ukl_atomic_load(&a.pn[q + 6u]) != 0u) { rp->stop = LP_AGAIN; break; }
                     }
                     if ((edge & RQ_ATEND) != 0u && ((old & RQ_FIN) == 0u || (old & RQ_TAIL) != 0u)) rp->rq_tail = true;
@@ -3817,7 +3817,7 @@ UKL_INLINE void lp_run(Ux u, Ar a, PP_GLOBAL const uint32_t* ops, PP_GLOBAL uint
         if (ln == 0u) (void)lp_spend(a, trn, LP_ITEM_WORK);
         // What its poster wrote before the push (a request's record, its arguments' entries; a piece read again,
         // its requests' results) seen by every lane: the take's acquire.
-        ukl_fence_device();
+        ukl_share_acquire();
         item = ukl_sg_shuffle(item, 0u __UKL_ARGS);
         uint32_t kind = item & LQ_KIND, x = item & ~LQ_KIND;
         uint32_t s0 = kind == LQ_REQ ? (ln == 0u ? a.psrc[x + 6u] : 0u) : x;

@@ -90,8 +90,10 @@ fn the_evaluator_is_ukl() {
         let code: Vec<&str> = src.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains(msl)).take(3).collect();
         assert!(code.is_empty(), "the evaluator's source has MSL `{msl}`: {code:?}");
     }
-    assert!(src.contains("#include <ukl/stages.h>") && !src.contains("ukl/grid.h"), "UKL's stages, no grid (decision 0653)");
-    assert!(src.contains("#include <ukl/workqueue.h>") && src.contains("ukl_wq_take"), "the requests' queue is UKL's (decision 0613 §4)");
+    // The passes' includes are their prelude's (`<ukl/pp.h>`, `prelude_ukl`), which each includes.
+    let prelude = rerail_metal::pp_arena::prelude_ukl();
+    assert!(prelude.contains("#include <ukl/stages.h>") && !src.contains("ukl/grid.h") && !prelude.contains("ukl/grid.h"), "UKL's stages, no grid (decision 0653)");
+    assert!(prelude.contains("#include <ukl/workqueue.h>") && src.contains("ukl_wq_take"), "the requests' queue is UKL's (decision 0613 §4)");
     for rounds in ["px_drain", "PX_DRAIN", "px_item", "ukl_pool_", "<ukl/pool.h>", "PxList"] {
         assert!(!src.contains(rounds), "the rounds' `{rounds}` (decision 0588: the loop alone)");
     }

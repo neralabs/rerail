@@ -16,6 +16,7 @@
 #include <ukl/reads/ids.h>
 #include <ukl/reads/view.h>
 #include <ukl/bits.h>
+#include <ukl/msg.h>
 
 #define NONE 0xffffffffu
 // The space the kernels read and write their tables, counts, places and texts in, their blocks' (`<ukl/clif.h>`): a
@@ -1069,7 +1070,7 @@ UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t o
     // Its bytes seen by the group, then by every thread before its place is: another group reads them once it finds
     // the place.
     ukl_sg_barrier();
-    ukl_fence_device();
+    ukl_share_release();
     uint32_t h = 0x811c9dc5u;
     if (lane == 0) for (uint32_t i = 0; i < len; i++) h = (h ^ (uint32_t)mine[i]) * 0x01000193u;
     h = ukl_sg_shuffle(h, 0u __UKL_ARGS);
@@ -3604,7 +3605,7 @@ UKL_LARGE void round_one(Bases JB, JSPACE const RoundP* p, UKL_GLOBAL uint32_t* 
         else if (op == 5u) for (uint32_t k = 0u; k < n; k++) to[k] += from[k];
     }
     *REF(JSPACE uint32_t*, p->round) = cur + 1u;
-    ukl_fence_device();
+    ukl_share_release();
     if (!any) { ukl_atomic_or(&ctl[6], 16u); ukl_atomic_store(&ctl[7], 0xFFFFFFFFu); return; }
     if (cur + 1u > p->max) { ukl_atomic_or(&ctl[6], 4u); ukl_atomic_store(&ctl[7], 0xFFFFFFFFu); return; }
     if (work < (uint64_t)p->narrow) { ukl_atomic_or(&ctl[6], 8u); ukl_atomic_store(&ctl[7], 0xFFFFFFFFu); return; }
@@ -4191,6 +4192,47 @@ UKL_INLINE bool phase_light(Bases JB, UKL_GLOBAL const uint32_t* phases, UKL_GLO
 // (`slot` of dispatch `d + 1`), or, where they are few and light enough to run here and `inline` allows, none
 // written: the phase and one, for this group to run each of its items itself. 0 where the group is done with the
 // phase: not its finisher, a park, the program's end, or the next dispatch's.
+// The finisher of phase `p` (dispatch `d`'s): the phase after it entered, and its groups given.
+UKL_INLINE uint32_t prog_finished(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
+                                  UKL_GLOBAL uint32_t* done, UKL_GLOBAL uint32_t* target, UKL_GLOBAL uint32_t* slot, uint32_t p, uint32_t d,
+                                  uint32_t end, uint32_t nphases, bool inline_ok)
+{
+    ukl_atomic_add(&ctl[8], 1u);
+    uint32_t flags = ukl_atomic_poll(&ctl[6]), n = 0u;
+    // A gate's room mapped past (flag 128): where no check stopped the program, it parks after the gate's phase
+    // (`ctl[9]`: the phase, its top two bits), and the host maps the rooms and releases it (bit 29).
+    if ((flags & 128u) != 0u) ukl_atomic_and(&ctl[6], ~128u);
+    if ((flags & 128u) != 0u && (flags & 2u) == 0u) {
+        ukl_atomic_store(&ctl[9], 0xC0000000u | p);
+        ukl_atomic_or(&ctl[6], 32u);
+    } else if ((flags & 64u) != 0u) {
+        // Its texts found the text arena full (`row_text`'s flag 64): the phase parks (`ctl[9]`'s top bit), and the
+        // host maps the arena further and launches the program again, whose start runs its texts again. Its rows are
+        // each written again whole, so the phase runs again as it ran.
+        ukl_atomic_and(&ctl[6], ~64u);
+        ukl_atomic_store(&ctl[9], 0x80000000u | p);
+        ukl_atomic_or(&ctl[6], 32u);
+    } else {
+        n = phase_enter(JB, ctl, phases, segs, done, target, phase_after(ctl, p, end, nphases), end, nphases);
+    }
+#if UKL_SHARE
+    if (inline_ok && (n == 1u || (n != 0u && n <= JOIN_INLINE_GROUPS && phase_light(JB, phases, segs, ukl_atomic_poll(&ctl[0]))))) {
+        ukl_share_release();
+        return ukl_atomic_poll(&ctl[0]) + 1u;
+    }
+#else
+    (void)inline_ok;
+#endif
+    ukl_atomic_store(&ctl[4], n);
+    ukl_chain_set(slot + 4u * (d + 1u), n);
+    ukl_atomic_store(&ctl[1], d + 1u);
+    return 0u;
+}
+
+// Lane 0 of a group whose item `item` of phase `p` ran (`whole`: not a size script parked; `back`: an item put back):
+// the item counted, and where it finishes its phase, `prog_finished`, or (`UKL_CHAIN_LATER`) the next dispatch, one
+// group, marked to (`ctl[3]`'s bit 2). The writes the parks and the next dispatch's counts tell of are read by the
+// host or a later dispatch: the dispatch's end orders them.
 UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
                                 UKL_GLOBAL uint32_t* done, UKL_GLOBAL uint32_t* target, UKL_GLOBAL uint32_t* slot, uint32_t p, uint32_t item,
                                 bool whole, uint32_t back, uint32_t d, uint32_t end, uint32_t nphases, bool inline_ok)
@@ -4200,41 +4242,20 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL c
     // mapped the arena's pages.
     if (!whole) {
         ukl_atomic_store(&ctl[9], item + 1u);
-        ukl_fence_device();
         ukl_atomic_or(&ctl[6], 32u);
         return 0u;
     }
     uint32_t want = ukl_atomic_poll(&target[p]);
-    if (!ukl_chain_finish(&done[p], want != 0u ? want : phases[4u * p + 1u])) return 0u;
-    ukl_atomic_add(&ctl[8], 1u);
-    uint32_t flags = ukl_atomic_poll(&ctl[6]), n = 0u;
-    // A gate's room mapped past (flag 128): where no check stopped the program, it parks after the gate's phase
-    // (`ctl[9]`: the phase, its top two bits), and the host maps the rooms and releases it (bit 29).
-    if ((flags & 128u) != 0u) ukl_atomic_and(&ctl[6], ~128u);
-    if ((flags & 128u) != 0u && (flags & 2u) == 0u) {
-        ukl_atomic_store(&ctl[9], 0xC0000000u | p);
-        ukl_fence_device();
-        ukl_atomic_or(&ctl[6], 32u);
-    } else if ((flags & 64u) != 0u) {
-        // Its texts found the text arena full (`row_text`'s flag 64): the phase parks (`ctl[9]`'s top bit), and the
-        // host maps the arena further and launches the program again, whose start runs its texts again. Its rows are
-        // each written again whole, so the phase runs again as it ran.
-        ukl_atomic_and(&ctl[6], ~64u);
-        ukl_atomic_store(&ctl[9], 0x80000000u | p);
-        ukl_fence_device();
-        ukl_atomic_or(&ctl[6], 32u);
-    } else {
-        n = phase_enter(JB, ctl, phases, segs, done, target, phase_after(ctl, p, end, nphases), end, nphases);
+    uint32_t f = ukl_chain_count(&done[p], want != 0u ? want : phases[4u * p + 1u], slot + 4u * (d + 1u));
+    if (f == UKL_CHAIN_NOT) return 0u;
+    if (f == UKL_CHAIN_LATER) {
+        // One group (`ctl[4]` too: a chain that starts again there runs one).
+        ukl_atomic_or(&ctl[3], 4u);
+        ukl_atomic_store(&ctl[4], 1u);
+        ukl_atomic_store(&ctl[1], d + 1u);
+        return 0u;
     }
-    if (inline_ok && (n == 1u || (n != 0u && n <= JOIN_INLINE_GROUPS && phase_light(JB, phases, segs, ukl_atomic_poll(&ctl[0]))))) {
-        ukl_fence_device();
-        return ukl_atomic_poll(&ctl[0]) + 1u;
-    }
-    ukl_atomic_store(&ctl[4], n);
-    ukl_chain_set(slot + 4u * (d + 1u), n);
-    ukl_atomic_store(&ctl[1], d + 1u);
-    ukl_fence_device();
-    return 0u;
+    return prog_finished(JB, ctl, phases, segs, done, target, slot, p, d, end, nphases, inline_ok);
 }
 
 // The program (decisions 0603, 0674): a chain of dispatches, a phase's groups a dispatch, a group of `JOIN_TG` threads
@@ -4251,7 +4272,8 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL c
 // released (bit 29; the host's jump in `ctl[7]` where its tail runs first).
 //
 // `ctl`: 0 the phase running, 1 the dispatch (0 the start; the host empties it at each chain), 2 an item put back and
-// one, 3 the phase's `none` (bit 0) and whether its groups run its texts (bit 1), 4 the groups its finisher gave the
+// one, 3 the phase's `none` (bit 0), whether its groups run its texts (bit 1) and whether the dispatch, one group, finishes
+// the phase (bit 2: `UKL_CHAIN_LATER`, where plain data is not shared within a dispatch), 4 the groups its finisher gave the
 // next dispatch, 5 whether the program began, 6 the program's flags (2: a gate stopped it; 4, 16: a round's end
 // stopped it past its rounds, ended it; 8: a round's end handed it back to the CPU, decision 0657; 32: a size script
 // or a phase parked, its claims past its arena's room; 64: a text found the text arena full; 128: a gate's room mapped
@@ -4324,7 +4346,13 @@ UKL_DEFINE_KERNEL(join, join_run,
         ukl_atomic_store(&ctl[4], n);
         ukl_chain_set(slot + 4u, n);
         ukl_atomic_store(&ctl[1], 1u);
-        ukl_fence_device();
+        return;
+    }
+    if ((mode & 4u) != 0u) {
+        // A dispatch of one group that finishes the phase the dispatch before ran (`UKL_CHAIN_LATER`): its first thread.
+        if (l != 0u) return;
+        ukl_atomic_and(&ctl[3], ~4u);
+        prog_finished(JB, ctl, phases, segs, done, target, slot, p, d, a.end, a.phases, false);
         return;
     }
     uint32_t group = 0u;

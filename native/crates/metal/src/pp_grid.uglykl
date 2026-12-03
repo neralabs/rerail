@@ -1336,8 +1336,8 @@ UKL_DEFINE_KERNEL(pp, pp_run,
         if (lid == 0u) {
             uint32_t got = 0u, item = 0u;
             if (ukl_atomic_poll(&queue[PQ_PUSHED]) < ukl_atomic_poll(&queue[PQ_END]) && ukl_wq_take(q, &item)) got = 1u;
-            // What the phase before wrote, seen after the take (the finisher's fence before its push).
-            ukl_fence_device();
+            // What the phase before wrote, seen after the take (the finisher's release before its push).
+            ukl_share_acquire();
             tg->take[0] = got;
             tg->take[1] = item;
         }
@@ -1354,12 +1354,12 @@ UKL_DEFINE_KERNEL(pp, pp_run,
         // The tile's writes, then it counted: the one that brings the phase's count to its tiles goes on.
         ukl_tg_barrier_device();
         if (lid == 0u) {
-            ukl_fence_device();
+            ukl_share_release();
             uint32_t tiles = g.tiles;
             uint32_t next = ukl_atomic_add(&st[PR_DONE], 1u) + 1u == tiles ? pp_advance(arena, data, lay, tg, g __UKL_ARGS) : 0u;
             if (next != 0u) ukl_atomic_add(&queue[PQ_PUSHED], next);
             tg->take[2] = next;
-            ukl_fence_device();
+            ukl_share_fence();
         }
         ukl_tg_barrier();
         uint32_t next = tg->take[2];

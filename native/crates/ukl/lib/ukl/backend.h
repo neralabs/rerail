@@ -941,11 +941,6 @@ UKL_INLINE uint32_t ukl_atomic_cas(UKL_COHERENT uint32_t* p, uint32_t e, uint32_
 #ifndef UKL_OVERLOAD
 #define UKL_OVERLOAD
 #endif
-// MIGRATING (the WebGPU design page, "Hand-offs"): the old name of ukl/msg.h's fence, until every hand-off between
-// groups is a message. Then it goes, and a fence anywhere but msg.h does not compile.
-#if !defined(UKL_WEBGPU)
-#define ukl_fence_device() ukl_msg_fence_device()
-#endif
 // A lane mask's set lanes; its lowest set lane (the width when none); lane `l`'s bit; the lanes below `l`; how many
 // of `m`'s are below `l` (a compaction's slot).
 #if UKL_SIMD_WIDTH > 32

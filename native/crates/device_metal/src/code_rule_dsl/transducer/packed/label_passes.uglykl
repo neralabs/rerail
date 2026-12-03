@@ -256,7 +256,7 @@ UKL_INLINE void micro_run(uint32_t FRAMES,UKL_GLOBAL const DocView* docs,TapeBlo
       if(ukl_atomic_load(&flags[2])!=0u)return;
       uint32_t at;
       if(!ukl_wq_take(wq,&at))return;
-      ukl_fence_device();
+      ukl_share_acquire();
       UKL_GLOBAL uint32_t* spilled=q.items+at*MICRO_ITEM;
       uint32_t w[MICRO_ITEM];
       for(uint32_t k=0u;k<MICRO_ITEM;k++)w[k]=ukl_atomic_load(&spilled[k]);
@@ -301,7 +301,7 @@ UKL_INLINE bool spill_give(MicroQ q,MicroFrame give,uint32_t start){
   UKL_GLOBAL uint32_t* item=q.items+at*MICRO_ITEM;
   uint32_t w[MICRO_ITEM]={give.pc,give.node,give.resume,give.named,give.next,give.end,give.cursors[0],give.cursors[1],give.cursors[2],give.cursors[3],give.cursors[4],give.cursors[5],give.cursors[6],give.cursors[7],give.capture0,give.capture1,give.captured,start,q.pass,q.doc};
   for(uint32_t k=0u;k<MICRO_ITEM;k++)ukl_atomic_store(&item[k],w[k]);
-  ukl_fence_device();
+  ukl_share_release();
   UklWorkQueue wq={q.slots,q.control,q.capacity,0u,0u};
   return ukl_wq_push(wq,at);
 }
@@ -1307,8 +1307,8 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
         got=item<seeds?1u:0u;
       }
       if(got==0u&&ukl_wq_take(q,&item))got=2u;
-      // What the phase before wrote, seen after the take (the pusher's fence before its push).
-      ukl_fence_device();
+      // What the phase before wrote, seen after the take (the pusher's release before its push).
+      ukl_share_acquire();
       took[0]=got;took[1]=item;
     }
     ukl_tg_barrier();
@@ -1322,7 +1322,7 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
     // the blocks). After a loop's phase, the next is its first again while a member is left.
     ukl_tg_barrier_device();
     if(lane==0u){
-      ukl_fence_device();
+      ukl_share_release();
       uint32_t finished=ukl_atomic_add(&done[y],1u)+1u,next=0u;
       if(finished%blocks==0u){
         uint32_t at=program[4u*y],instructions=program[4u*y+1u],phases=program[4u*y+3u];
@@ -1338,7 +1338,7 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
         next=next<phases?next+1u:0u;
       }
       took[0]=next;
-      ukl_fence_device();
+      ukl_share_fence();
     }
     ukl_tg_barrier();
     if(took[0]!=0u){

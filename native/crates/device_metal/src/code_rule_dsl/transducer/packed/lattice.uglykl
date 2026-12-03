@@ -39,7 +39,7 @@ UKL_INLINE int64_t read_cell(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* va
   uint32_t s=ukl_atomic_load(&state[cell]);
   if(s==3u)return TOP;
   if(s!=2u)return BOT;
-  ukl_fence_device();
+  ukl_share_acquire();
   return value_of(values,cell);
 }
 
@@ -51,7 +51,7 @@ UKL_INLINE uint32_t raise(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* value
   bool claimed=seen==0u;
   if(claimed){
     ukl_stc_u64(values,cell*8u,(uint64_t)value);
-    ukl_fence_device();
+    ukl_share_release();
     // Fails only where TOP was raised meanwhile, which stands; a swap that failed spuriously (a value no state
     // takes, `ukl_atomic_cas`) is tried again.
     for(uint32_t attempt=0u;attempt<UKL_WQ_TURNS;attempt++){
@@ -63,7 +63,7 @@ UKL_INLINE uint32_t raise(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* value
   if(seen==3u)return 0u;
   // Being published by another worker, or a claim that failed spuriously: evaluated again later.
   if(seen!=2u)return 2u;
-  ukl_fence_device();
+  ukl_share_acquire();
   if(value_of(values,cell)==value)return 0u;
   return ukl_atomic_max(&state[cell],3u)==3u?0u:1u;
 }
@@ -100,8 +100,10 @@ UKL_DEFINE_KERNEL(lattice, lattice_queue,
   for(uint32_t turn=0u;turn<UKL_WQ_TURNS&&!ukl_wq_spent(q,visits);turn++){
     // None to take: the worker ends (decision 0540 step 7); a cell's pusher is running and takes on.
     if(!ukl_wq_take(q,&cell))break;
+    // The bit cleared before the inputs' states are read, as a raise's state is before its dependents' bits (a
+    // store, then a load of another word, each side: a full fence, `ukl_share_fence`).
     ukl_atomic_and(&queued[cell/32u],~(1u<<(cell%32u)));
-    ukl_fence_device();
+    ukl_share_fence();
     visits++;
     int64_t value=seeds[cell];
     for(uint32_t e=copyStart[cell];e<copyStart[cell+1u];e++)value=lub(value,read_cell(state,cells,copies[e]));
@@ -112,7 +114,7 @@ UKL_DEFINE_KERNEL(lattice, lattice_queue,
     }
     uint32_t risen=raise(state,cells,cell,value);
     if(risen==1u){
-      ukl_fence_device();
+      ukl_share_fence();
       for(uint32_t e=outStart[cell];e<outStart[cell+1u];e++)enqueue(q,queued,outs[e]);
     }else if(risen==2u){
       retries++;

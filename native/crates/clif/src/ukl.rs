@@ -920,7 +920,8 @@ fn instruction(f: &ir::Function, inst: ir::Inst, name: &dyn Fn(ir::Value) -> Str
             set(format!("{how}(t,{},((uint32_t)({})))", wide_addr(&args[0]), args[1]))
         }
         Opcode::AtomicCas => set(format!("ukl_atomic_cas_at(t,{},((uint32_t)({})),((uint32_t)({})))", wide_addr(&args[0]), args[1], args[2])),
-        Opcode::Fence => "ukl_fence_device();".to_owned(),
+        // Plain data shared between groups within a dispatch (`<ukl/msg.h>`'s `ukl_share_*`: no form on WebGPU).
+        Opcode::Fence => "ukl_share_fence();".to_owned(),
         Opcode::Call => {
             let InstructionData::Call { func_ref, .. } = data else { return Err("a call of no function".into()) };
             let callee = match &dfg.ext_funcs[*func_ref].name {

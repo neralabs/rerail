@@ -1744,13 +1744,13 @@ pub unsafe fn tape_size<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc10642_1 = [[0u64; 17]; N];
-    let xc10642_1: V<usize, L, N> = faddr::<L, N>(frc10642_1.as_mut_ptr() as usize, 136);
+    let mut frc10753_1 = [[0u64; 17]; N];
+    let xc10753_1: V<usize, L, N> = faddr::<L, N>(frc10753_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10642_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10642_1);
+    copy::<136, _, _, _, N>((k & mf), xc10753_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc10753_1);
     let t2 = clif_tape_size((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -1781,20 +1781,20 @@ pub unsafe fn tape_number<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
 pub unsafe fn tape_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> V<usize, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, L, N> = V(<L as Shape>::one::<usize, N>(Default::default()));
-    let mut frc10671_1 = [[0u64; 17]; N];
-    let xc10671_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10671_1.as_mut_ptr() as usize, 136);
-    let mut frc10688_2 = [[0u64; 17]; N];
-    let xc10688_2: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10688_2.as_mut_ptr() as usize, 136);
+    let mut frc10782_1 = [[0u64; 17]; N];
+    let xc10782_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10782_1.as_mut_ptr() as usize, 136);
+    let mut frc10799_2 = [[0u64; 17]; N];
+    let xc10799_2: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10799_2.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
     let mut v3: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    copy::<136, _, _, _, N>((k & mf), xc10671_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10671_1);
+    copy::<136, _, _, _, N>((k & mf), xc10782_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc10782_1);
     let t2 = t1;
     v3 = v3.set(mf, t2);
-    copy::<136, _, _, _, N>((k & mf), xc10688_2, x1);
-    let t3 = tape_number((k & mf), v3, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), xc10688_2, v2);
+    copy::<136, _, _, _, N>((k & mf), xc10799_2, x1);
+    let t3 = tape_number((k & mf), v3, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), xc10799_2, v2);
     res = res.set(mf, ((v3 + load::<u32, _, _, N>((k & mf), (x1 + c::<usize, N>(84))).cast::<i32>().cast::<usize>()) + (t3.cast::<usize>() * c::<usize, N>(24))));
     let t4 = mf;
     mf = (mf & !t4).at();
@@ -1806,13 +1806,13 @@ pub unsafe fn tape_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
 pub unsafe fn tape_kind<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc10705_1 = [[0u64; 17]; N];
-    let xc10705_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10705_1.as_mut_ptr() as usize, 136);
+    let mut frc10816_1 = [[0u64; 17]; N];
+    let xc10816_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10816_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10705_1, x1);
-    let t1 = tape_code((k & mf), v0, xc10705_1, v2);
+    copy::<136, _, _, _, N>((k & mf), xc10816_1, x1);
+    let t1 = tape_code((k & mf), v0, xc10816_1, v2);
     res = res.set(mf, load::<u16, _, _, N>((k & mf), t1).cast::<u32>());
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -1824,13 +1824,13 @@ pub unsafe fn tape_kind<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
 pub unsafe fn tape_field<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc10717_1 = [[0u64; 17]; N];
-    let xc10717_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10717_1.as_mut_ptr() as usize, 136);
+    let mut frc10828_1 = [[0u64; 17]; N];
+    let xc10828_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10828_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10717_1, x1);
-    let t1 = tape_code((k & mf), v0, xc10717_1, v2);
+    copy::<136, _, _, _, N>((k & mf), xc10828_1, x1);
+    let t1 = tape_code((k & mf), v0, xc10828_1, v2);
     res = res.set(mf, load::<u16, _, _, N>((k & mf), (t1 + c::<usize, N>(2))).cast::<u32>());
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -1842,13 +1842,13 @@ pub unsafe fn tape_field<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usi
 pub unsafe fn tape_flags<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc10730_1 = [[0u64; 17]; N];
-    let xc10730_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10730_1.as_mut_ptr() as usize, 136);
+    let mut frc10841_1 = [[0u64; 17]; N];
+    let xc10841_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10841_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10730_1, x1);
-    let t1 = tape_code((k & mf), v0, xc10730_1, v2);
+    copy::<136, _, _, _, N>((k & mf), xc10841_1, x1);
+    let t1 = tape_code((k & mf), v0, xc10841_1, v2);
     res = res.set(mf, load::<u8, _, _, N>((k & mf), (t1 + c::<usize, N>(4))).cast::<u32>());
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -1860,13 +1860,13 @@ pub unsafe fn tape_flags<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usi
 pub unsafe fn tape_named<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> C<L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc10743_1 = [[0u64; 17]; N];
-    let xc10743_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10743_1.as_mut_ptr() as usize, 136);
+    let mut frc10854_1 = [[0u64; 17]; N];
+    let xc10854_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10854_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10743_1, x1);
-    let t1 = tape_flags((k & mf), v0, xc10743_1, v2);
+    copy::<136, _, _, _, N>((k & mf), xc10854_1, x1);
+    let t1 = tape_flags((k & mf), v0, xc10854_1, v2);
     res = res.set(mf, (t1 & c::<u32, N>(1)).ne(c::<u32, N>(0)));
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -1878,16 +1878,16 @@ pub unsafe fn tape_named<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usi
 pub unsafe fn tape_has_class<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> C<L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc10757_1 = [[0u64; 17]; N];
-    let xc10757_1: V<usize, L, N> = faddr::<L, N>(frc10757_1.as_mut_ptr() as usize, 136);
+    let mut frc10868_1 = [[0u64; 17]; N];
+    let xc10868_1: V<usize, L, N> = faddr::<L, N>(frc10868_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
     let v3 = a3;
     let mut v4: V<usize, L, N> = V(<L as Shape>::one::<usize, N>(Default::default()));
     let mut v5: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<136, _, _, _, N>((k & mf), xc10757_1, x1);
-    let t1 = tape_code((k & mf), v0, xc10757_1, v2);
+    copy::<136, _, _, _, N>((k & mf), xc10868_1, x1);
+    let t1 = tape_code((k & mf), v0, xc10868_1, v2);
     let t2 = t1;
     v4 = v4.set(mf, t2);
     let t3 = c::<u32, N>(0);
@@ -1941,13 +1941,13 @@ pub unsafe fn tape_start<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usi
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc10832_1 = [[0u64; 17]; N];
-    let xc10832_1: V<usize, L, N> = faddr::<L, N>(frc10832_1.as_mut_ptr() as usize, 136);
+    let mut frc10943_1 = [[0u64; 17]; N];
+    let xc10943_1: V<usize, L, N> = faddr::<L, N>(frc10943_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10832_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10832_1);
+    copy::<136, _, _, _, N>((k & mf), xc10943_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc10943_1);
     let t2 = clif_tape_start((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -1962,13 +1962,13 @@ pub unsafe fn tape_end<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc10848_1 = [[0u64; 17]; N];
-    let xc10848_1: V<usize, L, N> = faddr::<L, N>(frc10848_1.as_mut_ptr() as usize, 136);
+    let mut frc10959_1 = [[0u64; 17]; N];
+    let xc10959_1: V<usize, L, N> = faddr::<L, N>(frc10959_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10848_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10848_1);
+    copy::<136, _, _, _, N>((k & mf), xc10959_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc10959_1);
     let t2 = clif_tape_end((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -1983,13 +1983,13 @@ pub unsafe fn tape_parent<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: us
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc10864_1 = [[0u64; 17]; N];
-    let xc10864_1: V<usize, L, N> = faddr::<L, N>(frc10864_1.as_mut_ptr() as usize, 136);
+    let mut frc10975_1 = [[0u64; 17]; N];
+    let xc10975_1: V<usize, L, N> = faddr::<L, N>(frc10975_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10864_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10864_1);
+    copy::<136, _, _, _, N>((k & mf), xc10975_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc10975_1);
     let t2 = clif_tape_parent((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2004,14 +2004,14 @@ pub unsafe fn tape_next_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc10880_1 = [[0u64; 17]; N];
-    let xc10880_1: V<usize, L, N> = faddr::<L, N>(frc10880_1.as_mut_ptr() as usize, 136);
+    let mut frc10991_1 = [[0u64; 17]; N];
+    let xc10991_1: V<usize, L, N> = faddr::<L, N>(frc10991_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
     let v3 = a3;
-    copy::<136, _, _, _, N>((k & mf), xc10880_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10880_1);
+    copy::<136, _, _, _, N>((k & mf), xc10991_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc10991_1);
     let t2 = clif_tape_next_in((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2, v3);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2026,13 +2026,13 @@ pub unsafe fn tape_end_of<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: us
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc10898_1 = [[0u64; 17]; N];
-    let xc10898_1: V<usize, L, N> = faddr::<L, N>(frc10898_1.as_mut_ptr() as usize, 136);
+    let mut frc11009_1 = [[0u64; 17]; N];
+    let xc11009_1: V<usize, L, N> = faddr::<L, N>(frc11009_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10898_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10898_1);
+    copy::<136, _, _, _, N>((k & mf), xc11009_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc11009_1);
     let t2 = clif_tape_end_of((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2047,13 +2047,13 @@ pub unsafe fn tape_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc10914_1 = [[0u64; 17]; N];
-    let xc10914_1: V<usize, L, N> = faddr::<L, N>(frc10914_1.as_mut_ptr() as usize, 136);
+    let mut frc11025_1 = [[0u64; 17]; N];
+    let xc11025_1: V<usize, L, N> = faddr::<L, N>(frc11025_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc10914_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc10914_1);
+    copy::<136, _, _, _, N>((k & mf), xc11025_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc11025_1);
     let t2 = clif_tape_next((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2066,21 +2066,21 @@ pub unsafe fn tape_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
 pub unsafe fn tape_siblings_end<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc10932_1 = [[0u64; 17]; N];
-    let xc10932_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10932_1.as_mut_ptr() as usize, 136);
-    let mut frc10946_1 = [[0u64; 17]; N];
-    let xc10946_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10946_1.as_mut_ptr() as usize, 136);
+    let mut frc11043_1 = [[0u64; 17]; N];
+    let xc11043_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc11043_1.as_mut_ptr() as usize, 136);
+    let mut frc11057_1 = [[0u64; 17]; N];
+    let xc11057_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc11057_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
     let mut v3: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<136, _, _, _, N>((k & mf), xc10932_1, x1);
-    let t1 = tape_parent((k & mf), v0, xc10932_1, v2);
+    copy::<136, _, _, _, N>((k & mf), xc11043_1, x1);
+    let t1 = tape_parent((k & mf), v0, xc11043_1, v2);
     let t2 = t1;
     v3 = v3.set(mf, t2);
     let t3 = v3.eq(c::<u32, N>(4294967295));
-    copy::<136, _, _, _, N>(((k & mf) & !t3), xc10946_1, x1);
-    let t4 = tape_end_of(((k & mf) & !t3), v0, xc10946_1, v3);
+    copy::<136, _, _, _, N>(((k & mf) & !t3), xc11057_1, x1);
+    let t4 = tape_end_of(((k & mf) & !t3), v0, xc11057_1, v3);
     res = res.set(mf, select(t3, c::<u32, N>(0), t4));
     let t5 = mf;
     mf = (mf & !t5).at();
@@ -2092,31 +2092,31 @@ pub unsafe fn tape_siblings_end<K: Shape, P0: Shape, P1: Shape, P2: Shape, const
 pub unsafe fn tape_next_named_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc10958_1 = [[0u64; 17]; N];
-    let xc10958_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc10958_1.as_mut_ptr() as usize, 136);
-    let mut frc10976_1 = [[0u64; 17]; N];
-    let xc10976_1: V<usize, L, N> = faddr::<L, N>(frc10976_1.as_mut_ptr() as usize, 136);
-    let mut frc10985_1 = [[0u64; 17]; N];
-    let xc10985_1: V<usize, L, N> = faddr::<L, N>(frc10985_1.as_mut_ptr() as usize, 136);
+    let mut frc11069_1 = [[0u64; 17]; N];
+    let xc11069_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc11069_1.as_mut_ptr() as usize, 136);
+    let mut frc11087_1 = [[0u64; 17]; N];
+    let xc11087_1: V<usize, L, N> = faddr::<L, N>(frc11087_1.as_mut_ptr() as usize, 136);
+    let mut frc11096_1 = [[0u64; 17]; N];
+    let xc11096_1: V<usize, L, N> = faddr::<L, N>(frc11096_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
     let v3 = a3;
     let mut v4: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<136, _, _, _, N>((k & mf), xc10958_1, x1);
-    let t1 = tape_next_in((k & mf), v0, xc10958_1, v2, v3);
+    copy::<136, _, _, _, N>((k & mf), xc11069_1, x1);
+    let t1 = tape_next_in((k & mf), v0, xc11069_1, v2, v3);
     let t2 = t1;
     v4 = v4.set(mf, t2);
     { let mut mt3: C<L, N> = mf.at();
         loop {
             let t5 = v4.ne(c::<u32, N>(4294967295));
-            copy::<136, _, _, _, N>(((k & mt3) & t5), xc10976_1, x1);
-            let t6 = tape_named(((k & mt3) & t5), v0, xc10976_1, v4);
+            copy::<136, _, _, _, N>(((k & mt3) & t5), xc11087_1, x1);
+            let t6 = tape_named(((k & mt3) & t5), v0, xc11087_1, v4);
             mt3 = (mt3 & (t5 & (!t6))).at();
             if !(k & mt3).any() { break; }
             { let mut mt7: C<L, N> = mt3.at();
-                copy::<136, _, _, _, N>((k & mt7), xc10985_1, x1);
-                let t8 = tape_next_in((k & mt7), v0, xc10985_1, v4, v3);
+                copy::<136, _, _, _, N>((k & mt7), xc11096_1, x1);
+                let t8 = tape_next_in((k & mt7), v0, xc11096_1, v4, v3);
                 let t9 = t8;
                 v4 = v4.set(mt7, t9);
             }
@@ -2133,18 +2133,18 @@ pub unsafe fn tape_next_named_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: 
 pub unsafe fn tape_next_named<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc11002_1 = [[0u64; 17]; N];
-    let xc11002_1: V<usize, L, N> = faddr::<L, N>(frc11002_1.as_mut_ptr() as usize, 136);
-    let mut frc11017_1 = [[0u64; 17]; N];
-    let xc11017_1: V<usize, L, N> = faddr::<L, N>(frc11017_1.as_mut_ptr() as usize, 136);
-    let mut frc11023_1 = [[0u64; 17]; N];
-    let xc11023_1: V<usize, L, N> = faddr::<L, N>(frc11023_1.as_mut_ptr() as usize, 136);
+    let mut frc11113_1 = [[0u64; 17]; N];
+    let xc11113_1: V<usize, L, N> = faddr::<L, N>(frc11113_1.as_mut_ptr() as usize, 136);
+    let mut frc11128_1 = [[0u64; 17]; N];
+    let xc11128_1: V<usize, L, N> = faddr::<L, N>(frc11128_1.as_mut_ptr() as usize, 136);
+    let mut frc11134_1 = [[0u64; 17]; N];
+    let xc11134_1: V<usize, L, N> = faddr::<L, N>(frc11134_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
     let mut v3: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<136, _, _, _, N>((k & mf), xc11002_1, x1);
-    let t1 = tape_parent((k & mf), v0, xc11002_1, v2);
+    copy::<136, _, _, _, N>((k & mf), xc11113_1, x1);
+    let t1 = tape_parent((k & mf), v0, xc11113_1, v2);
     let t2 = t1;
     v3 = v3.set(mf, t2);
     let t3 = v3.eq(c::<u32, N>(4294967295));
@@ -2157,10 +2157,10 @@ pub unsafe fn tape_next_named<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
         }
     }
     if mf.any() {
-        copy::<136, _, _, _, N>((k & mf), xc11017_1, x1);
-        copy::<136, _, _, _, N>((k & mf), xc11023_1, x1);
-        let t6 = tape_end_of((k & mf), v0, xc11023_1, v3);
-        let t7 = tape_next_named_in((k & mf), v0, xc11017_1, v2, t6);
+        copy::<136, _, _, _, N>((k & mf), xc11128_1, x1);
+        copy::<136, _, _, _, N>((k & mf), xc11134_1, x1);
+        let t6 = tape_end_of((k & mf), v0, xc11134_1, v3);
+        let t7 = tape_next_named_in((k & mf), v0, xc11128_1, v2, t6);
         res = res.set(mf, t7);
         let t8 = mf;
         mf = (mf & !t8).at();
@@ -2175,13 +2175,13 @@ pub unsafe fn tape_first_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, const 
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc11033_1 = [[0u64; 17]; N];
-    let xc11033_1: V<usize, L, N> = faddr::<L, N>(frc11033_1.as_mut_ptr() as usize, 136);
+    let mut frc11144_1 = [[0u64; 17]; N];
+    let xc11144_1: V<usize, L, N> = faddr::<L, N>(frc11144_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc11033_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc11033_1);
+    copy::<136, _, _, _, N>((k & mf), xc11144_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc11144_1);
     let t2 = clif_tape_first_child((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2196,13 +2196,13 @@ pub unsafe fn tape_child_count<K: Shape, P0: Shape, P1: Shape, P2: Shape, const 
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc11049_1 = [[0u64; 17]; N];
-    let xc11049_1: V<usize, L, N> = faddr::<L, N>(frc11049_1.as_mut_ptr() as usize, 136);
+    let mut frc11160_1 = [[0u64; 17]; N];
+    let xc11160_1: V<usize, L, N> = faddr::<L, N>(frc11160_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc11049_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc11049_1);
+    copy::<136, _, _, _, N>((k & mf), xc11160_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc11160_1);
     let t2 = clif_tape_child_count((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2217,14 +2217,14 @@ pub unsafe fn tape_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, c
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc11065_1 = [[0u64; 17]; N];
-    let xc11065_1: V<usize, L, N> = faddr::<L, N>(frc11065_1.as_mut_ptr() as usize, 136);
+    let mut frc11176_1 = [[0u64; 17]; N];
+    let xc11176_1: V<usize, L, N> = faddr::<L, N>(frc11176_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
     let v3 = a3;
-    copy::<136, _, _, _, N>((k & mf), xc11065_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc11065_1);
+    copy::<136, _, _, _, N>((k & mf), xc11176_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc11176_1);
     let t2 = clif_tape_child((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2, v3);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2251,13 +2251,13 @@ pub unsafe fn tape_source<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn tape_byte<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> V<u8, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
-    let mut frc11100_1 = [[0u64; 17]; N];
-    let xc11100_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc11100_1.as_mut_ptr() as usize, 136);
+    let mut frc11211_1 = [[0u64; 17]; N];
+    let xc11211_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc11211_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc11100_1, x1);
-    let t1 = tape_source((k & mf), v0, xc11100_1);
+    copy::<136, _, _, _, N>((k & mf), xc11211_1, x1);
+    let t1 = tape_source((k & mf), v0, xc11211_1);
     res = res.set(mf, load::<u8, _, _, N>((k & mf), (t1 + v2.cast::<usize>())));
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -2271,13 +2271,13 @@ pub unsafe fn tape_line<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc11111_1 = [[0u64; 17]; N];
-    let xc11111_1: V<usize, L, N> = faddr::<L, N>(frc11111_1.as_mut_ptr() as usize, 136);
+    let mut frc11222_1 = [[0u64; 17]; N];
+    let xc11222_1: V<usize, L, N> = faddr::<L, N>(frc11222_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc11111_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc11111_1);
+    copy::<136, _, _, _, N>((k & mf), xc11222_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc11222_1);
     let t2 = clif_tape_line((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2292,13 +2292,13 @@ pub unsafe fn tape_line_start<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc11127_1 = [[0u64; 17]; N];
-    let xc11127_1: V<usize, L, N> = faddr::<L, N>(frc11127_1.as_mut_ptr() as usize, 136);
+    let mut frc11238_1 = [[0u64; 17]; N];
+    let xc11238_1: V<usize, L, N> = faddr::<L, N>(frc11238_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
-    copy::<136, _, _, _, N>((k & mf), xc11127_1, x1);
-    let t1 = tape_doc((k & mf), v0, xc11127_1);
+    copy::<136, _, _, _, N>((k & mf), xc11238_1, x1);
+    let t1 = tape_doc((k & mf), v0, xc11238_1);
     let t2 = clif_tape_line_start((k & mf), t1, x1, load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(72))), v2);
     res = res.set(mf, t2);
     let t3 = mf;
@@ -2565,10 +2565,10 @@ pub unsafe fn rule_may_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
     let mut fr1 = [[0u64; 17]; N];
     let x1: V<usize, L, N> = faddr::<L, N>(fr1.as_mut_ptr() as usize, 136);
-    let mut frc11565_1 = [[0u64; 17]; N];
-    let xc11565_1: V<usize, L, N> = faddr::<L, N>(frc11565_1.as_mut_ptr() as usize, 136);
-    let mut frc11664_1 = [[0u64; 17]; N];
-    let xc11664_1: V<usize, L, N> = faddr::<L, N>(frc11664_1.as_mut_ptr() as usize, 136);
+    let mut frc11676_1 = [[0u64; 17]; N];
+    let xc11676_1: V<usize, L, N> = faddr::<L, N>(frc11676_1.as_mut_ptr() as usize, 136);
+    let mut frc11775_1 = [[0u64; 17]; N];
+    let xc11775_1: V<usize, L, N> = faddr::<L, N>(frc11775_1.as_mut_ptr() as usize, 136);
     copy::<136, _, _, _, N>(k, x1, a1);
     let v0 = a0;
     let v2 = a2;
@@ -2597,8 +2597,8 @@ pub unsafe fn rule_may_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
                     mt7 = (mt7 & (t9 & (!v6))).at();
                     if !(k & mt7).any() { break; }
                     { let mut mt10: C<L, N> = mt7.at();
-                        copy::<136, _, _, _, N>((k & mt10), xc11565_1, x1);
-                        let t11 = tape_doc((k & mt10), v0, xc11565_1);
+                        copy::<136, _, _, _, N>((k & mt10), xc11676_1, x1);
+                        let t11 = tape_doc((k & mt10), v0, xc11676_1);
                         let t12 = presence_kind((k & mt10), load::<u32, _, _, N>((k & mt10), (v2 + ((c::<u32, N>(1) + v7).cast::<usize>() * c::<usize, N>(4)))));
                         let t13 = clif_tape_has_kind((k & mt10), t11, x1, load::<usize, _, _, N>((k & mt10), (v0 + c::<usize, N>(72))), v3, t12);
                         let t14 = t13.ne(c::<u32, N>(0));
@@ -2637,8 +2637,8 @@ pub unsafe fn rule_may_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
                     let t25 = load::<u32, _, _, N>((k & mt24), (v2 + (((v5 + c::<u32, N>(1)) + v8).cast::<usize>() * c::<usize, N>(4))));
                     v10 = v10.set(mt24, t25);
                     let t26 = (v10 >> c::<u32, N>(16)).eq(c::<u32, N>(1));
-                    copy::<136, _, _, _, N>(((k & mt24) & t26), xc11664_1, x1);
-                    let t27 = tape_doc(((k & mt24) & t26), v0, xc11664_1);
+                    copy::<136, _, _, _, N>(((k & mt24) & t26), xc11775_1, x1);
+                    let t27 = tape_doc(((k & mt24) & t26), v0, xc11775_1);
                     let t28 = presence_kind(((k & mt24) & t26), (v10 & c::<u32, N>(65535)));
                     let t29 = clif_tape_has_kind(((k & mt24) & t26), t27, x1, load::<usize, _, _, N>(((k & mt24) & t26), (v0 + c::<usize, N>(72))), v3, t28);
                     let t30 = (t26 & t29.eq(c::<u32, N>(0)));
@@ -2694,10 +2694,10 @@ pub unsafe fn root_row<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N
 pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, P6: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>, a6: V<u64, P6, N>) -> V<u64, L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
-    let mut frc12020_1 = [[0u64; 17]; N];
-    let xc12020_1: V<usize, L, N> = faddr::<L, N>(frc12020_1.as_mut_ptr() as usize, 136);
-    let mut frc12060_1 = [[0u64; 17]; N];
-    let xc12060_1: V<usize, L, N> = faddr::<L, N>(frc12060_1.as_mut_ptr() as usize, 136);
+    let mut frc12131_1 = [[0u64; 17]; N];
+    let xc12131_1: V<usize, L, N> = faddr::<L, N>(frc12131_1.as_mut_ptr() as usize, 136);
+    let mut frc12171_1 = [[0u64; 17]; N];
+    let xc12171_1: V<usize, L, N> = faddr::<L, N>(frc12171_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
@@ -2794,8 +2794,8 @@ pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
                         if mt26.any() {
                             let t31 = (((v2 + (v3.cast::<usize>() * c::<usize, N>(4))) + (c::<u32, N>(1).cast::<usize>() * c::<usize, N>(4))) + (((v12 + c::<u32, N>(31)) / c::<u32, N>(32)).cast::<usize>() * c::<usize, N>(4)));
                             v13 = v13.set(mt26, t31);
-                            copy::<136, _, _, _, N>((k & mt26), xc12020_1, x1);
-                            let t32 = rule_may_in((k & mt26), v0, xc12020_1, v13, (v7 / c::<u32, N>(1024)));
+                            copy::<136, _, _, _, N>((k & mt26), xc12131_1, x1);
+                            let t32 = rule_may_in((k & mt26), v0, xc12131_1, v13, (v7 / c::<u32, N>(1024)));
                             let t33 = (!t32);
                             { let mut mt34: C<L, N> = (mt26 & t33).at();
                                 if mt34.any() {
@@ -2817,8 +2817,8 @@ pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
                                             let t40 = ukl_ctz64((k & mt39), v14);
                                             let t41 = t40;
                                             v15 = v15.set(mt39, t41);
-                                            copy::<136, _, _, _, N>((k & mt39), xc12060_1, x1);
-                                            let t42 = tape_code((k & mt39), v0, xc12060_1, (v7 + v15));
+                                            copy::<136, _, _, _, N>((k & mt39), xc12171_1, x1);
+                                            let t42 = tape_code((k & mt39), v0, xc12171_1, (v7 + v15));
                                             let t43 = code_admits((k & mt39), v13, t42);
                                             let t44 = t43;
                                             { let mut mt45: C<L, N> = (mt39 & t44).at();
@@ -2854,8 +2854,8 @@ pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
 pub unsafe fn root_mask_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, P6: Shape, P7: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>, a6: V<u32, P6, N>, a7: V<u32, P7, N>) -> V<u64, L, N> {
     let mut mf: C<J<P6, P7>, N> = every::<N>().at();
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
-    let mut frc12114_1 = [[0u64; 17]; N];
-    let xc12114_1: V<usize, J<P1, J<P6, P7>>, N> = faddr::<J<P1, J<P6, P7>>, N>(frc12114_1.as_mut_ptr() as usize, 136);
+    let mut frc12225_1 = [[0u64; 17]; N];
+    let xc12225_1: V<usize, J<P1, J<P6, P7>>, N> = faddr::<J<P1, J<P6, P7>>, N>(frc12225_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
@@ -2877,9 +2877,9 @@ pub unsafe fn root_mask_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
         }
     }
     if mf.any() {
-        copy::<136, _, _, _, N>((k & mf), xc12114_1, x1);
+        copy::<136, _, _, _, N>((k & mf), xc12225_1, x1);
         let t6 = (v7 - v6).eq(c::<u32, N>(64));
-        let t7 = root_mask_among((k & mf), v0, xc12114_1, v2, v3, v4, v5, select(t6, (!c::<u64, N>(0)), (((c::<u64, N>(1) << (v7 - v6).cast::<u64>()) - c::<u64, N>(1)) << v6.cast::<u64>())));
+        let t7 = root_mask_among((k & mf), v0, xc12225_1, v2, v3, v4, v5, select(t6, (!c::<u64, N>(0)), (((c::<u64, N>(1) << (v7 - v6).cast::<u64>()) - c::<u64, N>(1)) << v6.cast::<u64>())));
         res = res.set(mf, t7);
         let t8 = mf;
         mf = (mf & !t8).at();
@@ -2892,8 +2892,8 @@ pub unsafe fn root_mask_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
 pub unsafe fn root_admits<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>) -> C<L, N> {
     let mut mf: C<J<P1, J<P2, J<P3, J<P4, P5>>>>, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc12365_1 = [[0u64; 17]; N];
-    let xc12365_1: V<usize, J<P1, J<P2, J<P3, J<P4, P5>>>>, N> = faddr::<J<P1, J<P2, J<P3, J<P4, P5>>>>, N>(frc12365_1.as_mut_ptr() as usize, 136);
+    let mut frc12476_1 = [[0u64; 17]; N];
+    let xc12476_1: V<usize, J<P1, J<P2, J<P3, J<P4, P5>>>>, N> = faddr::<J<P1, J<P2, J<P3, J<P4, P5>>>>, N>(frc12476_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
@@ -2955,8 +2955,8 @@ pub unsafe fn root_admits<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
                 }
             }
             if mf.any() {
-                copy::<136, _, _, _, N>((k & mf), xc12365_1, x1);
-                let t18 = tape_code((k & mf), v0, xc12365_1, v5);
+                copy::<136, _, _, _, N>((k & mf), xc12476_1, x1);
+                let t18 = tape_code((k & mf), v0, xc12476_1, v5);
                 let t19 = code_admits((k & mf), (((v2 + (v3.cast::<usize>() * c::<usize, N>(4))) + (c::<u32, N>(1).cast::<usize>() * c::<usize, N>(4))) + (((v10 + c::<u32, N>(31)) / c::<u32, N>(32)).cast::<usize>() * c::<usize, N>(4))), t18);
                 res = res.set(mf, t19);
                 let t20 = mf;
@@ -2972,16 +2972,16 @@ pub unsafe fn root_admits<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
 pub unsafe fn root_mask<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>) -> V<u64, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
-    let mut frc12374_1 = [[0u64; 17]; N];
-    let xc12374_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc12374_1.as_mut_ptr() as usize, 136);
+    let mut frc12485_1 = [[0u64; 17]; N];
+    let xc12485_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc12485_1.as_mut_ptr() as usize, 136);
     let x1 = a1;
     let v0 = a0;
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
     let v5 = a5;
-    copy::<136, _, _, _, N>((k & mf), xc12374_1, x1);
-    let t1 = root_mask_in((k & mf), v0, xc12374_1, v2, v3, v4, v5, c::<u32, N>(0), c::<u32, N>(64));
+    copy::<136, _, _, _, N>((k & mf), xc12485_1, x1);
+    let t1 = root_mask_in((k & mf), v0, xc12485_1, v2, v3, v4, v5, c::<u32, N>(0), c::<u32, N>(64));
     res = res.set(mf, t1);
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -3474,10 +3474,10 @@ pub unsafe fn ukl_b64_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const 
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
     let mut fr2 = [[0u64; 2]; N];
     let x2: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(fr2.as_mut_ptr() as usize, 16);
-    let mut frc13095 = [[0u64; 2]; N];
-    let xc13095: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13095.as_mut_ptr() as usize, 16);
-    let mut frc13163_0 = [[0u64; 2]; N];
-    let xc13163_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13163_0.as_mut_ptr() as usize, 16);
+    let mut frc13206 = [[0u64; 2]; N];
+    let xc13206: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13206.as_mut_ptr() as usize, 16);
+    let mut frc13274_0 = [[0u64; 2]; N];
+    let xc13274_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13274_0.as_mut_ptr() as usize, 16);
     copy::<64, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v3: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -3485,9 +3485,9 @@ pub unsafe fn ukl_b64_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const 
     let mut v5: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut v6: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_nib16((k & mf), v1, xc13095);
+    ukl_nib16((k & mf), v1, xc13206);
     let t1 = x2;
-    copy::<16, _, _, _, N>((k & mf), t1, xc13095);
+    copy::<16, _, _, _, N>((k & mf), t1, xc13206);
     let t2 = c::<u32, N>(0);
     v3 = v3.set(mf, t2);
     { let mut mt3: C<U, N> = mf.at();
@@ -3510,8 +3510,8 @@ pub unsafe fn ukl_b64_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const 
                             let t13 = t12;
                             v7 = v7.set(mt11, t13);
                             let t14 = v7.lt(c::<u32, N>(16));
-                            copy::<16, _, _, _, N>(((k & mt11) & t14), xc13163_0, x2);
-                            let t15 = ukl_nib16_at(((k & mt11) & t14), xc13163_0, v7);
+                            copy::<16, _, _, _, N>(((k & mt11) & t14), xc13274_0, x2);
+                            let t15 = ukl_nib16_at(((k & mt11) & t14), xc13274_0, v7);
                             let t16 = v5;
                             v5 = v5.set(mt11, (v5 | (select(t14, t15, c::<u32, N>(0)).cast::<u64>() << (c::<u32, N>(8) * v6).cast::<u64>())));
                         }
@@ -3541,14 +3541,14 @@ pub unsafe fn ukl_b64_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Sha
     let x3: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(fr3.as_mut_ptr() as usize, 16);
     let mut fr4 = [[0u64; 2]; N];
     let x4: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(fr4.as_mut_ptr() as usize, 16);
-    let mut frc13202 = [[0u64; 2]; N];
-    let xc13202: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13202.as_mut_ptr() as usize, 16);
-    let mut frc13208 = [[0u64; 2]; N];
-    let xc13208: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc13208.as_mut_ptr() as usize, 16);
-    let mut frc13271_0 = [[0u64; 2]; N];
-    let xc13271_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13271_0.as_mut_ptr() as usize, 16);
-    let mut frc13277_0 = [[0u64; 2]; N];
-    let xc13277_0: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc13277_0.as_mut_ptr() as usize, 16);
+    let mut frc13313 = [[0u64; 2]; N];
+    let xc13313: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13313.as_mut_ptr() as usize, 16);
+    let mut frc13319 = [[0u64; 2]; N];
+    let xc13319: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc13319.as_mut_ptr() as usize, 16);
+    let mut frc13382_0 = [[0u64; 2]; N];
+    let xc13382_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13382_0.as_mut_ptr() as usize, 16);
+    let mut frc13388_0 = [[0u64; 2]; N];
+    let xc13388_0: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc13388_0.as_mut_ptr() as usize, 16);
     copy::<64, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let v2 = a2;
@@ -3557,12 +3557,12 @@ pub unsafe fn ukl_b64_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Sha
     let mut v7: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut v8: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_nib16((k & mf), v1, xc13202);
+    ukl_nib16((k & mf), v1, xc13313);
     let t1 = x3;
-    copy::<16, _, _, _, N>((k & mf), t1, xc13202);
-    ukl_nib16((k & mf), v2, xc13208);
+    copy::<16, _, _, _, N>((k & mf), t1, xc13313);
+    ukl_nib16((k & mf), v2, xc13319);
     let t2 = x4;
-    copy::<16, _, _, _, N>((k & mf), t2, xc13208);
+    copy::<16, _, _, _, N>((k & mf), t2, xc13319);
     let t3 = c::<u32, N>(0);
     v5 = v5.set(mf, t3);
     { let mut mt4: C<U, N> = mf.at();
@@ -3584,10 +3584,10 @@ pub unsafe fn ukl_b64_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Sha
                             let t13 = ukl_b64_at((k & mt12), v6, v8);
                             let t14 = t13;
                             v9 = v9.set(mt12, t14);
-                            copy::<16, _, _, _, N>((k & mt12), xc13271_0, x3);
-                            let t15 = ukl_nib16_at((k & mt12), xc13271_0, (v9 & c::<u32, N>(15)));
-                            copy::<16, _, _, _, N>((k & mt12), xc13277_0, x4);
-                            let t16 = ukl_nib16_at((k & mt12), xc13277_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
+                            copy::<16, _, _, _, N>((k & mt12), xc13382_0, x3);
+                            let t15 = ukl_nib16_at((k & mt12), xc13382_0, (v9 & c::<u32, N>(15)));
+                            copy::<16, _, _, _, N>((k & mt12), xc13388_0, x4);
+                            let t16 = ukl_nib16_at((k & mt12), xc13388_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
                             let t17 = v7;
                             v7 = v7.set(mt12, (v7 | ((t15 & t16).cast::<u64>() << (c::<u32, N>(8) * v8).cast::<u64>())));
                         }
@@ -3892,8 +3892,8 @@ pub unsafe fn ukl_b64_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut fr0 = [[0u64; 8]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
-    let mut frc13885_0 = [[0u64; 8]; N];
-    let xc13885_0: V<usize, L, N> = faddr::<L, N>(frc13885_0.as_mut_ptr() as usize, 64);
+    let mut frc13996_0 = [[0u64; 8]; N];
+    let xc13996_0: V<usize, L, N> = faddr::<L, N>(frc13996_0.as_mut_ptr() as usize, 64);
     copy::<64, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v2: V<u64, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u64, N>(Default::default()));
@@ -3915,8 +3915,8 @@ pub unsafe fn ukl_b64_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
             v3 = v3.set(mt3, (v3 + c::<u32, N>(1)));
         }
     }
-    copy::<64, _, _, _, N>((k & mf), xc13885_0, x0);
-    let t9 = ukl_b64_gather_high((k & mf), xc13885_0);
+    copy::<64, _, _, _, N>((k & mf), xc13996_0, x0);
+    let t9 = ukl_b64_gather_high((k & mf), xc13996_0);
     res = res.set(mf, t9);
     let t10 = mf;
     mf = (mf & !t10).at();
@@ -3930,8 +3930,8 @@ pub unsafe fn ukl_b64_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut fr0 = [[0u64; 8]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
-    let mut frc13918_0 = [[0u64; 8]; N];
-    let xc13918_0: V<usize, L, N> = faddr::<L, N>(frc13918_0.as_mut_ptr() as usize, 64);
+    let mut frc14029_0 = [[0u64; 8]; N];
+    let xc14029_0: V<usize, L, N> = faddr::<L, N>(frc14029_0.as_mut_ptr() as usize, 64);
     copy::<64, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -3950,8 +3950,8 @@ pub unsafe fn ukl_b64_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<64, _, _, _, N>((k & mf), xc13918_0, x0);
-    let t9 = ukl_b64_gather_high((k & mf), xc13918_0);
+    copy::<64, _, _, _, N>((k & mf), xc14029_0, x0);
+    let t9 = ukl_b64_gather_high((k & mf), xc14029_0);
     res = res.set(mf, t9);
     let t10 = mf;
     mf = (mf & !t10).at();
@@ -3965,8 +3965,8 @@ pub unsafe fn ukl_b64_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut fr0 = [[0u64; 8]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
-    let mut frc13961_0 = [[0u64; 8]; N];
-    let xc13961_0: V<usize, L, N> = faddr::<L, N>(frc13961_0.as_mut_ptr() as usize, 64);
+    let mut frc14072_0 = [[0u64; 8]; N];
+    let xc14072_0: V<usize, L, N> = faddr::<L, N>(frc14072_0.as_mut_ptr() as usize, 64);
     copy::<64, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -3984,8 +3984,8 @@ pub unsafe fn ukl_b64_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<64, _, _, _, N>((k & mf), xc13961_0, x0);
-    let t8 = ukl_b64_gather_high((k & mf), xc13961_0);
+    copy::<64, _, _, _, N>((k & mf), xc14072_0, x0);
+    let t8 = ukl_b64_gather_high((k & mf), xc14072_0);
     res = res.set(mf, t8);
     let t9 = mf;
     mf = (mf & !t9).at();
@@ -4083,28 +4083,15 @@ pub unsafe fn ukl_b32_marks<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
     store((k & mf), v4, t23);
 }
 
-/// `ukl_chain_finish` (ukl/blx64.h).
+/// `ukl_chain_set` (ukl/blx64.h).
 #[inline(always)]
-pub unsafe fn ukl_chain_finish<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> C<L, N> {
+pub unsafe fn ukl_chain_set<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) {
     let mut mf: C<U, N> = every::<N>().at();
-    let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
     let v0 = a0;
     let v1 = a1;
-    let mut v2: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    ukl_msg_fence_device((k & mf));
-    let t1 = ukl_atomic_add((k & mf), v0, c::<u32, N>(1));
-    let t2 = (t1 + c::<u32, N>(1)).eq(v1);
-    v2 = v2.set(mf, t2);
-    let t3 = v2;
-    { let mut mt4: C<L, N> = (mf & t3).at();
-        if mt4.any() {
-            ukl_msg_fence_device((k & mt4));
-        }
-    }
-    res = res.set(mf, v2);
-    let t5 = mf;
-    mf = (mf & !t5).at();
-    res
+    ukl_atomic_store((k & mf), (v0 + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4))), v1);
+    ukl_atomic_store((k & mf), (v0 + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(1));
+    ukl_atomic_store((k & mf), (v0 + (c::<i32, N>(2).cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(1));
 }
 
 /// `ukl_tg_count_window_u32` (ukl/body/histogram_part.h).
@@ -6995,7 +6982,7 @@ pub unsafe fn clif_cache_done<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     v4 = v4.set(mf, t4);
     let t5 = (v4 & c::<u64, N>(18446744073709551612));
     v5 = v5.set(mf, t5);
-    ukl_msg_fence_device((k & mf));
+    ukl_share_fence((k & mf));
     let t6 = (v5 + c::<u64, N>(8));
     v6 = v6.set(mf, t6);
     let t7 = ukl_atomic_load_at::<u64, _, _, _, N>((k & mf), v0, v6);
@@ -7006,7 +6993,7 @@ pub unsafe fn clif_cache_done<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     let t10 = (v5 + c::<u64, N>(8));
     v9 = v9.set(mf, t10);
     ukl_atomic_store_at::<u64, _, _, _, _, N>((k & mf), v0, v9, v8);
-    ukl_msg_fence_device((k & mf));
+    ukl_share_fence((k & mf));
     let t11 = (v3 + c::<u64, N>(20));
     v10 = v10.set(mf, t11);
     let t12 = ukl_atomic_load_at::<u64, _, _, _, N>((k & mf), v0, v10);
@@ -10155,10 +10142,10 @@ pub unsafe fn ukl_l_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const N:
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
     let mut fr2 = [[0u64; 2]; N];
     let x2: V<usize, L, N> = faddr::<L, N>(fr2.as_mut_ptr() as usize, 16);
-    let mut frc47879 = [[0u64; 2]; N];
-    let xc47879: V<usize, L, N> = faddr::<L, N>(frc47879.as_mut_ptr() as usize, 16);
-    let mut frc47946_0 = [[0u64; 2]; N];
-    let xc47946_0: V<usize, L, N> = faddr::<L, N>(frc47946_0.as_mut_ptr() as usize, 16);
+    let mut frc47988 = [[0u64; 2]; N];
+    let xc47988: V<usize, L, N> = faddr::<L, N>(frc47988.as_mut_ptr() as usize, 16);
+    let mut frc48055_0 = [[0u64; 2]; N];
+    let xc48055_0: V<usize, L, N> = faddr::<L, N>(frc48055_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v3: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -10166,9 +10153,9 @@ pub unsafe fn ukl_l_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const N:
     let mut v5: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_l_nib((k & mf), v1, xc47879);
+    ukl_l_nib((k & mf), v1, xc47988);
     let t1 = x2;
-    copy::<16, _, _, _, N>((k & mf), t1, xc47879);
+    copy::<16, _, _, _, N>((k & mf), t1, xc47988);
     let t2 = c::<u32, N>(0);
     v3 = v3.set(mf, t2);
     { let mut mt3: C<U, N> = mf.at();
@@ -10191,8 +10178,8 @@ pub unsafe fn ukl_l_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const N:
                             let t13 = t12;
                             v7 = v7.set(mt11, t13);
                             let t14 = v7.lt(c::<u32, N>(16));
-                            copy::<16, _, _, _, N>(((k & mt11) & t14), xc47946_0, x2);
-                            let t15 = ukl_l_nib_at(((k & mt11) & t14), xc47946_0, v7);
+                            copy::<16, _, _, _, N>(((k & mt11) & t14), xc48055_0, x2);
+                            let t15 = ukl_l_nib_at(((k & mt11) & t14), xc48055_0, v7);
                             let t16 = v5;
                             v5 = v5.set(mt11, (v5 | (select(t14, t15, c::<u32, N>(0)) << (c::<u32, N>(8) * v6))));
                         }
@@ -10222,14 +10209,14 @@ pub unsafe fn ukl_l_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape
     let x3: V<usize, L, N> = faddr::<L, N>(fr3.as_mut_ptr() as usize, 16);
     let mut fr4 = [[0u64; 2]; N];
     let x4: V<usize, L, N> = faddr::<L, N>(fr4.as_mut_ptr() as usize, 16);
-    let mut frc47982 = [[0u64; 2]; N];
-    let xc47982: V<usize, L, N> = faddr::<L, N>(frc47982.as_mut_ptr() as usize, 16);
-    let mut frc47988 = [[0u64; 2]; N];
-    let xc47988: V<usize, L, N> = faddr::<L, N>(frc47988.as_mut_ptr() as usize, 16);
-    let mut frc48050_0 = [[0u64; 2]; N];
-    let xc48050_0: V<usize, L, N> = faddr::<L, N>(frc48050_0.as_mut_ptr() as usize, 16);
-    let mut frc48056_0 = [[0u64; 2]; N];
-    let xc48056_0: V<usize, L, N> = faddr::<L, N>(frc48056_0.as_mut_ptr() as usize, 16);
+    let mut frc48091 = [[0u64; 2]; N];
+    let xc48091: V<usize, L, N> = faddr::<L, N>(frc48091.as_mut_ptr() as usize, 16);
+    let mut frc48097 = [[0u64; 2]; N];
+    let xc48097: V<usize, L, N> = faddr::<L, N>(frc48097.as_mut_ptr() as usize, 16);
+    let mut frc48159_0 = [[0u64; 2]; N];
+    let xc48159_0: V<usize, L, N> = faddr::<L, N>(frc48159_0.as_mut_ptr() as usize, 16);
+    let mut frc48165_0 = [[0u64; 2]; N];
+    let xc48165_0: V<usize, L, N> = faddr::<L, N>(frc48165_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let v2 = a2;
@@ -10238,12 +10225,12 @@ pub unsafe fn ukl_l_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape
     let mut v7: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_l_nib((k & mf), v1, xc47982);
+    ukl_l_nib((k & mf), v1, xc48091);
     let t1 = x3;
-    copy::<16, _, _, _, N>((k & mf), t1, xc47982);
-    ukl_l_nib((k & mf), v2, xc47988);
+    copy::<16, _, _, _, N>((k & mf), t1, xc48091);
+    ukl_l_nib((k & mf), v2, xc48097);
     let t2 = x4;
-    copy::<16, _, _, _, N>((k & mf), t2, xc47988);
+    copy::<16, _, _, _, N>((k & mf), t2, xc48097);
     let t3 = c::<u32, N>(0);
     v5 = v5.set(mf, t3);
     { let mut mt4: C<U, N> = mf.at();
@@ -10265,10 +10252,10 @@ pub unsafe fn ukl_l_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape
                             let t13 = ukl_l_byte((k & mt12), v6, v8);
                             let t14 = t13;
                             v9 = v9.set(mt12, t14);
-                            copy::<16, _, _, _, N>((k & mt12), xc48050_0, x3);
-                            let t15 = ukl_l_nib_at((k & mt12), xc48050_0, (v9 & c::<u32, N>(15)));
-                            copy::<16, _, _, _, N>((k & mt12), xc48056_0, x4);
-                            let t16 = ukl_l_nib_at((k & mt12), xc48056_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
+                            copy::<16, _, _, _, N>((k & mt12), xc48159_0, x3);
+                            let t15 = ukl_l_nib_at((k & mt12), xc48159_0, (v9 & c::<u32, N>(15)));
+                            copy::<16, _, _, _, N>((k & mt12), xc48165_0, x4);
+                            let t16 = ukl_l_nib_at((k & mt12), xc48165_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
                             let t17 = v7;
                             v7 = v7.set(mt12, (v7 | ((t15 & t16) << (c::<u32, N>(8) * v8))));
                         }
@@ -10553,8 +10540,8 @@ pub unsafe fn ukl_l_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
     let mut fr0 = [[0u64; 2]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
-    let mut frc48627_0 = [[0u64; 2]; N];
-    let xc48627_0: V<usize, L, N> = faddr::<L, N>(frc48627_0.as_mut_ptr() as usize, 16);
+    let mut frc48736_0 = [[0u64; 2]; N];
+    let xc48736_0: V<usize, L, N> = faddr::<L, N>(frc48736_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v2: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -10573,8 +10560,8 @@ pub unsafe fn ukl_l_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
             v2 = v2.set(mt2, (v2 + c::<u32, N>(1)));
         }
     }
-    copy::<16, _, _, _, N>((k & mf), xc48627_0, x0);
-    let t8 = ukl_l_gather_high((k & mf), xc48627_0);
+    copy::<16, _, _, _, N>((k & mf), xc48736_0, x0);
+    let t8 = ukl_l_gather_high((k & mf), xc48736_0);
     res = res.set(mf, t8);
     let t9 = mf;
     mf = (mf & !t9).at();
@@ -10588,8 +10575,8 @@ pub unsafe fn ukl_l_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, 
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
     let mut fr0 = [[0u64; 2]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
-    let mut frc48661_0 = [[0u64; 2]; N];
-    let xc48661_0: V<usize, L, N> = faddr::<L, N>(frc48661_0.as_mut_ptr() as usize, 16);
+    let mut frc48770_0 = [[0u64; 2]; N];
+    let xc48770_0: V<usize, L, N> = faddr::<L, N>(frc48770_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -10608,8 +10595,8 @@ pub unsafe fn ukl_l_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, 
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<16, _, _, _, N>((k & mf), xc48661_0, x0);
-    let t9 = ukl_l_gather_high((k & mf), xc48661_0);
+    copy::<16, _, _, _, N>((k & mf), xc48770_0, x0);
+    let t9 = ukl_l_gather_high((k & mf), xc48770_0);
     res = res.set(mf, t9);
     let t10 = mf;
     mf = (mf & !t10).at();
@@ -10623,8 +10610,8 @@ pub unsafe fn ukl_l_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
     let mut fr0 = [[0u64; 2]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
-    let mut frc48703_0 = [[0u64; 2]; N];
-    let xc48703_0: V<usize, L, N> = faddr::<L, N>(frc48703_0.as_mut_ptr() as usize, 16);
+    let mut frc48812_0 = [[0u64; 2]; N];
+    let xc48812_0: V<usize, L, N> = faddr::<L, N>(frc48812_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -10642,8 +10629,8 @@ pub unsafe fn ukl_l_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<16, _, _, _, N>((k & mf), xc48703_0, x0);
-    let t8 = ukl_l_gather_high((k & mf), xc48703_0);
+    copy::<16, _, _, _, N>((k & mf), xc48812_0, x0);
+    let t8 = ukl_l_gather_high((k & mf), xc48812_0);
     res = res.set(mf, t8);
     let t9 = mf;
     mf = (mf & !t9).at();
@@ -11297,14 +11284,14 @@ pub unsafe fn ukl_g_round_take<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sh
 pub unsafe fn ukl_g_eq_mask<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u16, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
-    let mut frc66884_0 = [[0u64; 2]; N];
-    let xc66884_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc66884_0.as_mut_ptr() as usize, 16);
+    let mut frc67051_0 = [[0u64; 2]; N];
+    let xc67051_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc67051_0.as_mut_ptr() as usize, 16);
     let x0 = a0;
     let x1 = a1;
     let v2 = a2;
     let v3 = a3;
-    copy::<16, _, _, _, N>((k & mf), xc66884_0, x0);
-    let t1 = ukl_l_eq_mask((k & mf), xc66884_0, v3);
+    copy::<16, _, _, _, N>((k & mf), xc67051_0, x0);
+    let t1 = ukl_l_eq_mask((k & mf), xc67051_0, v3);
     res = res.set(mf, t1);
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -12519,10 +12506,10 @@ pub unsafe fn clif_w_put_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut fr10 = [[0u64; 4]; N];
     let x10: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(fr10.as_mut_ptr() as usize, 32);
-    let mut frc70116 = [[0u64; 4]; N];
-    let xc70116: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc70116.as_mut_ptr() as usize, 32);
-    let mut frc70128_1 = [[0u64; 4]; N];
-    let xc70128_1: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc70128_1.as_mut_ptr() as usize, 32);
+    let mut frc70283 = [[0u64; 4]; N];
+    let xc70283: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc70283.as_mut_ptr() as usize, 32);
+    let mut frc70295_1 = [[0u64; 4]; N];
+    let xc70295_1: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc70295_1.as_mut_ptr() as usize, 32);
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -12558,10 +12545,10 @@ pub unsafe fn clif_w_put_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
             v9 = v9.set(mt9, t12);
             ukl_w_st8((k & mt9), v0, v7, (v6 + (v9 / v8)).cast::<u64>());
             let t13 = ukl_w_area_of((k & mt9), v0, v1, v4);
-            ukl_w_list((k & mt9), v0, t13, c::<u32, N>(0), xc70116);
+            ukl_w_list((k & mt9), v0, t13, c::<u32, N>(0), xc70283);
             let t14 = x10;
-            copy::<32, _, _, _, N>((k & mt9), t14, xc70116);
-            copy::<32, _, _, _, N>((k & mt9), xc70128_1, x10);
+            copy::<32, _, _, _, N>((k & mt9), t14, xc70283);
+            copy::<32, _, _, _, N>((k & mt9), xc70295_1, x10);
             let t17: V<u32, J<P0, J<P1, J<P2, P3>>>, N>;
             if !((k & mt9)).any() {
                 t17 = V::<u32, U, N>(Default::default()).at();
@@ -12577,7 +12564,7 @@ pub unsafe fn clif_w_put_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
             } else {
                 t17 = (clif_w_find((k & mt9), v0, v1, load::<u64, _, _, N>((k & mt9), (x10 + c::<usize, N>(8))), load::<u32, _, _, N>((k & mt9), (x10 + c::<usize, N>(24))), v5)).at();
             }
-            ukl_w_insert((k & mt9), v0, xc70128_1, t17, v5, (v9 % v8).cast::<u64>());
+            ukl_w_insert((k & mt9), v0, xc70295_1, t17, v5, (v9 % v8).cast::<u64>());
         }
     }
     res = res.set(mf, c::<u32, N>(0));
@@ -12912,8 +12899,8 @@ pub unsafe fn clif_w_lay<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P
     let mut res: V<u32, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut fr5 = [[0u64; 4]; N];
     let x5: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(fr5.as_mut_ptr() as usize, 32);
-    let mut frc70753 = [[0u64; 4]; N];
-    let xc70753: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(frc70753.as_mut_ptr() as usize, 32);
+    let mut frc70920 = [[0u64; 4]; N];
+    let xc70920: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(frc70920.as_mut_ptr() as usize, 32);
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -12937,9 +12924,9 @@ pub unsafe fn clif_w_lay<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P
     let mut v21: V<u32, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v22: V<u64, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u64, N>(Default::default()));
     let t1 = ukl_w_area_of((k & mf), v0, v1, v2);
-    ukl_w_list((k & mf), v0, t1, v3, xc70753);
+    ukl_w_list((k & mf), v0, t1, v3, xc70920);
     let t2 = x5;
-    copy::<32, _, _, _, N>((k & mf), t2, xc70753);
+    copy::<32, _, _, _, N>((k & mf), t2, xc70920);
     let t3 = ukl_w_part((k & mf), v0, v1, c::<u32, N>(6));
     let t4 = t3;
     v6 = v6.set(mf, t4);
@@ -13568,10 +13555,10 @@ pub unsafe fn clif_w_retag<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut fr6 = [[0u64; 4]; N];
     let x6: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(fr6.as_mut_ptr() as usize, 32);
-    let mut frc76163 = [[0u64; 4]; N];
-    let xc76163: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc76163.as_mut_ptr() as usize, 32);
-    let mut frc76213_1 = [[0u64; 4]; N];
-    let xc76213_1: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc76213_1.as_mut_ptr() as usize, 32);
+    let mut frc76330 = [[0u64; 4]; N];
+    let xc76330: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc76330.as_mut_ptr() as usize, 32);
+    let mut frc76380_1 = [[0u64; 4]; N];
+    let xc76380_1: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc76380_1.as_mut_ptr() as usize, 32);
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -13609,9 +13596,9 @@ pub unsafe fn clif_w_retag<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
         let t9 = (v2 & (c::<u32, N>(1024) - c::<u32, N>(1)));
         v5 = v5.set(mf, t9);
         let t10 = ukl_w_area_of((k & mf), v0, v1, (v2 >> c::<i32, N>(10).cast::<u32>()));
-        ukl_w_list((k & mf), v0, t10, c::<u32, N>(0), xc76163);
+        ukl_w_list((k & mf), v0, t10, c::<u32, N>(0), xc76330);
         let t11 = x6;
-        copy::<32, _, _, _, N>((k & mf), t11, xc76163);
+        copy::<32, _, _, _, N>((k & mf), t11, xc76330);
         let t12 = clif_w_find((k & mf), v0, v1, load::<u64, _, _, N>((k & mf), (x6 + c::<usize, N>(8))), load::<u32, _, _, N>((k & mf), (x6 + c::<usize, N>(24))), v5);
         let t13 = t12;
         v7 = v7.set(mf, t13);
@@ -13619,8 +13606,8 @@ pub unsafe fn clif_w_retag<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
         let t15 = t14;
         { let mut mt16: C<J<P0, J<P1, P2>>, N> = (mf & t15).at();
             if mt16.any() {
-                copy::<32, _, _, _, N>((k & mt16), xc76213_1, x6);
-                ukl_w_remove((k & mt16), v0, xc76213_1, v7);
+                copy::<32, _, _, _, N>((k & mt16), xc76380_1, x6);
+                ukl_w_remove((k & mt16), v0, xc76380_1, v7);
             }
         }
         let t17 = clif_w_put_code((k & mf), v0, v1, v2, v3);
@@ -14239,8 +14226,8 @@ pub unsafe fn ukl_wmid_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shap
     let mut mf: C<U, N> = every::<N>().at();
     let mut fr12 = [[0u64; 4]; N];
     let x12: V<usize, J<P0, J<P1, J<P3, P4>>>, N> = faddr::<J<P0, J<P1, J<P3, P4>>>, N>(fr12.as_mut_ptr() as usize, 32);
-    let mut frc80720 = [[0u64; 4]; N];
-    let xc80720: V<usize, J<P0, J<P1, J<P3, P4>>>, N> = faddr::<J<P0, J<P1, J<P3, P4>>>, N>(frc80720.as_mut_ptr() as usize, 32);
+    let mut frc80887 = [[0u64; 4]; N];
+    let xc80887: V<usize, J<P0, J<P1, J<P3, P4>>>, N> = faddr::<J<P0, J<P1, J<P3, P4>>>, N>(frc80887.as_mut_ptr() as usize, 32);
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -14283,9 +14270,9 @@ pub unsafe fn ukl_wmid_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shap
                         { let mut mt14: C<J<P3, P4>, N> = mt12.at();
                             let t15 = ((v9 + (c::<u32, N>(16) + (c::<u32, N>(4) * c::<u32, N>(10240))).cast::<u64>()) + (v10.cast::<u64>() * (c::<u32, N>(1024) / c::<u32, N>(8)).cast::<u64>()));
                             v11 = v11.set(mt14, t15);
-                            ukl_w_list((k & mt14), v0, v9, v10, xc80720);
+                            ukl_w_list((k & mt14), v0, v9, v10, xc80887);
                             let t16 = x12;
-                            copy::<32, _, _, _, N>((k & mt14), t16, xc80720);
+                            copy::<32, _, _, _, N>((k & mt14), t16, xc80887);
                             let t17 = ukl_w_ld64((k & mt14), v0, (v11 + (c::<u32, N>(8).cast::<u64>() * (v7 >> c::<i32, N>(6).cast::<u32>()).cast::<u64>())));
                             let t18 = ukl_popcount64((k & mt14), (t17 & ((c::<i32, N>(1).cast::<u64>() << (v7 & c::<u32, N>(63)).cast::<u64>()) - c::<u32, N>(1).cast::<u64>())));
                             let t19 = t18;
@@ -14603,8 +14590,8 @@ pub unsafe fn ukl_z16_piece<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 #[inline(always)]
 pub unsafe fn ukl_z16_copy<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) {
     let mut mf: C<U, N> = every::<N>().at();
-    let mut frc81627_0 = [[0u64; 3]; N];
-    let xc81627_0: V<usize, J<P0, J<P1, P3>>, N> = faddr::<J<P0, J<P1, P3>>, N>(frc81627_0.as_mut_ptr() as usize, 24);
+    let mut frc81794_0 = [[0u64; 3]; N];
+    let xc81794_0: V<usize, J<P0, J<P1, P3>>, N> = faddr::<J<P0, J<P1, P3>>, N>(frc81794_0.as_mut_ptr() as usize, 24);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -14617,8 +14604,8 @@ pub unsafe fn ukl_z16_copy<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
             mt2 = (mt2 & v4.lt(v1)).at();
             if !(k & mt2).any() { break; }
             { let mut mt4: C<J<P1, P3>, N> = mt2.at();
-                copy::<24, _, _, _, N>((k & mt4), xc81627_0, x0);
-                let t5 = ukl_lz4e_byte((k & mt4), xc81627_0, v4);
+                copy::<24, _, _, _, N>((k & mt4), xc81794_0, x0);
+                let t5 = ukl_lz4e_byte((k & mt4), xc81794_0, v4);
                 let t6 = t5;
                 store((k & mt4), (v2 + v4.cast::<usize>()), t6);
             }
@@ -18928,8 +18915,8 @@ pub unsafe fn view_rows_end<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 pub unsafe fn view_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u64, P3, N>) -> V<usize, J<P0, J<P1, J<P2, P3>>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc90140_0 = [[0u64; 21]; N];
-    let xc90140_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90140_0.as_mut_ptr() as usize, 168);
+    let mut frc90307_0 = [[0u64; 21]; N];
+    let xc90307_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90307_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -18938,8 +18925,8 @@ pub unsafe fn view_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, co
     let t1 = view_block((k & mf), v1);
     let t2 = load::<u64, _, _, N>((k & mf), ((t1 + load::<u32, _, _, N>((k & mf), (v1 + c::<usize, N>(16))).cast::<usize>()) + (v2.cast::<usize>() * c::<usize, N>(8))));
     v4 = v4.set(mf, t2);
-    copy::<168, _, _, _, N>((k & mf), xc90140_0, x0);
-    let t3 = ukl_ref((k & mf), xc90140_0, v4);
+    copy::<168, _, _, _, N>((k & mf), xc90307_0, x0);
+    let t3 = ukl_ref((k & mf), xc90307_0, v4);
     res = res.set(mf, (t3 + v3.cast::<usize>()));
     let t4 = mf;
     mf = (mf & !t4).at();
@@ -18951,13 +18938,13 @@ pub unsafe fn view_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, co
 pub unsafe fn view_tape<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>) -> V<usize, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc90150_0 = [[0u64; 21]; N];
-    let xc90150_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90150_0.as_mut_ptr() as usize, 168);
+    let mut frc90317_0 = [[0u64; 21]; N];
+    let xc90317_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90317_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
-    copy::<168, _, _, _, N>((k & mf), xc90150_0, x0);
-    let t1 = view_home((k & mf), xc90150_0, v1, load::<u32, _, _, N>((k & mf), ((v2 + c::<usize, N>(16)) + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>((k & mf), (v2 + c::<usize, N>(4))).cast::<u64>());
+    copy::<168, _, _, _, N>((k & mf), xc90317_0, x0);
+    let t1 = view_home((k & mf), xc90317_0, v1, load::<u32, _, _, N>((k & mf), ((v2 + c::<usize, N>(16)) + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>((k & mf), (v2 + c::<usize, N>(4))).cast::<u64>());
     res = res.set(mf, t1);
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -18969,13 +18956,13 @@ pub unsafe fn view_tape<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
 pub unsafe fn view_source<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>) -> V<usize, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc90173_0 = [[0u64; 21]; N];
-    let xc90173_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90173_0.as_mut_ptr() as usize, 168);
+    let mut frc90340_0 = [[0u64; 21]; N];
+    let xc90340_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90340_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
-    copy::<168, _, _, _, N>((k & mf), xc90173_0, x0);
-    let t1 = view_home((k & mf), xc90173_0, v1, load::<u32, _, _, N>((k & mf), ((v2 + c::<usize, N>(16)) + (c::<i32, N>(2).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>((k & mf), (v2 + c::<usize, N>(12))).cast::<u64>());
+    copy::<168, _, _, _, N>((k & mf), xc90340_0, x0);
+    let t1 = view_home((k & mf), xc90340_0, v1, load::<u32, _, _, N>((k & mf), ((v2 + c::<usize, N>(16)) + (c::<i32, N>(2).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>((k & mf), (v2 + c::<usize, N>(12))).cast::<u64>());
     res = res.set(mf, t1);
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -18999,13 +18986,13 @@ pub unsafe fn view_source_len<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
 pub unsafe fn view_lines_base<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>) -> V<usize, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc90209_0 = [[0u64; 21]; N];
-    let xc90209_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90209_0.as_mut_ptr() as usize, 168);
+    let mut frc90376_0 = [[0u64; 21]; N];
+    let xc90376_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90376_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
-    copy::<168, _, _, _, N>((k & mf), xc90209_0, x0);
-    let t1 = view_home((k & mf), xc90209_0, v1, load::<u32, _, _, N>((k & mf), ((v2 + c::<usize, N>(16)) + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4)))), c::<i32, N>(0).cast::<u64>());
+    copy::<168, _, _, _, N>((k & mf), xc90376_0, x0);
+    let t1 = view_home((k & mf), xc90376_0, v1, load::<u32, _, _, N>((k & mf), ((v2 + c::<usize, N>(16)) + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4)))), c::<i32, N>(0).cast::<u64>());
     res = res.set(mf, t1);
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -19017,12 +19004,12 @@ pub unsafe fn view_lines_base<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
 pub unsafe fn view_codes<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>) -> V<usize, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc90228_0 = [[0u64; 21]; N];
-    let xc90228_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90228_0.as_mut_ptr() as usize, 168);
+    let mut frc90395_0 = [[0u64; 21]; N];
+    let xc90395_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90395_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
-    copy::<168, _, _, _, N>((k & mf), xc90228_0, x0);
-    let t1 = view_home((k & mf), xc90228_0, v1, load::<u32, _, _, N>((k & mf), (v1 + c::<usize, N>(164))), c::<i32, N>(0).cast::<u64>());
+    copy::<168, _, _, _, N>((k & mf), xc90395_0, x0);
+    let t1 = view_home((k & mf), xc90395_0, v1, load::<u32, _, _, N>((k & mf), (v1 + c::<usize, N>(164))), c::<i32, N>(0).cast::<u64>());
     res = res.set(mf, t1);
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -19034,13 +19021,13 @@ pub unsafe fn view_codes<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 pub unsafe fn view_zcache<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>) -> V<usize, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc90251_0 = [[0u64; 21]; N];
-    let xc90251_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90251_0.as_mut_ptr() as usize, 168);
+    let mut frc90418_0 = [[0u64; 21]; N];
+    let xc90418_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc90418_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let t1 = load::<u32, _, _, N>((k & mf), (v1 + c::<usize, N>(20))).ne(c::<u32, N>(0));
-    copy::<168, _, _, _, N>(((k & mf) & t1), xc90251_0, x0);
-    let t2 = view_home(((k & mf) & t1), xc90251_0, v1, (load::<u32, _, _, N>(((k & mf) & t1), (v1 + c::<usize, N>(20))) - c::<u32, N>(1)), c::<i32, N>(0).cast::<u64>());
+    copy::<168, _, _, _, N>(((k & mf) & t1), xc90418_0, x0);
+    let t2 = view_home(((k & mf) & t1), xc90418_0, v1, (load::<u32, _, _, N>(((k & mf) & t1), (v1 + c::<usize, N>(20))) - c::<u32, N>(1)), c::<i32, N>(0).cast::<u64>());
     let t5: V<usize, Pl<P1>, N>;
     if !(((k & mf) & !t1)).any() {
         t5 = V::<usize, U, N>(Default::default()).at();

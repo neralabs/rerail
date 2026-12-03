@@ -293,8 +293,8 @@ UKL_DEFINE_KERNEL(relational, cl_walk,
         if (k < args.seeds) { got = 1u; item = seeds[k]; }
       }
       if (got == 0u && ukl_wq_take(q, &item)) got = 2u;
-      // What the successors' groups wrote, seen after the take (each pusher's fence before its push).
-      ukl_fence_device();
+      // What the successors' groups wrote, seen after the take (each pusher's release before its push).
+      ukl_share_acquire();
       took[0] = got; took[1] = item;
     }
     ukl_tg_barrier();
@@ -320,7 +320,7 @@ UKL_DEFINE_KERNEL(relational, cl_walk,
     for (uint32_t i = lane; i < mn; i += lsz) out[mout[m0 + i / w32] + i % w32] = ukl_ldc_u32(rb, (uint64_t)4u * (rows[2u * c] + i % w32));
     // The row's writes, then the predecessors' counts.
     ukl_tg_barrier_device();
-    ukl_fence_device();
+    ukl_share_release();
     for (uint32_t e = poff[c] + lane; e < poff[c + 1u]; e += lsz) {
       const uint32_t p = pdst[e];
       if (ukl_atomic_sub(&pending[p], 1u) == 1u) ukl_wq_push(q, p);

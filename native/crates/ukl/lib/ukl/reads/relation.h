@@ -1032,13 +1032,13 @@ UKL_COLD uint32_t clif_cache_done(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
  v0=a0;
  v1=a1;
  uint64_t v2=v1&((uint64_t)(18446744073709551612ul));
- ukl_fence_device();
+ ukl_share_fence();
  uint64_t v3=v2+((uint64_t)(8ul));
  uint32_t v4=ukl_atomic_load_at(t,((uint64_t)(v3)));
  uint32_t v5=v4&((uint32_t)(18446744071562067967ul));
  uint64_t v6=v2+((uint64_t)(8ul));
  ukl_atomic_store_at(t,((uint64_t)(v6)),((uint32_t)(v5)));
- ukl_fence_device();
+ ukl_share_fence();
  uint64_t v7=v0+((uint64_t)(20ul));
  uint32_t v8=ukl_atomic_load_at(t,((uint64_t)(v7)));
  uint64_t v9=((uint64_t)(v8));
@@ -1252,7 +1252,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   if(v70!=0){b=20u;continue;}else{b=21u;continue;}
  }
  case 20u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v71=v61+((uint64_t)(16ul));
   uint32_t v72=ukl_atomic_load_at(t,((uint64_t)(v71)));
   uint8_t v73=((uint8_t)((uint32_t)(v72)!=(uint32_t)(v63)));
@@ -1267,7 +1267,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   {{uint32_t t0=v78;v45=t0;}b=12u;continue;}
  }
  case 17u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint32_t v79=v67+((uint32_t)(18446744073709551615ul));
   uint64_t v80=((uint64_t)(v79));
   uint64_t v81=((uint64_t)((uint64_t)(v80)<<(((uint32_t)(2))&63u)));
@@ -1327,7 +1327,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   if(v117!=0){b=29u;continue;}else{b=31u;continue;}
  }
  case 29u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v118=v91+((uint64_t)(8ul));
   uint32_t v119=ukl_atomic_load_at(t,((uint64_t)(v118)));
   uint8_t v120=((uint8_t)((uint32_t)(v119)==(uint32_t)(v53)));
@@ -1413,7 +1413,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   if(v165!=0){b=41u;continue;}else{b=44u;continue;}
  }
  case 44u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint32_t v166=v164+((uint32_t)(18446744073709551615ul));
   uint64_t v167=((uint64_t)(v166));
   uint64_t v168=((uint64_t)((uint64_t)(v167)<<(((uint32_t)(2))&63u)));
@@ -1443,7 +1443,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   v183=((uint32_t)(4294967295ul));
   uint64_t v184=v146+((uint64_t)(12ul));
   uint32_t v185=ukl_atomic_add_at(t,((uint64_t)(v184)),((uint32_t)(v182)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v186=v146+((uint64_t)(0ul));
   uint32_t v187=ukl_atomic_load_at(t,((uint64_t)(v186)));
   uint8_t v188=((uint8_t)((uint32_t)(v187)==(uint32_t)(v41)));
@@ -1511,9 +1511,9 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   ukl_atomic_store_at(t,((uint64_t)(v231)),((uint32_t)(v230)));
   uint64_t v232=v229+((uint64_t)(12ul));
   ukl_atomic_store_at(t,((uint64_t)(v232)),((uint32_t)(v137)));
-  ukl_fence_device();
+  ukl_share_fence();
   ukl_stc_u64(clif_written(t),((uint64_t)(v229)),((uint64_t)(v8)));
-  ukl_fence_device();
+  ukl_share_fence();
   v233=v192+((uint32_t)(1ul));
   uint32_t v234=v29|v233;
   ukl_atomic_store_at(t,((uint64_t)(v157)),((uint32_t)(v234)));
@@ -1534,7 +1534,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   {{uint64_t t0=v242;v235=t0;}b=50u;continue;}
  }
  case 52u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v243=v99+((uint64_t)(8ul));
   uint32_t v244=ukl_atomic_load_at(t,((uint64_t)(v243)));
   uint8_t v245=((uint8_t)((uint32_t)(v244)==(uint32_t)(v101)));
@@ -1543,18 +1543,18 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
  case 54u:{
   uint64_t v246=v229+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v246)),((uint32_t)(v141)));
-  ukl_fence_device();
+  ukl_share_fence();
   ukl_atomic_store_at(t,((uint64_t)(v157)),((uint32_t)(v233)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v247=v146+((uint64_t)(12ul));
   uint32_t v248=ukl_atomic_add_at(t,((uint64_t)(v247)),((uint32_t)(v183)));
   {{uint64_t t0=v140;v139=t0;}b=34u;continue;}
  }
  case 53u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v249=v229+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v249)),((uint32_t)(v41)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v250=v146+((uint64_t)(12ul));
   uint32_t v251=ukl_atomic_add_at(t,((uint64_t)(v250)),((uint32_t)(v183)));
   {{uint64_t t0=v229;v139=t0;}b=34u;continue;}
@@ -1609,7 +1609,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   ukl_atomic_store_at(t,((uint64_t)(v279)),((uint32_t)(v263)));
   uint64_t v280=v258+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v280)),((uint32_t)(v263)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v281=v258+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v281)),((uint32_t)(v253)));
   {b=63u;continue;}
@@ -1635,7 +1635,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   v293=v0+v292;
   uint64_t v294=v293+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v294)),((uint32_t)(v252)));
-  ukl_fence_device();
+  ukl_share_fence();
   v295=((uint32_t)(0ul));
   uint64_t v296=v293+((uint64_t)(12ul));
   uint32_t v297=ukl_atomic_load_at(t,((uint64_t)(v296)));
@@ -1668,7 +1668,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   ukl_atomic_store_at(t,((uint64_t)(v311)),((uint32_t)(v295)));
   uint64_t v312=v293+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v312)),((uint32_t)(v295)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v313=v293+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v313)),((uint32_t)(v288)));
   {b=68u;continue;}
@@ -1738,7 +1738,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   if(v346!=0){b=81u;continue;}else{b=84u;continue;}
  }
  case 84u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint32_t v347=v345+((uint32_t)(18446744073709551615ul));
   uint64_t v348=((uint64_t)(v347));
   uint64_t v349=((uint64_t)((uint64_t)(v348)<<(((uint32_t)(2))&63u)));
@@ -1768,7 +1768,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   v364=((uint32_t)(4294967295ul));
   uint64_t v365=v327+((uint64_t)(12ul));
   uint32_t v366=ukl_atomic_add_at(t,((uint64_t)(v365)),((uint32_t)(v363)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v367=v327+((uint64_t)(0ul));
   uint32_t v368=ukl_atomic_load_at(t,((uint64_t)(v367)));
   uint8_t v369=((uint8_t)((uint32_t)(v368)==(uint32_t)(v41)));
@@ -1836,9 +1836,9 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   ukl_atomic_store_at(t,((uint64_t)(v412)),((uint32_t)(v411)));
   uint64_t v413=v410+((uint64_t)(12ul));
   ukl_atomic_store_at(t,((uint64_t)(v413)),((uint32_t)(v9)));
-  ukl_fence_device();
+  ukl_share_fence();
   ukl_stc_u64(clif_written(t),((uint64_t)(v410)),((uint64_t)(v8)));
-  ukl_fence_device();
+  ukl_share_fence();
   v414=v373+((uint32_t)(1ul));
   uint32_t v415=v29|v414;
   ukl_atomic_store_at(t,((uint64_t)(v338)),((uint32_t)(v415)));
@@ -1851,18 +1851,18 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
  case 91u:{
   uint64_t v418=v410+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v418)),((uint32_t)(v322)));
-  ukl_fence_device();
+  ukl_share_fence();
   ukl_atomic_store_at(t,((uint64_t)(v338)),((uint32_t)(v414)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v419=v327+((uint64_t)(12ul));
   uint32_t v420=ukl_atomic_add_at(t,((uint64_t)(v419)),((uint32_t)(v364)));
   {{uint64_t t0=v321;v320=t0;}b=74u;continue;}
  }
  case 90u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v421=v410+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v421)),((uint32_t)(v41)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v422=v327+((uint64_t)(12ul));
   uint32_t v423=ukl_atomic_add_at(t,((uint64_t)(v422)),((uint32_t)(v364)));
   {{uint64_t t0=v410;v320=t0;}b=74u;continue;}
@@ -1917,7 +1917,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   ukl_atomic_store_at(t,((uint64_t)(v451)),((uint32_t)(v435)));
   uint64_t v452=v430+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v452)),((uint32_t)(v435)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v453=v430+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v453)),((uint32_t)(v425)));
   {b=100u;continue;}
@@ -1943,7 +1943,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   v465=v0+v464;
   uint64_t v466=v465+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v466)),((uint32_t)(v424)));
-  ukl_fence_device();
+  ukl_share_fence();
   v467=((uint32_t)(0ul));
   uint64_t v468=v465+((uint64_t)(12ul));
   uint32_t v469=ukl_atomic_load_at(t,((uint64_t)(v468)));
@@ -1976,7 +1976,7 @@ UKL_COLD uint64_t clif_verdict_entry(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
   ukl_atomic_store_at(t,((uint64_t)(v483)),((uint32_t)(v467)));
   uint64_t v484=v465+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v484)),((uint32_t)(v467)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v485=v465+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v485)),((uint32_t)(v460)));
   {b=105u;continue;}
@@ -2232,7 +2232,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   if(v63!=0){b=20u;continue;}else{b=21u;continue;}
  }
  case 20u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v64=v54+((uint64_t)(16ul));
   uint32_t v65=ukl_atomic_load_at(t,((uint64_t)(v64)));
   uint8_t v66=((uint8_t)((uint32_t)(v65)!=(uint32_t)(v56)));
@@ -2247,7 +2247,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   {{uint32_t t0=v71;v38=t0;}b=12u;continue;}
  }
  case 17u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint32_t v72=v60+((uint32_t)(18446744073709551615ul));
   uint64_t v73=((uint64_t)(v72));
   uint64_t v74=((uint64_t)((uint64_t)(v73)<<(((uint32_t)(2))&63u)));
@@ -2307,7 +2307,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   if(v110!=0){b=29u;continue;}else{b=31u;continue;}
  }
  case 29u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v111=v84+((uint64_t)(8ul));
   uint32_t v112=ukl_atomic_load_at(t,((uint64_t)(v111)));
   uint8_t v113=((uint8_t)((uint32_t)(v112)==(uint32_t)(v46)));
@@ -2393,7 +2393,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   if(v158!=0){b=41u;continue;}else{b=44u;continue;}
  }
  case 44u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint32_t v159=v157+((uint32_t)(18446744073709551615ul));
   uint64_t v160=((uint64_t)(v159));
   uint64_t v161=((uint64_t)((uint64_t)(v160)<<(((uint32_t)(2))&63u)));
@@ -2423,7 +2423,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   v176=((uint32_t)(4294967295ul));
   uint64_t v177=v139+((uint64_t)(12ul));
   uint32_t v178=ukl_atomic_add_at(t,((uint64_t)(v177)),((uint32_t)(v175)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v179=v139+((uint64_t)(0ul));
   uint32_t v180=ukl_atomic_load_at(t,((uint64_t)(v179)));
   uint8_t v181=((uint8_t)((uint32_t)(v180)==(uint32_t)(v34)));
@@ -2491,9 +2491,9 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   ukl_atomic_store_at(t,((uint64_t)(v224)),((uint32_t)(v223)));
   uint64_t v225=v222+((uint64_t)(12ul));
   ukl_atomic_store_at(t,((uint64_t)(v225)),((uint32_t)(v130)));
-  ukl_fence_device();
+  ukl_share_fence();
   ukl_stc_u64(clif_written(t),((uint64_t)(v222)),((uint64_t)(v1)));
-  ukl_fence_device();
+  ukl_share_fence();
   v226=v185+((uint32_t)(1ul));
   uint32_t v227=v22|v226;
   ukl_atomic_store_at(t,((uint64_t)(v150)),((uint32_t)(v227)));
@@ -2514,7 +2514,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   {{uint64_t t0=v235;v228=t0;}b=50u;continue;}
  }
  case 52u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v236=v92+((uint64_t)(8ul));
   uint32_t v237=ukl_atomic_load_at(t,((uint64_t)(v236)));
   uint8_t v238=((uint8_t)((uint32_t)(v237)==(uint32_t)(v94)));
@@ -2523,18 +2523,18 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
  case 54u:{
   uint64_t v239=v222+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v239)),((uint32_t)(v134)));
-  ukl_fence_device();
+  ukl_share_fence();
   ukl_atomic_store_at(t,((uint64_t)(v150)),((uint32_t)(v226)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v240=v139+((uint64_t)(12ul));
   uint32_t v241=ukl_atomic_add_at(t,((uint64_t)(v240)),((uint32_t)(v176)));
   {{uint64_t t0=v133;v132=t0;}b=34u;continue;}
  }
  case 53u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v242=v222+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v242)),((uint32_t)(v34)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v243=v139+((uint64_t)(12ul));
   uint32_t v244=ukl_atomic_add_at(t,((uint64_t)(v243)),((uint32_t)(v176)));
   {{uint64_t t0=v222;v132=t0;}b=34u;continue;}
@@ -2589,7 +2589,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   ukl_atomic_store_at(t,((uint64_t)(v272)),((uint32_t)(v256)));
   uint64_t v273=v251+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v273)),((uint32_t)(v256)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v274=v251+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v274)),((uint32_t)(v246)));
   {b=63u;continue;}
@@ -2615,7 +2615,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   v286=v0+v285;
   uint64_t v287=v286+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v287)),((uint32_t)(v245)));
-  ukl_fence_device();
+  ukl_share_fence();
   v288=((uint32_t)(0ul));
   uint64_t v289=v286+((uint64_t)(12ul));
   uint32_t v290=ukl_atomic_load_at(t,((uint64_t)(v289)));
@@ -2648,7 +2648,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   ukl_atomic_store_at(t,((uint64_t)(v304)),((uint32_t)(v288)));
   uint64_t v305=v286+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v305)),((uint32_t)(v288)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v306=v286+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v306)),((uint32_t)(v281)));
   {b=68u;continue;}
@@ -2718,7 +2718,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   if(v339!=0){b=81u;continue;}else{b=84u;continue;}
  }
  case 84u:{
-  ukl_fence_device();
+  ukl_share_fence();
   uint32_t v340=v338+((uint32_t)(18446744073709551615ul));
   uint64_t v341=((uint64_t)(v340));
   uint64_t v342=((uint64_t)((uint64_t)(v341)<<(((uint32_t)(2))&63u)));
@@ -2748,7 +2748,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   v357=((uint32_t)(4294967295ul));
   uint64_t v358=v320+((uint64_t)(12ul));
   uint32_t v359=ukl_atomic_add_at(t,((uint64_t)(v358)),((uint32_t)(v356)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v360=v320+((uint64_t)(0ul));
   uint32_t v361=ukl_atomic_load_at(t,((uint64_t)(v360)));
   uint8_t v362=((uint8_t)((uint32_t)(v361)==(uint32_t)(v34)));
@@ -2816,9 +2816,9 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   ukl_atomic_store_at(t,((uint64_t)(v405)),((uint32_t)(v404)));
   uint64_t v406=v403+((uint64_t)(12ul));
   ukl_atomic_store_at(t,((uint64_t)(v406)),((uint32_t)(v2)));
-  ukl_fence_device();
+  ukl_share_fence();
   ukl_stc_u64(clif_written(t),((uint64_t)(v403)),((uint64_t)(v1)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint32_t v407=v366+((uint32_t)(1ul));
   uint32_t v408=v22|v407;
   ukl_atomic_store_at(t,((uint64_t)(v331)),((uint32_t)(v408)));
@@ -2874,7 +2874,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   ukl_atomic_store_at(t,((uint64_t)(v436)),((uint32_t)(v420)));
   uint64_t v437=v415+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v437)),((uint32_t)(v420)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v438=v415+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v438)),((uint32_t)(v410)));
   {b=98u;continue;}
@@ -2900,7 +2900,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   v450=v0+v449;
   uint64_t v451=v450+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v451)),((uint32_t)(v409)));
-  ukl_fence_device();
+  ukl_share_fence();
   v452=((uint32_t)(0ul));
   uint64_t v453=v450+((uint64_t)(12ul));
   uint32_t v454=ukl_atomic_load_at(t,((uint64_t)(v453)));
@@ -2933,7 +2933,7 @@ UKL_COLD uint64_t clif_cache_open(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,
   ukl_atomic_store_at(t,((uint64_t)(v468)),((uint32_t)(v452)));
   uint64_t v469=v450+((uint64_t)(8ul));
   ukl_atomic_store_at(t,((uint64_t)(v469)),((uint32_t)(v452)));
-  ukl_fence_device();
+  ukl_share_fence();
   uint64_t v470=v450+((uint64_t)(0ul));
   ukl_atomic_store_at(t,((uint64_t)(v470)),((uint32_t)(v445)));
   {b=103u;continue;}

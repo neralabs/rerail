@@ -8167,7 +8167,7 @@ impl Em<'_> {
                 }
                 self.sg_op(b, m, &args, cx)?
             }
-            // The device's fence (`ukl_fence_device`): the kernel's groups run on the machine's threads.
+            // The device's fence (`ukl_msg_fence_device`, `<ukl/msg.h>`'s): the kernel's groups run on the machine's threads.
             Builtin::MemFence => {
                 self.line("core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);");
                 V::None
