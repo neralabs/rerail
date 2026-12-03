@@ -10,7 +10,8 @@ import { createHash } from "node:crypto";
  *   JWTs, the password of a URL, an `Authorization` credential). Each becomes `[redacted:<kind>:<hash>]`, `<hash>`
  *   the first 6 hex digits of the secret's SHA-256, so two mentions of the same secret stay recognizably equal.
  * - The keyed rule: a value assigned to a secret-like key (`password`, `token`, `api_key`, `client_secret`, ... in
- *   `key = value`, `key: value`, `"key": "value"`, env and YAML forms) of at least {@link KEYED_MIN_LENGTH} characters
+ *   `key = value`, `key: value`, `"key": "value"`, env and YAML forms, and each in JSON text, where its double quotes
+ *   are escaped: `KEY=\"value\"`, `\"key\": \"value\"`) of at least {@link KEYED_MIN_LENGTH} characters
  *   and {@link KEYED_MIN_ENTROPY} bits of Shannon entropy per character, unless it is a placeholder (`changeme`,
  *   `xxx`, `${VAR}`, `<...>`, `***`) or a filesystem path (`PWD=/Users/...`). A bare value is also kept when it is
  *   code: a call, a member path such as `process.env.TOKEN`, an interpolation such as `$TOKEN` or `$(cat file)`, or an
@@ -77,8 +78,13 @@ const afterPrefix = (kind: string): Replacer => (match, prefix = "", secret = ""
 const MAX_PEM_CHARS = 20_000;
 const PEM_BEGIN = /-----BEGIN[A-Z0-9 ]{0,40} PRIVATE KEY-----/g;
 const PEM_END = /-----END[A-Z0-9 ]{0,40} PRIVATE KEY-----/y;
-/** What a PEM block cut off before its END line runs on with: base64, its headers, and escaped line breaks. */
-const PEM_BODY = /[A-Za-z0-9+/=\s\\:,.-]{0,20000}/y;
+/**
+ * What a PEM block cut off before its END line runs on with: base64, its headers, and escaped line breaks. A backslash
+ * goes with the character after it, unless that is a quote, or alone when it ends the text: in JSON text a block cut
+ * off right before a quote is followed by `\"`, whose backslash is the quote's, so the text stays JSON, while `\\"`
+ * is an escaped backslash of the block before its string's closing quote.
+ */
+const PEM_BODY = /(?:[A-Za-z0-9+/=\s:,.-]|\\(?:[^"]|$)){0,20000}/y;
 
 /**
  * Every PEM private key block, through its END line within {@link MAX_PEM_CHARS}, else (cut off) as far as its base64
@@ -160,13 +166,20 @@ const PATTERN_RULES: readonly PatternRule[] = [
 ];
 
 /**
- * A key ending in a secret-like term, its separator (with the key's closing quote) and its value: double-quoted,
- * single-quoted or bare up to white space or punctuation that ends a value.
+ * A key ending in a secret-like term, its separator (with the key's closing quote, plain or escaped as `\"`) and its
+ * value: double-quoted, in escaped double quotes, single-quoted or bare up to white space or punctuation that ends a
+ * value. Escaped quotes are how JSON text holds a quoted value (`{"command":"PGPASSWORD=\"...\" psql"}`), as a tool
+ * call's input kept as text and a JSON file read as text do; a bare value stops before one and takes an escaped
+ * backslash (`\\`) whole, so the text stays JSON.
+ * The escaped branch reads its value in one pass: its look-ahead takes the run of value characters (up to 512),
+ * a search never gives back characters a look-ahead took, and `\4` reads that run again. Only the whole run can be
+ * followed by `\"`, since a shorter one is followed by another value character, so the branch matches what
+ * `\\"([^"\\\r\n]{1,512})\\"` would, without that form's up to 512 tries of shorter runs at each place a search starts.
  */
 const KEYED = new RegExp(
   `(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{0,64}?(?:${KEY_TERMS})(?:[_-]?key)?)`
-    + `(["']?[ \\t]{0,8}(?:=>|:=|=|:)[ \\t]{0,8})`
-    + `(?:"([^"\\\\\\r\\n]{1,512})"|'([^'\\\\\\r\\n]{1,512})'|([^\\s"'\`,;)\\]}]{1,512}))`,
+    + `((?:\\\\?["'])?[ \\t]{0,8}(?:=>|:=|=|:)[ \\t]{0,8})`
+    + `(?:"([^"\\\\\\r\\n]{1,512})"|\\\\"(?=([^"\\\\\\r\\n]{1,512}))\\4\\\\"|'([^'\\\\\\r\\n]{1,512})'|((?:[^\\s"'\`,;)\\]}\\\\]|\\\\\\\\|\\\\(?!["\\\\])){1,512}))`,
   "gi",
 );
 
@@ -294,12 +307,21 @@ function keyedSecret(value: string, quoted: boolean): boolean {
   return shannonEntropy(value) >= KEYED_MIN_ENTROPY;
 }
 
-const keyedReplacer: Replacer = (match, key = "", separator = "", double, single, bare) => {
-  const value = double ?? single ?? bare ?? "";
-  if (!keyedSecret(value, bare === undefined)) return match;
-  const redacted = `${MARKER}${keyKind(key)}]`;
-  const quote = double !== undefined ? "\"" : single !== undefined ? "'" : "";
-  return `${key}${separator}${quote}${redacted}${quote}`;
+/**
+ * A value the keyed rule redacts becomes its marker. A quoted value it keeps may run from one string's closing quote
+ * to the next one's opening quote (`grep "token:" .env && DB_PASSWORD=... ./run "x"`), so it is scanned for keyed
+ * values of its own. No value holds its own quote, so a scan inside one finds fewer kinds of quote, and no character
+ * is scanned more than three times. `replace` finds every match of `KEYED` before it calls this, so the scan may use
+ * `KEYED` again.
+ */
+const keyedReplacer: Replacer = (match, key = "", separator = "", double, escaped, single, bare) => {
+  const value = double ?? escaped ?? single ?? bare ?? "";
+  if (bare !== undefined) return keyedSecret(value, false) ? `${key}${separator}${MARKER}${keyKind(key)}]` : match;
+  const inside = keyedSecret(value, true)
+    ? `${MARKER}${keyKind(key)}]`
+    : value.replace(KEYED, keyedReplacer as (substring: string, ...args: unknown[]) => string);
+  const quote = double !== undefined ? "\"" : escaped !== undefined ? "\\\"" : "'";
+  return `${key}${separator}${quote}${inside}${quote}`;
 };
 
 /** `text` with every secret the rules recognize redacted; the same string when there is none. */
@@ -344,54 +366,71 @@ function scrubbedString(key: unknown, text: string): string {
 function changes(value: unknown, key: unknown, depth: number, seen: Set<object>): boolean {
   if (typeof value === "string") return scrubbedString(key, value) !== value;
   if (value === null || typeof value !== "object" || seen.has(value)) return false;
+  return structureChanges(value, depth, seen);
+}
+
+/**
+ * Whether scrubbing changes anything in `value` when it is a structure {@link children} walks, a key included, as
+ * {@link scrubbedStructure} scrubs one; false for any other object.
+ */
+function structureChanges(value: object, depth: number, seen: Set<object>): boolean {
   const entries = children(value);
   if (entries === undefined) return false;
   if (depth >= MAX_DEPTH) return true;
   seen.add(value);
-  return entries.some(([childKey, item]) => changes(item, childKey, depth + 1, seen));
+  return entries.some(([childKey, item]) => changes(childKey, undefined, depth + 1, seen) || changes(item, childKey, depth + 1, seen));
+}
+
+/** A structure {@link scrubbedStructure} fills: an array, a map, a set or an object. */
+type Structure = unknown[] | Map<unknown, unknown> | Set<unknown> | Record<string, unknown>;
+
+/** An empty structure of `value`'s kind; an object takes `value`'s prototype. */
+function emptyLike(value: object): Structure {
+  if (Array.isArray(value)) return [];
+  if (value instanceof Map) return new Map<unknown, unknown>();
+  if (value instanceof Set) return new Set<unknown>();
+  return Object.create(Object.getPrototypeOf(value) as object | null) as Record<string, unknown>;
+}
+
+/** Puts `item` in `structure` as {@link children} gave it: last in an array or a set, under `key` in a map or an object. */
+function put(structure: Structure, key: unknown, item: unknown): void {
+  if (Array.isArray(structure)) structure.push(item);
+  else if (structure instanceof Map) structure.set(key, item);
+  else if (structure instanceof Set) structure.add(item);
+  // Defined, not assigned: an own `__proto__` key (as `JSON.parse` makes one) stays a key, never a prototype.
+  else Object.defineProperty(structure, key as string, { value: item, enumerable: true, writable: true, configurable: true });
 }
 
 /** A scrubbed copy of `value`; `copies` maps each structure copied to its copy, so a cycle or a shared one stays so. */
 function scrubbedCopy(value: unknown, key: unknown, depth: number, copies: Map<object, unknown>): unknown {
   if (typeof value === "string") return scrubbedString(key, value);
   if (value === null || typeof value !== "object") return value;
-  if (copies.has(value)) return copies.get(value);
-  const entries = children(value);
-  if (entries === undefined) return value;
-  if (depth >= MAX_DEPTH) return `${MARKER}too-deep]`;
-  const copy = (item: unknown, childKey: unknown): unknown => scrubbedCopy(item, childKey, depth + 1, copies);
-  if (Array.isArray(value)) {
-    const array: unknown[] = [];
-    copies.set(value, array);
-    for (const [index, item] of entries) array.push(copy(item, index));
-    return array;
-  }
-  if (value instanceof Map) {
-    const map = new Map<unknown, unknown>();
-    copies.set(value, map);
-    for (const [mapKey, item] of entries) map.set(mapKey, copy(item, mapKey));
-    return map;
-  }
-  if (value instanceof Set) {
-    const set = new Set<unknown>();
-    copies.set(value, set);
-    for (const [, item] of entries) set.add(copy(item, undefined));
-    return set;
-  }
-  const object = Object.create(Object.getPrototypeOf(value) as object | null) as Record<string, unknown>;
-  copies.set(value, object);
-  // Defined, not assigned: an own `__proto__` key (as `JSON.parse` makes one) stays a key, never a prototype.
-  for (const [objectKey, item] of entries) {
-    Object.defineProperty(object, objectKey as string, { value: copy(item, objectKey), enumerable: true, writable: true, configurable: true });
-  }
-  return object;
+  return copies.has(value) ? copies.get(value) : scrubbedStructure(value, depth, copies);
 }
 
 /**
- * `value` with every string in it scrubbed ({@link scrubSecrets}), through arrays, plain objects, maps and sets; a
- * string under a secret-like key is judged as the keyed rule judges an assignment (`{ "apiKey": "..." }`). Returns
- * `value` itself when nothing changes, else a copy that keeps its cycles and shared parts; other objects (dates,
- * buffers, class instances) are kept as they are. A structure nested deeper than {@link MAX_DEPTH} is replaced.
+ * A scrubbed copy of `value` when it is a structure {@link children} walks, else `value` itself. Each key is scrubbed as
+ * a string held under no key is, since an object's or a map's key may hold a secret too (`{ "<token>": "read" }`); the
+ * item under it is judged under the key as it was. Two keys that scrub to the same text keep the later one's item.
+ */
+function scrubbedStructure(value: object, depth: number, copies: Map<object, unknown>): unknown {
+  const entries = children(value);
+  if (entries === undefined) return value;
+  if (depth >= MAX_DEPTH) return `${MARKER}too-deep]`;
+  const structure = emptyLike(value);
+  copies.set(value, structure);
+  for (const [key, item] of entries) {
+    put(structure, scrubbedCopy(key, undefined, depth + 1, copies), scrubbedCopy(item, key, depth + 1, copies));
+  }
+  return structure;
+}
+
+/**
+ * `value` with every string in it scrubbed ({@link scrubSecrets}), through arrays, plain objects, maps and sets, their
+ * keys included; a string under a secret-like key is judged as the keyed rule judges an assignment
+ * (`{ "apiKey": "..." }`). Returns `value` itself when nothing changes, else a copy that keeps its cycles and shared
+ * parts; other objects (dates, buffers, class instances) are kept as they are. A structure nested deeper than
+ * {@link MAX_DEPTH} is replaced.
  */
 export function scrubValue<T>(value: T): T {
   return changes(value, undefined, 0, new Set()) ? scrubbedCopy(value, undefined, 0, new Map()) as T : value;

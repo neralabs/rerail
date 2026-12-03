@@ -1,0 +1,119 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { listedPackCatalog, sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
+import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
+import { loadCheckoutRuleSet } from "../../../../src/engine/catalog/rule-configuration.js";
+import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { removeFolderSync } from "../../../support/platform/remove-folder.js";
+import { setUpTestRepository } from "../../../support/repository-rules.js";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) removeFolderSync(root);
+});
+
+function folder(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-checkout-packs-")));
+  roots.push(root);
+  return root;
+}
+
+/** A rule that flags `code` in Python files. */
+const needle = (id: string, code: string): unknown => ({
+  format: "rerail.policy/v1", id, revision: 1, mode: "steer", description: `Keep ${code} out of Python files.`,
+  scope: { include: ["**/*.py"], exclude: [] },
+  clauses: [{ id: "needle", violation: { code, anchor: "witness.span", message: `No ${code}` }, forbid: { regex: { pattern: code, source: "file.content" } } }],
+});
+
+function writeRules(directory: string, rules: Record<string, string>): void {
+  mkdirSync(directory, { recursive: true });
+  for (const [rule, code] of Object.entries(rules)) writeFileSync(join(directory, `${rule}.json`), JSON.stringify(needle(rule, code)));
+}
+
+function writePacksFile(root: string, packs: unknown): void {
+  mkdirSync(join(root, ".rerail"), { recursive: true });
+  writeFileSync(join(root, ".rerail", "packs.json"), JSON.stringify({ schema: "rerail.packs/1", packs }));
+}
+
+/**
+ * A checkout whose top level lists `design/.rerail` (rules in `rules/`) for `design` only; `ignored/.rerail` holds
+ * rules no file lists, and its own `packs.json` lists `design/.rerail` too.
+ */
+function checkout(): string {
+  const root = folder();
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  writeRules(join(root, "design", ".rerail", "rules"), { "design-rule": "DESIGN" });
+  writeRules(join(root, "ignored", ".rerail", "rules"), { "ignored-rule": "IGNORED" });
+  writePacksFile(join(root, "ignored"), [{ path: "design/.rerail" }]);
+  writePacksFile(root, [{ path: "design/.rerail", folders: ["design"] }]);
+  return root;
+}
+
+describe("the packs a checkout's .rerail/packs.json keeps in the repository, in its sessions", () => {
+  it("adds each listed folder as a pack attached at its folders, and nothing from a .rerail no top-level file lists", () => {
+    const root = checkout();
+    const catalog = sessionRuleCatalog(loadRuleCatalog(), root);
+    const pack = catalog.packs.get("design-rerail");
+    expect(pack).toMatchObject({ name: "design/.rerail", publisher: "folder", localSource: { kind: "folder", path: join(root, "design", ".rerail") }, checkoutFolders: ["design"] });
+    expect(catalog.packOf.get("design-rule")).toBe("design-rerail");
+    expect(catalog.documents.has("ignored-rule")).toBe(false);
+  });
+
+  it("is the same catalog until the file or a listed folder's rules change, and reads an edit at the next read", () => {
+    const root = checkout();
+    const installed = loadRuleCatalog();
+    const first = listedPackCatalog(installed, root);
+    expect(listedPackCatalog(installed, root)).toBe(first);
+    writeRules(join(root, "design", ".rerail", "rules"), { "design-extra": "EXTRA" });
+    const edited = listedPackCatalog(installed, root);
+    expect(edited).not.toBe(first);
+    expect(edited.packs.get("design-rerail")!.rules.map(rule => rule.id).sort()).toEqual(["design-extra", "design-rule"]);
+    writePacksFile(root, []);
+    expect(listedPackCatalog(installed, root).packs.has("design-rerail")).toBe(false);
+  });
+
+  it("leaves the packs out, saying why, for a file that does not parse or a listed folder that is not there", () => {
+    const root = checkout();
+    writePacksFile(root, [{ path: "design/.rerail" }, { path: "gone" }]);
+    const catalog = listedPackCatalog(loadRuleCatalog(), root);
+    expect(catalog.packs.has("design-rerail")).toBe(true);
+    expect(catalog.skipped.map(entry => entry.reason)).toContain(".rerail/packs.json lists gone, which is not in the repository");
+    writeFileSync(join(root, ".rerail", "packs.json"), "{");
+    const broken = listedPackCatalog(loadRuleCatalog(), root);
+    expect(broken.packs.has("design-rerail")).toBe(false);
+    expect(broken.skipped.at(-1)!.reason).toMatch(/^\.rerail\/packs\.json is not valid JSON/u);
+  });
+
+  it("reads a listed folder that holds its rules itself without its packs.json, package.json or own .rerail", () => {
+    const root = checkout();
+    const shared = join(root, "shared");
+    writeRules(shared, { "shared-rule": "SHARED" });
+    writePacksFile(shared, [{ path: "design/.rerail" }]);
+    writeFileSync(join(shared, "packs.json"), JSON.stringify({ schema: "rerail.packs/1", packs: [] }));
+    writeFileSync(join(shared, "package.json"), JSON.stringify({ name: "shared", version: "1.0.0" }));
+    writePacksFile(root, [{ path: "shared" }]);
+    const catalog = listedPackCatalog(loadRuleCatalog(), root);
+    expect(catalog.packs.get("shared")!.rules.map(rule => rule.id)).toEqual(["shared-rule"]);
+    expect(catalog.skipped.filter(entry => entry.path.startsWith(shared))).toEqual([]);
+  });
+
+  it("runs a listed folder's rules in its folders only, as they are set", () => {
+    const root = checkout();
+    const databasePath = join(folder(), "rerail.sqlite");
+    setUpTestRepository(root, {}, databasePath);
+    const catalogs = new CheckoutCatalogs(databasePath);
+    try {
+      catalogs.refresh(root);
+      const catalog = sessionRuleCatalog(loadRuleCatalog(), root);
+      const rules = (path: string) => loadCheckoutRuleSet(catalogs.database, catalog, catalogs.checkout(root)!, { started: true, setUp: true, startedBy: "repository" }, [])
+        .rulesFor(path).filter(rule => rule.source.packId === "design-rerail").map(rule => [rule.document.rule.id, rule.attachmentFolder, rule.mode]);
+      expect(rules("design/a.py")).toEqual([["design-rule", "design", "steer"]]);
+      expect(rules("web/a.py")).toEqual([]);
+    } finally {
+      catalogs.close();
+    }
+  });
+});

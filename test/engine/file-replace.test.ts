@@ -1,10 +1,11 @@
-import { existsSync, readdirSync, readFileSync, renameSync, type RmOptions } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
+// node:fs is spied on, as itself, so a case can see replaceFileSync sync its new file.
+import { existsSync, fsyncSync, readdirSync, readFileSync, renameSync, type RmOptions } from "node:fs";
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FOLDER_REMOVAL_RETRIES,
   removeScratch,
@@ -16,8 +17,11 @@ import {
 } from "../../src/engine/file-replace.js";
 import { REMOVAL_RETRIES, removeFolder } from "../support/platform/remove-folder.js";
 
+vi.mock("node:fs", { spy: true });
+
 const roots: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
 });
 
@@ -170,6 +174,46 @@ describe("replaceFile", () => {
   });
 });
 
+describe("replacing a file after a crash", () => {
+  // Without the sync, a power cut or system crash just after the rename can leave the file empty or cut short.
+  it("syncs the new file before replaceFile renames it over the old one", async () => {
+    const root = await scratch();
+    const target = join(root, "daemon.json");
+    // FileHandle is not exported: its prototype is that of any open handle.
+    const probe = await open(join(root, "probe"), "w");
+    const sync = vi.spyOn(Object.getPrototypeOf(probe) as { sync: () => Promise<void> }, "sync");
+    await probe.close();
+    await rm(join(root, "probe"));
+    const steps: string[] = [];
+    sync.mockImplementation(async () => {
+      steps.push("sync");
+    });
+    await replaceFile(target, "{\"port\":1}\n", { mode: 0o600, rename: async (from, to) => {
+      steps.push("rename");
+      await fsRename(from, to);
+    } });
+
+    expect(steps).toEqual(["sync", "rename"]);
+    expect(await readFile(target, "utf8")).toBe("{\"port\":1}\n");
+  });
+
+  it("syncs the new file before replaceFileSync renames it over the old one", async () => {
+    const root = await scratch();
+    const target = join(root, "remote.json");
+    const steps: string[] = [];
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      steps.push("sync");
+    });
+    replaceFileSync(target, "{\"remotes\":[]}\n", { mode: 0o600, rename: (from, to) => {
+      steps.push("rename");
+      renameSync(from, to);
+    } });
+
+    expect(steps).toEqual(["sync", "rename"]);
+    expect(readFileSync(target, "utf8")).toBe("{\"remotes\":[]}\n");
+  });
+});
+
 describe("replaceFileSync", () => {
   it("makes the text the whole file, removes its file when the rename fails, and says a program held the file", async () => {
     const root = await scratch();
@@ -205,11 +249,33 @@ function heldRemoval(failures: number, code = "EBUSY", held = join("versions", "
   return { tries, rm };
 }
 
-/** A wait that returns at once, recording how long it was asked to wait. */
+/**
+ * A wait that returns at once, recording how long it was asked to wait. Only for a removal that a successful try ends:
+ * it has no bound, so a removal refused at every try that never gave up would ask it for waits without end
+ * ({@link promisedWaits} bounds them).
+ */
 function recordedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void> } {
   const waits: number[] = [];
   return { waits, sleep: async (ms) => {
     waits.push(ms);
+  } };
+}
+
+/** The waits a removal makes before it gives up: 100 ms, then each 100 ms longer than the last, 5.5 s in all. */
+const PROMISED_WAITS = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1_000];
+
+/**
+ * A wait that returns at once, recording each wait it is asked for, and refuses one past {@link PROMISED_WAITS}. A wait
+ * that takes no time leaves only the removal's own count to end a removal refused at every try: one that never gave up
+ * would ask for waits without end, each in a microtask, so no timer of the case, its timeout included, could end it,
+ * and the case would hold its worker rather than fail. The refused wait is recorded too, so a caller that drops the
+ * error (`removeScratch`) still shows it in `waits`.
+ */
+function promisedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void> } {
+  const waits: number[] = [];
+  return { waits, sleep: async (ms) => {
+    waits.push(ms);
+    if (waits.length > PROMISED_WAITS.length) throw new Error(`asked for a wait of ${ms} ms after the ${PROMISED_WAITS.length} a removal makes`);
   } };
 }
 
@@ -228,28 +294,28 @@ describe("removeWithRetry", () => {
   it("gives up after its 10 retries and 5.5 s of waits, naming the file another program held open", async () => {
     const held = join("versions", "0.2.0", "nested", "held.sqlite");
     const removal = heldRemoval(Infinity, "EBUSY", held);
-    const { waits, sleep } = recordedWaits();
+    const { waits, sleep } = promisedWaits();
     await expect(removeWithRetry("versions", { platform: "win32", rm: removal.rm, sleep })).rejects.toMatchObject({
       code: "EBUSY",
       message: `EBUSY: Windows refused for 5.5 s to remove versions, as another program held ${held} open`,
       cause: expect.objectContaining({ code: "EBUSY", path: held }),
     });
     expect(removal.tries).toEqual(Array.from({ length: FOLDER_REMOVAL_RETRIES.maxRetries + 1 }, () => ONE_TRY));
-    expect(waits).toEqual([100, 200, 300, 400, 500, 600, 700, 800, 900, 1_000]);
+    expect(waits).toEqual(PROMISED_WAITS);
     const unnamed = async (): Promise<void> => {
       throw Object.assign(new Error("EPERM: operation not permitted, rmdir"), { code: "EPERM" });
     };
-    await expect(removeWithRetry("versions", { platform: "win32", rm: unnamed, sleep }))
+    await expect(removeWithRetry("versions", { platform: "win32", rm: unnamed, sleep: promisedWaits().sleep }))
       .rejects.toThrow("EPERM: Windows refused for 5.5 s to remove versions, as another program held it, or a file in it, open");
   });
 
   it("retries elsewhere as rm did, the last refusal standing, and fails at once on an error no wait clears", async () => {
     const posix = heldRemoval(Infinity, "ENOTEMPTY");
-    await expect(removeWithRetry("versions", { platform: "linux", rm: posix.rm, sleep: recordedWaits().sleep }))
+    await expect(removeWithRetry("versions", { platform: "linux", rm: posix.rm, sleep: promisedWaits().sleep }))
       .rejects.toMatchObject({ code: "ENOTEMPTY", message: expect.stringContaining("resource busy or locked") });
     expect(posix.tries).toHaveLength(FOLDER_REMOVAL_RETRIES.maxRetries + 1);
     const denied = heldRemoval(Infinity, "EACCES");
-    await expect(removeWithRetry("versions", { platform: "win32", rm: denied.rm, sleep: recordedWaits().sleep }))
+    await expect(removeWithRetry("versions", { platform: "win32", rm: denied.rm, sleep: promisedWaits().sleep }))
       .rejects.toMatchObject({ code: "EACCES", message: expect.stringContaining("resource busy or locked") });
     expect(denied.tries).toHaveLength(1);
   });
@@ -265,21 +331,18 @@ describe("removeWithRetry", () => {
       return { folder, held, database };
     }
 
-    it("gives up within 6.5 s, the 5.5 s of waits and a second for the tries, naming the file", async () => {
+    it("gives up after its 10 retries and 5.5 s of waits, every try refused by the held file, naming it", async () => {
       const { folder, held, database } = await heldFolder();
-      const limit = 6_500;
-      const started = Date.now();
+      // Each try is the real rm against the real held file; each wait comes after a refused try and is recorded, not
+      // waited, so the count of waits decides the case and no clock does.
+      const { waits, sleep } = promisedWaits();
       try {
-        const outcome = await Promise.race([
-          removeWithRetry(folder).then(() => "removed", (error: unknown) => error),
-          delay(limit, `still trying after ${limit} ms`),
-        ]);
-        expect(outcome).toBeInstanceOf(Error);
-        expect(String(outcome)).toContain(`another program held ${held} open`);
+        await expect(removeWithRetry(folder, { sleep }))
+          .rejects.toThrow(`Windows refused for 5.5 s to remove ${folder}, as another program held ${held} open`);
       } finally {
         database.close();
       }
-      expect(Date.now() - started).toBeGreaterThanOrEqual(5_500);
+      expect(waits).toEqual(PROMISED_WAITS);
     });
 
     it("removes the folder once the file is let go of a second later", async () => {
@@ -298,8 +361,10 @@ describe("removeWithRetry", () => {
 describe("removeScratch", () => {
   it("never fails the work that used the folder", async () => {
     const removal = heldRemoval(Infinity);
-    await expect(removeScratch(join(tmpdir(), "rerail-missing"), { rm: removal.rm, sleep: recordedWaits().sleep })).resolves.toBeUndefined();
+    const { waits, sleep } = promisedWaits();
+    await expect(removeScratch(join(tmpdir(), "rerail-missing"), { rm: removal.rm, sleep })).resolves.toBeUndefined();
     expect(removal.tries).toHaveLength(FOLDER_REMOVAL_RETRIES.maxRetries + 1);
+    expect(waits).toEqual(PROMISED_WAITS);
   });
 });
 

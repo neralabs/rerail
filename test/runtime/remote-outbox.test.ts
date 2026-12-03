@@ -522,6 +522,27 @@ describe("remote sink outbox", () => {
     expect(records.find(item => item.type === "violation" && item.auditId === owned)).toMatchObject({ sessionId: null, logged: true });
   });
 
+  it("sends an audit's attribution, log reason and claimants, and sends again an audit the upgrade marked unattributed, its violations with it", async () => {
+    const { sessionId, auditId: sessions } = seed();
+    const owned = seedRepositoryAudit(sessionId);
+    addRemote({ url: sink.url, token: "test-token", content: true }, home);
+    await outbox().sync({ force: true });
+    const first = sink.requests[0]!.records;
+    expect(first.find(item => item.type === "audit" && item.id === owned)).toMatchObject({ attribution: null, logReason: null, claimants: [] });
+    // A violation from before attribution carries none, so the update that added it resends none of them.
+    expect(first.find(item => item.type === "violation" && item.auditId === owned)).not.toHaveProperty("attribution");
+
+    // As the upgrade marks an ongoing audit no session owns.
+    const database = new Database(databasePath());
+    database.prepare("UPDATE audits SET attribution = 'unattributed', log_reason = 'unattributed' WHERE audit_id = ?").run(owned);
+    database.close();
+    await outbox().sync({ force: true });
+    const again = sink.requests[1]!.records;
+    expect(again.filter(item => item.type === "audit").map(item => [item.id, item.attribution, item.logReason])).toEqual([[owned, "unattributed", "unattributed"]]);
+    expect(again.find(item => item.type === "violation" && item.auditId === owned)).toMatchObject({ sessionId: null, attribution: "unattributed" });
+    expect(again.some(item => item.id === sessions)).toBe(false);
+  });
+
   it("holds back an audit the repository owns while that repository is excluded", async () => {
     const { sessionId } = seed();
     const owned = seedRepositoryAudit(sessionId);

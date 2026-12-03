@@ -9,6 +9,7 @@ import { RerailRuntime } from "../../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-runtime-checkout-owners-");
 
@@ -69,7 +70,8 @@ async function openedSession(root: string, main: string, databasePath: string): 
 /** Writes `text` to `path` in a Write tool call of `sessionId`; the lines of the steers its result brings that name a file. */
 async function write(runtime: RerailRuntime, sessionId: string, path: string, text: string): Promise<string[]> {
   const toolCallId = `write-${path}`;
-  await runtime.ingest({ kind: "call", eventId: `call-${path}`, sessionId, toolCallId, toolName: "Write", input: { file_path: path, content: text } });
+  const input = { file_path: path, content: text };
+  await runtime.ingest({ kind: "call", eventId: `call-${path}`, sessionId, toolCallId, toolName: "Write", input, effect: effectOf("Write", input) });
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, text);
   const deliveries = await runtime.ingest({ kind: "result", eventId: `result-${path}`, sessionId, toolCallId, toolName: "Write", output: "ok" });
@@ -79,7 +81,10 @@ async function write(runtime: RerailRuntime, sessionId: string, path: string, te
 /** Writes `text` to `path` from a shell command of `sessionId`, which the session's walk finds at the command's result. */
 async function shellWrite(runtime: RerailRuntime, sessionId: string, path: string, text: string): Promise<string[]> {
   const toolCallId = `shell-${path}`;
-  await runtime.ingest({ kind: "call", eventId: `call-${toolCallId}`, sessionId, toolCallId, toolName: "Bash", input: { command: "./write.sh" } });
+  await runtime.ingest({
+    kind: "call", eventId: `call-${toolCallId}`, sessionId, toolCallId, toolName: "Bash", input: { command: "./write.sh" },
+    effect: { kind: "command", command: "./write.sh", shell: "posix", background: false },
+  });
   await writeFile(path, text);
   const deliveries = await runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, sessionId, toolCallId, toolName: "Bash", output: "" });
   return deliveries.flatMap(delivery => delivery.content.split("\n").filter(line => line.includes("No print")));
@@ -111,8 +116,10 @@ describe("a runtime's checkout lookups", () => {
       // The walk of the other worktrees runs behind the session folder's own walk, and is waited for whole, so no lookup
       // of its lands after the session closes. A walk looks up only each worktree's top (a folder whose listing names no
       // `.git` takes its parent's checkout), so a write in the deepest folder of each checkout looks up the folders on
-      // its way up.
+      // its way up. The session works in each worktree first: its first call there records the worktree, and each
+      // checkout recorded drops every answer kept, so the deep writes after are what is kept.
       await instanceOf(opens.mock.contexts, CodeRuleBridge).settleWorktreeWalk();
+      for (const worktree of worktrees) await write(runtime, session.sessionId, join(worktree, "z.py"), "z = 1\n");
       for (const checkout of [main, ...worktrees]) await write(runtime, session.sessionId, join(checkout, ...FOLDERS.at(-1)!, "y.py"), "y = 1\n");
       expect(owners.cachedFolders()).toBeGreaterThanOrEqual(checkouts * FOLDERS.length);
 

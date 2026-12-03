@@ -1,1 +1,0 @@
-`rerail scan` without `--session` reports every violation as logged (`mode: "log"`), whatever its rule is set to: the scan, not a coding agent's tool call, triggered the check, so nothing it finds is a steer. Each rule's set mode stays in the report's `rules`.

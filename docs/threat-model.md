@@ -523,8 +523,10 @@ The first request is the `/healthz` probe in `probeDaemon` (`src/runtime/daemon-
 the same capability across restarts.
 
 **Mitigated.** Before any probe, `lookupDaemon`, the MCP bridge's `DaemonLocator` and the session presentation check the
-recorded daemon with `recordedDaemonAlive`. A pid owned by another OS user (`EPERM`) cannot be this user's daemon: the
-state is stale and no capability is sent. On Windows the state's engine pipe must also exist, since a live daemon always
+recorded daemon with `recordedDaemonAlive`. On macOS and Linux a pid this user may not signal (`EPERM`) is another OS
+user's process, or this user's daemon seen from a sandbox that denies signals (macOS Seatbelt): it counts as the daemon
+only once its engine proves the capability as below, and otherwise the state is stale and no capability is sent. On
+Windows the state's engine pipe must also exist, since a live daemon always
 holds it, and the engine on that pipe must answer a random challenge with an HMAC keyed by the capability
 (`engineCapabilityProof` in `src/runtime/daemon/engine-proof.ts`), which never shows it the capability. That holds for a pid
 this user may signal as for one it may not (this user's elevated daemon), so on Windows a reused pid of the person's
@@ -701,8 +703,8 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
-held steers (`<host>-pending/*.json`), stored findings and audit errors, and Rerail's `daemon.log` lines. Rule matching
-and steers use the original text in memory. It redacts:
+held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, the reasons `rerail feedback`
+keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, private keys, JWTs, URL passwords, `Authorization` credentials. Patterns start at a token boundary and

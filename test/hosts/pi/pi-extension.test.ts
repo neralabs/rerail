@@ -88,6 +88,8 @@ const shutdowns: Array<() => Promise<unknown>> = [];
  * or replaces a daemon only then. Checkout builds keep the suite's `RERAIL_AUTOSTART=0`, so nothing else here starts one.
  */
 const autostartBefore = process.env.RERAIL_AUTOSTART;
+/** The session lineage the suite's process inherited, which each attached Pi session overwrites with its own. */
+const lineageBefore = process.env.RERAIL_SESSION_ID;
 function routeThroughDaemon(): void {
   daemonRoute.main = true;
   vi.stubEnv("RERAIL_AUTOSTART", "1");
@@ -102,6 +104,8 @@ afterEach(async () => {
   vi.useRealTimers();
   if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
   else process.env.RERAIL_HOME = originalRerailHome;
+  if (lineageBefore === undefined) delete process.env.RERAIL_SESSION_ID;
+  else process.env.RERAIL_SESSION_ID = lineageBefore;
   for (const path of temporaryDirectories.splice(0)) removeFolderSync(path);
 });
 
@@ -584,6 +588,43 @@ describe("Pi conversation-rules extension", () => {
     await expect(Promise.resolve(input({ type: "input", text: "still active" }, harness.context))).rejects.toThrow(
       "before session_start",
     );
+  });
+  it("names the session whose pi started this one, and passes its own on to the pi processes it starts", async () => {
+    process.env.RERAIL_SESSION_ID = "orchestrator";
+    const ingest = vi.spyOn(RerailRuntime.prototype, "ingest");
+    try {
+      const harness = createHarness();
+      await install(harness);
+      const started = () => ingest.mock.calls.map(([event]) => event).filter(event => event.kind === "session-start").at(-1);
+      expect(started()).toMatchObject({
+        session: { host: "pi", sessionId: "pi-test-session", cwd: harness.context.cwd, dispatchedBy: { sessionId: "orchestrator" } },
+      });
+      expect(process.env.RERAIL_SESSION_ID).toBe("pi-test-session");
+      // A later session of the same pi was started by what started the process, not by the session before it.
+      const next = { ...harness.context, sessionManager: { ...harness.context.sessionManager, getSessionId: () => "pi-next-session" } } as ExtensionContext;
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "new" }, next);
+      expect(started()).toMatchObject({ session: { sessionId: "pi-next-session", dispatchedBy: { sessionId: "orchestrator" } } });
+      expect(process.env.RERAIL_SESSION_ID).toBe("pi-next-session");
+    } finally {
+      ingest.mockRestore();
+    }
+  });
+  it("says what each tool call does, a relative path read from the session's folder", async () => {
+    const ingest = vi.spyOn(RerailRuntime.prototype, "ingest");
+    try {
+      const harness = createHarness();
+      await install(harness);
+      await harness.handlers.get("tool_call")!({ type: "tool_call", toolCallId: "call-1", toolName: "write", input: { path: "a.ts", content: "x" } }, harness.context);
+      await harness.handlers.get("tool_call")!({ type: "tool_call", toolCallId: "call-2", toolName: "rerail_fix", input: {} }, harness.context);
+      const calls = ingest.mock.calls.map(([event]) => event).filter(event => event.kind === "call");
+      expect(calls).toEqual([
+        expect.objectContaining({ toolCallId: "call-1", effect: { kind: "edit", files: [join(harness.context.cwd, "a.ts")] } }),
+        expect.objectContaining({ toolCallId: "call-2", effect: { kind: "other" } }),
+      ]);
+      expect(calls[0]).not.toHaveProperty("cwd");
+    } finally {
+      ingest.mockRestore();
+    }
   });
   it("never fails a tool call or result when the session could not attach, since Pi would block the tool", async () => {
     const harness = createHarness();

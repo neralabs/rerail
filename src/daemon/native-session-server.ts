@@ -106,10 +106,12 @@ const initializeInputSchema = objectSchema.extend({
   maxInputTokens: z.number().int().positive().optional(),
   maxRules: z.number().int().positive().optional(),
   rebuild: z.boolean().optional(),
+  /** The agent that started the session (`AdapterSession.dispatchedBy`), as the host's extension learnt it. */
+  dispatchedBy: z.object({ sessionId: z.string().min(1), agentId: z.string().min(1).optional() }).strict().optional(),
 });
 type InitializeOptions = {
   cwd?: string; modelPath?: string; databasePath?: string; storageRoot?: string;
-  maxInputTokens?: number; maxRules?: number; rebuild?: boolean;
+  maxInputTokens?: number; maxRules?: number; rebuild?: boolean; dispatchedBy?: { sessionId: string; agentId?: string };
 };
 
 
@@ -421,7 +423,8 @@ export class NativeSessionServer {
     existing: NativeSession | undefined,
   ): Promise<NativeSessionResponse> {
     const { modelPath, databasePath, storageRoot } = this.#sessionPaths(options, cwd);
-    const session: AdapterSession = { host: input.host as RerailHost, sessionId: input.sessionId, cwd };
+    const { dispatchedBy } = options;
+    const session: AdapterSession = { host: input.host as RerailHost, sessionId: input.sessionId, cwd, ...(dispatchedBy === undefined ? {} : { dispatchedBy }) };
     const registry = conversationRuleRegistry(modelPath, options);
     const ruleSync = new LiveConversationRules(openCheckoutConversationRules(databasePath, cwd), registry);
     let runtime: RerailRuntime | undefined;

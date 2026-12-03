@@ -763,6 +763,19 @@ describe("rerail packs list", () => {
     expect(text).toContain("  left out: @aaa/rerail-pack-valid@1.0.0: pack id valid is taken by @neralabs/rerail-pack-valid");
   });
 
+  it("names each pack left out by a list of installed packs that is no JSON with a fixed reason, never the list's characters", async () => {
+    const home = temporaryHome();
+    installPackDirectory(fixturesPath("packs", "valid"), "valid", home);
+    const record = join(home, "packs", "package.json");
+    // The quote that opens the pack's spec damaged: the parser's message would quote the folder it came from.
+    writeFileSync(record, '{"dependencies":{"@neralabs/rerail-pack-valid":#file:../../work/valid"}}');
+
+    const text = await packsOutput(["list"], linkingPackStore(home, {}));
+
+    expect(text).toMatch(new RegExp(`^ {2}left out: @neralabs/rerail-pack-valid@0\\.1\\.0: ${literal(record)} cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; `, "mu"));
+    expect(text).not.toContain("file:../");
+  });
+
   it("leaves a rule this Rerail no longer runs out of what starts on, and names it with what runs it again", async () => {
     const home = temporaryHome();
     installPackDirectory(withOlderTokenRule(fixturesPath("packs", "valid"), join(home, "copy"), "pass-statement"), "valid", home);

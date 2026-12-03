@@ -527,12 +527,12 @@ kernel void gather_packed(device const uint* w [[buffer(0)]], device atomic_uint
     let cpun = cpu(None);
     let gbs = |bytes: usize, ms: f64| bytes as f64 / ms / 1e6;
     println!("GPU, 64M values under 2^18 (best of 6, warm, buffers kept):");
-    println!("  scan   plain  {:>8} MB {:>7.2} ms  {:>6.1} GB/s", plain.len() * 4 >> 20, sp, gbs(plain.len() * 4, sp));
-    println!("  scan   packed {:>8} MB {:>7.2} ms  {:>6.1} GB/s of packed bytes ({} bits)", e.data.len() * 8 >> 20, sk, gbs(e.data.len() * 8, sk), e.bits);
-    println!("  scan   grouped{:>8} MB {:>7.2} ms  {:>6.1} GB/s of packed bytes (bits compiled in, 32 a thread)", inter.len() * 4 >> 20, sg, gbs(inter.len() * 4, sg));
+    println!("  scan   plain  {:>8} MB {:>7.2} ms  {:>6.1} GB/s", (plain.len() * 4) >> 20, sp, gbs(plain.len() * 4, sp));
+    println!("  scan   packed {:>8} MB {:>7.2} ms  {:>6.1} GB/s of packed bytes ({} bits)", (e.data.len() * 8) >> 20, sk, gbs(e.data.len() * 8, sk), e.bits);
+    println!("  scan   grouped{:>8} MB {:>7.2} ms  {:>6.1} GB/s of packed bytes (bits compiled in, 32 a thread)", (inter.len() * 4) >> 20, sg, gbs(inter.len() * 4, sg));
     println!("  gather plain  16M reads {:>7.2} ms", gp);
     println!("  gather packed 16M reads {:>7.2} ms", gk);
-    println!("packing 64M values ({} MB in, {} MB out, {} bits):", plain.len() * 4 >> 20, seq.len() * 4 >> 20, pbits);
+    println!("packing 64M values ({} MB in, {} MB out, {} bits):", (plain.len() * 4) >> 20, (seq.len() * 4) >> 20, pbits);
     println!("  GPU min/max                  {:>7.2} ms", t_mm);
     println!("  GPU pack, CPU layout         {:>7.2} ms  {:>6.1} GB/s read+written", t_seq, gbs(plain.len() * 4 + seq.len() * 4, t_seq));
     println!("  GPU pack, interleaved        {:>7.2} ms  {:>6.1} GB/s", t_inter, gbs(plain.len() * 4 + seq.len() * 4, t_inter));

@@ -1,0 +1,1 @@
+The dashboard's History by session shows a `rerail feedback` note on the last steer of its rule that reached the agent before the note. A later check of the same rule that was still running then, or finished after that steer reached the agent, no longer takes the note.
