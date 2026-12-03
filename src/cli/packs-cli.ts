@@ -522,6 +522,13 @@ function unknownLine(cwd: string, ids?: readonly string[]): string {
 }
 
 /**
+ * Why `rerail packs add` added the packs to no repository on a machine where Rerail keeps no database, as on a CI
+ * machine that installs packs for `rerail scan --pack`: running it again anywhere changes nothing.
+ */
+const NO_DATABASE_LINE = "Only installed: Rerail is not set up on this machine, so the pack is added to no repository. "
+  + "`rerail start` in a repository sets Rerail up there; `rerail packs add` there then adds the pack.";
+
+/**
  * Why `rerail packs add` added packs `ids` to no repository: Git repository `root` holds their `folders`, and Rerail
  * does not know it.
  */
@@ -572,7 +579,7 @@ function placementLines(placement: Placement, { args, home, cwd, others }: { arg
 function addToCheckout(packs: readonly NamedPack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string } {
   if (packs.length === 0) return { lines: [] };
   const databasePath = join(home, RERAIL_DATABASE_FILE);
-  if (!existsSync(databasePath)) return { lines: [unknownLine(cwd)] };
+  if (!existsSync(databasePath)) return { lines: [NO_DATABASE_LINE] };
   let placements: Placement[];
   try {
     placements = addInDatabase(databasePath, packs, cwd, session);

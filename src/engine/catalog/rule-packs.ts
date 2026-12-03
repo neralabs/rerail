@@ -280,6 +280,13 @@ export const rulePackPackageSchema = z.looseObject({
 });
 export type RulePackPackage = z.infer<typeof rulePackPackageSchema>;
 
+/**
+ * `raw` checked as a pack's `package.json` (`rulePackPackageSchema`), core's and the pack validation's one reading: a
+ * field left out is named as missing, not as zod's "expected string, received undefined".
+ */
+export const parseRulePackPackage = (raw: unknown) =>
+  rulePackPackageSchema.safeParse(raw, { error: issue => (issue.input === undefined ? "is missing" : undefined) });
+
 export interface RuleExample {
   readonly path?: string | undefined;
   readonly text: string;
@@ -385,8 +392,7 @@ function readPackageJson(directory: string, id: string): RulePackPackage | undef
     if (id !== basename(directory)) throw new Error(`Rule pack ${id} must be stored in packs/${id}/, not ${basename(directory)}/`);
     return undefined;
   }
-  // A field left out is named as missing, not as zod's "expected string, received undefined".
-  const parsed = rulePackPackageSchema.safeParse(readJsonDocument(path), { error: issue => issue.input === undefined ? "is missing" : undefined });
+  const parsed = parseRulePackPackage(readJsonDocument(path));
   if (!parsed.success) throw new Error(`Rule pack ${id}: package.json ${parsed.error.issues[0]?.path.join(".") ?? ""} ${parsed.error.issues[0]?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
   if (packIdOfPackage(parsed.data.name) !== id) throw new Error(`Rule pack ${id} must be the package rerail-pack-${id} or @<scope>/rerail-pack-${id}, not ${parsed.data.name}`);
   return parsed.data;

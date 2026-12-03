@@ -17,6 +17,7 @@ import {
   loadNativeBinding,
   type NativeCompiledCodeRuleDsl,
   listedDocumentPaths,
+  parseRulePackPackage,
   rulePackFileSchema,
   rulePackPackageName,
   rulePackPackageSchema,
@@ -1311,7 +1312,7 @@ function readPackageManifest(validation: Validation): PackPackage | undefined {
   const named = dependencies.success ? Object.keys(dependencies.data.dependencies ?? {}) : [];
   if (named.length > 0) fail("package", `package.json: has dependencies (${named.join(", ")}); a pack has none`);
   if (raw === undefined) return undefined;
-  const parsed = rulePackPackageSchema.safeParse(raw);
+  const parsed = parseRulePackPackage(raw);
   if (parsed.success) return parsed.data;
   fail("package", `package.json: ${z.prettifyError(parsed.error)}`);
   return undefined;

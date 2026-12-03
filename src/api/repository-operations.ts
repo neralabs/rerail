@@ -728,9 +728,11 @@ export const repositoryOperations: readonly Operation[] = [
       const target = resolveTarget(stores, input, caller, true);
       const add = (input.add ?? []).map(entry => ({ ...entry, folder: folderOf(entry.folder ?? "") }));
       const remove = (input.remove ?? []).map(entry => ({ ...entry, folder: folderOf(entry.folder ?? "") }));
-      // A coding agent adds packs to the repository it works in, set up or not, as `rerail packs add` does
-      // (resolveTarget refuses it any other); removing, settings and rules stay a person's once it is set up.
-      const packsOnly = add.length > 0 && add.every(entry => entry.sourceKind === "pack") && remove.length === 0 && (input.settings ?? []).length === 0;
+      // A coding agent adds packs to the repository it works in, set up or not, as `rerail packs add` does. Only that
+      // one: resolveTarget also lets it reach a checkout nested in its own, which may be another repository's clone or
+      // submodule, set up there. Removing, settings and rules stay a person's once it is set up.
+      const ownRepository = callerRepositoryKey(stores, caller) === target.repository.repositoryKey;
+      const packsOnly = ownRepository && add.length > 0 && add.every(entry => entry.sourceKind === "pack") && remove.length === 0 && (input.settings ?? []).length === 0;
       guardAgent(stores, caller, target, packsOnly);
       const db = stores.database();
       const repositoryKey = target.repository.repositoryKey;

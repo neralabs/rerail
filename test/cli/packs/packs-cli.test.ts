@@ -471,16 +471,17 @@ describe("rerail packs add in a checkout", () => {
     expect(text).toContain(`Not added to ${basename(checkout)}: a coding agent adds a pack only to the repository it runs in`);
   });
 
-  it("only installs outside a checkout Rerail knows, and says where the pack is added", async () => {
+  it("only installs on a machine where Rerail keeps no database, even in a Git repository, and says so", async () => {
     const home = temporaryHome();
     const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-elsewhere-")));
     homes.push(elsewhere);
+    execFileSync("git", ["init", "-q"], { cwd: elsewhere });
     const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
 
     const text = await addIn(elsewhere, ["valid@0.1.0"], store);
 
     expect(store.installs).toEqual([["@neralabs/rerail-pack-valid@0.1.0"]]);
-    expect(text).toContain(`Not added to a repository: Rerail does not know ${elsewhere}.`);
+    expect(text).toContain("Only installed: Rerail is not set up on this machine, so the pack is added to no repository.");
     // No database is made for it, as on a CI machine that installs packs for `rerail scan --pack`.
     expect(existsSync(join(home, "rerail.sqlite"))).toBe(false);
   });
