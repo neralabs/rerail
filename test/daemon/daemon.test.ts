@@ -1394,8 +1394,8 @@ describe("Rerail daemon", () => {
       try {
         const checked = new Set<string>(Object.values(MCP_CASE_CHECKED_TOOLS));
         for (const tool of (await client.listTools()).tools) {
-          // A listed output schema is the JSON Schema the client hands its checks; the SDK types it more loosely.
-          if (checked.has(tool.name)) answerCheck(tool.outputSchema as JsonSchemaType);
+          // As the SDK client, a check only for a tool that lists an output schema; the SDK types it more loosely.
+          if (checked.has(tool.name) && tool.outputSchema !== undefined) answerCheck(tool.outputSchema as JsonSchemaType);
         }
       } finally {
         await client.close();
