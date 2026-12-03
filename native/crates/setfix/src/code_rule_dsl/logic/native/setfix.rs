@@ -4302,6 +4302,10 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
         if let Body::Join(j) = &p.body { for m in j.multi.iter() { rels[m.rel].want_planning(&m.cols); } }
         if let Some(j) = &p.whole { for m in j.multi.iter() { rels[m.rel].want_planning(&m.cols); } }
     }
+    // Its later readers' keys, from their plans in the run's earlier chunks (`ReadKeys`): a relation holding no row yet
+    // writes an order for each (the design "Planned Row Orders", step 4, pass 2: the producer writes the extra order
+    // while its rows are in hand), so its readers find it among its kept orders and build none at their open.
+    written_for_readers(&mut rels);
     // The maintain mode's joins probe the component's relations too (decision 0364): a recheck by its head's
     // values, a level's readers by the row gone. Without their orders, each probe read every row (t43, step 1).
     let mode_joins = maint.removes.iter().chain(&maint.adds).chain(&maint.rechecks).map(|(_, j)| j).chain(maint.drivers.iter().map(|d| &d.2));
@@ -7535,6 +7539,9 @@ fn in_block_orders(idx: Vec<Index>, rows: &Rows, k: usize, n: usize) -> Vec<Inde
     let part = ib.part.as_ref().expect("a part's relation");
     let mut out = Vec::with_capacity(idx.len());
     for ix in idx {
+        if ix.is_hashed() && order_verify() && let Some(at) = ix.first_unsorted(rows, k) {
+            eprintln!("RERAIL_ORDER_VERIFY: a hash-led order {:?} out of its order at (run, place, runs) {at:?}", &ix.cols[..]);
+        }
         // A hash-led order (`Index::hashed`) stays the relation's own: a block's orders are on its columns.
         if ix.rows() != n || ix.cols.is_empty() || ix.cols.len() > rerail_blocks::relation::MAX_KEY || ix.is_hashed() {
             run_counts().orders_kept[2].fetch_add(1, AtomicOrdering::Relaxed);
@@ -10124,6 +10131,11 @@ impl InRel {
             if env_set!("RERAIL_SPIKE_INDEX") {
                 eprintln!("O125 index base={} took {:.3} ms rows={} cols={cols:?} chain={} source={} sorted={} lead={} view={} of {:?}", self.base, (thread_cpu() - c0) * 1e3, self.len(), m.chain.is_some(), m.source, m.sorted, m.lead, self.view.is_some(), self.view.as_ref().map(|v| (v.src.columns(), v.cols.clone())));
             }
+            // A key no order of the relation served, which its reader's open built (paths 10 and 11): its plan's, for the
+            // relation's producer in the run's next chunks to write (`ReadKeys`).
+            if self.view.is_none() && !self.base && matches!(took.get(), 10 | 11) && let Some(name) = self.name.get() {
+                crate::code_rule_dsl::logic::run::local::<ReadKeys>().note(name, self.k, cols);
+            }
             if self.view.is_none() && crate::code_rule_dsl::logic::profile::on() {
                 crate::code_rule_dsl::logic::profile::decision("a derived relation's index at a reader's open (relation: k, key, path)", || {
                     format!("{}: k {}, key {cols:?}, path {}", self.name.get().map_or("?", String::as_str), self.k, took.get())
@@ -10804,6 +10816,35 @@ pub struct JoinRule {
     /// derives its head rows' order from (`arrives::of_join`): its planned runs (AD-010), and debug builds' check of
     /// its rows (`OrderCheck`).
     planned: Option<Arc<Planned>>,
+}
+
+/// The keys a relation's readers probed it by that no order of it served, their opens building one (`made_index`'s
+/// paths 10 and 11), by its name and width: each from a reader's plan, so the relation's producer in the run's next
+/// chunks writes an order for it while its rows are in hand (`want_planning` at its open). The run's own.
+#[derive(Default)]
+pub(super) struct ReadKeys(std::sync::Mutex<std::collections::BTreeMap<(String, usize), std::collections::BTreeSet<Vec<usize>>>>);
+
+impl ReadKeys {
+    fn note(&self, name: &str, k: usize, cols: &[usize]) {
+        let mut set = cols.to_vec();
+        set.sort_unstable();
+        set.dedup();
+        self.0.lock().unwrap().entry((name.to_owned(), k)).or_default().insert(set);
+    }
+    fn of(&self, name: &str, k: usize) -> Vec<Vec<usize>> {
+        self.0.lock().unwrap().get(&(name.to_owned(), k)).map(|s| s.iter().cloned().collect()).unwrap_or_default()
+    }
+}
+
+/// Each relation holding no row yet takes its later readers' keys (`ReadKeys`) as its readers' (`want_planning`): an
+/// order for each, written with its rows.
+fn written_for_readers(rels: &mut [Rel]) {
+    let read = crate::code_rule_dsl::logic::run::local::<ReadKeys>();
+    for rel in rels.iter_mut().filter(|r| r.n == 0 && r.indexed == 0 && r.k > 0) {
+        for set in read.of(&rel.table, rel.k) {
+            rel.want_planning(&set);
+        }
+    }
 }
 
 /// A join's plan as the planner made it (`JoinRule::planned`): its spec, its slots bound before its walk,

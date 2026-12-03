@@ -2043,7 +2043,9 @@ impl Index {
         if self.hashed > 0 && !key.is_empty() {
             let (buf, n) = self.hashed_key(key);
             let cols = self.hash_cols();
-            return self.find_rows(&HashLed { data, key: &cols }, k, &buf[..n], delta);
+            let mut hints = [0u32; HINTS];
+            self.hash_guess(buf[0], &mut hints);
+            return self.find_at_rows(&HashLed { data, key: &cols }, k, &buf[..n], delta, &mut hints);
         }
         self.find_rows(data, k, key, delta)
     }
@@ -2053,6 +2055,7 @@ impl Index {
         if self.hashed > 0 && !key.is_empty() {
             let (buf, n) = self.hashed_key(key);
             let cols = self.hash_cols();
+            self.hash_guess(buf[0], hints);
             return self.find_at_rows(&HashLed { data, key: &cols }, k, &buf[..n], delta, hints);
         }
         self.find_at_rows(data, k, key, delta, hints)
@@ -2072,6 +2075,27 @@ impl Index {
     pub(super) fn groups_on(&self, c: usize) -> bool {
         if self.hashed > 0 { self.hash_key() == [c] } else { self.cols.first() == Some(&c) }
     }
+    /// The first place a run breaks its order (`cmp_rows`: its columns, then the id), as (run, place, its runs), for
+    /// a check (`order_verify`).
+    pub(super) fn first_unsorted<D: RowData + ?Sized>(&self, data: &D, k: usize) -> Option<(usize, usize, usize)> {
+        let key = self.hash_cols();
+        let w = HashLed { data, key: &key };
+        let cols = &self.cols;
+        self.runs.iter().enumerate().find_map(|(r, (run, _))| {
+            (1..run.ids.len()).find(|&i| cmp_rows(&w, k, cols, run.ids.get(i - 1), run.ids.get(i)).is_gt()).map(|i| (r, i, self.runs.len()))
+        })
+    }
+    /// Each run's search started where a hash `h` lies by its value (`hints`): hashes spread evenly over their range,
+    /// so its place is about its share of the range, as `SortedHash::candidates` places a probe. A run's search then
+    /// gallops from there, where the last key's place (a sorted batch's) says nothing of a hash's.
+    #[inline]
+    fn hash_guess(&self, h: i64, hints: &mut [u32; HINTS]) {
+        let u = (h as u64 ^ (1 << 63)) as u128;
+        for ((run, _), hint) in self.runs.iter().zip(hints.iter_mut()) {
+            *hint = ((u * run.ids.len() as u128) >> 64) as u32;
+        }
+    }
+
     /// `key` (in `key_cols`' order) with its hash in front.
     #[inline]
     fn hashed_key(&self, key: &[i64]) -> ([i64; HASHED_KEY], usize) {

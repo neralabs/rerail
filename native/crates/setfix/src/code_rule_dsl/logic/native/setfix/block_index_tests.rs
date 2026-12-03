@@ -343,3 +343,49 @@ fn a_test_by_two_columns_reads_the_filter_built_ahead() {
     let reads = std::iter::once("hit".to_owned()).collect();
     assert!(super::access::items(&reads, |name| (name == "hit").then(|| other.clone()), |_| None).is_empty(), "nothing offered");
 }
+
+/// The design "Planned Row Orders", step 4: readers of `p` by its column 1, in two strata, build nothing at their open.
+/// The first chunk's reader finds no order serving the key and builds one (`made_index`, noted as its plan's key in
+/// `ReadKeys`); the next chunk's producer of `p` takes the key before its rows (`written_for_readers`) and writes its
+/// rows in an order serving it; both readers then read that order (`Csr::chain`), every row of the key found.
+#[test]
+fn a_readers_key_is_written_by_the_next_chunks_producer_and_read_by_both_strata() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000;
+    let produced = |readers_known: bool| {
+        let mut rels = vec![super::Rel::new("p", b"ii", &[0, 1])];
+        if readers_known {
+            super::written_for_readers(&mut rels);
+        }
+        let mut rel = rels.pop().expect("p");
+        for r in rows(n).as_chunks::<2>().0 {
+            rel.push(r);
+        }
+        let rel = InRel::moved(rel);
+        let _ = rel.name.set("p".to_owned());
+        std::sync::Arc::new(rel)
+    };
+    // The first chunk: no order of `p` leads with column 1, so its reader's open builds one.
+    let first = produced(false);
+    let ix = first.index(&[1]);
+    assert!(ix.chain.is_none(), "the first chunk's reader finds no kept order on its key");
+    assert_eq!(crate::code_rule_dsl::logic::run::local::<super::ReadKeys>().of("p", 2), [vec![1]], "its plan's key noted");
+    // The next chunk: its producer writes the order; two readers (two strata) each read it, building none.
+    let next = produced(true);
+    let all = rows(n);
+    for _stratum in 0..2 {
+        let ix = next.index(&[1]);
+        let i = ix.chain.expect("the producer's order, kept with its rows");
+        let order = &next.chains[i];
+        // The relation's first order, holding no row when the key came, leads with it (pass 1); else an order led by
+        // its hash.
+        assert!(order.answers(&[1]), "an order serving the key");
+        assert_eq!(order.rows(), n, "every row in it");
+        for v in [0i64, 7, 23] {
+            let mut got: Vec<u32> = order.find(&next.rows, 2, &[v], None).ids().collect();
+            got.sort_unstable();
+            let want: Vec<u32> = (0..n as u32).filter(|&id| all[id as usize * 2 + 1] == v).collect();
+            assert_eq!(got, want, "the rows of key {v}");
+        }
+    }
+}
