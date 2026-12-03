@@ -49,6 +49,7 @@ pub mod semi;
 pub mod sort;
 pub mod tape;
 pub mod trace;
+pub mod uglycl;
 pub mod wave;
 
 /// One slot's block as a twin sees it: pinned by the executor, to read or to write (`BlockPin`). A twin reads a

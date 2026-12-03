@@ -60,6 +60,9 @@ pub enum Mode {
     ReadWrite,
     /// Written and read inside the operation; nothing in it is kept after.
     Scratch,
+    /// An UglyCL program's control words (decision 0731's `WORD` row): read and written, the word's place among them
+    /// in a params field the program passes (`(at w)`).
+    Word,
 }
 
 impl Mode {
@@ -68,7 +71,7 @@ impl Mode {
         match self {
             Mode::Read => "ROBUFFER",
             Mode::Write => "WOBUFFER",
-            Mode::ReadWrite | Mode::Scratch => "RWBUFFER",
+            Mode::ReadWrite | Mode::Scratch | Mode::Word => "RWBUFFER",
         }
     }
 
@@ -843,7 +846,7 @@ impl Registry {
             // Its small blocks in regions, as a run's are (`Bench::on`; decision 0749 3'a).
             let mut dir = Directory::default().with_regions();
             let c = case(&mut dir);
-            execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], tiling, device)?;
+            execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], tiling, device, None)?;
             written_facts(sig, &dir, &c.slots)
         };
         let want = run(reference, Tiling::WHOLE)?;
@@ -860,10 +863,10 @@ impl Registry {
             let mut dir = Directory::default().with_regions();
             let (a, b) = (case(&mut dir), case(&mut dir));
             if wide {
-                execute_outcome(sig, v, &dir, &[(&a.slots, &a.params), (&b.slots, &b.params)], Tiling::WHOLE, device)?;
+                execute_outcome(sig, v, &dir, &[(&a.slots, &a.params), (&b.slots, &b.params)], Tiling::WHOLE, device, None)?;
             } else {
                 for c in [&a, &b] {
-                    execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], Tiling::WHOLE, device)?;
+                    execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], Tiling::WHOLE, device, None)?;
                 }
             }
             [a, b].iter().map(|c| written_facts(sig, &dir, &c.slots)).collect()
@@ -972,6 +975,7 @@ impl Runner {
         crate::refs::register(&mut reg)?;
         crate::chains::register(&mut reg)?;
         crate::wave::register(&mut reg)?;
+        crate::program::register(&mut reg)?;
         Ok(Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() })
     }
 
@@ -1017,6 +1021,11 @@ impl Runner {
         }
     }
 
+    /// Whether it runs on the CPU alone (its twins): no device, so a read of a block's words costs no flush.
+    pub fn on_cpu(&self) -> bool {
+        self.device.is_none()
+    }
+
     /// Its launches so far, wherever each ran: what a test counts a run's launches by (L4: an identity run's are its
     /// checks alone).
     pub fn launches(&self) -> u64 {
@@ -1049,6 +1058,16 @@ impl Runner {
     /// Runs the operation `sig` declares on the CPU (`run_cpu`): on the blocks `slots` name, with `params`' bytes,
     /// its phases cut by `tiling`.
     pub fn run(&self, dir: &Directory, sig: &'static Signature, slots: &[BlockId], params: &[u8], tiling: Tiling) -> Result<(), String> {
+        self.run_guarded(dir, sig, slots, params, tiling, None)
+    }
+
+    /// `run` under `guard`: where its words do not hold, the launch runs no item of any phase. On a device its
+    /// command's first kernel reads them there (`delta_guard`), with no wait for the host; on the CPU the host reads
+    /// them first.
+    pub fn run_guarded(&self, dir: &Directory, sig: &'static Signature, slots: &[BlockId], params: &[u8], tiling: Tiling, guard: Option<&Guard>) -> Result<(), String> {
+        if guard.is_some_and(|g| g.words.len() > MAX_GUARD) {
+            return Err(format!("{}: a guard of more than {MAX_GUARD} words", sig.name));
+        }
         self.launched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let device = self.device.as_ref().filter(|_| {
             let Some(m) = &self.mix else { return true };
@@ -1057,9 +1076,11 @@ impl Runner {
             m.on[(s & 1) as usize].fetch_add(1, Relaxed);
             s & 1 == 1
         });
-        match device {
-            Some(d) => run_on(&self.reg, dir, self.op(sig)?, &**d, slots, params, tiling),
-            None => run_cpu(&self.reg, dir, self.op(sig)?, slots, params, tiling),
+        let op = self.op(sig)?;
+        let cpu = || self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name));
+        match device.and_then(|d| self.reg.device_version(op, &**d).map(|v| (d, v))) {
+            Some((d, v)) => execute(sig, v, dir, &[(slots, params)], tiling, Some(&**d), guard),
+            None => execute(sig, cpu()?, dir, &[(slots, params)], tiling, None, guard),
         }
     }
 
@@ -1087,14 +1108,14 @@ impl Runner {
             match device.and_then(|d| self.reg.device_version(op, &**d).map(|v| (d, v))) {
                 Some((d, v)) => {
                     let queued = dir.batching().is_some();
-                    execute(sig, v, dir, part, tiling, Some(&**d))?;
+                    execute(sig, v, dir, part, tiling, Some(&**d), None)?;
                     // A launch run at once is measured; a queued one's time is its batch's.
                     if !queued {
                         self.costs.record(sig.name, crate::place::Side::Device, work, began.elapsed().as_nanos() as u64);
                     }
                 }
                 None => {
-                    execute(sig, self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?, dir, part, tiling, None)?;
+                    execute(sig, self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?, dir, part, tiling, None, None)?;
                     self.costs.record(sig.name, crate::place::Side::Cpu, work, began.elapsed().as_nanos() as u64);
                 }
             }
@@ -1118,7 +1139,7 @@ impl Runner {
 pub(crate) fn run_cpu(reg: &Registry, dir: &Directory, op: OpId, slots: &[BlockId], params: &[u8], tiling: Tiling) -> Result<(), String> {
     let sig = reg.signature(op);
     let v = reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?;
-    execute(sig, v, dir, &[(slots, params)], tiling, None)
+    execute(sig, v, dir, &[(slots, params)], tiling, None, None)
 }
 
 /// Runs `op` on `device`: its default UKL version for the device's processors (a version is registered only once
@@ -1127,9 +1148,33 @@ pub(crate) fn run_cpu(reg: &Registry, dir: &Directory, op: OpId, slots: &[BlockI
 pub(crate) fn run_on(reg: &Registry, dir: &Directory, op: OpId, device: &dyn Kernels, slots: &[BlockId], params: &[u8], tiling: Tiling) -> Result<(), String> {
     let sig = reg.signature(op);
     match reg.device_version(op, device) {
-        Some(v) => execute(sig, v, dir, &[(slots, params)], tiling, Some(device)),
+        Some(v) => execute(sig, v, dir, &[(slots, params)], tiling, Some(device), None),
         None => run_cpu(reg, dir, op, slots, params, tiling),
     }
+}
+
+/// The words a launch runs under (UglyCL's guard of a loop the device ends, decision 0731): control words of block
+/// `ctl`'s body, each by its place, that must each be non-zero (or zero, where negated) for the launch to run any item.
+#[derive(Clone, Debug)]
+pub struct Guard {
+    pub ctl: BlockId,
+    pub words: Vec<(u32, bool)>,
+}
+
+/// The words a guard reads at most (`<ukl/delta/op.h>`'s `GuardP`).
+pub const MAX_GUARD: usize = 8;
+
+/// Whether `g` holds, its words read on the host (a twin's launch): the batch a queued launch writes them in flushed
+/// first.
+fn guard_holds(dir: &Directory, g: &Guard) -> Result<bool, String> {
+    let (Some(lo), Some(hi)) = (g.words.iter().map(|w| w.0).min(), g.words.iter().map(|w| w.0).max()) else { return Ok(true) };
+    dir.flush_for("a launch's guard", &[g.ctl])?;
+    let r = dir.read_range("a launch's guard", g.ctl, rerail_blocks::gens::BODY_AT + 4 * lo as usize, 4 * (hi - lo + 1) as usize)?;
+    let b = r.bytes();
+    Ok(g.words.iter().all(|&(w, negated)| {
+        let at = 4 * (w - lo) as usize;
+        (u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes")) != 0) != negated
+    }))
 }
 
 /// A device a UKL version's kernels run on (E3), given by the crate above that holds one (its compiler, its queue):
@@ -1188,11 +1233,13 @@ pub trait OnDevice {
     /// `needs`, and no phase of its instance after it did work (0736 D6: the executor grows the blocks and runs that
     /// instance again). The turns each phase ran, the most of any instance's; and each phase's items, every
     /// instance's (its last turn's, for a phase that runs again).
-    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String>;
+    /// Under `guard`, its command's first kernel (`delta_guard`) reads the guard's words, and where they do not hold no
+    /// phase of any instance runs an item.
+    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter], guard: Option<&Guard>) -> Result<(Vec<u32>, Vec<u64>), String>;
     /// `program`, queued into the device's open batch (one opened for it when none is: AD-001) and not waited for:
     /// the launch's written slots (`written`, by slot) take their fronts from the batch's launches before it, on the
     /// device; an instance that overflows or faults stops every later launch of the batch (each then skipped).
-    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool]) -> Result<(), String>;
+    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool], guard: Option<&Guard>) -> Result<(), String>;
     /// After its batch was flushed, what `program` returns: the meters' needs and fronts read back, each phase's turns
     /// and items.
     fn read_back(&mut self, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String>;
@@ -1276,20 +1323,20 @@ fn shuffled(n: usize, seed: u64) -> Vec<usize> {
     order
 }
 
-fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>) -> Result<(), String> {
-    if execute_outcome(sig, v, dir, wide, tiling, device)? { Err(format!("{}: refused its data: its control says how", sig.name)) } else { Ok(()) }
+fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>, guard: Option<&Guard>) -> Result<(), String> {
+    if execute_outcome(sig, v, dir, wide, tiling, device, guard)? { Err(format!("{}: refused its data: its control says how", sig.name)) } else { Ok(()) }
 }
 
 /// `execute`'s launch, and whether an instance refused its data (AD-002: over, its control saying why), on the CPU or
 /// a device alike; `check` runs a refused case to its facts.
-fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>) -> Result<bool, String> {
-    execute_from(sig, v, dir, wide, tiling, device, false)
+fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>, guard: Option<&Guard>) -> Result<bool, String> {
+    execute_from(sig, v, dir, wide, tiling, device, guard, false)
 }
 
 /// `execute_outcome`, over instances whose params already hold their begins (`begun`: a launch run as two narrower
 /// ones, each half's instances begun as the whole launch gave them, decision 0749 rule 2), or not.
 #[allow(clippy::too_many_arguments)]
-fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>, begun: bool) -> Result<bool, String> {
+fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>, guard: Option<&Guard>, begun: bool) -> Result<bool, String> {
     // A launch on the CPU, logged as the device's are (`RERAIL_KERNEL_TIMES`), so a run's launches are counted whole.
     if device.is_none() && std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
         eprintln!("delta-launch {} on the CPU ({} wide)", sig.name, wide.len());
@@ -1322,12 +1369,20 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
         Independence::Along(_) => tiling,
         Independence::Not(_) => Tiling::WHOLE,
     };
+    // A launch under a guard that runs on the CPU: the host reads its words first, and one that fails runs nothing.
+    let devices = matches!(v.imp, Impl::Ukl { .. }) && device.is_some();
+    if let Some(g) = guard.filter(|_| !devices)
+        && !guard_holds(dir, g)?
+    {
+        return Ok(false);
+    }
+    let guard = guard.filter(|_| devices);
     // A UKL launch with a batch open is queued (AD-001): finished, and run again where it needs room, at the flush.
     if let (Impl::Ukl { source, entry }, Some(_)) = (v.imp, device)
         && let Some(d) = dir.batching()
     {
         let owned: Vec<(Vec<BlockId>, Vec<u8>)> = wide.iter().map(|&(s, p)| (s.to_vec(), p.to_vec())).collect();
-        return queue(dir, Queue { sig, v: *v, wide: owned, source, entry, reran: 0 }, d).map(|()| false);
+        return queue(dir, Queue { sig, v: *v, wide: owned, source, entry, reran: 0, guard: guard.cloned() }, d).map(|()| false);
     }
     // Its launches count in the open evaluation, or in one of its own (0601).
     let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
@@ -1340,6 +1395,11 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
         // The validation mode, on a device: a word its kernels count their state reads into (`kind::WORK`, the
         // table's last row there), pinned past the slots.
         let work = if matches!(v.imp, Impl::Ukl { .. }) { dir.work_word()? } else { None };
+        // A guard's control block, read through the table by its kernel (`delta_guard`): pinned to read unless a slot
+        // holds it already.
+        if let Some(g) = guard.filter(|g| !modes.iter().any(|m| m.0 == g.ctl)) {
+            modes.push((g.ctl, false));
+        }
         if let Some(w) = work {
             modes.push((w, true));
         }
@@ -1386,12 +1446,12 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
             Impl::Ukl { .. } if run.len() > 1 && launch.slots_taken() > rerail_blocks::descriptor::BLOCK_SLOTS => {
                 drop(launch);
                 let (a, b) = run.split_at(run.len() / 2);
-                let first = execute_from(sig, v, dir, a, tiling, device, !sig.runs.is_empty())?;
-                return Ok(execute_from(sig, v, dir, b, tiling, device, !sig.runs.is_empty())? || refused || first);
+                let first = execute_from(sig, v, dir, a, tiling, device, guard, !sig.runs.is_empty())?;
+                return Ok(execute_from(sig, v, dir, b, tiling, device, guard, !sig.runs.is_empty())? || refused || first);
             }
             // Bound to the device and handed to its fence, the launch is the device's: it ends with the work.
             Impl::Ukl { source, entry } => {
-                let drove = on_device(sig, v, dir, &run, device, launch, source, entry, reran == 0).map_err(|e| if e.starts_with(sig.name) { e } else { format!("{}: {e}", sig.name) });
+                let drove = on_device(sig, v, dir, &run, device, launch, source, entry, reran == 0, guard).map_err(|e| if e.starts_with(sig.name) { e } else { format!("{}: {e}", sig.name) });
                 // The launch's state reads, every phase's (a kernel counts into one word), in the ledger beside its
                 // phases' items and turns.
                 if let Some(w) = work {
@@ -1432,7 +1492,7 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
 /// for each instance, done, or to run again at the capacities its slots need (`execute` grows them). `first`: the
 /// launch's first run (`settle_launch`).
 #[allow(clippy::too_many_arguments)]
-fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, device: Option<&dyn Kernels>, launch: Launch, source: &'static str, entry: &'static str, first: bool) -> Result<Vec<Drove>, String> {
+fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, device: Option<&dyn Kernels>, launch: Launch, source: &'static str, entry: &'static str, first: bool, guard: Option<&Guard>) -> Result<Vec<Drove>, String> {
     let d = device.ok_or_else(|| format!("{}: {} is a UKL version, and no device was given to run it on", sig.name, v.name))?;
     if !v.devices.has(d.devices()) {
         return Err(format!("{}: {} runs on {:?}, not on the device's {:?}", sig.name, v.name, v.devices, d.devices()));
@@ -1467,7 +1527,7 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
         return done(Err(b.1));
     }
     let mut bound = bound;
-    let r = program(sig, v, dir, &mut *bound, source, entry, &mut rooms, first);
+    let r = program(sig, v, dir, &mut *bound, source, entry, &mut rooms, first, guard);
     // The device's buffers over the launch's blocks (the table's, the blocks it reaches) go before the fence lets
     // the blocks go: a wrap held past its block's memory keeps that memory's registration (CUDA's runs, shared by
     // address), and a block made at the same address then took it over, the device reading the old pages (the
@@ -1522,6 +1582,8 @@ pub(crate) struct Queue {
     source: &'static str,
     entry: &'static str,
     reran: u32,
+    /// The guard it runs under (`Runner::run_guarded`), on the device.
+    guard: Option<Guard>,
 }
 
 /// A launch queued in the directory's open batch (AD-001): what it is, its meters, the launch bound on the device,
@@ -1554,14 +1616,17 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
     if !d.batch_room(q.wide.len(), ns) {
         flush(dir)?;
     }
-    let modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect();
+    let mut modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect();
+    if let Some(g) = q.guard.as_ref().filter(|g| !modes.iter().any(|m| m.0 == g.ctl)) {
+        modes.push((g.ctl, false));
+    }
     let launch = dir.launch_queued(sig.name, &modes)?;
     // Past a kernel's slots, two narrower launches queued (decision 0749 rule 2, as `execute` runs them).
     if q.wide.len() > 1 && launch.slots_taken() > rerail_blocks::descriptor::BLOCK_SLOTS {
         drop(launch);
         let mut a = q;
         let b = a.wide.split_off(a.wide.len() / 2);
-        let b = Queue { sig: a.sig, v: a.v, wide: b, source: a.source, entry: a.entry, reran: a.reran };
+        let b = Queue { sig: a.sig, v: a.v, wide: b, source: a.source, entry: a.entry, reran: a.reran, guard: a.guard.clone() };
         queue(dir, a, std::rc::Rc::clone(&d))?;
         return queue(dir, b, d);
     }
@@ -1599,7 +1664,7 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
     }
     let phases = device_phases(sig, &q.v);
     let written: Vec<bool> = sig.slots.iter().map(|s| s.mode.writes()).collect();
-    if let Err(e) = bound.encode(q.source, q.entry, &phases, &rooms, &written) {
+    if let Err(e) = bound.encode(q.source, q.entry, &phases, &rooms, &written, q.guard.as_ref()) {
         drop(bound);
         return fail(e);
     }
@@ -1748,6 +1813,11 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
 /// A run again for room (`first` false) is the same launch: its phases' turns are charged, none counted a launch, as
 /// a twin's phase grown and run again within the launch is not.
 fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], items: &[u64], rooms: &mut [Meter], first: bool) -> Result<Vec<Drove>, String> {
+    // No phase ran a turn: its guard failed (`delta_guard`), and the launch ran nothing, as a twin's under a failed
+    // guard is not run: nothing charged.
+    if !turns.is_empty() && turns.iter().all(|&t| t == 0) && rooms.iter().all(|r| r.fault.is_none() && r.no_needs()) {
+        return Ok(rooms.iter().map(|_| Drove::Done).collect());
+    }
     // The header phase, the runner's, first where the operation has one (`device_phases`).
     let (turns, items) = if !sig.has_header() {
         (turns, items)
@@ -1793,9 +1863,9 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
 /// or, where a slot was found too small, to run again at the capacities its slots need (`execute` grows them and binds
 /// the launch again: a phase that bounds its capacity by growing or by running again; else refused).
 #[allow(clippy::too_many_arguments)]
-fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevice, source: &'static str, entry: &'static str, rooms: &mut [Meter], first: bool) -> Result<Vec<Drove>, String> {
+fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevice, source: &'static str, entry: &'static str, rooms: &mut [Meter], first: bool, guard: Option<&Guard>) -> Result<Vec<Drove>, String> {
     let phases = device_phases(sig, v);
-    let (turns, items) = bound.program(source, entry, &phases, rooms)?;
+    let (turns, items) = bound.program(source, entry, &phases, rooms, guard)?;
     settle_launch(sig, v, dir, &turns, &items, rooms, first)
 }
 

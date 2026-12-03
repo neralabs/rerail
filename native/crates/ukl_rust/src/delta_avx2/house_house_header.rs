@@ -68,7 +68,7 @@ pub unsafe fn house_header_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i3b668a96c17fa70f(l, lid0, tab, arg1, arg2, ph, arg4, arg5, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd, l.group[0], lid0);
+			i4f542b25789c26be(l, lid0, tab, arg1, arg2, ph, arg4, arg5, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd, l.group[0], lid0);
 		}
 	}
 }

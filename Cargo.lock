@@ -5033,6 +5033,8 @@ dependencies = [
  "rerail-rr-syntax",
  "rerail-store",
  "rerail-store-base",
+ "rerail-uglycl",
+ "rerail-ukl-rows",
  "sha2 0.11.1",
 ]
 
@@ -5043,6 +5045,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-delta-twins",
  "rerail-rr-syntax",
+ "rerail-uglycl",
 ]
 
 [[package]]

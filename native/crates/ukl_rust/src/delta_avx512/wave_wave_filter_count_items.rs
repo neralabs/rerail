@@ -68,7 +68,7 @@ pub unsafe fn wave_filter_count_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i3b4280a083a3985f(l, lid0, tab, slots, p_, ph, ctl, meter, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd);
+			i374bbd11280b3efc(l, lid0, tab, slots, p_, ph, ctl, meter, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd);
 		}
 	}
 }

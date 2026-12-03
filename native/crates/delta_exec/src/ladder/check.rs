@@ -5,7 +5,8 @@
 //! - C2 to C5 (L1, L3, L4, L5): the contract's harness, its reference the cold run that C1 holds to the oracle.
 //! - C6 (L8): the chain with its steps composed in pairs keeps every law too; a pair that undoes itself is the identity.
 //! - C8 (P1): each edit costs the same over the state doubled (a disjoint copy beside it), where the oracle says the
-//!   copy changes none of its outputs; and C11's launches: every step that is not the identity makes the same.
+//!   copy changes none of its outputs; and C11's launches: every step that is not the identity makes its chains'
+//!   launches for each round its data runs, a + b × its rounds' gates with the same a and b at every step.
 //! - C12 holds wherever these run in the crate's tests: the heap watch fails any twin's allocation.
 
 use super::draw::{Rng, states};
@@ -107,14 +108,28 @@ fn wave_launches(own: &[(String, u64, u64)]) -> u64 {
     own.iter().filter(|l| l.0.starts_with("wave_")).map(|l| l.1).sum()
 }
 
+/// A ledger's launches of Δfix's gate (two a round, and a delta's recheck's): what its rounds are counted by.
+fn gates(own: &[(String, u64, u64)]) -> u64 {
+    own.iter().filter(|l| l.0 == "wave_gate.gate").map(|l| l.1).sum()
+}
+
+/// C11: whether the steps' (gates, launches) lie on one line, launches = a + b × gates: each step's launches its
+/// chains' for each round its data runs, nothing launched for the data otherwise.
+fn one_line(points: &BTreeSet<(u64, u64)>) -> bool {
+    let p: Vec<(i128, i128)> = points.iter().map(|&(g, l)| (i128::from(g), i128::from(l))).collect();
+    let Some(&(g0, l0)) = p.first() else { return true };
+    let Some(&(g1, l1)) = p.iter().find(|q| q.0 != g0) else { return p.iter().all(|q| q.1 == l0) };
+    p.iter().all(|&(g, l)| (l - l0) * (g1 - g0) == (l1 - l0) * (g - g0))
+}
+
 /// A step's work: rows read, probes, rows written, and the wave's launches.
 pub type StepWork = (u64, u64, u64, u64);
 
 /// C8 and C11: `prog` over the last state of `base`, then over that state and a disjoint copy of it (each value plus
 /// 1000), each followed by the same `edits` (restricted to set changes of the base). Where the program is keyed (no
 /// edit touches the copy) and the oracle's output change of every edit is the same at N and 2N, each edit's work is
-/// too, phase by phase; and every edit that is not the identity makes as many of the wave's launches as every other (a
-/// program's launches are its chains', not its data's), reading the host at most once. With whether C8 compared.
+/// too, phase by phase; and every edit that is not the identity makes its chains' launches for each round its data
+/// runs (`one_line`), reading the host at most once. With whether C8 compared.
 pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, edits: &Chain) -> Result<(Vec<StepWork>, bool), Broken> {
     let op = super::op(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
     let mut works: Vec<Vec<StepWork>> = Vec::new();
@@ -156,10 +171,10 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
             }
         }
     }
-    let launches: BTreeSet<u64> = doubled(base, edits)[0][1..].iter().zip(&works[0][1..]).filter(|(e, _)| e.iter().any(|r| !r.is_empty())).map(|(_, w)| w.3).collect();
-    if launches.len() > 1 {
+    let launches: BTreeSet<(u64, u64)> = doubled(base, edits)[0][1..].iter().zip(works[0][1..].iter().zip(&ledgers[0][1..])).filter(|(e, _)| e.iter().any(|r| !r.is_empty())).map(|(_, (w, l))| (gates(l), w.3)).collect();
+    if !one_line(&launches) {
         let each: Vec<String> = works[0][1..].iter().zip(&ledgers[0][1..]).map(|(w, l)| format!("{}: {l:?}", w.3)).collect();
-        return Err(broken("C11", format!("the edits made different numbers of the wave's launches: {launches:?}\n  {}", each.join("\n  "))));
+        return Err(broken("C11", format!("the edits' (gates, launches) lie on no one line: {launches:?}\n  {}", each.join("\n  "))));
     }
     Ok((works[0].clone(), compared))
 }
@@ -339,8 +354,9 @@ fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program
 
 /// R6's checkers of `prog` over `chain` and `edits`: `strata_run` over the chain and over it with its steps paired
 /// (C6); then C8 over the doubled state (each stage's work, phase by phase, the same at N and 2N where the program is
-/// keyed and the oracle's change the same), C8's k on the stages' summed work, and C11 (each stage's wave launches the
-/// same at every edit it was not cut off at). With whether C8 compared, and k.
+/// keyed and the oracle's change the same), C8's k on the stages' summed work, and C11 (each stage's wave launches its
+/// chains' for each round its data runs, `one_line`, at every edit it was not cut off at). With whether C8 compared,
+/// and k.
 pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain, edits: &Chain) -> Result<(bool, f64), Broken> {
     strata_run(bench, atoms, prog, chain)?;
     strata_run(bench, atoms, prog, &super::draw::coalesced(chain)).map_err(|b| broken("C6", format!("{}: {}", b.id, b.what)))?;
@@ -363,15 +379,15 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
     }
     let stages = works[0].first().map_or(0, Vec::len);
     for s in 0..stages {
-        let made: BTreeSet<u64> = works[0][1..].iter().map(|w| w[s].1).filter(|&l| l > 0).collect();
-        if made.len() > 1 {
+        let made: BTreeSet<(u64, u64)> = works[0][1..].iter().map(|w| (gates(&w[s].2), w[s].1)).filter(|&(_, l)| l > 0).collect();
+        if !one_line(&made) {
             // The phases whose launches differ between the first edit of the fewest and the first of the most.
-            let edit = |n: u64| works[0][1..].iter().position(|w| w[s].1 == n).map_or(0, |k| k + 1);
+            let edit = |n: (u64, u64)| works[0][1..].iter().position(|w| (gates(&w[s].2), w[s].1) == n).map_or(0, |k| k + 1);
             let (lo, hi) = (edit(*made.first().expect("two")), edit(*made.last().expect("two")));
             let launches = |k: usize| works[0][k][s].2.iter().map(|p| (p.0.clone(), p.1)).collect::<std::collections::BTreeMap<_, _>>();
             let (a, b) = (launches(lo), launches(hi));
             let diff: Vec<String> = a.keys().chain(b.keys()).collect::<BTreeSet<_>>().into_iter().filter(|p| a.get(*p) != b.get(*p)).map(|p| format!("{p} {:?} at edit {lo}, {:?} at edit {hi}", a.get(p), b.get(p))).collect();
-            return Err(broken("C11", format!("stage {s}'s edits made different numbers of launches: {made:?}; {}", diff.join("; "))));
+            return Err(broken("C11", format!("stage {s}'s edits' (gates, launches) lie on no one line: {made:?}; {}", diff.join("; "))));
         }
     }
     let summed: Vec<StepWork> = works[0].iter().map(|w| w.iter().fold((0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1))).collect();

@@ -18,6 +18,25 @@ pub struct BatchP {
 }
 const _: () = assert!(size_of::<BatchP>() == 16 && core::mem::offset_of!(BatchP, w) == 0 && core::mem::offset_of!(BatchP, ns) == 4 && core::mem::offset_of!(BatchP, launch) == 8 && core::mem::offset_of!(BatchP, map_at) == 12);
 
+/// `GuardP`, as C lays it out.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GuardP {
+	pub ctl: u32,
+	pub n: u32,
+	pub negated: u32,
+	pub w: u32,
+	pub w0: u32,
+	pub w1: u32,
+	pub w2: u32,
+	pub w3: u32,
+	pub w4: u32,
+	pub w5: u32,
+	pub w6: u32,
+	pub w7: u32,
+}
+const _: () = assert!(size_of::<GuardP>() == 48 && core::mem::offset_of!(GuardP, ctl) == 0 && core::mem::offset_of!(GuardP, n) == 4 && core::mem::offset_of!(GuardP, negated) == 8 && core::mem::offset_of!(GuardP, w) == 12 && core::mem::offset_of!(GuardP, w0) == 16 && core::mem::offset_of!(GuardP, w1) == 20 && core::mem::offset_of!(GuardP, w2) == 24 && core::mem::offset_of!(GuardP, w3) == 28 && core::mem::offset_of!(GuardP, w4) == 32 && core::mem::offset_of!(GuardP, w5) == 36 && core::mem::offset_of!(GuardP, w6) == 40 && core::mem::offset_of!(GuardP, w7) == 44);
+
 /// `PhaseP`, as C lays it out.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -82,3 +101,5 @@ pub(super) use super::shared_47::*;
 pub(super) use super::shared_48::*;
 pub(super) use super::shared_49::*;
 pub(super) use super::shared_50::*;
+pub(super) use super::shared_51::*;
+pub(super) use super::shared_52::*;

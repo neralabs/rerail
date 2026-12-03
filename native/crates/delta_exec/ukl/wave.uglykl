@@ -1614,7 +1614,7 @@ DELTA_LANES(wave_retract_write)
 DELTA_COUNT(wave_gate_lowest_items) {
     CBlk cands = SLOT(G_CANDS);
     bool on = U32(cands, CD_ROUND_AT) != 0u && U32(cands, CD_DONE_AT) == 0u && U32(cands, CD_PHASE_AT) == PH_REMOVE;
-    return PARAMS(WaveP).mode == MODE_LEVEL && on ? cd_n(cands) : 0u;
+    return PARAMS(WaveGateP).mode == MODE_LEVEL && on ? cd_n(cands) : 0u;
 }
 // `lowest`: a lane a candidate. A component's candidate pending: its level into the lowest pending (CD_LOWEST_AT, the
 // highest LEVEL_TOP − level), by an atomic max.
@@ -1634,60 +1634,73 @@ DELTA_LANES(wave_gate_lowest)
 // whose terms wrote nothing is the fixpoint (FIX_DONE). Its terms' start (MODE_TERMS): each recursive output's source
 // moves on to the rows written since the last (LO its rows then, N its rows now). Every operation of the round reads
 // these words: none is a host param.
+// A round past MAX_ROUNDS is refused (WHY_DEPTH), the run's recursion depth limit. After every gate the run's word
+// `more` (its control words at `more_at`, an UglyCL program's `(at more)`) says whether rounds are left: what its loop of
+// rounds ends on.
 DELTA_ONE(wave_gate_gate)
 {
     DELTA_ITEM(one);
-    uint32_t g = PARAMS(WaveP).group, mode = PARAMS(WaveP).mode;
-    if (mode == MODE_LEVEL || mode == MODE_RECHECK) {
-        if (!REACH(G_PICK, PK_AT + 4u * cd_n(SLOT(G_CANDS)))) return;
-        U32(SLOT(G_PICK), PK_N_AT) = 0u;
-        if (mode == MODE_RECHECK) return;
-    }
-    CBlk rels = SLOT(G_RELS);
-    Blk cands = SLOT(G_CANDS);
-    if (U32(cands, CD_ROUND_AT) == 0u || U32(cands, CD_DONE_AT) != 0u) return;
-    if (U32(cands, CD_WHY_AT) != 0u) {
-        U32(cands, CD_DONE_AT) = FIX_DONE;
-        return;
-    }
-    bool more = false, stop = false;
-    for (uint32_t k = 0u; k < OUTS; k++) {
-        if (!wv_levelled(rels, g * OUTS + k)) continue;
-        CBlk r = SLOT(G_RUNS + k);
-        bool begun = is_delta(r);
-        uint32_t n = begun ? runs_len(r) : 0u, needed = begun ? U32(r, RUNS_NEEDED_AT) : 0u, at = CD_FIX_AT + 8u * k, was = U32(cands, at + 4u);
-        if (needed > 0u) stop = true;
-        if (n > was) more = true;
-        if (mode == MODE_TERMS) {
-            U32(cands, at) = was;
-            U32(cands, at + 4u) = n;
+    do {
+        uint32_t g = PARAMS(WaveGateP).group, mode = PARAMS(WaveGateP).mode;
+        if (mode == MODE_LEVEL || mode == MODE_RECHECK) {
+            if (!REACH(G_PICK, PK_AT + 4u * cd_n(SLOT(G_CANDS)))) break;
+            U32(SLOT(G_PICK), PK_N_AT) = 0u;
+            if (mode == MODE_RECHECK) break;
         }
-    }
-    if (mode == MODE_TERMS) return;
-    if (stop) {
-        U32(cands, CD_DONE_AT) = FIX_STOP;
-        return;
-    }
-    if (U32(cands, CD_PHASE_AT) == PH_REMOVE) {
-        uint32_t lowest = U32(cands, CD_LOWEST_AT);
-        U32(cands, CD_LOWEST_AT) = 0u;
-        if (lowest != 0u) U32(cands, CD_LEVEL_AT) = LEVEL_TOP - lowest;
-        else U32(cands, CD_PHASE_AT) = PH_READD;
-    } else {
-        U32(cands, CD_PHASE_AT) = PH_ADDS;
-        if (!more) {
+        CBlk rels = SLOT(G_RELS);
+        Blk cands = SLOT(G_CANDS);
+        if (U32(cands, CD_ROUND_AT) == 0u || U32(cands, CD_DONE_AT) != 0u) break;
+        if (U32(cands, CD_WHY_AT) != 0u) {
             U32(cands, CD_DONE_AT) = FIX_DONE;
-            return;
+            break;
         }
-    }
-    U32(cands, CD_ROUND_AT) = U32(cands, CD_ROUND_AT) + 1u;
+        bool more = false, stop = false;
+        for (uint32_t k = 0u; k < OUTS; k++) {
+            if (!wv_levelled(rels, g * OUTS + k)) continue;
+            CBlk r = SLOT(G_RUNS + k);
+            bool begun = is_delta(r);
+            uint32_t n = begun ? runs_len(r) : 0u, needed = begun ? U32(r, RUNS_NEEDED_AT) : 0u, at = CD_FIX_AT + 8u * k, was = U32(cands, at + 4u);
+            if (needed > 0u) stop = true;
+            if (n > was) more = true;
+            if (mode == MODE_TERMS) {
+                U32(cands, at) = was;
+                U32(cands, at + 4u) = n;
+            }
+        }
+        if (mode == MODE_TERMS) break;
+        if (stop) {
+            U32(cands, CD_DONE_AT) = FIX_STOP;
+            break;
+        }
+        if (U32(cands, CD_PHASE_AT) == PH_REMOVE) {
+            uint32_t lowest = U32(cands, CD_LOWEST_AT);
+            U32(cands, CD_LOWEST_AT) = 0u;
+            if (lowest != 0u) U32(cands, CD_LEVEL_AT) = LEVEL_TOP - lowest;
+            else U32(cands, CD_PHASE_AT) = PH_READD;
+        } else {
+            U32(cands, CD_PHASE_AT) = PH_ADDS;
+            if (!more) {
+                U32(cands, CD_DONE_AT) = FIX_DONE;
+                break;
+            }
+        }
+        if (U32(cands, CD_ROUND_AT) >= MAX_ROUNDS) {
+            U32(cands, CD_DONE_AT) = FIX_DONE;
+            wv_refuse(cands, meter, WHY_DEPTH);
+            break;
+        }
+        U32(cands, CD_ROUND_AT) = U32(cands, CD_ROUND_AT) + 1u;
+    } while (false);
+    CBlk done = SLOT(G_CANDS);
+    uint32_t at = BODY_AT + 4u * PARAMS(WaveGateP).more_at;
+    if (at + 4u <= meter[G_MORE]) U32(SLOT(G_MORE), at) = U32(done, CD_ROUND_AT) != 0u && U32(done, CD_DONE_AT) == 0u ? 1u : 0u;
 }
 
 // The candidates `pick` reads: a round's start, in its removal or the adds' first round, while its rounds are on; or
 // 0328's recheck's start in a run of rounds.
 DELTA_COUNT(wave_gate_pick_items) {
     CBlk cands = SLOT(G_CANDS);
-    uint32_t mode = PARAMS(WaveP).mode;
+    uint32_t mode = PARAMS(WaveGateP).mode;
     bool on = U32(cands, CD_ROUND_AT) != 0u && U32(cands, CD_DONE_AT) == 0u;
     bool picks = mode == MODE_RECHECK || (mode == MODE_LEVEL && U32(cands, CD_PHASE_AT) != PH_ADDS);
     return on && picks ? cd_n(cands) : 0u;
@@ -1698,7 +1711,7 @@ DELTA_COUNT(wave_gate_pick_items) {
 DELTA_LANES(wave_gate_pick)
 {
     DELTA_ITEM(k);
-    Fx f = fx_of(slots, SLOT(G_CANDS), 0, G_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode);
+    Fx f = fx_of(slots, SLOT(G_CANDS), 0, G_RUNS, PARAMS(WaveGateP).group, PARAMS(WaveGateP).mode);
     if (!fx_checked_here(f, k)) return;
     Blk pick = SLOT(G_PICK);
     uint32_t at = ukl_atomic_add((UKL_GLOBAL uint32_t*)(pick + PK_N_AT), 1u);

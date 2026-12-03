@@ -63,6 +63,7 @@ const MODULES: &[(&str, &str)] = &[
     ("house", include_str!("../ukl/house.uglykl")),
     ("chains", include_str!("../ukl/chains.uglykl")),
     ("wave", include_str!("../ukl/wave.uglykl")),
+    ("program", include_str!("../ukl/program.uglykl")),
     // `refs`: no kernel but its header phase, generated (`header_kernels`) over `<ukl/delta/op.h>`.
     ("refs", "#include <ukl/delta/op.h>\n"),
 ];
@@ -94,6 +95,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
     Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd], shape: None },
+    Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
     Ukl { sig: &crate::wave::GATE, module: "wave", cases: &[wave_gate_fix1, wave_gate_fix2, wave_gate_remove_terms, wave_gate_recheck, wave_gate_remove, wave_gate_readd, wave_gate_square2], shape: None },
 ];
 
@@ -169,6 +171,8 @@ typedef struct PhaseP { uint32_t k; uint32_t group; uint32_t w; uint32_t ns; uin
 UKL_REFLECT_STRUCT(PhaseP, k, group, w, ns, ps, pad)
 typedef struct BatchP { uint32_t w; uint32_t ns; uint32_t launch; uint32_t map_at; } BatchP;
 UKL_REFLECT_STRUCT(BatchP, w, ns, launch, map_at)
+typedef struct GuardP { uint32_t ctl; uint32_t n; uint32_t negated; uint32_t w; uint32_t w0; uint32_t w1; uint32_t w2; uint32_t w3; uint32_t w4; uint32_t w5; uint32_t w6; uint32_t w7; } GuardP;
+UKL_REFLECT_STRUCT(GuardP, ctl, n, negated, w, w0, w1, w2, w3, w4, w5, w6, w7)
 "#;
 
 /// A GPU's group, the library's own (`<ukl/delta/op.h>`'s `DELTA_TG`): 64.
@@ -926,27 +930,29 @@ fn wave_launch(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str
     let read = kform_of(dir, docs);
     let d = crate::k0::DocsIn::of(&cpu, dir, &read.docs).expect("the docs block");
     let s = crate::wave::Scratch::new(dir);
-    let runs = (0..8).map(|k| Trace::new(&crate::kform::shape(k)).expect("a K-form trace").open(dir, 4096)).collect();
+    let runs: Vec<crate::dir::BlockId> = (0..8).map(|k| Trace::new(&crate::kform::shape(k)).expect("a K-form trace").open(dir, 4096)).collect();
     let shapes: Vec<_> = (0..8).map(|k| crate::kform::shape(k).encode().expect("a K-form shape")).collect();
     let rels = crate::wave::rels_block(dir, &[], &shapes, None).expect("the relations block");
-    let on = crate::wave::Blocks { chains: ch.block, docs: d.first, lang: read.lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands: s.cands, runs, map: s.map, pick: s.pick };
     let kernel = |s: &Signature| [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, s)).map(|(_, k)| k);
-    for l in crate::wave::launches(&on, ch.answer.longest) {
-        let ours = core::ptr::eq(l.sig, sig);
-        if ours {
-            let Some(k) = kernel(sig) else { return Case { slots: l.slots, params: l.params.to_vec() } };
-            let p = <wt::WaveP as rerail_delta_twins::Params>::read(&l.params).p;
-            let r = dir.read("a frame", &[ch.block, l.slots[1]]).expect("the frame");
-            let (chb, fin) = (r.block(0), r.block(1));
-            let has = (0..wt::frame_len(fin)).any(|i| wt::step_of(chb, wt::tuple(fin, i)[wt::T_CHAIN], p).is_some_and(|st| if k == wt::K_HEAD { wt::is_end(&st) } else { wt::owner(&st) == k }));
-            drop(r);
-            if has {
-                return Case { slots: l.slots, params: l.params.to_vec() };
-            }
+    let program = crate::wave::program(ch.answer.longest, 1, None, crate::wave::Pass::Single).expect("the wave's program");
+    let named = s.named(ch.block, d.first, read.lang, rels, &runs);
+    let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+    let chains = ch.block;
+    let mut stop = |dir: &Directory, l: &'static Signature, slots: &[crate::dir::BlockId], params: &[u8]| -> bool {
+        if !core::ptr::eq(l, sig) {
+            return false;
         }
-        cpu.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE).expect("a launch before the case's");
+        let Some(k) = kernel(sig) else { return true };
+        let p = <wt::WaveP as rerail_delta_twins::Params>::read(params).p;
+        let r = dir.read("a frame", &[chains, slots[1]]).expect("the frame");
+        let (chb, fin) = (r.block(0), r.block(1));
+        (0..wt::frame_len(fin)).any(|i| wt::step_of(chb, wt::tuple(fin, i)[wt::T_CHAIN], p).is_some_and(|st| if k == wt::K_HEAD { wt::is_end(&st) } else { wt::owner(&st) == k }))
+    };
+    match crate::program::run_until(&cpu, dir, &program, &named, &[], &mut stop) {
+        Ok(Some((_, slots, params))) => Case { slots, params },
+        Ok(None) => panic!("{}: no launch of the wave has work for it", sig.name),
+        Err(e) => panic!("{}: the wave before its case: {e}", sig.name),
     }
-    panic!("{}: no launch of the wave has work for it", sig.name)
 }
 
 /// A cross-file wave's launches over its bound relations, run on the CPU up to the first of `sig`'s with work: a
@@ -973,32 +979,41 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
     let s = crate::wave::Scratch::new(dir);
     let cands = s.cands;
     let spare: Vec<_> = (x.runs.len()..wt::OUTS).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let on = crate::wave::Blocks { chains: x.chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands, runs: x.runs.iter().copied().chain(spare).collect(), map: s.map, pick: s.pick };
-    let longest = x.chains.answer.longest;
-    for l in crate::wave::cross_launches(&on, longest, false, x.fix) {
-        let p = <wt::WaveP as rerail_delta_twins::Params>::read(&l.params);
-        if core::ptr::eq(l.sig, sig) {
-            let r = dir.read("a launch's reads", &[x.chains.block, l.slots[1], cands]).expect("its blocks");
-            let (chb, f, cd) = (r.block(0), r.block(1), r.block(2));
-            let k = [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(s, _)| core::ptr::eq(*s, sig)).map(|(_, k)| k);
-            // A seed's first launch; a frame operator's or a head's first with a tuple of its (a head's: in a recheck,
-            // its checks too); a retract's first with a candidate no recheck derived.
-            let round = rerail_blocks::gens::word::<u32>(cd, wt::CD_ROUND_AT) >= x.round
-                && x.mode.is_none_or(|m| p.mode == m)
-                && x.phase.is_none_or(|ph| rerail_blocks::gens::word::<u32>(cd, wt::CD_PHASE_AT) == ph);
-            let has = round && match k {
+    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta).expect("the wave's program");
+    let all: Vec<crate::dir::BlockId> = x.runs.iter().chain(&spare).copied().collect();
+    let named = s.named(x.chains.block, docs, lang, rels, &all);
+    let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+    let chains = x.chains.block;
+    let mut stop = |dir: &Directory, l: &'static Signature, slots: &[crate::dir::BlockId], params: &[u8]| -> bool {
+        if !core::ptr::eq(l, sig) {
+            return false;
+        }
+        let (mode, p) = if core::ptr::eq(l, &crate::wave::GATE) {
+            (<wt::WaveGateP as rerail_delta_twins::Params>::read(params).mode, 0)
+        } else {
+            let w = <wt::WaveP as rerail_delta_twins::Params>::read(params);
+            (w.mode, w.p)
+        };
+        let r = dir.read("a launch's reads", &[chains, slots[1], cands]).expect("its blocks");
+        let (chb, f, cd) = (r.block(0), r.block(1), r.block(2));
+        let k = [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(s, _)| core::ptr::eq(*s, sig)).map(|(_, k)| k);
+        // A seed's first launch; a frame operator's or a head's first with a tuple of its (a head's: in a recheck,
+        // its checks too); a retract's first with a candidate no recheck derived.
+        let round = rerail_blocks::gens::word::<u32>(cd, wt::CD_ROUND_AT) >= x.round
+            && x.mode.is_none_or(|m| mode == m)
+            && x.phase.is_none_or(|ph| rerail_blocks::gens::word::<u32>(cd, wt::CD_PHASE_AT) == ph);
+        round
+            && match k {
                 None if core::ptr::eq(sig, &crate::wave::RETRACT) => (0..wt::cands_len(cd)).any(|c| wt::cand(cd, c, 2) == 0),
                 None => true,
-                Some(k) => (0..wt::frame_len(f)).any(|i| wt::step_of(chb, wt::tuple(f, i)[wt::T_CHAIN], p.p).is_some_and(|st| if k == wt::K_HEAD { wt::is_end(&st) } else { wt::owner(&st) == k })),
-            };
-            drop(r);
-            if has {
-                return Case { slots: l.slots, params: l.params.to_vec() };
+                Some(k) => (0..wt::frame_len(f)).any(|i| wt::step_of(chb, wt::tuple(f, i)[wt::T_CHAIN], p).is_some_and(|st| if k == wt::K_HEAD { wt::is_end(&st) } else { wt::owner(&st) == k })),
             }
-        }
-        cpu.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE).expect("a launch before the case's");
+    };
+    match crate::program::run_until(&cpu, dir, &program, &named, &[], &mut stop) {
+        Ok(Some((_, slots, params))) => Case { slots, params },
+        Ok(None) => panic!("{}: no launch of the cross-file wave has work for it", sig.name),
+        Err(e) => panic!("{}: the cross-file wave before its case: {e}", sig.name),
     }
-    panic!("{}: no launch of the cross-file wave has work for it", sig.name)
 }
 
 /// A trace of `shape` with a layer of `rows` (+1), then one of `edit`: its two heads.
@@ -1778,6 +1793,37 @@ fn house_large_case(dir: &mut Directory) -> Case {
 
 /// A cache holding the sizes of documents 1 to 20, found by its index; 5 and 7 gone, 1 and 3 read: the room 5's and
 /// 7's kept rows take, and 1's and 3's nodes.
+/// `uglycl_gate`'s blocks: a run's control words (`ctl`) and a gate's code, each a block's body.
+fn gate_blocks(dir: &mut Directory, ctl: &[u32], code: &[u32]) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let words = |w: &[u32]| {
+        let w = w.to_vec();
+        move |b: &mut [u8]| {
+            for (i, v) in w.iter().enumerate() {
+                b[BODY_AT + 4 * i..BODY_AT + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    };
+    let c = cpu.input(dir, kind::CONTROL, 4 * ctl.len(), words(ctl)).expect("the control block");
+    let k = cpu.input(dir, kind::CONTROL, 4 * code.len(), words(code)).expect("the code block");
+    let mut p = [0u8; <rerail_delta_twins::uglycl::GateP as rerail_delta_twins::Params>::SIZE];
+    rerail_delta_twins::Params::write(&rerail_delta_twins::uglycl::GateP { code: code.len() as u32, words: ctl.len() as u32 }, &mut p);
+    Case { slots: vec![c, k], params: p.to_vec() }
+}
+
+/// A gate's code: a loop's guard (word 3: word 0 below word 1 and word 2 not 0), and word 4 their sum.
+fn uglycl_gate_case(dir: &mut Directory) -> Case {
+    use rerail_uglycl::gate::{ADD, AND, CONST, LOAD, LT, NE, STORE};
+    let code = [LOAD, 0, LOAD, 1, LT, LOAD, 2, CONST, 0, NE, AND, STORE, 3, LOAD, 0, LOAD, 1, ADD, STORE, 4];
+    gate_blocks(dir, &[7, 9, 1, 0, 0, 5], &code)
+}
+
+/// Code that is no gate's: a word past the run's, after a word it wrote (kept).
+fn uglycl_gate_refused_case(dir: &mut Directory) -> Case {
+    use rerail_uglycl::gate::{CONST, STORE};
+    gate_blocks(dir, &[1, 2, 3], &[CONST, 8, STORE, 1, CONST, 9, STORE, 7])
+}
+
 fn room_of_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let c = OpCache(dir.make(kind::CACHE, cache_twin::CACHE_BYTES + 4096));
@@ -2285,6 +2331,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("G_CANDS", wave_twin::G_CANDS),
         ("G_RUNS", wave_twin::G_RUNS),
         ("G_PICK", wave_twin::G_PICK),
+        ("G_MORE", wave_twin::G_MORE),
+        ("G_CTL", rerail_delta_twins::uglycl::G_CTL),
+        ("G_CODE", rerail_delta_twins::uglycl::G_CODE),
+        ("MAX_ROUNDS", wave_twin::MAX_ROUNDS as usize),
         ("S_PICK", wave_twin::S_PICK),
         ("PK_N_AT", wave_twin::PK_N_AT),
         ("PK_AT", wave_twin::PK_AT),
@@ -2352,6 +2402,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("WHY_NEG_TERM", wave_twin::WHY_NEG_TERM as usize),
         ("WHY_COUNT_BELOW", wave_twin::WHY_COUNT_BELOW as usize),
         ("WHY_COUNTS_GROUP", wave_twin::WHY_COUNTS_GROUP as usize),
+        ("WHY_DEPTH", wave_twin::WHY_DEPTH as usize),
         ("CACHE_DEAD", cache_twin::DEAD as usize),
     ]
 }
