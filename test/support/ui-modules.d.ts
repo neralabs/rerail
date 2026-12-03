@@ -222,7 +222,7 @@ declare module "*/ui/state.js" {
   export function matches(stored: object): boolean;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
-  export interface RuleGroup { name: string; all: Array<{ rule: { id: string } }> }
+  export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }
   export function ruleSections(): Array<{ key: string; kind: "mine" | "pack" | "legacy"; groups: RuleGroup[] }>;
 }
 
@@ -258,8 +258,9 @@ declare module "*/ui/settings-writes.js" {
   export function packSwitchWrites(packId: string, enabled: boolean): SettingPut[];
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
-    setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<boolean>;
-    setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<boolean>;
+    setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
+    setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
+    setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
   };
 }
 
@@ -288,7 +289,7 @@ declare module "*/ui/pack-model.js" {
   export const PAGE_FILTERS: ReadonlyArray<readonly [string, string]>;
   export const PAGE_SORTS: ReadonlyArray<readonly [string, string]>;
   export function pageRiskFilters(rules: readonly Stored[]): Array<[string, string]>;
-  export function pageWhereFilters(rules: readonly object[]): Array<[string, string]>;
+  export function pageWhereFilters(rules: readonly Stored[]): Array<[string, string]>;
   export function pageKey(view: string, packId: string | null): string;
   export function pageRules(key: string): Stored[] | null;
   export function sortPageRules<R extends Stored>(rules: readonly R[], sort: string): R[];

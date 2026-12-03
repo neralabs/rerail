@@ -126,23 +126,28 @@ export function render(root) {
   renderRuleTable(page.table, shown);
 }
 
+/**
+ * The whole-pack switch's toast once saved, and the start of the one when a write fails, for `n` rules of `pack`
+ * (Custom rules when null).
+ */
+function switchToasts(pack, n, state) {
+  const many = pack ? `All ${fmt(n)} ${pack.name} rules are ${state}.` : `All ${fmt(n)} custom rules are ${state}.`;
+  const one = pack ? `The ${pack.name} rule is ${state}.` : `The custom rule is ${state}.`;
+  return { label: n === 1 ? one : many, failure: `Couldn’t turn ${pack ? `${pack.name} rules` : "the custom rules"} ${state}` };
+}
+
 /** The whole-pack switch: a mixed or all-off page turns every rule on, an all-on page turns them all off. */
-async function togglePage() {
+function togglePage() {
   const all = pageAll();
   if (all === null || all.length === 0) return;
   const turnOn = switchTurnsOn(packSwitch(all).state), pack = pagePack();
-  const state = turnOn ? "on" : "off", one = all.length === 1;
-  const label = pack ? (one ? `The ${pack.name} rule is ${state}.` : `All ${fmt(all.length)} ${pack.name} rules are ${state}.`)
-    : (one ? `The custom rule is ${state}.` : `All ${fmt(all.length)} custom rules are ${state}.`);
-  const failure = `Couldn’t turn ${pack ? `${pack.name} rules` : "the custom rules"} ${state}`;
+  const { label, failure } = switchToasts(pack, all.length, turnOn ? "on" : "off");
   // A pack's rules follow one setting for the pack.
   if (pack) { writes.setPackEnabled(pack.id, turnOn, label, failure); return; }
-  // Custom rules holds two kinds. The checkout's own rules follow one setting too, which belongs to this worktree; the
-  // rules kept on this computer have no pack, so each gets its own, written for the repository. The second write
-  // waits for the first and is sent only if it saved, so a failure's toast is never followed by one that says all.
-  const own = all.filter(isRepoRule), kept = all.filter(r => !isRepoRule(r));
-  const saved = own.length === 0 || await writes.setPackEnabled(own[0].source.id, turnOn, label, failure);
-  if (saved && kept.length > 0) await writes.setEnabled(kept.map(r => r.rule.id), turnOn, label, failure);
+  // Custom rules holds two kinds: the checkout's own rules follow one setting, their pack's, and the rules kept on this
+  // computer have no pack, so each gets its own. One change switches both (`setCustomEnabled`).
+  const own = all.find(isRepoRule);
+  writes.setCustomEnabled(own?.source.id, all.filter(r => !isRepoRule(r)).map(r => r.rule.id), turnOn, label, failure);
 }
 
 export const actions = {

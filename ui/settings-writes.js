@@ -32,17 +32,17 @@ async function put(body) {
 }
 
 /**
- * Send `puts` in order to `scope`'s target for owner `by`, while the page shows that scope. Resolves how many were
- * `saved` and the `failure` that stopped the rest (null when none did). A change the daemon made but could not confirm
+ * Send `puts` in order to `scope`'s target for owner `by` (a put's own `owner`, when it has one), while the page shows
+ * that scope. Resolves how many were `saved` and the `failure` that stopped the rest (null when none did). A change the daemon made but could not confirm
  * on the disk (`madeButUnconfirmed`) stops nothing: the writes after it go out, and it is the `failure` only when no
  * other write failed.
  */
 async function sendAll(scope, by, puts) {
   let saved = 0, unconfirmed = null;
-  for (const { folder, targets, setting } of puts) {
+  for (const { folder, targets, setting, owner = by } of puts) {
     if (!inScope(scope)) break;
     try {
-      await put({ ...scope.target, folder, owner: by, targets, ...setting });
+      await put({ ...scope.target, folder, owner, targets, ...setting });
     } catch (error) {
       if (!madeButUnconfirmed(error)) return { saved, failure: error };
       unconfirmed = error;
@@ -95,14 +95,15 @@ const writing = new Map();
 
 export function settingWrites({ toast, invalidate, owner }) {
   /**
-   * Send `puts` (`{ folder, targets, setting }` each) in order, and show the change on `rules` at once with `show`.
-   * The repository, owner and rows are fixed when the action starts: switching repository mid-save writes nothing there.
+   * Send `puts` (`{ folder, targets, setting }` each, and an `owner` of its own when it has one) in order, and show
+   * the change on `rules` at once with `show`. The repository, owner and rows are fixed when the action starts:
+   * switching repository mid-save writes nothing there.
    * `label` is the toast once saved, the daemon's words once a change was made but not confirmed on the disk
    * (`sendAll`); `failed` begins the toast when a write fails, before the error. `packId` is the one pack the change is
-   * to, which decides its owner. Resolves to whether every write was saved on this page's repository.
+   * to, which decides its owner.
    */
   async function save(puts, rules, show, label, failed = SAVE_FAILED, packId = undefined) {
-    if (puts.length === 0) return true;
+    if (puts.length === 0) return;
     const scope = captureScope();
     const by = owner(packId);
     const before = new Map(rules.map(r => [r, { ...r }]));
@@ -122,7 +123,7 @@ export function settingWrites({ toast, invalidate, owner }) {
     }
     const { failure, saved } = outcome;
     // Another repository's page now: these rows and the outcome are not its.
-    if (!inScope(scope)) return false;
+    if (!inScope(scope)) return;
     if (failure === null) {
       toast(label);
     } else {
@@ -133,7 +134,6 @@ export function settingWrites({ toast, invalidate, owner }) {
     }
     invalidate();
     refreshNow();
-    return failure === null;
   }
 
   /** Switch rules on or off, at every folder each is added at. */
@@ -151,7 +151,23 @@ export function settingWrites({ toast, invalidate, owner }) {
     return save(packSwitchWrites(packId, enabled), rules, r => { r.enabled = enabled; }, label, failed, packId);
   }
 
-  return { setEnabled, setPackEnabled };
+  /**
+   * Switch every rule of Custom rules on or off, as one change: one toast, and every row shown at once. The checkout's
+   * own rules (`packId`, the pack of `.rerail/rules`; none when undefined) follow their pack's setting, written for
+   * whoever owns that pack (`owner(packId)`, this worktree); the rules kept on this computer (`ids`) are written one
+   * by one for the repository. The writes go in that order, and as for any change, a write that fails stops the rest.
+   */
+  function setCustomEnabled(packId, ids, enabled, label, failed) {
+    const own = packId === undefined ? [] : [...data.rules.values()].filter(r => inPack(r, packId));
+    const kept = storedRules(ids);
+    const puts = [
+      ...(packId === undefined ? [] : packSwitchWrites(packId, enabled).map(p => ({ ...p, owner: owner(packId) }))),
+      ...writesOf(ruleTargets(kept), { on: enabled }).map(p => ({ ...p, owner: owner() })),
+    ];
+    return save(puts, [...own, ...kept], r => { r.enabled = enabled; }, label, failed);
+  }
+
+  return { setEnabled, setPackEnabled, setCustomEnabled };
 }
 
 /** Put back on stored rule `r` what a write that saved nothing showed (`shown`, over `was`), unless a later change has replaced it since. */

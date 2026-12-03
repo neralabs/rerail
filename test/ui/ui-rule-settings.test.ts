@@ -114,8 +114,7 @@ describe("the page's rule setting writes", () => {
     await vi.waitFor(() => expect(writes()).toHaveLength(2));
     expect(writes()[1]!.body).toMatchObject({ folder: "web", owner: "checkout", targets: [{ kind: "rule", id: "eslint:no-var" }], on: false });
     writes()[1]!.answer(200, {});
-    // It says it saved, so a write that must follow it (Custom rules' All switch) can go.
-    expect(await saving).toBe(true);
+    await saving;
 
     expect(toast).toHaveBeenCalledWith("Off.");
   });
@@ -124,7 +123,7 @@ describe("the page's rule setting writes", () => {
     const saving = page().setEnabled(["eslint:no-var"], false, "Off.");
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     writes()[0]!.answer(503, { error: "daemon restarting" });
-    expect(await saving).toBe(false);
+    await saving;
 
     expect(stored("eslint:no-var").enabled).toBe(true);
     expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Couldn’t save\. PUT \/api\/repository\/settings answered 503/u));
@@ -255,5 +254,93 @@ describe("the page's rule setting writes", () => {
       expect(folders()).toEqual(["", "web"]);
       expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Couldn’t save\. PUT \/api\/repository\/settings answered 500/u));
     });
+  });
+});
+
+// Review findings B1, F1 and F2 on pull request 1346: Custom rules' All switch is one change, for both kinds it holds.
+describe("Custom rules' All switch", () => {
+  const NOT_ON_DISK = "the change was made, but Rerail could not confirm it is on the disk (EIO)";
+  let requests: Request[] = [];
+  const writes = () => requests.filter(r => r.method === "PUT");
+  const toast = vi.fn();
+  // As the page decides it: a change to the checkout's own rules belongs to this worktree, any other to the repository.
+  const page = () => settingWrites({ toast, invalidate: () => {}, owner: packId => (packId === "worktree" ? "checkout" : "repository") });
+  const stored = (id: string) => (data.rules as Map<string, StoredRule>).get(id)!;
+  const ownRule = (id: string) => entry(id, "", {
+    source: { kind: "pack", id: "worktree", packId: "worktree" }, onSource: { by: "pack-start", packId: "worktree" },
+  });
+  const keptRule = (id: string) => entry(id, "", { source: { kind: "rerail_rule", id }, onSource: inRepository("", "rule") });
+  const switchAllOff = () => page().setCustomEnabled("worktree", ["local:a", "local:b"], false, "All 3 custom rules are off.", "Couldn’t turn the custom rules off");
+
+  beforeEach(() => {
+    requests = [];
+    toast.mockReset();
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", (_input: URL, init: { method?: string; body?: string } = {}) => {
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      requests.push({
+        method: init.method ?? "GET",
+        body: init.body === undefined ? undefined : JSON.parse(init.body),
+        answer: (status, body) => resolve(new Response(body === undefined ? null : JSON.stringify(body), { status })),
+      });
+      return promise;
+    });
+    data.repository = null;
+    changeScope({ repository: "A", checkout: "/work/a" });
+    data.rules = toStoredRules([ownRule("money-in-cents"), keptRule("local:a"), keptRule("local:b")]);
+    data.attachedPacks = new Map([["worktree", [""]]]);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    data.rules = new Map();
+    data.attachedPacks = new Map();
+  });
+
+  it("shows every row switched at once, writes the repo's rules for the worktree and then the others for the repository, and says so once", async () => {
+    const saving = switchAllOff();
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([false, false, false]);
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.body).toMatchObject({ owner: "checkout", targets: [{ kind: "pack", id: "worktree" }], on: false });
+    writes()[0]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]!.body).toMatchObject({ owner: "checkout", targets: [{ kind: "rule", id: "money-in-cents" }], on: null });
+    writes()[1]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    expect(writes()[2]!.body).toMatchObject({
+      owner: "repository", targets: [{ kind: "rule", id: "local:a" }, { kind: "rule", id: "local:b" }], on: false,
+    });
+    writes()[2]!.answer(200, {});
+    await saving;
+
+    expect(toast.mock.calls).toEqual([["All 3 custom rules are off."]]);
+  });
+
+  it("sends nothing more after a write that fails, puts every row back, and never says all are off", async () => {
+    const saving = switchAllOff();
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    writes()[0]!.answer(503, { error: "daemon restarting" });
+    await saving;
+
+    expect(writes()).toHaveLength(1);
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([true, true, true]);
+    expect(toast.mock.calls).toEqual([[expect.stringMatching(/^Couldn’t turn the custom rules off\. PUT \/api\/repository\/settings answered 503/u)]]);
+  });
+
+  it("still writes the rules on this computer after a change the daemon made but could not confirm on the disk", async () => {
+    const saving = switchAllOff();
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    writes()[0]!.answer(503, { error: "not-on-disk", message: NOT_ON_DISK });
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    writes()[1]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    expect(writes()[2]!.body).toMatchObject({ owner: "repository", targets: [{ kind: "rule", id: "local:a" }, { kind: "rule", id: "local:b" }] });
+    writes()[2]!.answer(200, {});
+    await saving;
+
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([false, false, false]);
+    // The daemon's words are the toast: the change was made.
+    expect(toast.mock.calls).toEqual([["The change was made, but Rerail could not confirm it is on the disk (EIO)."]]);
   });
 });
