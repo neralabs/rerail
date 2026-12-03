@@ -44,6 +44,9 @@ pub struct OneRun;
 /// A key-led order's run whose column after the keys a later comparison ranges: each key's run narrowed to the
 /// range's ends, searched, not tested a row at a time.
 pub struct Ranged;
+/// An input's rows by its one key column's value: its value-keyed index in its block (`NodeIndex`), a key's rows'
+/// ids found where they lie.
+pub struct ByValue;
 /// A relation's rows listed by id: those a screen kept, or a cut left (in the order it recorded).
 pub struct Listed;
 /// A run's bindings as its rows: each binding a row, its slots its columns (a walk for each value's, a batch's).
@@ -55,6 +58,7 @@ impl Sealed for Group {}
 impl Sealed for OneRun {}
 impl Sealed for Ranged {}
 impl Sealed for Listed {}
+impl Sealed for ByValue {}
 impl Sealed for Bindings {}
 
 impl ProbeForm for Search<KeyLed> {
@@ -70,6 +74,11 @@ impl ProbeForm for Merge<KeyLed> {
 impl ProbeForm for Ranged {
     type Data<'a> = KeyLedRanged<'a>;
     const NAME: &'static str = "Ranged";
+}
+
+impl ProbeForm for ByValue {
+    type Data<'a> = ByValueRead<'a>;
+    const NAME: &'static str = "ByValue";
 }
 
 impl ProbeForm for Group {
@@ -984,5 +993,58 @@ impl Probed for GroupRead<'_> {
         let got: u64 = spans[before..].iter().map(|&(_, a, b)| u64::from(b - a)).sum();
         let [c, k] = self.seen.get();
         self.seen.set([c + got, k + n as u64]);
+    }
+}
+
+/// `ByValue`'s data: an input's rows by its one key column's value (its value-keyed index in its block, `NodeIndex`,
+/// which holds no dead row), its columns `cols` (the relation's: its key's, then its binds'), read in place. Each key's
+/// rows are its index's run of ids for it, found from where the last key's ended (`hint`).
+pub struct ByValueRead<'a> {
+    index: rerail_blocks::relation::NodeIndex<'a>,
+    cols: Vec<usize>,
+    segs: Segs<'a>,
+    hint: Cell<u32>,
+}
+
+impl<'a> ByValueRead<'a> {
+    pub fn new(index: rerail_blocks::relation::NodeIndex<'a>, cols: Vec<usize>, segs: Segs<'a>) -> Self {
+        ByValueRead { index, cols, segs, hint: Cell::new(0) }
+    }
+}
+
+impl Sealed for ByValueRead<'_> {}
+
+impl At for ByValueRead<'_> {
+    #[inline(always)]
+    fn at(&self, p: u32, c: usize) -> i64 {
+        self.segs.get(p, self.cols[c])
+    }
+}
+
+impl Probed for ByValueRead<'_> {
+    /// A key's candidates are the rows its index holds for it.
+    const EXACT: bool = true;
+    fn empty(&self) -> bool {
+        self.index.head.rows == 0
+    }
+    #[inline(never)]
+    fn spans(&self, _nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        let mut hint = self.hint.get();
+        for j in 0..n {
+            let ids = self.index.rows(kv[j], &mut hint);
+            let mut i = 0;
+            while i < ids.len() {
+                // A stretch of consecutive ids one span.
+                let lo = ids[i];
+                let mut hi = lo + 1;
+                i += 1;
+                while i < ids.len() && ids[i] == hi {
+                    hi += 1;
+                    i += 1;
+                }
+                spans.push((j as u16, lo, hi));
+            }
+        }
+        self.hint.set(hint);
     }
 }

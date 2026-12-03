@@ -1,7 +1,7 @@
 //! A join class's parts set up (`Part`): what a run's chain of parts is, matched by the generated classes (`jc_*`
 //! crates) to the class of those parts; and the slots a class's chunks hold.
 
-use rerail_join_site::{Bindings, Group, KeyLed, Listed, Merge, OneRun, ProbeForm, Ranged, ScanForm, Search};
+use rerail_join_site::{Bindings, ByValue, Group, KeyLed, Listed, Merge, OneRun, ProbeForm, Ranged, ScanForm, Search};
 use rerail_jp_agg::AggSetup;
 use rerail_jp_keyed::ProbeSetup;
 use rerail_jp_scan::{FilterSetup, MapSetup, ScanSetup};
@@ -61,6 +61,7 @@ pub enum Keyed<'a, const S: usize> {
     Merge(ProbeSetup<'a, S, Merge<KeyLed>>),
     Ranged(ProbeSetup<'a, S, Ranged>),
     Group(ProbeSetup<'a, S, Group>),
+    ByValue(ProbeSetup<'a, S, ByValue>),
 }
 
 impl<const S: usize> Keyed<'_, S> {
@@ -70,6 +71,7 @@ impl<const S: usize> Keyed<'_, S> {
             Keyed::Merge(_) => <Merge<KeyLed> as ProbeForm>::NAME,
             Keyed::Ranged(_) => <Ranged as ProbeForm>::NAME,
             Keyed::Group(_) => <Group as ProbeForm>::NAME,
+            Keyed::ByValue(_) => <ByValue as ProbeForm>::NAME,
         }
     }
     pub fn lookups(&self) -> &rerail_join_site::Lookups {
@@ -78,6 +80,7 @@ impl<const S: usize> Keyed<'_, S> {
             Keyed::Merge(s) => &s.lookups,
             Keyed::Ranged(s) => &s.lookups,
             Keyed::Group(s) => &s.lookups,
+            Keyed::ByValue(s) => &s.lookups,
         }
     }
 }
@@ -88,6 +91,7 @@ pub enum AggKeyed<'a, const S: usize> {
     Merge(AggSetup<'a, S, Merge<KeyLed>>),
     Ranged(AggSetup<'a, S, Ranged>),
     Group(AggSetup<'a, S, Group>),
+    ByValue(AggSetup<'a, S, ByValue>),
 }
 
 impl<const S: usize> AggKeyed<'_, S> {
@@ -97,6 +101,7 @@ impl<const S: usize> AggKeyed<'_, S> {
             AggKeyed::Merge(_) => <Merge<KeyLed> as ProbeForm>::NAME,
             AggKeyed::Ranged(_) => <Ranged as ProbeForm>::NAME,
             AggKeyed::Group(_) => <Group as ProbeForm>::NAME,
+            AggKeyed::ByValue(_) => <ByValue as ProbeForm>::NAME,
         }
     }
     pub fn lookups(&self) -> &rerail_join_site::Lookups {
@@ -105,6 +110,7 @@ impl<const S: usize> AggKeyed<'_, S> {
             AggKeyed::Merge(s) => &s.probe.lookups,
             AggKeyed::Ranged(s) => &s.probe.lookups,
             AggKeyed::Group(s) => &s.probe.lookups,
+            AggKeyed::ByValue(s) => &s.probe.lookups,
         }
     }
 }

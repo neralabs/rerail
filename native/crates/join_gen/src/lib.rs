@@ -56,6 +56,7 @@ fn keyed_arm(form: &str) -> Option<&'static str> {
         "Merge<KeyLed>" => "Merge",
         "Ranged" => "Ranged",
         "Group" => "Group",
+        "ByValue" => "ByValue",
         _ => return None,
     })
 }

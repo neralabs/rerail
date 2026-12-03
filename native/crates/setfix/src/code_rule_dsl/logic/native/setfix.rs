@@ -1950,12 +1950,12 @@ impl Rel {
             let mut dev: rustc_hash::FxHashMap<u64, Vec<(u32, u32)>> = rustc_hash::FxHashMap::default();
             for (l, (p, _)) in placed.iter().enumerate() {
                 for i in 0..p.len() {
-                    dev.entry(Seen::hash(p.row(i, k).iter().copied())).or_default().push((l as u32, i));
+                    dev.entry(rerail_join_classes::parts::Seen::hash(p.row(i, k).iter().copied())).or_default().push((l as u32, i));
                 }
             }
             keep.retain(|&q| {
                 let row = slots.row(q, k);
-                !dev.get(&Seen::hash(row.iter().copied())).is_some_and(|v| v.iter().any(|&(l, i)| placed[l as usize].0.row(i, k)[..] == row[..]))
+                !dev.get(&rerail_join_classes::parts::Seen::hash(row.iter().copied())).is_some_and(|v| v.iter().any(|&(l, i)| placed[l as usize].0.row(i, k)[..] == row[..]))
             });
         }
         let cpu = keep.len();
@@ -2430,7 +2430,7 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    map: Option<keys::KeyMap>,
                    /// Each written row's slot by its hash (`Seen`): a row offered again in the wave is found there and
                    /// not written (two in three of a recursive stratum's are), so no settle sorts, lays out or drops it.
-                   seen: Seen,
+                   seen: rerail_join_classes::parts::Seen,
                    /// Each span's columns where their values lie (`SpanCol`, `k` a span), resolved as the span is
                    /// claimed: a row is written, and compared with a row offered again, one access a value.
                    span_cols: Vec<SpanCol>,
@@ -2462,98 +2462,6 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    /// own ends, its rows after are a run it sorts, not rows in no planned run.
                    sorting: bool }
 
-/// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
-/// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
-/// the settle as before. A settle moves rows (`rows::permute`), an absorb or a change of values (`map_rows`) adds or
-/// changes them: then `stale`, made again from the rows at the next offer.
-#[derive(Default)]
-struct Seen { table: Vector<u64>, n: usize, stale: bool, last: usize }
-
-impl Seen {
-    /// A row's hash: the key map's (`rerail_blocks::key_hash`), so the relation's set (`keys::RowSet`) is asked
-    /// with the same one.
-    #[inline(always)]
-    fn hash(vals: impl Iterator<Item = i64>) -> u64 {
-        vals.fold(rerail_blocks::SEED, rerail_blocks::mix)
-    }
-    /// The slot of a row of hash `h` for which `same` holds, or else `q` entered as the row's (`None`).
-    #[inline]
-    fn find_or_add(&mut self, h: u64, q: u32, mut same: impl FnMut(u32) -> bool) -> Option<u32> {
-        if (self.n + 1) * 2 > self.table.len() {
-            self.grow();
-        }
-        let mask = self.table.len() - 1;
-        let tag = h >> 32;
-        let mut i = Self::place(tag) & mask;
-        loop {
-            let e = self.table[i];
-            if e == 0 {
-                self.table[i] = tag << 32 | u64::from(q + 1);
-                self.n += 1;
-                self.last = i;
-                return None;
-            }
-            if e >> 32 == tag && same((e as u32) - 1) {
-                return Some((e as u32) - 1);
-            }
-            i = (i + 1) & mask;
-        }
-    }
-    /// Room for `rows` rows without growing (an empty table's: a wave's first offer sizes it by the last wave's).
-    fn presize(&mut self, rows: usize) {
-        if self.table.is_empty() && rows > 512 {
-            self.table = rerail_blocks::vector![0u64; (rows * 2).next_power_of_two()];
-        }
-    }
-    /// Room for `more` rows past those it holds, made at once (a chunk's head rows, `Fresh::offer_columns`): grown
-    /// once to fit, not doubled and placed again as each fills it.
-    fn reserve(&mut self, more: usize) {
-        let want = ((self.n + more) * 2).next_power_of_two().max(1024);
-        if want > self.table.len() {
-            self.grow_to(want);
-        }
-    }
-    /// Twice the room (at least 1024 entries), its entries placed again by their tags: no row read.
-    fn grow(&mut self) {
-        self.grow_to((self.table.len() * 2).max(1024));
-    }
-    /// `cap` entries (a power of two), its entries placed again by their tags.
-    fn grow_to(&mut self, cap: usize) {
-        let old = std::mem::take(&mut self.table);
-        self.table = rerail_blocks::vector![0u64; cap];
-        let mask = cap - 1;
-        for e in old.into_iter().filter(|&e| e != 0) {
-            let mut i = Self::place(e >> 32) & mask;
-            while self.table[i] != 0 {
-                i = (i + 1) & mask;
-            }
-            self.table[i] = e;
-        }
-    }
-    /// The entry `find_or_add` reads first for hash `h`, asked of memory (`keys::prefetch`).
-    #[inline(always)]
-    fn prefetch(&self, h: u64) {
-        if !self.table.is_empty() {
-            keys::prefetch(self.table.as_ptr().wrapping_add(Self::place(h >> 32) & (self.table.len() - 1)));
-        }
-    }
-    /// An entry's place, from its tag alone: so growth places entries again without their rows.
-    #[inline(always)]
-    fn place(tag: u64) -> usize {
-        (tag.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 16) as usize
-    }
-    /// The entry `find_or_add` added last taken out (its row was not written). The last placed, it ends its probe
-    /// run: no entry placed since was placed past it.
-    fn forget_last(&mut self) {
-        self.table[self.last] = 0;
-        self.n -= 1;
-    }
-    fn clear(&mut self) {
-        self.table.iter_mut().for_each(|e| *e = 0);
-        self.n = 0;
-        self.stale = false;
-    }
-}
 
 /// Only an empty one is cloned (a vector of them made): a clone of rows would be a second writer of their slots.
 impl Clone for Fresh {
@@ -2842,7 +2750,7 @@ impl Fresh {
         let Some(room) = room.as_deref() else { return };
         let d = SlotRuns { slots: Slots { room, spans }, k, runs: std::mem::take(span_cols) };
         for q in live {
-            let h = Seen::hash((0..k).map(|c| d.value(q, k, c)));
+            let h = rerail_join_classes::parts::Seen::hash((0..k).map(|c| d.value(q, k, c)));
             seen.find_or_add(h, q, |p| (0..k).all(|c| d.value(p, k, c) == d.value(q, k, c)));
         }
         *span_cols = d.runs;
@@ -2897,7 +2805,7 @@ impl Fresh {
     /// comes before the last one in `rel`'s first order is noted (`breaks`): one comparison of two rows at hand.
     #[inline]
     fn offer(&mut self, row: &[i64], rel: &Rel) {
-        self.offer_hashed(row, Seen::hash(row.iter().copied()), rel);
+        self.offer_hashed(row, rerail_join_classes::parts::Seen::hash(row.iter().copied()), rel);
     }
     /// Its head's dedup as chosen from its facts (`rerail_join_classes::dedup::choose`): its rows offered so.
     pub fn set_dedup(&mut self, method: rerail_join_classes::dedup::DedupMethod) {
@@ -2936,7 +2844,7 @@ impl Fresh {
                 EmitCol::Const(v) => mix_lanes_const(&mut hashes[..n], v),
             }
         }
-        debug_assert_eq!(hashes[0], Seen::hash(terms.iter().map(|t| t.at(rows[0]))), "a chunk's hash the row's");
+        debug_assert_eq!(hashes[0], rerail_join_classes::parts::Seen::hash(terms.iter().map(|t| t.at(rows[0]))), "a chunk's hash the row's");
         // The dedup's form chosen once a chunk: its first row alone (`One`), or each row asked of the wave's table
         // (`Whole`, `BitmapSort`) or not (`Proven`), a loop each.
         let rows = match self.dedup {
@@ -3416,11 +3324,11 @@ impl Fresh {
         let mut row = vec![0i64; k];
         // Rows another writer wrote (`absorb`) may repeat these: each writer's `seen` was its own.
         if self.absorbed {
-            let mut seen = Seen::default();
+            let mut seen = rerail_join_classes::parts::Seen::default();
             seen.presize(self.end);
             let at = |q: u32| live.binary_search(&q).ok();
             for q in self.live_from(0) {
-                let h = Seen::hash((0..k).map(|c| data.value(q, k, c)));
+                let h = rerail_join_classes::parts::Seen::hash((0..k).map(|c| data.value(q, k, c)));
                 if seen.find_or_add(h, q, |p| (0..k).all(|c| data.value(p, k, c) == data.value(q, k, c))).is_some()
                     && let Some(i) = at(q)
                 {
@@ -3436,7 +3344,7 @@ impl Fresh {
                 for (c, v) in row.iter_mut().enumerate() {
                     *v = data.value(q, k, c);
                 }
-                *d = rel.holds(&row, Seen::hash(row.iter().copied())) == Some(true);
+                *d = rel.holds(&row, rerail_join_classes::parts::Seen::hash(row.iter().copied())) == Some(true);
             }
         }
         let src: Vec<u32> = (0..settled as u32).chain(live.iter().zip(&drop).filter(|(_, d)| !**d).map(|(&q, _)| q)).collect();

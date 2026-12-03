@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, RunRows, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
+use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, RunRows, ByValueRead, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::view::{WKey, WitnessSetup};
 use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
@@ -1620,6 +1620,44 @@ fn key_led<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
     Ok((KeyLedRead::new(run, lead, perm, cols, segs, dead), next))
 }
 
+/// The slots a probe's match carries: those bound before its step and the bindings', none a preset's.
+fn carry_of(before: &[usize], bind_slots: &[usize], preset_of: &dyn Fn(usize) -> Option<i64>) -> Vec<usize> {
+    before.iter().chain(bind_slots).copied().filter(|&s| preset_of(s).is_none()).fold(Vec::new(), |mut c, s| {
+        if !c.contains(&s) {
+            c.push(s);
+        }
+        c
+    })
+}
+
+/// An aggregate's fold as its part numbers it.
+fn fold_of(kind: ScalarKind) -> u32 {
+    match kind {
+        ScalarKind::Count => 0,
+        ScalarKind::Sum => 1,
+        ScalarKind::Min => 2,
+        ScalarKind::Max => 3,
+        _ => unreachable!("a planned aggregate's fold (`chain`)"),
+    }
+}
+
+/// The probe of step `src` by the one key column `kcols` as the walk reads an input by value (`cands::candidates`:
+/// a one-column key's value-keyed index in its block, `Csr::by_value`), read in place (`ByValue`), its columns `cols`;
+/// `None` where the walk reads no such index.
+fn by_value<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>) -> Option<ByValueRead<'a>> {
+    let Src::In(r, x) = src else { return None };
+    if kcols.len() != 1 {
+        return None;
+    }
+    let (rel, ix) = j.src_in(r, x);
+    if !ix.by_value_kind() || ix.cols.first() != kcols.first() {
+        return None;
+    }
+    let index = ix.by_value_index(rel)?;
+    let (segs, ..) = rel_rows(j, store, src).ok()?;
+    Some(ByValueRead::new(index, cols, segs))
+}
+
 /// A witness's atom `src` read by its keys `keys` through its key-led run (`Search<KeyLed>` as a view's reader), its
 /// rows those holding its tests; its columns its keys', then `reads`. `Err`, why not: as `key_led`'s.
 fn witness_read<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize]) -> std::result::Result<KeyLedSearch<'a>, &'static str> {
@@ -1822,6 +1860,10 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
             Kind::Agg => {
                 let &Step::Scalar { ref src, ref keys, col, kind: fold, bound, .. } = step else { unreachable!("an aggregate's part") };
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                if by_value(j, store, src, &kcols, kcols.clone()).is_some() {
+                    parts.push(PartSig { part: kind.name(), forms: vec![Form::ByValue] });
+                    continue;
+                }
                 let next = match key_led(j, store, src, &kcols, kcols.clone()) {
                     Ok((_, next)) => next,
                     Err(why) => return no(i, "Agg", why),
@@ -1879,6 +1921,10 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
                     }]
                 } else {
                     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                    if by_value(j, store, src, &kcols, kcols.clone()).is_some() {
+                        parts.push(PartSig { part: kind.name(), forms: vec![Form::ByValue] });
+                        continue;
+                    }
                     let next = match key_led(j, store, src, &kcols, kcols.clone()) {
                         Ok((_, next)) => next,
                         Err(why) => return no(i, kind.name(), why),
@@ -2136,6 +2182,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
+                if form(parts.len()) == Some(Form::ByValue) {
+                    let probe = ProbeSetup::over(by_value(j, store, src, &kcols, cols).expect("an aggregate's layout its signature's"), kv, prog);
+                    parts.push(Part::Agg(AggKeyed::ByValue(AggSetup { probe, kind: fold_of(kind), col, bind, slot: out, over: Default::default(), bound: limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict)), folds: Default::default() })));
+                    continue;
+                }
                 let (read, next) = key_led(j, store, src, &kcols, cols).expect("an aggregate's layout its signature's");
                 // A bounded least or most (the walk's bounded scalar, decision 0511) whose order holds the value after
                 // the key: its key's rows narrowed to the bound's side (`Ranged`). Otherwise every row of the key is
@@ -2286,14 +2337,21 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             _ => Vec::new(),
         };
+        if form(parts.len()) == Some(Form::ByValue) {
+            let read = by_value(j, store, src, &kcols, cols).expect("a probe's layout its signature's");
+            let probe = ProbeSetup::over(read, kv, prog);
+            let keyed = Keyed::ByValue(if kind == Kind::Probe { probe.carrying(carry_of(before, &bind_slots, &preset_of)) } else { probe });
+            parts.push(match kind {
+                Kind::Probe => Part::Probe(keyed),
+                Kind::Anti => Part::Anti(keyed),
+                Kind::Semi => Part::Semi(keyed),
+                _ => unreachable!("an atom's part"),
+            });
+            continue;
+        }
         let (read, next) = key_led(j, store, src, &kcols, cols).map(|(r, next)| (r.repeating(repeat), next)).expect("a probe's layout its signature's");
         // A match carries the slots bound before its step.
-        let carry: Vec<usize> = before.iter().chain(&bind_slots).copied().filter(|&s| preset_of(s).is_none()).fold(Vec::new(), |mut c, s| {
-            if !c.contains(&s) {
-                c.push(s);
-            }
-            c
-        });
+        let carry = carry_of(before, &bind_slots, &preset_of);
         debug_assert_eq!(form(parts.len()) == Some(Form::Ranged), range.is_some_and(|r| next == Some(r.col)));
         let keyed = match range.filter(|_| form(parts.len()) == Some(Form::Ranged)) {
             // Ranged where its order holds the ranged column after the keys; its ends handed after the keys.
@@ -2545,6 +2603,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Part::Agg(AggKeyed::Merge(a)) => a.over.get(),
         Part::Agg(AggKeyed::Ranged(a)) => a.over.get(),
         Part::Agg(AggKeyed::Group(a)) => a.over.get(),
+        Part::Agg(AggKeyed::ByValue(a)) => a.over.get(),
         _ => false,
     });
     let repeats: u64 = parts.iter().map(|p| match p {
@@ -2578,6 +2637,7 @@ fn step_outs(parts: &[Part<'_>], kinds: &[Kind], spans: &[(usize, usize)], count
                 Keyed::Merge(s) => s.passed.borrow().clone(),
                 Keyed::Ranged(s) => s.passed.borrow().clone(),
                 Keyed::Group(s) => s.passed.borrow().clone(),
+                Keyed::ByValue(s) => s.passed.borrow().clone(),
             },
             Part::Filter(s) => s.passed.borrow().clone(),
             _ => Vec::new(),
