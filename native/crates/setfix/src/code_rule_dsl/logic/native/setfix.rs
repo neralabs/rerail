@@ -13450,12 +13450,15 @@ pub(super) fn why_unplanned(why: &'static str) {
 /// scans the range `lo..hi` of rows recorded (`ranges`, `Sorted::ranges`) in runs of orders back to back: for each run,
 /// its first row and the head's order from it, each later atom's rows for a key in its probe's order (`probe_order`,
 /// the walk's or the class's, `class`), each step's bindings put in order by `regroups`' slot (a keyed batch's). Each
-/// run's head rows are a run of their own (a document's, a write's); where several runs feed one keyed batch, its
-/// bindings come from several, so the order after its key is not carried. `unknown`: a step whose rows for a key come
-/// in no order known (a level's pairs' right rows, in row order). `Err`, why not: a step before `i` may read rows (the
-/// scan is not the first's), the range lies in no recorded order, or the plan derives no order.
-pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>], unknown: Option<usize>) -> std::result::Result<Vec<(u32, crate::code_rule_dsl::logic::plan::arrives::Arrives)>, &'static str> {
-    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
+/// run's head rows are a run of their own (a write's); where several runs feed one keyed batch, its bindings come from
+/// several, so the order after its key is not carried. A run is cut where its leading column's node passes to a
+/// document of a lower key (`arrives::of_join_documents`, `document_starts`) where its rows then hold the head's first
+/// order whole (`first`, `led_by`) and do not as it lies: a lead alone saves its writer no sort (a led run's ties cost
+/// as much a row, short stretches more). `unknown`: a step whose rows for a key come in no
+/// order known (a level's pairs' right rows, in row order). `Err`, why not: a step before `i` may read rows (the scan
+/// is not the first's), the range lies in no recorded order, or the plan derives no order.
+pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>], unknown: Option<usize>, first: &[usize]) -> std::result::Result<Vec<(u32, crate::code_rule_dsl::logic::plan::arrives::Arrives)>, &'static str> {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join, of_join_documents};
     let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
     if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
         return Err("a step before its scan reads rows");
@@ -13474,30 +13477,83 @@ pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize
     if at != hi {
         return Err("its scan's range partly in a recorded order");
     }
-    let first = spec.items.iter().enumerate().position(|(at, item)| Some(at) != *skip && matches!(item, spec::JoinItem::Atom { neg: false, .. })).ok_or("no first atom")?;
+    let first_atom = spec.items.iter().enumerate().position(|(at, item)| Some(at) != *skip && matches!(item, spec::JoinItem::Atom { neg: false, .. })).ok_or("no first atom")?;
     let regroup = |at: usize| items.iter().position(|&x| x == at).and_then(|step| regroups.get(step).copied().flatten());
     let runs = if ranges.len() == 1 { Runs::One } else { Runs::Many };
+    // The scan's value of row `id`, column `c`.
+    let value = |id: u32, c: usize| match &j.steps[i] {
+        Step::Atom { src: Src::In(r, _), .. } => Some(j.bound(r).value(id as usize, c)),
+        Step::Atom { src: Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _), .. } => Some(store.rels[*r].data.value(id, store.rels[*r].k, c)),
+        _ => None,
+    };
+    // Each order's head orders, found once: as its runs lie, and cut by its leading node's document where that leads more.
+    let mut found: Vec<(&[usize], Arrives, Option<Arrives>)> = Vec::new();
     let mut out: Vec<(u32, Arrives)> = Vec::with_capacity(ranges.len());
-    for (a, _, cols) in ranges {
-        // Runs of one order give one head order: found once.
-        if let Some(k) = ranges[..out.len()].iter().position(|r| r.2 == *cols) {
-            let prev = out[k].1.clone();
-            out.push((*a, prev));
-            continue;
+    for (a, b, cols) in ranges {
+        let k = match found.iter().position(|f| f.0 == cols.as_slice()) {
+            Some(k) => k,
+            None => {
+                let mut input = |at: usize, _: &spec::Source, _: &[usize]| -> Option<Arrives> {
+                    if at == first_atom {
+                        return Arrives::on(cols).map(|a| Arrives { runs, ..a });
+                    }
+                    let step = items.iter().position(|&x| x == at)?;
+                    if Some(step) == unknown {
+                        return None;
+                    }
+                    probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
+                };
+                let arrives = of_join(spec, pre, *skip, &mut input, &mut |at| regroup(at)).ok_or("its plan derives no order of its head")?;
+                let documents = value(*a, cols[0]).and(of_join_documents(spec, pre, *skip, &mut input, &mut |at| regroup(at)))
+                    .filter(|d| led_by(d, first) == Some(None) && led_by(&arrives, first) != Some(None));
+                found.push((cols, arrives, documents));
+                found.len() - 1
+            }
+        };
+        match &found[k].2 {
+            Some(d) => {
+                let starts = document_starts(j.cells.as_deref(), *a, *b, &|id| value(id, cols[0]).expect("a scan's value"));
+                out.extend(starts.into_iter().map(|s| (s, d.clone())));
+            }
+            None => out.push((*a, found[k].1.clone())),
         }
-        let arrives = of_join(spec, pre, *skip, &mut |at, _, _| {
-            if at == first {
-                return Arrives::on(cols).map(|a| Arrives { runs, ..a });
-            }
-            let step = items.iter().position(|&x| x == at)?;
-            if Some(step) == unknown {
-                return None;
-            }
-            probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
-        }, &mut |at| regroup(at)).ok_or("its plan derives no order of its head")?;
-        out.push((*a, arrives));
     }
     Ok(out)
+}
+
+/// Where rows `lo..hi`, which lie in order on a column (`value`, ascending) whose values are nodes, are cut into runs
+/// in each of which the node's document (`docof`, `document_in`) does not fall: a document's nodes are one range of
+/// cells (`Cells::range`, decision 0724 §9; a located node's, those its key leads), so its rows lie back to back, and
+/// a run is cut where the next document's key is below the last's. In each run the document is then one value or
+/// rises with the node: in order wherever it stands (`arrives::of_join_documents`). Each run's first row; found a
+/// document at a time, its rows' end by a binary search. A value of no document of the chunk's is a run's alone.
+fn document_starts(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, lo: u32, hi: u32, value: &dyn Fn(u32) -> i64) -> Vec<u32> {
+    use rerail_blocks::located::{Located, is_based_cell};
+    let mut out = Vec::new();
+    let mut at = lo;
+    let mut last: Option<i64> = None;
+    while at < hi {
+        let v = value(at);
+        let doc = document_in(cells, v);
+        // The cells past the document of `v`'s: the first of the next one's.
+        let past = match cells {
+            Some(c) if is_based_cell(v) => c.document(v).and_then(|d| c.range(d)).filter(|r| r[0] <= v && v < r[1]).map(|r| r[1]),
+            _ => Some(Located::of(Located::key_wide(v) + 1, 0).0),
+        };
+        if past.is_none() || last.is_none_or(|l| doc < l) {
+            out.push(at);
+        }
+        last = if past.is_some() { Some(doc) } else { None };
+        let (mut a, mut b) = (at + 1, hi);
+        if let Some(past) = past {
+            while a < b {
+                let m = a + (b - a) / 2;
+                if value(m) < past { a = m + 1 } else { b = m }
+            }
+        }
+        at = a;
+    }
+    out
 }
 
 /// The order a join's head rows arrive in by its plan (`arrives::of_join`), where its first atom (step `i`) is probed
@@ -13540,7 +13596,7 @@ pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Optio
 /// `natural_arrives`, `Err` saying why its rows carry no order, with the item its plan reads first (the profile's
 /// decision on writers that write their rows sorted).
 pub(super) fn natural_arrives_why(j: &JoinRule, store: &Store, class: bool) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, String> {
-    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join, of_join_documents};
     let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
     let i = j.steps.iter().position(|s| matches!(s, Step::Atom { neg: false, .. })).ok_or("no atom it reads")?;
     if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
@@ -13572,13 +13628,19 @@ pub(super) fn natural_arrives_why(j: &JoinRule, store: &Store, class: bool) -> s
     };
     let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", &first.cols);
     let at_first = items[i];
-    of_join(spec, pre, *skip, &mut |at, _, _| {
+    let input = || |at: usize, _: &spec::Source, _: &[usize]| {
         if at == at_first {
             return Some(first.clone());
         }
         let step = items.iter().position(|&x| x == at)?;
         probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
-    }, &mut |_| None).ok_or(why)
+    };
+    // A scan's runs cut by its leading node's document where that fixes a column of the head (`of_join_documents`):
+    // the writer cuts them so where that leads more of its relation's first order (`planned_arrives`).
+    if keys.is_empty() && let Some(d) = of_join_documents(spec, pre, *skip, &mut input(), &mut |_| None) {
+        return Ok(d);
+    }
+    of_join(spec, pre, *skip, &mut input(), &mut |_| None).ok_or(why)
 }
 
 /// Pass 1 of the design "Planned Row Orders", step 4: each relation of a component not yet holding rows stores them
@@ -13630,6 +13692,10 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
             let all = known.split_first().and_then(|(first, rest)| together(first, rest));
             for a in all.iter().chain(known.iter()) {
                 candidates.push(complete(&a.cols, rel.k));
+                // Its columns one value in a run first (a document's, `of_join_documents`), its order after them.
+                if !a.fixed.is_empty() {
+                    candidates.push(complete(&a.fixed.iter().chain(&a.cols).copied().collect::<Vec<usize>>(), rel.k));
+                }
             }
             let cost = |cols: &[usize]| writers.iter().map(|(a, n)| price(a.as_ref(), *n, cols)).sum::<f64>();
             // The cheapest; of equal ones, the first (the readers' choice, then the order every writer holds).
@@ -14074,7 +14140,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             Rows::Comp(r) => r.sorted.ranges(lo, hi),
             Rows::Source(_) => { why_unplanned("its scan a source's rows"); return None; }
         };
-        let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups, unknown) {
+        let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups, unknown, first_order) {
             Ok(a) => a,
             Err(why) => {
                 let what = match (rows, &j.steps[i]) {

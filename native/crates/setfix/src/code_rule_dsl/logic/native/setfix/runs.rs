@@ -1046,7 +1046,8 @@ impl<T: rerail_blocks::Pod + Copy> Scratch<T> for Vector<T> {
 /// `a` may come before `b` (ties keep the left piece's first). Each item moves about log(pieces) times; one piece
 /// moves nothing (decision 0187: rows known sorted are merged, not sorted again). From `PAR_ROWS` items, on the pool
 /// (`merge_pieces_par`).
-pub(super) fn merge_pieces<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, mut bounds: Vector<usize>, le: impl Fn(T, T) -> bool + Sync) {
+pub(super) fn merge_pieces<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, bounds: Vector<usize>, le: impl Fn(T, T) -> bool + Sync) {
+    let mut bounds = joined(v, bounds, &le);
     if v.len() >= PAR_ROWS && on_pool() {
         return merge_pieces_par(v, bounds, le);
     }
@@ -1076,6 +1077,22 @@ pub(super) fn merge_pieces<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, mut 
         std::mem::swap(v, &mut buf);
         bounds = next;
     }
+}
+
+/// `bounds` (pieces of `v`, each in order) less each piece's start where the piece before it ends at or below its first
+/// item (`le`): the two are in order as they lie, one piece. A comparison a piece: pieces that come in order (a
+/// document's rows after another's, AD-015) move and compare nothing in the merge.
+fn joined<T: Copy, V: Scratch<T>>(v: &V, bounds: Vector<usize>, le: &impl Fn(T, T) -> bool) -> Vector<usize> {
+    let n = v.len();
+    let mut out = rerail_blocks::vector![];
+    for (i, &b) in bounds.iter().enumerate() {
+        let inner = i > 0 && i + 1 < bounds.len() && b > 0 && b < n;
+        if inner && le(v[b - 1], v[b]) {
+            continue;
+        }
+        out.push(b);
+    }
+    out
 }
 
 /// From this many items a sort or a merge of pieces runs on the pool (decision 0294); below it, a job costs more
@@ -2260,6 +2277,25 @@ mod index_spike;
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Pieces that come in order (each ending at or below the next's first) are one piece as they lie: a merge of them
+    /// compares once a piece and moves nothing; pieces out of order are merged as before. Ties keep the left piece's.
+    #[test]
+    fn pieces_in_order_are_joined_not_merged() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let calls = AtomicUsize::new(0);
+        let le = |a: u32, b: u32| { calls.fetch_add(1, Relaxed); a / 10 <= b / 10 };
+        // Four pieces in order, ties across a boundary (10, 15: one value of `le`'s).
+        let mut v: Vec<u32> = vec![1, 2, 10, 15, 16, 30, 31, 50];
+        merge_pieces(&mut v, rerail_blocks::vector![0, 3, 5, 7, 8], le);
+        assert_eq!((v, calls.load(Relaxed)), (vec![1, 2, 10, 15, 16, 30, 31, 50], 3), "one comparison a boundary, nothing moved");
+        let mut v: Vec<u32> = vec![1, 50, 10, 20, 2, 60];
+        merge_pieces(&mut v, rerail_blocks::vector![0, 2, 4, 6], le);
+        assert_eq!(v, vec![1, 2, 10, 20, 50, 60], "out of order: merged");
+        let mut v: Vec<u32> = vec![12, 30, 11, 13];
+        merge_pieces(&mut v, rerail_blocks::vector![0, 2, 4], |a: u32, b: u32| a / 10 <= b / 10);
+        assert_eq!(v, vec![12, 11, 13, 30], "ties keep the left piece's first");
+    }
 
     /// Rows that lie strictly sorted on every column in turn (a kept entry's canonical order) give `Index::of_lex`,
     /// the rows as they lie, the order on every column a sort of the rows gives: the same ids in the same order.

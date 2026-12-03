@@ -4048,7 +4048,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 };
                 ranges.iter().map(|(a, b, c)| (*a, *b, (a + 1..*b).find(|&id| c.iter().map(|&x| value(id - 1, x).cmp(&value(id, x))).find(|o| o.is_ne()).is_some_and(|o| o.is_gt())))).collect::<Vec<_>>()
             });
-            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
+            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None, &store.rels[head].idx[0].cols) {
                 Ok(parts) => {
                     let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
                         let led = super::led_by(&a, &store.rels[head].idx[0].cols);
@@ -4150,7 +4150,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
                         Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
                     };
-                    match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
+                    match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None, &store.rels[head].idx[0].cols) {
                         Ok(parts) => {
                             let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
                                 // Leading with none of the head's first order: the writer writes that run sorted.
@@ -4200,7 +4200,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             let lids = &scan.rel.pairs.as_ref().expect("a level's pairs").lids;
             let (lo, hi) = (lids[0], lids[lids.len() - 1] + 1);
             let ranges = j.bound(r0).orders().ranges(lo, hi);
-            match super::planned_arrives(j, store, true, 0, &ranges, lo, hi, &[], Some(1)) {
+            match super::planned_arrives(j, store, true, 0, &ranges, lo, hi, &[], Some(1), &store.rels[head].idx[0].cols) {
                 Ok(parts) => {
                     let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
                         // Leading with none of the head's first order: the writer writes that run sorted.
@@ -4224,7 +4224,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         {
             let n = j.bound(r0).len() as u32;
             let ranges = j.bound(r0).orders().ranges(0, n);
-            match super::planned_arrives(j, store, true, spans[0].0, &ranges, 0, n, &[], None) {
+            // Read through a block's index, a scan of several runs is windowed alone: its runs are not cut by document else.
+            let cut_by = if windowed_view { &store.rels[head].idx[0].cols[..] } else { &[][..] };
+            match super::planned_arrives(j, store, true, spans[0].0, &ranges, 0, n, &[], None, cut_by) {
                 Ok(parts) if parts.len() == 1 || windowed_view => {
                     let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
                         // Leading with none of the head's first order: the writer writes that run sorted.

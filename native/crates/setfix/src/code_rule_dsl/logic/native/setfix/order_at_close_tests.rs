@@ -394,6 +394,80 @@ fn a_led_runs_ties_alone_are_put_in_order() {
     }) }
 }
 
+/// A writer whose head leads with its scan's node's document (`head d n x :- in(n, x), docof(n, d)`, the corpus's
+/// `_rr_dk` heads), its reader probing it by `(d, n)`, takes its scan's run as cut where the node passes to a document
+/// of a lower key (`document_starts`): each document's nodes are one range of cells, here located ones, a document's
+/// key above each node's place, so the keys rise with the nodes and the run is not cut. The document does not fall in
+/// the run, so it is a planned run in its reader's order `(d, n, x)`: the relation keeps that order, and no row is put
+/// in order or compared with the last. Before, its plan derived `(n, x)` alone, and pass 1 stored it so, off its
+/// reader's order. By the walk and by the class.
+#[test]
+fn a_heads_document_of_its_scans_node_cuts_its_runs_by_document() {
+    use rerail_blocks::located::Located;
+    for class in [false, true] { with_join_classes(class, || {
+        let db = connection();
+        // Three documents' nodes, 500 each, in one run in order on the node; a node's value falls as its place rises.
+        let flat: Vec<i64> = [3i64, 5, 9].iter().flat_map(|&d| (0..500u32).flat_map(move |p| [Located::of(d, p * 2).0, 1000 - i64::from(p)])).collect();
+        let n = flat.len() / 2;
+        let input = InRel::from_flat_in_order(flat.into_iter().collect(), n, b"ii".to_vec(), &[0, 1]);
+        assert_eq!(input.runs().len(), 1, "one recorded run over the three documents");
+        adopt(&db, "by_doc_in", input);
+        let name = if class { "by_doc_c" } else { "by_doc_w" };
+        let rule = hex(&format!("pos r:{} v0 v1\ndocof v2 v0\nhead v2 v0 v1", hex("by_doc_in")));
+        let reader = hex("pos d0 v0 v1 v2\npos c0 v0 v1 v3\nhead v0 v1");
+        open(&db, &format!("name {name}\nrel {name} iii empty\nrel {name}_r ii empty\nnowrite\nseed 0 {rule}\njoin 1 0 {reader}")).unwrap();
+        let (before, compared) = (runs::ordered_here(), ROWS_COMPARED.with(std::cell::Cell::get));
+        run(&db, name, 0).unwrap();
+        let first = component(&db, name).unwrap().lock().unwrap().store.read().unwrap().rels[0].first_order().to_vec();
+        assert_eq!(first, [0, 1, 2], "{name}: its reader's order kept");
+        close(&db, name).unwrap();
+        let ordered = runs::ordered_here() - before;
+        let compared = ROWS_COMPARED.with(std::cell::Cell::get) - compared;
+        assert_eq!((ordered, compared), (0, 0), "{name}: rows put in order, and compared with the last");
+        let rel = held(&db, name).expect("the head");
+        let got: Vec<[i64; 3]> = (0..rel.len()).map(|i| { let r = rel.at(i); [r.at(0), r.at(1), r.at(2)] }).collect();
+        let want: Vec<[i64; 3]> = [3i64, 5, 9].iter().flat_map(|&d| (0..500u32).map(move |p| [d, Located::of(d, p * 2).0, 1000 - i64::from(p)])).collect();
+        assert_eq!(got, want, "{name}: each node's row, its document first, in order");
+        let m = rel.len() as u32;
+        let known: u32 = rel.sorted.within(&[0, 1, 2], 0, m).iter().map(|(a, b)| b - a).sum();
+        assert_eq!(known, m, "{name}: the order recorded over every row");
+    }) }
+}
+
+/// A run in order on a node column is cut where its node passes to a document whose key is below the last's
+/// (`document_starts`): a document's nodes are one range of cells (`Cells::range`); located nodes' documents are their
+/// keys, which rise with them, so a run of them is not cut. A value of no document is a run's alone.
+#[test]
+fn a_runs_rows_are_cut_where_their_documents_key_falls() {
+    use rerail_blocks::located::Located;
+    let located: Vec<i64> = vec![-5, -1, Located::of(2, 0).0, Located::of(2, 7).0, Located::of(4, 1).0, Located::of(7, 3).0];
+    assert_eq!(document_starts(None, 0, located.len() as u32, &|id| located[id as usize]), vec![0], "keys rising with the nodes");
+    // Based cells: documents keyed 7, 3 and 9 over cells 0..10, 10..20 and 20..30.
+    struct Docs;
+    impl crate::code_rule_dsl::facts::vtab::Cells for Docs {
+        fn document(&self, cell: i64) -> Option<i64> {
+            [(0, 7), (10, 3), (20, 9)].iter().find(|&&(lo, _)| (lo..lo + 10).contains(&cell)).map(|&(_, d)| d)
+        }
+        fn range(&self, doc: i64) -> Option<[i64; 2]> {
+            [(0, 7), (10, 3), (20, 9)].iter().find(|&&(_, d)| d == doc).map(|&(lo, _)| [lo, lo + 10])
+        }
+        fn located(&self, cell: i64) -> i64 {
+            cell
+        }
+        fn cell_of(&self, v: i64) -> i64 {
+            v
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        fn node_view(&self, _: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
+            None
+        }
+    }
+    let based: Vec<i64> = vec![1, 5, 9, 12, 13, 25, 40, 41];
+    assert_eq!(document_starts(Some(&Docs), 0, based.len() as u32, &|id| based[id as usize]), vec![0, 3, 6, 7],
+               "cut at 3's first row (below 7), not at 9's; 40 and 41 in no document, each a run");
+    assert_eq!(document_starts(Some(&Docs), 4, 6, &|id| based[id as usize]), vec![4], "a range of the run: 3 then 9");
+}
+
 /// Pass 1 (`plan_orders`) prices a led run's ties as a sort of its rows: the settle's ties pass costs as much a row as
 /// a whole sort. A relation whose writer's rows arrive led by column 0 alone (`pos in v0 _ v1`, the head `(v0, v1)`)
 /// and whose reader probes it by column 1 keeps the readers' order `[1, 0]`: leading with column 0 would save its
