@@ -63,19 +63,35 @@ pub(crate) trait PythonLinks {
     ) -> Option<LinkId>;
 }
 
-/// The first marker `marker` (a segment, as `<type>`) of `name`'s text with a name before and after it, as
-/// `text.split_once(".<marker>.")` finds it: the name before it, and the text after it.
-fn marked<'n>(names: &'n LinkNames, name: LinkId, marker: &str) -> Option<(LinkId, &'n str)> {
-    let mut found = None;
+/// The markers a reference's name may carry, in the order `link_python` reads them.
+const MARKERS: [&str; 6] = ["<type>", "<field>", "<bare>", "<unqualified>", "<self>", "<super>"];
+const TYPE: usize = 0;
+const FIELD: usize = 1;
+const BARE: usize = 2;
+const UNQUALIFIED: usize = 3;
+const SELF: usize = 4;
+const SUPER: usize = 5;
+
+/// Each marker's first occurrence in `name`'s text with a name before and after it, as `text.split_once(".<m>.")`
+/// finds it: one walk up the name's parents.
+fn marks(names: &LinkNames, name: LinkId) -> [Option<LinkId>; 6] {
+    let mut found = [None; 6];
     for at in names.lineage(name).skip(1) {
-        if let Some(parent) = names.parent(at)
-            && names.segment(at) == marker
+        let segment = names.segment(at);
+        if segment.starts_with('<')
+            && names.parent(at).is_some()
+            && let Some(marker) = MARKERS.iter().position(|marker| *marker == segment)
         {
-            found = Some((parent, at));
+            found[marker] = Some(at);
         }
     }
-    let (before, at) = found?;
-    Some((before, &names.text(name)[names.text(at).len() + 1..]))
+    found
+}
+
+/// The name before marker `at` of `name`, and the text after it.
+fn split<'n>(names: &'n LinkNames, name: LinkId, at: Option<LinkId>) -> Option<(LinkId, &'n str)> {
+    let at = at?;
+    Some((names.parent(at)?, &names.text(name)[names.text(at).len() + 1..]))
 }
 
 /// `module.<kind>.short` (`kind` a marker segment, `short` one segment or more).
@@ -94,7 +110,8 @@ impl PythonLinks for Graph {
         let names = &*self.names;
         let family = names.family(*name);
         if self.references {
-            if let Some((module, rest)) = marked(names, *name, "<type>")
+            let marks = marks(names, *name);
+            if let Some((module, rest)) = split(names, *name, marks[TYPE])
                 && let Some((short, attribute)) = rest.split_once('.')
             {
                 return self
@@ -108,13 +125,13 @@ impl PythonLinks for Graph {
                     })
                     .unwrap_or_default();
             }
-            if let Some((class, rest)) = marked(names, *name, "<field>")
+            if let Some((class, rest)) = split(names, *name, marks[FIELD])
                 && let Some((field, member)) = rest.split_once('.')
             {
                 return self.reference_field(&class, field, member, hops + 1, followed);
             }
-            if marked(names, *name, "<unqualified>").is_none()
-                && let Some((module, rest)) = marked(names, *name, "<bare>")
+            if marks[UNQUALIFIED].is_none()
+                && let Some((module, rest)) = split(names, *name, marks[BARE])
                 && let Some((short, fallback)) = rest.split_once("=>")
             {
                 let declared = keyed(names, module, "<declared>", short);
@@ -143,7 +160,7 @@ impl PythonLinks for Graph {
                     self.link_python(&fallback, hops + 1, followed)
                 };
             }
-            if let Some((class, rest)) = marked(names, *name, "<unqualified>")
+            if let Some((class, rest)) = split(names, *name, marks[UNQUALIFIED])
                 && let Some((method, fallback)) = rest.split_once("=>")
             {
                 let own = names.under(class, method);
@@ -161,7 +178,7 @@ impl PythonLinks for Graph {
                     self.link_python(&fallback, hops + 1, followed)
                 };
             }
-            if let Some((class, attribute)) = marked(names, *name, "<self>") {
+            if let Some((class, attribute)) = split(names, *name, marks[SELF]) {
                 let order = self.reference_order(&class, followed);
                 if let Some(found) = self.reference_method(&order, attribute, followed) {
                     return found;
@@ -180,7 +197,7 @@ impl PythonLinks for Graph {
                 }
                 return Link::default();
             }
-            if let Some((class, attribute)) = marked(names, *name, "<super>") {
+            if let Some((class, attribute)) = split(names, *name, marks[SUPER]) {
                 let order = self.reference_order(&class, followed);
                 return self
                     .reference_method(&order[1..], attribute, followed)

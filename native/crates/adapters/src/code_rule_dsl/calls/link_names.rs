@@ -2,12 +2,15 @@
 //! its links use, numbered densely, made by (family, parent, last segment) and dropped with the graph, not the shared
 //! object's `Names`. The links run on all cores and derive names, so the table takes new names through `&self`:
 //! entries in chunks that never move (each a `OnceLock`, set once), found through sharded open-addressed tables of
-//! integers (`(hash << 32) | id + 1`, 0 empty), a shard's lock held only to probe or place.
+//! integers (`(hash << 32) | id + 1`, 0 empty). A reader takes no lock: a shard's table is atomics behind a pointer;
+//! a writer holds the shard's mutex, publishes a slot with a release store, and swaps in a grown table, keeping the
+//! old one until the names drop (a reader may still be probing it). Readers had queued behind the writers' locks: 540
+//! of `link_python`'s 1,533 samples on idc_db28n were `lock_shared_slow` and yields.
 
 use crate::code_rule_dsl::language::Family;
-use parking_lot::RwLock;
+use parking_lot::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 /// A name of a graph's table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -36,16 +39,57 @@ const BASE: usize = 1024;
 const CHUNKS: usize = 22;
 const SHARDS: usize = 64;
 
-#[derive(Default)]
+/// A shard's table of slots: published whole behind a pointer, never written but by its shard's writer.
+struct Table {
+    slots: Box<[AtomicU64]>,
+}
+
+impl Table {
+    fn new(size: usize) -> *mut Table {
+        Box::into_raw(Box::new(Table { slots: (0..size).map(|_| AtomicU64::new(0)).collect() }))
+    }
+}
+
 struct Shard {
-    slots: Vec<u64>,
-    len: usize,
+    /// The current table: read without a lock.
+    table: AtomicPtr<Table>,
+    /// Held to place a name: how many the table holds, and the tables grown out of (freed with the names, as a
+    /// reader may still be probing one).
+    write: Mutex<(usize, Vec<*mut Table>)>,
+}
+
+// The tables are the shard's own, freed only when the names drop (`Drop for LinkNames`).
+unsafe impl Send for Shard {}
+unsafe impl Sync for Shard {}
+
+impl Shard {
+    fn new() -> Self {
+        Self { table: AtomicPtr::new(Table::new(64)), write: Mutex::new((0, Vec::new())) }
+    }
+
+    #[inline]
+    fn current(&self) -> (*mut Table, &[AtomicU64]) {
+        let table = self.table.load(Ordering::Acquire);
+        // Never freed while `self` lives.
+        (table, unsafe { &(*table).slots })
+    }
+}
+
+impl Drop for LinkNames {
+    fn drop(&mut self) {
+        for shard in self.shards.iter_mut() {
+            let (_, retired) = &mut *shard.write.lock();
+            for table in retired.drain(..).chain([*shard.table.get_mut()]) {
+                drop(unsafe { Box::from_raw(table) });
+            }
+        }
+    }
 }
 
 pub struct LinkNames {
     chunks: [OnceLock<Box<[OnceLock<Entry>]>>; CHUNKS],
     next: AtomicU32,
-    shards: Box<[RwLock<Shard>]>,
+    shards: Box<[Shard]>,
 }
 
 impl Default for LinkNames {
@@ -53,7 +97,7 @@ impl Default for LinkNames {
         Self {
             chunks: std::array::from_fn(|_| OnceLock::new()),
             next: AtomicU32::new(0),
-            shards: (0..SHARDS).map(|_| RwLock::default()).collect(),
+            shards: (0..SHARDS).map(|_| Shard::new()).collect(),
         }
     }
 }
@@ -143,11 +187,11 @@ impl LinkNames {
 
     /// The slot of the key: its id, or the empty slot where it goes.
     #[inline]
-    fn probe(&self, slots: &[u64], h: u32, family: Family, parent: u32, segment: &str) -> Result<u32, usize> {
+    fn probe(&self, slots: &[AtomicU64], h: u32, family: Family, parent: u32, segment: &str) -> Result<u32, usize> {
         let mask = slots.len() - 1;
         let mut at = (h as usize >> 6) & mask;
         loop {
-            let slot = slots[at];
+            let slot = slots[at].load(Ordering::Acquire);
             if slot == 0 {
                 return Err(at);
             }
@@ -158,36 +202,40 @@ impl LinkNames {
         }
     }
 
+    /// The key's id, read without a lock: a miss in a table a writer has since replaced is probed again in the new
+    /// one (a name placed after the swap is only there).
+    #[inline]
+    fn find(&self, shard: &Shard, h: u32, family: Family, parent: u32, segment: &str) -> Option<u32> {
+        loop {
+            let (table, slots) = shard.current();
+            match self.probe(slots, h, family, parent, segment) {
+                Ok(id) => return Some(id),
+                Err(_) if shard.table.load(Ordering::Acquire) == table => return None,
+                Err(_) => {}
+            }
+        }
+    }
+
     /// `segment` under `parent` in `family`, if the table holds it.
     #[inline]
     pub fn find_child(&self, family: Family, parent: Option<LinkId>, segment: &str) -> Option<LinkId> {
         let parent = parent.map_or(NONE, |parent| parent.0);
         let h = hash(family, parent, segment);
-        let shard = self.shards[Self::shard(h)].read();
-        if shard.slots.is_empty() {
-            return None;
-        }
-        self.probe(&shard.slots, h, family, parent, segment).ok().map(LinkId)
+        self.find(&self.shards[Self::shard(h)], h, family, parent, segment).map(LinkId)
     }
 
     /// `segment` (no dot) under `parent` in `family`, made if new.
     pub fn child(&self, family: Family, parent: Option<LinkId>, segment: &str) -> LinkId {
         let parent_id = parent.map_or(NONE, |parent| parent.0);
         let h = hash(family, parent_id, segment);
-        let lock = &self.shards[Self::shard(h)];
-        {
-            let shard = lock.read();
-            if !shard.slots.is_empty()
-                && let Ok(id) = self.probe(&shard.slots, h, family, parent_id, segment)
-            {
-                return LinkId(id);
-            }
+        let shard = &self.shards[Self::shard(h)];
+        if let Some(id) = self.find(shard, h, family, parent_id, segment) {
+            return LinkId(id);
         }
-        let mut shard = lock.write();
-        if shard.slots.is_empty() {
-            shard.slots = vec![0; 64];
-        }
-        let at = match self.probe(&shard.slots, h, family, parent_id, segment) {
+        let mut write = shard.write.lock();
+        // Under the lock the table is not replaced.
+        let (_, slots) = shard.current();
+        let at = match self.probe(slots, h, family, parent_id, segment) {
             Ok(id) => return LinkId(id),
             Err(at) => at,
         };
@@ -213,19 +261,23 @@ impl LinkNames {
             text: text.into_boxed_str(),
         });
         debug_assert!(set.is_ok(), "each id is set once");
-        shard.slots[at] = (u64::from(h) << 32) | u64::from(id + 1);
-        shard.len += 1;
-        if shard.len * 2 > shard.slots.len() {
-            let size = shard.slots.len() * 2;
-            let old = std::mem::replace(&mut shard.slots, vec![0; size]);
+        // The entry is set before the slot that finds it is published.
+        slots[at].store((u64::from(h) << 32) | u64::from(id + 1), Ordering::Release);
+        write.0 += 1;
+        if write.0 * 2 > slots.len() {
+            let size = slots.len() * 2;
+            let grown = Table::new(size);
             let mask = size - 1;
-            for slot in old.into_iter().filter(|&slot| slot != 0) {
+            let new = unsafe { &(*grown).slots };
+            for slot in slots.iter().map(|slot| slot.load(Ordering::Relaxed)).filter(|&slot| slot != 0) {
                 let mut at = ((slot >> 32) as usize >> 6) & mask;
-                while shard.slots[at] != 0 {
+                while new[at].load(Ordering::Relaxed) != 0 {
                     at = (at + 1) & mask;
                 }
-                shard.slots[at] = slot;
+                new[at].store(slot, Ordering::Relaxed);
             }
+            let old = shard.table.swap(grown, Ordering::AcqRel);
+            write.1.push(old);
         }
         LinkId(id)
     }
