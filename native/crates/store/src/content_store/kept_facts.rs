@@ -743,11 +743,17 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     Ok(())
 }
 
+thread_local! {
+    /// SPIKE: `reuse_spike`'s narrow-width bytes of the put being recorded.
+    static NARROW: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// SPIKE (`RERAIL_KEPT_REUSE_SPIKE=file`, read once): a put's source as chunk re-use would see it: its kind (a
 /// relation's rows whole, by live ids, down a chain, mapped, or picked), and for a relation's own rows its columns'
 /// chunks sealed of all, and the sealed chunks' bytes (`rows::sealed_bytes`); and its live rows' recorded runs (AD-015):
-/// their count, the orders among them, the first's value columns, the hashed runs, the longest run's rows. A line a
-/// put, appended to the file.
+/// their count, the orders among them, the first's value columns, the hashed runs, the longest run's rows; a whole relation's
+/// columns' bytes at the narrowest byte width each 4,096-row block takes, as is and less its least. A line a put,
+/// appended to the file.
 fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'static std::path::Path, &'static str, usize, usize, usize, String)> {
     static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     let path = FILE.get_or_init(|| std::env::var_os("RERAIL_KEPT_REUSE_SPIKE").map(std::path::PathBuf::from)).as_deref()?;
@@ -766,6 +772,25 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
                     }
                 }
             }
+            // Bytes at the narrowest byte width a 4,096-row block of a column takes: its values as they are, and
+            // less the block's least.
+            let (mut plain, mut based) = (0usize, 0usize);
+            let n = r.len();
+            let mut buf = vec![0i64; 4096];
+            let width = |span: u64| if span < 1 << 8 { 1 } else if span < 1 << 16 { 2 } else if span < 1 << 32 { 4 } else { 8 };
+            for c in 0..r.ncols as usize {
+                let mut lo = 0u32;
+                while lo < n {
+                    let m = (n - lo).min(4096) as usize;
+                    r.read_range(c, lo, &mut buf[..m]);
+                    let (a, b) = buf[..m].iter().fold((i64::MAX, i64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+                    let mag = buf[..m].iter().map(|v| v.unsigned_abs() << 1).max().unwrap_or(0);
+                    plain += m * width(mag);
+                    based += m * width(b.wrapping_sub(a) as u64);
+                    lo += m as u32;
+                }
+            }
+            NARROW.with(|x| x.set((plain, based)));
             (if ids.is_some() { "rel_ids" } else { "rel_whole" }, sealed, bytes, nchunks * r.ncols as usize)
         }
     };
@@ -782,7 +807,8 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
         let hashed = orders.iter().filter(|o| !o.by_values()).count();
         let longest = l.runs().map(|(a, b, _)| b - a).max().unwrap_or(0);
         let first = orders.first().map_or(String::new(), |o| o.value_cols().map(|c| c.to_string()).collect::<Vec<_>>().join(","));
-        format!("\t{}\t{}\t{first}\t{hashed}\t{longest}", orders.len(), distinct.len())
+        let (plain, based) = NARROW.with(std::cell::Cell::take);
+        format!("\t{}\t{}\t{first}\t{hashed}\t{longest}\t{plain}\t{based}", orders.len(), distinct.len())
     });
     Some((path, if mapped { "mapped" } else { kind }, sealed, bytes, chunks, shape))
 }
