@@ -109,3 +109,31 @@ listing beside the read, one run of four was refused as above, in the program's 
 
 Measured as above, against the engine of the previous section: the whole run 11.51 to 10.27 s, 11.53 to 10.16 s,
 15.74 to 13.18 s; phase 1 starts 0.2 s later, the run's preparation ends 1.3 s sooner; the csv the same, cold and warm.
+
+## Taken, or the run stops (2026-12-03)
+
+By the user's ask: "failure to use a prepared program should be a panic. no fallbacks. then fix the panics".
+
+A phase's run that finds its program prepared ahead takes it, or panics (`Ahead::take`). Each failure is a panic
+that names the phase and the cause:
+
+- the preparation failed, panicked, or ended before its program was prepared;
+- its key is not the run's (both keys, in hex);
+- the program is of another type;
+- the program holds another store's atoms;
+- the program was taken already.
+
+Before, the run prepared its program again in each of these cases, the whole preparation on the run's critical path,
+and nothing showed that the preparation ahead had failed.
+
+Two causes were fixed:
+
+- **A preparation ahead ran its phase's stages** and failed, as a stage reads rows. It now takes from the stages'
+  plan what they hand the phase, as the run's own program does (`phases::planned_ahead`), and runs none.
+  `phases::facts` asserts that a preparation ahead never reaches a stage.
+- **The prepared key differed from the run's.** The phase's run reads the relations its stages hand it
+  (`struct__*`, `types__*`, `sources__source_library` on the data layer) as inputs, so the plan's names include
+  them.
+
+Measured with decision 0764 (both needed: with the panics alone, one run in four was refused by
+`RERAIL_SQL_STRICT`); see there.

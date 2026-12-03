@@ -2280,11 +2280,15 @@ fn run_observed_within(
     // says, never their rows (decision 0738). Their rows and runs are taken where the run first reads them
     // (`under_phased`, below). The program waited for every phase, then prepared alone: on the 50-file data layer, 1.2 s
     // of the main thread after the phases' 3.5 s.
+    // A phase's preparation ahead runs none of its stages: it takes what they hand it from their plan, as the run does
+    // here (`phases::planned_ahead`), and ends once prepared, before any row is read.
     let started = if options.get(constants::OWN).is_some() { None } else { phases::start(&v, &shape, root, modes, binding, chunk_nodes, typing, options)? };
-    let (mut phased, mut phase_runs, phases_under_way, planned_keys) = match started {
+    let planned_ahead = phases::planned_ahead(&v, &shape, options)?;
+    let (mut phased, mut phase_runs, phases_under_way, planned_keys) = match (started, planned_ahead) {
         _ if options.get(constants::OWN).is_some() => (Default::default(), Vec::new(), None, None),
-        Some((under_way, names, keys)) => (names.into_iter().map(|rel| (rel, Vec::new())).collect(), Vec::new(), Some(under_way), Some(keys)),
-        None => {
+        (Some((under_way, names, keys)), _) => (names.into_iter().map(|rel| (rel, Vec::new())).collect(), Vec::new(), Some(under_way), Some(keys)),
+        (None, Some((names, keys))) => (names.into_iter().map(|rel| (rel, Vec::new())).collect(), Vec::new(), None, Some(keys)),
+        (None, None) => {
             let (facts, runs) = phases::facts(&*v, &shape, root, modes, binding, chunk_nodes, typing, options)?;
             (facts, runs, None, None)
         }

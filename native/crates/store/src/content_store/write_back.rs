@@ -91,8 +91,6 @@ pub(super) enum Kind {
     Memo(Box<super::held::memo_pack::MemoWrite>),
     /// A space's next kept file (`queue_kept`, decisions 0401 F6, 0456 K4).
     Kept(Box<super::kept_facts::KeptWrite>),
-    /// A kept gather's rows written to files of their own as it closes, ahead of its wave (`kept_facts::KeptStage`).
-    KeptStage(Box<super::kept_facts::KeptStage>),
     /// Sources and tapes gathered into segments, or each in its own rows where no segment could be placed.
     Objects(Box<super::object_segments::ObjectsWrite>),
     /// The pending atoms; `queued` clears the flag that keeps a second flush from being queued meanwhile.
@@ -123,7 +121,6 @@ impl Work {
             Kind::Record { text, bytes } => super::record::apply(store, text, bytes),
             Kind::Memo(w) => w.run(store),
             Kind::Kept(w) => w.run(store),
-            Kind::KeptStage(w) => w.run(store),
             Kind::Objects(w) => w.run(store),
             Kind::Atoms { queued } => {
                 if *queued {
@@ -1109,19 +1106,45 @@ impl ContentStore {
         })
     }
 
+    /// The jobs queued that write `key`, for a read of it ahead of their commits (`ContentStore::kept_row`): a run's
+    /// gather still gathering it closed first, into the run's wave (not sealed), as a full gather is.
+    pub fn queued_for_read(&self, key: &Key) -> usize {
+        let Some(w) = self.writer() else { return 0 };
+        let gathering = {
+            let s = w.shared.state.lock().expect("the writer's state");
+            s.gathers.iter().find(|(_, g)| g.holds(key)).map(|((run, kind), _)| (*run, *kind))
+        };
+        if let Some((run, kind)) = gathering {
+            let mut lane = w.lane.lock().expect("the writer");
+            let gathers = w.shared.state.lock().expect("the writer's state").take_gathers(run, Some(kind), false);
+            for now in w.close_gathers(run, gathers) {
+                w.send(&mut lane, now);
+            }
+        }
+        w.shared.state.lock().expect("the writer's state").keys.get(key).map_or(0, |k| k.0)
+    }
+
     /// Waits for the jobs that write `key`, if any is queued; a read of anything else never waits. A key in a wave
     /// still being written seals that wave: the read is of a value the run left no copy of in memory.
     pub fn settle(&self, key: &Key) {
         let Some(w) = self.writer() else { return };
-        let open = {
+        let open: Vec<(u64, Seal)> = {
             let s = w.shared.state.lock().expect("the writer's state");
-            match s.keys.get(key) {
-                Some(k) => Some((k.2, Seal::Wave)),
-                None => s.gathered(key).map(|(run, _, record)| (run, if record { Seal::End } else { Seal::Wave })),
+            let mut open = match s.keys.get(key) {
+                Some(k) => vec![(k.2, Seal::Wave)],
+                None => s.gathered(key).map(|(run, _, record)| (run, if record { Seal::End } else { Seal::Wave })).into_iter().collect(),
+            };
+            // A key's slot names the last run that queued it: another run's open wave may hold it too (a gather closed
+            // for a read, `queued_for_read`), the reader's own among them.
+            for (run, jobs) in &s.open {
+                if jobs.iter().any(|q| q.2.contains(key)) && !open.iter().any(|o| o.0 == *run) {
+                    open.push((*run, Seal::Wave));
+                }
             }
-            .filter(|&(run, _)| run != 0)
+            open.retain(|&(run, _)| run != 0);
+            open
         };
-        if let Some((run, how)) = open {
+        for (run, how) in open {
             w.seal(run, how);
         }
         let s = w.shared.state.lock().expect("the writer's state");
