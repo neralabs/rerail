@@ -8,22 +8,25 @@ import {
   codeRuleQuerySchema,
   codeRuleUtilitySchema,
 } from "../engine/code-rule/code-rule-schema.js";
+import { semanticSchemaComponents } from "../engine/code-rule/code-rule-schema-semantic.js";
 
 /**
- * The code rule document's recursive parts (AST rules and their relations, predicates, queries, utilities, parsed
- * literals, format arguments), by the names the OpenAPI document gives them (`COMPONENTS` in `http.ts`). Written out,
- * they are most of each output schema that holds a code rule, and an MCP client compiles a check of every tool's output
- * schema as it lists the tools.
+ * The code rule document's recursive parts (AST rules and their relations, utilities, parsed literals, format
+ * arguments, predicates, queries), each with its name: the OpenAPI document's component of that name (`COMPONENTS` in
+ * `http.ts` takes them from this list) and the definition of that name an MCP tool's output schema declares open.
+ * Written out, they are most of each output schema that holds a code rule, and an MCP client compiles a check of every
+ * tool's output schema as it lists the tools.
  */
-const OPEN_PARTS = new Map<z.core.$ZodType, string>([
+export const CODE_RULE_PARTS: ReadonlyArray<[z.ZodType, string]> = [
   [codeRuleAstRuleSchema, "PolicyAstRule"],
+  [codeRuleUtilitySchema, "PolicyUtility"],
   [codeRuleAstRelationSchema, "PolicyAstRelation"],
+  ...semanticSchemaComponents(codeRuleParseSchema, codeRuleFormatArgsSchema),
   [codeRulePredicateSchema, "PolicyPredicate"],
   [codeRuleQuerySchema, "PolicyQuery"],
-  [codeRuleUtilitySchema, "PolicyUtility"],
-  [codeRuleParseSchema, "PolicyParse"],
-  [codeRuleFormatArgsSchema, "PolicyFormatArgs"],
-]);
+];
+
+const OPEN_PARTS = new Map<z.core.$ZodType, string>(CODE_RULE_PARTS);
 
 /** The definitions a tool's output schema declares open, by name. */
 const OPEN_RULE_PARTS: readonly string[] = [...OPEN_PARTS.values()];

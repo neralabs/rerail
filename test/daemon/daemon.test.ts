@@ -1480,20 +1480,22 @@ describe("Rerail daemon", () => {
   /** The definitions of a tool's output schema, by name; the SDK types the schema's other keywords as unknown. */
   const outputDefinitions = (tool: Tool): Record<string, unknown> => (tool.outputSchema?.["definitions"] ?? {}) as Record<string, unknown>;
 
-  /** The definition named by each `#/definitions/` reference in `node`'s JSON text. */
-  const definitionRefs = (node: unknown): string[] => [...JSON.stringify(node ?? null).matchAll(/"\$ref":"#\/definitions\/([^"]+)"/gu)].map(match => match[1]!);
+  /** The name after `prefix` (`#/definitions/`) in each `$ref` of `node`'s JSON text. */
+  const refNames = (node: unknown, prefix: string): string[] => JSON.stringify(node ?? null).split(`"$ref":"${prefix}`).slice(1).map(rest => rest.slice(0, rest.indexOf('"')));
 
-  /** The definitions of a tool's output schema that its body reaches through `$ref`, directly or through one reached, sorted. */
-  function reachedDefinitions(tool: Tool): string[] {
-    const definitions = outputDefinitions(tool);
+  /** The entries of `named` that `node` reaches through a `$ref` after `prefix`, directly or through one reached, sorted. */
+  function reachedNames(node: unknown, named: Record<string, unknown>, prefix: string): string[] {
     const reached = new Set<string>();
-    const pending = definitionRefs({ ...tool.outputSchema, definitions: {} });
+    const pending = refNames(node, prefix);
     for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
-      if (!reached.has(name)) pending.push(...definitionRefs(definitions[name]));
+      if (!reached.has(name)) pending.push(...refNames(named[name], prefix));
       reached.add(name);
     }
     return [...reached].sort();
   }
+
+  /** The definitions of a tool's output schema that its body reaches through `$ref`, directly or through one reached, sorted. */
+  const reachedDefinitions = (tool: Tool): string[] => reachedNames({ ...tool.outputSchema, definitions: {} }, outputDefinitions(tool), "#/definitions/");
 
   it("lists each MCP tool as the SDK itself writes it, but for the code rule document's recursive parts, declared open", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
@@ -1514,6 +1516,25 @@ describe("Rerail daemon", () => {
       // Each definition left is one the answer reaches: none that only an open part reached.
       expect(Object.keys(outputDefinitions(tool)).sort(), tool.name).toEqual(reachedDefinitions(tool));
     }
+  });
+
+  /** Whether an output schema's definition is declared open: a description and nothing else. */
+  const declaredOpen = (definition: unknown): boolean => typeof definition === "object" && definition !== null && Object.keys(definition).join() === "description";
+
+  it("declares open in its MCP tool listings the code rule parts the OpenAPI document names, by the names it gives them", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    const listedOpen = new Set(tools.flatMap(tool => Object.entries(outputDefinitions(tool)).filter(([, part]) => declaredOpen(part)).map(([name]) => name)));
+    const { body } = await getJson<{ components: { schemas: Record<string, unknown> } }>(daemon, "/openapi.json");
+    const components = body.components.schemas;
+    // The listings hold the open parts a rule's own fields reach, not those only another open part held.
+    expect(listedOpen.size).toBeGreaterThan(0);
+    expect([...listedOpen].filter(name => !OPEN_RULE_PARTS.includes(name))).toEqual([]);
+    // The parts of a code rule the OpenAPI document names: each part the listings may declare open, and the values and
+    // option conditions, which they write whole.
+    const codeRuleParts = reachedNames(components["CodeRule"], components, "#/components/schemas/");
+    expect(codeRuleParts).toEqual([...OPEN_RULE_PARTS, "PolicyOptionCondition", "PolicyValue"].sort());
   });
 
   /**

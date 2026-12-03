@@ -4,24 +4,13 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { duplicateJsonKeyError } from "../engine/json-duplicate-keys.js";
-import {
-  codeRuleAstRelationSchema,
-  codeRuleAstRuleSchema,
-  codeRuleFormatArgsSchema,
-  codeRulePredicateSchema,
-  codeRuleOptionConditionSchema,
-  codeRuleParseSchema,
-  codeRuleQuerySchema,
-  codeRuleSchema,
-  codeRuleUtilitySchema,
-  codeRuleValueSchema,
-} from "../engine/code-rule/code-rule-schema.js";
-import { semanticSchemaComponents } from "../engine/code-rule/code-rule-schema-semantic.js";
+import { codeRuleOptionConditionSchema, codeRuleSchema, codeRuleValueSchema } from "../engine/code-rule/code-rule-schema.js";
 
 import { conversationRuleSchema, matchConditionSchema, sampleSourceSchema } from "../engine/catalog/rule-schema.js";
 import { auditControlsSchema, auditRequestSchema } from "../engine/audit/audit-control-schema.js";
 import { DAEMON_ACCESS_HEADER, sameSecret } from "../runtime/daemon-control.js";
 import { ApiError, invokeOperation, type Operation, type RerailApiStores } from "./operation.js";
+import { CODE_RULE_PARTS } from "./mcp-output-schema.js";
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
 import { checkoutAt, checkoutRuleCatalog } from "./repository-operations.js";
@@ -32,15 +21,12 @@ import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts
 // cycles (ast rules, parsed literals, format arguments, evidence predicates, select_when queries) with a $ref instead of infinite expansion.
 // Registered directly rather than via `.openapi()`: zod 4 copies prototype methods onto instances
 // at construction, so schemas built before the OpenAPI extension loaded lack that method.
+// The code rule document's recursive parts come from the one list whose names an MCP tool's output schema gives the
+// definitions it declares open.
 const COMPONENTS: ReadonlyArray<[z.ZodType, string]> = [
   [codeRuleValueSchema, "PolicyValue"],
-  [codeRuleAstRuleSchema, "PolicyAstRule"],
-  [codeRuleUtilitySchema, "PolicyUtility"],
   [codeRuleOptionConditionSchema, "PolicyOptionCondition"],
-  [codeRuleAstRelationSchema, "PolicyAstRelation"],
-  ...semanticSchemaComponents(codeRuleParseSchema, codeRuleFormatArgsSchema),
-  [codeRulePredicateSchema, "PolicyPredicate"],
-  [codeRuleQuerySchema, "PolicyQuery"],
+  ...CODE_RULE_PARTS,
   [codeRuleSchema, "CodeRule"],
   [matchConditionSchema, "MatchCondition"],
   [conversationRuleSchema, "ConversationRule"],
