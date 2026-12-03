@@ -293,6 +293,49 @@ pub(super) fn filter_rejects(j: &JoinRule, src: &Src, keys: &[(usize, Key)], tes
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
+    if !spike_walk::on() || !matches!(src, Src::In(..)) || keys.is_empty() {
+        return candidates_of(j, src, store, key, keys, hints, last, need, within, stream);
+    }
+    let t0 = std::time::Instant::now();
+    let out = candidates_of(j, src, store, key, keys, hints, last, need, within, stream);
+    let (rel, ix) = match src { Src::In(r, x) => j.src_in(r, x), _ => unreachable!() };
+    let form = if ix.blocked() { 0 } else if ix.ordered.is_some() { 1 } else if ix.chain.is_some() { 2 } else if !ix.value_bits.is_empty() { 3 } else { 4 };
+    spike_walk::add(form + if rel.view.is_some() { 5 } else { 0 }, t0.elapsed().as_nanos() as u64);
+    out
+}
+
+/// A spike (`RERAIL_SPIKE_INDEX`): the walk's probes of an input by the index it reads (a block hash index, an order a
+/// reader made, a kept chain, value bitmaps, other; a derived input's, then a view's): probes, ns, printed every 2^18
+/// probes as `O125 walk probes`, the last line the run's.
+mod spike_walk {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    const FORMS: [&str; 10] = ["block", "order", "chain", "bits", "other", "view block", "view order", "view chain", "view bits", "view other"];
+    static T: [[AtomicU64; 2]; 10] = [const { [const { AtomicU64::new(0) }; 2] }; 10];
+    static N: AtomicU64 = AtomicU64::new(0);
+    /// An order's search alone (`find_at`, within `candidates`), an order made at open and a kept chain: searches,
+    /// ns, candidates, the relation's rows, the columns its prints are of.
+    static LOOKUP: [[AtomicU64; 5]; 2] = [const { [const { AtomicU64::new(0) }; 5] }; 2];
+    pub(super) fn lookup(chain: usize, ns: u64, cands: u64, rows: u64, printed: u64) {
+        for (t, v) in LOOKUP[chain].iter().zip([1, ns, cands, rows, printed]) {
+            t.fetch_add(v, Relaxed);
+        }
+    }
+    pub(super) fn on() -> bool {
+        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+        *ON
+    }
+    pub(super) fn add(form: usize, ns: u64) {
+        T[form][0].fetch_add(1, Relaxed);
+        T[form][1].fetch_add(ns, Relaxed);
+        if N.fetch_add(1, Relaxed).trailing_zeros() >= 18 {
+            let line: Vec<String> = FORMS.iter().zip(&T).filter(|(_, t)| t[0].load(Relaxed) > 0).map(|(f, t)| format!("{f} {} {}", t[0].load(Relaxed), t[1].load(Relaxed))).collect();
+            eprintln!("O125 walk probes (probes ns): {} || an order's search, made at open | a chain (searches ns candidates rows printed): {}", line.join(" | "), LOOKUP.iter().map(|l| l.iter().map(|t| t.load(Relaxed).to_string()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | "));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
     let _kind = rerail_prof::work::doing(rerail_prof::work::PROBE);
     // SPIKE (`RERAIL_ANSWERS`): a held relation's candidates by key, kept by the step (`answers::Table`); the key's
     // first ask searches and keeps them.
@@ -379,7 +422,11 @@ fn searched<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], ke
                 let m = index.served(|c| ix.cols.contains(c));
                 let mut buf = [0i64; MAX_KEY];
                 let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
+                let t0 = spike_walk::on().then(std::time::Instant::now);
                 let found = index.find_at(&rel.rows, rel.k, permuted(&index.key_cols()[..m], at, &mut buf), None, hints);
+                if let Some(t0) = t0 {
+                    spike_walk::lookup(usize::from(ix.chain.is_some()), t0.elapsed().as_nanos() as u64, found.len() as u64, rel.len() as u64, index.printed_cols() as u64);
+                }
                 let found = match within {
                     Some((c, lo, hi)) if m == keys.len() && index.key_cols().get(m) == Some(&c) => {
                         if settings.noted { probed::note(&format!("{} range", rel.name.get().map_or("?input", String::as_str)), std::iter::once(c)); }
@@ -713,7 +760,7 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
         return None;
     }
     let sorted = ix.runs_kind() && sorted_hash_on();
-    let block = ix.block.as_ref().filter(|_| !sorted);
+    let block = if sorted { None } else { ix.block_of(rel) };
     if !sorted && block.is_none() {
         return None;
     }

@@ -1295,7 +1295,7 @@ fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'sta
             if rel.view.is_some() && rel.ndead > 0 {
                 return Err("a view with dead rows");
             }
-            if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
+            if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && !ix.blocked() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
                 return Err("an input's probe by another index");
             }
             Ok(())
@@ -1491,6 +1491,7 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
         return Ok(None);
     }
     j.class_runs.add(1);
+    j.classed.add(1);
     j.class_work.add(made.work);
     j.class_repeats.add(made.repeats);
     for (c, m) in j.counts.iter().zip(&made.counts) {

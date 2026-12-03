@@ -141,22 +141,25 @@ pub fn read<T: Filed, R>(f: impl FnOnce(&[&T]) -> R) -> R {
     })
 }
 
-/// `f` of record `T` as filed when this thread's chunk began (`read`'s layers without the chunk's own writes): what
-/// a chunk plans by. Outside a chunk, the run's.
-pub fn read_filed<T: Filed, R>(f: impl FnOnce(&[&T]) -> R) -> R {
+/// `f` of record `T` as this thread reads it, in two parts: the layers it began from, in their order (`read`'s, the
+/// chunk's own writes left out), and the chunk's own writes (`None` outside a chunk, or where it wrote none). For a
+/// reader that must not see what its own chunk wrote (the order planner's recorded reads: a chunk's plan is the
+/// chunks' before it), or sees it alone. `f` reads no other record (it runs under the record's lock).
+pub fn read_parts<T: Filed, R>(f: impl FnOnce(&[&T], Option<&T>) -> R) -> R {
     fn of<T: Filed>(r: &dyn Record) -> &T {
         r.as_any().downcast_ref::<T>().expect("a record's type is its key")
     }
     crate::with_bound(|c: &InChunk| match &c.0 {
         Some(c) => {
+            let own = c.own.lock();
             let layers: Vec<&T> = c.at.0.get(&TypeId::of::<T>()).into_iter().flatten().map(|r| of::<T>(&**r)).collect();
-            f(&layers)
+            f(&layers, own.get(&TypeId::of::<T>()).map(|o| of::<T>(&**o)))
         }
         None => {
             let run = crate::local::<Run>();
             let run = run.0.lock();
             let layers: Vec<&T> = run.get(&TypeId::of::<T>()).map(|r| of::<T>(&**r)).into_iter().collect();
-            f(&layers)
+            f(&layers, None)
         }
     })
 }
