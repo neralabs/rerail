@@ -44,12 +44,12 @@ fn a_digest_read_in_place_is_the_digest_of_the_copied_rows() {
     use crate::code_rule_dsl::logic::plan::{Cells, rows_digest};
     use crate::code_rule_dsl::logic::plan::corpus::retain::held_digest;
     let n = 3 * LIVE_BATCH + 17;
-    let mut rel = Rel::new("t", b"iii");
+    let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
     for i in 0..n as i64 {
         rel.push(&[i * 3 - 7, (i * 7919) % 1001 - 500, -i]);
     }
     let old = InRel::moved(rel);
-    let mut gone = Rel::new("g", b"iii");
+    let mut gone = Rel::new("g", b"iii", &[0, 1, 2]);
     for id in [0usize, 5, LIVE_BATCH - 1, LIVE_BATCH, 2 * LIVE_BATCH + 3, n - 1] {
         let r = old.row(id).to_vec();
         gone.push(&r);

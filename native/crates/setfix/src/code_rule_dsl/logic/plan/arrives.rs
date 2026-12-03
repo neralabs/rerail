@@ -110,6 +110,9 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
     // The slots atoms bound (not made from others): bindings equal on the order are one binding while each is in it.
     let mut free: HashSet<usize> = HashSet::new();
     let mut runs: Option<Runs> = None;
+    // An atom read so far whose rows can give one binding more than once (`repeats`): no later atom's columns
+    // extend the order.
+    let mut closed = false;
     let mut head: Option<&Vec<HeadTok>> = None;
     for (at, item) in spec.items.iter().enumerate() {
         if Some(at) == skip {
@@ -125,7 +128,7 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
             order = std::iter::once(s).chain(kept.into_iter().filter(|&x| x != s)).collect();
             runs = Some(Runs::Many);
         }
-        let open = free.iter().all(|s| order.contains(s));
+        let open = !closed && free.iter().all(|s| order.contains(s));
         match item {
             JoinItem::Atom { neg: false, src, args } => {
                 let keyed: Vec<usize> = args.iter().enumerate().filter(|(_, a)| match a {
@@ -157,6 +160,10 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
                         }
                     }
                 }
+                // Rows differing only in a column it does not bind (`_`) give its binding again, after one another
+                // where its order leads with what it binds: a later atom's rows for that binding then come again, in
+                // their order again, so the order goes no further.
+                closed |= !new.is_empty() && args.iter().any(|a| matches!(a, Arg::Tok(Tok::Wild)));
                 free.extend(new.iter().map(|&s| root(&same, s)));
                 bound.extend(new);
             }
@@ -357,6 +364,17 @@ mod tests {
         let two = "pos d0 v0\npos c1 v0 v1 v2\npos c2 v2 v3\nhead v0 v1 v2 v3";
         assert_eq!(derived(two, &[Some(&[0]), Some(&[0, 1]), Some(&[1])]).cols, vec![0, 1]);
         assert_eq!(derived(two, &[Some(&[0]), Some(&[0, 1, 2]), Some(&[0, 1])]).cols, vec![0, 1, 2, 3]);
+    }
+
+    /// A scan skipping a column (`_`) gives a binding once a row it skips: a probe's rows for it come again, so its
+    /// order goes no further than the scan's own (the class's `pn_rf_mlive_n_rr_dk`, whose head rows broke it).
+    #[test]
+    fn a_binding_given_again_ends_the_order_at_its_atom() {
+        let repeated = "pos d0 v0 v1 _\npos c1 v1 v2\nhead v0 v1 v2";
+        assert_eq!(derived(repeated, &[Some(&[0, 1, 2]), Some(&[1])]).cols, vec![0, 1]);
+        // An atom that binds nothing is a test: one answer a binding, the order goes on.
+        let test = "pos d0 v0 v1\npos c2 v1 _\npos c1 v1 v2\nhead v0 v1 v2";
+        assert_eq!(derived(test, &[Some(&[0, 1]), None, Some(&[1])]).cols, vec![0, 1, 2]);
     }
 
     /// Filters keep the order; a slot made from ordered ones keeps the next atom's rows ordering their ties; a copy's

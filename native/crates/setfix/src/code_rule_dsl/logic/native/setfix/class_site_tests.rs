@@ -196,19 +196,20 @@ fn a_class_runs_chain_line_names_each_parts_form() {
         }
     }
     // Each rule's, as today's layouts lie: `edge` and `node` probed by their sorted hash (the whole key, `Hashed`),
-    // `reach` by its one key-led run; rule 4's comparisons fused into its scan, narrowed by their range; a head whose
-    // rows lead with none of its first order written sorted.
+    // `reach` by its one key-led run; rule 4's comparisons fused into its scan, narrowed by their range. The head's
+    // write as its plan opens it (AD-015: each relation's first order fixed when made): led by its first column where
+    // the rows arrive so, written sorted where they lead with none of it.
     let want = [
-        "Scan<Wave> · Probe<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<Wave> · Semi<Search<HashLed>> · Anti<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<Wave> · Probe<Search<HashLed>> · Probe<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<Wave> · Probe<Search<HashLed>> · Semi<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<RangedScan> · Probe<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<Wave> · Probe<Search<HashLed>> · Anti<Search<HashLed>> · Emit<Led<1>>",
-        "Scan<Wave> · Map · Semi<Search<HashLed>> · Probe<Search<KeyLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Probe<Search<HashLed>> · Emit<Led<1>>",
+        "Scan<Wave> · Semi<Search<HashLed>> · Anti<Search<HashLed>> · Emit<Planned>",
+        "Scan<Wave> · Probe<Search<HashLed>> · Probe<Search<HashLed>> · Emit<Led<1>>",
+        "Scan<Wave> · Probe<Search<HashLed>> · Semi<Search<HashLed>> · Emit<Led<1>>",
+        "Scan<RangedScan> · Probe<Search<HashLed>> · Emit<Led<1>>",
+        "Scan<Wave> · Probe<Search<HashLed>> · Anti<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Map · Semi<Search<HashLed>> · Probe<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<Wave> · Agg<Search<HashLed>> · Emit<Led<1>>",
         "Scan<Wave> · Agg<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<Wave> · Agg<Search<HashLed>> · Emit<Planned>",
-        "Scan<Wave> · Agg<Search<HashLed>> · Emit<WriterSorted>",
+        "Scan<Wave> · Agg<Search<HashLed>> · Emit<Led<1>>",
         "Scan<Wave> · Semi<Search<KeyLed>> · Emit<Planned>",
         "Scan<Wave> · Semi<Search<KeyLed>> · Emit<Planned>",
     ];
