@@ -8877,14 +8877,14 @@ impl InRel {
     /// sketch makes its filter for all `n` rows (`Sketch::expecting`) and folds it to its keys after (`fit`): the
     /// columns were read a second time where a filter made small outgrew them (`Sketch::grow`, 57 of this load's 212
     /// samples on a callreal edit).
-    pub fn kept_leveled(packed: &rerail_blocks::packed::Packed, types: Vec<u8>) -> Option<Arc<InRel>> {
+    pub fn kept_leveled(packed: rerail_blocks::packed::PackedRows<'_>, types: Vec<u8>) -> Option<Arc<InRel>> {
         use rerail_blocks::packed::FILL;
         let (k, n) = (types.len(), packed.len());
         let levels = packed.levels()?;
         if packed.arity as usize != k {
             return None;
         }
-        let key = &packed.okey[..packed.nokey as usize];
+        let key = &packed.packed.okey[..packed.packed.nokey as usize];
         // Sorted on every column in turn only where the order recorded is all of them (`Order::Rows`, its first
         // `MAX_KEY`): a relation's rows are kept sorted on one column (`Order::Column`, decision 0678 step 8), which
         // records that column alone, its ties as they came. Taken as every column's order, a find of a row through
@@ -16814,7 +16814,7 @@ pub mod posted_tests {
             prepare(s, c, 3, 2, &spec, Some(&levels[..]), Order::Column, None, false).place_in(&block).0
         });
         assert_eq!((0..3).map(|i| [packed.get(i, 0), packed.get(i, 1)]).collect::<Vec<_>>(), rows, "ties as they came");
-        let old = InRel::kept_leveled(packed, b"ii".to_vec()).expect("kept with levels");
+        let old = InRel::kept_leveled(packed.rows(), b"ii".to_vec()).expect("kept with levels");
         assert!(old.sorted.within(&[0, 1], 0, 3).is_empty(), "not known sorted on both columns");
         let rel = Rel::based("t", b"ii", &old, None).expect("started from its kept rows");
         for (i, row) in rows.iter().enumerate() {

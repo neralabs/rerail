@@ -353,7 +353,7 @@ fn kept_file_puts(root: &str, max_rows: usize) -> (Vec<crate::kept::KeptFacts>, 
                 }
                 i += 1;
             });
-            let order = match kept.rows.nokey {
+            let order = match kept.rows.packed.nokey {
                 0 => Order::AsGiven,
                 1 => Order::Set,
                 _ => Order::Rows,
@@ -473,6 +473,12 @@ fn kept_lab_replay() {
             let b = [16, 256, 4096, 65536, 1 << 20].iter().position(|&m| *n < m).unwrap_or(5);
             by_size[b] = (by_size[b].0 + 1, by_size[b].1 + n, by_size[b].2 + put.ticks.iter().sum::<u64>());
         }
+        // The small puts held (`kept::BATCH_ROWS`) packed together, as the file's finish packs them: their plan and
+        // placing the place part's.
+        let t = ticks();
+        packed += w.place_small().unwrap();
+        parts[4] += ticks() - t;
+        eprintln!("  small puts packed together: {:.2} ms", (ticks() - t) as f64 * 1e3 / rate());
         // Timed before the hold's end gives its pages back.
         (c0, ticks() - t0, thread_counts())
     });

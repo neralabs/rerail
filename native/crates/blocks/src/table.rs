@@ -466,7 +466,7 @@ impl View<'_> {
 /// it has one for the columns: the order's leading columns, or one column's permutation index.
 impl Table for crate::kept::Kept<'_> {
     fn sort(&self) -> Option<ColumnIndex> {
-        (self.rows.nokey > 0).then(|| ColumnIndex::new(self.rows.okey[0]))
+        (self.rows.packed.nokey > 0).then(|| ColumnIndex::new(self.rows.packed.okey[0]))
     }
 
     fn runs(&self) -> Runs {
@@ -512,9 +512,9 @@ impl crate::kept::Kept<'_> {
     /// Whether `Packed::probe` answers `cols` exactly: they are the order's leading columns, or one column with a
     /// permutation index.
     fn packed_probe(&self, cols: &[ColumnIndex]) -> bool {
-        let ok = &self.rows.okey[..self.rows.nokey as usize];
+        let ok = &self.rows.packed.okey[..self.rows.packed.nokey as usize];
         let leading = !cols.is_empty() && cols.len() <= ok.len() && cols.iter().all(|c| ok[..cols.len()].contains(&(c.get() as u16)));
-        let indexed = cols.len() == 1 && self.rows.indexes.as_slice().iter().any(|ix| ix.col as usize == cols[0].get());
+        let indexed = cols.len() == 1 && self.rows.is_whole() && self.rows.packed.indexes.as_slice().iter().any(|ix| ix.col as usize == cols[0].get());
         leading || indexed
     }
 }

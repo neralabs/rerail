@@ -2314,7 +2314,7 @@ pub(in crate::code_rule_dsl) fn base_stats(store: &ContentStore, space: [u8; 32]
 /// A blob kept as words (`BlockFlat::of_bytes`: its length, then its bytes eight to a word) read as bytes where it
 /// lies (`statkeep::ReadAt`): `n` bytes from word 1 of column 0.
 struct WordBytes<'a> {
-    words: &'a rerail_blocks::packed::Packed,
+    words: rerail_blocks::packed::PackedRows<'a>,
     n: usize,
 }
 

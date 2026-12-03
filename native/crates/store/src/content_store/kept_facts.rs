@@ -441,6 +441,7 @@ fn stage_space(store: &Path, space: &[u8; 32], puts: &[KeptPut], flush: rerail_b
             put_rows(&mut w, meta, p, None)
         })
     })?;
+    place_small(&mut w)?;
     w.finish(flush).map_err(io)?;
     sync_dir(&dir, flush).map_err(io)?;
     let bytes = super::segments::file_bytes(&path);
@@ -739,6 +740,25 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     }
     if let Some(t0) = traced {
         eprintln!("RERAIL_KEPT_PUT {} values {} arity {} us {}", p.rel, expected_bytes(&p.what) / 3, p.types.len(), t0.elapsed().as_micros());
+    }
+    Ok(())
+}
+
+/// `w`'s small puts (`kept::BATCH_ROWS`) packed together, as its finish would, and recorded in the profile as one
+/// write of no rows (`rerail_prof::kept_writes`, "small puts packed together"): their puts recorded their rows, and
+/// their plan and placing are this.
+fn place_small(w: &mut KeptW) -> StoreResult<()> {
+    let recorded = rerail_prof::kept_writes::on();
+    let clock = recorded && rerail_prof::kept_writes::thread_clock();
+    let account = clock.then(|| std::sync::Arc::new(rerail_prof::kept_writes::Account::default()));
+    let span = account.clone().map(rerail_prof::kept_writes::open);
+    let k0 = if recorded { rerail_prof::kept_writes::ticks() } else { 0 };
+    let bytes = w.place_small().map_err(StoreError::Io)?;
+    if recorded && bytes > 0 {
+        let whole = rerail_prof::kept_writes::ticks() - k0;
+        drop(span);
+        let (counts, pool) = account.map_or(([0; 2], [0; 2]), |a| (a.counts(), a.jobs()));
+        rerail_prof::kept_writes::add(rerail_prof::kept_writes::Write { rel: "small puts packed together".into(), arity: 0, rows_in: 0, rows: 0, bytes: bytes as u64, ticks: [0, 0, 0, 0, whole, whole], counts, pool, digest: 0 });
     }
     Ok(())
 }
@@ -1043,6 +1063,7 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     }
     Ok(())
     })?;
+    place_small(&mut w)?;
     drop(putting);
     let finishing = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the block finished and synced".into());
     // Written back as the store's flush mode says (decision 0481): by default the OS writes it at its own pace.
@@ -1571,7 +1592,8 @@ pub fn by_relation(path: &std::path::Path) -> StoreResult<Vec<KeptOf>> {
         let space: [u8; 32] = s.as_slice().try_into().map_err(|_| StoreError::Invalid("a space of another length".into()))?;
         let Some(kept) = KeptSpace::read(path, &c, &space)? else { continue };
         for k in kept.view().all() {
-            let bytes = (0..k.rows.arity as usize).map(|col| k.rows.col(col).bytes()).sum::<usize>() + k.rows.levels().map_or(0, |l| l.bytes());
+            // Its share of a packed relation it lies in with others' (`kept::BATCH_ROWS`), by rows.
+            let bytes = k.bytes();
             let what = match k.key.part { 0 => "rows", p if p > 0 => "granule", _ => "beside" };
             let e = by.entry((k.key.rel.to_owned(), what)).or_default();
             (e.0, e.1, e.2) = (e.0 + 1, e.1 + k.rows.len(), e.2 + bytes);

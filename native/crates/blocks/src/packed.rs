@@ -36,7 +36,7 @@ fn choose_on(v: &[i64], par: bool) -> Choice {
 }
 
 // The format and its reads: the floor's one definition (`rerail_delta_core::packed`).
-pub use rerail_delta_core::packed::{Col, ColDec, ColForm, FILL, ID_SPLIT, PCol, PIndex, Packed, Probe};
+pub use rerail_delta_core::packed::{Col, ColDec, ColForm, FILL, ID_SPLIT, Levels, PCol, PIndex, Packed, PackedRows, Probe};
 
 /// What packing wrote: its bytes, and each column's encoding and bytes.
 #[derive(Debug)]
@@ -1046,11 +1046,119 @@ pub fn prepare_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, level
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
+    order_src(s, src, n, a, spec, levels, given, laid, par).plan(s)
+}
+
+/// `n` rows of `a` columns (`raw`, column-major) put in their order and made distinct as `prepare` puts them, their
+/// encodings not yet chosen (`Ordered::plan`): a small kept put's, packed with others (`kept::KeptW`).
+#[allow(clippy::too_many_arguments)]
+pub fn order<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>) -> Ordered<'s> {
+    assert_eq!(raw.len(), n * a);
+    order_src(s, Src::Cols { raw, n }, n, a, spec, levels, given, laid, false)
+}
+
+/// `rows` put in their order as `order` puts columns, read where they lie (`prepare_rows`).
+pub fn order_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>) -> Ordered<'s> {
+    order_src(s, Src::Rows(rows), rows.n(), rows.arity(), spec, levels, given, laid, false)
+}
+
+/// Rows each run of which (a small kept put's, `Ordered::col_into`) lies in order `lead` and is distinct already,
+/// planned to be placed as one packed relation (`kept::KeptW`'s small puts, packed together): nothing sorted or
+/// compared, the order recorded `lead`, each column's encoding chosen over all of them.
+pub fn prepare_placed<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, levels: Option<&'s [i64]>, lead: Vec<u16>) -> Prepared<'s> {
+    assert_eq!(raw.len(), n * a);
+    assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
+    Ordered { src: Src::Cols { raw, n }, order: None, m: n, a, lead, levels, whole: None, in_order: true, ticks: [0, 0], indexes: Vec::new(), par: false }.plan(s)
+}
+
+/// Rows put in their order and made distinct (`prepare`'s first steps), their encodings not yet chosen: the rows of
+/// `src` at `order` (all of them in place where `None`), `m` of them.
+pub struct Ordered<'s> {
+    src: Src<'s>,
+    order: Option<&'s [u32]>,
+    m: usize,
+    a: usize,
+    /// The order recorded.
+    lead: Vec<u16>,
+    /// The rows' levels, in their order.
+    levels: Option<&'s [i64]>,
+    /// Each column's whole form's statistics where they were gathered as it was laid out (`sorted_columns`).
+    whole: Option<Vec<crate::col::Stats>>,
+    in_order: bool,
+    /// `Prepared::ticks`' first two.
+    ticks: [u64; 2],
+    /// The spec's indexes.
+    indexes: Vec<Vec<u16>>,
+    par: bool,
+}
+
+impl<'s> Ordered<'s> {
+    /// The rows' count, after duplicates were dropped.
+    pub fn len(&self) -> usize {
+        self.m
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.m == 0
+    }
+
+    /// The rows' columns.
+    pub fn arity(&self) -> usize {
+        self.a
+    }
+
+    /// The order recorded (`Packed::okey`).
+    pub fn lead(&self) -> &[u16] {
+        &self.lead
+    }
+
+    /// Whether the rows came in canonical order and distinct, so were not sorted (`Prepared::in_order`).
+    pub fn in_order(&self) -> bool {
+        self.in_order
+    }
+
+    /// The ticks of its order checked and its ranges read, and of its rows sorted and made distinct.
+    pub fn ticks(&self) -> [u64; 2] {
+        self.ticks
+    }
+
+    /// Their levels, in their order.
+    pub fn levels(&self) -> Option<&'s [i64]> {
+        self.levels
+    }
+
+    /// Column `c`'s values in the rows' order into `out` (`len` of them), a chunk at a time.
+    pub fn col_into(&self, c: usize, out: &mut [i64]) {
+        assert_eq!(out.len(), self.m);
+        for (k, o) in out.chunks_mut(crate::col::CHUNK).enumerate() {
+            let at = k * crate::col::CHUNK;
+            match self.order {
+                Some(ids) => self.src.read(c, At::Rows(&ids[at..at + o.len()]), o),
+                None => self.src.read(c, At::From(at), o),
+            }
+        }
+    }
+
+    /// Each column's encoding chosen (`prepare`'s last step).
+    pub fn plan(self, s: &'s Scratch) -> Prepared<'s> {
+        let t = ticks();
+        let spec = Spec { widths: Vec::new(), sort: None, indexes: self.indexes, min_log: 0 };
+        let mut plan = match self.whole {
+            Some(w) => plan(s, self.a, &spec, &self.lead, self.src, self.order, self.m, self.par, Some(&w)),
+            None => plan(s, self.a, &spec, &self.lead, self.src, self.order, self.m, self.par, None),
+        };
+        plan.levels = self.levels.map(|v| (v, choose_on(v, self.par)));
+        Prepared { plan, order: self.lead, in_order: self.in_order, ticks: [self.ticks[0], self.ticks[1], ticks() - t] }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Ordered<'s> {
     assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
     assert!(laid.is_none_or(|l| l.len() as usize == n), "an order recorded for every row");
     if matches!(given, Order::Column | Order::Set | Order::Declared) {
         let laid = laid.filter(|_| given != Order::Declared);
-        return prepare_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, laid, par);
+        return order_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, laid, par);
     }
     let t0 = ticks();
     let key = canonical(spec, a);
@@ -1104,10 +1212,8 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
         (Some(order), lv, m)
     };
     let t2 = ticks();
-    let order = recorded(spec, a, given);
-    let mut plan = plan(s, a, spec, &order, src, order_ids, m, par, None);
-    plan.levels = lv.map(|v| (v, choose_on(v, par)));
-    Prepared { plan, order, in_order: in_order && !as_given, ticks: [t1 - t0, t2 - t1, ticks() - t2] }
+    let lead = recorded(spec, a, given);
+    Ordered { src, order: order_ids, m, a, lead, levels: lv, whole: None, in_order: in_order && !as_given, ticks: [t1 - t0, t2 - t1], indexes: spec.indexes.clone(), par }
 }
 
 /// `prepare_src` in `Order::Column`: the rows sorted on the spec's one column unless they lie in its order, or in
@@ -1120,7 +1226,7 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
 /// order recorded (no pass reads whether it is in order); two are merged on it (`sort::merge_runs`), more sorted on
 /// it (`MERGE_RUNS`). Else (runs led by several columns, or by a hash) as with none.
 #[allow(clippy::too_many_arguments)]
-fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
+fn order_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool) -> Ordered<'s> {
     let t0 = ticks();
     let led = laid.and_then(led_runs).filter(|(c, ..)| *c < a);
     let sort = led.as_ref().map(|(c, ..)| *c).or_else(|| spec.sort.map(|c| c as usize)).filter(|&c| c < a);
@@ -1170,13 +1276,11 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
         _ => on.map(|c| c as u16).into_iter().collect(),
     };
     // The laid out columns are read in their order (none); else the source through the order.
-    let mut plan = match cols {
-        Some(raw) => plan(s, a, spec, &lead, Src::Cols { raw, n: m }, None, m, par, whole.as_deref()),
-        None => plan(s, a, spec, &lead, src, order, m, par, None),
+    let (src, order, whole) = match cols {
+        Some(raw) => (Src::Cols { raw, n: m }, None, whole),
+        None => (src, order, None),
     };
-    plan.levels = lv.map(|v| (v, choose_on(v, par)));
-    let t3 = ticks();
-    Prepared { plan, order: lead, in_order, ticks: [t1 - t0, t2 - t1, t3 - t2] }
+    Ordered { src, order, m, a, lead, levels: lv, whole, in_order, ticks: [t1 - t0, t2 - t1], indexes: spec.indexes.clone(), par }
 }
 
 /// `laid`'s runs where each is led by the values of one column, the same for all (none hashed): that column, each
