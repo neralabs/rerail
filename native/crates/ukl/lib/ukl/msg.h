@@ -19,15 +19,16 @@
 // - What a reader expects a value under is known to it: the run's epoch, a phase, a round, a slot's turn.
 // - A message's words are read and written by these operations only. `ukl_msg_release` and `ukl_msg_acquire` are the
 //   library's only device fences: no other code orders memory between groups.
-// - Storage: `UKL_MSG_WORDS(n)` words for `n` values; a 64-bit value is two.
+// - Storage: `UKL_MSG_WORDS(n)` words for `n` values; a 64-bit value is two. Coherent (`UKL_COHERENT`): Metal sees
+//   another group's plain stores in a dispatch only in coherent memory, after the fences.
 #pragma once
 #include <ukl/backend.h>
 
 typedef struct {
-    UKL_GLOBAL uint32_t* w;
+    UKL_COHERENT uint32_t* w;
 } UklMsg;
 
-UKL_INLINE UklMsg ukl_msg(UKL_GLOBAL uint32_t* w)
+UKL_INLINE UklMsg ukl_msg(UKL_COHERENT uint32_t* w)
 {
     UklMsg m;
     m.w = w;

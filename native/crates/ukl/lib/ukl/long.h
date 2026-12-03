@@ -22,6 +22,7 @@
 // (`UKL_LONG_LANE_ESCAPED`, `UKL_LONG_LANE_INSIDE`).
 
 #pragma once
+#include <ukl/msg.h>
 #include <ukl/backend.h>
 #include <ukl/lex_pool.h>
 #include <ukl/token.h>
@@ -231,12 +232,28 @@ UKL_INLINE void ukl_long_merge(uint32_t arm, UKL_PRIVATE uint32_t* a, uint32_t a
     }
 }
 
-// The same, `b` a kept summary (read whole first).
-UKL_INLINE void ukl_long_merge_kept(uint32_t arm, UKL_PRIVATE uint32_t* a, uint32_t alo, UKL_COHERENT const uint32_t* b, uint32_t blo)
+// A kept summary's word `x` (a message, `<ukl/msg.h>`: another group's, under `tag`), once its writer's count is seen
+// (a bounded wait: on WebGPU its words may arrive after the count).
+#define UKL_LONG_SPIN (1u << 20)
+UKL_INLINE uint32_t ukl_long_get(UklMsg b, uint32_t x, uint32_t tag)
+{
+    uint32_t v = 0u;
+    for (uint32_t i = 0u; i < UKL_LONG_SPIN && !ukl_msg_get(b, x, tag, &v); i++) {
+    }
+    return v;
+}
+UKL_INLINE void ukl_long_keep(UklMsg b, uint32_t tag, UKL_PRIVATE const uint32_t* w)
+{
+    for (uint32_t x = 0u; x < UKL_LONG_SUM_WORDS; x++)
+        ukl_msg_set(b, x, w[x], tag);
+}
+
+// The same, `b` a kept summary under `tag` (read whole first).
+UKL_INLINE void ukl_long_merge_kept(uint32_t arm, UKL_PRIVATE uint32_t* a, uint32_t alo, UklMsg b, uint32_t tag, uint32_t blo)
 {
     uint32_t t[UKL_LONG_SUM_WORDS];
     for (uint32_t x = 0u; x < UKL_LONG_SUM_WORDS; x++)
-        t[x] = b[x];
+        t[x] = ukl_long_get(b, x, tag);
     ukl_long_merge(arm, a, alo, t, blo);
 }
 
@@ -276,8 +293,9 @@ UKL_INLINE void ukl_long_token(UKL_GLOBAL const uint8_t* src, uint32_t arm, uint
 #define UKL_LONG_BLOCK 64u
 
 // A piece's or a block's summary's place: two a chunk (a record's first piece's, and the piece of the record that goes
-// on through it).
-#define UKL_LONG_SUM(c, first) (sums + (2u * (c) + ((first) ? 1u : 0u)) * UKL_LONG_SUM_WORDS)
+// on through it). A message: a piece's under the run's first tag, a block's merged (in its first piece's place) under
+// its second.
+#define UKL_LONG_SUM(c, first) ukl_msg(sums + (2u * (c) + ((first) ? 1u : 0u)) * UKL_MSG_WORDS(UKL_LONG_SUM_WORDS))
 
 // A long record: its work, bounds, pieces, and its token's place (`tok` its lane block's token bits, `jb` the block,
 // `p` its bit: the token pass's).
@@ -320,8 +338,8 @@ UKL_INLINE uint32_t ukl_long_put_token(UklLexPool lx, UKL_GLOBAL const uint16_t*
 }
 
 // Piece `i` (chunk `c`) of record `r` done, its summary `w`: the record's only piece's token at once; else kept at its
-// chunk's place (coherent: the thread that merges reads it, and Apple's GPUs keep a plain store in the writing core's
-// cache), its block's count at its first chunk's words (the record's first block's, or a block going on through the
+// chunk's place (a message: the thread that merges reads it while its writer runs), its block's count at its first
+// chunk's words (the record's first block's, or a block going on through the
 // record), and the thread that does a block's last piece merges it into its first piece's place, the one that does
 // the record's last block the blocks', and writes the token. Its nodes.
 UKL_INLINE uint32_t ukl_long_finish(UKL_GLOBAL const uint8_t* src, UklLexPool lx, UKL_GLOBAL const uint16_t* mk, UKL_GLOBAL uint32_t* tokens,
@@ -329,43 +347,42 @@ UKL_INLINE uint32_t ukl_long_finish(UKL_GLOBAL const uint8_t* src, UklLexPool lx
 {
     uint32_t off = h[UKL_LONG_OFF], cb = h[UKL_LONG_CHUNK], s = r->s, e = r->e, np = r->np, base = s;
     UKL_COHERENT uint32_t* sums = (UKL_COHERENT uint32_t*)(h + h[UKL_LONG_SUMS]);
+    uint32_t piece = ukl_msg_tag(2u * lx[UKL_LEX_EPOCH]), block = ukl_msg_tag(2u * lx[UKL_LEX_EPOCH] + 1u);
     if (np > 1u) {
-        UKL_COHERENT uint32_t* at = UKL_LONG_SUM(c, i == 0u);
-        for (uint32_t x = 0u; x < UKL_LONG_SUM_WORDS; x++)
-            at[x] = w[x];
-        ukl_fence_device();
+        UklMsg at = UKL_LONG_SUM(c, i == 0u);
+        ukl_long_keep(at, piece, w);
+        ukl_msg_release(at);
         uint32_t c0 = (s - off) / cb, bk = i / UKL_LONG_BLOCK, i0 = bk * UKL_LONG_BLOCK;
         uint32_t i1 = i0 + UKL_LONG_BLOCK < np ? i0 + UKL_LONG_BLOCK : np;
         UKL_GLOBAL uint32_t* cnt = h + UKL_LONG_HEAD + UKL_LONG_CHUNK_WORDS * (c0 + i0) + (bk == 0u ? UKL_LONG_C_FIRST : UKL_LONG_C_ON);
         if (ukl_atomic_add(cnt, 1u) + 1u != i1 - i0)
             return 0u;
-        ukl_fence_device();
+        ukl_msg_acquire(at);
         uint32_t blo, x0, xc;
         ukl_long_piece_at(s, e, off, cb, i0, &blo, &x0, &xc);
-        UKL_COHERENT uint32_t* first = UKL_LONG_SUM(c0 + i0, i0 == 0u);
+        UklMsg first = UKL_LONG_SUM(c0 + i0, i0 == 0u);
         for (uint32_t x = 0u; x < UKL_LONG_SUM_WORDS; x++)
-            w[x] = first[x];
+            w[x] = ukl_long_get(first, x, piece);
         for (uint32_t y = i0 + 1u; y < i1; y++) {
             uint32_t plo, ph, pc;
             ukl_long_piece_at(s, e, off, cb, y, &plo, &ph, &pc);
-            ukl_long_merge_kept(arm, w, blo, UKL_LONG_SUM(pc, false), plo);
+            ukl_long_merge_kept(arm, w, blo, UKL_LONG_SUM(pc, false), piece, plo);
         }
         uint32_t nb = (np + UKL_LONG_BLOCK - 1u) / UKL_LONG_BLOCK;
         if (nb > 1u) {
-            for (uint32_t x = 0u; x < UKL_LONG_SUM_WORDS; x++)
-                first[x] = w[x];
-            ukl_fence_device();
+            ukl_long_keep(first, block, w);
+            ukl_msg_release(first);
             if (ukl_atomic_add(&r->wk[3], 1u) + 1u != nb)
                 return 0u;
-            ukl_fence_device();
-            UKL_COHERENT uint32_t* b0 = UKL_LONG_SUM(c0, true);
+            ukl_msg_acquire(first);
+            UklMsg b0 = UKL_LONG_SUM(c0, true);
             for (uint32_t x = 0u; x < UKL_LONG_SUM_WORDS; x++)
-                w[x] = b0[x];
+                w[x] = ukl_long_get(b0, x, block);
             if (arm == 1u) {
                 for (uint32_t y = 1u; y < nb; y++) {
                     uint32_t plo, ph, pc;
                     ukl_long_piece_at(s, e, off, cb, y * UKL_LONG_BLOCK, &plo, &ph, &pc);
-                    ukl_long_merge_kept(arm, w, s, UKL_LONG_SUM(pc, false), plo);
+                    ukl_long_merge_kept(arm, w, s, UKL_LONG_SUM(pc, false), block, plo);
                 }
             } else {
                 // State 0 through the blocks' maps, its stop an offset from its block's first byte (a record's
@@ -374,7 +391,7 @@ UKL_INLINE uint32_t ukl_long_finish(UKL_GLOBAL const uint8_t* src, UklLexPool lx
                 for (uint32_t y = 1u; y < nb && (v >> 31) == 0u; y++) {
                     uint32_t ph, pc;
                     ukl_long_piece_at(s, e, off, cb, y * UKL_LONG_BLOCK, &base, &ph, &pc);
-                    v = UKL_LONG_SUM(pc, false)[v];
+                    v = ukl_long_get(UKL_LONG_SUM(pc, false), v, block);
                 }
                 w[0] = v;
             }
