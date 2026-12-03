@@ -63,8 +63,9 @@ fn a_variable_in_two_symbol_domains_is_refused() {
     assert!(e.contains("$k is a Kind and a Name") || e.contains("$k is a Name and a Kind"), "{e}");
 }
 
-/// A disjunction over a kind variable, `(k = "call" ; k = "attribute")`, a membership test, compares kinds: a rule
-/// per kind, each `$k` equal to its kind atom; negated, `$k` differs from each (it was "$k is a Kind and a Name").
+/// A disjunction over a kind variable, `(k = "call" ; k = "attribute")`, a membership test, compares kinds: one rule,
+/// `$k` read by a relation of the set's members, its facts their kind atoms (each rule a copy per kind walked what
+/// the others walked); negated, `$k` differs from each (it was "$k is a Kind and a Name").
 #[test]
 fn a_kind_membership_compares_kind_atoms() {
     let p = parse(&format!(
@@ -101,7 +102,24 @@ fn a_kind_membership_compares_kind_atoms() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(bodies("r"), [vec![cmp("=", "call")], vec![cmp("=", "attribute")]]);
+    // `r`: one rule, its `$k` read by the set's relation, whose facts are the two kinds' atoms.
+    let rs: Vec<_> = l.rules().filter(|r| l.rel_name(r.head().rel()) == "r").collect();
+    assert_eq!(rs.len(), 1, "one rule, not one per kind");
+    let set = rs[0]
+        .body()
+        .find_map(|x| match x.view() {
+            Lit::Atom(a) if l.rel_name(a.rel()).starts_with("rr_members_") => {
+                assert!(matches!(a.args().next(), Some(TermRef::Var(s)) if l.text(rs[0].var(s)) == "k"), "the set reads $k");
+                Some(l.rel_name(a.rel()).to_owned())
+            }
+            _ => None,
+        })
+        .expect("an atom of the set's relation");
+    let mut members: Vec<Value> = l.fact_rows(&set).iter().map(|row| row[0].clone()).collect();
+    members.sort_by_key(|v| format!("{v:?}"));
+    let mut want: Vec<Value> = ["call", "attribute"].iter().map(|k| Value::Branded(Branded { class: Class::Kind, atom: atom(k) })).collect();
+    want.sort_by_key(|v| format!("{v:?}"));
+    assert_eq!(members, want, "the set's facts are its kinds' atoms");
     assert_eq!(bodies("s"), [vec![cmp("!=", "call"), cmp("!=", "attribute")]]);
 }
 

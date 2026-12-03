@@ -8815,3 +8815,17 @@ fn scalar_bin(op: Op, m: M, x: &str, y: &str) -> R<String> {
         op => return err(format!("a binary {op:?} of {t}")),
     })
 }
+
+#[cfg(test)]
+mod typed_tests {
+    /// A list of registers read through a pointer cast to registers (a thread's array of 8-byte elements read 4
+    /// bytes at a time) is an `R`, as a list of an array's registers is: a bare array where `R<n>` is wanted does
+    /// not compile (the AVX2 and AVX-512 delta Rust did not).
+    #[test]
+    fn a_list_of_registers_read_through_a_cast_pointer_is_an_r() {
+        let line = "\tlet t2: [uint32x4_t; 1] = [(*(x1[t0 / 8].as_mut_ptr().add((t0 % 8 / 4) * 1) as *mut [uint32x4_t; 1]))[0]];\n";
+        assert_eq!(super::typed(line, 1, false), "\tlet t2: R<1> = R([(*(x1[t0 / 8].as_mut_ptr().add((t0 % 8 / 4) * 1) as *mut R<1>)).0[0]]);\n");
+        let array = "\tlet t1: [uint32x4_t; 1] = [x3[0]];\n";
+        assert_eq!(super::typed(array, 1, false), "\tlet t1: R<1> = R([x3[0]]);\n");
+    }
+}

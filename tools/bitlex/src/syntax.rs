@@ -1014,7 +1014,9 @@ pub enum Stmt {
     /// are their `last` mask too (`TokenRule::last`), and a CPU ends the token at its start by
     /// the rule (decision 0177), with no last mask.
     Token { kind: String, start: Expr, through: Option<Expr>, last: Option<Expr>, rule: Option<TokenRule> },
-    Keywords { kind: String, words: Vec<(Vec<u8>, Option<String>)>, soft: Vec<Vec<u8>>, required: bool },
+    /// `keywords K { "w" -> alias … } soft { "w" -> alias … } [required]`: a word's kind, its alias or the word; a
+    /// soft one's where the grammar takes it.
+    Keywords { kind: String, words: Vec<(Vec<u8>, Option<String>)>, soft: Vec<(Vec<u8>, Option<String>)>, required: bool },
     Skip(Expr),
     /// `prefix B …`: a file that starts with these bytes (one to eight) is read from after them,
     /// as a lexer strips a byte order mark before its loop (decision 0335). Its bytes are outside
@@ -3920,7 +3922,7 @@ impl P {
             "keywords" => {
                 let kind = self.ident()?;
                 let words = self.words()?;
-                let soft = if self.eat_kw("soft") { self.words()?.into_iter().map(|w| w.0).collect() } else { vec![] };
+                let soft = if self.eat_kw("soft") { self.words()? } else { vec![] };
                 let required = self.eat_kw("required");
                 Stmt::Keywords { kind, words, soft, required }
             }

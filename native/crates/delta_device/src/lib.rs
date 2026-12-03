@@ -27,14 +27,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// What every version's source starts with, after the backend and the descriptor table's reads: a kernel's phase
-/// argument (its index, and whether an item is a threadgroup's: `<ukl/delta/op.h>`'s count kernels size the dispatch).
-pub const PRELUDE: &str = r#"
-typedef struct PhaseP { uint32_t k; uint32_t group; uint32_t w; uint32_t ns; uint32_t ps; uint32_t pad; } PhaseP;
-UKL_REFLECT_STRUCT(PhaseP, k, group, w, ns, ps, pad)
-typedef struct BatchP { uint32_t w; uint32_t ns; uint32_t launch; uint32_t map_at; } BatchP;
-UKL_REFLECT_STRUCT(BatchP, w, ns, launch, map_at)
-"#;
+/// What every version's source starts with, and the program text it is part of: the executor's (`ukl::PRELUDE`,
+/// `ukl::program_text`), one definition with the CPU's programs' texts (`ukl-sources`).
+pub use rerail_delta_exec::ukl::{PRELUDE, program_text};
 
 /// A kernel's phase argument: the phase, whether an item is a threadgroup's, and the launch's width: its instances, and
 /// each one's slots and params' bytes (`<ukl/delta/op.h>`'s wide launch).
@@ -76,7 +71,7 @@ const _: () = assert!(MAX_SLOTS == 30, "the prelude's grid kernel reads the mete
 /// groups its kernels' Rust runs (`rerail_ukl_vec::rs::kernel_group`), every launch's (its count and `again` kernels'
 /// too: their threads but the first return at once). That is `rerail_ukl_rust::cpu_group`: 8 lanes on aarch64 (two
 /// NEON registers) and on x86-64 with AVX2 (one ymm), 16 with AVX-512 (one zmm, decision 0747).
-const GROUP: u32 = 64;
+const GROUP: u32 = rerail_delta_exec::ukl::GPU_GROUP;
 
 /// The CPU's group on this processor (`rerail_ukl_rust::cpu_group`).
 pub fn cpu_group() -> u32 {
@@ -88,13 +83,6 @@ fn group_on(device: &Device) -> u32 {
     if matches!(device, Device::Cpu(_)) { cpu_group() } else { GROUP }
 }
 
-/// The program of a version's `source` as a device of `group` threads a group runs it: the backend, the descriptor
-/// table's reads, `PRELUDE`, then the source; the group's threads defined where they are not the library's own (64).
-pub fn program_text(source: &str, group: u32) -> String {
-    // A CPU group is one SIMD group: its width the group's.
-    let tg = if group == GROUP { String::new() } else { format!("#define DELTA_TG {group}u\n#define UKL_SIMD_WIDTH {group}u\n") };
-    format!("{tg}#include <ukl/backend.h>\n{}{PRELUDE}{source}", rerail_blocks::gens::DESC_READS)
-}
 
 /// The process's device, as the executor's `Kernels`, in one memory domain.
 pub struct Gpu {

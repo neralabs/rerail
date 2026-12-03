@@ -35,8 +35,8 @@ pub struct Token {
     pub kind: String,
     pub start: usize,
     pub end: usize,
-    /// A soft keyword's kind: the token keeps its own kind, and the grammar may take it as the
-    /// keyword where it can take the keyword (`tree`).
+    /// A soft keyword's kind (its alias, else its word): the token keeps its own kind, and the grammar may take it
+    /// as the keyword where it can take the keyword (`tree`). Its word is its text.
     pub soft: Option<String>,
     /// A mark (`mark K = E`): no width, before the token at `start`.
     pub mark: bool,
@@ -136,7 +136,7 @@ pub struct Ev<'a> {
     rounds: Vec<(String, usize)>,
     prefix: String,
     toks: Vec<TokDef>,
-    keywords: Vec<(String, Vec<(Vec<u8>, Option<String>)>, Vec<Vec<u8>>, bool)>,
+    keywords: Vec<(String, Vec<(Vec<u8>, Option<String>)>, Vec<(Vec<u8>, Option<String>)>, bool)>,
     skip: Mask,
     /// Each `mark`, in the order declared: its kind, its bits, and whether the end has it.
     /// Each mark: its kind, its bits (none for a token mark), whether the end has it.
@@ -249,7 +249,7 @@ impl<'a> Ev<'a> {
         let tokens = ev.finish()?;
         if let Some(tree) = &mut ev.tree {
             tree.marks = ev.marks.iter().map(|m| m.0.clone()).collect();
-            tree.soft = ev.keywords.iter().flat_map(|k| k.2.iter().map(|w| String::from_utf8_lossy(w).into_owned())).collect();
+            tree.soft = ev.keywords.iter().flat_map(|k| k.2.iter().map(|(w, alias)| alias.clone().unwrap_or_else(|| String::from_utf8_lossy(w).into_owned()))).collect();
         }
         Ok(Output { tree: ev.tree, tokens, errors: ev.errors, rounds: ev.rounds, vars: ev.vars })
     }
@@ -1428,8 +1428,8 @@ impl<'a> Ev<'a> {
                 let text = &self.src[t.start..t.end];
                 if let Some((w, alias)) = words.iter().find(|(w, _)| w == text) {
                     t.kind = alias.clone().unwrap_or_else(|| String::from_utf8_lossy(w).into_owned());
-                } else if let Some(w) = soft.iter().find(|w| *w == text) {
-                    t.soft = Some(String::from_utf8_lossy(w).into_owned());
+                } else if let Some((w, alias)) = soft.iter().find(|(w, _)| w == text) {
+                    t.soft = Some(alias.clone().unwrap_or_else(|| String::from_utf8_lossy(w).into_owned()));
                 } else if *required {
                     self.errors.push(format!("{kind} {:?} is no keyword (byte {})", String::from_utf8_lossy(text), t.start));
                 }
@@ -1470,9 +1470,11 @@ impl<'a> Ev<'a> {
         // A choice at a token: its kind (or the rule's, a keyword's token: `lexed`), or its text
         // as a word (its kind's spelling, a keyword's, or its soft word). `~`: none of its
         // choices, and never the file's end.
+        // A soft keyword's word is its text (its `soft` its kind, an alias where it has one).
+        let src = &self.src[..];
         let one = |i: usize, c: &TokenElem| match c {
             TokenElem::Kind(k) => &toks[i].kind == k || &lexed[i] == k,
-            TokenElem::Word(w) => toks[i].kind.as_bytes() == w.as_slice() || toks[i].soft.as_deref().is_some_and(|s| s.as_bytes() == w.as_slice()),
+            TokenElem::Word(w) => toks[i].kind.as_bytes() == w.as_slice() || toks[i].soft.is_some() && &src[toks[i].start..toks[i].end] == w.as_slice(),
             TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Without(_) | TokenElem::With(_) | TokenElem::Starting(_) | TokenElem::Reads(_) | TokenElem::Keeps(_) => false,
         };
         // Each mark's bit at each grammar token, as its record holds it (`TokenElem::Without`):
@@ -1483,7 +1485,7 @@ impl<'a> Ev<'a> {
             let unless: Vec<&Vec<u8>> = self.unless.get(&k).map_or(vec![], |ws| ws.iter().collect());
             for i in m.ones_iter().chain(checked.iter().filter(|c| c.0 == k).map(|c| c.1)) {
                 let g = grammar.partition_point(|&t| toks[t].start < i);
-                if g > 0 && unless.iter().any(|w| toks[grammar[g - 1]].kind.as_bytes() == w.as_slice() || toks[grammar[g - 1]].soft.as_deref().is_some_and(|s| s.as_bytes() == w.as_slice())) {
+                if g > 0 && unless.iter().any(|w| toks[grammar[g - 1]].kind.as_bytes() == w.as_slice() || toks[grammar[g - 1]].soft.is_some() && &src[toks[grammar[g - 1]].start..toks[grammar[g - 1]].end] == w.as_slice()) {
                     continue;
                 }
                 if let Some(&t) = grammar.get(g) {
