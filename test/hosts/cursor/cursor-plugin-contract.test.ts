@@ -635,3 +635,34 @@ describe("a Cursor transcript line that holds no record", () => {
     expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `the line at byte ${offset} of the Cursor transcript ${transcript} is no JSON${passedOver}` })]);
   });
 });
+
+describe("held steers of a Cursor session that do not parse", () => {
+  const prompt = JSON.stringify({ role: "user", message: { content: [{ type: "text", text: "<timestamp>t</timestamp>\n<user_query>\nprompt one\n</user_query>" }] } });
+  const tool = { tool_use_id: "t1", tool_name: "Shell", tool_input: { command: "ls" } };
+  const found = [delivery("steer", "Remove print.", ["acme:no-print"])];
+
+  // Each Cursor hook that holds steers before its own answer, over a held-steers file a hand edit left: a prompt's
+  // answer, a prompt the transcript holds, and the start a Cursor cloud session's first hook records.
+  it.each([
+    { holds: "a prompt's answer", hook: "beforeSubmitPrompt", script: { "user-prompt": found }, input: { prompt: "next" }, cloud: false },
+    { holds: "a prompt read from the transcript", hook: "preToolUse", script: { "user-prompt": found }, input: tool, cloud: false },
+    { holds: "a cloud session's start", hook: "preToolUse", script: { "session-start": found }, input: tool, cloud: true },
+  ])("names the file for the hook that holds $holds there", async ({ hook, script, input, cloud }) => {
+    const root = await temporaryDirectory();
+    const home = join(root, "home");
+    vi.stubEnv("RERAIL_HOME", home);
+    const transcript = join(root, "transcript.jsonl");
+    await writeFile(transcript, `${prompt}\n`);
+    const storage = join(root, "sessions");
+    const path = join(storage, "cursor-pending", `${createHash("sha256").update("cursor-session").digest("hex")}.json`);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, `[{"sessionId":"cursor-session","requested":"steer","content":#Remove print."}]`);
+    const common = { conversation_id: "cursor-session", generation_id: "g1", cwd: root, transcript_path: transcript };
+    const loop = answering(scriptedLoop(script), { dashboard: null, sessionNote: { setUp: true, ruleCount: 3 } });
+    await handleCursorEvent({ ...common, ...input, hook_event_name: hook }, loop, storage, undefined, cloud);
+
+    const log = (await readFile(join(home, "hook-failures.jsonl"), "utf8")).trim().split("\n").map(entry => JSON.parse(entry) as unknown);
+    const reason = `${path}, where Rerail holds steers for the coding agent's next turn, is no JSON: the steers it held are dropped`;
+    expect(log).toEqual([expect.objectContaining({ host: "cursor", event: hook, reason })]);
+  });
+});
