@@ -381,31 +381,29 @@ async function dashboardScope(daemon: VerifiedDaemon): Promise<RulesDashboardSco
 }
 
 /**
- * What is wrong with the Engine or the latest audit of this checkout; nothing when both are fine. A failed audit says
- * how many failures it had, those its list leaves out included. Coverage gaps of a completed audit are said apart
- * from a failed one: files every rule failed on (blind files), and rules that ran out of work, which the person can
- * simplify, or keep off generated or vendored files.
+ * What is wrong with the Engine or the session's latest audit; nothing when both are fine. The audit is the session's
+ * wherever it ran: an edit in another worktree of the repository is audited under that worktree's root (#642). A failed
+ * audit says how many failures it had, those its list leaves out included. Coverage gaps of a completed audit are said
+ * apart from a failed one: files every rule failed on (blind files), and rules that ran out of work, which the person
+ * can simplify, or keep off generated or vendored files.
  */
-async function healthItems(
-  { audit: run }: PresentedSession, nativeOk: boolean, workspace: string,
-): Promise<string[]> {
-  const items = nativeOk ? [] : ["engine unavailable"];
+function healthItems({ audit }: PresentedSession, nativeOk: boolean): string[] {
+  return [...nativeOk ? [] : ["engine unavailable"], ...audit === null ? [] : auditItems(audit)];
+}
+
+/** What is wrong with an audit (`healthItems`). */
+function auditItems(run: NonNullable<PresentedSession["audit"]>): string[] {
+  const items: string[] = [];
   const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-  try {
-    if (run !== null && await realpath(run.workspaceRoot) !== workspace) throw new Error("Mismatched audit identity");
-    if (run === null) return items;
-    // A completed audit may still list files it read only in part; only a failed one is trouble.
-    if (run.status === "failed") {
-      items.push(run.failureCount > 0 ? `audit failed (${counted(run.failureCount, "failure", "failures")})` : "audit failed");
-    } else {
-      if (run.blindFileCount > 0) items.push(`${counted(run.blindFileCount, "file", "files")} not checked`);
-      if (run.outOfWorkRuleCount > 0) items.push(`${counted(run.outOfWorkRuleCount, "rule", "rules")} ran out of work`);
-      if (run.fileWorkStoppedRuleCount > 0) {
-        items.push(`${counted(run.fileWorkStoppedRuleCount, "rule", "rules")} stopped by file work`);
-      }
+  // A completed audit may still list files it read only in part; only a failed one is trouble.
+  if (run.status === "failed") {
+    items.push(run.failureCount > 0 ? `audit failed (${counted(run.failureCount, "failure", "failures")})` : "audit failed");
+  } else {
+    if (run.blindFileCount > 0) items.push(`${counted(run.blindFileCount, "file", "files")} not checked`);
+    if (run.outOfWorkRuleCount > 0) items.push(`${counted(run.outOfWorkRuleCount, "rule", "rules")} ran out of work`);
+    if (run.fileWorkStoppedRuleCount > 0) {
+      items.push(`${counted(run.fileWorkStoppedRuleCount, "rule", "rules")} stopped by file work`);
     }
-  } catch {
-    items.push("audit unavailable");
   }
   return items;
 }
@@ -654,8 +652,7 @@ async function answeredSessionPresentation(
   if (session.sessionId !== sessionId || session.host !== host || !withinCheckout(root, daemon.workspace)) {
     return unavailable("unavailable", "session unavailable", response.presence, "started");
   }
-  // History failure must not discard already verified session counters.
-  const health = await healthItems(answered, native, root);
+  const health = healthItems(answered, native);
   return onPresentation(daemon.origin, answered, response.scope ?? null, response.presence, health);
 }
 
