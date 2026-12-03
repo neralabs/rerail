@@ -1,6 +1,6 @@
 # Storage: a damaged stored list or setting is named without its text
 
-For [pull request #1408](https://github.com/neralabs/rerail/pull/1408), head 09001b0f9d. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1408](https://github.com/neralabs/rerail/pull/1408), head 0e0a4a939a. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1408](https://github.com/neralabs/rerail/pull/1408), head 090
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 173 lines in 10 files: 37 ship, 136 are tests and text | Person. Touches `src/engine/storage/`, a high-risk path: a maintainer approves. | Nothing. No CI run at this head yet. | 3 |
+| 172 lines in 10 files: 37 ship, 135 are tests and text | Person. Touches `src/engine/storage/`, a high-risk path: a maintainer approves. | Nothing. No CI run at this head yet. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -71,15 +71,16 @@ One change, low risk, on a high-risk path.
 
 <details><summary><b>7. How it fits</b></summary>
 
-Nothing merges first: it holds today's `main` c8b7680956, #1362 and #1385 included; #1327 merges in either order and meets `main` itself in `runtime.ts`.
+Nothing merges first: `main` d50e35182e merges with this head with no Git merge conflict, and so does #1327, in either order.
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 3 not verified</summary>
+<details><summary><b>8. What is not covered</b>: 4 not verified</summary>
 
-1. **Lines written earlier** stay in `daemon.log` with their quote; this change stops new ones.
+1. **Lines written earlier** stay in `daemon.log` with their quote until the file is deleted, as the release note says; this change stops new ones.
 2. **Files a person keeps** a rule draft or a coding agent's `settings.json` still shows that person the parser's message.
-3. **macOS** never ran.
+3. **The `damage` helper** gets no guard for a text with no `:"`; each text it damages holds one.
+4. **macOS** never ran.
 
 </details>
 
@@ -95,9 +96,9 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 |---|---|---|
 | Windows 11 | The changed test files and `scrub-cli.test.ts` over `main` 90edcd850d's source, and at 104c3a5b50 | Over `main`'s source 147 passed, 14 failed, 1 skipped; at 104c3a5b50 161 passed, 1 skipped. Linux x64: 148 passed, 14 failed; at 104c3a5b50 162 passed. |
 | Windows 11 | Three mutants at 104c3a5b50 | `storedValue` 14 failed, `storedObject` 2, the settings line 2; on Linux x64 the same. |
-| Both | 30 rounds of each changed file, at this head | Windows 11: 30 of 30 beside its CI shard neighbours, 276 passed and 4 skipped a round. Linux x64: 30 of 30 beside them, 347 passed a round. |
+| Both | 30 rounds of each changed file, at this head | Windows 11: 30 of 30 beside its CI shard neighbours, 276 passed and 4 skipped a round. Linux x64: 30 of 30 beside them, 347 passed a round. The support bundle case's file 30 of 30 again at this head on each, beside its neighbours there. |
 | Both | The importers at this head and at `main` c8b7680956 | Linux x64, all 465, and Windows 11, 351: no failure on either side but in six files that need packs' test data our machines lack, 8 cases `main` fails since 0.2.3 and, on Linux, one case of `main`'s that fails on that machine. |
 
-**Sources.** The branch at efb8dbb061 and its diff against `main` c8b7680956, read on 2 December 2026. The description for the runs.
+**Sources.** The branch at 0e0a4a939a and its diff against `main` d50e35182e, read on 3 December 2026. The description for the runs.
 
 </details>
