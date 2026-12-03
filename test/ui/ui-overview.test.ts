@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, LIVE_MINUTES, TOP_RULES,
+  bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steeredTally, topRules, LIVE_MINUTES, TOP_RULES,
   type RepositoryFacts,
 } from "../../ui/first-open.js";
 
@@ -82,6 +82,31 @@ describe("Most violations logged", () => {
     const rules = [rule("a", "A", 1), rule("b", "B", 2)];
     topRules(rules);
     expect(rules.map(r => r.id)).toEqual(["a", "b"]);
+  });
+});
+
+// #1426: Violations steered read 3 of 3 above a table whose one rule had 2: the third was of a rule since removed.
+describe("violations Most violations logged leaves out", () => {
+  const inRange = {
+    kept: { distinctViolations: 2 },
+    demo: { distinctViolations: 1 },
+    gone: { distinctViolations: 4 },
+    quiet: { distinctViolations: 0 },
+    conversation: { measured: false, distinctViolations: 0 },
+  };
+
+  it("counts the violations of rules no longer in the repository, which Violations steered's total holds", () => {
+    const tally = removedRuleTally(inRange, id => id === "kept");
+
+    expect(tally).toEqual({ rules: 2, violations: 5 });
+    expect(steeredTally(inRange).total).toBe(2 + tally.violations);
+  });
+
+  it("says how many it leaves out and where they are listed, and nothing when it leaves none out", () => {
+    expect(removedRulesNote({ rules: 1, violations: 1 })).toBe("1 more is from a rule no longer in this repo: View all lists it.");
+    expect(removedRulesNote({ rules: 1, violations: 1_200 })).toBe("1,200 more are from a rule no longer in this repo: View all lists it.");
+    expect(removedRulesNote({ rules: 2, violations: 5 })).toBe("5 more are from 2 rules no longer in this repo: View all lists them.");
+    expect(removedRulesNote(removedRuleTally(inRange, () => true))).toBe("");
   });
 });
 

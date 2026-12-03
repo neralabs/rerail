@@ -521,9 +521,11 @@ describe("Rerail daemon", () => {
     expect(compact.context?.daemon).toEqual({
       pid: process.pid, database: { path, exists: true }, native: { ok: true }, workspaceRoot: root,
     });
-    // `sessions_get` adds the transcript's gaps and declined steers, which the status line does not read.
-    const { gaps, declined, ...head } = (await getJson<Record<string, unknown>>(daemon, "/api/sessions/large-run")).body;
+    // `sessions_get` adds the transcript's gaps, the session's violation counts and its declined steers, which the
+    // status line does not read.
+    const { gaps, violations, declined, ...head } = (await getJson<Record<string, unknown>>(daemon, "/api/sessions/large-run")).body;
     expect(compact.context?.session).toEqual(head);
+    expect(violations).toEqual({ violationCount: 1, steeredViolations: 0, deliveredViolations: 0, declinedViolations: 0, declinedDeliveredViolations: 0 });
     expect(gaps).toEqual({
       droppedEvents: 0, lostEvents: 0, uncheckedBoundaries: 0, codeRulesPendingBoundaries: 0, ignoredEdits: 0, ignoreRuleChanges: 0, discoveryGaps: 0, discoveryGapsMore: false,
       discoveryGapPlaces: [],

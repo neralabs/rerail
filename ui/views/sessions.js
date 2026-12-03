@@ -342,11 +342,12 @@ function renderWhen(sess) {
 /** "6 events · 5 violations · 3 steered · 1 declined", over the whole session; a count the daemon has not given is left out. */
 function renderStats(sess) {
   setCount(v.events, sess.eventCount, "events");
-  // The violation count sits here; the controls row below is only the rule filter and Show all events.
-  const violations = sessionViolationTotal(sess.sessionId) ?? sess.violationCount ?? 0;
-  setCount(v.violations, violations, plural(violations, "violation"));
-  // A deep-linked session past the loaded list has no list row, so no steered count to show.
-  setCount(v.steered, violationCounts(sess).steered, "steered", true);
+  // The violation count sits here; the controls row below is only the rule filter and Show all events. It is the
+  // row's count, each violation once, and not how many cards the timeline has.
+  const { logged, steered } = violationCounts(sess);
+  setCount(v.violations, logged, plural(logged, "violation"));
+  setAttr(v.violations, "title", "Each violation counts once. The timeline has a card for every check that found it, so it can show more cards.");
+  setCount(v.steered, steered, "steered", true);
   setCount(v.declined, sessionDeclinedTotal(sess), "declined", true);
   setAttr(v.declined, "title", "Steered violations whose steer the coding agent declined, with its reason on each card.");
 }
@@ -381,7 +382,7 @@ function renderResumeBox(rc) {
   setText(v.resumeCopy, rc.cmd ? "Copy command" : "Copy id");
 }
 
-/** The rules that logged in the session's loaded violations, most first, ties by title: `{ id, title, count }`. */
+/** The rules of the session's loaded cards, the one with most cards first, ties by title: `{ id, title, count }`. */
 function rulesLogged(cs) {
   const counts = new Map();
   for (const c of cs) counts.set(c.finding.ruleId, (counts.get(c.finding.ruleId) ?? 0) + 1);
@@ -391,13 +392,16 @@ function rulesLogged(cs) {
   }).sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
 }
 
-/** The rule dropdown: All rules, then each rule that logged here with its count; a rule no longer logged lifts the filter. */
+/**
+ * The rule dropdown: All rules, then each rule that logged here, each with how many cards it has, named as cards since
+ * the header beside it counts each violation once; a rule no longer logged lifts the filter.
+ */
 function renderRuleFilter(cs) {
   const rules = rulesLogged(cs);
   if (ui.sessRule !== null && !rules.some(r => r.id === ui.sessRule)) ui.sessRule = null;
   setAttr(v.ruleCtl, "hidden", rules.length === 0);
   const options = [{ id: "", title: "All rules", count: cs.length }, ...rules];
-  syncChildren(v.rule, options, o => o.id, o => h("option", { value: o.id }), (node, o) => setText(node, `${truncate(o.title, 60)} · ${fmt(o.count)}`));
+  syncChildren(v.rule, options, o => o.id, o => h("option", { value: o.id }), (node, o) => setText(node, `${truncate(o.title, 60)} · ${fmt(o.count)} ${plural(o.count, "card")}`));
   const value = ui.sessRule ?? "";
   if (v.rule.value !== value) v.rule.value = value;
   setAttr(v.rule, "title", options.find(o => o.id === value)?.title ?? null);

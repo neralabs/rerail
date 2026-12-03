@@ -288,17 +288,18 @@ test.describe("History by session", () => {
     await expect(copy).toHaveText("Copy command");
   });
 
-  test("mature: the header counts the violations, and the rule dropdown filters the timeline in both Show all events states", async ({ page, rerail }) => {
+  test("mature: the header counts the violations, and the rule dropdown counts and filters the timeline's cards in both Show all events states", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
     const cards = page.locator("#content .tl .corr");
     const rule = page.locator("#srule");
     await expect(cards.first()).toBeVisible();
     const total = await cards.count();
+    // No audit of this session reported a violation twice, so it has as many violations as cards.
     await expect(page.locator("#content .shead .stats")).toContainText(`${total} violation`);
-    await expect(rule.locator("option").first()).toHaveText(`All rules · ${total}`);
+    await expect(rule.locator("option").first()).toHaveText(`All rules · ${total} cards`);
 
     // The first rule listed is the one that logged most here; filtering keeps only its cards.
-    const [id, count] = await rule.locator("option").nth(1).evaluate(o => [(o as HTMLOptionElement).value, Number(o.textContent!.split(" · ").at(-1))] as const);
+    const [id, count] = await rule.locator("option").nth(1).evaluate(o => [(o as HTMLOptionElement).value, Number.parseInt(o.textContent!.split(" · ").at(-1)!, 10)] as const);
     await rule.selectOption(id);
     await expect(cards).toHaveCount(count);
     for (const mono of await cards.locator(".ch .mono").allTextContents()) expect(mono).toBe(id);

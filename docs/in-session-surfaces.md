@@ -348,7 +348,7 @@ The footer shows the session's rule count, steers and any problem state.
 R E R A I L ● 26 rules · steered 3×
 ```
 
-` · steered N×` appears only above zero. Other states:
+` · steered N×` appears only above zero. It counts steers, one for each rule a steer named, not violations: a violation found again is steered again, so it can be higher than the session's violation count on the dashboard, which counts each violation once. Other states:
 
 | Footer | Meaning |
 | --- | --- |

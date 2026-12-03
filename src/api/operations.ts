@@ -331,6 +331,18 @@ function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: 
 const sessionId = z.object({ sessionId: z.string().min(1) });
 
 /**
+ * A session's violations, each count of distinct violations: a rule and violation key once, however many of the
+ * session's audits reported it, as `rules_activity` counts a rule's. `violations_list` lists every audit's report.
+ */
+const sessionViolationCountsSchema = z.object({
+  violationCount: z.number().int().nonnegative().describe("Distinct violations the session's audits reported: each rule and violation key once, as `rules_activity` counts `distinctViolations`. `violations_list` with its `sessionId` lists each audit's report of one, so its `total` can be higher."),
+  steeredViolations: z.number().int().nonnegative().describe("Of violationCount, those some audit of the session recorded on Steer (or Block): the rest are Log only."),
+  deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks a report of one `delivered`: the rest were dropped or are yet to be sent."),
+  declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those of a steer the coding agent declined, as `sessions_get` counts them in `declined`."),
+  declinedDeliveredViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in deliveredViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
+});
+
+/**
  * `operation` with the start state of the folder its `repository` names read also under `spelling`, the folder as a
  * Windows host spelt it ({@link RerailApiStores.repositoryState}); unchanged without one, or for any other folder.
  */
@@ -799,11 +811,7 @@ export const operations: readonly Operation[] = [
     }).strict(),
     output: z.object({
       sessions: z.array(sessionSummarySchema.extend({
-        violationCount: z.number().int().nonnegative().describe("Violations in the session's history, as `violations_list` with its `sessionId` counts them."),
-        steeredViolations: z.number().int().nonnegative().describe("Of violationCount, those no audit recorded in Log mode (steered, or blocked)."),
-        deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks them `delivered`: the rest were dropped or are yet to be sent."),
-        declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those of a steer the coding agent declined, as `sessions_get` counts them in `declined`."),
-        declinedDeliveredViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in deliveredViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
+        ...sessionViolationCountsSchema.shape,
         lastEventAt: z.number().int().nullable().describe("Epoch milliseconds the session's newest event was observed; null when it has none."),
       })),
       total: z.number().int().nonnegative(),
@@ -838,8 +846,9 @@ export const operations: readonly Operation[] = [
           observedAt: z.number().int().describe("Epoch milliseconds it was first met."),
         })).max(DISCOVERY_GAP_PLACES).optional().describe(`The first ${DISCOVERY_GAP_PLACES} places \`discoveryGaps\` counts, in the order the session met them. A person's only: a coding agent gets none, as it gets no \`source-discovery-gap\` payload.`),
       }).describe("Over the whole transcript, however much of it a reader has loaded."),
+      violations: sessionViolationCountsSchema.describe("The session's distinct violations, as its row in `sessions_list` counts them."),
       declined: z.object({
-        violations: z.number().int().nonnegative().describe("Steered violations of a declined steer: its audit's violations of the rule, each counted once."),
+        violations: z.number().int().nonnegative().describe("Distinct violations of a declined steer: its audit's steered violations of the rule, each counted once however many of the session's audits reported it."),
         notes: z.array(z.object({
           ruleId: z.string(),
           reason: z.string().describe("The one line the coding agent gave the person for not following the steer."),
@@ -852,7 +861,10 @@ export const operations: readonly Operation[] = [
       const response = sessionResponse(stores, caller, input.sessionId);
       if (response === null) throw sessionNotFound(input.sessionId);
       const places = caller.kind === "person" ? { discoveryGapPlaces: [...stores.reader.discoveryGaps(input.sessionId, DISCOVERY_GAP_PLACES)] } : {};
-      return { ...response, gaps: { ...stores.reader.gaps(input.sessionId), ...places }, declined: stores.reader.declines(input.sessionId) };
+      return {
+        ...response, gaps: { ...stores.reader.gaps(input.sessionId), ...places },
+        violations: stores.reader.violationCounts(input.sessionId), declined: stores.reader.declines(input.sessionId),
+      };
     },
   }),
   defineOperation({

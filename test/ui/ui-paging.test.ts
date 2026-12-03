@@ -351,13 +351,38 @@ describe("the selected session", () => {
 });
 
 describe("a selected session's counts and timeline", () => {
-  it("writes its violation total into its list row, past the first page too, so every count of it agrees", async () => {
-    data.sessions = { ...pagedList("/api/sessions?limit=50&repository=A"), rows: [{ ...session, violationCount: 0 }], total: 60, next: "c1", pages: 2 };
-    answer = url => (url.pathname === "/api/violations" ? { violations: [violation(1)], total: 1, nextCursor: null } : emptyDaemon(url));
+  // #1426: a violation three audits reported has three cards and counts once. The row took the cards' total when the
+  // session was opened, so it read 3 beside an Overview that read 1.
+  it("keeps the row's violation count when its cards load, however many cards one violation has", async () => {
+    data.sessions = { ...pagedList("/api/sessions?limit=50&repository=A"), rows: [{ ...session, violationCount: 1 }], total: 60, next: "c1", pages: 2 };
+    answer = url => (url.pathname === "/api/violations" ? { violations: [violation(1), violation(2), violation(3)], total: 3, nextCursor: null } : emptyDaemon(url));
 
     await loadSessionFindings("s1");
 
+    expect(data.sessionFindings.total).toBe(3);
     expect(data.sessions.rows).toEqual([expect.objectContaining({ sessionId: "s1", violationCount: 1 })]);
+  });
+
+  it("writes the session's own violation counts into its head and its list row, past the first page too, so every count of it agrees", async () => {
+    const violations = { violationCount: 3, steeredViolations: 2, deliveredViolations: 2, declinedViolations: 1, declinedDeliveredViolations: 1 };
+    data.sessions = { ...pagedList("/api/sessions?limit=50&repository=A"), rows: [{ ...session, violationCount: 0 }], total: 60, next: "c1", pages: 2 };
+    answer = url => (url.pathname === "/api/sessions/s1" ? { session, violations, declined: { violations: 1, notes: [] } } : emptyDaemon(url));
+
+    await loadSession("s1");
+
+    // A deep-linked session has no list row: its header reads the head.
+    expect(data.sessionDetail.get("s1")?.head).toMatchObject({ sessionId: "s1", ...violations });
+    expect(data.sessions.rows).toEqual([expect.objectContaining({ sessionId: "s1", ...violations })]);
+  });
+
+  it("keeps the row's counts under an older daemon's head, which has none but the declined", async () => {
+    data.sessions = { ...pagedList("/api/sessions?limit=50&repository=A"), rows: [{ ...session, violationCount: 4 }], total: 60, next: "c1", pages: 2 };
+    const { violationCount: _, ...summary } = session;
+    answer = url => (url.pathname === "/api/sessions/s1" ? { session: summary, declined: { violations: 2, notes: [] } } : emptyDaemon(url));
+
+    await loadSession("s1");
+
+    expect(data.sessions.rows).toEqual([expect.objectContaining({ sessionId: "s1", violationCount: 4, declinedViolations: 2 })]);
   });
 
   it("keeps its violations when the loaded window starts between a tool call and its result", () => {

@@ -361,13 +361,16 @@ function endLabel(st, sess) {
   return `No end recorded · last event ${ago(lastEventAt(sess))}`;
 }
 
-/** Load earlier, while the transcript or the session's violations reach less far back than the session's start. */
+/**
+ * Load earlier, while the transcript or the session's violation cards reach less far back than the session's start.
+ * It counts cards, one for each audit's report of a violation: the header counts each violation once.
+ */
 function renderEarlier(earlier) {
   setAttr(t.earlier, "hidden", earlier === false);
   if (earlier === false) return;
   const parts = [
     ...(earlier.events < earlier.eventCount ? [`${fmt(earlier.events)} of ${fmt(earlier.eventCount)} events`] : []),
-    ...(earlier.violations < earlier.total ? [`${fmt(earlier.violations)} of ${fmt(earlier.total)} violations`] : []),
+    ...(earlier.violations < earlier.total ? [`${fmt(earlier.violations)} of ${fmt(earlier.total)} violation cards`] : []),
   ];
   setText(t.earlier.firstChild, ["Load earlier", ...parts].join(" · "));
 }
