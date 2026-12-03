@@ -525,9 +525,6 @@ fn a_block_a_device_wrote_stays_there_until_a_host_use_names_it() {
             host.copy_from_slice(&m[at..at + host.len()]);
             self.0.down.fetch_add(host.len() as u64, SeqCst);
         }
-        fn device_address(&self) -> Option<u64> {
-            Some(0x9000_0000)
-        }
     }
     let mut dir = Directory::default();
     let out = dir.make(kind::FACTS, 64);
@@ -643,26 +640,23 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     f.complete();
     assert!(dir.launch("next", &[(out, true)]).is_ok(), "the device's pins end with its fence");
 
-    /// A discrete GPU's copy of a block, at an address of its own.
-    struct Copy(Mutex<Vec<u8>>, u64, Arc<AtomicU64>);
+    /// A discrete GPU's copy of a block (no buffer of a device: the rows are refused once each block has one).
+    struct Copy(Mutex<Vec<u8>>, Arc<AtomicU64>);
     impl Mirror for Copy {
         fn upload(&self, host: &[u8], _: &Fence) {
             *self.0.lock().unwrap() = host.to_vec();
-            self.2.fetch_add(1, SeqCst);
+            self.1.fetch_add(1, SeqCst);
         }
         fn download(&self, at: usize, host: &mut [u8]) {
             let m = self.0.lock().unwrap();
             let n = host.len().min(m.len().saturating_sub(at));
             host[..n].copy_from_slice(&m[at..at + n]);
         }
-        fn device_address(&self) -> Option<u64> {
-            Some(self.1)
-        }
     }
     let ups = Arc::new(AtomicU64::new(0));
-    let copy = |addr: u64| Box::new(Copy(Mutex::new(Vec::new()), addr, ups.clone()));
-    dir.replicate(out, 1, copy(0x1_0000_0000)).unwrap();
-    assert!(dir.replicate(out, 1, copy(0x1_1000_0000)).is_err(), "one replica a domain");
+    let copy = || Box::new(Copy(Mutex::new(Vec::new()), ups.clone()));
+    dir.replicate(out, 1, copy()).unwrap();
+    assert!(dir.replicate(out, 1, copy()).is_err(), "one replica a domain");
     let l = dir.launch("k", &[(out, true)]).unwrap();
     let Err(refused) = l.to_fence(&Fence::new(), "k", 1) else { panic!("a block reached has no replica in domain 1") };
     let (l, e) = *refused;
@@ -670,13 +664,12 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     let rows = l.table().rows().to_vec();
     assert!(rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).is_err(), "nor a table row there");
     drop(l);
-    dir.replicate(a, 1, copy(0x2_0000_0000)).unwrap();
+    dir.replicate(a, 1, copy()).unwrap();
     let l = dir.launch("k", &[(out, true)]).unwrap();
     let rows = l.table().rows().to_vec();
-    let dev = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).unwrap();
-    let at = |id: BlockId| dev.iter().find(|d| d.id == id.0).map(|d| d.addr);
-    assert_eq!((at(out), at(a)), (Some(0x1_0000_0000), Some(0x2_0000_0000)), "each row names its replica");
-    assert!(dev.iter().zip(&rows).all(|(d, r)| (d.id, d.kind, d.version, d.len) == (r.id, r.kind, r.version, r.len)));
+    // A row binds its replica's buffer, never an address (decision 0749): a replica with no device buffer is refused.
+    let e = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).err().expect("a replica with no buffer");
+    assert!(e.contains("has no buffer"), "{e}");
     let g = Fence::new();
     assert!(l.to_fence(&g, "k", 1).is_ok());
     assert_eq!(ups.load(SeqCst), 2, "each replica brought to the latest version once");
