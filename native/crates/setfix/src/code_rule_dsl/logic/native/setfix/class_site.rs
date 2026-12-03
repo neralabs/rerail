@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::text::{Book, FuncCall, FuncInto, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
+use rerail_join_classes::text::{Book, FuncCall, FuncInto, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, SplitSetup, TextIsSetup, TextOpSetup, Texts};
 use rerail_join_classes::view::{NodeBytes, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
@@ -164,8 +164,23 @@ impl Viewed<'_> {
 
 impl rerail_join_classes::view::ViewRead for Viewed<'_> {
     #[inline(always)]
-    unsafe fn each(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
-        self.rows(kv, f);
+    unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) {
+        // The chunk's keys in one probe (`rows_of_keys`), key `d`'s rows from `from[d]`.
+        rows.clear();
+        from[0] = 0;
+        let mut upto = 0usize;
+        self.rows_of_keys(kv, self.nkeys, n, |d, r| {
+            while upto < d {
+                upto += 1;
+                from[upto] = rows.len() as u32;
+            }
+            rows.push(r);
+            !first
+        });
+        while upto < n {
+            upto += 1;
+            from[upto] = rows.len() as u32;
+        }
     }
     #[inline(always)]
     unsafe fn scan(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
@@ -197,15 +212,6 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
             held[j] = true;
             false
         });
-    }
-    #[inline(always)]
-    unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
-        let mut found = false;
-        self.rows(kv, |_| {
-            found = true;
-            false
-        });
-        found
     }
 }
 
@@ -260,7 +266,8 @@ impl<'a> Data<'a> {
         // A source whose scan reads more than the rows it gives (a text test, `Source::scan_cost`): its rows are not
         // counted, which would make them (`len` tests every string of the batch, every document made); its values are
         // read through it, the rows its probes found (`a_text_test_bound_by_an_input_is_probed_not_scanned`).
-        if v.src.scan_cost() > 1.0 {
+        // A source made on lookup (its doc above) is read through it too, its block never asked for.
+        if v.src.scan_cost() > 1.0 || v.src.made_on_lookup() {
             counted(super::CLASS_VALUE);
             return Data::View(v);
         }
@@ -402,7 +409,7 @@ pub(super) struct Scanned<'a> {
     to: Cell<u32>,
     dead: Dead<'a>,
     some_dead: bool,
-    /// A walk for each value's (`Drive::Each`): the binding's values, read as columns `BIND + k` (its slots bound
+    /// A walk for each value's (`Drive::Bindings`): the binding's values, read as columns `BIND + k` (its slots bound
     /// by the scan, as the walk presets them).
     bind: Vec<i64>,
     /// A batch of bindings run at once (`Drive::Batch`): each place's binding (`bind_of`), its values `binds`'s row
@@ -831,12 +838,12 @@ impl Ordered<'_> {
             Form::All(..) => "all rows",
             Form::Keyed(..) => "keyed column",
             Form::Group(..) => "group (block hashed index)",
-            Form::Source(..) => "source (a call a key)",
+            Form::Source(..) => "source (a chunk's keys at once)",
             Form::Tested(..) => "tested (a view's test)",
             Form::ByValue(..) => "by value",
             Form::Ranged(..) => "ranged",
             Form::Hashed(..) => "sorted hash",
-            Form::Holds(..) => "holds (a set's test)",
+            Form::Holds(..) => "holds (a composite key's test)",
             Form::Own { .. } => "own (a node read)",
             Form::Read { .. } => "read (a view's values as found)",
             Form::Listed(..) => "listed (a view's places)",
@@ -905,6 +912,11 @@ impl At for Ordered<'_> {
     #[inline(always)]
     fn at(&self, p: u32, c: usize) -> i64 {
         self.data.get(p, self.cols[c])
+    }
+    /// A column of many places at once: a relation's gathered where its rows lie (`Data::gather`), not a `get` each.
+    #[inline]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        self.data.gather(ps, self.cols[c], out);
     }
 }
 
@@ -1428,8 +1440,11 @@ struct MadeHead<'a> {
     /// The atoms of `order`'s first texts, interned so far.
     atoms: Vec<i64>,
     held: Vec<i64>,
-    syms: &'a mut Interner,
+    syms: &'a SharedSyms<'a>,
 }
+
+/// The walk's interner, shared by a class's parts that intern (`Kind::Split`) and its head's made texts (`MadeHead`).
+type SharedSyms<'a> = RefCell<&'a mut Interner>;
 
 impl MadeHead<'_> {
     /// The index of book place `at`, the first read of it taking the next.
@@ -1452,16 +1467,17 @@ impl MadeHead<'_> {
         let book = self.book.borrow();
         // SAFETY: the book's texts are its own (setfix's book holds every text it makes).
         let texts: Vec<&str> = new.iter().map(|&at| std::str::from_utf8(unsafe { book.get(at as i64) }.unwrap_or(&[])).expect("a made text of texts")).collect();
-        if self.syms.deferred.is_some() {
+        let mut syms = self.syms.borrow_mut();
+        if syms.deferred.is_some() {
             for t in texts {
-                self.atoms.push(self.syms.id(t));
+                self.atoms.push(syms.id(t));
             }
             return;
         }
-        match self.syms.atoms.intern_all(&texts) {
+        match syms.atoms.intern_all(&texts) {
             Ok(a) => self.atoms.extend(a.iter().map(|&a| i64::from(a))),
             Err(e) => {
-                self.syms.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
+                syms.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
                 self.atoms.resize(self.order.len(), -1);
             }
         }
@@ -1522,7 +1538,8 @@ impl HeadState<'_> {
     }
     /// The rows made so far, held ones too.
     fn aside_len(&self) -> usize {
-        self.aside.as_ref().map_or(0, Vec::len) + self.made.as_ref().map_or(0, |m| if self.aside.is_some() { m.held.len() } else { 0 })
+        let kept = self.aside.as_ref().map(Vec::len).or_else(|| self.collect.as_ref().map(|c| c.len()));
+        kept.unwrap_or(0) + self.made.as_ref().map_or(0, |m| if kept.is_some() { m.held.len() } else { 0 })
     }
 }
 
@@ -1662,6 +1679,9 @@ enum Kind {
     /// Any other function of the row's values (`TextPart::Func`), computed as the walk computes it
     /// (`strings::functions::eval`): its number bound or compared, its text made or found.
     Func,
+    /// A text split into the parts whose dotted cat it is (`Step::Split`): each split a row, split as the walk splits
+    /// it (`split_each`).
+    Split,
 }
 
 impl Kind {
@@ -1685,6 +1705,7 @@ impl Kind {
             Kind::TextOp => "TextOp",
             Kind::NodeText => "NodeText",
             Kind::Func => "Func",
+            Kind::Split => "Split",
         }
     }
 }
@@ -1755,13 +1776,10 @@ enum TextPart {
     Op { x: TOp, y: TOp, op: u32, keep: bool, split: bool },
     /// Node `from`'s text into slot `to`: its place in the run's book, or (`found`) the atom it is, no row where none
     /// is, or (`none` too) `NO_ATOM` there, which no relation holds (a negated atom's key, `Plan::anti`).
-    Node { from: usize, to: usize, found: bool, none: bool },
+    Node { from: usize, to: usize, found: bool, none: bool, read: &'static str },
     /// Its step's function (`Kind::Func`) into slot `to`, or (`test`) compared with it: a text made (its place in the
     /// book) or (`found`) the atom it is. `made`: bit `k` where argument `k` is a made text (read from the book).
     Func { to: usize, found: bool, test: bool, made: u8 },
-    /// Its step's node read of a number (`NODE_NUMS`: `@node_path`'s path), through the step's node source as the
-    /// walk's `func_value` reads it, into slot `to`, or (`test`) compared with it.
-    NodeNum { to: usize, test: bool },
     /// Its step's text test (`Kind::Func`, `Step::Test` not a literal part's), the row kept where its verdict is the
     /// step's; `made` as `Func`'s, of its subject (bit 0) and pattern (bit 1).
     Test { made: u8 },
@@ -1776,6 +1794,7 @@ fn binds_of(step: &Step) -> Vec<usize> {
         Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
         Step::Let { a, .. } => vec![*a],
         Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } | Step::Scalar { out, bind: true, .. } | Step::Cat { out, bind: true, .. } => vec![*out],
+        Step::Split { a, b, .. } => a.iter().chain(b.iter()).copied().collect(),
         _ => Vec::new(),
     }
 }
@@ -1920,8 +1939,9 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         if witness.is_none() && i > 0 && witness_at(j, i, cut, &bound) {
             witness = Some((kinds.len(), i));
         }
-        // A text step's parts (`text_step`, the device's staging of it), else the step's part.
-        let made = match text_step(j, i, &bound, &mut ts) {
+        // A text step's parts (`text_step`, the device's staging of it), a negated first step's (`neg_first`), else
+        // the step's part.
+        let made = match if i == 0 { neg_first(j) } else { None }.or_else(|| text_step(j, i, &bound, &mut ts)) {
             Some(r) => r.map(|ps| ps.into_iter().map(|(k, n, t)| (k, n, None, t)).collect::<Vec<_>>()),
             None => part_at(j, i, &bound, &ts).map(|(k, n, f)| vec![(k, n, f, None)]),
         };
@@ -2015,11 +2035,14 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 // A lookup (`JoinRule::lookups`: its key measured to name at most one row) makes at most a row a binding.
                 Kind::Probe if span == 1 && j.lookups.get(i).copied().unwrap_or(false) => {}
                 Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin => one = false,
+                Kind::Split if !matches!(steps[i], Step::Split { last: true, .. }) => one = false,
                 _ => {}
             }
         }
-        // A joined head's text is made of the binding's every slot: the offering walk (its last step a semi-join) walks.
-        let cut = one.then_some(k).filter(|_| cat_head.is_empty());
+        // A joined head's text is made of the binding's every slot: the offering walk (its last step a semi-join) walks
+        // where a step lies past the tail; with none there, every row the walk makes it offers, as the class does.
+        let past = spans.iter().any(|&(i, span)| i >= cut && span > 0);
+        let cut = one.then_some(k).filter(|_| cat_head.is_empty() || !past);
         Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     };
     Ok(c)
@@ -2163,14 +2186,37 @@ fn made_fn(name: &str) -> Option<(usize, usize)> {
     }
 }
 
-/// The node reads whose value is a number (the node source's `node_read`, `Value::Integer`), which a class computes
-/// as the walk's `func_value` does (`TextPart::NodeNum`): not a path's base text read off its atom
-/// (`PATH_ATOM_READS`), nor a text (a node's text is `Kind::NodeText`'s).
-const NODE_NUMS: [&str; 7] = ["node_path", "path_node", "text_len", "indent", "line_text_len", "line_indent", "rr_node_order"];
+/// A node's reads whose value is its text, of the node alone (`Source::node_read_ref`'s `Text`, or a `Value::Text`):
+/// the class's `Kind::NodeText` reads each as the walk's `func_value` does, `rr_node_text_any`'s by its atom too.
+const NODE_TEXT_READS: [&str; 10] = ["rr_node_text_any", "rr_node_text", "rr_node_value", "rr_node_str", "rr_node_name", "rr_node_comment", "rr_node_strprefix", "rr_node_t_text", "tree_digest_hex", "path_spelling"];
 
-/// Whether function `name` reads a node through its source (`text_step`'s node part): its text whole, or its path.
-fn node_fn(name: &str) -> bool {
-    matches!(name, "rr_node_text_any" | "node_path")
+/// `name` as a node's text read (`NODE_TEXT_READS`), its `'static` name.
+fn node_text_read(name: &str) -> Option<&'static str> {
+    NODE_TEXT_READS.iter().copied().find(|&r| r == name)
+}
+
+/// A node's reads whose value is a number (`Source::node_read`'s `Value::Integer`), none of them a node's text
+/// (`node_atom`'s) nor a path read off its atom where no batch is bound (`PATH_ATOM_READS`): the walk's `func_value`
+/// gives each its source's `node_read_ref` as it is.
+const NODE_NUMBER_READS: [&str; 7] = ["node_path", "path_node", "rr_node_order", "text_len", "indent", "line_text_len", "line_indent"];
+
+/// Whether `step` is a node's number read (`NODE_NUMBER_READS`) of a bound node source (`texts`), no text kept for
+/// it (`kept`), at most 8 arguments: the class's `Kind::Func` of `node_number_call`.
+fn node_number_read(step: &Step) -> bool {
+    matches!(step, Step::Func { name, args, texts, kept, .. }
+        if texts.is_some() && kept.is_none() && NODE_NUMBER_READS.contains(&name.as_str()) && !crate::code_rule_dsl::facts::vtab::syntax::PATH_ATOM_READS.contains(&name.as_str()) && !args.is_empty() && args.len() <= 8)
+}
+
+/// A node's number read (`node_number_read`): of the row's node (its first value) and its further values, by its
+/// source (`texts`'s), as the walk's `func_value` reads it (`node_read_ref`, an integer its value, else none).
+fn node_number_call<'a>(name: &'a str, src: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>) -> FuncCall<'a> {
+    Box::new(move |vals: &[i64], _out: &mut Vec<u8>| {
+        use crate::code_rule_dsl::facts::vtab::NodeRead;
+        match src.as_deref().and_then(|s| s.node_read_ref(name, vals[0], &vals[1..])) {
+            Some(NodeRead::Value(rusqlite::types::Value::Integer(n))) => FuncOut::Num(n),
+            _ => FuncOut::None,
+        }
+    })
 }
 
 /// Whether `step` is a function the class computes as the walk does (`Kind::Func`): one of known signature
@@ -2257,7 +2303,14 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             return Ok(parts);
         }
         if ts.texty(out) {
-            return Err("a made text compared with a text no symbol is");
+            // Compared with a text no symbol is (a made text, a held cat): made into a slot of the class's own, then the
+            // two texts compared (`TextOp`), as the walk compares the atoms of the two (equal where the texts are).
+            let y = ts.op(Key::Slot(out));
+            let to = ts.extra;
+            ts.extra += 1;
+            ts.made.push(to);
+            ts.last = None;
+            return Ok(vec![(Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: false, none: false })), (Kind::TextOp, 1, Some(TextPart::Op { x: TOp::Made(to), y, op: 0, keep: true, split: false }))]);
         }
         let to = ts.extra;
         ts.extra += 1;
@@ -2291,18 +2344,11 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         return Some(r);
     }
     match step {
-        // A node's text whole, or its path (`node_path`), read through the walk's node source (`Step::Func`'s `texts`):
-        // the source's read of the node by the function's name (`Source::node_read_ref`), as the walk's `func_value`
-        // reads one no kept text holds. Refused, `@node_path`'s rules walked (838 runs on idc_tree_new).
-        Step::Func { name, args, out, bind: true, texts, kept, .. } if node_fn(name.as_str()) && texts.is_some() && (kept.is_none() || name.as_str() == "rr_node_text_any") => {
+        // A node's text whole, read through the walk's node source (`Step::Func`'s `texts`).
+        Step::Func { name, args, out, bind: true, texts, kept, .. } if texts.is_some() && let Some(read) = node_text_read(name.as_str()).filter(|&r| r == "rr_node_text_any" || kept.is_none()) => {
             let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
             if !bound.contains(&from) || ts.texty(from) {
                 return Some(Err("a node's text of an unbound slot or a text"));
-            }
-            // A node's path is a value (its word, `Value::Integer`), no text: bound as it is.
-            if name.as_str() == "node_path" {
-                ts.last = None;
-                return Some(Ok(vec![(Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found: false, none: false }))]));
             }
             let found = finds(true);
             let mut parts = Vec::with_capacity(2);
@@ -2316,32 +2362,31 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
                     let to = ts.extra;
                     ts.extra += 1;
                     ts.anti.push((*out, to));
-                    parts.push((Kind::NodeText, 0, Some(TextPart::Node { from, to, found: true, none: true })));
+                    parts.push((Kind::NodeText, 0, Some(TextPart::Node { from, to, found: true, none: true, read })));
                 }
                 ts.made.push(*out);
             }
             ts.last = Some(*out);
-            parts.push((Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found, none: false })));
+            parts.push((Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found, none: false, read })));
             Some(Ok(parts))
         }
-        // A node's text compared with a bound slot's symbol: read into a slot of the class's own, then compared
-        // (`TextIs`), as a made text compared is.
-        Step::Func { name, args, out, bind: false, texts, .. } if name.as_str() == "rr_node_text_any" && texts.is_some() => {
+        // A node's text whole compared with bound slot `out` (the walk's test of its atom, no row where it has none):
+        // read into a slot of the class's own, then compared with the symbol (`TextIs`) or the text (`TextOp`) there.
+        Step::Func { name, args, out, bind: false, texts, kept, .. } if texts.is_some() && let Some(read) = node_text_read(name.as_str()).filter(|&r| r == "rr_node_text_any" || kept.is_none()) => {
             let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
             if !bound.contains(&from) || ts.texty(from) {
                 return Some(Err("a node's text of an unbound slot or a text"));
             }
-            if ts.texty(*out) {
-                return Some(Err("a node's text compared with a text no symbol is"));
-            }
+            let cmp = if ts.texty(*out) {
+                (Kind::TextOp, 1, Some(TextPart::Op { x: TOp::Made(ts.extra), y: ts.op(Key::Slot(*out)), op: 0, keep: true, split: false }))
+            } else {
+                (Kind::TextIs, 1, Some(TextPart::Is { range: ts.extra, y: Key::Slot(*out), keep: true }))
+            };
             let to = ts.extra;
             ts.extra += 1;
             ts.made.push(to);
             ts.last = None;
-            Some(Ok(vec![
-                (Kind::NodeText, 0, Some(TextPart::Node { from, to, found: false, none: false })),
-                (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(*out), keep: true })),
-            ]))
+            Some(Ok(vec![(Kind::NodeText, 0, Some(TextPart::Node { from, to, found: false, none: false, read })), cmp]))
         }
         Step::Func { name, kinds, args, out, bind, .. } if made_fn(name).is_some() => {
             use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
@@ -2433,16 +2478,20 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             ts.last = Some(*out);
             Some(Ok(vec![(Kind::Func, 1, Some(TextPart::StrJoin { to: *out, test: false }))]))
         }
-        // A node read of a number (`NODE_NUMS`), its node and further arguments the row's numbers.
-        Step::Func { name, args, out, bind, texts, kept, .. } if i > 0 && texts.is_some() && kept.is_none() && NODE_NUMS.contains(&name.as_str()) => {
+        // A node's number (`node_number_read`: `@node_path`), read as the walk's `func_value` reads it: its source's
+        // `node_read_ref`, an integer, none no row. Its value a number, compared or bound.
+        Step::Func { args, out, bind, .. } if i > 0 && node_number_read(step) => {
             if args.iter().any(unbound) {
-                return Some(Err("a node's read of an unbound slot"));
+                return Some(Err("a function of an unbound slot"));
             }
-            if args.iter().any(|a| matches!(*a, Key::Slot(x) if ts.texty(x))) || (!*bind && ts.texty(*out)) {
-                return Some(Err("a node's read of a text"));
+            if args.iter().any(|a| matches!(*a, Key::Slot(x) if ts.held(x).is_some() || ts.is_made(x))) {
+                return Some(Err("a node read of a text"));
             }
             ts.last = None;
-            Some(Ok(vec![(Kind::Func, 1, Some(TextPart::NodeNum { to: *out, test: !*bind }))]))
+            if !*bind && ts.texty(*out) {
+                return Some(Err("a function compared with a text no symbol is"));
+            }
+            Some(Ok(vec![(Kind::Func, 1, Some(TextPart::Func { to: *out, found: false, test: !*bind, made: 0 }))]))
         }
         // Any other function (`generic_fn`): its arguments the row's values, a made text's read from the book.
         Step::Func { name, kinds, args, out, bind, .. } if i > 0 && generic_fn(step) => {
@@ -2483,6 +2532,23 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         }
         _ => None,
     }
+}
+
+/// A negated first step's parts, where step 0 is one (the walk's: the rest runs once a binding where no row of its
+/// relation holds its key): a source of one row a binding (`Kind::Scan` of no step, its slots the binding's: no row
+/// of a relation read), then the atom's anti-join (`Kind::Anti`, `Kind::ViewAnti`), keyed by the binding's slots and
+/// constants. None where step 0 is no negated atom.
+fn neg_first(j: &JoinRule) -> Option<Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str>> {
+    let Step::Atom { src, neg: true, keys, .. } = &j.steps[0] else { return None };
+    if let Err(e) = probed_by(j, src, keys) {
+        return Some(Err(e));
+    }
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    let viewed = match src {
+        Src::In(rel, ix) => super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS),
+        _ => false,
+    };
+    Some(Ok(vec![(Kind::Scan, 0, None), (if viewed { Kind::ViewAnti } else { Kind::Anti }, 1, None)]))
 }
 
 /// Step `i`'s part, `bound` the slots bound before it: its kind, how many steps it spans, and its fused program;
@@ -2595,6 +2661,14 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                 (Kind::Filter, 1, None)
             }
             Step::Unused { .. } if i > 0 => (Kind::Pass, 1, None),
+            // A split (`split_each`): its whole bound, and the parts it does not bind (tested) bound or constants.
+            Step::Split { whole, a, b, ka, kb, .. } if i > 0 => {
+                let unbound = |k: &Key| matches!(k, Key::Slot(x) if !bound.contains(x));
+                if unbound(whole) || (a.is_none() && unbound(ka)) || (b.is_none() && unbound(kb)) {
+                    return Err("a split of an unbound slot");
+                }
+                (Kind::Split, 1, None)
+            }
             Step::Let { .. } | Step::DocOf { bind: true, .. } if i > 0 => {
                 // Consecutive binds of slots: one map, as many as a record binds.
                 let n = steps[i..stop].iter().take(RECORD_MOST).take_while(|s| matches!(s, Step::Let { .. } | Step::DocOf { bind: true, .. })).count();
@@ -2770,9 +2844,9 @@ pub(super) struct Args<'a, 'c> {
     pub screen: Option<&'a super::join_filter::JoinFilter>,
 }
 
-/// How a class runs over its bindings, the walk's entry forms: once; for each value `next` gives (`each`: their
-/// slots, `next` handed the rows of the value before, as the walk hands them); or over the values a walk took
-/// (the check's: their slots, the values a binding at a time, how many).
+/// How a class runs over its bindings, the walk's entry forms: once; or for each binding (`each`, the check's too:
+/// their slots, the values a binding at a time, how many), every binding in one run where its first step's rows are a
+/// probe's (`First::ids_all`).
 pub(super) enum Drive<'d> {
     Once,
     Each(&'d [usize], &'d mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool),
@@ -3115,7 +3189,7 @@ struct First<'a, 'l> {
     ends: Vec<Val>,
     only: Option<&'l Rows0>,
     kv: RefCell<Vec<i64>>,
-    /// The binding's candidates' spans, kept: a class run a binding at a time (`Drive::Each`, annotation_reachable's
+    /// The binding's candidates' spans, kept: a class run a binding at a time (`Drive::Bindings`, annotation_reachable's
     /// every call) made them, its key and its ids each a new allocation a binding.
     spans: RefCell<Vec<(u16, u32, u32)>>,
 }
@@ -3154,6 +3228,48 @@ impl First<'_, '_> {
                 .filter(|&id| exact || key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
                 .filter(|&id| self.only.is_none_or(|o| o.has(id))),
         );
+    }
+    /// Every binding's rows of `all` (`ys.len()` values each) at once, as `ids_into` finds each binding's: a chunk of
+    /// bindings' keys probed together (`Ordered::spans`), each row's binding its place in `owner`; a test's
+    /// (`one`) first row of each binding alone.
+    fn ids_all(&self, ys: &[usize], all: &[i64], one: bool, ids: &mut Vec<u32>, owner: &mut Vec<u32>) {
+        ids.clear();
+        owner.clear();
+        let (ny, nk) = (ys.len(), self.key.len());
+        let nb = all.len() / ny.max(1);
+        let at = |x: Val, b: usize| match x {
+            Val::Const(c) => c,
+            Val::Slot(s) => all[b * ny + ys.iter().position(|&y| y == s).expect("a first step's key preset or a binding's")],
+        };
+        let kv = &mut *self.kv.borrow_mut();
+        kv.resize((nk + self.ends.len()) * CHUNK, 0);
+        let spans = &mut *self.spans.borrow_mut();
+        for base in (0..nb).step_by(CHUNK) {
+            let m = (nb - base).min(CHUNK);
+            for (q, &x) in self.key.iter().chain(&self.ends).enumerate() {
+                for (b, k) in kv[q * CHUNK..q * CHUNK + m].iter_mut().enumerate() {
+                    *k = at(x, base + b);
+                }
+            }
+            spans.clear();
+            if !self.probed.empty() {
+                self.probed.spans(nk, kv, m, spans);
+            }
+            let mut last = u32::MAX;
+            for &(p, a, z) in spans.iter() {
+                let b = base + p as usize;
+                for id in a..z {
+                    if one && last == b as u32 {
+                        break;
+                    }
+                    if (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + p as usize]) && self.only.is_none_or(|o| o.has(id)) {
+                        ids.push(id);
+                        owner.push(b as u32);
+                        last = b as u32;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3329,9 +3445,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let setup = (!aside).then(|| crate::code_rule_dsl::logic::profile::span(|| "class: a run's parts made".to_owned()));
     let repeated0 = REPEATED.with(Cell::get);
     // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
-    // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs.
-    // (A collecting run's head is no relation of the store's: read last.)
-    let sets_only = !collecting && collect.is_none() && paired.is_none() && store.rels[head].lat.is_none()
+    // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs. A head that is
+    // no relation of the store (a run that collects its rows, `run_join_collect`'s) is none.
+    let sets_only = !collecting && collect.is_none() && paired.is_none() && store.rels.get(head).is_some_and(|r| r.lat.is_none())
         && !j.steps.iter().any(|st| matches!(st, Step::Scalar { .. } | Step::StrJoin { .. }));
     // A run's made texts (`Book::of_ids`), its atoms' texts read through a directory of the arena's runs as they are
     // now, their blocks held while it runs: every row it reads holds atoms from before it.
@@ -3357,7 +3473,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         .steps
         .iter()
         .map(|st| match st {
-            Step::Func { name, texts, .. } if name.as_str() == "rr_node_text_any" || NODE_NUMS.contains(&name.as_str()) => match texts.as_ref().map(|h| &**j.bound(h)) {
+            Step::Func { name, texts, .. } if node_text_read(name.as_str()).is_some() => match texts.as_ref().map(|h| &**j.bound(h)) {
                 Some(NodeTexts::Held(n)) => Some(Arc::clone(n)),
                 Some(NodeTexts::At(at)) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
                 None => None,
@@ -3365,6 +3481,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             _ => None,
         })
         .collect();
+    // Shared by the parts that intern (a split's) and the head's made texts, declared before both.
+    let syms: &SharedSyms<'_> = &RefCell::new(syms);
+    // The head, which reads the interner too: declared before the parts, so dropped after them.
+    let heads;
     let mut parts: Vec<Part<'_, SetfixSite>> = Vec::with_capacity(kinds.len());
     let side = |k: Key| match val(k) {
         Val::Slot(s) => Ok(s),
@@ -3454,11 +3574,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 continue;
             }
             Kind::NodeText => {
-                let Some(TextPart::Node { from, to, found, none }) = plan.texts[q + shift] else { unreachable!("a node text's part (`text_step`)") };
+                let Some(TextPart::Node { from, to, found, none, read: name }) = plan.texts[q + shift] else { unreachable!("a node text's part (`text_step`)") };
                 let book = book.clone().expect("a text part's book");
                 let src = node_srcs[i].as_deref();
-                let Step::Func { name, .. } = step else { unreachable!("a node text's part is of a function") };
-                let name = name.as_str();
                 // The walk's read (`node_read_ref`): a text lent from its tape, or one the source makes; none, no row.
                 let read = Box::new(move |n: i64| -> Option<NodeBytes<'_>> {
                     use crate::code_rule_dsl::facts::vtab::NodeRead;
@@ -3471,12 +3589,6 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     }
                 });
                 let mut p = NodeTextSetup::reading(read, from, to, book);
-                // A chunk's nodes read ahead, as the walk's fused call reads them (`reads_ahead`: a path's granules
-                // made at once).
-                if let Some(src) = src.filter(|_| name == "node_path") {
-                    // The source keeps each node's path (`node_words`): none kept here too.
-                    p = p.ahead(Box::new(move |ns: &[i64]| src.node_reads_ahead(name, ns))).unmemoized();
-                }
                 if let Some(v) = preset_of(from) {
                     p = p.of_node(v);
                 }
@@ -3490,7 +3602,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Func if let Some(TextPart::StrJoin { to, test }) = plan.texts[q + shift] => {
                 let Step::StrJoin { keys, .. } = step else { unreachable!("a string join's part is of a string join") };
                 let book = book.clone().expect("a text part's book");
-                let call = strjoin_call(j, store, step, Arc::clone(&syms.atoms));
+                let call = strjoin_call(j, store, step, Arc::clone(&syms.borrow().atoms));
                 let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(keys.iter().map(|&(_, k)| val(k)).collect(), call, into, book);
                 parts.push(Part::Func(if test { p.found(atoms, atom_hash) } else { p }));
@@ -3500,47 +3612,52 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Func if let Some(TextPart::Test { made }) = plan.texts[q + shift] => {
                 let Step::Test { s: subj, p, .. } = step else { unreachable!("a test's part is of a test") };
                 let book = book.clone().expect("a text part's book");
-                let call = test_call(j, step, made, Arc::clone(&syms.atoms), book.clone());
+                let call = test_call(j, step, made, Arc::clone(&syms.borrow().atoms), book.clone());
                 parts.push(Part::Func(FuncSetup::new(vec![val(*subj), val(*p)], call, FuncInto::Keep, book)));
-                super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                continue;
-            }
-            Kind::Func if let Some(TextPart::NodeNum { to, test }) = plan.texts[q + shift] => {
-                let Step::Func { name, args, .. } = step else { unreachable!("a node read's part is of a function") };
-                let name = NODE_NUMS.iter().copied().find(|n| *n == name.as_str()).expect("a node read of a number (`text_step`)");
-                let book = book.clone().expect("a text part's book");
-                let src = node_srcs[i].clone();
-                // As the walk's `func_value`: the node source's read of the node and its further arguments; a number,
-                // else no row (no source bound, or no value).
-                let read = src.clone();
-                let call: rerail_join_classes::text::FuncCall<'_> = Box::new(move |vals: &[i64], _: &mut Vec<u8>| {
-                    use crate::code_rule_dsl::facts::vtab::NodeRead;
-                    match read.as_deref().and_then(|s| s.node_read_ref(name, vals[0], &vals[1..])) {
-                        Some(NodeRead::Value(rusqlite::types::Value::Integer(n))) => rerail_join_classes::text::FuncOut::Num(n),
-                        _ => rerail_join_classes::text::FuncOut::None,
-                    }
-                });
-                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
-                let mut p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
-                // The chunk's nodes read together (`Source::node_reads_ahead`), as the walk's fused call reads them.
-                if let Some(s) = src {
-                    p = p.ahead(Box::new(move |ns: &[i64]| s.node_reads_ahead(name, ns)));
-                }
-                parts.push(Part::Func(p));
                 super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
             Kind::Func => {
                 let Some(TextPart::Func { to, found, test, made }) = plan.texts[q + shift] else { unreachable!("a function's part (`text_step`)") };
-                let Step::Func { name, kinds, args, kept, .. } = step else { unreachable!("a function's part is of a function") };
+                let Step::Func { name, kinds, args, kept, texts, .. } = step else { unreachable!("a function's part is of a function") };
                 let book = book.clone().expect("a text part's book");
+                if let Some(h) = texts.as_ref() {
+                    // A node's number (`node_number_read`), read by its source as the walk reads it; `@node_path`'s
+                    // made for the chunk's rows at once first (`Source::node_reads_ahead`, the walk's `reads_ahead`).
+                    let src = match &**j.bound(h) {
+                        NodeTexts::Held(n) => Some(Arc::clone(n)),
+                        NodeTexts::At(at) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
+                    };
+                    let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
+                    let ahead = src.clone().filter(|_| name.as_str() == "node_path");
+                    let mut p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), node_number_call(name.as_str(), src), into, book);
+                    if let Some(s) = ahead {
+                        let name = name.as_str();
+                        p = p.ahead(Box::new(move |ns: &[i64]| s.node_reads_ahead(name, ns)));
+                    }
+                    parts.push(Part::Func(p));
+                    super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
                 // A text kept for its symbol (decision 0478 step 2e), as the walk's: of a symbol's text, not a made one.
                 let kept = (*kept).filter(|_| made & 1 == 0 && matches!(args.first(), Some(Key::Slot(_))));
-                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, kept, Arc::clone(&syms.atoms), book.clone());
+                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, kept, Arc::clone(&syms.borrow().atoms), book.clone());
                 let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
                 parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
                 super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            Kind::Split => {
+                let Step::Split { whole, a, b, ka, kb, last } = step else { unreachable!("a split's part is of a split") };
+                let (probe, last, has) = (j.probes[i], *last, [a.is_some(), b.is_some()]);
+                let binds = a.iter().map(|&s| (0, s)).chain(b.iter().map(|&s| (1, s))).collect();
+                let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
+                fn me<'x>(s: &'x mut &mut Interner) -> &'x mut Interner { s }
+                let call = Box::new(move |v: &[i64; 3], out: &mut Vec<[i64; 2]>| {
+                    super::split_each(&mut *syms.borrow_mut(), me, probe, has, last, v[0], [v[1], v[2]], |_, p| out.push(p));
+                });
+                parts.push(Part::Split(SplitSetup::new([val(*whole), val(*ka), val(*kb)], binds, carry, call)));
                 continue;
             }
             Kind::MadeText | Kind::TextIs | Kind::TextOp => {
@@ -3570,7 +3687,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
                     TextPart::Node { .. } => unreachable!("a node text's part is `Kind::NodeText`'s"),
-                    TextPart::Func { .. } | TextPart::NodeNum { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => unreachable!("a function's part is `Kind::Func`'s"),
+                    TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => unreachable!("a function's part is `Kind::Func`'s"),
                 });
                 continue;
             }
@@ -3631,7 +3748,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
                 };
                 let bound = limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict));
-                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound }));
+                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound, folds: Default::default() }));
                 continue;
             }
             Kind::Bindings => {
@@ -3711,6 +3828,23 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Kind::ViewSemi => Part::ViewSemi(v),
                 _ => Part::ViewAnti(v),
             });
+            continue;
+        }
+        if kind == Kind::Scan && matches!(step, Step::Atom { neg: true, .. }) {
+            // A negated first step's source (`neg_first`): one row a binding, its slots the binding's values (`BIND + k`),
+            // no column of the relation read; the anti-join after it probes it.
+            let (data, _, _, _, dead, _, _) = rows_of(j, store, src, false);
+            let mut cols = Vec::new();
+            let mut prog = RowProg { docs: docs_of(j), ..RowProg::default() };
+            for (k, &y) in ys.iter().enumerate() {
+                cols.push(BIND + k);
+                prog.binds.push((Bind::Read(Read { src: Col::Col(k), doc: false }), y));
+            }
+            let rows = Scanned {
+                data, cols: cols.clone(), read: RefCell::new(ViewChunk::new()), lo: 0, hi: 1, ids: Some(vec![0]), ids_source: true, from: Cell::new(0), to: Cell::new(0), dead, some_dead: false,
+                bind: vec![0; ys.len()], bind_of: None, binds: Vec::new(), pairs: None,
+            };
+            parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
             continue;
         }
         if kind == Kind::Scan {
@@ -4051,7 +4185,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         fresh[head].plan_run_led(o.led);
     }
     let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new(), order };
-    let heads = Heads { st: RefCell::new(st) };
+    heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
     // Decision 0206: the work is what the class did (`class_work`): its lookups and rows, as the walk's is the steps
@@ -4108,6 +4242,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     if runs == *n {
                         break;
                     }
+                    // The binding before's held rows passed on before this one's are made (`aside_len`'s ends).
+                    heads.st.borrow_mut().settle();
                     let k = runs as usize * ys.len();
                     vals.copy_from_slice(&all[k..k + ys.len()]);
                 }
@@ -4159,7 +4295,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     scan.rel.read.get_mut().first = NONE_READ;
                     if let Some(f) = &first {
                         // A probe's rows: a view's source's (`Ordered` reads them as they are), into the room of the
-                        // binding before's; a test's first row alone.
+                        // binding before's (`ids_into`); a test's first row alone.
                         let mut ids = scan.rel.ids.take().unwrap_or_default();
                         f.ids_into(ys, &vals, &mut ids);
                         if first_tests {
@@ -4908,7 +5044,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
     use rerail_join_classes::device::ClassPart;
     // The device's classes read a node's document as its top half: a based cell's (a chunk's node, decision 0724 §9)
     // is its page's, which the join program reads through the cells' node view (`Cells::node_view`).
-    if j.cells.is_some() && j.steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) {
+    if j.cells.is_some() && (j.steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) || plan.fused.iter().flatten().any(|f| f.columns.iter().any(|w| matches!(w, rowcode::Word::Doc(_))) || f.params.iter().any(|p| p.doc))) {
         return Err("a node's document where its chunk has cells (the classes read no node view of cells)");
     }
     let kinds = plan.kinds(true).ok_or("no class of the form that collects")?;
@@ -5164,11 +5300,12 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,
                     // A node's text whole, read where its document's source lies through the long-text nodes' view in
                     // place (`Source::node_texts_in_place`), as the program's node-text `ROWTEXT` reads it.
-                    TextPart::Node { from, to, found, none } => {
-                        let Step::Func { texts, name, .. } = step else { return Err("a node's text of no function") };
-                        if name.as_str() != "rr_node_text_any" {
-                            return Err("a node's path, which the device has no form of");
+                    TextPart::Node { from, to, found, none, read } => {
+                        // The device's node text is a node's text whole (`node_texts_in_place`): no other read.
+                        if read != "rr_node_text_any" {
+                            return Err("a node's text read the device has no form of");
                         }
+                        let Step::Func { texts, .. } = step else { return Err("a node's text of no function") };
                         let h = texts.as_ref().ok_or("a node's text of no long-text nodes bound")?;
                         let src = match &**j.bound(h) {
                             NodeTexts::Held(n) => Some(std::sync::Arc::clone(n)),
@@ -5180,7 +5317,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                         let p = ClassPart::made_text(Opnd::Node(Val::Slot(from)), Make::Copy, to, found)?.node_view(dir);
                         if none { p.or_none() } else { p }
                     }
-                    TextPart::Func { .. } | TextPart::NodeNum { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
+                    TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
                 }
             }
             // A string join (`TextPart::StrJoin`, the walk's `Step::StrJoin`): its relation probed by the binding's keys
@@ -5233,7 +5370,10 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, Names, TextFn as F};
                 use rerail_join_classes::device::{NumFn, TextFn};
                 use rerail_join_classes::text::Opnd;
-                let Step::Func { name, args, .. } = step else { return Err("a function's part of no function") };
+                let Step::Func { name, args, texts, .. } = step else { return Err("a function's part of no function") };
+                if texts.is_some() {
+                    return Err("a node's read (the device's classes read no node source)");
+                }
                 let text = |k: usize| -> Result<Opnd, &'static str> {
                     let a = *args.get(k).ok_or("a function of fewer arguments than its form")?;
                     Ok(match a {

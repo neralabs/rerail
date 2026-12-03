@@ -933,6 +933,9 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     /// A plain probe's held matches' bound columns (`held_binds`), and a column's values at them.
     flat: core::cell::RefCell<Vec<i64>>,
     gathered: core::cell::RefCell<Vec<i64>>,
+    /// A chunk's candidates tested a key column at a time (`holding`): their places, keys, a column's values at them,
+    /// and whether each holds its key so far.
+    cands: core::cell::RefCell<(Vec<u32>, Vec<u16>, Vec<i64>, Vec<bool>)>,
     /// A chunk's places (`Places`), kept: made zeroed a chunk, 8 KB, they were most of annotation_reachable's probes
     /// of a few rows a chunk (its largest memset).
     places: core::cell::RefCell<Box<Places>>,
@@ -997,7 +1000,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default(), places: Default::default() }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default(), cands: Default::default(), places: Default::default() }
     }
 
     /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
@@ -1051,6 +1054,43 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     fn holding(&self, spans: &[(u16, u32, u32)], kv: &[i64], nd: usize, first: bool, held: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) -> u64 {
         held.clear();
         let most: usize = spans.iter().map(|&(_, lo, hi)| (hi - lo) as usize).sum();
+        // Every candidate tried (not only each key's first) and compared: its key columns read a column at a time
+        // over them all (`At::gather`, a relation's where its rows lie), not a value a candidate and column.
+        if !first && !(<D::Probed<'a> as Probed>::EXACT || self.probed.exact()) && most > 1 {
+            let (ps, ds, vals, ok) = &mut *self.cands.borrow_mut();
+            ps.clear();
+            ds.clear();
+            for &(d, lo, hi) in spans {
+                ps.extend(lo..hi);
+                ds.extend(core::iter::repeat_n(d, (hi - lo) as usize));
+            }
+            ok.clear();
+            ok.resize(most, true);
+            vals.resize(most, 0);
+            for i in 0..self.keys.len() {
+                self.probed.gather(i, ps, vals);
+                let key = &kv[i * CHUNK..];
+                for ((o, &v), &d) in ok.iter_mut().zip(vals.iter()).zip(ds.iter()) {
+                    *o &= v == key[d as usize];
+                }
+            }
+            let mut next = 0usize;
+            for (t, (&p, &d)) in ps.iter().zip(ds.iter()).enumerate() {
+                let d = d as usize;
+                while next <= d {
+                    from[next] = held.len() as u32;
+                    next += 1;
+                }
+                if ok[t] {
+                    held.push(p);
+                }
+            }
+            while next <= nd {
+                from[next] = held.len() as u32;
+                next += 1;
+            }
+            return most as u64;
+        }
         held.reserve(most);
         let room = &mut held.spare_capacity_mut()[..most];
         let (mut k, mut tried, mut next) = (0usize, 0u64, 0usize);
@@ -1384,9 +1424,11 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
     pub bind: bool,
     pub slot: usize,
     pub over: core::cell::Cell<bool>,
-    /// A bounded least or most (decision 0511): the bound's value, and whether it is strict. Only the values on its
-    /// side are folded (below it for the most, above it for the least), as the walk's bounded step folds them.
+    /// A least or most bounded by a row's value (the walk's bounded scalar, decision 0511): only the values on the
+    /// bound's side of it folded, below it for a most, above for a least (`true`: strictly).
     pub bound: Option<(Val, bool)>,
+    /// A chunk's distinct keys' folds (`Agg::run`'s), each key's value and whether it has one: kept, grown not cleared.
+    pub folds: core::cell::RefCell<Vec<(i64, bool)>>,
 }
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
@@ -1394,6 +1436,15 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
     #[inline(never)]
     fn run<N: Rest<S>>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let p = &s.probe;
+        // No test of a match against its row: each distinct key's matches folded once (`holding`, a key the chunk's
+        // rows share read once), each row given its key's fold, as the walk's summary of a key (`Summary`, its bag)
+        // is made once. A row a pair each match and a fold each row read a key's group again for every row holding
+        // it: `import_last`'s max over its own key, 1.13 s against the walk's 0.05 s on `all`.
+        if p.prog.tests.is_empty() && s.bound.is_none() {
+            Self::by_key(s, c);
+            next.take(c);
+            return;
+        }
         let mut pairs = p.pairs.borrow_mut();
         pairs.clear();
         p.find(c, false, &mut pairs);
@@ -1432,6 +1483,19 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
                 cnt += 1;
                 if let Some(col) = s.col {
                     let x = p.at(pairs[q].1, col);
+                    // Bounded (`bound`): a value past the bound is not the group's.
+                    if let Some((l, strict)) = limit {
+                        let inside = match (s.kind == 3, strict) {
+                            (true, true) => x < l,
+                            (true, false) => x <= l,
+                            (false, true) => x > l,
+                            (false, false) => x >= l,
+                        };
+                        if !inside {
+                            q += 1;
+                            continue;
+                        }
+                    }
                     let (y, o) = sum.overflowing_add(x);
                     over |= o;
                     sum = y;
@@ -1469,6 +1533,68 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
     }
 }
 
+impl<D: Site> Agg<D> {
+    /// `run`'s fold of a chunk whose matches pass no test against their rows: the chunk's distinct keys' matches
+    /// (`ProbeSetup::spans`, `holding`), each key's folded once, then each live row its key's value.
+    #[inline(never)]
+    fn by_key<const S: usize>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>) {
+        let p = &s.probe;
+        let mut places = p.places.borrow_mut();
+        let Places { at, of, from } = &mut **places;
+        let mut kv = p.kv.borrow_mut();
+        let mut spans = p.spans.borrow_mut();
+        let (m, nd) = p.spans(c, at, of, &mut kv, &mut spans);
+        // No candidates (`spans`: an empty probed): every live row's group is empty.
+        let n = if m == 0 { c.live_rows(at) } else { m };
+        let mut folds = s.folds.borrow_mut();
+        if folds.len() < nd {
+            folds.resize(nd, (0, false));
+        }
+        if m > 0 {
+            let mut held = p.held.borrow_mut();
+            let tried = p.holding(&spans, &kv, nd, false, &mut held, from);
+            for (d, f) in folds[..nd].iter_mut().enumerate() {
+                let group = &held[from[d] as usize..from[d + 1] as usize];
+                *f = match (s.kind, s.col) {
+                    (0, _) => (group.len() as i64, true),
+                    (_, None) => (0, false),
+                    (1, Some(col)) => {
+                        let (mut sum, mut over) = (0i64, false);
+                        for &q in group {
+                            let (y, o) = sum.overflowing_add(p.probed.at(q, col));
+                            over |= o;
+                            sum = y;
+                        }
+                        if over {
+                            s.over.set(true);
+                        }
+                        (sum, !over)
+                    }
+                    (2, Some(col)) => group.iter().map(|&q| p.probed.at(q, col)).min().map_or((0, false), |v| (v, true)),
+                    (_, Some(col)) => group.iter().map(|&q| p.probed.at(q, col)).max().map_or((0, false), |v| (v, true)),
+                };
+            }
+            let matches: u64 = of[..n].iter().map(|&d| u64::from(from[d as usize + 1] - from[d as usize])).sum();
+            p.lookups.add(nd as u64, tried, matches);
+            p.lookups.keys_of(&kv, p.keys.len() + p.ends.len(), nd);
+        }
+        for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+            let (v, has) = if m == 0 { (0, s.kind == 0) } else { folds[d as usize] };
+            let r = r as usize;
+            let keep = has
+                && if s.bind {
+                    c.cols[s.slot][r] = v;
+                    true
+                } else {
+                    c.cols[s.slot][r] == v
+                };
+            if !keep {
+                c.live[r / 64] &= !(1 << (r % 64));
+            }
+        }
+    }
+}
+
 /// A semi-join's probe: rows with no match are no longer live.
 pub struct Semi<D: Site = Program>(core::marker::PhantomData<D>);
 
@@ -1502,7 +1628,7 @@ macro_rules! join {
     ($src:ident $(, $step:ident)*) => {
         #[allow(non_snake_case)]
         impl<$src, $($step),*> Join<($src, $($step,)*)> {
-            /// The class's work over `S` slots: every chunk of its source through its steps, in one loop a step.
+            /// The class's work over `S` slots: every chunk of its source through its steps, in one loop.
             pub fn run<const S: usize>($src: &<$src as Source<S>>::Setup<'_>, $($step: &<$step as Step<S>>::Setup<'_>),*)
             where
                 $src: Source<S>,
@@ -1599,8 +1725,8 @@ fn free_spare((p, l): (core::ptr::NonNull<u8>, core::alloc::Layout)) {
     unsafe { std::alloc::dealloc(p.as_ptr(), l) }
 }
 
-/// A class's chain (`drive`'s, over `SLOTS` slots): `counts` and `clock`, then each part's type and setup, the
-/// source's first and the emit's last. The generated classes expand it each in a module of its own (`classes::c<i>`).
+/// A class's chain over `SLOTS` slots: `counts` and `clock`, then each part's type and setup, the source's first and
+/// the emit's last; one loop, monomorphized for the chain (`drive` over its `Then` type).
 macro_rules! run_chain {
     ($counts:expr, $clock:expr; ($st:ty, $s:expr) $(, ($t:ty, $v:expr))*) => {{
         let (counts, clock) = ($counts, $clock);
@@ -1614,8 +1740,8 @@ macro_rules! run_chain {
 }
 pub(crate) use run_chain;
 
-/// The most steps a class has (`Join::run_counted`'s counts).
-pub const STEPS_MOST: usize = 20;
+/// The most steps a class has (`Join::run_counted`'s counts): a rule's chain of 25 steps and more is a class's too.
+pub const STEPS_MOST: usize = 32;
 
 join!(A, B);
 join!(A, B, C);
@@ -1639,6 +1765,21 @@ mod tests {
     use rerail_blocks::block::{Block, kind};
     use rerail_blocks::relation::{RelW, Spec};
     use std::sync::Mutex;
+
+    /// A class is one loop over its chain's types: no part reaches the next through `dyn` (the wiring of 0a12b985c5),
+    /// and no chain is wired from its parts' names as it runs.
+    #[test]
+    fn classes_are_monomorphized_chains_never_wired() {
+        let wired = ["dyn FnMut", "dyn Link", "dyn Head", "dyn Step", "dyn Source", "dyn Next", "run_any"];
+        for (name, src) in [("parts.rs", include_str!("parts.rs")), ("classes.rs", include_str!("classes.rs")), ("view.rs", include_str!("view.rs")), ("text.rs", include_str!("text.rs"))] {
+            for w in wired {
+                let hits = src.lines().filter(|l| !l.trim_start().starts_with("//") && !l.contains("let wired") && l.contains(w)).count();
+                assert_eq!(hits, 0, "{name} wires a chain at run time: {w}");
+            }
+        }
+        let classes = include_str!("classes.rs");
+        assert!(classes.matches("crate::parts::run_chain!(").count() > 0);
+    }
 
     /// `Distinct::of` over chunks of keys all distinct, then of few keys each shared by many rows: every row's place
     /// holds its key, while it looks for shared keys and while it skips; after the skip it finds the shared ones again.
@@ -1720,6 +1861,25 @@ mod tests {
         assert_eq!(*filter.passed.borrow(), vec![n as u64, eq, want.len() as u64 / 2]);
     }
 
+    /// `Scan`, `Split` and `Emit` over more than a chunk: each row's splits a row each (none, one or two a row here),
+    /// its slots carried and its parts bound, in its rows' order, the last chunk's given at the end.
+    #[test]
+    fn a_split_gives_each_split_a_row() {
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 5_000;
+        let r = rel(&block, n);
+        let out = Out::new(3, 16);
+        let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
+        // Row `i`'s splits: `i % 3` of them, the `k`th `(k, 10 i + k)`, its second part tested nowhere.
+        let call = Box::new(|v: &[i64; 3], out: &mut Vec<[i64; 2]>| out.extend((0..v[0] % 3).map(|k| [k, 10 * v[0] + k])));
+        let split = crate::text::SplitSetup::<4>::new([Val::Slot(0), Val::Slot(1), Val::Const(0)], vec![(0, 3), (1, 1)], vec![0, 2], call);
+        let emit = EmitSetup { slots: vec![0, 1, 3], out: &out };
+        Join::<(Scan, crate::text::Split, Emit)>::run::<4>(&scan, &split, &emit);
+        drop(emit);
+        let want: Vec<i64> = (0..n).flat_map(|i| (0..i % 3).flat_map(move |k| [i, 10 * i + k, k])).collect();
+        assert_eq!(rows(&out), want);
+    }
+
     /// A relation of `rows`, its hashed index on its column 0 built (`node_keyed`'s tests').
     fn indexed<'b>(block: &'b Block, rows: &[[i64; 2]]) -> &'b Relation {
         let spec = Spec { widths: vec![8; 2], sort: None, indexes: Vec::new(), min_log: 4 };
@@ -1764,6 +1924,53 @@ mod tests {
         assert!(want.len() > 2 * CHUNK, "matches past a chunk");
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
+    }
+
+    /// `Scan, Agg` over more than a chunk, each key held by many rows (`rel`'s `i % 7`) and key 0 by no match: each
+    /// fold (a count, a sum, the least, the most) bound, and a count tested, as each row's own group gives it; each
+    /// chunk's distinct keys looked up once (`Agg::by_key`), not a row at a time, and every row's matches counted.
+    #[test]
+    fn an_aggregate_folds_each_distinct_key_once_and_gives_each_row_its_keys_fold() {
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 5_000;
+        let a = rel(&block, n);
+        // Key k holds k rows, `(k, 10 k + r)`: key 0 none.
+        let group: Vec<[i64; 2]> = (0..7).flat_map(|k| (0..k).map(move |r| [k, 10 * k + r])).collect();
+        let bb = Block::anon(kind::FACTS, 16 << 20);
+        let b = indexed(&bb, &group);
+        let fold = |kind: u32, k: i64| -> Option<i64> {
+            let vs: Vec<i64> = group.iter().filter(|g| g[0] == k).map(|g| g[1]).collect();
+            match kind {
+                0 => Some(vs.len() as i64),
+                1 => Some(vs.iter().sum()),
+                2 => vs.iter().copied().min(),
+                _ => vs.iter().copied().max(),
+            }
+        };
+        for (kind, bind) in [(0, true), (1, true), (2, true), (3, true), (0, false)] {
+            let out = Out::new(2, 16);
+            let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
+            // Bound into slot 3; tested against slot 2 (`i % 5`).
+            let slot = if bind { 3 } else { 2 };
+            let probe = ProbeSetup::<4>::new(b, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default());
+            probe.lookups.counting();
+            let agg = AggSetup { probe, kind, col: (kind != 0).then_some(1), bind, slot, over: Default::default(), bound: None, folds: Default::default() };
+            let emit = EmitSetup { slots: vec![0, slot], out: &out };
+            Join::<(Scan, Agg, Emit)>::run::<4>(&scan, &agg, &emit);
+            drop(emit);
+            let want: Vec<i64> = (0..n)
+                .filter_map(|i| {
+                    let v = fold(kind, i % 7)?;
+                    (bind || v == i % 5).then_some([i, v])
+                })
+                .flatten()
+                .collect();
+            assert!(rows(&out) == want, "fold {kind}, bind {bind}: {} values against {}", rows(&out).len(), want.len());
+            let chunks = (n as usize).div_ceil(CHUNK) as u64;
+            assert_eq!(agg.probe.lookups.asks.get(), 7 * chunks, "fold {kind}: a chunk's seven keys looked up once each");
+            let matches: u64 = (0..n).map(|i| (i % 7) as u64).sum();
+            assert_eq!(agg.probe.lookups.found.get(), matches, "fold {kind}: every row's matches counted");
+        }
     }
 
     /// A document read (`Read::doc`) reads the site's documents (`Docs`), in a map and in a filter: a node cell's

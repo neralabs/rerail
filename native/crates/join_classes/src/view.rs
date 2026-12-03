@@ -9,74 +9,52 @@ use crate::parts::{Distinct, Flat, Lookups, Program, Rest, Site, Source, Step, V
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
 
-/// A view's rows as a site reads them (a view part's reader, `Site::View`): a binding's matches of its keys, a scan's
-/// rows of constant keys, each match's columns. The reader checks every key and test: its matches are the view's.
+/// A view's rows as a site reads them (a view part's reader, `Site::View`): a chunk's keys' matches looked up together,
+/// a scan's rows of constant keys, each match's columns. The reader checks every key and test: its matches are the
+/// view's. There is no lookup of one key: a part hands the reader its chunk's distinct keys at once, so the reader's
+/// probe is one pass over them (its order's merge, its index's buckets a chunk at a time), never a walk a key.
 pub trait ViewRead {
-    /// The rows of keys `kv` (the record's keys' values, in its order), each given to `f` while it returns true.
+    /// The rows of keys `0..n` (key `d`'s `q`th value at `kv[q * CHUNK + d]`, `n <= CHUNK`), looked up together:
+    /// key `d`'s rows at `rows[from[d]..from[d + 1]]`, in the reader's order; only its first where `first`.
     ///
     /// # Safety
     ///
     /// The reader's rows are live (as it was made over them).
-    unsafe fn each(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool);
+    unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]);
     /// A scan's rows (its keys constants, `kv`), each given to `f` while it returns true.
     ///
     /// # Safety
     ///
-    /// As `each`'s.
+    /// As `find`'s.
     unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool);
     /// Row `r`'s column `col` (one the setup's `cols` names).
     ///
     /// # Safety
     ///
-    /// As `each`'s; `r` is a row it gave.
+    /// As `find`'s; `r` is a row it gave, its last `find`'s where its rows are a batch's.
     unsafe fn get(&self, r: u32, col: u32) -> i64;
-    /// Whether keys `kv` have a row (a semi- or anti-join's test).
+    /// The rows of a chunk's `nd` keys, key by key in order, each given to `f` with its key's place while `f` returns
+    /// true for that key (`kvs` as `find`'s `kv`, `nk` values a key): a witness's round of each key's next matches,
+    /// stopped at a key's round's end, which `find` (a key's every row) cannot.
     ///
     /// # Safety
     ///
-    /// As `each`'s.
-    unsafe fn exists(&self, kv: &[i64; 8]) -> bool;
-    /// The rows of a chunk's `nd` keys at once: `kvs` their values, key column by key column (`CHUNK` a column, in the
-    /// record's order), each row given to `f` with its key's place, the keys in order, while `f` returns true for that
-    /// key. By default `each` a key; a reader that probes a chunk of keys at once (setfix's, a call a chunk) reads
-    /// them in one probe.
+    /// As `find`'s.
+    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, f: impl FnMut(usize, u32) -> bool);
+    /// Whether each of a chunk's `n` keys has a row: `kvs` as `each_keys`'s, `held[j]` key `j`'s (a semi- or
+    /// anti-join's test, a chunk of keys at once; `nk` 0 asks whether the reader has a row at all).
     ///
     /// # Safety
     ///
-    /// As `each`'s.
-    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
-        for d in 0..nd {
-            let mut kv = [0i64; 8];
-            for (q, x) in kv[..nk].iter_mut().enumerate() {
-                *x = kvs[q * CHUNK + d];
-            }
-            // SAFETY: as this call's.
-            unsafe { self.each(&kv, |r| f(d, r)) };
-        }
-    }
-    /// Whether each of a chunk's `n` keys has a row (`exists` of each): `kvs` as `each_keys`'s, `held[j]` key `j`'s. By
-    /// default `exists` a key; a reader that probes a chunk of keys at once reads them in one probe.
-    ///
-    /// # Safety
-    ///
-    /// As `each`'s.
-    unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]) {
-        for (j, h) in held[..n].iter_mut().enumerate() {
-            let mut kv = [0i64; 8];
-            for (q, x) in kv[..nk].iter_mut().enumerate() {
-                *x = kvs[q * CHUNK + j];
-            }
-            // SAFETY: as this call's.
-            *h = unsafe { self.exists(&kv) };
-        }
-    }
+    /// As `find`'s.
+    unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]);
 }
 
 /// No view: a site that reads none (`Program`, a relation in its block).
 pub enum NoView {}
 
 impl ViewRead for NoView {
-    unsafe fn each(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
+    unsafe fn find(&self, _: &[i64], _: usize, _: bool, _: &mut Vec<u32>, _: &mut [u32; CHUNK + 1]) {
         match *self {}
     }
     unsafe fn scan(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
@@ -85,7 +63,10 @@ impl ViewRead for NoView {
     unsafe fn get(&self, _: u32, _: u32) -> i64 {
         match *self {}
     }
-    unsafe fn exists(&self, _: &[i64; 8]) -> bool {
+    unsafe fn each_keys(&self, _: &[i64], _: usize, _: usize, _: impl FnMut(usize, u32) -> bool) {
+        match *self {}
+    }
+    unsafe fn exists_keys(&self, _: &[i64], _: usize, _: usize, _: &mut [bool]) {
         match *self {}
     }
 }
@@ -101,6 +82,8 @@ pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
     carry: Vec<usize>,
     out: core::cell::RefCell<Box<Chunk<S>>>,
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
+    /// A chunk's keys' rows as its reader found them (`ViewRead::find`), kept, grown not made a chunk.
+    found: core::cell::RefCell<Vec<u32>>,
     /// A chunk's matches' columns, a row a match (`cols.len()` wide).
     table: core::cell::RefCell<Vec<i64>>,
     /// A chunk's live rows' keys' values, key by key (`CHUNK` a key), and their distinct keys (`Distinct`).
@@ -137,6 +120,7 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
             carry,
             out: core::cell::RefCell::new(out),
             pairs: Default::default(),
+            found: Default::default(),
             table: Default::default(),
             kvs: core::cell::RefCell::new(vec![0; keys_len * CHUNK]),
             distinct: Default::default(),
@@ -204,43 +188,28 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
         }
         let mut of = [0u16; CHUNK];
         let nd = self.distinct.borrow_mut().of(&mut kvs, nk, n, &mut of);
-        let width = self.width();
-        for d in 0..nd {
-            let mut kv = [0i64; 8];
-            for (q, x) in kv[..nk].iter_mut().enumerate() {
-                *x = kvs[q * CHUNK + d];
-            }
-            self.lookups.key(&kv[..nk]);
-        }
-        // The distinct keys' rows in one read (`each_keys`), key by key in order: key `d`'s rows of `table` from
-        // `from[d]`.
+        self.lookups.keys_of(&kvs, nk, nd);
+        // The chunk's distinct keys looked up together, then each found row's columns read into the table, a row a
+        // match: the table's row `t` is the found row `t`.
+        let mut found = self.found.borrow_mut();
         let mut from = [0u32; CHUNK + 1];
-        let mut upto = 0usize;
-        from[0] = (table.len() / width) as u32;
         // SAFETY: the reader's view is live (`new`); its rows are those it gave.
-        unsafe {
-            self.reader.each_keys(&kvs, nk, nd, |d, row| {
-                debug_assert!(d >= upto, "a reader's keys' rows in the keys' order");
-                while upto < d {
-                    upto += 1;
-                    from[upto] = (table.len() / width) as u32;
-                }
-                for &col in &self.cols {
-                    table.push(self.reader.get(row, col));
-                }
-                if self.cols.is_empty() {
-                    table.push(0);
-                }
-                !first
-            });
-        }
-        while upto < nd {
-            upto += 1;
-            from[upto] = (table.len() / width) as u32;
+        unsafe { self.reader.find(&kvs, nd, first, &mut found, &mut from) };
+        let width = self.width();
+        let base = (table.len() / width) as u32;
+        table.reserve(found.len() * width);
+        for &row in found.iter() {
+            for &col in &self.cols {
+                // SAFETY: `row` is one its last `find` gave.
+                table.push(unsafe { self.reader.get(row, col) });
+            }
+            if self.cols.is_empty() {
+                table.push(0);
+            }
         }
         let before = pairs.len();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
-            pairs.extend((from[d as usize]..from[d as usize + 1]).map(|t| (r, t)));
+            pairs.extend((base + from[d as usize]..base + from[d as usize + 1]).map(|t| (r, t)));
         }
         self.lookups.add(nd as u64, 0, (pairs.len() - before) as u64);
     }
@@ -705,8 +674,10 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
             for ((p, keys, anti), l) in s.probes.iter().zip(&s.lookups[1..]) {
                 nxt.clear();
                 if keys.is_empty() {
+                    let mut any = [false];
                     // SAFETY: as above.
-                    let h = unsafe { p.exists(&[0; 8]) } != *anti;
+                    unsafe { p.exists_keys(&[], 0, 1, &mut any) };
+                    let h = any[0] != *anti;
                     l.add(alive.len() as u64, 0, if h { alive.len() as u64 } else { 0 });
                     if h {
                         nxt.extend_from_slice(alive);
@@ -794,34 +765,37 @@ mod tests {
     use super::*;
     use core::cell::Cell;
 
-    /// A reader of rows `(key, col 0)` held by key, counting its calls: `each` and `exists` a key, `each_keys` and
-    /// `exists_keys` a chunk.
+    /// A reader of rows `(key, col 0)` held by key, counting its calls: `find` (a key's every row), `each_keys` and
+    /// `exists_keys` (a round's).
     #[derive(Default)]
     struct Held {
         rows: Vec<(i64, i64)>,
-        each: Cell<u64>,
+        found: Cell<u64>,
         chunks: Cell<u64>,
-        asked: Cell<u64>,
     }
 
     impl ViewRead for &Held {
-        unsafe fn each(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
-            self.each.set(self.each.get() + 1);
-            for (r, &(k, _)) in self.rows.iter().enumerate() {
-                if k == kv[0] && !f(r as u32) {
-                    return;
+        unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) {
+            self.found.set(self.found.get() + 1);
+            rows.clear();
+            for d in 0..n {
+                from[d] = rows.len() as u32;
+                for (r, &(k, _)) in self.rows.iter().enumerate() {
+                    if k == kv[d] {
+                        rows.push(r as u32);
+                        if first {
+                            break;
+                        }
+                    }
                 }
             }
+            from[n] = rows.len() as u32;
         }
         unsafe fn scan(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
             unreachable!("a witness scans none")
         }
         unsafe fn get(&self, r: u32, _: u32) -> i64 {
             self.rows[r as usize].1
-        }
-        unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
-            self.asked.set(self.asked.get() + 1);
-            self.rows.iter().any(|&(k, _)| k == kv[0])
         }
         unsafe fn each_keys(&self, kvs: &[i64], _: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
             self.chunks.set(self.chunks.get() + 1);
@@ -885,8 +859,8 @@ mod tests {
         let mut want: Vec<i64> = (0..300).map(|r| r % 100).filter(|d| d % 5 >= 3).collect();
         want.push(1_000);
         assert_eq!(kept, want, "each key with a node x does not hold");
-        assert_eq!((m.chunks.get(), m.each.get()), (3, 0), "the first atom read a round at once (4, 8, 16 matches a key), never a key at a time");
-        assert_eq!((x.chunks.get(), x.asked.get()), (3, 0), "the probe asked a round's matches at once, never a match at a time");
+        assert_eq!((m.chunks.get(), m.found.get()), (3, 0), "the first atom read a round at once (4, 8, 16 matches a key), never a key at a time");
+        assert_eq!((x.chunks.get(), x.found.get()), (3, 0), "the probe asked a round's matches at once, never a match at a time");
         // As the walk counts: key d % 5 == 3 or 4 tries three nodes (its witness the third), others all; key 1000 13.
         let tried: u64 = (0..100i64).map(|d| match d % 5 { 3 | 4 => 3, k => k as u64 }).sum();
         let passed = s.passed.borrow().clone();

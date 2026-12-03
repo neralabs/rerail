@@ -1189,6 +1189,11 @@ impl Source for Layered {
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
     }
+    /// The base's: a node the base has no row of, while the chunk has admitted parts, is read as one to probe
+    /// (`read_own_batch`).
+    fn reads_own_whenever(&self) -> bool {
+        self.base.reads_own_whenever()
+    }
     fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
         self.base.text_matcher()
     }
@@ -1255,6 +1260,44 @@ impl Source for Layered {
             }
         });
         true
+    }
+    /// `lookup_each` of each value apart: the base's batch (`Source::lookup_each_of`, one directory memo), then
+    /// each value's rows of the values' rows or parts, as `lookup_each` gives them: each value's rows in its order.
+    fn lookup_each_of(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize, usize)) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let outer = each;
+        let each: &mut dyn FnMut(usize, usize) = &mut |i, r| { let _caller = _kind.paused(); outer(i, r) };
+        if !self.base.lookup_each_of(column, values, each) {
+            return false;
+        }
+        if !self.has_parts() {
+            return true;
+        }
+        if self.made.is_some() {
+            let at = self.lookup_at();
+            self.scanned(|s| values.iter().enumerate().for_each(|(i, &v)| s.holding(at, column, v).for_each(|r| each(i, r))));
+            return true;
+        }
+        let docs = keyed(self.base.as_ref(), column);
+        self.parts(|p| {
+            for (i, &v) in values.iter().enumerate() {
+                p.of(v, docs, &|n| self.values.key_of(n), &mut |part| {
+                    let at = self.base_len() + part.start;
+                    if !part.src.lookup_each(column, &[v], &mut |r| each(i, at + r)) {
+                        (0..part.src.len()).filter(|&r| part.src.value(r, column) == v).for_each(|r| each(i, at + r));
+                    }
+                });
+            }
+        });
+        true
+    }
+    /// `lookup_eq`'s batch: the base's, where no values are admitted (`lookup_eq`'s `None` else).
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        !self.has_parts() && self.base.lookup_eq_each(column, values, eqs, each)
+    }
+    /// `lookup_in`'s batch: the base's, where no values are admitted (`lookup_in`'s `None` else).
+    fn lookup_in_each(&self, column: usize, values: &[i64], doc: i64, each: &mut dyn FnMut(usize, usize)) -> bool {
+        !self.has_parts() && self.base.lookup_in_each(column, values, doc, each)
     }
     /// `lookup`'s rows by position: the base's, then the parts' that may hold `value` (a value's rows are few), at
     /// their place past the base's. A base made on lookup numbers its values' rows as they are made (`MADE_AT`):

@@ -1,0 +1,46 @@
+#!/bin/zsh
+# add-join-classes: the CPU join classes of the chains a profiled engine run walked for want of a class, generated
+# into native/crates/join_classes/src/classes.rs and classes.uglykl beside the chains they build already.
+#
+#   scripts/dev/add-join-classes [--min-ms MS] [--min-runs N] [--dry-run] REPORT...
+#
+# REPORT: a run's report with the class site's counts (`setfix.class unfit: no class of the parts A,B,..`):
+#   - a profile (RERAIL_PROFILE=DIR: DIR/profile.txt), each chain's runs and its walks' CPU (`JoinRule::unbuilt`);
+#   - or the stderr of a RERAIL_PROF=1 run (its runs; a chain's CPU too where the run was profiled).
+# Several reports are summed. A chain is taken when its walks took at least MS ms of CPU (default 50) and ran at least
+# N times (default 1); `--min-ms 0` takes every chain counted. `--dry-run` lists the chains and what would be taken,
+# and writes nothing. The chains the files build already are kept in their places (`--keep`), so `class_<i>` of the
+# kernels stays the same.
+#
+# Then: build, run `RERAIL_SETFIX_CLASS=check` on the workload (every class's rows the walk's), and measure the run
+# with and without the new chains before committing (a class can be slower than the walk it replaces).
+set -e
+min_ms=50 min_runs=1 dry=0 reports=()
+while (( $# )); do
+  case $1 in
+    --min-ms) min_ms=$2; shift 2;;
+    --min-runs) min_runs=$2; shift 2;;
+    --dry-run) dry=1; shift;;
+    -h|--help) sed -n '2,19p' $0 | sed 's/^# \{0,1\}//'; exit 0;;
+    *) reports+=(${1:A}); shift;;
+  esac
+done
+(( ${#reports} )) || { echo "add-join-classes: no report given (see --help)" >&2; exit 2; }
+root=${0:A:h:h:h}
+cd $root/native
+src=crates/join_classes/src
+# Its scratch (the empty catalogue, a dry run's files, the list): a directory of its own under /tmp, kept.
+tmp=$(mktemp -d /tmp/add-join-classes.XXXXXX)
+# The shape catalogue: none (the classes come from the chains kept and the reports' alone).
+: > $tmp/shapes-none.yaml
+unfit=(); for r in $reports; do unfit+=(--unfit $r); done
+# With the tests' features, as the worktree's every build (AGENTS.md): no second variant of the crates below it.
+nice -n 19 cargo build -q -p rerail-join-lab --bin join-lab --features test-hooks
+lab=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')/debug/join-lab
+out=$tmp/classes.rs; (( dry )) || out=$src/classes.rs
+# Its list: each chain counted, with its runs and ms, and whether it is taken.
+nice -n 19 $lab gen-classes $tmp/shapes-none.yaml --top 0 --keep $src/classes.rs $unfit --unfit-min $min_runs --unfit-min-ms $min_ms -o $out > $tmp/list
+grep '^unfit: ' $tmp/list || true
+taken=$(grep '^unfit: ' $tmp/list | grep -vc ': not taken$' || true)
+echo "add-join-classes: $taken chains taken (at least $min_ms ms and $min_runs runs)$( (( dry )) && echo '; --dry-run: nothing written')"
+(( dry )) || git -C $root diff --stat -- native/$src/classes.rs native/$src/classes.uglykl

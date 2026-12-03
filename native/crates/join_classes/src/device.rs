@@ -299,7 +299,7 @@ mod ctl {
     pub const QP_WANT: usize = 2;
     pub const QP_SHORT: usize = 3;
     /// A queue item's longs: the slots, then a candidate's place.
-    pub const ITEM: usize = crate::class::SLOTS + 1;
+    pub const ITEM: usize = crate::class::DEVICE_SLOTS + 1;
     /// A threadgroup's threads (`JOIN_TG`).
     pub const TG: usize = 256;
 }
@@ -330,7 +330,7 @@ impl ClassPart {
     /// A value's read (a slot of the binding, or a constant among the record's).
     fn val(&mut self, n: &mut usize, v: Val) -> Result<u32, &'static str> {
         match v {
-            Val::Slot(k) if k >= crate::class::SLOTS => Err("a slot past a class's"),
+            Val::Slot(k) if k >= crate::class::DEVICE_SLOTS => Err("a slot past a class's"),
             Val::Slot(k) => Ok(SLOT << 30 | k as u32),
             Val::Const(c) => Ok(CONST << 30 | self.konst(n, c)?),
         }
@@ -361,7 +361,7 @@ impl ClassPart {
     pub fn made_text(x: Opnd, make: Make, to: usize, found: bool) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a made text into a slot past a class's");
         }
         let (m, y, z) = match make {
@@ -434,7 +434,7 @@ impl ClassPart {
     pub fn func_text(f: TextFn, x: Opnd, y: Option<Opnd>, n0: Option<Val>, n1: Option<Val>, to: usize, found: bool, test: bool, kept: Option<(u32, Val)>) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         p.opnd(&mut n, 0, Some(x))?;
@@ -456,7 +456,7 @@ impl ClassPart {
     pub fn func_num(f: NumFn, x: Opnd, y: Option<Opnd>, to: usize, test: bool) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         p.opnd(&mut n, 0, Some(x))?;
@@ -623,7 +623,7 @@ impl ClassPart {
         if by.len() > 16 {
             return Err("a string join ordered by more columns than a part's record holds");
         }
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         let mut n = 0;
@@ -758,7 +758,7 @@ impl ClassPart {
     /// Its head's made texts, in slots `slots` (`cp_head_texts`): each the atom it is, else one value a content in the
     /// launch's arena, which the host names (`StratumRan::arena`).
     pub fn head_texts(mut self, slots: &[usize]) -> Result<ClassPart, &'static str> {
-        if slots.len() > 12 || slots.iter().any(|&s| s >= crate::class::SLOTS) {
+        if slots.len() > crate::class::DEVICE_SLOTS || slots.iter().any(|&s| s >= crate::class::DEVICE_SLOTS) {
             return Err("more made texts in a head than an emit's record holds");
         }
         for (k, &x) in slots.iter().enumerate() {
@@ -772,7 +772,7 @@ impl ClassPart {
     pub fn emit_of(rel: u64, cols: &[Val]) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if cols.len() > crate::class::SLOTS {
+        if cols.len() > crate::class::DEVICE_SLOTS {
             return Err("more columns than an emit's queue item holds");
         }
         p.rel = rel;
@@ -2891,7 +2891,7 @@ mod tests {
         for (kind, bind, slot) in [(0, true, 3), (1, true, 3), (2, true, 3), (3, true, 3), (0, false, 2)] {
             let col = (kind != 0).then_some(1);
             let out = Out::new(2, 16);
-            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None };
+            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None, folds: Default::default() };
             Join::<(Scan, crate::parts::Agg, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
             let want = cpu_rows(&out);
             assert!(!want.is_empty(), "fold {kind}");

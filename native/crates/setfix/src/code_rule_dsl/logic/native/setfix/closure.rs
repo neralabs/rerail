@@ -709,6 +709,7 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                         ends_from.push(i);
                     }
                 }
+                None if alive.is_empty() => {}
                 None => {
                     // Every row alive at once (`run_join_batch`), its rows in the rows' order, each noted with the
                     // frontier row it came from (a span a row alive).
