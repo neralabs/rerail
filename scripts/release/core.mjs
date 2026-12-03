@@ -446,16 +446,18 @@ export function isOpenRange(range) {
 // ---------------------------------------------------------------------------------------------------------------
 // Which released core versions load a pack, checked by those cores themselves. Each core release from 0.1.5 exports
 // `validateCodeRule` from `@neralabs/rerail/rules`, the check its own catalog makes before it loads a JSON code rule,
-// and every core release has `readRulePack`, the loader `rerail packs add` and `rerail packs update` run on an
-// installed pack, which reads every rule pack.json lists, a rule written in `.rerail` included. A core that refuses one
-// rule of a pack leaves the whole pack out, so the Release pull request (release-version.mjs) raises a released pack's
-// core range to the oldest release from which every release loads it, and the maps above still judge the cores before
-// 0.1.5. The release run then loads each packed pack on every published core its range admits before tagging it
-// (packedPackRefusals), since what it packs can be a later commit than the one the Release pull request checked. Each
-// core is installed into a folder of its own ($RERAIL_RELEASE_CORES, else ~/.cache/rerail-release-cores) and runs in a
-// process of its own, so two releases' native engines never load into one process. In CI that happens in jobs that
-// hold no write token (release-pr.yml's core-refusals, release-packs.yml's validate): a core's code never runs beside
-// a token that can push or publish.
+// and has `readRulePack`, the loader `rerail packs add` and `rerail packs update` run on an installed pack, which reads
+// every rule pack.json lists, a rule written in `.rerail` included. It is at PACK_LOADER in every release to 0.2.3, and
+// the acceptance test keeps it there; a release without it there stops the check, and one whose loader returns another
+// shape refuses every pack, so neither lets a pack through. A core that refuses one rule of a pack leaves the whole
+// pack out, so the Release pull request (release-version.mjs) raises a released pack's core range to the oldest release
+// from which every release loads it, and the maps above still judge the cores before 0.1.5. The release run then loads
+// each packed pack on every published core its range admits before tagging it (packedPackRefusals), since what it packs
+// can be a later commit than the one the Release pull request checked. Each core is installed into a folder of its own
+// ($RERAIL_RELEASE_CORES, else ~/.cache/rerail-release-cores) and runs in a process of its own, so two releases' native
+// engines never load into one process. In CI that happens in jobs that hold no write token (release-pr.yml's
+// core-refusals, release-packs.yml's validate): a core's code never runs beside a token that can push or publish, though
+// in validate it could reach the run's artifact token (release-packs.yml says so at the load step).
 
 /** The first core release that exports `validateCodeRule` from `@neralabs/rerail/rules`. */
 export const FIRST_CHECKING_CORE = "0.1.5";
