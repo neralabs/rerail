@@ -4157,7 +4157,8 @@ mod form_lab {
     /// groups (`Form::Group`, today's shape), 64 keys a chunk as a class reads them, each candidate's row checked
     /// against its key; over rows shaped as the forms lab's (`block_index_tests::every_forms_make_and_probe_costs`: a
     /// node, a kind of 40, a node near the first, an id; 64 waves each sorted), keys at random and in key order. In CPU
-    /// ns a key and a row found. Run in the profiling profile.
+    /// ns a key and a row found. Run in the profiling profile. Not the run's shapes (1.1 M rows, 64 keys a call, warm):
+    /// the prices come from `a_classs_probe_at_the_runs_shapes`, which agrees with the run.
     #[test]
     #[ignore]
     fn a_classs_probe_by_an_order_and_by_a_block_hash_index() {
@@ -4225,6 +4226,84 @@ mod form_lab {
                 assert_eq!(fs, fr);
                 assert_eq!(*want.get_or_insert(fr), fr, "{name}: every form finds the same rows");
                 println!("{cols:?} {name:<32} in key order {:>7.0} ns a key   at random {:>7.0} ns a key   {:>6.1} ns a row found ({fr} rows)", s / probes as f64, r / probes as f64, r / fr.max(1) as f64);
+            }
+        }
+    }
+
+    /// Measurement aid (the design "The Order Planner", P1, its prices): a class's probe (`Ordered::spans`) at the
+    /// run's shapes (`block_index_tests::runs_shaped_rows`, 8,000 and 30,000 rows) and with the run's calls: 2,
+    /// 4 and 6 keys a call, as the all corpus's classes ask (an order's 2.4 keys a call, a block's groups' 5.8), and 64,
+    /// a full chunk. By an order made from the frozen rows (`Form::Runs`), the block hash index's groups
+    /// (`Form::Group`) and value bitmaps (`Form::Bits`), keys at random among the rows'. Apart, in CPU ns: the call
+    /// (what the run's `O125 class probes` times) a key, warm (calls back to back) and cold (2 MB of other memory read
+    /// between two calls, as the class's later steps do), its candidates, and each candidate's check after (the
+    /// step's). Run in the profiling profile, pinned to one core.
+    #[test]
+    #[ignore]
+    fn a_classs_probe_at_the_runs_shapes() {
+        let _run = crate::code_rule_dsl::logic::profile::test_run();
+        let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+        let k = 4usize;
+        let other: Vec<u64> = (0..(2 << 20) / 8).map(|i| i as u64).collect();
+        let evict = || { let mut s = 0u64; for i in (0..other.len()).step_by(8) { s = s.wrapping_add(other[i]); } std::hint::black_box(s); };
+        let timer = { let t0 = std::time::Instant::now(); for _ in 0..100_000 { std::hint::black_box(std::time::Instant::now()); } t0.elapsed().as_nanos() as f64 / 100_000.0 };
+        for n in [8_000usize, 30_000] {
+            let (flat, keysets) = super::super::block_index_tests::runs_shaped_rows(n);
+            for cols in keysets {
+                let rel = InRel::from_flat(flat.clone(), n, vec![b'i'; k]);
+                let mut x = 0x9E37_79B9_7F4A_7C15u64;
+                let probes = (4 * n).min(60_000);
+                let keys: Vec<Vector<i64>> = (0..probes).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; let r = (x % n as u64) as usize; cols.iter().map(|&c| flat[r * k + c]).collect() }).collect();
+                let ordered = Csr { ordered: Some(true), ..Csr::bare(&cols) };
+                let order = ordered.runs(&rel).expect("its order");
+                let m = order.served(|c| cols.contains(c));
+                let perm: Vec<usize> = order.key_cols()[..m].iter().map(|c| cols.iter().position(|x| x == c).expect("a key column")).collect();
+                let (ib, i) = rel.block_index(&cols, true).expect("its block's index");
+                let bits = rel.index_by_bitmaps(&cols, &cols);
+                let at: Vec<usize> = bits.value_bits.iter().map(|&(a, _)| cols.iter().position(|&c| c == bits.cols[a]).expect("a key column")).collect();
+                let new = |form| Ordered { data: Data::Rows(&rel.rows), k, cols: cols.clone(), form, dead: Dead::None, some_dead: false, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range: None };
+                let forms = [("order (Form::Runs)", new(Form::Runs { order, perm, wave: None, pending: None })), ("block's groups (Form::Group)", new(Form::Group(ib.relation(), i))), ("value bitmaps (Form::Bits)", new(Form::Bits(&bits, at)))];
+                for per in [2usize, 4, 6, 64] {
+                    let mut found_by = Vec::new();
+                    for (name, o) in &forms {
+                        let run = |checked: bool, cold: bool| {
+                            let (t0, mut cands, mut found, mut alone) = (cpu(), 0u64, 0u64, 0.0);
+                            let mut kv = vec![0i64; cols.len() * CHUNK];
+                            let mut spans = Vec::new();
+                            for call in keys.chunks(per) {
+                                for (j, key) in call.iter().enumerate() {
+                                    for q in 0..cols.len() {
+                                        kv[q * CHUNK + j] = key[q];
+                                    }
+                                }
+                                spans.clear();
+                                if cold {
+                                    evict();
+                                    let t0 = std::time::Instant::now();
+                                    o.spans(cols.len(), &kv, call.len(), &mut spans);
+                                    alone += t0.elapsed().as_nanos() as f64 - timer;
+                                } else {
+                                    o.spans(cols.len(), &kv, call.len(), &mut spans);
+                                }
+                                for &(j, lo, hi) in &spans {
+                                    cands += u64::from(hi - lo);
+                                    if checked {
+                                        for id in lo..hi {
+                                            let row = rel.at(id as usize);
+                                            found += u64::from(cols.iter().enumerate().all(|(q, &c)| row.at(c) == call[j as usize][q]));
+                                        }
+                                    }
+                                }
+                            }
+                            (if cold { alone } else { cpu() - t0 }, cands, found)
+                        };
+                        let ((probed, cands, _), (all, _, found), (cold, _, _)) = (run(false, false), run(true, false), run(false, true));
+                        found_by.push(found);
+                        println!("{n:>6} rows {cols:?} {per:>2} keys a call {name:<30} call warm {:>5.0} ns a key, cold {:>5.0}   {:>5.2} candidates   check {:>5.1} ns a candidate   in all (warm) {:>6.0} ns a key",
+                            probed / probes as f64, cold / probes as f64, cands as f64 / probes as f64, (all - probed) / cands.max(1) as f64, all / probes as f64);
+                    }
+                    assert!(found_by.windows(2).all(|w| w[0] == w[1]), "{n} {cols:?}: every form finds the same rows: {found_by:?}");
+                }
             }
         }
     }

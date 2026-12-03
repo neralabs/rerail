@@ -408,7 +408,8 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
 /// an id; written in 64 waves, each sorted in the first order), in CPU ns: its make a row, and a probe of keys in its key order and at random (as many keys as find about
 /// 3 M rows). Forms made from the frozen rows (ahead of a reader), and orders its producer writes each wave as
 /// `Rel::set_delta` does (64 waves: each wave's run settled and added, merged at close), then read as its chain.
-/// Run in the profiling profile.
+/// Run in the profiling profile. Not the run's shapes: no relation the all corpus reads is 1.1 M rows, and its probes
+/// run warm; the prices come from `every_forms_walk_probe_at_the_runs_shapes`, which agrees with the run.
 #[test]
 #[ignore]
 fn every_forms_make_and_probe_costs() {
@@ -538,6 +539,122 @@ fn every_forms_make_and_probe_costs() {
             let mut rel = std::sync::Arc::try_unwrap(fresh()).ok().expect("a new relation");
             rel.chains.push(ix);
             assert_eq!(report(name, made, &rel, &super::Csr { chain: Some(0), ..super::Csr::bare(&cols) }), want);
+        }
+    }
+}
+
+/// Rows shaped as the run's reads of derived inputs (the all corpus's planner records: by probes, half of them read
+/// relations under 6,500 to 9,600 rows, nine in ten under 18,000, about 2 rows found a probe): `n` rows of a node
+/// (two rows each), a kind of 40, a node near it (one a node), an id; written in 8 waves, each sorted in its first
+/// order, as a derived relation lies. Keys: (0, 2) and (0, 2, 1) of about 2 and 1 rows, (2, 1) of 1, and (1) alone of
+/// `n / 40`.
+pub(super) fn runs_shaped_rows(n: usize) -> (Vector<i64>, Vec<Vec<usize>>) {
+    let mut x = 0x2545_F491_4F6C_DD1Du64 ^ n as u64;
+    let mut rand = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let nodes: Vec<i64> = (0..n as i64 / 2).map(|_| ((rand() % 64) << 32 | rand() % 1_000_000) as i64).collect();
+    let mut rows: Vec<[i64; 4]> = (0..n).map(|i| {
+        let node = nodes[(i / 2) % nodes.len()];
+        [node, (rand() % 40) as i64, node + 7, i as i64]
+    }).collect();
+    for w in 0..8 {
+        rows[n * w / 8..n * (w + 1) / 8].sort_unstable();
+    }
+    (rows.iter().flatten().copied().collect(), vec![vec![0, 2], vec![0, 2, 1], vec![2, 1], vec![1]])
+}
+
+/// Measurement aid (the design "The Order Planner", P1, its prices): each form's make and the walk's probe of it at
+/// the run's shapes (`runs_shaped_rows`, 8,000, 30,000 and 100,000 rows: the all corpus's searches read relations of
+/// 25,000 to 29,000 rows, weighted by searches), as the walk's probe reads it (`cands::candidates`): an order made from
+/// the frozen rows (printed on its key), a relation's first order (`Index::led`, printed on its lead alone, as a kept
+/// chain is), a producer's order (printed on its key), each searched from the hints the probe before left
+/// (`find_at`); a block hash index (`Csr::get`, its bucket); value bitmaps (`bitmaps::holding`). Apart, in CPU ns: the
+/// probe (what the run's `O125 walk probes` times), its candidates, and each candidate's check after (its row read, its
+/// key compared: the step's, which the run does not time). Warm (probes back to back) and cold (2 MB of other memory
+/// read between two probes, as a join's later steps do, each probe timed alone). Keys at random among the rows', four
+/// a row. Run in the profiling profile, pinned to one core.
+#[test]
+#[ignore]
+fn every_forms_walk_probe_at_the_runs_shapes() {
+    use super::runs::Index;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+    let k = 4usize;
+    // Other memory a join reads between two probes of a step: 2 MB, a line at a time.
+    let other: Vec<u64> = (0..(2 << 20) / 8).map(|i| i as u64).collect();
+    let evict = || { let mut s = 0u64; for i in (0..other.len()).step_by(8) { s = s.wrapping_add(other[i]); } std::hint::black_box(s); };
+    // A timer read's own cost, taken off each probe timed alone.
+    let timer = { let t0 = std::time::Instant::now(); for _ in 0..100_000 { std::hint::black_box(std::time::Instant::now()); } t0.elapsed().as_nanos() as f64 / 100_000.0 };
+    for n in [8_000usize, 30_000, 100_000] {
+        let (flat, keysets) = runs_shaped_rows(n);
+        let fresh = || InRel::from_flat(flat.clone(), n, vec![b'i'; k]);
+        for cols in keysets {
+            let mut x = 0x9E37_79B9_7F4A_7C15u64;
+            let probes = (4 * n).min(100_000);
+            let keys: Vec<Vector<i64>> = (0..probes).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; let r = (x % n as u64) as usize; cols.iter().map(|&c| flat[r * k + c]).collect() }).collect();
+            let check = |rel: &InRel, id: u32, key: &[i64]| u64::from(cols.iter().zip(key).all(|(&c, &v)| rel.at(id as usize).at(c) == v));
+            let mut rows_out = Vec::new();
+            let mut time = |name: &str, made: f64, rel: &InRel, probe: &mut dyn FnMut(&[i64], &mut dyn FnMut(u32))| {
+                let (t0, mut cands) = (cpu(), 0u64);
+                for key in &keys { probe(key, &mut |_| cands += 1); }
+                let probed = cpu() - t0;
+                let (t0, mut found) = (cpu(), 0u64);
+                for key in &keys { probe(key, &mut |id| found += check(rel, id, key)); }
+                let checked = cpu() - t0;
+                let cold = keys.iter().take(2_000).map(|key| { evict(); let t0 = std::time::Instant::now(); probe(key, &mut |_| {}); t0.elapsed().as_nanos() as f64 - timer }).sum::<f64>() / keys.len().min(2_000) as f64;
+                rows_out.push(found);
+                let c = cands as f64 / probes as f64;
+                println!("{n:>7} rows {cols:?} {name:<34} make {:>6.1} ns a row   probe warm {:>5.0} ns, cold {cold:>5.0} ns   {c:>6.2} candidates   check {:>5.1} ns a candidate   in all (warm) {:>6.0} ns a probe",
+                    made / n as f64, probed / probes as f64, (checked - probed) / cands.max(1) as f64, checked / probes as f64);
+            };
+            let search = |order: &Index, rel: &InRel, hints: &mut [u32; super::runs::HINTS], key: &[i64], f: &mut dyn FnMut(u32)| {
+                let mut buf = [0i64; super::MAX_KEY];
+                let m = order.served(|c| cols.contains(c));
+                let at = |c: usize| key[cols.iter().position(|&x| x == c).expect("a key column")];
+                super::Cands::Runs(order.find_at(&rel.rows, k, super::permuted(&order.key_cols()[..m], at, &mut buf), None, hints)).any(|id| { f(id); false });
+            };
+            // A block hash index.
+            let rel = fresh();
+            let t0 = cpu();
+            let b = rel.block_index(&cols, true).expect("its block's index");
+            let made = cpu() - t0;
+            let ix = super::Csr { block: Some(b), ..super::Csr::bare(&cols) };
+            time("block hash index", made, &rel, &mut |key, f| for &id in ix.get(&rel, key) { f(id) });
+            // An order made from the frozen rows, printed on its key.
+            let rel = fresh();
+            let ix = super::Csr { ordered: Some(true), ..super::Csr::bare(&cols) };
+            let t0 = cpu();
+            assert!(ix.runs(&rel).is_some());
+            let made = cpu() - t0;
+            let order = ix.runs(&rel).expect("its order");
+            let mut hints = [0u32; super::runs::HINTS];
+            time("order made from the frozen rows", made, &rel, &mut |key, f| search(order, &rel, &mut hints, key, f));
+            // Orders written a wave at a time (8) and kept with the rows, read as the relation's chain: a first order
+            // (printed on its lead) and a producer's order (printed on its key).
+            let rest: Vec<usize> = (0..k).filter(|c| !cols.contains(c)).collect();
+            let led: Vector<usize> = cols.iter().copied().chain(rest).collect();
+            for (name, mut ix) in [("first order (a chain, its lead printed)", Index::led(led.clone())), ("producer's order (a chain)", Index::printed_on(led.clone(), cols.len()))] {
+                let t0 = cpu();
+                for w in 0..8 {
+                    ix.settle(&flat, k, w as u32 + 1);
+                    ix.add_run(&flat, k, n * w / 8, n * (w + 1) / 8, w as u32 + 1);
+                }
+                ix.tier(&flat, k, 1);
+                let made = cpu() - t0;
+                let mut rel = std::sync::Arc::try_unwrap(fresh()).ok().expect("a new relation");
+                rel.chains.push(ix);
+                let mut hints = [0u32; super::runs::HINTS];
+                time(name, made, &rel, &mut |key, f| search(&rel.chains[0], &rel, &mut hints, key, f));
+            }
+            // Value bitmaps of every key column.
+            let rel = fresh();
+            let t0 = cpu();
+            let bits = rel.index_by_bitmaps(&cols, &cols);
+            let made = cpu() - t0;
+            time("value bitmaps", made, &rel, &mut |key, f| {
+                let keyed: Vec<(&super::bitmaps::ValueBitmaps, i64)> = bits.value_bits.iter().map(|(at, b)| (&**b, key[*at])).collect();
+                super::bitmaps::holding(&keyed).any(|id| { f(id); false });
+            });
+            assert!(rows_out.windows(2).all(|w| w[0] == w[1]), "{n} {cols:?}: every form finds the same rows: {rows_out:?}");
         }
     }
 }

@@ -1987,6 +1987,10 @@ impl Index {
     pub(super) fn runs_held(&self) -> usize {
         self.runs.len()
     }
+    /// The key columns its prints are of (0: none).
+    pub(super) fn printed_cols(&self) -> usize {
+        self.printed
+    }
     /// The runs a probe reads (`find_at`): those of wave `delta`, or all.
     pub(super) fn runs_of(&self, delta: Option<u32>) -> usize {
         self.runs.iter().filter(|(_, w)| delta.is_none_or(|d| d == *w)).count()

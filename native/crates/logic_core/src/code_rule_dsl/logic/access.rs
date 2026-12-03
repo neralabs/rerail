@@ -242,22 +242,29 @@ pub const ORDER_ROW_NS: f64 = 42.0;
 /// by the key's columns 35 to 60 ns a row, by its hash 66 to 98; on the all corpus its write (`set_delta`, `index_rest`)
 /// 49 ns a row, but the run's join CPU with the planner's orders written against none (`RERAIL_FORMS=no-waves`) 1.7 s
 /// more over 13.6 M rows, five pairs of profiles alike (unprofiled, 1.2 s): 125 ns a row, of which the write is 49 and
-/// the rest is not yet explained (AD-018). The run's figure is the price; a hash-led order's, the lab's in proportion.
+/// the rest is not yet explained (AD-018); the lab at the run's shapes (`every_forms_walk_probe_at_the_runs_shapes`, 8
+/// waves settled and tiered) writes one for 38 to 45. The run's figure is the price, its whole effect; a hash-led
+/// order's, the lab's in proportion.
 pub const WAVE_ORDER_NS: f64 = 125.0;
 pub const WAVE_HASH_NS: f64 = 210.0;
 /// Value bitmaps' make: 31 ns a row a column, and 330 a distinct value (one bitmap each).
 pub const BITMAP_ROW_NS: f64 = 31.0;
 pub const BITMAP_VALUE_NS: f64 = 330.0;
-/// The walk's probe of a key (`cands::candidates`), by form, from the run: the all corpus's run, each probe's time by
-/// the index it read (`RERAIL_SPIKE_INDEX`'s `O125 walk probes`, unprofiled, a Linux farm host pinned to its big
-/// cores): an order a reader made 213 to 273 ns (in place the same), a block hash index 56 to 66 (its candidates
-/// checked after, `BLOCK_FOUND_NS`), a kept chain (a producer's order) 450 to 486; the 1 M probes the planner moved
-/// from blocks to orders cost 296 ns each as orders, 50 as blocks. (The lab's, 1.1 M rows probed at random, an order
-/// 120 to 140, a block 165 to 230, a producer's order 125 to 149, missed the run's: its relations' rows, a probe's
-/// own cost.) A hash-led order's, in proportion to the lab's; bitmaps' from the lab: 220 (two columns) to 450 (three).
+/// The walk's probe of a key (`cands::candidates`), by form: the run's, timed in it (`RERAIL_SPIKE_INDEX`'s `O125 walk
+/// probes`, the all corpus, unprofiled, a Linux farm host pinned to its big cores), and the lab's at the run's shapes
+/// (`block_index_tests::every_forms_walk_probe_at_the_runs_shapes`: relations of 8,000 to 100,000 rows, about 2 rows a
+/// key, warm and cold), which agree. An order a reader made: the run's 213 to 273 ns (its search alone 212, over
+/// relations of 24,900 rows weighted by searches); the lab's 98 to 121 warm, 285 to 336 cold at 30,000 rows: the run
+/// is about half cold (a join's later steps read other memory between two probes of a step). A block hash index: the
+/// run's 56 to 66; the lab's 13 to 16 warm, 101 to 155 cold, its candidates checked after (`BLOCK_FOUND_NS`). A
+/// producer's order, printed on its key, probes as an order made: the lab's 97 to 137 warm, 173 to 519 cold. (A kept
+/// first order, printed on its lead alone, costs more, the run's 431 and the lab's 160 to 223 warm, 318 to 582 cold:
+/// not a form the planner chooses.) The 1.1 M-row lab (`every_forms_make_and_probe_costs`, warm) put an order's probe
+/// at 130 and a block's at 200: no relation the run reads is that size. A hash-led order's, in proportion; bitmaps'
+/// from the lab at the run's shapes: 2 columns 99 to 131 warm, 206 to 511 cold; 3, 147 to 294 and 260 to 757.
 pub const ORDER_PROBE_NS: f64 = 270.0;
 pub const BLOCK_PROBE_NS: f64 = 60.0;
-pub const WAVE_PROBE_NS: f64 = 470.0;
+pub const WAVE_PROBE_NS: f64 = ORDER_PROBE_NS;
 pub const WAVE_HASH_PROBE_NS: f64 = WAVE_PROBE_NS * 290.0 / 135.0;
 pub const BITMAP_PROBE_NS: f64 = 80.0;
 pub const BITMAP_COL_PROBE_NS: f64 = 120.0;
@@ -271,20 +278,21 @@ pub const BITMAP_FOUND_NS: f64 = 35.0;
 pub const SORTED_HASH_ROW_NS: f64 = 40.0;
 pub const SORTED_HASH_TEST_NS: f64 = 190.0;
 pub const BLOCK_TEST_NS: f64 = 235.0;
-/// A class's probe of a key (`class_site::Ordered::spans`), from the run: the all corpus's run, each call's keys,
-/// spans found and time by form (`RERAIL_SPIKE_INDEX`'s `O125 class probes`, unprofiled, a Linux farm host pinned to
-/// its big cores). A call holds 2 or 3 keys (an order's) to 4 to 6 (a block hash index's groups), so its own cost is
-/// most of a key's: an order (`Form::Runs`) 351 to 397 ns a key over the run, a block hash index's groups
-/// (`Form::Group`) 41 to 53; the 2.5 M keys the planner moved from groups to orders cost 214 ns a key more as orders
-/// and 21 less as groups. (The lab's, 64 keys a call at random, 84 to 108 and 54 to 71, are a full call's.) Value
-/// bitmaps (`Form::Bits`) from the lab: 110 on one column, 193 to 216 on two, 429 to 458 on three. A row found past
-/// the first: 14 to 16 in each. A class's whole-key test by a block hash index is its probe (the groups, checked); by
-/// an order, the sorted hash's (`Form::Hashed`, as the walk's). The class reads an order the producer writes as any
-/// order (its runs); a hash-led one's probe is in proportion to the walk's (not measured: no read chooses it).
+/// A class's probe of a key (`class_site::Ordered::spans`): the run's (`O125 class probes`) and the lab's at the
+/// run's shapes and calls (`class_site::form_lab::a_classs_probe_at_the_runs_shapes`: 8,000 and 30,000 rows, 2 to 6
+/// keys a call as the run's classes ask, warm and cold), which agree. A call's own cost is most of a key's at so few
+/// keys. An order printed on its key (`Form::Runs`): the 2.5 M keys the planner moved from groups to orders cost 214
+/// ns a key more in the run; the lab's 93 to 155 warm, 138 to 230 cold. A block hash index's groups (`Form::Group`):
+/// the run's 41 to 53; the lab's 26 to 69 warm, 35 to 83 cold. Value bitmaps (`Form::Bits`), the lab's: one column
+/// 110, two 97 to 157 warm and 162 to 213 cold, three 144 to 234 and 214 to 344. A row found past the first: 14 to
+/// 16. (The 1.1 M-row lab, 64 keys a call, warm, put an order's at 84 to 108 and the groups' at 54 to 71: a full
+/// call's.) A class's whole-key test by a block hash index is its probe (the groups, checked); by an order, the sorted
+/// hash's (`Form::Hashed`, as the walk's). The class reads an order the producer writes as any order (its runs); a
+/// hash-led one's probe is in proportion to the walk's (not measured: no read chooses it).
 pub const CLASS_ORDER_PROBE_NS: f64 = 215.0;
 pub const CLASS_BLOCK_PROBE_NS: f64 = 45.0;
 pub const CLASS_WAVE_HASH_PROBE_NS: f64 = CLASS_ORDER_PROBE_NS * WAVE_HASH_PROBE_NS / ORDER_PROBE_NS;
-pub const CLASS_BITMAP_PROBE_NS: [f64; 3] = [110.0, 205.0, 430.0];
+pub const CLASS_BITMAP_PROBE_NS: [f64; 3] = [110.0, 190.0, 260.0];
 pub const CLASS_FOUND_NS: f64 = 15.0;
 
 /// The ns `form` costs `read` over a chunk: its make (a row, or a value) and its probes; `None` where it cannot serve
@@ -390,8 +398,8 @@ mod tests {
     }
 
     /// At the run's prices an order made from the frozen rows ahead of the walk costs less, made and probed, than one
-    /// its producer writes each wave (125 ns a row on the all corpus against 33 to 42, and a probe of it 470 against
-    /// 270), led by the key's columns or by its hash: the producer's orders stay options, chosen where the prices make
+    /// its producer writes each wave (125 ns a row on the all corpus against 33 to 42, a probe of it the same),
+    /// led by the key's columns or by its hash: the producer's orders stay options, chosen where the prices make
     /// them cheapest. A read of few probes is an order's.
     #[test]
     fn an_order_made_ahead_costs_less_than_one_its_producer_writes_each_wave() {

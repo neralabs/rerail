@@ -293,6 +293,14 @@ mod spike_walk {
     const FORMS: [&str; 10] = ["block", "order", "chain", "bits", "other", "view block", "view order", "view chain", "view bits", "view other"];
     static T: [[AtomicU64; 2]; 10] = [const { [const { AtomicU64::new(0) }; 2] }; 10];
     static N: AtomicU64 = AtomicU64::new(0);
+    /// An order's search alone (`find_at`, within `candidates`), an order made at open and a kept chain: searches,
+    /// ns, candidates, the relation's rows, the columns its prints are of.
+    static LOOKUP: [[AtomicU64; 5]; 2] = [const { [const { AtomicU64::new(0) }; 5] }; 2];
+    pub(super) fn lookup(chain: usize, ns: u64, cands: u64, rows: u64, printed: u64) {
+        for (t, v) in LOOKUP[chain].iter().zip([1, ns, cands, rows, printed]) {
+            t.fetch_add(v, Relaxed);
+        }
+    }
     pub(super) fn on() -> bool {
         static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
         *ON
@@ -302,7 +310,7 @@ mod spike_walk {
         T[form][1].fetch_add(ns, Relaxed);
         if N.fetch_add(1, Relaxed).trailing_zeros() >= 18 {
             let line: Vec<String> = FORMS.iter().zip(&T).filter(|(_, t)| t[0].load(Relaxed) > 0).map(|(f, t)| format!("{f} {} {}", t[0].load(Relaxed), t[1].load(Relaxed))).collect();
-            eprintln!("O125 walk probes (probes ns): {}", line.join(" | "));
+            eprintln!("O125 walk probes (probes ns): {} || an order's search, made at open | a chain (searches ns candidates rows printed): {}", line.join(" | "), LOOKUP.iter().map(|l| l.iter().map(|t| t.load(Relaxed).to_string()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | "));
         }
     }
 }
@@ -348,7 +356,11 @@ fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64
                 let m = index.served(|c| ix.cols.contains(c));
                 let mut buf = [0i64; MAX_KEY];
                 let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
+                let t0 = spike_walk::on().then(std::time::Instant::now);
                 let found = index.find_at(&rel.rows, rel.k, permuted(&index.key_cols()[..m], at, &mut buf), None, hints);
+                if let Some(t0) = t0 {
+                    spike_walk::lookup(usize::from(ix.chain.is_some()), t0.elapsed().as_nanos() as u64, found.len() as u64, rel.len() as u64, index.printed_cols() as u64);
+                }
                 let found = match within {
                     Some((c, lo, hi)) if m == keys.len() && index.key_cols().get(m) == Some(&c) => {
                         if settings.noted { probed::note(&format!("{} range", rel.name.get().map_or("?input", String::as_str)), std::iter::once(c)); }
