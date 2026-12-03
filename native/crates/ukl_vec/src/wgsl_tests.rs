@@ -889,6 +889,111 @@ fn exits_lanes(@builtin(global_invocation_id) global_id: vec3u, @builtin(local_i
 "#);
 }
 
+/// A structure holding pointers (ukl/workqueue.h's queue): a `struct` of its pointers' indices, their rows facts of
+/// the value that its functions' copies name directly; C's strong compare-and-swap, a function of its row.
+#[test]
+fn queue_as_wgsl() {
+    assert_eq!(written_at(&format!("{KERNELS}/queue.uglykl")).wgsl, r#"struct UklWorkQueue {
+    slots: u32,
+    control: u32,
+    capacity: u32,
+    ring: u32,
+    budget: u32,
+}
+
+@group(0) @binding(0) var<storage, read_write> words: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read_write> done: array<u32>;
+
+override group_x: u32;
+
+// C's compare-and-swap on `words`: WGSL's weak one, again while it fails with the expected value seen.
+fn atomic_cas_words(i: u32, e: u32, n: u32) -> u32 {
+    var r = atomicCompareExchangeWeak(&words[i], e, n);
+    while (!r.exchanged && r.old_value == e) {
+        r = atomicCompareExchangeWeak(&words[i], e, n);
+    }
+    return r.old_value;
+}
+
+fn ukl_wq_end(q: UklWorkQueue) -> u32 {
+    if (q.ring != 0u) {
+        return atomicLoad(&words[q.control + 4]) + q.capacity;
+    } else {
+        return q.capacity;
+    }
+}
+
+fn ukl_wq_slot(q: UklWorkQueue, p: u32) -> u32 {
+    return select(p, p % q.capacity, q.ring != 0u);
+}
+
+fn ukl_wq_push(q: UklWorkQueue, item: u32) -> bool {
+    atomicAdd(&words[q.control + 2], 1u);
+    let end = ukl_wq_end(q);
+    for (var attempt = 0u; attempt <= q.capacity; attempt++) {
+        let tail = atomicAdd(&words[q.control + 1], 1u);
+        if (tail >= end) {
+            break;
+        }
+        if (atomicExchange(&words[q.slots + ukl_wq_slot(q, tail)], item + 1u) != 0xffffffffu) {
+            return true;
+        }
+    }
+    atomicStore(&words[q.control + 3], 1u);
+    atomicSub(&words[q.control + 2], 1u);
+    return false;
+}
+
+fn ukl_wq_take(q: UklWorkQueue, item: ptr<function, u32>) -> bool {
+    var head = atomicLoad(&words[q.control]);
+    var claimed = false;
+    for (var attempt = 0u; attempt < 100000000u && !claimed; attempt++) {
+        var tail = atomicLoad(&words[q.control + 1]);
+        let end = ukl_wq_end(q);
+        tail = select(end, tail, tail < end);
+        if (head >= tail) {
+            return false;
+        }
+        let seen = atomic_cas_words(q.control, head, head + 1u);
+        claimed = seen == head;
+        head = select(seen, head, claimed);
+    }
+    if (!claimed) {
+        return false;
+    }
+    let value = atomicExchange(&words[q.slots + ukl_wq_slot(q, head)], 0xffffffffu);
+    if (value == 0u) {
+        return false;
+    }
+    *item = value - 1u;
+    return true;
+}
+
+fn queue_of(cap: u32) -> UklWorkQueue {
+    var q: UklWorkQueue;
+    q.control = 0u;
+    q.slots = 8u;
+    q.capacity = cap;
+    q.ring = 0u;
+    q.budget = 0u;
+    return q;
+}
+
+@compute @workgroup_size(group_x)
+fn queue(@builtin(global_invocation_id) global_id: vec3u) {
+    let i = global_id.x;
+    let q = queue_of(64u);
+    var item: u32;
+    for (var k = 0u; k < 8u && ukl_wq_take(q, &item); k++) {
+        done[item] = 1u;
+        if (item / 2u != 0u) {
+            ukl_wq_push(q, item / 2u);
+        }
+    }
+}
+"#);
+}
+
 /// For a browser, a kernel that uses subgroups asks for them by name, and is otherwise the same text.
 #[test]
 fn a_browsers_wgsl_enables_subgroups() {

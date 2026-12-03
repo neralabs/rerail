@@ -1,0 +1,27 @@
+// A structure holding pointers: ukl/workqueue.h's queue, its slots and control words in one row, built where the
+// kernel starts and passed by value. Each item taken pushes its half until it is 0.
+#include <ukl/workqueue.h>
+
+UKL_INLINE UklWorkQueue queue_of(UKL_GLOBAL uint32_t* words, uint32_t cap)
+{
+    UklWorkQueue q;
+    q.control = words;
+    q.slots = words + 8u;
+    q.capacity = cap;
+    q.ring = 0u;
+    q.budget = 0u;
+    return q;
+}
+
+UKL_DEFINE_KERNEL(explorer, queue,
+                  RWBUFFER, uint32_t, words, "[8 + cap]",
+                  RWBUFFER, uint32_t, done,  "[cap]",
+                  GID0,     uint32_t, i,     )
+{
+    UklWorkQueue q = queue_of(words, 64u);
+    uint32_t item;
+    for (uint32_t k = 0u; k < 8u && ukl_wq_take(q, &item); k++) {
+        done[item] = 1u;
+        if (item / 2u != 0u) ukl_wq_push(q, item / 2u);
+    }
+}

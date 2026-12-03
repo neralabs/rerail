@@ -318,6 +318,9 @@ enum Sym {
     LocalArray { elem: T },
     /// A pointer: its elements' type, its base, and the name of its index (`None`: the base's first element).
     Ptr { elem: T, base: Base, index: Option<String>, decl: usize },
+    /// A parameter that points to a structure holding pointers (`const UklBlocks8* B`): the structure itself, by
+    /// value (its shape `decl`'s), read through `->`.
+    HandlePtr { elem: T, decl: usize },
 }
 
 /// What a pointer points into: one of the kernel's buffers or workgroup arrays (its row), which WGSL names where it
@@ -370,9 +373,18 @@ struct Spec {
     d: usize,
     /// By parameter: its base, for a pointer.
     bases: Vec<Option<Base>>,
+    /// By parameter: the rows its pointer fields point into, for a structure that holds pointers (by value or
+    /// through a pointer); and those of the structure it returns.
+    shapes: Vec<Shape>,
+    ret: Shape,
     offset: Vec<bool>,
     wgsl: String,
 }
+
+/// A structure that holds pointers, as WGSL has it: a `struct` whose pointer fields are their indices (`u32`), each
+/// field's row a fact of the value, by the field's path (`tf.rtypes`). No address is ever in it (decision 0749): its
+/// rows are the kernel's, named where a copy of a function reads them.
+type Shape = BTreeMap<String, Base>;
 
 // --- The translation unit ------------------------------------------------------------------------------------------
 
@@ -762,6 +774,8 @@ fn builtin(f: &str) -> Option<Builtin> {
     Some(match f {
         "atomicAdd" | "atomicSub" | "atomicOr" | "atomicAnd" | "atomicXor" | "atomicMin" | "atomicMax" | "atomicExchange" | "atomicLoad" => Builtin::Atomic,
         "atomicStore" => Builtin::Store,
+        // C's compare-and-swap (backend.h's `ukl_atomic_cas`), which the printer writes for its row.
+        "__wgsl_cas" => Builtin::Atomic,
         "workgroupBarrier" | "storageBarrier" => Builtin::Barrier,
         "countOneBits" | "countLeadingZeros" | "countTrailingZeros" | "reverseBits" | "firstLeadingBit" | "firstTrailingBit" | "abs" => Builtin::Same,
         "subgroupAdd" | "subgroupMin" | "subgroupMax" | "subgroupAnd" | "subgroupOr" | "subgroupXor" | "subgroupInclusiveAdd" | "subgroupExclusiveAdd" | "subgroupBroadcastFirst" => Builtin::Same,
@@ -805,11 +819,17 @@ struct Writer<'u, 'a, 't> {
     /// puts before it (`None` where it may not: a loop's condition, the right of `&&`). And the temporaries made.
     pre: Option<Vec<String>>,
     temps: usize,
+    /// The shapes of the values of structures holding pointers, by declarator; and, in a function returning one,
+    /// the shape it returns.
+    shapes: HashMap<usize, Shape>,
+    ret_shape: Option<Shape>,
+    /// The rows a compare-and-swap is on.
+    cas: BTreeSet<String>,
 }
 
 impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn new(u: &'u Unit<'a, 't>, options: Options) -> Self {
-        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false, helpers: BTreeSet::new(), rows: HashSet::new(), pre: None, temps: 0 }
+        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false, helpers: BTreeSet::new(), rows: HashSet::new(), pre: None, temps: 0, shapes: HashMap::new(), ret_shape: None, cas: BTreeSet::new() }
     }
 
     /// A local's or a parameter's name in WGSL: in a function's copy, apart from the rows it names directly where C
@@ -895,12 +915,35 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         (_, Some(t)) => Sym::Value { ty: t.clone(), decl: d },
                         _ => Sym::Value { ty: T::Void, decl: d },
                     };
+                    if let (Some(v), Some(t)) = (self.c.child(d, "value"), &base)
+                        && self.handle(t)
+                    {
+                        let sh = self.shape_of(v)?;
+                        self.shapes.insert(d, sh);
+                    }
                     let n = self.text(id).to_string();
                     self.declare(&n, sym);
                 }
                 return Ok(());
             }
+            "return_statement" if self.ret_shape.is_some() => {
+                if let Some(&e) = self.c.named_children(x).first() {
+                    self.survey(e)?;
+                    let sh = self.shape_of(e)?;
+                    let r = self.ret_shape.as_mut().expect("a structure's return");
+                    for (k, b) in sh {
+                        r.insert(k, b);
+                    }
+                }
+                return Ok(());
+            }
             "assignment_expression" | "update_expression" => {
+                if self.kind(x) == "assignment_expression" {
+                    for k in self.c.children(x) {
+                        self.survey(k)?;
+                    }
+                    self.note_shape(self.bare(self.child(x, "left")?), self.child(x, "right")?)?;
+                }
                 let target = self.bare(self.child(x, if self.kind(x) == "assignment_expression" { "left" } else { "argument" })?);
                 if self.kind(target) == "identifier"
                     && let Some(Sym::Value { decl, .. } | Sym::Ptr { decl, .. }) = self.lookup(self.text(target))
@@ -948,16 +991,18 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     }
                     let mut bases = Vec::new();
                     for (&a, &p) in args.iter().zip(&params) {
-                        bases.push(if self.pointer_param(p)?.is_some() { Some(self.base_of(a)?) } else { None });
+                        bases.push(if self.pointer_param(p)?.is_some() && !self.handle_param(p)? { Some(self.base_of(a)?) } else { None });
                     }
-                    if self.spec_of(d, &bases).is_none() {
+                    let shapes = self.arg_shapes(&params, &args)?;
+                    if self.spec_of(d, &bases, &shapes).is_none() {
                         let k = self.specs.len();
                         let n = params.len();
-                        self.specs.push(Spec { func: fname.to_string(), d, bases, offset: vec![false; n], wgsl: String::new() });
-                        let saved = std::mem::take(&mut self.scopes);
+                        self.specs.push(Spec { func: fname.to_string(), d, bases, shapes, ret: Shape::new(), offset: vec![false; n], wgsl: String::new() });
+                        let saved = (std::mem::take(&mut self.scopes), std::mem::take(&mut self.shapes), self.ret_shape.take());
                         self.scopes.push(HashMap::new());
                         let r = self.survey_function(k);
-                        self.scopes = saved;
+                        self.specs[k].ret = self.ret_shape.take().unwrap_or_default();
+                        (self.scopes, self.shapes, self.ret_shape) = saved;
                         r?;
                     }
                 }
@@ -1065,8 +1110,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     /// The copy of the function defined at `d` for pointer arguments of these bases.
-    fn spec_of(&self, d: usize, bases: &[Option<Base>]) -> Option<usize> {
-        self.specs.iter().position(|s| s.d == d && s.bases.iter().zip(bases).all(|(a, b)| a.as_ref().map(Base::key) == b.as_ref().map(Base::key)))
+    fn spec_of(&self, d: usize, bases: &[Option<Base>], shapes: &[Shape]) -> Option<usize> {
+        self.specs.iter().position(|s| s.d == d && s.shapes == shapes && s.bases.iter().zip(bases).all(|(a, b)| a.as_ref().map(Base::key) == b.as_ref().map(Base::key)))
     }
 
     /// Copy `k`'s body walked, its pointer parameters declared with their bases. A pointer parameter the body moves
@@ -1074,10 +1119,18 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn survey_function(&mut self, k: usize) -> R<()> {
         let d = self.specs[k].d;
         let params = self.params(d)?;
+        let ret = self.u.ty(self.child(d, "type")?)?;
+        if self.handle(&ret) {
+            self.ret_shape = Some(Shape::new());
+        }
         for (j, &p) in params.iter().enumerate() {
+            if !self.specs[k].shapes[j].is_empty() {
+                self.shapes.insert(p, self.specs[k].shapes[j].clone());
+            }
             let n = self.text(self.declarator_name(p)?).to_string();
             match (self.pointer_param(p)?, self.specs[k].bases[j].clone()) {
                 (Some(elem), Some(base)) => self.declare(&n, Sym::Ptr { elem, base, index: None, decl: p }),
+                (Some(elem), None) if self.handle(&elem) => self.declare(&n, Sym::HandlePtr { elem, decl: p }),
                 _ => {
                     let t = self.u.ty(self.child(p, "type")?)?;
                     self.declare(&n, Sym::Value { ty: t, decl: p });
@@ -1108,6 +1161,176 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     /// The base a pointer expression points into, found without writing it.
+    /// The structure a pointer to a structure holding pointers points to (`&B`, or such a parameter).
+    fn handle_value(&mut self, a: usize) -> R<E> {
+        let a = self.bare(a);
+        match self.kind(a) {
+            "pointer_expression" if self.op(a)? == "&" => self.expr(self.child(a, "argument")?),
+            "identifier" => match self.lookup(self.text(a)).cloned() {
+                Some(Sym::HandlePtr { elem, .. }) => Ok(E::new(self.local(self.text(a)), elem, Form::Primary)),
+                _ => Err(self.err(a, "a pointer to a structure holding pointers that is not one's address")),
+            },
+            _ => Err(self.err(a, "a pointer to a structure holding pointers that is not one's address")),
+        }
+    }
+
+    /// Whether function `d`'s body never writes through its parameter `p` (`p->f = ...`).
+    fn effect_free_through(&self, d: usize, p: &str) -> bool {
+        let Some(body) = self.c.child(d, "body") else { return true };
+        (body..body + self.c.size(body)).all(|i| {
+            if !matches!(self.kind(i), "assignment_expression" | "update_expression") {
+                return true;
+            }
+            let t = self.c.child(i, if self.kind(i) == "assignment_expression" { "left" } else { "argument" });
+            !t.is_some_and(|t| (t..t + self.c.size(t)).any(|j| self.kind(j) == "identifier" && self.text(j) == p))
+        })
+    }
+
+    /// Whether `t` is a structure that holds pointers (or structures that do).
+    fn handle(&self, t: &T) -> bool {
+        let T::Struct(s) = t else { return false };
+        let Some(&d) = self.u.structs.get(s) else { return false };
+        let Some(body) = self.c.child(d, "body") else { return false };
+        self.c.named_children(body).into_iter().filter(|&f| self.kind(f) == "field_declaration").any(|f| {
+            self.c.children_in(f, "declarator").iter().any(|&n| self.kind(n) == "pointer_declarator")
+                || self.u.ty(self.child(f, "type").unwrap_or(f)).is_ok_and(|ft| ft != *t && self.handle(&ft))
+        })
+    }
+
+    /// Whether parameter `p` points to a structure holding pointers (passed as the structure).
+    fn handle_param(&self, p: usize) -> R<bool> {
+        Ok(match self.pointer_param(p)? {
+            Some(t) => self.handle(&t),
+            None => false,
+        })
+    }
+
+    /// Field `f` of structure `s`: its elements' type where it is a pointer.
+    fn field_pointer(&self, at: usize, s: &str, f: &str) -> R<Option<T>> {
+        let d = *self.u.structs.get(s).ok_or_else(|| self.err(at, &format!("the unknown structure `{s}`")))?;
+        for fd in self.c.named_children(self.child(d, "body")?) {
+            if self.kind(fd) != "field_declaration" {
+                continue;
+            }
+            for n in self.c.children_in(fd, "declarator") {
+                if self.kind(n) == "pointer_declarator" && self.c.child(n, "declarator").is_some_and(|i| self.text(i) == f) {
+                    return Ok(Some(self.u.ty(self.child(fd, "type")?)?));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The structure type a field expression's argument is (through `->` too).
+    fn field_owner(&self, x: usize) -> R<String> {
+        let a = self.child(x, "argument")?;
+        let t = if self.op(x)? == "->" { self.pointee(a)? } else { self.ty_of(a)? };
+        match t {
+            T::Struct(s) => Ok(s),
+            _ => Err(self.err(x, "a field of what is not a structure")),
+        }
+    }
+
+    /// Whether `x` is a pointer field read (`q.slots`).
+    fn pointer_field(&self, x: usize) -> bool {
+        self.kind(x) == "field_expression"
+            && self.field_owner(x).is_ok_and(|s| self.c.child(x, "field").is_some_and(|f| self.field_pointer(x, &s, self.text(f)).is_ok_and(|p| p.is_some())))
+    }
+
+    /// The shape of a value of a structure holding pointers: its pointer fields' rows.
+    fn shape_of(&self, x: usize) -> R<Shape> {
+        let x = self.bare(x);
+        Ok(match self.kind(x) {
+            "identifier" => match self.lookup(self.text(x)) {
+                Some(Sym::Value { decl, .. } | Sym::HandlePtr { decl, .. }) => self.shapes.get(decl).cloned().unwrap_or_default(),
+                _ => Shape::new(),
+            },
+            "pointer_expression" if self.op(x)? == "&" => self.shape_of(self.child(x, "argument")?)?,
+            "field_expression" => {
+                let whole = self.shape_of(self.child(x, "argument")?)?;
+                let prefix = format!("{}.", self.text(self.child(x, "field")?));
+                whole.into_iter().filter_map(|(k, b)| k.strip_prefix(&prefix).map(|r| (r.to_string(), b))).collect()
+            }
+            "call_expression" => {
+                let f = self.u.target(self.text(self.bare(self.child(x, "function")?)));
+                if builtin(f).is_some() || !self.u.functions.contains_key(f) {
+                    return Ok(Shape::new());
+                }
+                let args = self.c.named_children(self.child(x, "arguments")?);
+                let d = self.resolve(x, f, &args)?;
+                let params = self.params(d)?;
+                let mut bases = Vec::new();
+                for (&a, &p) in args.iter().zip(&params) {
+                    bases.push(if self.pointer_param(p)?.is_some() && !self.handle_param(p)? { Some(self.base_of(a)?) } else { None });
+                }
+                let shapes = self.arg_shapes(&params, &args)?;
+                self.spec_of(d, &bases, &shapes).map(|k| self.specs[k].ret.clone()).unwrap_or_default()
+            }
+            "conditional_expression" => {
+                let a = self.shape_of(self.child(x, "consequence")?)?;
+                if a != self.shape_of(self.child(x, "alternative")?)? {
+                    return Err(self.err(x, "a choice between structures whose pointers point into different rows"));
+                }
+                a
+            }
+            _ => Shape::new(),
+        })
+    }
+
+    /// The root declarator of an assignment's target (`q` of `q.a.b`) and the path below it.
+    fn shape_target(&self, x: usize) -> Option<(usize, String)> {
+        let x = self.bare(x);
+        match self.kind(x) {
+            "identifier" => match self.lookup(self.text(x)) {
+                Some(Sym::Value { decl, .. }) => Some((*decl, String::new())),
+                _ => None,
+            },
+            "field_expression" if self.op(x).ok()? == "." => {
+                let (d, path) = self.shape_target(self.c.child(x, "argument")?)?;
+                let f = self.text(self.c.child(x, "field")?);
+                Some((d, if path.is_empty() { f.to_string() } else { format!("{path}.{f}") }))
+            }
+            _ => None,
+        }
+    }
+
+    /// An assignment's effect on shapes: a pointer field set (`q.slots = p`), or a structure holding pointers
+    /// set whole or in part.
+    fn note_shape(&mut self, left: usize, right: usize) -> R<()> {
+        let Some((d, path)) = self.shape_target(left) else { return Ok(()) };
+        if self.pointer_field(left) {
+            let b = self.base_of(right)?;
+            let sh = self.shapes.entry(d).or_default();
+            if let Some(old) = sh.get(&path)
+                && *old != b
+                && *old != Base::Null
+                && b != Base::Null
+            {
+                return Err(self.err(left, "a pointer field set to point into two rows"));
+            }
+            sh.insert(path, b);
+        } else if self.handle(&self.ty_of(left)?) {
+            let sub = self.shape_of(right)?;
+            let sh = self.shapes.entry(d).or_default();
+            let prefix = if path.is_empty() { String::new() } else { format!("{path}.") };
+            sh.retain(|k, _| !k.starts_with(&prefix));
+            for (k, b) in sub {
+                sh.insert(format!("{prefix}{k}"), b);
+            }
+        }
+        Ok(())
+    }
+
+    /// The shapes a call's arguments give its parameters that hold pointers (by value or through a pointer).
+    fn arg_shapes(&self, params: &[usize], args: &[usize]) -> R<Vec<Shape>> {
+        let mut v = Vec::new();
+        for (&p, &a) in params.iter().zip(args) {
+            let t = self.u.ty(self.child(p, "type")?)?;
+            v.push(if self.handle(&t) { self.shape_of(a)? } else { Shape::new() });
+        }
+        Ok(v)
+    }
+
     /// Whether `x` is a pointer: a pointer or array named, an address, a pointer moved, a cast to a pointer.
     fn is_pointer(&self, x: usize) -> bool {
         let x = self.bare(x);
@@ -1120,6 +1343,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             }
             "cast_expression" => self.c.child(x, "type").and_then(|t| self.c.child(t, "declarator")).is_some(),
             "conditional_expression" => self.c.child(x, "consequence").is_some_and(|c| self.is_pointer(c)),
+            "field_expression" => self.pointer_field(x),
             _ => false,
         }
     }
@@ -1153,6 +1377,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             }
             "conditional_expression" => self.pointee(self.child(x, "consequence")?),
             "number_literal" => Ok(T::U32),
+            "field_expression" => {
+                let s = self.field_owner(x)?;
+                self.field_pointer(x, &s, self.text(self.child(x, "field")?))?.ok_or_else(|| self.err(x, "a field used as a pointer that is not one"))
+            }
             k => Err(self.err(x, &format!("a pointer computed by a `{k}`"))),
         }
     }
@@ -1182,6 +1410,11 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 if l.is_ok() || self.op(x)? == "-" { l } else { self.base_of(self.child(x, "right")?) }
             }
             "cast_expression" => self.base_of(self.child(x, "value")?),
+            "field_expression" if self.pointer_field(x) => {
+                let a = self.child(x, "argument")?;
+                let f = self.text(self.child(x, "field")?);
+                self.shape_of(a)?.get(f).cloned().ok_or_else(|| self.err(x, "a pointer field whose row is not known (never set)"))
+            }
             "number_literal" if literal_value(self.text(x).trim_end_matches(['u', 'U', 'l', 'L'])) == Some(0) => Ok(Base::Null),
             "conditional_expression" => {
                 let a = self.base_of(self.child(x, "consequence")?)?;
@@ -1453,6 +1686,11 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 out.push('\n');
             }
         }
+        // Each row's compare-and-swap.
+        for r in &self.cas {
+            writeln!(out, "// C's compare-and-swap on `{r}`: WGSL's weak one, again while it fails with the expected value seen.").unwrap();
+            writeln!(out, "fn atomic_cas_{r}(i: u32, e: u32, n: u32) -> u32 {{\n    var r = atomicCompareExchangeWeak(&{r}[i], e, n);\n    while (!r.exchanged && r.old_value == e) {{\n        r = atomicCompareExchangeWeak(&{r}[i], e, n);\n    }}\n    return r.old_value;\n}}\n").unwrap();
+        }
         // The 64-bit operations' functions, each after those it calls.
         for (h, _, text) in HELPERS {
             if self.helpers.contains(h) {
@@ -1479,6 +1717,14 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 continue;
             }
             let t = self.u.ty(self.child(f, "type")?)?;
+            // A pointer field: its index in its row (the row a fact of the value, `Shape`). Such a structure is never
+            // in memory but the function's.
+            if self.c.children_in(f, "declarator").iter().all(|&n| self.kind(n) == "pointer_declarator") {
+                for n in self.c.children_in(f, "declarator") {
+                    writeln!(out, "    {}: u32,", name(self.text(self.child(n, "declarator")?))).unwrap();
+                }
+                continue;
+            }
             // Fields lie where C's do: 32- and 64-bit scalars, and structures of them (aligned as their widest field,
             // in WGSL as in C).
             if !matches!(t, T::U32 | T::I32 | T::F32 | T::Wide { .. } | T::Struct(_)) {
@@ -1486,7 +1732,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             }
             for n in self.c.children_in(f, "declarator") {
                 if self.kind(n) != "field_identifier" {
-                    return Err(self.err(n, "a structure's field that is an array, a pointer or a bit field"));
+                    return Err(self.err(n, "a structure's field that is an array, a bit field, or a pointer beside a value"));
                 }
                 writeln!(out, "    {}: {},", name(self.text(n)), t.wgsl()).unwrap();
             }
@@ -1496,8 +1742,12 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     fn function(&mut self, k: usize, out: &mut String) -> R<()> {
-        self.rows = self.specs[k].bases.iter().flatten().filter_map(|b| if let Base::Global { name, .. } = b { Some(name.clone()) } else { None }).collect();
+        // The rows the copy names directly: its pointers' bases, and its structures' pointer fields'.
+        let fields = self.specs[k].shapes.iter().flat_map(|s| s.values());
+        self.rows = self.specs[k].bases.iter().flatten().chain(fields).filter_map(|b| if let Base::Global { name, .. } = b { Some(name.clone()) } else { None }).collect();
+        let saved = std::mem::take(&mut self.shapes);
         let r = self.function_text(k, out);
+        self.shapes = saved;
         self.rows.clear();
         r
     }
@@ -1513,6 +1763,22 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         for (j, p) in self.params(d)?.into_iter().enumerate() {
             let pn = self.text(self.declarator_name(p)?).to_string();
             let assigned = self.assigned.contains(&p);
+            if !self.specs[k].shapes[j].is_empty() {
+                self.shapes.insert(p, self.specs[k].shapes[j].clone());
+            }
+            // A pointer to a structure holding pointers: the structure, by value (a copy of the function never writes
+            // through it).
+            if let Some(elem) = self.pointer_param(p)?
+                && self.handle(&elem)
+            {
+                if !self.effect_free_through(d, &pn) {
+                    return Err(self.err(p, "a structure holding pointers written through a pointer to it"));
+                }
+                self.note_type(&elem);
+                ps.push(format!("{}: {}", self.local(&pn), elem.wgsl()));
+                self.declare(&pn, Sym::HandlePtr { elem, decl: p });
+                continue;
+            }
             if let (Some(elem), Some(base)) = (self.pointer_param(p)?, self.specs[k].bases[j].clone()) {
                 self.note_type(&elem);
                 let index = match &base {
@@ -1784,6 +2050,12 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let inner = if self.kind(d) == "init_declarator" { self.child(d, "declarator")? } else { d };
             match self.kind(inner) {
                 "identifier" => {
+                    if let Some(v) = self.c.child(d, "value")
+                        && self.handle(&base)
+                    {
+                        let sh = self.shape_of(v)?;
+                        self.shapes.insert(d, sh);
+                    }
                     let value = self.c.child(d, "value").map(|v| self.expr(v)).transpose()?;
                     let keyword = if self.assigned.contains(&d) || value.is_none() { "var" } else { "let" };
                     let line = match value {
@@ -1936,6 +2208,18 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "assignment_expression" => {
                 let op = self.op(e)?;
                 let left = self.bare(self.child(e, "left")?);
+                self.note_shape(left, self.child(e, "right")?)?;
+                if self.pointer_field(left) {
+                    // A pointer field set: its index (its row the value's shape's).
+                    if op != "=" {
+                        return Err(self.err(e, &format!("`{op}` on a pointer field")));
+                    }
+                    let p = self.place(self.child(e, "right")?)?;
+                    let at = p.at.map_or_else(|| "0u".to_string(), |a| convert(&a, &T::U32).s);
+                    let arg = self.child(left, "argument")?;
+                    let owner = self.lvalue(self.bare(arg))?;
+                    return Ok(vec![format!("{}.{} = {at}", owner.s, name(self.text(self.child(left, "field")?)))]);
+                }
                 if let Some(i) = self.moved_pointer(left)? {
                     // A pointer moved: its index.
                     let r = self.child(e, "right")?;
@@ -2222,6 +2506,11 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     /// `at` moved by `k` elements (back, `sub`), as a `u32`.
     fn offset(&mut self, at: Option<E>, k: E, sub: bool) -> R<E> {
         let k = convert(&k, &T::U32);
+        if let Some(a) = &at
+            && literal_value(&k.s) == Some(0)
+        {
+            return Ok(a.clone());
+        }
         match at {
             None if !sub => Ok(k),
             None => self.binary("-", E::new("0u", T::U32, Form::Primary), k),
@@ -2288,6 +2577,16 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 };
                 Ok(Place { base: p.base, elem: to, at })
             }
+            "field_expression" if self.pointer_field(x) => {
+                // A pointer field: its row the value's shape's, its index the field.
+                let base = self.base_of(x)?;
+                let elem = self.pointee(x)?;
+                let arg = self.child(x, "argument")?;
+                let owner = if self.op(x)? == "->" { self.handle_value(arg)? } else { self.expr(arg)? };
+                let f = name(self.text(self.child(x, "field")?));
+                let at = if base == Base::Null { None } else { Some(E::u(format!("{}.{f}", owner.as_operand(Form::Primary, false)))) };
+                Ok(Place { base, elem, at })
+            }
             "conditional_expression" => {
                 let c = self.cond(self.child(x, "condition")?)?;
                 let a = self.place(self.child(x, "consequence")?)?;
@@ -2325,14 +2624,15 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             match w.kind(e) {
                 "identifier" => matches!(w.lookup(w.text(e)), Some(Sym::Ptr { .. } | Sym::Array { .. } | Sym::LocalArray { .. })),
                 "number_literal" | "cast_expression" | "null" => w.base_of(e).is_ok(),
+                "field_expression" => w.pointer_field(e),
                 _ => false,
             }
         };
         match self.kind(x) {
-            "identifier" if pointer(self, x) => Ok(Some(self.base_of(x)? != Base::Null)),
+            "identifier" | "field_expression" if pointer(self, x) => Ok(Some(self.base_of(x)? != Base::Null)),
             "binary_expression" if matches!(self.op(x)?, "==" | "!=") => {
                 let (l, r) = (self.child(x, "left")?, self.child(x, "right")?);
-                let named = |w: &Self, e: usize| w.kind(w.bare(e)) == "identifier";
+                let named = |w: &Self, e: usize| matches!(w.kind(w.bare(e)), "identifier" | "field_expression");
                 if !(pointer(self, l) && pointer(self, r) && (named(self, l) || named(self, r))) {
                     return Ok(None);
                 }
@@ -2377,7 +2677,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 match self.lookup(n) {
                     Some(Sym::Value { ty, .. }) => E::new(self.local(n), ty.clone(), Form::Primary),
                     Some(Sym::Uniform { ty }) => E::new(name(n), ty.clone(), Form::Primary),
-                    Some(Sym::Array { .. } | Sym::LocalArray { .. } | Sym::Ptr { .. }) => return Err(self.err(x, "a pointer used as a value")),
+                    Some(Sym::Array { .. } | Sym::LocalArray { .. } | Sym::Ptr { .. } | Sym::HandlePtr { .. }) => return Err(self.err(x, "a pointer used as a value")),
                     None => return Err(self.err(x, &format!("the unknown name `{n}`"))),
                 }
             }
@@ -2405,11 +2705,19 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 self.element(x, &p)?
             }
             "field_expression" => {
-                let a = if self.op(x)? == "->" {
-                    let p = self.place(self.child(x, "argument")?)?;
+                if self.pointer_field(x) {
+                    // As a condition: whether it is set, which its row decides.
+                    let v = self.pointer_test(x)?.ok_or_else(|| self.err(x, "a pointer field used as a value"))?;
+                    return Ok(E::new(if v { "true" } else { "false" }, T::Bool, Form::Primary));
+                }
+                let arg = self.child(x, "argument")?;
+                let a = if self.op(x)? == "->" && matches!(self.lookup(self.text(self.bare(arg))), Some(Sym::HandlePtr { .. })) {
+                    self.handle_value(arg)?
+                } else if self.op(x)? == "->" {
+                    let p = self.place(arg)?;
                     self.element(x, &p)?
                 } else {
-                    self.expr(self.child(x, "argument")?)?
+                    self.expr(arg)?
                 };
                 let f = self.text(self.child(x, "field")?);
                 if a.ty == T::Vec4U32 && matches!(f, "x" | "y" | "z" | "w") {
@@ -2799,6 +3107,16 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn call(&mut self, x: usize) -> R<E> {
         let f = self.text(self.bare(self.child(x, "function")?));
         let args: Vec<usize> = self.c.named_children(self.child(x, "arguments")?);
+        // C's compare-and-swap, strong: WGSL's is weak (it may fail with the expected value seen), and a function may
+        // not take a pointer to a buffer's atomic, so a function of the row's retries it (`atomic_cas_<row>`).
+        if f == "__wgsl_cas" {
+            let p = self.place(*args.first().ok_or_else(|| self.err(x, "a compare-and-swap without its word"))?)?;
+            let Base::Global { name, .. } = &p.base else { return Err(self.err(x, "a compare-and-swap on what is not a buffer's or a workgroup's word")) };
+            self.cas.insert(name.clone());
+            let at = p.at.as_ref().map_or_else(|| "0u".to_string(), |a| convert(a, &T::U32).s);
+            let (e, n) = (self.expr(args[1])?, self.expr(args[2])?);
+            return Ok(E::new(format!("atomic_cas_{name}({at}, {}, {})", convert(&e, &T::U32).s, convert(&n, &T::U32).s), T::U32, Form::Primary));
+        }
         // An atomic's word: the element itself, by reference.
         if let Some(Builtin::Atomic | Builtin::Store) = builtin(f) {
             let p = self.place(*args.first().ok_or_else(|| self.err(x, "an atomic without its word"))?)?;
@@ -2827,10 +3145,11 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         }
         let mut places = Vec::new();
         for (&a, &p) in args.iter().zip(&params) {
-            places.push(if self.pointer_param(p)?.is_some() { Some(self.place(a)?) } else { None });
+            places.push(if self.pointer_param(p)?.is_some() && !self.handle_param(p)? { Some(self.place(a)?) } else { None });
         }
         let bases: Vec<Option<Base>> = places.iter().map(|p| p.as_ref().map(|p| p.base.clone())).collect();
-        let k = self.spec_of(d, &bases).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
+        let shapes = self.arg_shapes(&params, args)?;
+        let k = self.spec_of(d, &bases, &shapes).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
         let mut out = Vec::new();
         for (j, (&a, &p)) in args.iter().zip(&params).enumerate() {
             match &places[j] {
@@ -2847,6 +3166,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     Base::Private { .. } => return Err(self.err(a, "a function's own array passed to a function")),
                     Base::Null => {}
                 },
+                None if self.handle_param(p)? => out.push(self.handle_value(a)?.s),
                 None => {
                     let t = self.u.ty(self.child(p, "type")?)?;
                     out.push(convert(&self.expr(a)?, &t).s);
@@ -2922,7 +3242,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let v = self.call_named(x, &inner, passed, &picked)?;
             return Ok(convert(&v, &ret));
         }
-        let k = self.spec_of(d, &vec![None; conv.len()]).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
+        let shapes = self.arg_shapes(&params, nodes)?;
+        let k = self.spec_of(d, &vec![None; conv.len()], &shapes).ok_or_else(|| self.err(x, "a call the survey did not see"))?;
         Ok(E::new(format!("{}({})", self.specs[k].wgsl, join(&conv)), ret, Form::Primary))
     }
 }
