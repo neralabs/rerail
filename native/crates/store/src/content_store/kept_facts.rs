@@ -17,7 +17,7 @@ use super::atoms::stored::{clone_file, new_tag, private_dir, sync_dir};
 use super::{StoreError, StoreResult};
 use rerail_blocks::kept::{FactKey, KeptChain, KeptFacts, KeptRead, KeptW, MAX_FILES, Meta, Newest};
 use rerail_blocks::packed::RowsIn;
-use rerail_blocks::relation::{Relation, View};
+use rerail_blocks::relation::{Relation, RelationW as _, View};
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -597,7 +597,9 @@ fn link_staged(t: &Connection, f: &StagedFile) -> StoreResult<()> {
 /// scratch first): a relation's live rows (neither its own dead nor the run's), down its chain for a continuation; or
 /// the rows a picked put reads where they lie (`KeptPicked`).
 enum PutRows<'a> {
-    Rel { rel: &'a Relation, ids: Option<Vec<u32>>, n: usize },
+    /// A relation's rows, `ids` of them where some are dead; `far`, the block its chain's far base lies in
+    /// (`KeptRows::far`), which its rows below its own are read through.
+    Rel { rel: &'a Relation, far: Option<&'a rerail_blocks::block::Block>, ids: Option<Vec<u32>>, n: usize },
     Picked(&'a dyn KeptPicked),
 }
 
@@ -617,10 +619,10 @@ impl RowsIn for PutRows<'_> {
     #[inline]
     fn get(&self, r: usize, c: usize) -> i64 {
         match self {
-            PutRows::Rel { rel, ids, .. } => {
+            PutRows::Rel { rel, far, ids, .. } => {
                 let id = ids.as_ref().map_or(r as u32, |ids| ids[r]);
                 // A continuation (decision 0384 steps 7 and 8) is kept with every row it reads, its base's first.
-                if rel.continues() { rel.get(id, c) } else { rel.rows.get(id, c) }
+                if rel.continues() { rel.get_far(*far, id, c) } else { rel.rows.get(id, c) }
             }
             PutRows::Picked(rows) => rows.get(r, c),
         }
@@ -664,10 +666,10 @@ impl RowsIn for PutRows<'_> {
                     }
                 }
             },
-            PutRows::Rel { rel, ids, .. } => {
+            PutRows::Rel { rel, far, ids, .. } => {
                 let one = |r: usize| {
                     let id = ids.as_ref().map_or(r as u32, |ids| ids[r]);
-                    if rel.continues() { rel.get(id, c) } else { rel.rows.get(id, c) }
+                    if rel.continues() { rel.get_far(*far, id, c) } else { rel.rows.get(id, c) }
                 };
                 match at {
                     At::From(r) => {
@@ -810,8 +812,12 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
     match what {
         KeptWhat::Rows(r) => {
             let rel = r.relation();
+            let far = r.far();
             let total = rel.len_all() as usize;
-            let view = if rel.continues() { View::new(rel.base(), rel) } else { View::full(rel) };
+            // Its base: in its block, or, a far link's (`Relation::far`), in the block its chain reaches (`far`).
+            // SAFETY: a far base's descriptor lies at its offset in that block, which its holder keeps while it lends it.
+            let far_base = rel.far().zip(far).map(|((_, off), b)| unsafe { &*b.ptr::<Relation>(off).cast_const() });
+            let view = if rel.continues() { View::new(rel.base().or(far_base), rel) } else { View::full(rel) };
             let dead = r.dead();
             let live = |id: usize| view.live(id as u32) && dead.get(id / 64).is_none_or(|w| w >> (id % 64) & 1 == 0);
             let levels = r.levels();
@@ -831,11 +837,11 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
                 None => (0..total).all(live),
             };
             if all_live {
-                (PutRows::Rel { rel, ids: None, n: total }, levels.map(Cow::Borrowed))
+                (PutRows::Rel { rel, far, ids: None, n: total }, levels.map(Cow::Borrowed))
             } else {
                 let ids: Vec<u32> = (0..total).filter(|&id| live(id)).map(|id| id as u32).collect();
                 let lv = levels.map(|l| Cow::Owned(ids.iter().map(|&id| l[id as usize]).collect()));
-                (PutRows::Rel { rel, n: ids.len(), ids: Some(ids) }, lv)
+                (PutRows::Rel { rel, far, n: ids.len(), ids: Some(ids) }, lv)
             }
         }
         KeptWhat::Picked(rows) => {
