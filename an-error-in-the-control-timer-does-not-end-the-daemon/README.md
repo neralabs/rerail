@@ -1,6 +1,6 @@
 # A control timer or idle sweep error no longer crashes the daemon
 
-For [pull request #1327](https://github.com/neralabs/rerail/pull/1327), head 93f6d3518c. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1327](https://github.com/neralabs/rerail/pull/1327), head ea3a36a31d. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1327](https://github.com/neralabs/rerail/pull/1327), head 93f
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 814 lines in 14 files: 190 ship, 624 are tests and text | Person approves. `database.ts` is under `src/engine/storage/`, a high-risk path. | Nothing. No CI run at this head yet: not pushed. | 4 |
+| 1,014 lines in 14 files: 265 ship, 749 are tests and text | Person approves. `database.ts` is under `src/engine/storage/`, a high-risk path. | Nothing. No CI run at this head yet: not pushed. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -36,10 +36,10 @@ Found on 27 November 2026 through the built CLI, a real daemon and the built Cla
 
 ## 3. Where to look
 
-1. **Read first**, 8 min: `runtime.ts`: `#pollAuditControls`, `#readControls`, `#controlsUnread`, `controlErrorCause`, `#refusedDatabase`, `#controlsReadAgain`. Can a failed read on a file this build opens stop the daemon?
+1. **Read first**, 8 min: `runtime.ts`: `#pollAuditControls`, `#readControls`, `#controlsUnread`, `#controlsNotApplied`, `#refusedDatabase`, `#controlsReadAgain`. Can a failed read on a file this build opens stop the daemon?
 2. 6 min: `database.ts`, `audit-control.ts`, `daemon-exit.ts`, `daemon.ts`, `engine-service.ts`, `native-session-server.ts`: the refusal, and who hands the stop on.
 
-**Then skim**, 10 min: Eleven runtime cases with fake timers, the refused stop, the native close, the idle sweep and the daemon case.
+**Then skim**, 10 min: Twelve runtime cases with fake timers, the refused stop, the native close, two other-database cases, the idle sweep and the daemon case.
 
 ## 4. Risk against verification
 
@@ -91,7 +91,7 @@ One change, low risk: a mistake writes too many lines or too few, or stops a dae
 
 <details><summary><b>7. How it fits</b></summary>
 
-Nothing has to merge first; it holds `main` 6f2bfc1272, and the files both sides changed hold. Git merges it with #1194, #1260 and #1274; #1194 also edits `startEngineService`. #1295 conflicts at one import; the second to land keeps both.
+Nothing has to merge first; it holds today's `main` 351f610ac8, and the files both sides changed hold. Git merges each shared file with #1194, #1274, #1359 and #1375 alone; #1194 also edits `startEngineService`.
 
 </details>
 
@@ -104,7 +104,7 @@ Nothing has to merge first; it holds `main` 6f2bfc1272, and the files both sides
 
 **Limits that stay**
 
-- A cause is the error's class and SQLite code: two errors of one code with different messages write one line, the first's, until a tick reads again.
+- A cause is the error's class and SQLite code: two errors of one code with different messages write one line, the first's, until a tick reads again, and a floor raised under such a standing error stops no daemon.
 
 </details>
 
@@ -116,6 +116,6 @@ We ask no ruling.
 
 The description on GitHub is the record: "How you tested it" holds the runs over `main`'s source, over 5d119cfec5's and here.
 
-**Sources.** The branch at 81c12699b3 and its diff against `main` 6f2bfc1272, read on 1 December 2026; runs on Linux x64 machines and Windows 11 machines.
+**Sources.** The branch at ea3a36a31d and its diff against `main` 351f610ac8, read on 2 December 2026; runs on Linux x64 machines and Windows 11 machines.
 
 </details>
