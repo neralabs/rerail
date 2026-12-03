@@ -516,7 +516,6 @@ impl Tape {
 }
 
 /// A kernel tape read in place.
-#[derive(Clone, Copy)]
 pub struct View<'t> {
     pub nodes: &'t [[u32; 4]],
     pub words: &'t [u32],
