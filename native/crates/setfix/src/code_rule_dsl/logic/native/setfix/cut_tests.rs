@@ -456,24 +456,30 @@ fn a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_a
         let atoms: Vec<(String, String)> = db.prepare(&format!("SELECT {}, CAST(c0 AS TEXT) FROM {table} ORDER BY 1, 2", text("c0"))).unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         close(&db, "txt").unwrap();
-        (rows, walked, atoms)
+        // Each column's bytes a row, in each block relation its rows lie in.
+        let mut widths = Vec::new();
+        held(&db, table).expect("the head").rows.each_part_rows(|r| widths.push((0..r.ncols as usize).map(|c| r.col(c).width & 0xffff).collect::<Vec<u32>>()));
+        (rows, walked, atoms, widths)
     };
     // The head reads the whole, not the parts: they are only keys of `p`.
     let looked_up = format!("pos {w} v0\ncat v0 v1 v2\npos {p} v1 v2\nhead v0");
-    let (one, _, _) = walk(&looked_up, "one s", true);
-    let (many, walked, _) = walk(&looked_up, "one s", false);
+    let (one, _, _, _) = walk(&looked_up, "one s", true);
+    let (many, walked, _, _) = walk(&looked_up, "one s", false);
     assert!(walked > 0, "the split's parts are only looked up: its scan walks in morsels");
     assert_eq!(one.len(), 13_334, "every third name's parts are a row of p");
     assert_eq!(many, one, "the same rows");
     let interned = format!("pos {w} v0\ncat v0 v1 v2\nhead v1 v2");
-    let (whole, none, whole_atoms) = walk(&interned, "res ss", true);
-    let (made, walked, made_atoms) = walk(&interned, "res ss", false);
+    let (whole, none, whole_atoms, _) = walk(&interned, "res ss", true);
+    let (made, walked, made_atoms, widths) = walk(&interned, "res ss", false);
     assert_eq!(none, 0, "under walks_whole, no morsels");
     assert!(walked > 0, "parts in the head are deferred in each morsel: the walk is in morsels");
     assert_eq!(whole.len(), 40_000 * 2, "each name at its start and at its dot");
     assert_eq!(made, whole, "the same rows");
     assert!(whole_atoms.iter().any(|(t, v)| t != v), "the parts are atoms");
     assert_eq!(made_atoms, whole_atoms, "the same atom for each text: interned in one walk's order");
+    // Texts made are atoms or a morsel's deferred values, all within 32 bits (`bounds::written`): the head's columns
+    // are held 4 bytes a row, the morsels' deferred values in them until settled.
+    assert!(!widths.is_empty() && widths.iter().all(|w| w == &[4, 4]), "the head's texts held 4 bytes a value: {widths:?}");
 }
 
 /// Q36: a profiled walk times each of its steps, and last its head's rows made (`StepClock`), scaled to its

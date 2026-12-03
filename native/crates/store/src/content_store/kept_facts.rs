@@ -765,7 +765,7 @@ fn place_small(w: &mut KeptW) -> StoreResult<()> {
 
 thread_local! {
     /// SPIKE: `reuse_spike`'s narrow-width bytes of the put being recorded.
-    static NARROW: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static NARROW: std::cell::Cell<(usize, usize, usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0, 0, 0)) };
 }
 
 /// SPIKE (`RERAIL_KEPT_REUSE_SPIKE=file`, read once): a put's source as chunk re-use would see it: its kind (a
@@ -794,11 +794,15 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
             }
             // Bytes at the narrowest byte width a 4,096-row block of a column takes: its values as they are, and
             // less the block's least.
-            let (mut plain, mut based) = (0usize, 0usize);
+            // And the bytes its columns hold as they are (each at its width), and at 4 bytes for an 8-byte column
+            // whose values all fit 32 bits (unsigned, or signed), with the count of such columns.
+            let (mut plain, mut based, mut held, mut fit4, mut cols4) = (0usize, 0usize, 0usize, 0usize, 0usize);
             let n = r.len();
             let mut buf = vec![0i64; 4096];
             let width = |span: u64| if span < 1 << 8 { 1 } else if span < 1 << 16 { 2 } else if span < 1 << 32 { 4 } else { 8 };
             for c in 0..r.ncols as usize {
+                let w = r.col(c).width as usize;
+                let (mut cmin, mut cmax) = (i64::MAX, i64::MIN);
                 let mut lo = 0u32;
                 while lo < n {
                     let m = (n - lo).min(4096) as usize;
@@ -807,10 +811,16 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
                     let mag = buf[..m].iter().map(|v| v.unsigned_abs() << 1).max().unwrap_or(0);
                     plain += m * width(mag);
                     based += m * width(b.wrapping_sub(a) as u64);
+                    (cmin, cmax) = (cmin.min(a), cmax.max(b));
                     lo += m as u32;
                 }
+                let fits = (cmin >= 0 && cmax <= i64::from(u32::MAX)) || (cmin >= i64::from(i32::MIN) && cmax <= i64::from(i32::MAX));
+                held += n as usize * w;
+                let narrow = w == 8 && n > 0 && fits;
+                fit4 += n as usize * if narrow { 4 } else { w };
+                cols4 += usize::from(narrow);
             }
-            NARROW.with(|x| x.set((plain, based)));
+            NARROW.with(|x| x.set((plain, based, held, fit4, cols4)));
             (if ids.is_some() { "rel_ids" } else { "rel_whole" }, sealed, bytes, nchunks * r.ncols as usize)
         }
     };
@@ -827,8 +837,8 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
         let hashed = orders.iter().filter(|o| !o.by_values()).count();
         let longest = l.runs().map(|(a, b, _)| b - a).max().unwrap_or(0);
         let first = orders.first().map_or(String::new(), |o| o.value_cols().map(|c| c.to_string()).collect::<Vec<_>>().join(","));
-        let (plain, based) = NARROW.with(std::cell::Cell::take);
-        format!("\t{}\t{}\t{first}\t{hashed}\t{longest}\t{plain}\t{based}", orders.len(), distinct.len())
+        let (plain, based, held, fit4, cols4) = NARROW.with(std::cell::Cell::take);
+        format!("\t{}\t{}\t{first}\t{hashed}\t{longest}\t{plain}\t{based}\t{held}\t{fit4}\t{cols4}", orders.len(), distinct.len())
     });
     Some((path, if mapped { "mapped" } else { kind }, sealed, bytes, chunks, shape))
 }
