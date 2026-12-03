@@ -89,6 +89,37 @@ try:
     reply = h.ask({"op": "remove", "root": checkout, "files": {deleted: named.get(deleted)}}, timeout=30)
     check("a file sent again since the walk stays", (reply or {}).get("paths") == [] and os.path.exists(there(deleted)))
     check("a prune that lists it removes nothing", h.prune(checkout, [kept, deleted]) == [])
+
+    # From GitHub (farm 73): files as they are in the checkout's base commit are written there from that
+    # commit, fetched by the agent; an edited file and an untracked one are left to the usual sends.
+    import subprocess
+    repo = os.path.join(work, "repo")
+    run = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True)
+    os.makedirs(repo)
+    run("init", "-q")
+    names = [f"src/f{i}.rs" for i in range(5)] + ["bin/tool"]
+    for n in names:
+        write(os.path.join(repo, n), f"// {n}\n" * 50)
+    os.chmod(os.path.join(repo, "bin/tool"), 0o755)
+    run("add", ".")
+    run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+    run("update-ref", "refs/remotes/origin/main", "HEAD")
+    write(os.path.join(repo, "src/f0.rs"), "// edited here\n")
+    write(os.path.join(repo, "src/new.rs"), "// untracked\n")
+    mirror.github_url = lambda checkout: repo  # git fetches from a path as from a URL
+    mirror.GIT_MIN_FILES = 1
+    todo = [(os.path.join(repo, n), mirror.stat(os.path.join(repo, n))) for n in names + ["src/new.rs"]]
+    wrote = h.from_git(repo, todo)
+    check("the unchanged files came from the commit", wrote == 5)
+    same = all(open(there(os.path.join(repo, n)), "rb").read() == open(os.path.join(repo, n), "rb").read() for n in names[1:])
+    check("each is this checkout's content", same)
+    check("a program keeps its mode", os.access(there(os.path.join(repo, "bin/tool")), os.X_OK))
+    check("the edited file was not written from the commit", not os.path.exists(there(os.path.join(repo, "src/f0.rs"))))
+    check("the untracked file was not written from the commit", not os.path.exists(there(os.path.join(repo, "src/new.rs"))))
+    h.sent.clear()
+    h.learn([p for p, _ in todo])
+    check("the host reports them as this machine's (no resend)",
+          all(h.sent.get(os.path.join(repo, n)) == list(mirror.stat(os.path.join(repo, n))[:2]) for n in names[1:]))
 finally:
     h.stop()
 

@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 72
+VERSION = 73
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -1318,6 +1318,42 @@ ARRIVAL = ("s=$(echo $SSH_CONNECTION | cut -d' ' -f3); ifconfig | awk -v s=\"$s\
            "'/^[a-z]/ {i=$1; sub(\":$\", \"\", i)} $2==s || index($2, s \"%\")==1 {print i; exit}'")
 
 
+# A link of less than this through ssh (MB/s, the best of the last hour) is slow: this Mac's compiles stay
+# off it (each sends its crate's sources and the `.rmeta`s it reads, and waits on the round trip), a
+# test command goes there after the hosts on fast links, and a checkout new to the host comes from
+# GitHub there (mirror.py, `from_git`), not over the link.
+FAST_MBPS = 20
+
+
+def link_path(name):
+    """How ssh reached `name` last (`connect`'s record): {"path": "bridge" | "lan" | "tailnet" | "via HOST"
+    | "direct", "address", "interface", "at"}; {} for a host whose ssh entry does not use `connect`."""
+    return read_json(state("paths", name), {})
+
+
+def link_mbps(h):
+    """The health record `h`'s throughput (the best of the last hour's, MB/s through ssh): 0 when the
+    probe could not measure it in its 10 s, None when not measured."""
+    return h.get("mbps_best") if h.get("mbps_best") is not None else h.get("mbps")
+
+
+def slow_link(h):
+    """Whether the health record `h` says its link is slow (under FAST_MBPS); unknown is not slow."""
+    mbps = link_mbps(h)
+    return mbps is not None and mbps < FAST_MBPS
+
+
+def link_text(h):
+    """The way to a host and its speed, for `status` and test-remote: "over the tailnet, 10.9 MB/s: a slow link"."""
+    path = (h.get("path") or {}).get("path")
+    way = {"bridge": "over the Thunderbolt bridge", "lan": "over the LAN" + (f" ({h['path'].get('interface')})" if (h.get("path") or {}).get("interface") else ""),
+           "tailnet": "over the tailnet", "direct": "direct"}.get(path, f"through {path[4:]}" if path and path.startswith("via ") else None)
+    mbps = link_mbps(h)
+    speed = None if mbps is None else f"{mbps} MB/s" if mbps else "under 1 MB/s (not measurable in 10 s)"
+    out = ", ".join(x for x in (way, speed) if x)
+    return out + (": a slow link" if slow_link(h) else "")
+
+
 def link_of(host):
     """The interface of `host` its farm traffic must arrive on (`link`; `link_match`, with a leading
     `%`, in older configurations), or None: any."""
@@ -1409,6 +1445,11 @@ def probe(host, cfg, fell_back=False, recovered=False):
         h["why"] = "its answer could not be read"
         return h
     arrival = h["arrival"] = lines[3].strip()
+    # The way ssh took (`connect`: the bridge, the LAN, the tailnet, through another host): another way
+    # than the last probe's is another link, whose throughput is measured now, not taken from the last hour.
+    h["path"] = link_path(name)
+    if h["path"].get("path") != (previous.get("path") or {}).get("path"):
+        h["mbps"], h["mbps_at"], h["mbps_seen"] = None, 0, []
     try:
         h["load"] = float(lines[4].strip("{} ").split()[0])
     except (ValueError, IndexError):
@@ -1459,14 +1500,22 @@ def probe(host, cfg, fell_back=False, recovered=False):
     # their own link cannot be had; the host is used as any remote one, its throughput ordering it.
     if tunnel(arrival):
         link = None
-    if link and arrival != link and not recovered and recover(host, arrival):
-        return probe(host, cfg, fell_back=fell_back, recovered=True)
+    # Off its link (its fast one is down, or not reached first): back onto it when it answers there, tried
+    # each OFF_LINK_SECONDS, not at every probe (each try costs seconds when the link is down).
+    h["recover_tried"] = previous.get("recover_tried", 0)
+    if link and arrival != link and not recovered and time.time() - h["recover_tried"] > OFF_LINK_SECONDS:
+        h["recover_tried"] = time.time()
+        if recover(host, arrival):
+            return probe(host, cfg, fell_back=fell_back, recovered=True)
     h["route"] = route(name)
+    # Still off it: usable over the way it answers (farm 73; until then it was refused, and a host
+    # whose cable was out sat unused while it answered at 40 MB/s). Its throughput orders it, and a
+    # slow link keeps this Mac's compiles off it (`slow_link`).
+    if link and arrival != link:
+        h["off_link"] = f"off its link: reached over its {arrival or '?'}, not {link}"
     if fleet_jobs:
         h["why"] = (f"running {fleet_jobs} fleet job{'s' * (fleet_jobs > 1)}: the farm and the fleet are equals there, "
                     "and the farm starts nothing more until they end")
-    elif link and arrival != link:
-        h["why"] = f"not on its link: reached over its {arrival or '?'}, not {link}"
     elif h["free_gb"] < cfg["floor_free_gb"]:
         h["why"] = f"{h['free_gb']} GB free, under {cfg['floor_free_gb']}: {short_of_disk(host, h, cfg)}"
     # The round trip and throughput are never a refusal, only an order (test-remote puts the
@@ -1598,9 +1647,7 @@ def health(host, fresh=False):
         return h or {"ok": False, "why": "not probed yet"}
     try:
         h = probe(host, config())
-        if not h["ok"] and h["why"].startswith("not on its link"):
-            h["down_until"] = now + OFF_LINK_SECONDS
-        elif not h["ok"] and ("Local Network privacy" in h["why"] or h.get("fleet_jobs")):
+        if not h["ok"] and ("Local Network privacy" in h["why"] or h.get("fleet_jobs")):
             # (or the fleet's jobs: asked again each minute, the moment they may have ended)
             # Not the host: it is back the moment the permission is given, so no growing back-off.
             h["down_until"] = now + DOWN_SECONDS[0]
@@ -2178,6 +2225,10 @@ def remote_slot(args=(), rustc=""):
     tiers = [[], []]
     for h in hosts():
         if not h.get("enabled", True) or (only and h["name"] != only):
+            continue
+        # Not over a slow link (farm 73): from elsewhere (the tailnet, through another host) a compile
+        # there costs more than it saves. The health record as it is: no probe here.
+        if not only and slow_link(read_json(state("health", h["name"]), {})):
             continue
         if host_os(h) == "macos":
             tiers[0].append((h, capacity(h)))

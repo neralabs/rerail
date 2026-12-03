@@ -55,7 +55,8 @@ instead, and only that run's output is shown.
 | `gpu-guard` | a Mac host's GPU watchdog: kills the farm's GPU users when the GPU or WindowServer stalls ("The GPU watchdog") |
 | `cargo-linux` | cargo for the Linux hosts' target, from this Mac ("Building for the Linux hosts here") |
 | `linux-sysroot` | copies a Linux host's headers and libraries for `cargo-linux` |
-| `test-mirror` | a test of the mirror against an agent run here: a file the checkout deleted goes from the host's copy |
+| `connect` | ssh's `ProxyCommand` for a host: the Thunderbolt bridge, the LAN, the tailnet, or through another host, whichever works from where this Mac is ("Changing places") |
+| `test-mirror` | a test of the mirror against an agent run here: a file the checkout deleted goes from the host's copy; files as they are in the checkout's commit come from GitHub |
 | `test-mac-compiles HOST` | a test of this Mac's compiles on HOST: a small crate's library compiles (proc-macros, `OUT_DIR`, bundled C) go there through the farm, and each output must be this Mac's bytes |
 | `status` | what the farm can use now: each host probed, and why one is not usable; each host's compile benchmark |
 | `features` | each host's CPU: its model, vector units and lengths, every feature by one set of names; which hosts have given features ("CPU features") |
@@ -674,15 +675,13 @@ copies cleaned. Nothing waits on one for long, and anything a host cannot do run
   that works, for its addresses on `link`, tries each (3 s), and the first that arrives there
   becomes the host's route: every later ssh goes to that address, the shared connections made
   the other way are closed, and each route has its own. While no address works (the link is
-  down) the host is not used, and is tried again every 60 s, not backed off. A route that stops
-  answering is dropped, and the host is reached by name, then recovered again.
-- **Away from home: over the tailnet.** When this Mac travels, a host on the home network can still be
-  reached through a tunnel (Tailscale): the host's ssh entry falls back to its tailnet address when neither
-  its fast link nor its network answers (a `ProxyCommand` in `~/.ssh/config`, outside the tree). A probe
-  that arrives on a tunnel's interface (`utun*` on macOS, `tailscale0` on Linux) waives the host's `link`
-  (farm 72): the link cannot be had from elsewhere, so the host is used as any remote one, and its measured
-  throughput puts it after the hosts on fast links. No recovery is tried over a tunnel. Back home, ssh
-  takes the fast link again, and the probe holds the host to it as before.
+  down) the host is still used, over the way it answers (farm 73: until then it was refused, and a
+  host whose Thunderbolt cable was out sat unused all morning while it answered at 40 MB/s), its
+  throughput ordering it; `status` says `off its link`. Recovery is tried again every 60 s. A route
+  that stops answering is dropped, and the host is reached by name, then recovered again.
+- **Away from home: over the tailnet.** A probe that arrives on a tunnel's interface (`utun*` on
+  macOS, `tailscale0` on Linux) waives the host's `link` (farm 72): the link cannot be had from
+  elsewhere. No recovery is tried over a tunnel ("Changing places: how a host is reached").
 - **Cache and back-off.** A healthy record holds 30 s, shared by every worktree (one caller probes,
   the others read). A host is down only when two connections in a row fail, the second with
   10 s to connect and 20 s to answer: one lost or slow probe (this Mac at a load of 90 can take
@@ -752,6 +751,42 @@ on a Mac). The load average is shown but means little on a Mac: it counts thread
 and macOS's background work, and an M3 about a third idle showed a load 31 over its cores. Until
 farm 33 `status` printed "cores to spare" (cores less the load average), and an agent read a
 negative figure as a full machine and waited 9 minutes before giving up on a run (2026-11-18).
+
+## Changing places: how a host is reached
+
+This Mac travels; the hosts stay where they are (some at home, some at the office, some in a cloud).
+Each command takes the fastest way to a host that works from where this Mac is, and a host stays
+usable over a slow way rather than drop out, while the farm keeps what is costly off it.
+
+- **The way: `connect`.** A host's entry in `~/.ssh/config` (outside the tree: the addresses are
+  there, as arguments) runs the farm's `connect` as its `ProxyCommand`:
+  `connect %n %h %p [--bridge IF] [--tailnet ADDR] [--via HOST,...]`. It tries the Thunderbolt bridge
+  (the host's link-local address on IF, by mDNS), then the LAN (`%h`, only when it is on one of this
+  Mac's own networks: a home address from elsewhere may be another machine), then the tailnet address
+  (Tailscale), then through another host on the host's network (`ssh -W`, for a machine without a
+  tailnet of its own: the first `--via` host the farm last found usable). The way taken is kept in the
+  farm's state (`paths/HOST`), and `status` shows it: `link: over the LAN (en0), 41 MB/s`.
+- **A new way is a new link.** When a probe finds a host reached another way than before, its
+  throughput is measured again, not taken from the last hour's best (that was another link's).
+- **Slow links.** A link under `FAST_MBPS` (20 MB/s through ssh, the best of the last hour; 0 is one
+  the probe could not measure in 10 s) is slow:
+  - this Mac's compiles stay off it (each sends its sources and `.rmeta`s, and waits on the round trip);
+  - a test command goes there after the hosts on fast links (`test-remote`, `live-test-remote`);
+  - a checkout new to it (or one whose copy was cleaned) comes from GitHub, not over the link: when what
+    a job still has to send would take over 15 s at the link's speed, the host fetches the commit the
+    checkout is based on (its merge-base with its upstream, which is on GitHub; anonymous HTTPS) into
+    the farm's store there (`git.noindex`, one shallow fetch a commit, started again past 40), and writes
+    each file that is as it is in that commit from there, tagged as the mirror's own. Only the rest goes
+    over the link: the checkout's edits, unpushed commits and untracked files. Measured 2026-12-03 from
+    the office: the 222 MB of a checkout new to a home Mac over a relayed tailnet path took 169 s over
+    the link, and 14 s this way;
+  - `test-remote` and `live-test-remote` say so when they pick one, and `test-remote` names a `--tree`
+    that would take over 30 s to go over it.
+- **Through another host,** the mirror's stream stays on ssh: the host would connect back to the host it
+  came through, not here.
+- **For agents.** Before sending anything large to a host yourself (`--tree`, rsync, scp), read its
+  link in `status`. On a slow link, have the host get what is on GitHub itself (a command run there can
+  `git fetch`), or pick a host on a fast link.
 
 ## The GPU watchdog
 
