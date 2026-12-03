@@ -773,7 +773,7 @@ async function bothWays(folder: string, checkouts: readonly string[]): Promise<{
 }
 
 describe("a walk's take on the session's lane", () => {
-  it("is audited one worktree at a time, so a tool call of the session waits for one worktree's audit, not the walk's", async () => {
+  it("is audited one worktree at a time, and a command of the session begins while one worktree's audit is held", async () => {
     const { main, checkouts, worktrees } = await repository();
     const first = await session(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }));
     const order: string[] = [];

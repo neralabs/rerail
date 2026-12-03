@@ -3,11 +3,10 @@
  * one bounded child process, the macOS Seatbelt sandbox and its access-only credential imports, each harness's print-mode
  * command line, and the Rerail ledger and `dist/` checks. Nothing here runs on import.
  */
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import type { RerailHost } from "../../src/engine/index.js";
 import { removeAccessOnlyAuth } from "./host-auth.js";
 
@@ -426,10 +425,10 @@ const CODEX_METADATA_MODEL = "gpt-5.2";
 
 /** Codex's model catalog, with `deployment` described as {@link CODEX_METADATA_MODEL} when the catalog does not list it. */
 async function codexCatalog(codexHome: string, deployment: string): Promise<string> {
-  const env = { ...process.env, CODEX_HOME: codexHome };
-  const { stdout } = await promisify(execFile)(hostCli("codex"), ["debug", "models"], { env, maxBuffer: 64 * 1024 * 1024 });
-  const catalog = JSON.parse(stdout) as { models: Array<Record<string, unknown>> };
-  if (catalog.models.some(model => model.slug === deployment)) return stdout;
+  const listed = await run(hostCli("codex"), ["debug", "models"], { env: { ...process.env, CODEX_HOME: codexHome }, timeout: 60_000 });
+  if (listed.exitCode !== 0) throw new Error(`FAILED prerequisite: \`codex debug models\` exited ${listed.exitCode}: ${bounded(listed.stderr)}`);
+  const catalog = JSON.parse(listed.stdout) as { models: Array<Record<string, unknown>> };
+  if (catalog.models.some(model => model.slug === deployment)) return listed.stdout;
   const metadata = catalog.models.find(model => model.slug === CODEX_METADATA_MODEL);
   if (metadata === undefined) throw new Error(`FAILED prerequisite: Codex's model catalog lists no ${CODEX_METADATA_MODEL} to describe the deployment ${deployment}`);
   catalog.models.push({ ...metadata, slug: deployment, display_name: deployment, supports_search_tool: false });
