@@ -1,0 +1,1 @@
+A power cut or system crash just after Rerail rewrites a session record, such as a session's held steers, no longer leaves that record empty or cut short: Rerail flushes it to the disk first, as it already does for its other files.
