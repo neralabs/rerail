@@ -11988,6 +11988,21 @@ impl StepClock {
         }
         std::mem::replace(&mut self.at, at)
     }
+    /// A class run's own clock charged to its steps: each place `k`'s ticks and switches (`ticks(k)`) to its step
+    /// (`places[k]`), taken from the place the walk was in while it ran (its ticks to now charged to it first).
+    fn charge(&mut self, places: &[usize], ticks: impl Fn(usize) -> (u64, u64)) {
+        let was = self.at;
+        let _ = self.to(was);
+        let mut all = 0u64;
+        for (k, &s) in places.iter().enumerate() {
+            let (t, n) = ticks(k);
+            let s = s.min(self.ticks.len() - 1);
+            self.ticks[s] += t;
+            self.switches[s] += n;
+            all += t;
+        }
+        self.ticks[was] = self.ticks[was].saturating_sub(all);
+    }
     /// Place `k`'s own ticks: its charge less the switches' cost charged to it (none below nothing).
     fn own(&self, k: usize) -> f64 {
         (self.ticks[k] as f64 - self.switches[k] as f64 * self.cost).max(0.0)
@@ -12685,10 +12700,10 @@ fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize]
         .then(|| j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits(p, true, false, false)))
         .flatten();
     let screen = plan.map(|_| class_site::screen_of(j, store, true)).filter(|s| s.1);
-    let (Some(plan), Some((screen, _))) = (plan, screen) else {
-        // A binding at a time (the walk's, or a class's where its plan is checked or not taken).
+    // A binding at a time (the walk's, or a class's where its plan is checked or not taken, or it is unfit).
+    let walk = |syms: &mut Interner, rows: &mut Vector<i64>, spans: &mut Vec<(u32, u32)>| -> Result<u64> {
         let mut i = 0usize;
-        let got = run_join_each_row(j, store, syms, ys, &mut |out: &mut Vector<i64>, v: &mut [i64]| {
+        run_join_each_row(j, store, syms, ys, &mut |out: &mut Vector<i64>, v: &mut [i64]| {
             if i > 0 {
                 let at = (rows.len() / w.max(1)) as u32;
                 rows.extend_from_slice(out);
@@ -12700,18 +12715,22 @@ fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize]
             v.copy_from_slice(&vals[i * ny..(i + 1) * ny]);
             i += 1;
             true
-        })?;
-        return Ok(got);
+        })
+    };
+    let (Some(plan), Some((screen, _))) = (plan, screen) else {
+        return walk(syms, rows, spans);
     };
     // The class's rows, each with its binding's values after the head's (`Drive::Batch`).
     let mut made: Vector<i64> = Vector::new();
     walk_entry("batch");
     let (c0, runs0) = (thread_cpu(), j.class_runs.get());
-    let got = class_site::run(plan, class_site::Args { j, head: 0, store, fresh: &mut [], preset: &[], collect: Some(&mut made), paired: None, syms, screen: screen.as_ref() }, None, None, class_site::Drive::Batch(ys, vals, n as u64))
-        .map(|n| n.expect("a collecting class has no sum (`class_site::fits`)"));
+    let got = class_site::run(plan, class_site::Args { j, head: 0, store, fresh: &mut [], preset: &[], collect: Some(&mut made), paired: None, syms, screen: screen.as_ref() }, None, None, class_site::Drive::Batch(ys, vals, n as u64));
     let by = usize::from(j.class_runs.get() != runs0);
     run_counts().join_ns[by].fetch_add(((thread_cpu() - c0) * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
-    let got = got?;
+    // `None`: a collecting class has no sum (`class_site::fits`), so its run was unfit; the walk runs it.
+    let Some(got) = got? else {
+        return walk(syms, rows, spans);
+    };
     // Each binding's number by its values (the first of equal ones), then its rows counted and placed in binding
     // order, each in the order made.
     use std::hash::BuildHasher as _;

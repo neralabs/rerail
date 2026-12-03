@@ -7,15 +7,30 @@ use rerail_join_site::*;
 
 /// An emit's form: the sink its rows go to (`Out<'o>`, `Sink::take`), a site's `Emit<InOrder>` or `Emit<Collect>`.
 /// A class's chain is compiled for each form its runs take, picked once a run, outside its parts.
-pub trait EmitForm: 'static {
+pub trait EmitForm: sealed::Sealed + 'static {
     type Out<'o>: Sink;
 }
 
-/// The program's form: its rows into an `Out`.
+/// The emit forms' seal: this crate's alone, each into a sink of `join_site`'s (plain data its maker reads after the
+/// run); no maker's sink is called from a class.
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::ToOut {}
+    impl Sealed for super::Collecting {}
+}
+
+/// Its rows into an `Out` (the head's rows, column by column), which its maker takes after the run.
 pub struct ToOut;
 
 impl EmitForm for ToOut {
     type Out<'o> = Out;
+}
+
+/// Its rows collected (`Collect`): a lab replay's, a check's.
+pub struct Collecting;
+
+impl EmitForm for Collecting {
+    type Out<'o> = Collect;
 }
 
 /// A class's rows: its live rows' slots `slots`, in order, taken by its form's sink (`EmitForm::Out`).

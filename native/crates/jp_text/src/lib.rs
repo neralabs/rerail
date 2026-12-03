@@ -444,7 +444,7 @@ pub struct MadeTextSetup {
     pub to: usize,
     /// Found among the atoms (decision 0666, the program's `ROW_FIND`): its value the atom the text is, found in the
     /// atoms' directory by the store's hash of it (this function), and no row where no atom is.
-    pub found: Option<fn(&[u8]) -> u64>,
+    pub found: bool,
     /// Found, `NO_ATOM` where no atom is, not no row (a negated atom's key, which no relation holds).
     pub or_none: bool,
     pub unheld: core::cell::Cell<u64>,
@@ -453,7 +453,7 @@ pub struct MadeTextSetup {
 
 impl MadeTextSetup {
     pub fn new(atoms: *const u8, book: Texts, x: Opnd, make: Make, to: usize) -> Self {
-        MadeTextSetup { atoms, book, x, make, to, found: None, or_none: false, unheld: Default::default(), buf: Default::default() }
+        MadeTextSetup { atoms, book, x, make, to, found: false, or_none: false, unheld: Default::default(), buf: Default::default() }
     }
 
     /// Found (`found`), `NO_ATOM` where no atom is.
@@ -462,9 +462,9 @@ impl MadeTextSetup {
         self
     }
 
-    /// Its value the atom its text is, found by the store's hash `hash` (`found`), no row where none is.
-    pub fn found(mut self, hash: fn(&[u8]) -> u64) -> Self {
-        self.found = Some(hash);
+    /// Its value the atom its text is, found by the atoms' hash (`atoms::text_hash`), no row where none is.
+    pub fn found(mut self) -> Self {
+        self.found = true;
         self
     }
 
@@ -591,9 +591,9 @@ impl<const S: usize> Step<S> for MadeText {
             if !held && !ids {
                 s.unheld.set(s.unheld.get() + 1);
             }
-            if let Some(hash) = s.found {
+            if s.found {
                 // SAFETY: the run's atoms' directory, its blocks mapped while the class runs.
-                match unsafe { rerail_blocks::atoms::find_through(s.atoms, &buf, hash(&buf)) } {
+                match unsafe { rerail_blocks::atoms::find_through(s.atoms, &buf, rerail_blocks::atoms::text_hash(&buf)) } {
                     Some(a) => c.cols[s.to][r] = i64::from(a),
                     None if s.or_none => c.cols[s.to][r] = NO_ATOM,
                     None => c.live[r / 64] &= !(1 << (r % 64)),
@@ -641,47 +641,6 @@ impl<const S: usize> Step<S> for TextCmp {
             } else {
                 x.cmp(&y) as i64
             };
-        }
-        next.take(c);
-    }
-}
-
-/// Each live row kept where the verdict of `test` on its X is `want` (`row_text`'s op 3, a text test of a symbol, a
-/// cat or a made text; op 5, `verdict`: a symbol's). A symbol no run holds is counted `unheld`, its verdict false, a
-/// test's row no row; a verdict's value past a symbol's is no symbol, its verdict false, unflagged.
-pub struct TextTest;
-pub struct TextTestSetup {
-    pub atoms: *const u8,
-    pub book: Texts,
-    /// The test of a text's bytes (its site's automaton).
-    pub test: Box<dyn Fn(&[u8]) -> bool>,
-    pub x: Opnd,
-    pub want: bool,
-    pub verdict: bool,
-    pub unheld: core::cell::Cell<u64>,
-}
-
-impl<const S: usize> Step<S> for TextTest {
-    type Setup<'a> = TextTestSetup;
-    fn run<N: Rest<S>>(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let mut x = Vec::new();
-        for &r in &at[..n] {
-            let r = r as usize;
-            x.clear();
-            // An unheld symbol is not walked: a verdict of it is false, a test's row is no row.
-            let is = match s.x {
-                Opnd::Sym(v) if s.verdict && !(0..=u32::MAX as i64).contains(&val(v, c, r)) => Some(false),
-                o if !opnd_bytes(s.atoms, &s.book, o, c, r, &mut x) => {
-                    s.unheld.set(s.unheld.get() + 1);
-                    s.verdict.then_some(false)
-                }
-                _ => Some((s.test)(&x)),
-            };
-            if is != Some(s.want) {
-                c.live[r / 64] &= !(1 << (r % 64));
-            }
         }
         next.take(c);
     }
@@ -748,194 +707,5 @@ impl<const S: usize> Step<S> for TextOp {
             }
         }
         next.take(c);
-    }
-}
-
-/// A function of a row's values its site computes (setfix's: the walk's `strings::functions::eval`, as its
-/// `Step::Func` calls it, or its text test), each row's values those of `reads`. Its value a number, or a text made:
-/// its place in the book, or (`found`) the atom it is, no row where none is; bound, compared with a slot, or a test's
-/// (`FuncInto`). No value: no row. Rows of the same values as the row before share its value.
-pub struct Func;
-
-/// Where a function's value goes: bound into a slot, compared with one (the row kept where equal), or none (a test:
-/// the row kept where it has a value).
-#[derive(Clone, Copy, Debug)]
-pub enum FuncInto {
-    Bind(usize),
-    Eq(usize),
-    Keep,
-}
-
-/// A function's value for a row (`FuncSetup`'s site's call).
-pub enum FuncOut {
-    Num(i64),
-    /// A text, its bytes in the call's buffer.
-    Text,
-    None,
-}
-
-/// The site's call of a function: a row's values of its `reads`, and a buffer for a text it makes.
-pub type FuncCall<'a> = Box<dyn Fn(&[i64], &mut Vec<u8>) -> FuncOut + 'a>;
-
-/// The site's read ahead of a chunk's rows' first values (`FuncSetup::ahead`).
-pub type FuncAhead<'a> = Box<dyn Fn(&[i64]) + 'a>;
-
-pub struct FuncSetup<'a> {
-    reads: Vec<Val>,
-    into: FuncInto,
-    book: Texts,
-    found: Option<(*const u8, fn(&[u8]) -> u64)>,
-    call: FuncCall<'a>,
-    /// The site's read of a chunk's first values ahead of its rows' calls (setfix's `node_reads_ahead`: `@node_path`
-    /// made for the chunk's nodes at once, as the walk's `reads_ahead` makes them for a batch's), where it has one.
-    ahead: Option<FuncAhead<'a>>,
-    /// The last row's values and its value (none before the first row).
-    last: core::cell::RefCell<(Vec<i64>, Option<Option<i64>>)>,
-}
-
-impl<'a> FuncSetup<'a> {
-    /// A function of `reads` by the site's `call`, its value `into`, a text made into `book`.
-    pub fn new(reads: Vec<Val>, call: FuncCall<'a>, into: FuncInto, book: Texts) -> Self {
-        FuncSetup { reads, into, book, found: None, call, last: Default::default(), ahead: None }
-    }
-
-    /// Its site told each chunk's live rows' values of its first read before they are called (`ahead`), where the
-    /// chunk has two or more: a read its source makes together (setfix's `Source::node_reads_ahead`, `@node_path`'s
-    /// paths), as the walk's fused call tells it.
-    pub fn ahead(mut self, ahead: FuncAhead<'a>) -> Self {
-        self.ahead = Some(ahead);
-        self
-    }
-
-    /// Its text the atom it is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where none is.
-    pub fn found(mut self, atoms: *const u8, hash: fn(&[u8]) -> u64) -> Self {
-        self.found = Some((atoms, hash));
-        self
-    }
-
-    /// The value of a row of values `vals`.
-    fn value(&self, vals: &[i64], buf: &mut Vec<u8>) -> Option<i64> {
-        buf.clear();
-        match (self.call)(vals, buf) {
-            FuncOut::Num(n) => Some(n),
-            FuncOut::None => None,
-            FuncOut::Text => match self.found {
-                // SAFETY: the run's atoms' directory, its blocks mapped while the class runs (`found`'s caller's).
-                Some((atoms, hash)) => unsafe { rerail_blocks::atoms::find_through(atoms, buf, hash(buf)) }.map(i64::from),
-                None => Some(self.book.borrow_mut().made(buf)),
-            },
-        }
-    }
-}
-
-impl<const S: usize> Step<S> for Func {
-    type Setup<'a> = FuncSetup<'a>;
-    fn run<N: Rest<S>>(s: &FuncSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let mut buf = Vec::new();
-        let mut vals = Vec::with_capacity(s.reads.len());
-        if let (Some(ahead), Some(&first)) = (&s.ahead, s.reads.first())
-            && n >= 2
-        {
-            let firsts: Vec<i64> = at[..n].iter().map(|&r| val(first, c, r as usize)).collect();
-            ahead(&firsts);
-        }
-        let last = &mut *s.last.borrow_mut();
-        for &r in &at[..n] {
-            let r = r as usize;
-            vals.clear();
-            vals.extend(s.reads.iter().map(|&v| val(v, c, r)));
-            let v = match &last.1 {
-                Some(v) if last.0 == vals => *v,
-                _ => {
-                    let v = s.value(&vals, &mut buf);
-                    last.0.clone_from(&vals);
-                    last.1 = Some(v);
-                    v
-                }
-            };
-            match (v, s.into) {
-                (Some(v), FuncInto::Bind(to)) => c.cols[to][r] = v,
-                (Some(v), FuncInto::Eq(to)) if c.cols[to][r] == v => {}
-                (Some(_), FuncInto::Keep) => {}
-                _ => c.live[r / 64] &= !(1 << (r % 64)),
-            }
-        }
-        next.take(c);
-    }
-}
-
-/// A split of each live row's text into two parts (setfix's `Step::Split`: the texts whose dotted cat is it), as its
-/// site splits it (`SplitCall`): each split a row out, its row's slots `carry` and the parts it binds (`binds`, each
-/// `(part, slot)`, part 0 the first), given on a full chunk at a time. The values its site reads of a row are those of
-/// `reads` (the whole, and the texts the parts it does not bind are tested against). Rows of the same values as the
-/// row before share its splits.
-pub struct Split;
-
-/// The site's split of a row's values (`SplitSetup::reads`'), each split's parts' values pushed.
-pub type SplitCall<'a> = Box<dyn Fn(&[i64; 3], &mut Vec<[i64; 2]>) + 'a>;
-
-pub struct SplitSetup<'a, const S: usize> {
-    reads: [Val; 3],
-    binds: Vec<(usize, usize)>,
-    pub carry: Vec<usize>,
-    call: SplitCall<'a>,
-    prog: rerail_jp_rowprog::RowProg,
-    /// A chunk's splits, each its parts' values, and each its row's place and its split's place (`give`'s pairs).
-    flat: core::cell::RefCell<Vec<[i64; 2]>>,
-    pairs: core::cell::RefCell<Vec<(u16, u32)>>,
-    /// Its rows not yet given on.
-    out: core::cell::RefCell<Box<Chunk<S>>>,
-}
-
-impl<'a, const S: usize> SplitSetup<'a, S> {
-    /// A split of the values `reads` by `call`, its parts bound by `binds`, a row's slots `carry` carried.
-    pub fn new(reads: [Val; 3], binds: Vec<(usize, usize)>, carry: Vec<usize>, call: SplitCall<'a>) -> Self {
-        let mut out = Chunk::<S>::boxed();
-        out.n = 0;
-        SplitSetup { reads, binds, carry, call, prog: Default::default(), flat: Default::default(), pairs: Default::default(), out: core::cell::RefCell::new(out) }
-    }
-}
-
-impl<const S: usize> Step<S> for Split {
-    type Setup<'a> = SplitSetup<'a, S>;
-    fn run<N: Rest<S>>(s: &SplitSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let mut flat = s.flat.borrow_mut();
-        let mut pairs = s.pairs.borrow_mut();
-        flat.clear();
-        pairs.clear();
-        // The splits of the row before (its values, and its splits' places in `flat`).
-        let mut last: Option<([i64; 3], usize, usize)> = None;
-        for &r in &at[..n] {
-            let ri = r as usize;
-            let vals = [val(s.reads[0], c, ri), val(s.reads[1], c, ri), val(s.reads[2], c, ri)];
-            let (from, to) = match last {
-                Some((v, from, to)) if v == vals => (from, to),
-                _ => {
-                    let from = flat.len();
-                    (s.call)(&vals, &mut flat);
-                    last = Some((vals, from, flat.len()));
-                    (from, flat.len())
-                }
-            };
-            pairs.extend((from..to).map(|p| (r, p as u32)));
-        }
-        let mut out = s.out.borrow_mut();
-        let x = rerail_join_site::Flat { t: flat.as_flattened(), w: 2 };
-        rerail_join_site::give(&s.carry, Some(&s.binds), &s.prog, &x, c, &pairs, &mut out, next);
-    }
-
-    fn end<N: Rest<S>>(s: &SplitSetup<'_, S>, next: &mut N) {
-        let mut held = s.out.borrow_mut();
-        let o: &mut Chunk<S> = &mut held;
-        if o.n > 0 {
-            let n = o.n;
-            o.set_all_live(n);
-            next.take(o);
-            o.n = 0;
-        }
     }
 }

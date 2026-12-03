@@ -1,8 +1,9 @@
-//! Setfix's site for join classes (the design "Drop-in Join Classes", step 2): a join rule whose shape has a class
-//! runs that class over setfix's own data in place of its walk (`run_join_in_each_unframed`). Its rows are read
-//! where the store holds them: a relation's segments, a delta's `lo..hi`, its dead rows skipped. Its probes go
-//! through the relation's own orders (`Index::find_at`, each run searched from where the last key ended). Its head
-//! rows are offered to the head's fresh rows as the walk's `emit_head` offers them, under the same width cap.
+//! Setfix's side of join classes (the design "Join Class Crates"): a join rule whose chain of parts has a class runs
+//! that class in place of its walk (`run_join_in_each_unframed`). Setfix only fills each part's form's plain data
+//! (`join_site`: `Segs`, `OneRunRows`, `KeyLedRead`, ...) with views of what it holds, read in place, nothing copied;
+//! no class code calls back into setfix (its traits are sealed to `join_site`'s types). A part whose data no form
+//! reads yet is unfit: the rule walks, counted (`class::UNFIT`). The head's rows the class collected are offered to
+//! the head's fresh rows after its run, as the walk's `emit_head` offers them, under the same width cap.
 //!
 //! The class is chosen once a rule (`JoinRule::class`), from its steps: a rule of another shape walks.
 
@@ -10,623 +11,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::text::{Book, FuncCall, FuncInto, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, SplitSetup, TextIsSetup, TextOpSetup, Texts};
-use rerail_join_classes::view::{NodeBytes, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
-use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
+use rerail_join_classes::parts::{AggKeyed, AggSetup, Collect, Collecting, Dead as SiteDead, EmitSetup, FilterSetup, KeyLedRanged, KeyLedRead, KeyLedSearch, Keyed, ListedRows, Scans, BindCol, BindingRows, MapSetup, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
-use rerail_join_classes::{CHUNK, Chunk};
+use rerail_join_classes::view::{WKey, WitnessSetup};
+use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
+use rerail_join_classes::CHUNK;
 
 use super::*;
 use crate::code_rule_dsl::facts::rows::Rows as FactRows;
-
-/// Setfix's walk's site: a relation's rows as the store holds them (`Scanned`), its orders (`Ordered`), and the
-/// head's fresh rows (`Heads`).
-pub(super) struct SetfixSite;
-
-impl Site for SetfixSite {
-    type Rows<'a> = Scanned<'a>;
-    type Probed<'a> = Ordered<'a>;
-    type View<'a> = Viewed<'a>;
-}
-
-/// A view's rows as setfix reads them for a view's part (`ViewRead`): the walk's probe of them (`Ordered`), each
-/// candidate checked against the keys (the probe's first columns) and the atom's tests, as the walk checks them.
-pub(super) struct Viewed<'a> {
-    probed: Ordered<'a>,
-    nkeys: usize,
-    /// A first step's range's ends (`Range`, after the keys), its constants.
-    ends: Vec<i64>,
-    /// The atom's tests, as places of the probe's columns.
-    tests: Vec<(usize, usize)>,
-    kv: RefCell<Vec<i64>>,
-    spans: RefCell<Vec<(u16, u32, u32)>>,
-    /// The candidates its probe gave (a profile's), each checked against the keys and tests.
-    walked: Cell<u64>,
-    /// A scan's rows read as found (`scan_found`): each row's values (the view's columns, `.2` a row) at its place
-    /// in `.1` by its source row, which `get` reads; none, `get` reads the source.
-    scanned: RefCell<Option<(rustc_hash::FxHashMap<u32, u32>, Vec<i64>, usize)>>,
-}
-
-impl Viewed<'_> {
-    /// A scan of a view by its keys (`ViewRead::scan`, a `ViewScan`'s, its keys constants) read as the walk's lookup
-    /// reads it: each key's rows with their values at once (`View::find_read`, the source's `lookup_read`), kept for
-    /// `get`, each checked as `rows` checks it. False where the probe is no view's by its keys or the source reads no
-    /// rows as found. Listed and then each value read alone (`rows`, `get` a source call a value), `rf_site`'s
-    /// `kind(c, K)` was 0.18 s against the walk's 0.12 for its 530,039 rows.
-    fn scan_found(&self, kv: &[i64; 8], f: &mut impl FnMut(u32) -> bool) -> bool {
-        let Form::Source(v, icols, lead, ..) = &self.probed.form else { return false };
-        let nk = self.nkeys;
-        if !self.ends.is_empty() || icols.len() != nk || v.cols.len() > READ {
-            return false;
-        }
-        let pcols = &self.probed.cols;
-        let mut key = [0i64; MAX_KEY];
-        for (k, &c) in key.iter_mut().zip(icols.iter()) {
-            let Some(q) = pcols[..nk].iter().position(|&x| x == c) else { return false };
-            *k = kv[q];
-        }
-        let w = v.cols.len();
-        let need = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
-        let mut cursor = crate::code_rule_dsl::facts::vtab::ProbeCursor::default();
-        let mut spare = None;
-        let Some(found) = v.find_read(icols, &key[..nk], *lead, need, &mut cursor, &mut spare) else { return false };
-        let mut scanned = self.scanned.borrow_mut();
-        let (at, vals, _) = scanned.get_or_insert_with(|| (Default::default(), Vec::new(), w));
-        at.clear();
-        vals.clear();
-        let rows = found.rows();
-        self.walked.set(self.walked.get() + rows.len() as u64);
-        for &(row, ref got) in rows {
-            let hit = (0..nk).all(|q| got[pcols[q]] == kv[q]) && self.tests.iter().all(|&(a, b)| got[pcols[a]] == got[pcols[b]]);
-            if !hit {
-                continue;
-            }
-            at.insert(row, (vals.len() / w) as u32);
-            vals.extend_from_slice(&got[..w]);
-        }
-        let order: Vec<u32> = rows.iter().map(|r| r.0).filter(|r| at.contains_key(r)).collect();
-        drop(scanned);
-        for r in order {
-            if !f(r) {
-                break;
-            }
-        }
-        true
-    }
-
-    fn rows(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
-        let mut buf = self.kv.borrow_mut();
-        buf.resize((self.nkeys + self.ends.len()).max(1) * CHUNK, 0);
-        for (q, &v) in kv[..self.nkeys].iter().chain(&self.ends).enumerate() {
-            buf[q * CHUNK] = v;
-        }
-        let mut spans = self.spans.borrow_mut();
-        spans.clear();
-        if !self.probed.empty() {
-            self.probed.spans(self.nkeys, &buf, 1, &mut spans);
-        }
-        for &(_, lo, hi) in spans.iter() {
-            self.walked.set(self.walked.get() + u64::from(hi - lo));
-            for id in lo..hi {
-                let hit = (0..self.nkeys).all(|q| self.probed.at(id, q) == kv[q]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
-                if hit && !f(id) {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-impl Viewed<'_> {
-    /// `rows`, of a chunk's `nd` keys (`kvs`: key column by key column, `CHUNK` a column) in one probe: each key's rows,
-    /// the keys in order, while `f` returns true for that key.
-    fn rows_of_keys(&self, kvs: &[i64], nk: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
-        debug_assert_eq!(nk, self.nkeys, "a view part's keys are its reader's");
-        let mut spans = self.spans.borrow_mut();
-        spans.clear();
-        if self.probed.empty() || nd == 0 {
-            return;
-        }
-        if self.ends.is_empty() {
-            self.probed.spans(nk, kvs, nd, &mut spans);
-        } else {
-            // A range's ends after the keys: constants, one value for every key.
-            let mut buf = self.kv.borrow_mut();
-            buf.resize((nk + self.ends.len()) * CHUNK, 0);
-            for q in 0..nk {
-                buf[q * CHUNK..q * CHUNK + nd].copy_from_slice(&kvs[q * CHUNK..q * CHUNK + nd]);
-            }
-            for (e, &v) in self.ends.iter().enumerate() {
-                buf[(nk + e) * CHUNK..(nk + e) * CHUNK + nd].fill(v);
-            }
-            self.probed.spans(nk, &buf, nd, &mut spans);
-        }
-        // Every form gives a chunk's spans in its keys' order (`Ordered::found`); a key's rows end where `f` says.
-        debug_assert!(spans.windows(2).all(|w| w[0].0 <= w[1].0), "a probe's spans in its keys' order");
-        let mut done = usize::MAX;
-        for &(j, lo, hi) in spans.iter() {
-            let j = j as usize;
-            if j == done {
-                continue;
-            }
-            self.walked.set(self.walked.get() + u64::from(hi - lo));
-            for id in lo..hi {
-                let hit = (0..nk).all(|q| self.probed.at(id, q) == kvs[q * CHUNK + j]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
-                if hit && !f(j, id) {
-                    done = j;
-                    break;
-                }
-            }
-        }
-    }
-}
-
-impl rerail_join_classes::view::ViewRead for Viewed<'_> {
-    #[inline(always)]
-    unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) {
-        // The chunk's keys in one probe (`rows_of_keys`), key `d`'s rows from `from[d]`.
-        rows.clear();
-        from[0] = 0;
-        let mut upto = 0usize;
-        self.rows_of_keys(kv, self.nkeys, n, |d, r| {
-            while upto < d {
-                upto += 1;
-                from[upto] = rows.len() as u32;
-            }
-            rows.push(r);
-            !first
-        });
-        while upto < n {
-            upto += 1;
-            from[upto] = rows.len() as u32;
-        }
-    }
-    #[inline(always)]
-    unsafe fn scan(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
-        if !self.scan_found(kv, &mut f) {
-            *self.scanned.borrow_mut() = None;
-            self.rows(kv, f);
-        }
-    }
-    #[inline(always)]
-    unsafe fn get(&self, r: u32, col: u32) -> i64 {
-        if let Some((at, vals, w)) = self.scanned.borrow().as_ref()
-            && let Some(&p) = at.get(&r)
-        {
-            return vals[p as usize * w + col as usize];
-        }
-        self.probed.data.get(r, col as usize)
-    }
-    /// A chunk's keys in one probe (`Ordered::spans` of `nd` keys), not a probe a key: a view's join over a recursive
-    /// relation's delta (`rf_in_annot`'s `child` by its parent) probed 1 M keys one a call on `all`, the probe's per-call
-    /// checks each time.
-    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, f: impl FnMut(usize, u32) -> bool) {
-        self.rows_of_keys(kvs, nk, nd, f);
-    }
-    /// A chunk's keys tested in one probe, as `each_keys` reads them: a witness's negations (`rf_local_rr_dk`'s three)
-    /// asked a match at a time cost a probe's per-call checks each.
-    unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]) {
-        held[..n].fill(false);
-        self.rows_of_keys(kvs, nk, n, |j, _| {
-            held[j] = true;
-            false
-        });
-    }
-}
-
-/// Where a relation's rows lie, read in place (decision 0724): its own rows (a component relation's, an input's), or
-/// a view's source's, whose places are the source's rows (a whole view's rows are its source's). A view's rows are read
-/// where they lie: a source held as one relation in a block (`Source::in_block`), that relation's columns; a view of a
-/// batch's tapes (`Source::host_view`), through its directory on the host (`dir_reads::Rows`); and only a source of
-/// neither through its `value`, a call a value.
-#[derive(Clone)]
-enum Data<'a> {
-    Rows(&'a FactRows),
-    View(&'a View),
-    /// A view's source's relation in a block, and the block its chain's far base lies in (`InBlock::far`), which
-    /// its reads take beside its own (`Relation::get_at`): none where it reads only its block (a session's delta over
-    /// the kept store's rows continues a base in the store's block).
-    Block(&'a View, Rc<(crate::code_rule_dsl::facts::rows::InBlock, Option<Arc<crate::code_rule_dsl::facts::rows::Facts>>)>),
-    Tape(&'a View, Rc<TapeRows>),
-    /// A view of a relation of setfix's own (`Derived`): its rows where they lie, its live rows' ids where it reads
-    /// some (`Derived`'s third).
-    Rel(&'a View, &'a FactRows, Option<&'a [u32]>),
-    /// A view of a held relation (`held::Held`): its rows where they lie, each column at its slot (a column not held
-    /// reads 0), read by its own code, no call a value through the source.
-    Held(&'a View, &'a super::held::Held),
-    /// A view of a relation of setfix's own that is itself a view of some of another's rows (a version's, `picked`):
-    /// its live rows' ids, then the inner view's rows' ids into its source, read where that one's lie (`inner`).
-    Through(&'a View, Option<&'a [u32]>, &'a View, Rc<Data<'a>>),
-    /// A view of a stored table (`Stored`): each of its columns one array, read where it lies (a column not read
-    /// reads 0).
-    Stored(&'a View, &'a super::Stored),
-    /// The rows a node read that binds found for its chunk (`Form::Own`'s `rows`), its view's columns row-major
-    /// (`.1` a row): a place is a row of the batch, not the source's.
-    Batch(Rc<RefCell<Vec<i64>>>, usize),
-}
-
-/// A view's rows read through its batch's directory (`dir_reads::Rows`), and what keeps the directory.
-pub(super) struct TapeRows {
-    rows: rerail_reads::dir_reads::Rows<'static>,
-    /// Its rows, the source's scanned ones: a row past them is one a lookup made, the source's own (`Data::get`).
-    n: u32,
-    _keep: Arc<dyn std::any::Any + Send + Sync>,
-}
-
-/// A join class's read or probe in place, counted (`SetfixCounts::class_in_place`).
-fn counted(what: usize) {
-    super::run_counts().class_in_place[what].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-impl<'a> Data<'a> {
-    /// View `v`'s rows, read where they lie: its source's relation in a block, else its tapes' directory, else its
-    /// source's values.
-    fn of_view(v: &'a View) -> Data<'a> {
-        // A source whose scan reads more than the rows it gives (a text test, `Source::scan_cost`): its rows are not
-        // counted, which would make them (`len` tests every string of the batch, every document made); its values are
-        // read through it, the rows its probes found (`a_text_test_bound_by_an_input_is_probed_not_scanned`).
-        // A source made on lookup (its doc above) is read through it too, its block never asked for.
-        if v.src.scan_cost() > 1.0 || v.src.made_on_lookup() {
-            counted(super::CLASS_VALUE);
-            return Data::View(v);
-        }
-        // A source made on lookup is read whole only where a whole read made it (`in_block_made`): its solve for a
-        // probe by a few nodes made every node's rows (dead code's `nearest` axes, decision 0724's CPU classes). Its
-        // length is not asked: an axis not solvable makes every node's rows to count them (`Within::len`); a block
-        // made is its whole.
-        if v.src.made_on_lookup() {
-            if let Some(b) = v.src.in_block_made() {
-                counted(super::CLASS_BLOCK);
-                let far = b.far();
-                return Data::Block(v, Rc::new((b, far)));
-            }
-            counted(super::CLASS_VALUE);
-            return Data::View(v);
-        }
-        let n = v.src.len();
-        if let Some(b) = v.src.in_block_made().filter(|b| b.rows as usize == n) {
-            counted(super::CLASS_BLOCK);
-            let far = b.far();
-            return Data::Block(v, Rc::new((b, far)));
-        }
-        if let Some(h) = v.src.host_view().filter(|h| h.rows == n)
-            // SAFETY: the directory by its reference, its batch held by `keep` while the rows are read; it and its
-            // homes resolved through the host's table (decisions 0740, 0749).
-            && let Some(rows) = unsafe { rerail_reads::dir_reads::Rows::new(rerail_blocks::descriptor::host_table().cast(), h.dir, h.kind) }
-        {
-            counted(super::CLASS_TAPE);
-            return Data::Tape(v, Rc::new(TapeRows { rows, n: n as u32, _keep: h.keep }));
-        }
-        // A relation of setfix's own read as a view: its rows where they lie.
-        if let Some(d) = v.src.as_any().and_then(|a| a.downcast_ref::<super::Derived>()) {
-            match &d.0.view {
-                None => {
-                    counted(super::CLASS_BLOCK);
-                    return Data::Rel(v, &d.0.rows, d.2.as_deref());
-                }
-                Some(inner) => return Data::Through(v, d.2.as_deref(), inner, Rc::new(Data::of_view(inner))),
-            }
-        }
-        if let Some(t) = v.src.as_any().and_then(|a| a.downcast_ref::<super::Stored>()) {
-            counted(super::CLASS_BLOCK);
-            return Data::Stored(v, t);
-        }
-        if let Some(h) = v.src.as_any().and_then(|a| a.downcast_ref::<super::held::Held>()) {
-            counted(super::CLASS_BLOCK);
-            return Data::Held(v, h);
-        }
-        counted(super::CLASS_VALUE);
-        // Which sources (the source's own type's, where it names it: `as_any`) are still read a value a call (`RERAIL_PROF`): by their columns, and why.
-        crate::code_rule_dsl::prof::count_named_args(
-            format_args!("setfix class: view read by values ({}, any {}, {} rows, block {}, host view {}): {}", if v.whole() { "whole" } else { "filtered" }, v.src.as_any().is_some(), n, v.src.in_block_made().map_or("none".to_owned(), |b| b.rows.to_string()), v.src.host_view().map_or("none".to_owned(), |h| h.rows.to_string()), v.src.columns().join(",")),
-            1,
-        );
-        Data::View(v)
-    }
-    /// Column `c` of the row at place `p`.
-    #[inline(always)]
-    fn get(&self, p: u32, c: usize) -> i64 {
-        match self {
-            Data::Rows(r) => r.get(p, c),
-            // A row past the source's scanned rows is one its lookup made (`within`'s rows of a node looked up, ids
-            // from 2^30 and 2^31): the source's own, read through it, as the walk reads it (`RowRef::Source`). Read in
-            // the block, `a_parse_request_asks_only_for_the_strings_its_rule_reads`'s probe of `within` by its outer
-            // node read row 2^31 of a block of 2,584.
-            Data::Block(v, b) if p >= b.0.rows => v.src.value(p as usize, v.cols[c]),
-            Data::Block(v, b) => b.0.relation().get_at(b.1.as_ref().map(|f| f.block.ptr::<u8>(0).cast_const()), p, v.cols[c]),
-            Data::Tape(v, t) if p >= t.n => v.src.value(p as usize, v.cols[c]),
-            // SAFETY: `p` a row of the view (its source's), its directory held.
-            Data::Tape(v, t) => unsafe { t.rows.get(p, v.cols[c] as u32) },
-            Data::Rel(v, r, live) => r.get(live.map_or(p, |l| l[p as usize]), v.cols[c]),
-            Data::Through(v, live, inner, data) => {
-                let r = live.map_or(p, |l| l[p as usize]);
-                data.get(inner.ids().map_or(r, |ids| ids[r as usize]), v.cols[c])
-            }
-            Data::Stored(v, t) => t.col(v.cols[c]).get(p as usize).copied().unwrap_or(0),
-            Data::Held(v, h) => <super::held::Held as crate::code_rule_dsl::facts::vtab::Source>::value(h, p as usize, v.cols[c]),
-            Data::View(v) => v.src.value(p as usize, v.cols[c]),
-            Data::Batch(rows, w) => rows.borrow()[p as usize * w + c],
-        }
-    }
-    /// Column `c` of the rows at places `ps` into `out`: a relation's rows (`Data::Rows`) gathered where they lie
-    /// (`Rows::gather`: a part, a chunk and a column's kind resolved once a run of them), the rest as `get` reads each.
-    #[inline]
-    fn gather(&self, ps: &[u32], c: usize, out: &mut [i64]) {
-        match self {
-            Data::Rows(r) => r.gather(c, ps, out),
-            _ => out.iter_mut().zip(ps).for_each(|(o, &p)| *o = self.get(p, c)),
-        }
-    }
-}
-
-/// Which rows of a relation are dead, as its walk reads them (`cands::Rows::dead`).
-#[derive(Clone, Copy)]
-enum Dead<'a> {
-    /// A component relation's: its dead bits, and its level cap (`Rel::dead`).
-    Comp(&'a Rel),
-    /// An input's dead bits.
-    In(&'a [u64]),
-    /// None dead (a view of no dead rows).
-    None,
-}
-
-impl Dead<'_> {
-    #[inline(always)]
-    fn of(self, id: u32) -> bool {
-        match self {
-            Dead::Comp(r) => r.dead(id),
-            Dead::In(d) => is_dead(d, id),
-            Dead::None => false,
-        }
-    }
-    /// Whether any row is dead (a relation of none reads no bit).
-    fn any(self) -> bool {
-        match self {
-            Dead::Comp(r) => r.ndead > 0 || r.cap != u32::MAX,
-            Dead::In(d) => d.iter().any(|&w| w != 0),
-            Dead::None => false,
-        }
-    }
-}
-
-/// A source's rows where they lie (a relation's segments), as a scan reads them: its rows `lo..hi` (a delta's, or
-/// all), or those of them a cut left (`ids`, in the order to read them). A run reads a window of them at a time
-/// (`from..to`, places among them): all at once, or a chunk at a time under a budget.
-pub(super) struct Scanned<'a> {
-    data: Data<'a>,
-    /// The relation's columns the scan reads, and a view's chunk of them read at once (its first place, then a
-    /// column of `CHUNK` each): a view's source reads a row's columns together (`Source::for_rows_in`).
-    cols: Vec<usize>,
-    read: RefCell<ViewChunk>,
-    lo: u32,
-    hi: u32,
-    ids: Option<Vec<u32>>,
-    /// Whether `ids` are a view's source's rows, as a probe finds them (`First`, `RangedFirst`: the walk's
-    /// `cands::Rows::Source`), read as they are; else places of the view, read through its ids (`View::ids`).
-    ids_source: bool,
-    from: Cell<u32>,
-    to: Cell<u32>,
-    dead: Dead<'a>,
-    some_dead: bool,
-    /// A walk for each value's (`Drive::Bindings`): the binding's values, read as columns `BIND + k` (its slots bound
-    /// by the scan, as the walk presets them).
-    bind: Vec<i64>,
-    /// A batch of bindings run at once (`Drive::Batch`): each place's binding (`bind_of`), its values `binds`'s row
-    /// of that number (`bind.len()` apiece), read as columns `BIND + k` place by place.
-    bind_of: Option<Vec<u32>>,
-    binds: Vec<i64>,
-    /// A level's pairs (`level::Paired`): its places the pairs that pass, each a left row of `data` and a right row
-    /// of `pairs.right` (columns `RIGHT + c`).
-    pairs: Option<PairRows<'a>>,
-}
-
-/// A view's chunk of rows as a scan read it (`Scanned::read_view`): its first place (`NONE_READ` before a read, and
-/// after a binding's rows change), its columns `CHUNK` apart; the view's columns it reads, found at its first read;
-/// a row's values. All kept from binding to binding: a closure's adjacency runs a class a node (`Drive::Each`), and a
-/// chunk's buffer zeroed and its lists made a binding were `rf_in_annot`'s largest cost over the walk's.
-#[derive(Default)]
-pub(super) struct ViewChunk {
-    first: u32,
-    buf: Vec<i64>,
-    src: Vec<usize>,
-    vals: Vec<i64>,
-}
-
-const NONE_READ: u32 = u32::MAX;
-
-impl ViewChunk {
-    fn new() -> Self {
-        ViewChunk { first: NONE_READ, ..ViewChunk::default() }
-    }
-}
-
-/// A scan's columns past a relation's: a binding's values (`BIND + k`), and a pair's right row's (`RIGHT + c`).
-const BIND: usize = 1 << 40;
-const RIGHT: usize = 1 << 32;
-
-/// A level's pairs as a scan reads them: each place's left and right rows.
-struct PairRows<'a> {
-    right: Data<'a>,
-    lids: Vec<u32>,
-    rids: Vec<u32>,
-}
-
-impl Scanned<'_> {
-    /// A binding's rows (`First`, `RangedFirst`), a view's source's where `source`: read afresh, the last binding's
-    /// chunk not kept (`read` is keyed by its first place, and each binding's rows start at place 0).
-    fn bind_rows(&mut self, ids: Vec<u32>, source: bool) {
-        self.ids = Some(ids);
-        self.ids_source = source;
-        self.read.get_mut().first = NONE_READ;
-    }
-    /// Its rows to read.
-    fn total(&self) -> u32 {
-        if let Some(p) = &self.pairs {
-            return p.lids.len() as u32;
-        }
-        self.ids.as_ref().map_or(self.hi - self.lo, |v| v.len() as u32)
-    }
-    /// The row at place `p`.
-    #[inline(always)]
-    fn id(&self, p: u32) -> u32 {
-        match &self.ids {
-            Some(v) => v[p as usize],
-            None => self.lo + p,
-        }
-    }
-    /// The source's row at place `p` of a view whose rows are `of` (`View::ids`): a probe's row as it is (`ids_source`),
-    /// else the view's place's row in its source.
-    #[inline(always)]
-    fn source_row(&self, of: Option<&[u32]>, p: u32) -> u32 {
-        let id = self.id(p);
-        if self.ids_source && self.ids.is_some() { id } else { of.map_or(id, |of| of[id as usize]) }
-    }
-    /// A view's rows from place `at` (up to a chunk, to the window's end), each of its columns, read where its source
-    /// holds them: a whole view's range in one walk of its source (`for_rows_in`, as the walk's scan reads it); else
-    /// a row at a time (`row_at`).
-    fn read_view(&self, v: &View, at: u32, rc: &mut ViewChunk) {
-        let n = (self.to.get() - at).min(CHUNK as u32) as usize;
-        if rc.src.is_empty() {
-            rc.src.extend(self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]));
-            rc.vals.resize(rc.src.len(), 0);
-        }
-        // Its rows `0..n` of each column written, and no more read (`read_range` copies a window's of them): the
-        // buffer is sized once, never zeroed.
-        if rc.buf.len() < rc.src.len() * CHUNK {
-            rc.buf.resize(rc.src.len() * CHUNK, 0);
-        }
-        let ViewChunk { buf, src, vals, .. } = rc;
-        if self.ids.is_none() && v.whole() {
-            let first = (self.lo + at) as usize;
-            v.src.for_rows_in(first..first + n, src, &mut |row, got| {
-                let k = row - first;
-                for (i, &g) in got.iter().enumerate() {
-                    buf[i * CHUNK + k] = g;
-                }
-                true
-            });
-        } else {
-            for k in 0..n {
-                v.src.row_at(self.source_row(v.ids(), at + k as u32) as usize, src, vals);
-                for (i, &g) in vals.iter().enumerate() {
-                    buf[i * CHUNK + k] = g;
-                }
-            }
-        }
-    }
-}
-
-impl RelRows for Scanned<'_> {
-    #[inline(always)]
-    fn len(&self) -> usize {
-        (self.to.get() - self.from.get()) as usize
-    }
-    #[inline(never)]
-    fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
-        let at = self.from.get() + from;
-        if c >= BIND {
-            let k = c - BIND;
-            match &self.bind_of {
-                Some(of) => {
-                    let ny = self.bind.len();
-                    for (o, &b) in out.iter_mut().zip(&of[at as usize..]) {
-                        *o = self.binds[b as usize * ny + k];
-                    }
-                }
-                None => out.fill(self.bind[k]),
-            }
-            return;
-        }
-        if let Some(p) = &self.pairs {
-            let (data, ids, c) = if c >= RIGHT { (&p.right, &p.rids, c - RIGHT) } else { (&self.data, &p.lids, c) };
-            // The matches' rows: a component relation's gathered where they lie (each was a `get`).
-            let ids = &ids[at as usize..];
-            let m = out.len().min(ids.len());
-            data.gather(&ids[..m], c, &mut out[..m]);
-            return;
-        }
-        match (&self.data, &self.ids) {
-            (Data::Rows(r), None) => r.read_range(c, self.lo + at, out),
-            // A list of ids (a scan's rows in an order, `Held::ids`): gathered where they lie (`Rows::gather`, a part
-            // found once for a run of them), not a `get` each.
-            (Data::Rows(r), Some(ids)) => {
-                let ids = &ids[at as usize..];
-                let m = out.len().min(ids.len());
-                r.gather(c, &ids[..m], &mut out[..m]);
-            }
-            // A whole view's source's relation in a block: its column's rows read where they lie, a chunk at a time.
-            (Data::Block(v, b), None) if v.whole() && !b.0.relation().continues() => b.0.relation().rows.read_range(v.cols[c], self.lo + at, out),
-            // A view's rows by their places (a filtered view's, its source's rows `View::ids`), each read where it lies.
-            (Data::Block(v, ..) | Data::Tape(v, _) | Data::Rel(v, ..) | Data::Held(v, _) | Data::Through(v, ..) | Data::Stored(v, _), _) => {
-                let of = v.ids();
-                for (k, o) in out.iter_mut().enumerate() {
-                    *o = self.data.get(self.source_row(of, at + k as u32), c);
-                }
-            }
-            (Data::Batch(..), _) => unreachable!("a node read's batch is a probe's, no scan's rows"),
-            (Data::View(v), _) => {
-                let mut read = self.read.borrow_mut();
-                if read.first != at {
-                    self.read_view(v, at, &mut read);
-                    read.first = at;
-                }
-                let i = self.cols.iter().filter(|&&x| x < BIND).position(|&x| x == c).expect("a column the scan reads");
-                out.copy_from_slice(&read.buf[i * CHUNK..i * CHUNK + out.len()]);
-            }
-        }
-    }
-    fn dead_word(&self, w: usize) -> u64 {
-        if !self.some_dead {
-            return 0;
-        }
-        let first = self.from.get() + 64 * w as u32;
-        let end = self.to.get();
-        let mut word = 0u64;
-        for b in 0..64u32 {
-            let p = first + b;
-            if p >= end {
-                break;
-            }
-            word |= u64::from(self.dead.of(self.id(p))) << b;
-        }
-        word
-    }
-}
-
-/// A probe of a relation as the walk's probe reads it (`cands::candidates`): each key's candidate rows by the
-/// relation's own index (`Form`), each candidate's keys checked by the probe (not `EXACT`), as the walk checks them;
-/// dead rows are none. A place is a row id.
-pub(super) struct Ordered<'a> {
-    data: Data<'a>,
-    k: usize,
-    /// How many of `cols` are its keys.
-    nkeys: usize,
-    /// The relation's columns the probe reads (its keys', then its binds' and tests').
-    cols: Vec<usize>,
-    form: Form<'a>,
-    dead: Dead<'a>,
-    some_dead: bool,
-    hints: RefCell<[u32; runs::HINTS]>,
-    /// A chunk's spans as found in its keys' order (`Runs`'s merge), before they are put in the keys' places' order.
-    scratch: RefCell<Vec<(u16, u32, u32)>>,
-    /// A chunk's per-key buffers, kept between its probes and sized to each one's keys: arrays of a whole chunk
-    /// (`[0; CHUNK]`), zeroed a probe, were 0.55 s of `all`'s classes (a probe often holds a few keys).
-    bufs: RefCell<ChunkBufs>,
-    /// Under `RERAIL_PROFILE_PROBES=1`: the relation probed and its key columns, which its probe's span names.
-    label: Option<String>,
-    /// The range a later comparison sets on a column its order holds after the key's (`Ranged`, `Rel::probe_at`):
-    /// each key's candidates narrowed to it (`Found::within`), as the walk's probe narrows them. A `Runs` form's alone.
-    range: Option<Range>,
-    /// The rule's chunk's cells: a document range's ends are its document's cells (`Cells::range`), as the walk's.
-    cells: Option<&'a dyn crate::code_rule_dsl::facts::vtab::Cells>,
-    /// The relation's columns the rule reads of a candidate (its keys', the binds a later step or the head reads, the
-    /// tested ones), where the rule's head is a set no step folds or counts into (`repeating`): a candidate equal on
-    /// them to the one before it of its key makes the same bindings, and is passed over (flow0's `base_edges` under
-    /// labels no rule reads, about 35% of its derivations). Empty: every candidate is taken.
-    repeat: Vec<usize>,
-    /// The pass's (`pass_repeats`): a chunk's candidates, their values of a column, and their keys' places.
-    passed: RefCell<(Vec<u32>, Vec<i64>, Vec<u16>)>,
-}
 
 /// Candidates passed over as repeats on the columns their rules read (`Ordered::repeat`), every run's.
 static REPEATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -636,788 +28,25 @@ thread_local! {
     static REPEATED: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Whether a probe passes over repeats (`KeyLedRead::repeating`): `RERAIL_CLASS_REPEATS=0` takes every candidate.
+fn repeats_on() -> bool {
+    crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_CLASS_REPEATS").is_none_or(|v| v != "0"))
+}
+
 /// The candidates passed over as repeats since the last take: a run whose class passed some makes fewer bindings at
 /// its later steps than the walk, whose counts are then not the class's (its rows are).
 pub fn take_repeats() -> u64 {
     REPEATS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A probe's range (`Ranged`) as the class reads it: the column, and each end's place among the probe's `ends`
-/// (`ProbeSetup::bounded`) with whether it is inclusive; a document's (`doc`) both ends from its one value.
-#[derive(Clone, Copy)]
-pub(super) struct Range {
-    col: usize,
-    lo: Option<(usize, bool)>,
-    hi: Option<(usize, bool)>,
-    doc: bool,
-}
-
-impl Range {
-    /// The ends of row `j` of a chunk, its `nkeys` keys' values then the ends' in `kv`, as `Ranged::within` reads them.
-    #[inline(always)]
-    fn ends(&self, nkeys: usize, kv: &[i64], j: usize, cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>) -> (runs::End, runs::End) {
-        let v = |e: usize| kv[(nkeys + e) * CHUNK + j];
-        if self.doc {
-            // Its document's cells, as the chunk's batch makes them (`Ranged::within`'s); its located ids where the
-            // rule has no cells.
-            let d = v(0);
-            let [lo, past] = match cells {
-                Some(c) => c.range(d).unwrap_or([0, 0]),
-                None => [rerail_blocks::located::Located::of(d, 0).0, rerail_blocks::located::Located::of(d + 1, 0).0],
-            };
-            return (Some((lo, true)), Some((past, false)));
-        }
-        (self.lo.map(|(e, eq)| (v(e), eq)), self.hi.map(|(e, eq)| (v(e), eq)))
-    }
-}
-
-/// A derived input's sorted hash (`Form::Hashed`), made once its probe's keys have asked a quarter of its rows; till
-/// then, where an order on every key column is made already, each key searched in its runs. Made at the probe's
-/// setup, `look_rr_dk`'s for 11,381 tests was 87 ms of rf_seen_bind_rr_dk's 122 (the walk's runs: 58 in all).
-pub(super) struct LazyHash<'a> {
-    rel: &'a InRel,
-    ix: &'a Csr,
-    /// The made order on every key column, and each of its leading columns' key place.
-    runs: Option<(&'a Index, Vec<usize>)>,
-    asked: Cell<u64>,
-}
-
-impl<'a> LazyHash<'a> {
-    /// The hash, where it is made or the keys asked with these `n` repay it; else `None` (the runs read).
-    fn get(&self, n: usize) -> Option<&'a super::sorted_hash::SortedHash> {
-        let asked = self.asked.get() + n as u64;
-        self.asked.set(asked);
-        (self.runs.is_none() || self.ix.hashed_made() || asked * 4 >= self.rel.n as u64).then(|| self.ix.hashed(self.rel))
-    }
-}
-
-/// Where a probe finds a key's candidates.
-enum Form<'a> {
-    /// A sorted order (`Index`): each run's rows of the key's values in the order's leading columns (`perm`, each
-    /// the key's place in the probe's keys), a delta's runs alone (`wave`); and rows no order holds yet (`pending`).
-    Runs { order: &'a Index, perm: Vec<usize>, wave: Option<u32>, pending: Option<(u32, u32)> },
-    /// Every row of a range: a probe by no index (a delta's, or all).
-    All(u32, u32),
-    /// A membership test of a view by a composite key (every key exact, no column read): the source's own test
-    /// (`Source::holds`, the walk's in `cands::candidates`: `within` with both bound, a place by its node and
-    /// document); where it has none, the key's rows by its `lead`th column, each checked (`Form::Tested`'s).
-    Holds(&'a View, &'a [usize], usize),
-    /// A membership test of a whole view keyed on the column its source keeps its rows' own ids in (a node's): the
-    /// chunk's nodes read at once (`Source::read_own_batch`, the walk's node read, `kinds::OwnRead`), each other key
-    /// checked against its column read (`checks`: each key's place among the probe's keys and its read's); a node the
-    /// source leaves to a probe (`found` 2) tested as `Form::Tested`'s fallback. The source's cursor kept from chunk
-    /// to chunk. A read that binds (`rows`, decision 0706 E1: `field(p, f, n)` by `n`, the walk's lookup a chunk at
-    /// once) reads every column of the view, and each row that holds its keys is a row of `rows` (the view's columns,
-    /// its node's at its own), its place there (the probe's `Data::Batch`); a node left to a probe gives its key's rows
-    /// so too. A view chosen by constants (`View::read_by_own`, as the walk's) reads their columns too, after the
-    /// others, each checked against its constant (`consts`: its place among the reads and its value).
-    Own { v: &'a View, cols: &'a [usize], lead: usize, own: usize, col: usize, reads: Vec<usize>, checks: Vec<(usize, usize)>, consts: Vec<(usize, i64)>, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, out: RefCell<Vec<i64>>, rows: Option<Rc<RefCell<Vec<i64>>>> },
-    /// An input's rows of its keyed column's value (`InRel::keyed_rows`), the key's `lead`th.
-    Keyed(&'a InRel, usize),
-    /// A hashed index in the rows' block relation (`Csr::block`): the key's bucket.
-    Group(&'a rerail_blocks::relation::Relation, usize),
-    /// Every row of a view that keeps some of its source's (`View::ids`): those source rows (a probe reads source
-    /// rows), not places `0..len`.
-    Listed(&'a [u32]),
-    /// A view's index not its source's (`Csr::source` false) in its block (`Csr::get`): the key's bucket, whose rows
-    /// are places among the view's rows, each read as the source's row it is (`View::ids`; none: its own). The walk's
-    /// `Rows::In` read of `ix.get`.
-    Places(&'a rerail_blocks::relation::Relation, usize, Option<&'a [u32]>),
-    /// A view's source's rows of the key by its index of the key's `lead`th column, those that pass the view's
-    /// filters (`View::find_keyed_into`); the step checks every key. The last key's rows are kept with the key (its
-    /// `nkeys` values, none before the first probe), and a probe of the same key reads them again: the walk's memo
-    /// (`LastProbe::memo`). A probe by a constant kind looked the view up for each of `reference_def`'s 480 rows.
-    Source(&'a View, &'a [usize], usize, RefCell<(Vector<u32>, Option<[i64; MAX_KEY]>)>, Grows<'a>),
-    /// A membership test of a view (a semi or anti probe that reads no column and tests nothing else): the source's
-    /// own test of the key (`View::tests_keys`), else its matches by the lead compared, as the walk's
-    /// (`cands::candidates`, `keys_tested`). A key held has one candidate, its answer (`Probed::exact`). Listing a
-    /// view's rows to test each of `reference_def`'s 289,634 `docof` keys was its class's costliest step.
-    Tested(&'a View, &'a [usize], usize, RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, Grows<'a>),
-    /// An input's rows of its one key column's value by its value-keyed index in the rows' block (`Csr::by_value`, the
-    /// walk's read of a key no order, keyed column or block index finds): none where it has none.
-    ByValue(&'a InRel, &'a Csr),
-    /// A probe with no key whose rows a later comparison's range narrows: each row's those the walk's probe reads
-    /// under the range (`cands::candidates`, `within`), a relation's own rows (no view's: `part_at`).
-    Ranged(&'a JoinRule, &'a Store, &'a Src),
-    /// A membership test of a derived input's whole key by its sorted hash (`Csr::hashed`), as the walk's test
-    /// (`cands::test`, t50 step 5): the chunk's keys hashed a column at a time in the index's columns' order (each
-    /// its place among the probe's keys), their candidates found a word of keys at once (`candidates_word`), each
-    /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
-    /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
-    /// `.3`: a lookup that binds, each matching row's id its span; else a test, a key's answer.
-    Hashed(LazyHash<'a>, Vec<usize>, &'a [usize], bool),
-    /// A view chosen by constants (`field(p, #f, c)`) probed by one column, as the walk's probe reads it
-    /// (`View::read_found`): each key's matches streamed by the source into the rows with the columns the probe reads
-    /// and its keys' (`need`, bit `c`: column `c`), its constants given to the source (which may keep its matches to
-    /// them) and checked as found; no list of the matches made first, each then read a value a call (`Form::Source`'s,
-    /// `rf_in`'s `near_child WHERE f = …`: twice the walk's CPU). Also a view no index is grown of (`read_as_found`: an
-    /// axis, a source made on lookup), whose `Source` form listed its ids and read each value through the source again
-    /// (`rf_in`'s `rr_near_child_fdef` by `(n, f)`, 0.47 s against the walk's 0.14).
-    /// Its rows are a batch of its own (`rows`, the probe's `Data::Batch`), a key's repeat in a chunk its span again;
-    /// a key the source has no such read of is read by `each_keyed`.
-    Read { v: &'a View, cols: &'a [usize], lead: usize, need: u64, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, rows: Rc<RefCell<Vec<i64>>> },
-    /// No index and no rows.
-    None,
-}
-
-/// A whole view probed by its source a key at a time (`Form::Source`, `Form::Tested`), until its keys are many against
-/// its rows: then its index in a block (`InRel::view_block`, kept with the probe's index for every later run), whose
-/// buckets a chunk's keys read at once (`Ordered::groups`). A view whose index was made reads it from its first chunk.
-pub(super) struct Grows<'a> {
-    rel: &'a InRel,
-    ix: &'a Csr,
-    /// The keys looked up a key at a time so far.
-    asked: Cell<u64>,
-    /// Whether it is never grown (a source made on lookup, one whose scan reads more than its rows, a key the source
-    /// reads by its own ids), decided at its first chunk: asked again each call, `reads_own` a call of the source.
-    never: Cell<Option<bool>>,
-}
-
-/// A view's keys looked up one at a time, against its rows, past which its index in a block is made: a key's lookup
-/// reads its source's index, a row of the index's build its keys' values once.
-const GROW_AT: u64 = 8;
-
-impl<'a> Grows<'a> {
-    fn new(rel: &'a InRel, ix: &'a Csr) -> Self {
-        Grows { rel, ix, asked: Cell::new(0), never: Cell::new(None) }
-    }
-    /// The view's index in a block for a chunk of `n` keys: made where its keys looked up so far, these too, are many
-    /// against its rows; `None` while they are few, or where it has none.
-    fn block(&self, n: usize) -> Option<&'a (crate::code_rule_dsl::facts::rows::InBlock, usize)> {
-        // Its index holds the rows the view had when it was made: a layered view's tape values, admitted in the
-        // fixpoint past them (decision 0431 §8), are not in it, and the walk's lookups find them. Read while it holds
-        // every row the view has; by lookups otherwise.
-        let whole = |b: &(crate::code_rule_dsl::facts::rows::InBlock, usize)| self.rel.view.is_none() || b.0.rows as usize == self.rel.len();
-        if let Some(b) = self.ix.grouped.get() {
-            return b.as_ref().filter(|b| whole(b));
-        }
-        // A source made on lookup (an axis, containment) is probed through its lookups whatever their number: an index
-        // of every row would make every one (`Source::made_on_lookup`; containment's batch solve, made by the class's
-        // probe, where the device walks the tree).
-        // So is a source whose scan reads more than the rows it gives (a text test, `Source::scan_cost`): counting its
-        // rows, as an index of them would read them, tests every string of the batch, every document made.
-        // A key on a column the source reads its rows by their own id in (a node's facts by the node, `reads_own`) is
-        // read by the walk a node at a time or in batches (`kinds::OwnRead`), never an index of every row: grown, it
-        // hashed the rows a whole read gives, which a lookup's key need not match (a Vue file's guest documents' nodes:
-        // `no-mutating-props` and `no-unused-refs` found nothing where the walk finds their rows).
-        // All three are the view's and its key's: decided once.
-        let never = self.never.get().unwrap_or_else(|| {
-            let never = self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup() || v.src.scan_cost() > 1.0 || self.ix.cols.iter().any(|&c| super::reads_own(v, c)));
-            self.never.set(Some(never));
-            never
-        });
-        if never {
-            return None;
-        }
-        let asked = self.asked.get() + n as u64;
-        self.asked.set(asked);
-        // Its rows bounded without making them: a filtered view's count is its list of ids (`View::ids`, every source
-        // row tested), made a chunk for this test alone (`impmod`'s `child WHERE idx = 1`: 0.8 ms a key on `all`); its
-        // source's rows bound it until a read made them.
-        let rows = match &self.rel.view {
-            Some(v) => v.ids.as_ref().and_then(std::sync::OnceLock::get).map_or_else(|| v.src.len(), |ids| ids.len()),
-            None => self.rel.len(),
-        };
-        if asked * GROW_AT < rows as u64 {
-            return None;
-        }
-        let b = self.rel.view_block(self.ix).filter(|b| whole(b));
-        if b.is_some() {
-            counted(super::CLASS_GROWN);
-        }
-        b
-    }
-}
-
-impl Form<'_> {
-    /// Its form in a class's signature (`rerail_join_forms::Form`): the layout it reads, as it lies.
-    fn sig(&self) -> rerail_join_forms::Form {
-        use rerail_join_forms::Form as F;
-        match self {
-            // One run of a key-led order holds a key's rows together; several runs, or rows past it, each searched.
-            Form::Runs { order, wave, pending, .. } => if pending.is_none() && order.runs_of(*wave) == 1 { F::SearchKeyLed } else { F::RunsKeyLed },
-            Form::All(..) => F::All,
-            Form::Holds(..) => F::ViewHolds,
-            Form::Own { .. } => F::NodeOwn,
-            Form::Keyed(..) => F::Exact,
-            Form::Group(..) => F::Group,
-            Form::Listed(..) => F::Listed,
-            Form::Places(..) => F::Places,
-            Form::Source(..) => F::ViewSource,
-            Form::Tested(..) => F::ViewTested,
-            Form::ByValue(..) => F::ByValue,
-            Form::Ranged(..) => F::Ranged,
-            Form::Hashed(..) => F::SearchHashLed,
-            Form::Read { .. } => F::ViewRead,
-            Form::None => F::Nothing,
-        }
-    }
-}
-
-impl Ordered<'_> {
-    /// Its form's name, as a profile's span names it: `Group` is the block's hashed index the join program read.
-    fn form_name(&self) -> &'static str {
-        match &self.form {
-            Form::Runs { .. } => "runs (sorted orders)",
-            Form::All(..) => "all rows",
-            Form::Keyed(..) => "keyed column",
-            Form::Group(..) => "group (block hashed index)",
-            Form::Source(..) => "source (a chunk's keys at once)",
-            Form::Tested(..) => "tested (a view's test)",
-            Form::ByValue(..) => "by value",
-            Form::Ranged(..) => "ranged",
-            Form::Hashed(..) => "sorted hash",
-            Form::Holds(..) => "holds (a composite key's test)",
-            Form::Own { .. } => "own (a node read)",
-            Form::Read { .. } => "read (a view's values as found)",
-            Form::Listed(..) => "listed (a view's places)",
-            Form::Places(..) => "places (a block's)",
-            Form::None => "none",
-        }
-    }
-    /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
-    /// each bucket's rows of the key's tag (`Relation::group_of_tag`, decision 0671's marks), checked against the keys
-    /// by the step.
-    #[inline(never)]
-    fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        // The index's buckets resolved once for the keys (`Buckets`), not its fields loaded again a key.
-        let buckets = rel.buckets_marked(i);
-        // Each key's hash made as its bucket is read: an array of a chunk's hashes filled first (`[SEED; CHUNK]`) was
-        // annotation_reachable's largest cost by class, chunks of a few keys each.
-        for j in 0..n {
-            let h = (0..nkeys).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
-            buckets.group_of_tag(h, |id| {
-                if !(self.some_dead && self.dead.of(id)) {
-                    spans.push((j as u16, id, id + 1));
-                }
-            });
-        }
-        counted(super::CLASS_BUCKETS);
-    }
-    /// Whether some row of `n` keys' each bucket of index `i` of `rel` holds the key in view columns `cols` (a view's
-    /// membership test, `Form::Tested`): a key held one candidate, its answer.
-    #[inline(never)]
-    fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let buckets = rel.buckets_marked(i);
-        for j in 0..n {
-            let h = (0..cols.len()).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
-            let mut held = false;
-            buckets.group_of_tag(h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
-            if held {
-                spans.push((j as u16, 0, 1));
-            }
-        }
-    }
-    #[inline(always)]
-    fn push_range(&self, j: u16, lo: u32, hi: u32, spans: &mut Vec<(u16, u32, u32)>) {
-        if !self.some_dead {
-            if lo < hi {
-                spans.push((j, lo, hi));
-            }
-            return;
-        }
-        for id in lo..hi {
-            if !self.dead.of(id) {
-                spans.push((j, id, id + 1));
-            }
-        }
-    }
-    #[inline(always)]
-    fn push_ids(&self, j: u16, ids: &[u32], spans: &mut Vec<(u16, u32, u32)>) {
-        for &id in ids {
-            if !(self.some_dead && self.dead.of(id)) {
-                spans.push((j, id, id + 1));
-            }
-        }
-    }
-}
-
-impl At for Ordered<'_> {
-    #[inline(always)]
-    fn at(&self, p: u32, c: usize) -> i64 {
-        self.data.get(p, self.cols[c])
-    }
-    /// A column of many places at once: a relation's gathered where its rows lie (`Data::gather`), not a `get` each.
-    #[inline]
-    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
-        self.data.gather(ps, self.cols[c], out);
-    }
-}
-
-impl Probed for Ordered<'_> {
-    const EXACT: bool = false;
-    fn empty(&self) -> bool {
-        matches!(self.form, Form::None)
-    }
-    #[inline(always)]
-    fn exact(&self) -> bool {
-        // A sorted order whose leading columns are every key, with no rows past it (`pending`), and a value-keyed
-        // index, find the key's rows alone: no candidate compared again (`rf_site`'s 530,039 `kind` rows each read back
-        // and compared, 74 ms of the class's 196 where the walk's whole join took 144).
-        match &self.form {
-            Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. } | Form::ByValue(..) => true,
-            Form::Runs { perm, pending: None, .. } => perm.len() == self.nkeys,
-            _ => false,
-        }
-    }
-    fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        if self.repeat.is_empty() {
-            return self.found(nkeys, kv, n, spans);
-        }
-        let from = spans.len();
-        self.found(nkeys, kv, n, spans);
-        self.pass_repeats(spans, from);
-    }
-}
-
-impl Ordered<'_> {
-    /// Passes over the candidates found from `from` on that repeat the one before them of their key on the columns
-    /// the rule reads (`repeat`): a column at a time over them all (`FactRows::gather`), each candidate compared with
-    /// the one just before it (equal on every column to it, it is equal to the one kept before it); the spans made
-    /// again of those kept, in order. A candidate read a value at a time cost flow0 more than the bindings it saved.
-    #[inline(never)]
-    fn pass_repeats(&self, spans: &mut Vec<(u16, u32, u32)>, from: usize) {
-        let (ids, vals, keep) = &mut *self.passed.borrow_mut();
-        ids.clear();
-        keep.clear();
-        for &(j, lo, hi) in &spans[from..] {
-            for id in lo..hi {
-                ids.push(id);
-                // Its key's place, a candidate's first rival its key's candidate before it.
-                keep.push(j);
-            }
-        }
-        let n = ids.len();
-        if n < 2 {
-            return;
-        }
-        // `dup[t]`: candidate t is its key's candidate before it again, so far on every column compared.
-        let mut dup: Vec<bool> = (0..n).map(|t| t > 0 && keep[t] == keep[t - 1]).collect();
-        vals.resize(n, 0);
-        for &c in &self.repeat {
-            match &self.data {
-                Data::Rows(rows) => rows.gather(c, ids, vals),
-                d => {
-                    for (v, &id) in vals.iter_mut().zip(ids.iter()) {
-                        *v = d.get(id, c);
-                    }
-                }
-            }
-            for t in 1..n {
-                dup[t] &= vals[t] == vals[t - 1];
-            }
-        }
-        let passed = dup.iter().filter(|&&d| d).count();
-        if passed == 0 {
-            return;
-        }
-        spans.truncate(from);
-        for t in (0..n).filter(|&t| !dup[t]) {
-            let (j, id) = (keep[t], ids[t]);
-            let ours = spans.len() > from;
-            match spans.last_mut() {
-                Some(l) if ours && l.0 == j && l.2 == id => l.2 = id + 1,
-                _ => spans.push((j, id, id + 1)),
-            }
-        }
-        REPEATS.fetch_add(passed as u64, std::sync::atomic::Ordering::Relaxed);
-        REPEATED.with(|r| r.set(r.get() + passed as u64));
-    }
-
-    /// Passes over a candidate equal to the one before it of its key on relation columns `cols` (`repeat`), where they
-    /// are fewer than the relation's (else two rows equal on them are one row) and it lists its candidates (not a
-    /// membership's answers, `exact`).
-    fn repeating(mut self, cols: Vec<usize>) -> Self {
-        // `RERAIL_CLASS_REPEATS=0`: every candidate taken (the skip's A/B).
-        let on = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_CLASS_REPEATS").is_none_or(|v| v != "0"));
-        if on && !cols.is_empty() && cols.len() < self.k && cols.len() <= MAX_KEY && !matches!(self.form, Form::Tested(..) | Form::Hashed(.., false) | Form::None) {
-            self.repeat = cols;
-        }
-        self
-    }
-
-    fn found(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        // `RERAIL_PROFILE_PROBES=1`, profiled: each chunk's probe under its form's name, so a stratum's probe time splits
-        // by what it reads. A measurement aid alone: a span a chunk (7.5 M on `all`, a span's names made, its CPU clock
-        // read twice) put 7.9 s on the classes' profiled strata CPU against the walk's.
-        // Named by the relation and its keys, and the keys a call (1, under 16, under 256, more): a probe a key reads
-        // otherwise than one a chunk.
-        let _form = self.label.as_ref().map(|l| crate::code_rule_dsl::logic::profile::span(|| format!("class probe: {} {l} n{}", self.form_name(), match n { 0..=1 => "1", 2..16 => "<16", 16..256 => "<256", _ => "256+" })));
-        match &self.form {
-            Form::Runs { order, perm, wave, pending } => {
-                // The chunk's keys searched in the order's order: each run searched forward from where the key before
-                // ended (`hints`), one merge of the keys with the runs, not a search of each run's whole a key. Their
-                // spans are then put in the keys' places' order, as the step reads them.
-                let &Data::Rows(data) = &self.data else { unreachable!("an order of a relation's own rows") };
-                let mut hints = self.hints.borrow_mut();
-                let mut bufs = self.bufs.borrow_mut();
-                let ChunkBufs { by, at: found_at, .. } = &mut *bufs;
-                by.clear();
-                by.extend(0..n as u16);
-                found_at.clear();
-                found_at.resize(n, (0, 0));
-                let m = perm.len();
-                if n > 1 {
-                    counted(super::CLASS_MERGED);
-                    by.sort_unstable_by(|&a, &b| {
-                        let (a, b) = (a as usize, b as usize);
-                        (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
-                    });
-                }
-                let mut tmp = self.scratch.borrow_mut();
-                tmp.clear();
-                let mut key = [0i64; MAX_KEY];
-                for &j in by.iter() {
-                    let j = j as usize;
-                    for (t, &q) in perm.iter().enumerate() {
-                        key[t] = kv[q * CHUNK + j];
-                    }
-                    let from = tmp.len() as u32;
-                    let mut found = order.find_at(data, self.k, &key[..m], *wave, &mut hints);
-                    if let Some(r) = &self.range {
-                        let (lo, hi) = r.ends(nkeys, kv, j, self.cells);
-                        found = found.within(data, self.k, r.col, lo, hi);
-                    }
-                    for part in found.parts() {
-                        match part {
-                            runs::Part::Rows(lo, hi) => self.push_range(j as u16, lo, hi, &mut tmp),
-                            runs::Part::Ids(ids) => self.push_ids(j as u16, ids, &mut tmp),
-                        }
-                    }
-                    if let Some((lo, hi)) = *pending {
-                        self.push_range(j as u16, lo, hi, &mut tmp);
-                    }
-                    found_at[j] = (from, tmp.len() as u32);
-                }
-                for &(a, b) in found_at.iter() {
-                    spans.extend_from_slice(&tmp[a as usize..b as usize]);
-                }
-            }
-            &Form::Listed(ids) => {
-                for j in 0..n {
-                    self.push_ids(j as u16, ids, spans);
-                }
-            }
-            &Form::All(lo, hi) => {
-                for j in 0..n {
-                    self.push_range(j as u16, lo, hi, spans);
-                }
-            }
-            &Form::Keyed(rel, lead) => {
-                for j in 0..n {
-                    let r = rel.keyed_rows(kv[lead * CHUNK + j]);
-                    self.push_range(j as u16, r.start, r.end, spans);
-                }
-            }
-            &Form::Group(rel, i) => {
-                // A derived input's block index asked by the chunk's keys' hashes at once (the walk's
-                // `cands::ask_derived_chunk`, counted as it is); a view's is its source's.
-                if matches!(self.data, Data::Rows(_)) {
-                    super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                self.groups(rel, i, nkeys, kv, n, spans)
-            }
-            &Form::Places(rel, i, ids) => {
-                let from = spans.len();
-                self.groups(rel, i, nkeys, kv, n, spans);
-                if let Some(ids) = ids {
-                    for (_, lo, hi) in &mut spans[from..] {
-                        // A bucket's rows are single places (`groups`): each its source's row.
-                        *lo = ids[*lo as usize];
-                        *hi = *lo + 1;
-                    }
-                }
-            }
-            Form::Source(v, cols, lead, buf, grows) => {
-                if let Some((ib, i)) = grows.block(n) {
-                    return self.groups(ib.relation(), *i, nkeys, kv, n, spans);
-                }
-                let (buf, last) = &mut *buf.borrow_mut();
-                let mut key = [0i64; MAX_KEY];
-                for j in 0..n {
-                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
-                        *k = kv[q * CHUNK + j];
-                    }
-                    if last.is_none_or(|l| l[..nkeys] != key[..nkeys]) {
-                        v.find_keyed_into(cols, &key[..nkeys], *lead, buf);
-                        *last = Some(key);
-                    }
-                    self.push_ids(j as u16, buf, spans);
-                }
-            }
-            Form::Read { v, cols, lead, need, cursor, rows } => {
-                let w = v.cols.len();
-                let mut rows = rows.borrow_mut();
-                rows.clear();
-                let mut cursor = cursor.borrow_mut();
-                let mut key = [0i64; MAX_KEY];
-                let mut prev: Option<([i64; MAX_KEY], u32, u32)> = None;
-                for j in 0..n {
-                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
-                        *k = kv[q * CHUNK + j];
-                    }
-                    if let Some((k, at, to)) = prev
-                        && k[..nkeys] == key[..nkeys]
-                    {
-                        if to > at {
-                            spans.push((j as u16, at, to));
-                        }
-                        continue;
-                    }
-                    let keys = &key[..nkeys];
-                    let at = (rows.len() / w) as u32;
-                    // Each match's values straight into the rows, as the source finds them (the walk's stream, no
-                    // list of them first: `within`'s 1.1 M matches were listed, then copied).
-                    let read = v.read_found(cols, keys, *lead, *need, &mut cursor, &mut |_, vals| {
-                        if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
-                            rows.extend_from_slice(&vals[..w]);
-                        }
-                    });
-                    match read {
-                        true => {}
-                        // No read as found (the source's): its rows listed, each one's values read, the columns the
-                        // probe reads alone (`need`, its keys' among them).
-                        false => v.each_keyed(cols, keys, *lead, &mut |r| {
-                            let val = |c: usize| v.src.value(r as usize, v.cols[c]);
-                            if cols.iter().zip(keys).all(|(&c, &x)| val(c) == x) {
-                                rows.extend((0..w).map(|c| if *need >> c & 1 != 0 { val(c) } else { 0 }));
-                            }
-                        }),
-                    }
-                    let to = (rows.len() / w) as u32;
-                    if to > at {
-                        spans.push((j as u16, at, to));
-                    }
-                    prev = Some((key, at, to));
-                }
-            }
-            Form::Tested(v, cols, lead, cursor, grows) => {
-                if let Some((ib, i)) = grows.block(n) {
-                    return self.group_tests(ib.relation(), *i, cols, kv, n, spans);
-                }
-                let mut cursor = cursor.borrow_mut();
-                let mut key = [0i64; MAX_KEY];
-                for j in 0..n {
-                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
-                        *k = kv[q * CHUNK + j];
-                    }
-                    let key = &key[..nkeys];
-                    let held = v.tests_keys(cols, key, *lead, &mut cursor).unwrap_or_else(|| {
-                        let mut hit = false;
-                        v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &k)| self.data.get(r, c) == k));
-                        hit
-                    });
-                    if held {
-                        spans.push((j as u16, 0, 1));
-                    }
-                }
-            }
-            Form::Own { v, cols, lead, own, col, reads, checks, consts, cursor, out, rows } => {
-                let mut bufs = self.bufs.borrow_mut();
-                let ChunkBufs { nodes, found, .. } = &mut *bufs;
-                nodes.clear();
-                nodes.extend_from_slice(&kv[own * CHUNK..own * CHUNK + n]);
-                let k = reads.len();
-                let mut out = out.borrow_mut();
-                out.clear();
-                out.resize(n * k, 0);
-                found.clear();
-                found.resize(n, 0);
-                let read = v.src.read_own_batch(*col, nodes, reads, &mut out, found, &mut cursor.borrow_mut());
-                debug_assert!(read, "a node read's source reads batches (checked when it was chosen)");
-                super::kinds::count_for_tests(n);
-                let mut key = [0i64; MAX_KEY];
-                if let Some(rows) = rows {
-                    // A read that binds: each holding row's view columns into the batch, its place there.
-                    super::run_counts().view_looks.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
-                    let (w, own_col) = (v.cols.len(), cols[*own]);
-                    let mut rows = rows.borrow_mut();
-                    rows.clear();
-                    for j in 0..n {
-                        match found[j] {
-                            0 => {}
-                            1 => {
-                                if checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]) && consts.iter().all(|&(at, x)| out[j * k + at] == x) {
-                                    let at = (rows.len() / w) as u32;
-                                    // `reads` are the view's columns but its own, in order (`own_form`).
-                                    let mut r = 0;
-                                    for c in 0..w {
-                                        if c == own_col {
-                                            rows.push(nodes[j]);
-                                        } else {
-                                            rows.push(out[j * k + r]);
-                                            r += 1;
-                                        }
-                                    }
-                                    spans.push((j as u16, at, at + 1));
-                                }
-                            }
-                            _ => {
-                                for (q, x) in key[..nkeys].iter_mut().enumerate() {
-                                    *x = kv[q * CHUNK + j];
-                                }
-                                let key = &key[..nkeys];
-                                let at = (rows.len() / w) as u32;
-                                v.each_keyed(cols, key, *lead, &mut |r| {
-                                    let val = |c: usize| v.src.value(r as usize, v.cols[c]);
-                                    if cols.iter().zip(key).all(|(&c, &x)| val(c) == x) {
-                                        rows.extend((0..w).map(val));
-                                    }
-                                });
-                                let to = (rows.len() / w) as u32;
-                                if to > at {
-                                    spans.push((j as u16, at, to));
-                                }
-                            }
-                        }
-                    }
-                    return;
-                }
-                for j in 0..n {
-                    let held = match found[j] {
-                        0 => false,
-                        1 => checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]) && consts.iter().all(|&(at, x)| out[j * k + at] == x),
-                        _ => {
-                            for (q, x) in key[..nkeys].iter_mut().enumerate() {
-                                *x = kv[q * CHUNK + j];
-                            }
-                            let key = &key[..nkeys];
-                            let mut hit = false;
-                            v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &x)| self.data.get(r, c) == x));
-                            hit
-                        }
-                    };
-                    if held {
-                        spans.push((j as u16, 0, 1));
-                    }
-                }
-            }
-            &Form::Holds(v, cols, lead) => {
-                let mut key = [0i64; MAX_KEY];
-                let mut eq = [(0usize, 0i64); MAX_KEY];
-                for j in 0..n {
-                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
-                        *k = kv[q * CHUNK + j];
-                    }
-                    let key = &key[..nkeys];
-                    for (t, (&c, &k)) in cols.iter().zip(key).enumerate() {
-                        eq[t] = (v.cols[c], k);
-                    }
-                    let held = v.src.holds(&eq[..cols.len()]).unwrap_or_else(|| {
-                        let mut hit = false;
-                        v.each_keyed(cols, key, lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &k)| self.data.get(r, c) == k));
-                        hit
-                    });
-                    if held {
-                        spans.push((j as u16, 0, 1));
-                    }
-                }
-            }
-            &Form::ByValue(rel, ix) => {
-                // The chunk's keys asked by value, a chunk at once (the walk's `cands::ask_chunk`, counted as it is).
-                super::run_counts().chunk_asks[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let mut hints = self.hints.borrow_mut();
-                for j in 0..n {
-                    if let Some(ids) = ix.by_value(rel, kv[j], &mut hints[0]) {
-                        self.push_ids(j as u16, ids, spans);
-                    }
-                }
-            }
-            &Form::Ranged(jr, store, src) => {
-                let r = self.range.as_ref().expect("a ranged probe's range");
-                let mut hints = self.hints.borrow_mut();
-                let mut ids = Vec::new();
-                for j in 0..n {
-                    let (lo, hi) = r.ends(nkeys, kv, j, self.cells);
-                    let (_, cands) = super::cands::candidates(jr, src, store, &[], &[], &mut hints, &mut LastProbe::default(), 0, Some((r.col, lo, hi)), false);
-                    ids.clear();
-                    cands.any(|id| {
-                        ids.push(id);
-                        false
-                    });
-                    self.push_ids(j as u16, &ids, spans);
-                }
-            }
-            &Form::Hashed(ref lazy, ref at, cols, bind) => {
-                let Some(hashed) = lazy.get(n) else {
-                    // Each key's rows by the order's runs, given as the hash gives them: a binding's each its own span,
-                    // a test's a mark of the first live one.
-                    let (Some((order, perm)), &Data::Rows(data)) = (&lazy.runs, &self.data) else { unreachable!("a lazy hash's runs, of a relation's own rows") };
-                    let mut hints = self.hints.borrow_mut();
-                    let mut key = [0i64; MAX_KEY];
-                    for j in 0..n {
-                        for (t, &q) in perm.iter().enumerate() {
-                            key[t] = kv[q * CHUNK + j];
-                        }
-                        let found = order.find_at(data, self.k, &key[..perm.len()], None, &mut hints);
-                        let mut held = false;
-                        'parts: for part in found.parts() {
-                            let (ids, lo, hi): (&[u32], u32, u32) = match part {
-                                runs::Part::Rows(lo, hi) => (&[], lo, hi),
-                                runs::Part::Ids(ids) => (ids, 0, 0),
-                            };
-                            for id in (lo..hi).chain(ids.iter().copied()) {
-                                if self.some_dead && self.dead.of(id) {
-                                    continue;
-                                }
-                                if !bind {
-                                    held = true;
-                                    break 'parts;
-                                }
-                                spans.push((j as u16, id, id + 1));
-                            }
-                        }
-                        if held {
-                            spans.push((j as u16, 0, 1));
-                        }
-                    }
-                    return;
-                };
-                counted(super::CLASS_HASHED);
-                // The chunk's keys asked by their hashes, a word at once (the walk's `cands::ask_derived_chunk`).
-                super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let mut hs = [0u64; 64];
-                let mut out = [(0u32, 0u32); 64];
-                for w in (0..n).step_by(64) {
-                    let m = (n - w).min(64);
-                    for (t, h) in hs[..m].iter_mut().enumerate() {
-                        *h = super::sorted_hash::hash_key(at.iter().map(|&q| kv[q * CHUNK + w + t]));
-                    }
-                    let live = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
-                    hashed.candidates_word(&hs, live, &mut out);
-                    for t in 0..m {
-                        let j = w + t;
-                        if bind {
-                            for &id in hashed.ids(out[t]) {
-                                if !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j]) {
-                                    spans.push((j as u16, id, id + 1));
-                                }
-                            }
-                            continue;
-                        }
-                        let held = hashed.ids(out[t]).iter().any(|&id| {
-                            !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j])
-                        });
-                        if held {
-                            spans.push((j as u16, 0, 1));
-                        }
-                    }
-                }
-            }
-            Form::None => {}
-        }
-    }
-}
-
-/// The head's rows, as the walk's `emit_head` makes them: its terms of each row's slots, each offered to the head's
-/// fresh rows (counted in `emitted`), up to the run's width cap (decision 0462); or collected.
-pub(super) struct Heads<'a> {
-    st: RefCell<HeadState<'a>>,
-}
-
+/// The head's rows, as the walk's `emit_head` makes them: the class's rows (`join_site::Collect`, its emit's slots)
+/// read after its run, a chunk's worth at a time: its terms of each row, each offered to the head's fresh rows
+/// (counted in `emitted`), up to the run's width cap (decision 0462); or collected, or set aside (the check's).
 struct HeadState<'a> {
     terms: Vec<Out>,
-    /// Where a term is a made text (`Out::Made`): its rows held until the run's texts are interned in one batch.
+    /// Each term's place among the emit's slots (a constant's none).
+    at: Vec<Option<usize>>,
+    /// Where a term is a made text (`Out::Made`): its rows' book places read as atoms, interned a chunk at a time.
     made: Option<MadeHead<'a>>,
     fresh: &'a mut [Fresh],
     head: usize,
@@ -1428,12 +57,12 @@ struct HeadState<'a> {
     collect: Option<&'a mut Vector<i64>>,
     /// The check's (`Mode::Check`): the rows made, kept here, none offered.
     aside: Option<Vec<i64>>,
-    /// A chunk's live rows' places, their hashes and the rows kept (`Fresh::offer_columns`'s), and its made texts'
-    /// columns as atoms (`made_columns`, laid as the chunk's): kept between chunks.
+    /// A chunk's terms' columns, its live rows' places, their hashes and the rows kept (`Fresh::offer_columns`'s):
+    /// kept between chunks.
+    cols: Vec<Vec<i64>>,
     live: Vec<u16>,
     hashes: Vec<u64>,
     kept: Vec<u16>,
-    made_cols: Vec<Vec<i64>>,
     /// The order its plan says its rows arrive in (`planned_arrives`, AD-010): its rows a planned run of the head's
     /// fresh rows where it covers the head's first order, and debug builds check each row offered by it.
     order: Option<HeadOrder>,
@@ -1513,53 +142,81 @@ impl MadeHead<'_> {
 }
 
 impl HeadState<'_> {
-    /// The chunk's made texts' columns (`made_cols`, a made term each, laid as the chunk's), as atoms: each live row's
-    /// made terms read in turn as their texts' indexes (`MadeHead::index`, first-read order), the new texts interned
-    /// in one batch, the indexes read as their atoms.
-    fn made_columns<const S: usize>(&mut self, c: &Chunk<S>, live: &[u16]) {
-        let Some(m) = self.made.as_mut() else { return };
-        let made: Vec<usize> = self.terms.iter().filter_map(|t| if let Out::Made(s) = *t { Some(s) } else { None }).collect();
-        self.made_cols.resize_with(made.len(), || vec![0; CHUNK]);
-        for &r in live {
-            for (col, &s) in self.made_cols.iter_mut().zip(&made) {
-                col[r as usize] = m.index(c.cols[s][r as usize] as usize);
-            }
-        }
-        m.intern();
-        for col in &mut self.made_cols {
-            for &r in live {
-                col[r as usize] = m.atoms[col[r as usize] as usize];
-            }
-        }
-    }
     /// The rows made so far, set aside or collected.
     fn aside_len(&self) -> usize {
         self.aside.as_ref().map(Vec::len).or_else(|| self.collect.as_ref().map(|c| c.len())).unwrap_or(0)
     }
-    /// The chunk's live rows (`live`) and its made texts' columns, taken for its emit.
-    fn live_of<const S: usize>(&mut self, c: &Chunk<S>) -> Vec<u16> {
-        let mut live = std::mem::take(&mut self.live);
-        live.clear();
-        c.each_live(|r| live.push((r & (CHUNK - 1)) as u16));
-        self.made_columns(c, &live);
-        live
+
+    /// The class's rows `rows` (each its emit's `w` slots), a chunk's worth at a time: each term's column, a made
+    /// text's book places read as their atoms (`MadeHead`, interned a chunk at once); then set aside, collected, or
+    /// offered to the head's fresh rows where they lie (`Fresh::offer_columns`), up to the width cap.
+    fn take(&mut self, rows: &[i64], w: usize) {
+        if self.error.is_some() || rows.is_empty() {
+            return;
+        }
+        self.cols.resize_with(self.terms.len(), || vec![0; CHUNK]);
+        for block in rows.chunks(w * CHUNK) {
+            let n = block.len() / w;
+            self.n += n as u64;
+            for (t, term) in self.terms.iter().enumerate() {
+                let Some(at) = self.at[t] else { continue };
+                let col = &mut self.cols[t];
+                for (r, row) in block.chunks_exact(w).enumerate() {
+                    col[r] = row[at];
+                }
+                if let (Out::Made(_), Some(m)) = (term, self.made.as_mut()) {
+                    for v in &mut col[..n] {
+                        *v = m.index(*v as usize);
+                    }
+                    m.intern();
+                    for v in &mut col[..n] {
+                        *v = m.atoms[*v as usize];
+                    }
+                }
+            }
+            let value = |cols: &[Vec<i64>], t: usize, r: usize| match self.terms[t] {
+                Out::Const(v) => v,
+                _ => cols[t][r],
+            };
+            if let Some(out) = self.aside.as_mut() {
+                for r in 0..n {
+                    out.extend((0..self.terms.len()).map(|t| value(&self.cols, t, r)));
+                }
+                continue;
+            }
+            if let Some(out) = self.collect.as_mut() {
+                for r in 0..n {
+                    out.extend((0..self.terms.len()).map(|t| value(&self.cols, t, r)));
+                }
+                continue;
+            }
+            let rel = self.rel.expect("a head relation: a class run in order offers to its head");
+            if (cfg!(debug_assertions) || super::order_verify()) && self.order.is_some() {
+                let mut row = Vec::with_capacity(self.terms.len());
+                for r in 0..n {
+                    row.clear();
+                    row.extend((0..self.terms.len()).map(|t| value(&self.cols, t, r)));
+                    check_order(&mut self.order, rel, &row);
+                }
+            }
+            self.live.clear();
+            self.live.extend(0..n as u16);
+            let terms: Vec<super::EmitCol<'_>> = self.terms.iter().zip(&self.cols).map(|(t, c)| match *t {
+                Out::Const(v) => super::EmitCol::Const(v),
+                _ => super::EmitCol::Col(&c[..]),
+            }).collect();
+            let fresh = &mut self.fresh[self.head];
+            fresh.emitted += n as u64;
+            if !fresh.offer_columns(&terms, &self.live, &mut self.hashes, &mut self.kept, rel, self.cap) {
+                self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
+                return;
+            }
+        }
     }
 }
 
-/// The head's terms as the chunk's emit reads them where they lie: a slot's column of the chunk, a constant, or a
-/// made text's column of atoms (`made_cols`, in made-term order).
-fn terms_of<'t, const S: usize>(terms: &[Out], c: &'t Chunk<S>, made_cols: &'t [Vec<i64>]) -> Vec<super::EmitCol<'t>> {
-    let mut made = made_cols.iter();
-    terms.iter().map(|t| match *t {
-        Out::Slot(s) => super::EmitCol::Col(&c.cols[s][..]),
-        Out::Const(v) => super::EmitCol::Const(v),
-        Out::Made(_) => super::EmitCol::Col(&made.next().expect("a made term's column")[..]),
-    }).collect()
-}
-
 /// Row `row` of the head checked against its plan's order (AD-010), where checks are on: no row after one past it on
-/// the order's columns (the first order's leading `led` within a planned run). Each row a class offers is checked so,
-/// one at a time (`HeadState::emit`) or a chunk at a time (`Heads::take`'s batch).
+/// the order's columns (the first order's leading `led` within a planned run).
 fn check_order(order: &mut Option<HeadOrder>, rel: &Rel, row: &[i64]) {
     if (cfg!(debug_assertions) || super::order_verify()) && let Some(o) = order {
         if let Some(last) = &o.last {
@@ -1583,75 +240,6 @@ enum Out {
     Slot(usize),
     Const(i64),
     Made(usize),
-}
-
-/// The emit form `Emit<InOrder>`: the chunk's rows offered to the head's fresh rows where they lie
-/// (`Fresh::offer_columns`), in the run its plan opened, up to the run's width cap.
-impl Sink for Heads<'_> {
-    fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
-        let st = &mut *self.st.borrow_mut();
-        if st.error.is_some() {
-            return;
-        }
-        let rel = st.rel.expect("a head relation: a class run in order offers to its head");
-        let live = st.live_of(c);
-        let n = live.len();
-        st.n += n as u64;
-        let terms = terms_of(&st.terms, c, &st.made_cols);
-        if (cfg!(debug_assertions) || super::order_verify()) && st.order.is_some() {
-            let mut row = Vec::with_capacity(terms.len());
-            for &r in &live {
-                row.clear();
-                row.extend(terms.iter().map(|t| t.at(r)));
-                check_order(&mut st.order, rel, &row);
-            }
-        }
-        let (mut hashes, mut kept) = (std::mem::take(&mut st.hashes), std::mem::take(&mut st.kept));
-        let fresh = &mut st.fresh[st.head];
-        fresh.emitted += n as u64;
-        if !fresh.offer_columns(&terms, &live, &mut hashes, &mut kept, rel, st.cap) {
-            st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
-        }
-        drop(terms);
-        (st.hashes, st.kept, st.live) = (hashes, kept, live);
-    }
-}
-
-/// The emit form `Emit<Collect>`: the chunk's rows appended, a row at a time, to the run's collected rows (a join run
-/// for each value's, `Args::collect`) or to the rows it sets aside (the check's).
-pub(super) struct Collects<'a>(&'a Heads<'a>);
-
-impl Sink for Collects<'_> {
-    fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
-        let st = &mut *self.0.st.borrow_mut();
-        let live = st.live_of(c);
-        st.n += live.len() as u64;
-        let terms = terms_of(&st.terms, c, &st.made_cols);
-        let mut row = Vec::with_capacity(terms.len());
-        for &r in &live {
-            row.clear();
-            row.extend(terms.iter().map(|t| t.at(r)));
-            match (&mut st.aside, &mut st.collect) {
-                (Some(out), _) => out.extend_from_slice(&row),
-                (None, Some(out)) => out.extend_from_slice(&row),
-                (None, None) => unreachable!("a collecting class run collects or sets aside"),
-            }
-        }
-        drop(terms);
-        st.live = live;
-    }
-}
-
-/// The site's emit forms (`EmitForm`): `Emit<InOrder>` (`Heads`), `Emit<Collect>` (`Collects`).
-pub(super) struct InOrder;
-pub(super) struct Collect;
-
-impl rerail_join_classes::parts::EmitForm for InOrder {
-    type Out<'o> = Heads<'o>;
-}
-
-impl rerail_join_classes::parts::EmitForm for Collect {
-    type Out<'o> = Collects<'o>;
 }
 
 /// How a step runs in its class.
@@ -1879,7 +467,7 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-        let built = rerail_join_classes::class::built(&names);
+        let built = rerail_join_classes::class::built_kinds(&names);
         // Each chain the site looks up and finds no class of, as the site names it: what `join-lab gen-classes
         // --unfit` builds (`class::UNFIT`, `class::UNBUILT`), the cut's, the whole's, and each from a level's pairs.
         if !built && crate::code_rule_dsl::prof::on() {
@@ -2095,23 +683,6 @@ fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
     })
 }
 
-/// A witness's reader of an atom's rows (`Kind::Witness`): setfix's probe of `src` by `keys`, checked against them
-/// and the atom's `tests` (`Viewed`); a row's columns read by the relation's, columns `reads` (its probes' keys) read
-/// with them.
-fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize]) -> Viewed<'a> {
-    let (mut cols, mut prog) = prog_of(keys, &[], tests);
-    // The columns its probes are keyed by (`WKey::Col`), read with its keys': a form that reads only the columns it
-    // is given (`Form::Read`'s batch) left them 0, and `rel_base`'s `!child(c, _, 1)` asked of node 0 for every `c`.
-    for &c in reads {
-        if !cols.contains(&c) {
-            cols.push(c);
-        }
-    }
-    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    let tests = std::mem::take(&mut prog.tests);
-    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), scanned: RefCell::new(None) }
-}
-
 /// The texts a chain's steps so far hold (`text_step`): the held cats (a slot's two parts and whether dotted, read
 /// where they are read, the device's `deferred`), the slots holding a made text (their places in the run's book, the
 /// device's arena texts), the next slot of the class's own (past the rule's: a made text compared, not bound), and
@@ -2221,18 +792,6 @@ const NODE_NUMBER_READS: [&str; 7] = ["node_path", "path_node", "rr_node_order",
 fn node_number_read(step: &Step) -> bool {
     matches!(step, Step::Func { name, args, texts, kept, .. }
         if texts.is_some() && kept.is_none() && NODE_NUMBER_READS.contains(&name.as_str()) && !crate::code_rule_dsl::facts::vtab::syntax::PATH_ATOM_READS.contains(&name.as_str()) && !args.is_empty() && args.len() <= 8)
-}
-
-/// A node's number read (`node_number_read`): of the row's node (its first value) and its further values, by its
-/// source (`texts`'s), as the walk's `func_value` reads it (`node_read_ref`, an integer its value, else none).
-fn node_number_call<'a>(name: &'a str, src: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>) -> FuncCall<'a> {
-    Box::new(move |vals: &[i64], _out: &mut Vec<u8>| {
-        use crate::code_rule_dsl::facts::vtab::NodeRead;
-        match src.as_deref().and_then(|s| s.node_read_ref(name, vals[0], &vals[1..])) {
-            Some(NodeRead::Value(rusqlite::types::Value::Integer(n))) => FuncOut::Num(n),
-            _ => FuncOut::None,
-        }
-    })
 }
 
 /// Whether `step` is a function the class computes as the walk does (`Kind::Func`): one of known signature
@@ -2791,13 +1350,6 @@ impl Plan {
     }
 }
 
-/// A based cell's document as the walk reads it (`JoinRule::document`): the rule's chunk's cells', where it has
-/// them. A class's `doc` reads (a map's `@doc`, a filter's document column) read through them; else a node's top half.
-fn docs_of(j: &JoinRule) -> Option<rerail_join_classes::rowprog::Docs> {
-    let cells = j.cells.clone()?;
-    Some(rerail_join_classes::rowprog::Docs(Arc::new(move |v| cells.document(v).unwrap_or(-1))))
-}
-
 /// The columns an atom's part reads (its keys', then its binds', then its tests'), and its row program over them:
 /// its tests, and its binds into their slots.
 fn prog_of(keys: &[(usize, Key)], binds: &[(usize, usize)], tests: &[(usize, usize)]) -> (Vec<usize>, RowProg) {
@@ -2885,317 +1437,12 @@ pub(super) fn fits(plan: &Plan, collect: bool, paired: bool, once: bool) -> bool
     kinds.is_some_and(|k| once || k[0] != Kind::ViewScan || plan.first_consts) && (!plan.sum || (!collect && !paired))
 }
 
-/// The rows source `src` reads, a delta's or all, with their dead rows. A view's rows are counted (its end) only where
-/// `count`: a probe by keys reads the rows its keys find, and a source whose scan reads more than the rows it gives
-/// makes every row to count them (a text test's `len`: every document of the batch made).
-fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> (Data<'a>, usize, u32, u32, Dead<'a>, Option<u32>, Option<&'a Rel>) {
-    match src {
-        Src::Delta(r) => {
-            let rel = &store.rels[*r];
-            (Data::Rows(&rel.data), rel.k, rel.lo as u32, rel.hi as u32, Dead::Comp(rel), Some(rel.wave), Some(rel))
-        }
-        Src::Full(r) => {
-            let rel = &store.rels[*r];
-            (Data::Rows(&rel.data), rel.k, 0, rel.n as u32, Dead::Comp(rel), None, Some(rel))
-        }
-        Src::In(rel, _) => {
-            let rel = j.bound(rel);
-            match &rel.view {
-                // Not counted where read by keys: a keyed form reads the rows its keys find, never `lo..hi`, and a
-                // filtered view's count is its list of ids (`View::ids`), every source row tested (`kind` by one kind:
-                // 0.5 s of `all`'s classes, `rf_unparen_in` 0.65 s against the walk's 0.11 s), as is a scan reading more
-                // than the rows it gives. A whole view's scan lists every row the walk's does (`cands::candidates`),
-                // a chunk's tape values too: hiding's document bound keeps them from a rule that does not reach them
-                // (decision 0431 §8), each cell's document read through the chunk's cells (`docs_of`).
-                Some(v) => {
-                    // A whole view's scan to its `len` (tape values' rows too), as the walk's (`View::len`): its source's
-                    // own rows alone (`scan_len`) left `guest_of`'s 16 tape places out of a class's first scan.
-                    let n = if count { rel.len() } else { 0 };
-                    (Data::of_view(v), rel.k, 0, n as u32, Dead::None, None, None)
-                }
-                None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
-            }
-        }
-        Src::FullMulti(r, _) => {
-            let rel = &store.rels[*r];
-            (Data::Rows(&rel.data), rel.k, 0, rel.n as u32, Dead::Comp(rel), None, Some(rel))
-        }
-    }
-}
-
-/// `Ordered::label`: under `RERAIL_PROFILE_PROBES=1`, the relation `src` reads and its key columns.
-fn probe_label(j: &JoinRule, store: &Store, src: &Src, kcols: &[usize]) -> Option<String> {
-    if !crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE_PROBES").is_some_and(|v| v == "1")) {
-        return None;
-    }
-    let name = match src {
-        Src::In(r, x) => j.src_in(r, x).0.name.get().cloned().unwrap_or_else(|| "?input".into()),
-        &Src::Delta(r) => format!("{} (delta)", store.rels[r].table),
-        &Src::Full(r) | &Src::FullMulti(r, _) => store.rels[r].table.clone(),
-    };
-    Some(format!("{name}({})", kcols.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",")))
-}
-
-/// A chunk's per-key buffers of a probe (`Ordered::bufs`): the keys' merge order and each key's spans (`Runs`), a
-/// node read's nodes and what it found of each (`Own`).
-#[derive(Default)]
-struct ChunkBufs {
-    by: Vec<u16>,
-    at: Vec<(u32, u32)>,
-    nodes: Vec<i64>,
-    found: Vec<u8>,
-}
-
 /// The profile's line of a class run's chain (`signature`): its runs and CPU under it, then its rows in and out and
 /// its keys (`CHAIN_ROWS_IN`, `CHAIN_ROWS_OUT`, `CHAIN_KEYS`), each summed over the runs of the same signature.
 pub const CHAIN: &str = "setfix.class chain: ";
 pub const CHAIN_ROWS_IN: &str = "setfix.class chain rows in: ";
 pub const CHAIN_ROWS_OUT: &str = "setfix.class chain rows out: ";
 pub const CHAIN_KEYS: &str = "setfix.class chain keys: ";
-
-/// A class run's signature (`ClassSig`, the design "Join Class Crates" §2): each part's forms, by the layouts its step
-/// reads as they lie (a probe's `form_of`, its reader's; a scan's by its source's recorded runs), and the head's write
-/// as the run's plan opens it (`order`; collected, aside, or a lattice's). `first`: the first atom probed by a key, its
-/// probe's form; `ranged`: the first scan narrowed by a range; `paired`: a level's pairs first.
-#[allow(clippy::too_many_arguments)]
-fn signature(j: &JoinRule, store: &Store, kinds: &[Kind], spans: &[(usize, usize)], parts: &[Part<'_, SetfixSite>], paired: bool, first: Option<rerail_join_forms::Form>, ranged: bool, emit: rerail_join_forms::Emit) -> Result<rerail_join_forms::ClassSig, rerail_join_forms::Unfit> {
-    use rerail_join_forms::{Form as F, PartSig, Unfit};
-    let scan = |q: usize| -> Vec<F> {
-        if paired && q == 0 {
-            return vec![F::Pairs];
-        }
-        let (i, _) = spans[q];
-        match (&j.steps[i], &parts[q]) {
-            _ if kinds[q] == Kind::Bindings => vec![F::Bindings],
-            (Step::Atom { neg: true, .. }, _) => vec![F::Bindings],
-            _ if ranged => vec![F::RangedScan],
-            _ if let Some(f) = first => vec![F::Keyed, f],
-            (_, Part::Scan(s)) if s.rel.ids.is_some() => vec![F::Ids],
-            (Step::Atom { src, .. }, _) => {
-                let (_, _, lo, hi, _, _, _) = rows_of(j, store, src, true);
-                let runs = match src {
-                    Src::Delta(_) => return vec![F::Wave],
-                    Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi).len(),
-                    Src::In(r, _) => j.bound(r).orders().ranges(lo, hi).len(),
-                };
-                vec![if runs > 1 { F::RunWindows } else { F::OneRun }]
-            }
-            _ => Vec::new(),
-        }
-    };
-    let parts = parts
-        .iter()
-        .enumerate()
-        .map(|(q, p)| {
-            let (reads, forms) = match p {
-                Part::Scan(_) => (true, scan(q)),
-                Part::Probe(s) | Part::Anti(s) | Part::Semi(s) => (true, vec![s.probed.form.sig()]),
-                Part::Agg(a) => (true, vec![a.probe.probed.form.sig()]),
-                Part::ViewScan(v) | Part::ViewJoin(v) | Part::ViewSemi(v) | Part::ViewAnti(v) => (true, vec![v.reader().probed.form.sig()]),
-                Part::Witness(w) => (true, w.readers().map(|r| r.probed.form.sig()).collect()),
-                _ => (false, Vec::new()),
-            };
-            // A part that reads rows reads them by a form (the plan's law 5): none, and the chain has no signature.
-            if reads && forms.is_empty() {
-                return Err(Unfit { step: spans[q].0, part: p.name(), why: "a layout no form of its part reads" });
-            }
-            Ok(PartSig { part: p.name(), forms })
-        })
-        .collect::<Result<Vec<_>, Unfit>>()?;
-    Ok(rerail_join_forms::ClassSig { parts, emit })
-}
-
-/// The probe of step `src` by keys of the columns `kcols`, as the walk's probe takes them (`cands::candidates`):
-/// a component relation's best order and the rows no order holds (`Rel::probe_at`); an input's order or chain
-/// (`Csr::runs`), keyed column, or block index (`Csr::get`).
-fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>) -> Ordered<'a> {
-    ordered_as(j, store, src, kcols, cols, range, false, true)
-}
-
-/// The form of the probe of step `src` by keys of the columns `kcols`, reading `cols` (`ordered_as`'s; `ranged`: a
-/// later comparison's range narrows it): which of the relation's layouts, as it lies, gives a key's candidates. The
-/// signature's (`Form::sig`) and the site's reader both made by it.
-#[allow(clippy::too_many_arguments)]
-fn form_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: &[usize], ranged: bool, test: bool, batch: bool) -> Form<'a> {
-    let (_, _, lo, hi, _, wave, comp) = rows_of(j, store, src, kcols.is_empty());
-    let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.key_cols()[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
-    match (src, comp) {
-        _ if kcols.is_empty() && ranged => Form::Ranged(j, store, src),
-        // A view's places are its rows' ids among its source's (`View::ids`).
-        (Src::In(r, x), _) if kcols.is_empty() && let Some(ids) = j.src_in(r, x).0.view.as_ref().and_then(|v| v.ids()) => Form::Listed(&ids[lo as usize..hi as usize]),
-        _ if kcols.is_empty() => Form::All(lo, hi),
-        (Src::In(r, x), _) if let (rel, ix) = j.src_in(r, x) && let Some(v) = &rel.view => {
-            match &ix.block {
-                // A whole view's rows are its source's: an index of them in a block holds the source's rows.
-                Some((ib, i)) if v.whole() => Form::Group(ib.relation(), *i),
-                // An index of the view's own rows, not its source's (the walk's last branch, `ix.get`): its places.
-                Some((ib, i)) if ix.walks_places(rel) => Form::Places(ib.relation(), *i, v.ids()),
-                None if ix.walks_places(rel) => Form::None,
-                // The walk's branch (`cands::candidates`): a view's index read by its source, no sorted or composite read.
-                // A test keyed on the source's own ids (a node's): the walk's node read, a chunk at once.
-                _ if test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead, false) => f,
-                // A lookup that binds, keyed on the source's own ids: the walk's node read a chunk at once (decision 0706
-                // E1, `kinds::OwnRead`), its rows the batch's (`Data::Batch`).
-                _ if batch && !test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead, true) => f,
-                // A composite key's test (every key exact, nothing read): the source's own (`cands::candidates`'s).
-                _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
-                _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
-                // A lookup that binds, of a view never grown an index: its rows read as found, a batch (`Form::Read`).
-                _ if batch && !test && read_as_found(v, &ix.cols, ix) => {
-                    // The columns the probe reads, and its keys' (each match checked against its key as found).
-                    let need = cols.iter().chain(ix.cols.iter()).fold(0u64, |m, &c| m | 1u64 << c);
-                    Form::Read { v, cols: &ix.cols, lead: ix.lead, need, cursor: RefCell::default(), rows: Rc::new(RefCell::new(Vec::new())) }
-                }
-                _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
-            }
-        }
-        (Src::In(rel, ix), _) => {
-            let (rel, ix) = j.src_in(rel, ix);
-            // A test or a lookup by the whole key: its rows by the input's sorted hash, as the walk's fused ask reads
-            // them (`cands::ask_derived_chunk`). A lookup by sorted runs (`Form::Runs`) searched three columns a key:
-            // `home_rr_dk(0,1,2)` was 71 ms where the walk's whole step took 36. Not a lookup with a range: the runs
-            // narrow a key's rows to it (`p0_cand(f, at, n, r, _), q < r`), the walk's count.
-            if rel.view.is_none() && (test || !ranged) && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
-                let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
-                let runs = ix.runs_made().then(|| ix.runs(rel)).flatten().map(|index| (index, perm(index, index.key_cols().iter().take_while(|c| ix.cols.contains(c)).count()))).filter(|(_, p)| p.len() == kcols.len());
-                Form::Hashed(LazyHash { rel, ix, runs, asked: Cell::new(0) }, at, &ix.cols, !test)
-            } else if !test && kcols.len() == 1 && ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
-                // A lookup by one column's value: its rows by the value-keyed index, as the walk's probe reads them first
-                // (`cands::candidates`, `cands::ask_chunk`'s lookup).
-                Form::ByValue(rel, ix)
-            } else if let Some(index) = ix.runs(rel) {
-                let m = index.served(|c| ix.cols.contains(c));
-                Form::Runs { order: index, perm: perm(index, m), wave: None, pending: None }
-            } else if ix.keyed {
-                Form::Keyed(rel, ix.lead)
-            } else if let Some((ib, i)) = &ix.block {
-                Form::Group(ib.relation(), *i)
-            } else if kcols.len() == 1 && ix.by_value_kind() {
-                Form::ByValue(rel, ix)
-            } else {
-                Form::None
-            }
-        }
-        (_, Some(rel)) => match best_order(&rel.idx, kcols) {
-            Some((ix, m)) => {
-                let pending = (wave.is_none() && rel.indexed < rel.n).then_some((rel.indexed as u32, rel.n as u32));
-                Form::Runs { order: ix, perm: perm(ix, m), wave, pending }
-            }
-            None => Form::All(lo, hi),
-        },
-        _ => unreachable!("a component's source has its relation"),
-    }
-}
-
-/// `ordered`, of a probe that only tests its keys where `test` (a semi or anti reading no column, testing nothing
-/// else): a view's membership test (`Form::Tested`) where the walk's probe takes it. A node read that binds reads its
-/// rows into a batch of its own (`Form::Own`'s `rows`) only where `batch`: its places then the batch's, which a reader
-/// of the probe's places as the view's rows (`First`) cannot take.
-#[allow(clippy::too_many_arguments)]
-fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool, batch: bool) -> Ordered<'a> {
-    // Its end where it is read whole (no key): a keyed form reads the rows its keys find.
-    let (data, k, _, _, dead, _, _) = rows_of(j, store, src, kcols.is_empty());
-    let some_dead = dead.any();
-    let form = form_of(j, store, src, kcols, &cols, range.is_some(), test, batch);
-    // The range narrows a key's rows where the order holds its column after the key's: the walk's (`probe_at`).
-    let range = range.filter(|r| match &form {
-        Form::Runs { order, perm, .. } => perm.len() == kcols.len() && order.key_cols().get(perm.len()) == Some(&r.col),
-        Form::Ranged(..) => true,
-        _ => false,
-    });
-    // A node read that binds reads its batch's rows (`Form::Own`'s `rows`), not the view's.
-    let data = match &form {
-        Form::Own { v, rows: Some(rows), .. } | Form::Read { v, rows, .. } => Data::Batch(rows.clone(), v.cols.len()),
-        _ => data,
-    };
-    Ordered { data, k, nkeys: kcols.len(), cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
-}
-
-/// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
-/// one key on the column its source reads batches by, every other key a column read and checked. Where it `binds`,
-/// every column of the view but the node's is read, in order, and its rows are a batch's (`Form::Own`'s `rows`).
-fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize, binds: bool) -> Option<Form<'a>> {
-    use crate::code_rule_dsl::facts::vtab::ProbeCursor;
-    // A filtered view's rows are those its constants choose, checked on the row read (`View::read_by_own`, the
-    // walk's `kinds::own_read`): refused, `rf_in_rr_dk`'s `rr_near_child_fdef WHERE f = 65542` was read by ids and
-    // each value alone (`Form::Source`), 0.39 s against the walk's node read inside its 0.14 s step.
-    // Its reads (the view's columns and its constants') held in one read of the source (`READ`).
-    if !v.read_by_own() || v.cols.len() + v.eqs().len() > super::READ {
-        return None;
-    }
-    let src = v.src.as_ref();
-    let own = cols.iter().position(|&c| v.cols.get(c).is_some_and(|&c| src.read_own_batch(c, &[], &[], &mut [], &mut [], &mut ProbeCursor::default())))?;
-    let col = v.cols[cols[own]];
-    let mut reads: Vec<usize> = Vec::new();
-    let mut checks = Vec::new();
-    for (q, &c) in cols.iter().enumerate() {
-        if q == own {
-            continue;
-        }
-        let sc = *v.cols.get(c)?;
-        let at = reads.iter().position(|&r| r == sc).unwrap_or_else(|| {
-            reads.push(sc);
-            reads.len() - 1
-        });
-        checks.push((q, at));
-    }
-    let rows = binds.then(|| {
-        // Every column but the node's, in the view's order: a key's check reads its column's place among them.
-        let own_col = cols[own];
-        reads = (0..v.cols.len()).filter(|&c| c != own_col).map(|c| v.cols[c]).collect();
-        checks = cols.iter().enumerate().filter(|&(q, _)| q != own).map(|(q, &c)| (q, c - usize::from(c > own_col))).collect();
-        Rc::new(RefCell::new(Vec::new()))
-    });
-    // The constants' columns, after every other read (a binding read's view columns keep their places).
-    let consts = v.eqs().iter().map(|&(c, x)| {
-        let at = reads.iter().position(|&r| r == c).unwrap_or_else(|| {
-            reads.push(c);
-            reads.len() - 1
-        });
-        (at, x)
-    }).collect();
-    Some(Form::Own { v, cols, lead, own, col, reads, checks, consts, cursor: RefCell::default(), out: RefCell::default(), rows })
-}
-
-/// Whether a lookup of view `v` by `cols` (its index `ix`'s) reads each key's rows as its source finds them
-/// (`Form::Read`): a view no index is grown of (`Grows::block`'s `never`: a source made on lookup, one whose scan
-/// reads more than its rows, a key on its own ids), whose columns a read holds, of a probe `View::find_read` takes.
-fn read_as_found(v: &View, cols: &[usize], ix: &Csr) -> bool {
-    let never = v.src.made_on_lookup() || v.src.scan_cost() > 1.0 || ix.cols.iter().any(|&c| super::reads_own(v, c));
-    // A view chosen by constants, keyed by one column: the walk's read gives the source a constant (`ProbeCursor::also`)
-    // and reads each match's values with it. By ids (`Form::Source`) each key was a list of the constants' rows and each
-    // value a source call: `field WHERE f = K`'s probes were 0.24 s, 0.15, 0.14 ... where the walk's step took 0.08.
-    let chosen = !v.eqs().is_empty() && cols.len() == 1;
-    let never = never || chosen;
-    let doc_kept = v.src.doc_column().is_some_and(|dc| cols.iter().any(|&k| v.cols[k] == dc)) && cols.iter().any(|&k| v.src.kept_to_doc(v.cols[k]));
-    never
-        && v.cols.len() <= super::READ
-        && !(v.ids.is_some() && v.eqs().is_empty())
-        && (v.eqs().is_empty() || (cols.len() == 1 && v.eqs().len() <= 2))
-        && !doc_kept
-}
-
-/// Whether the probe's keys are the index's columns, in its order: a key's values read as the index's columns.
-fn cols_exact(ix: &[usize], kcols: &[usize]) -> bool {
-    ix == kcols
-}
-
-/// A profiled walk's step clock as a class's (`Clock`): a part's place is its first step's (`.1`, a place a part and
-/// the sink's last: the head's).
-struct Ticking(RefCell<Box<StepClock>>, Vec<usize>);
-
-/// A class's clock, ticking or not (`None`, the clock `()`'s): one type, so setfix builds each class once rather than
-/// once per clock, at a branch per step entered.
-struct Clocked<'a>(Option<&'a Ticking>);
-
-impl rerail_join_classes::parts::Clock for Clocked<'_> {
-    #[inline(always)]
-    fn to(&self, at: usize) -> usize {
-        let Some(t) = self.0 else { return 0 };
-        let was = t.0.borrow_mut().to(t.1[at.min(t.1.len() - 1)]);
-        t.1.iter().position(|&s| s >= was).unwrap_or(t.1.len() - 1)
-    }
-}
 
 /// What a class's run made: its rows (`n`), each step's bindings in and out as the walk counts them (`arrive_at`),
 /// and the rows themselves where it kept them aside (the check's), each binding's ending at its place in `ends`.
@@ -3269,236 +1516,6 @@ pub(super) fn takes(limit: Option<&Limit>) -> bool {
     limit.is_none_or(|l| l.only.as_ref().is_none_or(|o| o.0 == 0))
 }
 
-/// A first step's key (`Drive`'s values, or constants: the walk's preset slots'), its rows found for each binding as
-/// the walk's probe finds them (`ordered`), in its order: those holding the key, and of the rows a cut left (`only`).
-/// Its rows are the view's source's, which the scan reads as they are (`Scanned::ids_source`).
-struct First<'a, 'l> {
-    probed: Ordered<'a>,
-    key: Vec<Val>,
-    ends: Vec<Val>,
-    only: Option<&'l Rows0>,
-    kv: RefCell<Vec<i64>>,
-    /// The binding's candidates' spans, kept: a class run a binding at a time (`Drive::Bindings`, annotation_reachable's
-    /// every call) made them, its key and its ids each a new allocation a binding.
-    spans: RefCell<Vec<(u16, u32, u32)>>,
-}
-
-impl First<'_, '_> {
-    /// The binding's rows into `ids` (cleared first: the scan's ids of the binding before, their room kept).
-    fn ids_into(&self, ys: &[usize], vals: &[i64], ids: &mut Vec<u32>) {
-        let _ids = crate::code_rule_dsl::logic::profile::span(|| format!("class: a first step's ids ({})", self.probed.form_name()));
-        ids.clear();
-        let v = |x: Val| match x {
-            Val::Const(c) => c,
-            Val::Slot(s) => vals[ys.iter().position(|&y| y == s).expect("a first step's key preset or a binding's")],
-        };
-        let nk = self.key.len();
-        let mut key = [0i64; MAX_KEY];
-        for (k, &x) in key.iter_mut().zip(&self.key) {
-            *k = v(x);
-        }
-        let key = &key[..nk];
-        let kv = &mut *self.kv.borrow_mut();
-        kv.resize((nk + self.ends.len()) * CHUNK, 0);
-        for (q, x) in key.iter().copied().chain(self.ends.iter().map(|&e| v(e))).enumerate() {
-            kv[q * CHUNK] = x;
-        }
-        let spans = &mut *self.spans.borrow_mut();
-        spans.clear();
-        if !self.probed.empty() {
-            self.probed.spans(nk, kv, 1, spans);
-        }
-        if crate::code_rule_dsl::prof::on() {
-            crate::code_rule_dsl::prof::count_named_args(format_args!("class: a first step's candidates ({})", self.probed.form_name()), spans.iter().map(|&(_, a, b)| (b - a) as usize).sum());
-        }
-        let exact = self.probed.exact();
-        ids.extend(
-            spans.iter().flat_map(|&(_, a, b)| a..b)
-                .filter(|&id| exact || key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
-                .filter(|&id| self.only.is_none_or(|o| o.has(id))),
-        );
-    }
-    /// Every binding's rows of `all` (`ys.len()` values each) at once, as `ids_into` finds each binding's: a chunk of
-    /// bindings' keys probed together (`Ordered::spans`), each row's binding its place in `owner`; a test's
-    /// (`one`) first row of each binding alone.
-    fn ids_all(&self, ys: &[usize], all: &[i64], one: bool, ids: &mut Vec<u32>, owner: &mut Vec<u32>) {
-        ids.clear();
-        owner.clear();
-        let (ny, nk) = (ys.len(), self.key.len());
-        let nb = all.len() / ny.max(1);
-        let at = |x: Val, b: usize| match x {
-            Val::Const(c) => c,
-            Val::Slot(s) => all[b * ny + ys.iter().position(|&y| y == s).expect("a first step's key preset or a binding's")],
-        };
-        let kv = &mut *self.kv.borrow_mut();
-        kv.resize((nk + self.ends.len()) * CHUNK, 0);
-        let spans = &mut *self.spans.borrow_mut();
-        for base in (0..nb).step_by(CHUNK) {
-            let m = (nb - base).min(CHUNK);
-            for (q, &x) in self.key.iter().chain(&self.ends).enumerate() {
-                for (b, k) in kv[q * CHUNK..q * CHUNK + m].iter_mut().enumerate() {
-                    *k = at(x, base + b);
-                }
-            }
-            spans.clear();
-            if !self.probed.empty() {
-                self.probed.spans(nk, kv, m, spans);
-            }
-            let mut last = u32::MAX;
-            for &(p, a, z) in spans.iter() {
-                let b = base + p as usize;
-                for id in a..z {
-                    if one && last == b as u32 {
-                        break;
-                    }
-                    if (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + p as usize]) && self.only.is_none_or(|o| o.has(id)) {
-                        ids.push(id);
-                        owner.push(b as u32);
-                        last = b as u32;
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl First<'_, '_> {
-    /// `n` bindings' rows (`Drive::Batch`; their values `all`, a row of `ys.len()` each) into `ids`, each one's binding
-    /// at its place in `of` (both cleared first): a chunk of bindings' keys probed at once (`Ordered::spans`), each
-    /// candidate checked against its own key. Where the first step binds nothing (`tests`), a binding's first row alone.
-    fn ids_batch(&self, ys: &[usize], all: &[i64], n: usize, tests: bool, ids: &mut Vec<u32>, of: &mut Vec<u32>) {
-        ids.clear();
-        of.clear();
-        let ny = ys.len();
-        let nk = self.key.len();
-        let pos = |s: usize| ys.iter().position(|&y| y == s).expect("a first step's key preset or a binding's");
-        let kv = &mut *self.kv.borrow_mut();
-        kv.resize((nk + self.ends.len()) * CHUNK, 0);
-        let spans = &mut *self.spans.borrow_mut();
-        let mut taken = [0u64; CHUNK / 64];
-        let mut b0 = 0;
-        while b0 < n {
-            let m = (n - b0).min(CHUNK);
-            for (q, &x) in self.key.iter().chain(&self.ends).enumerate() {
-                let col = &mut kv[q * CHUNK..q * CHUNK + m];
-                match x {
-                    Val::Const(c) => col.fill(c),
-                    Val::Slot(s) => {
-                        let k = pos(s);
-                        for (jj, v) in col.iter_mut().enumerate() {
-                            *v = all[(b0 + jj) * ny + k];
-                        }
-                    }
-                }
-            }
-            spans.clear();
-            if !self.probed.empty() {
-                self.probed.spans(nk, kv, m, spans);
-            }
-            taken.fill(0);
-            let exact = self.probed.exact();
-            for &(jj, a, b) in spans.iter() {
-                let jj = jj as usize;
-                for id in a..b {
-                    if tests && taken[jj / 64] >> (jj % 64) & 1 != 0 {
-                        break;
-                    }
-                    if (exact || (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj])) && self.only.is_none_or(|o| o.has(id)) {
-                        ids.push(id);
-                        of.push((b0 + jj) as u32);
-                        taken[jj / 64] |= 1 << (jj % 64);
-                    }
-                }
-            }
-            b0 += m;
-        }
-    }
-}
-
-/// A first scan with no key whose rows a later comparison's range narrows (`Ranged`, the walk's `within`): its rows
-/// for each binding those the walk's first step reads (`cands::candidates`, its range's ends read from the preset
-/// slots and the binding's), less those a cut's rerun does not read again.
-struct RangedFirst<'a, 'l> {
-    j: &'a JoinRule,
-    store: &'a Store,
-    src: &'a Src,
-    ranged: Ranged,
-    preset: &'a [(usize, i64)],
-    only: Option<&'l Rows0>,
-}
-
-impl RangedFirst<'_, '_> {
-    /// Its rows, and whether they are a view's source's rows (`cands::Rows::Source`), not places of the view.
-    fn ids(&self, ys: &[usize], vals: &[i64]) -> (Vec<u32>, bool) {
-        let mut slots = vec![0i64; self.j.nslots.max(1)];
-        for &(s, v) in self.preset.iter().chain(ys.iter().copied().zip(vals.iter().copied()).collect::<Vec<_>>().iter()) {
-            slots[s] = v;
-        }
-        let within = self.ranged.within(&slots, self.j.cells.as_deref());
-        let mut hints = [0; runs::HINTS];
-        let (rows, cands) = super::cands::candidates(self.j, self.src, self.store, &[], &[], &mut hints, &mut LastProbe::default(), 0, within, false);
-        let mut ids = Vec::new();
-        cands.any(|id| {
-            if self.only.is_none_or(|o| o.has(id)) {
-                ids.push(id);
-            }
-            false
-        });
-        (ids, matches!(rows, super::cands::Rows::Source(_)))
-    }
-}
-
-/// A level's pairs as a scan (`PairRows`), in place of the first two steps, as the walk takes them
-/// (`run_join_in_each_unframed`): each pair's right row checked by its step's keys and tests, its left row's
-/// slots and the preset ones read, and not dead; each pair that passes a place, its left row's columns and its
-/// right row's binding their steps' slots. Also the left rows the walk of the same rows enters: every left row the
-/// batch took (`lids`), whether a pair holds it or not (decision 0742 §3 item 9, as `run_join_in_each_unframed`
-/// counts them).
-fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, fused: Option<&rowcode::Fused>) -> (ScanSetup<'a, SetfixSite>, u64) {
-    let (Step::Atom { src: Src::In(r0, _), binds: b0, .. }, Step::Atom { src: Src::In(r1, _), keys: k1, binds: b1, tests: t1, .. }) = (&j.steps[0], &j.steps[1]) else {
-        unreachable!("a level's pairs are of two inputs' atoms")
-    };
-    let (l, r) = (j.bound(r0), j.bound(r1));
-    let (left, right) = (&l.rows, &r.rows);
-    let (mut lids, mut rids) = (Vec::new(), Vec::new());
-    let (mut last, mut id0) = (u32::MAX, 0u32);
-    let mut bound: Vec<(usize, i64)> = Vec::with_capacity(b0.len());
-    for (li, rid) in p.pairs.iter() {
-        if li != last {
-            last = li;
-            id0 = p.lids[li as usize];
-            bound.clear();
-            bound.extend(b0.iter().map(|&(c, s)| (s, left.get(id0, c))));
-        }
-        if is_dead(&r.dead, rid) {
-            continue;
-        }
-        let of = |k: Key| match val(k) {
-            Val::Const(v) => v,
-            Val::Slot(s) => bound.iter().find(|&&(b, _)| b == s).expect("a pair's key of its left row or preset").1,
-        };
-        if !k1.iter().all(|&(c, k)| right.get(rid, c) == of(k)) || !t1.iter().all(|&(c, c0)| right.get(rid, c) == right.get(rid, c0)) {
-            continue;
-        }
-        lids.push(id0);
-        rids.push(rid);
-    }
-    // The second step's fused steps (`fuse_into`): its columns the right row's, a slot the left row binds its column.
-    let binds: Vec<(usize, usize)> = b0.iter().copied().chain(b1.iter().filter(|_| fused.is_none()).map(|&(c, s)| (RIGHT + c, s))).collect();
-    let (mut cols, mut prog) = prog_of(&[], &binds, &[]);
-    if let Some(f) = fused {
-        let left = |s: usize| b0.iter().find(|&&(_, x)| x == s).map(|&(c, _)| c);
-        fuse_into(&mut cols, &mut prog, f, &|c| RIGHT + c, val, Some(&left));
-        prog.docs = docs_of(j);
-    }
-    let n = lids.len() as u32;
-    let rows = Scanned {
-        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new(ViewChunk::new()), lo: 0, hi: n, ids: None, ids_source: false, from: Cell::new(0), to: Cell::new(0),
-        dead: Dead::None, some_dead: false, bind: Vec::new(), bind_of: None, binds: Vec::new(), pairs: Some(PairRows { right: Data::Rows(right), lids, rids }),
-    };
-    (ScanSetup::over(rows, cols, prog), p.lids.len() as u64)
-}
-
 /// A directory of the arena's runs (`AtomsDir`) and their blocks, held while a run reads its atoms' texts.
 type MadeTextsDir = Rc<(rerail_blocks::atoms::AtomsDir, Vec<(rerail_blocks::atoms::Run, Arc<rerail_blocks::block::Block>)>)>;
 
@@ -3527,84 +1544,209 @@ fn made_texts_dir(atoms: &Arc<crate::content_store::atoms::Atoms>) -> MadeTextsD
     d
 }
 
+/// The class's refusal of a run (`Made::unfit`): a part whose data no form of its reads, counted under
+/// `class::UNFIT` with why, before any row is made; the walk's to run.
+fn unfit(j: &JoinRule, store: &Store, why: &str) -> Result<Made> {
+    if crate::code_rule_dsl::prof::on() {
+        crate::code_rule_dsl::prof::count_named_args(format_args!("{}{why} :: {}", rerail_join_classes::class::UNFIT, super::spec_line(j, store)), 1);
+    }
+    Ok(Made { n: 0, counts: Vec::new(), work: 0, aside: None, ends: Vec::new(), spent: None, repeats: 0, over: false, uncut: false, unfit: true })
+}
+
+/// Whether a row program reads a document (`Read::doc`): a based cell's document is its chunk's cells', which no
+/// form reads yet.
+fn reads_docs(p: &RowProg) -> bool {
+    p.cols.iter().chain(&p.pars).any(|r| r.doc) || p.binds.iter().any(|(b, _)| matches!(b, Bind::Read(r) if r.doc))
+}
+
+/// Source `src`'s rows where they lie, as a class reads them (`join_site`'s plain data, filled here with views of
+/// what the store holds, nothing copied): its relation's parts (`Segs`, each part's own column readers), its rows
+/// `lo..hi` (a delta's, or all), its dead rows, the wave a delta's order runs are of, and its component relation.
+/// `Err`, why not: a view's rows, which no form reads yet.
+#[allow(clippy::type_complexity)]
+fn rel_rows<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> std::result::Result<(Segs<'a>, u32, u32, SiteDead<'a>, Option<u32>, Option<&'a Rel>), &'static str> {
+    let segs = |rows: &'a FactRows| rows.segs().fold(Segs::new(), |s, (first, row, cols)| s.part_read(first, row, cols));
+    let comp = |rel: &'a Rel| SiteDead::leveled(&rel.dead[..], &rel.level[..], rel.cap);
+    Ok(match src {
+        Src::Delta(r) => {
+            let rel = &store.rels[*r];
+            (segs(&rel.data), rel.lo as u32, rel.hi as u32, comp(rel), Some(rel.wave), Some(rel))
+        }
+        Src::Full(r) | Src::FullMulti(r, _) => {
+            let rel = &store.rels[*r];
+            (segs(&rel.data), 0, rel.n as u32, comp(rel), None, Some(rel))
+        }
+        Src::In(r, _) => {
+            let rel = j.bound(r);
+            if rel.view.is_some() {
+                return Err("a view's rows: no form reads a view yet");
+            }
+            (segs(&rel.rows), 0, rel.len() as u32, SiteDead::bits(&rel.dead[..]), None, None)
+        }
+    })
+}
+
+/// The probe of step `src` by keys of the columns `kcols`, reading its columns `cols`, as a key-led order's one run
+/// lies (`KeyLed`): the order the walk's probe takes (a component relation's best, `best_order`; an input's runs), its
+/// one run of the probe's wave, led by every key; and the order's column after the keys (a range's, `Ranged`). `Err`,
+/// why not: the form that would read it is not built yet.
+fn key_led<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>) -> std::result::Result<(KeyLedRead<'a>, Option<usize>), &'static str> {
+    if kcols.is_empty() {
+        return Err("a probe of no key: no form reads every row a binding");
+    }
+    let (segs, _, _, dead, wave, comp) = rel_rows(j, store, src)?;
+    let (ix, run) = match (src, comp) {
+        (_, Some(rel)) => {
+            let (ix, _) = best_order(&rel.idx, kcols).ok_or("a probe by no order: no form")?;
+            if wave.is_none() && rel.indexed < rel.n {
+                return Err("rows no order holds yet: no Runs form");
+            }
+            (ix, ix.key_led_run(wave).ok_or("an order of several runs, or hash-led: no Runs or HashLed form")?)
+        }
+        (Src::In(r, x), None) => {
+            let (rel, ix) = j.src_in(r, x);
+            let index = ix.runs(rel).ok_or("an input's probe by no order: no form")?;
+            (index, index.key_led_run(None).ok_or("an order of several runs, or hash-led: no Runs or HashLed form")?)
+        }
+        _ => unreachable!("a component's source has its relation"),
+    };
+    let lead: Vec<usize> = ix.key_cols().iter().copied().take_while(|c| kcols.contains(c)).collect();
+    if lead.len() != kcols.len() {
+        return Err("keys its order leads with only some of: no form checks the rest");
+    }
+    let next = ix.key_cols().get(lead.len()).copied();
+    let perm = lead.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
+    Ok((KeyLedRead::new(run, lead, perm, cols, segs, dead), next))
+}
+
+/// A witness's atom `src` read by its keys `keys` through its key-led run (`Search<KeyLed>` as a view's reader), its
+/// rows those holding its tests; its columns its keys', then `reads`. `Err`, why not: as `key_led`'s.
+fn witness_read<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize]) -> std::result::Result<KeyLedSearch<'a>, &'static str> {
+    let (mut cols, prog) = prog_of(keys, &[], tests);
+    for &c in reads {
+        if !cols.contains(&c) {
+            cols.push(c);
+        }
+    }
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    let (read, _) = key_led(j, store, src, &kcols, cols)?;
+    Ok(KeyLedSearch(read.testing(prog.tests)))
+}
+
+/// The rows a run reads a window at a time at most, unbudgeted: its rows are offered after each (`HeadState::take`),
+/// so a window's made rows are all it holds.
+const WINDOW_MOST: u32 = 1 << 16;
+
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
-    let uncut = !collecting && if paired.is_some() { plan.pcut.is_none() } else { plan.cut.is_none() };
-    // Profiled: its parts made, before its first binding.
+    let uncut = !collecting && plan.cut.is_none();
+    // A walk for each value's slots (`ys`), and a batch's values, `n` bindings of them (`Drive`).
+    let (ys, all): (&[usize], Option<(&[i64], u64)>) = match &drive {
+        Drive::Once => (&[], None),
+        Drive::Each(ys, _) => (ys, None),
+        Drive::Bindings(ys, all, n) | Drive::Batch(ys, all, n) => (ys, Some((all, *n))),
+    };
+    let batched = matches!(drive, Drive::Batch(..));
+    // The parts no form reads (`unfit`): the walk's.
+    if !matches!(drive, Drive::Once) && limit.is_some_and(|l| l.only.is_some()) {
+        return unfit(j, store, "the rows a cut left, for each value: no form");
+    }
+    if paired.is_some() {
+        return unfit(j, store, "a level's pairs: no Pairs form");
+    }
     let setup = (!aside).then(|| crate::code_rule_dsl::logic::profile::span(|| "class: a run's parts made".to_owned()));
-    let repeated0 = REPEATED.with(Cell::get);
-    // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
-    // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs. A head that is
-    // no relation of the store (a run that collects its rows, `run_join_collect`'s) is none.
-    let sets_only = !collecting && collect.is_none() && paired.is_none() && store.rels.get(head).is_some_and(|r| r.lat.is_none())
+    // Whether a repeat of a binding makes nothing new (`KeyLedRead::repeating`): the head a set, nothing collected, no
+    // step that folds or counts the rows it reads (an aggregate's, a string join's). A head that is no relation of the
+    // store (a run that collects its rows) is none.
+    let sets_only = !collecting && collect.is_none() && store.rels.get(head).is_some_and(|r| r.lat.is_none())
         && !j.steps.iter().any(|st| matches!(st, Step::Scalar { .. } | Step::StrJoin { .. }));
-    // A run's made texts (`Book::of_ids`), its atoms' texts read through a directory of the arena's runs as they are
-    // now, their blocks held while it runs: every row it reads holds atoms from before it.
     let book: Option<Texts> = plan.texts.iter().any(Option::is_some).then(Book::of_ids);
-    // Read on the host through the directory (`atoms::str_in`: its runs named by reference, decision 0740, resolved
-    // through the host's table), the runs' blocks held beside it while the run reads them.
     let dir = book.as_ref().map(|_| made_texts_dir(&syms.atoms));
     let atoms = dir.as_ref().map_or(std::ptr::null(), |d| d.0.root());
-    // From a level's pairs, the class's source stands for the first two steps.
-    let shift = usize::from(paired.is_some());
-    let kinds = if paired.is_some() { plan.paired_kinds(collecting) } else { plan.kinds(collecting) }.expect("a class of the walk's form");
-    let ys: &[usize] = match &drive {
-        Drive::Once => &[],
-        Drive::Each(ys, _) | Drive::Bindings(ys, _, _) | Drive::Batch(ys, _, _) => ys,
-    };
+    let kinds = plan.kinds(collecting).expect("a class of the walk's form");
     let preset_of = |s: usize| preset.iter().find(|&&(p, _)| p == s).map(|&(_, v)| v);
     let val = |k: Key| match k {
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    // Each node-text part's node source, as the walk reads it (`Step::Func`'s `texts`), held while the run is.
-    let node_srcs: Vec<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>> = j
-        .steps
-        .iter()
-        .map(|st| match st {
-            Step::Func { name, texts, .. } if node_text_read(name.as_str()).is_some() => match texts.as_ref().map(|h| &**j.bound(h)) {
-                Some(NodeTexts::Held(n)) => Some(Arc::clone(n)),
-                Some(NodeTexts::At(at)) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
-                None => None,
-            },
-            _ => None,
-        })
-        .collect();
-    // Shared by the parts that intern (a split's) and the head's made texts, declared before both.
-    let syms: &SharedSyms<'_> = &RefCell::new(syms);
-    // The head, which reads the interner too: declared before the parts, so dropped after them.
-    let heads;
-    // Its collecting form's sink (`Collects`), a reference to `heads` for as long as the parts hold theirs.
-    let collected;
-    let mut parts: Vec<Part<'_, SetfixSite>> = Vec::with_capacity(kinds.len());
     let side = |k: Key| match val(k) {
         Val::Slot(s) => Ok(s),
         Val::Const(v) => Err(v),
     };
-    let mut first: Option<First<'_, '_>> = None;
-    // Whether the first step binds nothing (a test, `part_at`): its first row found stands for the rest.
-    let mut first_tests = false;
-    let mut ranged_first: Option<RangedFirst<'_, '_>> = None;
-    // The columns a first scan going on from a cut reads its rows in order on (`Rows0::by`, the cut's), where it
-    // reads them in the cut's order.
-    let mut left_by: Option<Vector<usize>> = None;
-    let mut lefts = 0u64;
-    // Each part's steps (the first, how many): from a level's pairs, the pairs' scan the second step's part's.
-    // A witness's part its first step and the rest (its probes).
-    let mut spans = plan.steps[shift..][..kinds.len()].to_vec();
-    if kinds.last() == Some(&Kind::Witness) {
-        let w = spans.last_mut().expect("a witness's part");
-        *w = (w.0, j.steps.len() - w.0);
-    }
-    if let Some(p) = paired {
-        let (scan, l) = pairs_scan(j, p, &val, plan.fused[1].as_ref());
-        parts.push(Part::Scan(scan));
-        lefts = l;
-    }
-    for (q, &(i, span)) in spans.iter().enumerate().skip(shift) {
-        let (kind, before, fused) = (kinds[q], &plan.before[q + shift], plan.fused[q + shift].as_ref());
+    let syms: &SharedSyms<'_> = &RefCell::new(syms);
+    let spans = plan.steps[..kinds.len()].to_vec();
+    // Its bindings' rows first (`Bindings`): leading filters' (`Kind::Bindings`), or a first atom's probe by them, a
+    // walk's for each value, or a first atom negated or probed by a key (a run's one binding, of its presets alone).
+    let bindings_first = kinds[0] == Kind::Bindings
+        || (kinds[0] == Kind::Scan && (!matches!(drive, Drive::Once) || matches!(&j.steps[spans[0].0], Step::Atom { neg, keys, .. } if *neg || !keys.is_empty())));
+    // A binding's row's columns, slot by slot: its value, or the preset constant; and the slots a binding binds.
+    let slot_cols: Vec<BindCol> = (0..j.nslots).map(|s| match (preset_of(s), ys.iter().position(|&y| y == s)) {
+        (Some(v), _) => BindCol::Const(v),
+        (None, Some(k)) => BindCol::Value(k),
+        (None, None) => BindCol::None,
+    }).collect();
+    let bind_slots: Vec<usize> = ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
+    let mut parts: Vec<Part<'_>> = Vec::with_capacity(kinds.len() + 1);
+    // Each part's kind and steps (`kinds`, `spans`), a first atom probed by the bindings a probe, after their scan.
+    let mut part_kinds: Vec<Kind> = Vec::with_capacity(kinds.len() + 1);
+    let mut part_spans: Vec<(usize, usize)> = Vec::with_capacity(kinds.len() + 1);
+    // The first scan's rows (`lo..hi`), and its source.
+    let mut scan: Option<(u32, u32, &Src)> = None;
+    // A cut's order of the rows it left, read on (`Rows0::by`): the order of the rows a cut of this run leaves.
+    let mut left_by: Option<rerail_blocks::vector::Vector<usize>> = None;
+    for (q, &(i, span)) in spans.iter().enumerate() {
+        let (kind, before, fused) = (kinds[q], &plan.before[q], plan.fused[q].as_ref());
         let step = &j.steps[i];
+        // A first atom read for each binding: the bindings' scan, then the atom probed by them (or its anti-join).
+        let kind = if q == 0 && kind == Kind::Scan && bindings_first {
+            let binds: Vec<(usize, usize)> = bind_slots.iter().map(|&y| (y, y)).collect();
+            parts.push(Part::Scan(Scans::Bindings(ScanSetup::binding_over(BindingRows::new(ys.len(), slot_cols.clone()), &binds))));
+            part_kinds.push(Kind::Bindings);
+            part_spans.push((i, 0));
+            if matches!(step, Step::Atom { neg: true, .. }) { Kind::Anti } else { Kind::Probe }
+        } else {
+            kind
+        };
+        part_kinds.push(kind);
+        part_spans.push((i, span));
         match kind {
+            Kind::Bindings => {
+                // Leading filters: the bindings' scan, its program theirs, a slot's column its value or the preset
+                // constant; the slots a binding binds bound from its row.
+                let f = fused.expect("leading filters' program");
+                let mut cols: Vec<usize> = Vec::new();
+                let mut prog = RowProg::default();
+                {
+                    let cols = RefCell::new(&mut cols);
+                    let place = |c: usize| {
+                        let cols = &mut **cols.borrow_mut();
+                        Col::Col(cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+                            cols.push(c);
+                            cols.len() - 1
+                        }))
+                    };
+                    let made = record_prog(f, &mut |c| place(c), &mut |k| Ok(match val(k) {
+                        Val::Const(v) => Col::Const(v),
+                        Val::Slot(s) => place(s),
+                    }), true, &mut prog);
+                    made.expect("a planned filter's program fits its record (`chain`)");
+                }
+                if reads_docs(&prog) {
+                    return unfit(j, store, "a leading filter's document read: no form reads a chunk's cells");
+                }
+                for &y in &bind_slots {
+                    let p = cols.iter().position(|&x| x == y).unwrap_or_else(|| {
+                        cols.push(y);
+                        cols.len() - 1
+                    });
+                    prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
+                }
+                if cols.iter().any(|&c| matches!(slot_cols[c], BindCol::None)) {
+                    return unfit(j, store, "a leading filter of a slot no binding binds: no form");
+                }
+                parts.push(Part::Scan(Scans::Bindings(ScanSetup::over(BindingRows::new(ys.len(), slot_cols.clone()), cols, prog))));
+                continue;
+            }
             Kind::Filter if fused.is_none() => {
                 // An arithmetic filter (the device's): its value bound into its slot, a row where it has none dropped.
                 let (Some(op), Step::Func { args, out, .. }) = (arith_of(step), step) else { unreachable!("a filter's program or arithmetic") };
@@ -3627,12 +1769,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 prog.arith.push([op, at[0], at[1], sources]);
                 prog.binds.push((Bind::Arith(0), *out));
                 prog.passed.push(None);
-                prog.docs = docs_of(j);
                 parts.push(Part::Filter(FilterSetup::new(prog)));
                 continue;
             }
             Kind::Filter => {
-                // Its columns the bindings' slots (the device's `LEFT`), its parameters the preset values or slots.
                 let mut prog = RowProg::default();
                 let f = fused.expect("a filter's program");
                 let made = record_prog(f, &mut Col::Slot, &mut |k| Ok(match val(k) {
@@ -3640,119 +1780,38 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     Val::Slot(s) => Col::Slot(s),
                 }), true, &mut prog);
                 made.expect("a planned filter's program fits its record (`chain`)");
-                prog.docs = docs_of(j);
+                if reads_docs(&prog) {
+                    return unfit(j, store, "a filter's document read: no form reads a chunk's cells");
+                }
                 parts.push(Part::Filter(FilterSetup::new(prog)));
                 continue;
             }
             Kind::Map => {
-                let binds = j.steps[i..i + span].iter().map(|s| {
+                let mut binds = Vec::with_capacity(span);
+                for s in &j.steps[i..i + span] {
                     let (a, b, doc) = match *s {
                         Step::Let { a, b } => (a, b, false),
                         Step::DocOf { out, n, bind: true } => (out, n, true),
                         _ => unreachable!("a map's steps bind slots"),
                     };
+                    if doc {
+                        return unfit(j, store, "a map's document read: no form reads a chunk's cells");
+                    }
                     let src = match side(b) {
                         Ok(s) => Col::Slot(s),
                         Err(v) => Col::Const(v),
                     };
-                    (Read { src, doc }, a)
-                });
-                parts.push(Part::Map(MapSetup { binds: binds.collect(), docs: docs_of(j) }));
+                    binds.push((Read { src, doc }, a));
+                }
+                parts.push(Part::Map(MapSetup { binds }));
                 continue;
             }
             Kind::Pass => {
                 parts.push(Part::Pass);
                 continue;
             }
-            Kind::NodeText => {
-                let Some(TextPart::Node { from, to, found, none, read: name }) = plan.texts[q + shift] else { unreachable!("a node text's part (`text_step`)") };
-                let book = book.clone().expect("a text part's book");
-                let src = node_srcs[i].as_deref();
-                // The walk's read (`node_read_ref`): a text lent from its tape, or one the source makes; none, no row.
-                let read = Box::new(move |n: i64| -> Option<NodeBytes<'_>> {
-                    use crate::code_rule_dsl::facts::vtab::NodeRead;
-                    match src?.node_read_ref(name, n, &[])? {
-                        NodeRead::Text(t) => Some(NodeBytes::Lent(t.as_bytes())),
-                        NodeRead::Value(rusqlite::types::Value::Text(t)) => Some(NodeBytes::Made(t.into_bytes())),
-                        // A node's path word (`node_path`), its value as the walk takes it (`func_value`).
-                        NodeRead::Value(rusqlite::types::Value::Integer(v)) => Some(NodeBytes::Value(v)),
-                        _ => None,
-                    }
-                });
-                let mut p = NodeTextSetup::reading(read, from, to, book);
-                if let Some(v) = preset_of(from) {
-                    p = p.of_node(v);
-                }
-                if found {
-                    p = p.found(atoms, atom_hash);
-                }
-                parts.push(Part::NodeText(if none { p.or_none() } else { p }));
-                super::run_counts().class_node_texts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                continue;
-            }
-            Kind::Func if let Some(TextPart::StrJoin { to, test }) = plan.texts[q + shift] => {
-                let Step::StrJoin { keys, .. } = step else { unreachable!("a string join's part is of a string join") };
-                let book = book.clone().expect("a text part's book");
-                let call = strjoin_call(j, store, step, Arc::clone(&syms.borrow().atoms));
-                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
-                let p = FuncSetup::new(keys.iter().map(|&(_, k)| val(k)).collect(), call, into, book);
-                parts.push(Part::Func(if test { p.found(atoms, atom_hash) } else { p }));
-                super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                continue;
-            }
-            Kind::Func if let Some(TextPart::Test { made }) = plan.texts[q + shift] => {
-                let Step::Test { s: subj, p, .. } = step else { unreachable!("a test's part is of a test") };
-                let book = book.clone().expect("a text part's book");
-                let call = test_call(j, step, made, Arc::clone(&syms.borrow().atoms), book.clone());
-                parts.push(Part::Func(FuncSetup::new(vec![val(*subj), val(*p)], call, FuncInto::Keep, book)));
-                super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                continue;
-            }
-            Kind::Func => {
-                let Some(TextPart::Func { to, found, test, made }) = plan.texts[q + shift] else { unreachable!("a function's part (`text_step`)") };
-                let Step::Func { name, kinds, args, kept, texts, .. } = step else { unreachable!("a function's part is of a function") };
-                let book = book.clone().expect("a text part's book");
-                if let Some(h) = texts.as_ref() {
-                    // A node's number (`node_number_read`), read by its source as the walk reads it; `@node_path`'s
-                    // made for the chunk's rows at once first (`Source::node_reads_ahead`, the walk's `reads_ahead`).
-                    let src = match &**j.bound(h) {
-                        NodeTexts::Held(n) => Some(Arc::clone(n)),
-                        NodeTexts::At(at) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
-                    };
-                    let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
-                    let ahead = src.clone().filter(|_| name.as_str() == "node_path");
-                    let mut p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), node_number_call(name.as_str(), src), into, book);
-                    if let Some(s) = ahead {
-                        let name = name.as_str();
-                        p = p.ahead(Box::new(move |ns: &[i64]| s.node_reads_ahead(name, ns)));
-                    }
-                    parts.push(Part::Func(p));
-                    super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    continue;
-                }
-                // A text kept for its symbol (decision 0478 step 2e), as the walk's: of a symbol's text, not a made one.
-                let kept = (*kept).filter(|_| made & 1 == 0 && matches!(args.first(), Some(Key::Slot(_))));
-                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, kept, Arc::clone(&syms.borrow().atoms), book.clone());
-                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
-                let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
-                parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
-                super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                continue;
-            }
-            Kind::Split => {
-                let Step::Split { whole, a, b, ka, kb, last } = step else { unreachable!("a split's part is of a split") };
-                let (probe, last, has) = (j.probes[i], *last, [a.is_some(), b.is_some()]);
-                let binds = a.iter().map(|&s| (0, s)).chain(b.iter().map(|&s| (1, s))).collect();
-                let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
-                fn me<'x>(s: &'x mut &mut Interner) -> &'x mut Interner { s }
-                let call = Box::new(move |v: &[i64; 3], out: &mut Vec<[i64; 2]>| {
-                    super::split_each(&mut *syms.borrow_mut(), me, probe, has, last, v[0], [v[1], v[2]], |_, p| out.push(p));
-                });
-                parts.push(Part::Split(SplitSetup::new([val(*whole), val(*ka), val(*kb)], binds, carry, call)));
-                continue;
-            }
             Kind::MadeText | Kind::TextIs | Kind::TextOp => {
-                let text = plan.texts[q + shift].expect("a text part's text (`text_step`)");
+                let text = plan.texts[q].expect("a text part's text (`text_step`)");
                 let book = book.clone().expect("a text part's book");
                 let op = |o: TOp| match o {
                     TOp::Sym(k) => Opnd::Sym(val(k)),
@@ -3770,45 +1829,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         };
                         let m = MadeTextSetup::new(atoms, book, op(x), make, to);
                         Part::MadeText(match (found, none) {
-                            (true, true) => m.found(atom_hash).or_none(),
-                            (true, false) => m.found(atom_hash),
+                            (true, true) => m.found().or_none(),
+                            (true, false) => m.found(),
                             _ => m,
                         })
                     }
                     TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
-                    TextPart::Node { .. } => unreachable!("a node text's part is `Kind::NodeText`'s"),
-                    TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => unreachable!("a function's part is `Kind::Func`'s"),
+                    TextPart::Node { .. } | TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => unreachable!("a node text's or a function's part is its own kind"),
                 });
-                continue;
-            }
-            Kind::Witness => {
-                // Its first atom read by its keys, then each probe by its own (setfix's probes, `Viewed`); a probe's
-                // key a slot bound before, a constant, or a column of the first atom's match (`witness_at`).
-                let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("a witness's first step an atom (`witness_at`)") };
-                let probes = j.steps[i + 1..]
-                    .iter()
-                    .map(|st| {
-                        let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
-                        let wk: Vec<WKey> = pk
-                            .iter()
-                            .map(|&(_, k)| match k {
-                                Key::Slot(x) if !before.contains(&x) => WKey::Col(binds.iter().find(|&&(_, b)| b == x).expect("a probe's key the first atom's column (`witness_at`)").0 as u32),
-                                k => match val(anti_key(&plan.anti, k)) {
-                                    Val::Slot(x) => WKey::Slot(x),
-                                    Val::Const(v) => WKey::Const(v),
-                                },
-                            })
-                            .collect();
-                        (witness_reader(j, store, ps, pk, pt, &[]), wk, *neg)
-                    })
-                    .collect::<Vec<_>>();
-                // The first atom's columns its probes are keyed by, read with its match.
-                let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
-                    WKey::Col(c) => Some(c as usize),
-                    _ => None,
-                })).collect();
-                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests, &reads), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
                 continue;
             }
             Kind::Agg => {
@@ -3822,15 +1851,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
-                // A bounded least or most: its key's rows narrowed to the bound where its order holds the value after
-                // the key (`indexed`'s), as an atom's range; the walk's fold read every row of the key and tested each
-                // (`rf_fn_seen_at`'s most below a read, 885,392 folds at 821 ns).
-                let range = limit.zip(vcol).map(|((_, strict), c)| {
-                    let end = Some((0, !strict));
-                    Range { col: c, lo: if kind == ScalarKind::Min { end } else { None }, hi: if kind == ScalarKind::Max { end } else { None }, doc: false }
-                });
-                let ends: Vec<Val> = limit.iter().map(|&(k, _)| val(anti_key(&plan.anti, k))).collect();
-                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
+                let (read, next) = match key_led(j, store, src, &kcols, cols) {
+                    Ok(r) => r,
+                    Err(why) => return unfit(j, store, why),
+                };
+                // A bounded least or most (the walk's bounded scalar, decision 0511) whose order holds the value after
+                // the key: its key's rows narrowed to the bound's side (`Ranged`). Otherwise every row of the key is
+                // read and the fold tests each against the bound (`AggSetup::bound`).
+                let bound = limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict));
+                let ranged = limit.zip(vcol).filter(|&(_, c)| next == Some(c) && matches!(kind, ScalarKind::Min | ScalarKind::Max));
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Sum => 1,
@@ -3838,182 +1867,123 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     ScalarKind::Max => 3,
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
                 };
-                let bound = limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict));
-                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound, folds: Default::default() }));
+                parts.push(Part::Agg(match ranged {
+                    Some(((k, strict), c)) => {
+                        let end = Some((0, !strict));
+                        let (lo, hi) = if kind == 2 { (end, None) } else { (None, end) };
+                        let probe = ProbeSetup::over(KeyLedRanged::new(read, c, lo, hi), kv, prog).bounded(vec![val(anti_key(&plan.anti, k))]);
+                        AggKeyed::Ranged(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound, folds: Default::default() })
+                    }
+                    None => {
+                        let probe = ProbeSetup::over(KeyLedSearch(read), kv, prog);
+                        AggKeyed::Search(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound, folds: Default::default() })
+                    }
+                }));
                 continue;
             }
-            Kind::Bindings => {
-                // The bindings' scan: each binding a row, its values its columns (`BIND + k`), its slots bound from
-                // them; the leading filters its program, a slot's column its binding's value or the preset constant.
-                let (mut cols, mut prog) = (Vec::new(), RowProg::default());
-                let place = |cols: &mut Vec<usize>, s: usize| match (ys.iter().position(|&y| y == s), preset_of(s)) {
-                    (Some(k), _) => Col::Col(cols.iter().position(|&x| x == BIND + k).unwrap_or_else(|| {
-                        cols.push(BIND + k);
-                        cols.len() - 1
-                    })),
-                    (None, Some(v)) => Col::Const(v),
-                    (None, None) => unreachable!("a leading filter's slot a binding's or preset"),
-                };
-                let cols_at = RefCell::new(&mut cols);
-                let made = record_prog(fused.expect("the leading filters' program"), &mut |s| place(&mut cols_at.borrow_mut(), s), &mut |k| Ok(match k {
-                    Key::Const(v) => Col::Const(v),
-                    Key::Slot(s) => place(&mut cols_at.borrow_mut(), s),
-                }), true, &mut prog);
-                made.expect("a planned filter's program fits its record (`chain`)");
-                prog.docs = docs_of(j);
-                for (k, &y) in ys.iter().enumerate() {
-                    let p = cols.iter().position(|&x| x == BIND + k).unwrap_or_else(|| {
-                        cols.push(BIND + k);
-                        cols.len() - 1
-                    });
-                    prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
+            Kind::Witness => {
+                // Its first atom read by its keys, then each probe by its own, each through its key-led run; a probe's
+                // key a slot bound before, a constant, or a column of the first atom's match (`witness_at`).
+                let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("a witness's first step an atom (`witness_at`)") };
+                let mut probes = Vec::new();
+                for st in &j.steps[i + 1..] {
+                    let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                    let wk: Vec<WKey> = pk
+                        .iter()
+                        .map(|&(_, k)| match k {
+                            Key::Slot(x) if !before.contains(&x) && !bind_slots.contains(&x) => WKey::Col(binds.iter().find(|&&(_, b)| b == x).expect("a probe's key the first atom's column (`witness_at`)").0 as u32),
+                            k => match val(anti_key(&plan.anti, k)) {
+                                Val::Slot(x) => WKey::Slot(x),
+                                Val::Const(v) => WKey::Const(v),
+                            },
+                        })
+                        .collect();
+                    match witness_read(j, store, ps, pk, pt, &[]) {
+                        Ok(r) => probes.push((r, wk, *neg)),
+                        Err(why) => return unfit(j, store, why),
+                    }
                 }
-                // A run's one binding (`bind`), or a batch's every one (`bind_of`, set as the batch runs).
-                let rows = Scanned {
-                    data: Data::Batch(Rc::default(), 0), cols: cols.clone(), read: RefCell::new(ViewChunk::new()), lo: 0, hi: 1, ids: None, ids_source: false, from: Cell::new(0), to: Cell::new(0),
-                    dead: Dead::None, some_dead: false, bind: vec![0; ys.len()], bind_of: None, binds: Vec::new(), pairs: None,
+                // The first atom's columns its probes are keyed by, read with its match.
+                let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
+                    WKey::Col(c) => Some(c as usize),
+                    _ => None,
+                })).collect();
+                let main = match witness_read(j, store, src, keys, tests, &reads) {
+                    Ok(r) => r,
+                    Err(why) => return unfit(j, store, why),
                 };
-                parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
+                parts.push(Part::Witness(WitnessSetup::over(main, keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
                 continue;
             }
-            Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi | Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti => {}
+            Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {}
+            other => return unfit(j, store, &format!("{}: no form of its part", other.name())),
         }
         let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("an atom's part is of an atom") };
         // A fused atom's binds are its program's (`fuse_into`).
         let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
         let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-        // A later comparison's range of a column it binds (`Ranged`), its ends handed after the keys.
-        let mut ends = Vec::new();
-        let mut end = |k: Key| {
-            ends.push(val(k));
-            ends.len() - 1
-        };
-        let range = j.ranges.get(i).copied().flatten().map(|r| Range {
-            col: r.col,
-            lo: r.lo.map(|(k, eq)| (end(k), eq)),
-            hi: if r.doc { None } else { r.hi.map(|(k, eq)| (end(k), eq)) },
-            doc: r.doc,
-        });
-        if matches!(kind, Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti) {
-            // A view's part (`ViewSetup`), its reader setfix's probe (`Viewed`): the atom's tests the reader's, its
-            // program's the rest. A scan's runs once, its keys and its range's ends constants (`fits`).
-            let first = kind == Kind::ViewScan;
-            if let Some(f) = fused {
-                let none = |_: usize| None;
-                fuse_into(&mut cols, &mut prog, f, &|c| c, &val, first.then_some(&none as &dyn Fn(usize) -> Option<usize>));
-                prog.docs = docs_of(j);
-            }
-            let tests = std::mem::take(&mut prog.tests);
-            let konst = |v: Val| match v {
-                Val::Const(c) => c,
-                Val::Slot(_) => unreachable!("a view's scan's keys and ends constants (`chain`, `fits`)"),
-            };
-            let ends = if first { ends.iter().map(|&e| konst(e)).collect() } else { Vec::new() };
-            let probed = ordered(j, store, src, &kcols, cols.clone(), if first { range } else { None });
-            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), scanned: RefCell::new(None) };
-            let carry = if first { Vec::new() } else { before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect() };
-            let v = ViewSetup::over(reader, keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), cols, prog, carry);
-            parts.push(match kind {
-                Kind::ViewScan => Part::ViewScan(v),
-                Kind::ViewJoin => Part::ViewJoin(v),
-                Kind::ViewSemi => Part::ViewSemi(v),
-                _ => Part::ViewAnti(v),
-            });
-            continue;
-        }
-        if kind == Kind::Scan && matches!(step, Step::Atom { neg: true, .. }) {
-            // A negated first step's source (`neg_first`): one row a binding, its slots the binding's values (`BIND + k`),
-            // no column of the relation read; the anti-join after it probes it.
-            let (data, _, _, _, dead, _, _) = rows_of(j, store, src, false);
-            let mut cols = Vec::new();
-            let mut prog = RowProg { docs: docs_of(j), ..RowProg::default() };
-            for (k, &y) in ys.iter().enumerate() {
-                cols.push(BIND + k);
-                prog.binds.push((Bind::Read(Read { src: Col::Col(k), doc: false }), y));
-            }
-            let rows = Scanned {
-                data, cols: cols.clone(), read: RefCell::new(ViewChunk::new()), lo: 0, hi: 1, ids: Some(vec![0]), ids_source: true, from: Cell::new(0), to: Cell::new(0), dead, some_dead: false,
-                bind: vec![0; ys.len()], bind_of: None, binds: Vec::new(), pairs: None,
-            };
-            parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
-            continue;
+        // A later comparison's range of a column the atom binds (`Ranged`): it narrows the atom's rows, which the
+        // comparison still tests. A document's range reads its cells, which no form reads yet.
+        let range = j.ranges.get(i).copied().flatten();
+        if range.is_some_and(|r| r.doc) {
+            return unfit(j, store, "an atom a document's nodes range: no DocNodes form");
         }
         if kind == Kind::Scan {
             if let Some(f) = fused {
-                // A slot a scan's program reads is a binding's (`BIND + k`).
-                let bound = |s: usize| ys.iter().position(|&y| y == s).map(|k| BIND + k);
-                fuse_into(&mut cols, &mut prog, f, &|c| c, &val, Some(&bound));
-                prog.docs = docs_of(j);
+                fuse_into(&mut cols, &mut prog, f, &|c| c, &val, Some(&|_| None));
             }
-            let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src, true);
-            // A run going on from a cut reads the rows it left (decision 0206), in their order where it has one.
-            let only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src)).map(|o| &o.1);
-            let ranged = j.ranges.first().copied().flatten().filter(|_| keys.is_empty());
-            let ids = if let Some(ranged) = ranged {
-                // Its rows those the walk's first step reads under the range, a binding's at a time.
-                ranged_first = Some(RangedFirst { j, store, src, ranged, preset, only });
-                None
-            } else if keys.is_empty() {
-                // The cut's order of the rows it left, less those a planner's trial ran since (`keep_trial_rows` takes
-                // them from its bits, not its order): their rows were made, and the walk's list reads `has` (a cut
-                // `rf_site_rr_dk` made 80 rows twice).
-                only.map(|o| match &o.order {
-                    Some(order) => {
-                        left_by.clone_from(&o.by);
-                        order.iter().copied().filter(|&id| (lo..hi).contains(&id) && o.has(id)).collect()
-                    }
-                    None => (lo..hi).filter(|&id| o.has(id)).collect::<Vec<u32>>(),
-                })
-            } else {
-                // Its rows found for each binding (`First::ids`).
-                first_tests = binds.is_empty();
-                let key = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
-                // Its probe's places are the view's source rows, the scan reads them (`ids_source`): no batch's.
-                first = Some(First { probed: ordered_as(j, store, src, &kcols, kcols.clone(), range, false, false), key, ends, only, kv: RefCell::new(Vec::new()), spans: RefCell::default() });
-                None
+            if reads_docs(&prog) {
+                return unfit(j, store, "a scan's document read: no form reads a chunk's cells");
+            }
+            let (segs, lo, hi, dead, _, _) = match rel_rows(j, store, src) {
+                Ok(r) => r,
+                Err(why) => return unfit(j, store, why),
             };
+            // A run going on from a cut reads the rows it left (decision 0206), in the order it recorded where it has
+            // one, less those a planner's trial ran since (their rows were made).
+            let only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src)).map(|o| &o.1);
+            let listed: Option<Vec<u32>> = only.map(|o| match &o.order {
+                Some(order) => {
+                    left_by.clone_from(&o.by);
+                    order.iter().copied().filter(|&id| (lo..hi).contains(&id) && o.has(id)).collect()
+                }
+                None => (lo..hi).filter(|&id| o.has(id)).collect(),
+            });
             // Screened as the walk's first step is (decision 0488, `Screening::select`): only the rows whose key the
-            // screened step's filter may hold go on, a block of keys at a time, none tested again at that step.
-            // Unscreened, flow0's seed scan offered its semi-join 678,391 rows where the walk's offered 1,756.
-            let ids = match (screen.and_then(super::join_filter::JoinFilter::scan_col), ranged, keys.is_empty()) {
-                (Some(c), None, true) => {
+            // screen may hold go on, a block of keys at a time, none tested again at that step.
+            let listed = match screen.and_then(super::join_filter::JoinFilter::scan_col) {
+                Some(c) => {
                     let f = screen.expect("a screen");
-                    let key = |id: u32| data.get(id, c);
+                    let key = |id: u32| segs.get(id, c);
                     let mut screening = super::join_filter::Screening::default();
-                    let kept = match &ids {
+                    let kept = match &listed {
                         Some(ids) => screening.select(f, ids.iter().copied(), key),
                         None => screening.select(f, lo..hi, key),
                     };
                     f.record(&screening);
                     Some(kept.iter().copied().collect())
                 }
-                _ => ids,
+                None => listed,
             };
-            // A binding's slots, bound by the scan from its values (`BIND + k`).
-            for (k, &y) in ys.iter().enumerate() {
-                let p = cols.iter().position(|&x| x == BIND + k).unwrap_or_else(|| {
-                    cols.push(BIND + k);
-                    cols.len() - 1
-                });
-                prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
-            }
-            let rows = Scanned {
-                data, cols: cols.clone(), read: RefCell::new(ViewChunk::new()), lo, hi, ids, ids_source: false, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
-                bind: vec![0; ys.len()], bind_of: None, binds: Vec::new(), pairs: None,
-            };
-            parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
+            scan = Some((lo, hi, src));
+            parts.push(Part::Scan(match listed {
+                Some(ids) => Scans::Listed(ScanSetup::over(ListedRows::new(segs, ids, dead), cols, prog)),
+                None => Scans::OneRun(ScanSetup::over(OneRunRows::new(segs, lo, hi, dead), cols, prog)),
+            }));
             continue;
         }
         if let Some(f) = fused {
             fuse_into(&mut cols, &mut prog, f, &|c| c, &val, None);
-            prog.docs = docs_of(j);
+        }
+        if reads_docs(&prog) {
+            return unfit(j, store, "a probe's document read: no form reads a chunk's cells");
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(anti_key(&plan.anti, k)), i)).collect();
-        let test = matches!(kind, Kind::Semi | Kind::Anti) && prog.tests.is_empty() && prog.binds.is_empty() && cols.len() == kcols.len() && range.is_none();
-        // A probe's candidates that repeat, on the columns the rule reads, the one before them of their key make the
-        // same bindings: passed over (`Ordered::repeat`).
+        // A probe's candidates that repeat, on the columns the rule reads, their key's candidate before them make the
+        // same bindings: passed over (`KeyLedRead::repeating`), where those columns are fewer than the relation's
+        // (else two rows equal on them are one row). `RERAIL_CLASS_REPEATS=0`: every candidate taken (the pass's A/B).
         let repeat = match step {
-            Step::Atom { binds, tests, neg: false, .. } if kind == Kind::Probe && sets_only && range.is_none() && !binds.is_empty() => {
+            Step::Atom { binds, tests, neg: false, .. } if kind == Kind::Probe && sets_only && range.is_none() && !binds.is_empty() && repeats_on() => {
                 let used = |x: usize| j.steps[i + 1..].iter().any(|t| t.mentions(x)) || j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x) || matches!(*t, Term::Cat(a, b) if a == x || b == x));
                 let mut rc: Vec<usize> = kcols.clone();
                 for c in binds.iter().filter(|b| used(b.1)).map(|b| b.0).chain(tests.iter().flat_map(|t| [t.0, t.1])) {
@@ -4021,286 +1991,130 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         rc.push(c);
                     }
                 }
-                rc
+                let arity = match src {
+                    Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].k,
+                    Src::In(r, _) => j.bound(r).k,
+                };
+                if rc.len() < arity && rc.len() <= 16 { rc } else { Vec::new() }
             }
             _ => Vec::new(),
         };
-        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test, true).repeating(repeat), kv, prog).bounded(ends);
-        // A match carries the slots bound before its step: its steps' before it, and a binding's.
-        let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
+        let (read, next) = match key_led(j, store, src, &kcols, cols) {
+            Ok((r, next)) => (r.repeating(repeat), next),
+            Err(why) => return unfit(j, store, why),
+        };
+        // A match carries the slots bound before its step.
+        let carry: Vec<usize> = before.iter().chain(&bind_slots).copied().filter(|&s| preset_of(s).is_none()).fold(Vec::new(), |mut c, s| {
+            if !c.contains(&s) {
+                c.push(s);
+            }
+            c
+        });
+        let keyed = match range.filter(|r| next == Some(r.col)) {
+            // Ranged where its order holds the ranged column after the keys; its ends handed after the keys.
+            Some(r) => {
+                let mut ends = Vec::new();
+                let mut end = |(k, eq): (Key, bool)| {
+                    ends.push(val(k));
+                    (ends.len() - 1, eq)
+                };
+                let (lo, hi) = (r.lo.map(&mut end), r.hi.map(&mut end));
+                let probe = ProbeSetup::over(KeyLedRanged::new(read, r.col, lo, hi), kv, prog).bounded(ends);
+                Keyed::Ranged(if kind == Kind::Probe { probe.carrying(carry) } else { probe })
+            }
+            None => {
+                let probe = ProbeSetup::over(KeyLedSearch(read), kv, prog);
+                Keyed::Search(if kind == Kind::Probe { probe.carrying(carry) } else { probe })
+            }
+        };
         parts.push(match kind {
-            Kind::Probe => Part::Probe(probe.carrying(carry)),
-            Kind::Anti => Part::Anti(probe),
-            Kind::Semi => Part::Semi(probe),
+            Kind::Probe => Part::Probe(keyed),
+            Kind::Anti => Part::Anti(keyed),
+            Kind::Semi => Part::Semi(keyed),
             _ => unreachable!("an atom's part"),
         });
     }
-    let terms = j.out.iter().enumerate().map(|(col, t)| match *t {
+    let (kinds, spans) = (part_kinds, part_spans);
+    // Its first scan's relation rows (`lo..hi`) and source: none where it scans bindings.
+    if scan.is_none() && !bindings_first {
+        return unfit(j, store, "no scan first: no form");
+    }
+    // The chain in its forms: run where its class is built, else counted as the generator reads it (`join-gen
+    // --unfit`: `class::UNBUILT` and the chain).
+    let names = rerail_join_classes::class::names(&parts);
+    if !rerail_join_classes::class::built(&names) {
+        return unfit(j, store, &format!("{}{}", rerail_join_classes::class::UNBUILT, names.join(",")));
+    }
+    // The head's terms; the emit's slots, each a slot term's or a made text's (a constant's none). A head of no slot
+    // emits slot 0, unread, so each row is still one.
+    let mut terms = j.out.iter().enumerate().map(|(col, t)| match *t {
         Term::Slot(s) if plan.made_head.contains(&s) => Out::Made(s),
         Term::Slot(s) => preset_of(s).map_or(Out::Slot(s), Out::Const),
         Term::Const(v) => Out::Const(v),
         Term::Cat(..) => Out::Made(plan.cat_head.iter().find(|c| c.0 == col).expect("a joined head's slot (`chain`)").1),
     }).collect::<Vec<_>>();
-    // A batch's head rows each with its binding's values after them (`Drive::Batch`).
-    let batched = matches!(drive, Drive::Batch(..));
-    let mut terms = terms;
+    // A batch's head rows each with its binding's values after them (`run_join_batch` splits them by binding).
     if batched {
         terms.extend(ys.iter().map(|&y| preset_of(y).map_or(Out::Slot(y), Out::Const)));
     }
+    let mut slots: Vec<usize> = Vec::new();
+    let at: Vec<Option<usize>> = terms.iter().map(|t| match *t {
+        Out::Slot(s) | Out::Made(s) => Some(slots.iter().position(|&x| x == s).unwrap_or_else(|| {
+            slots.push(s);
+            slots.len() - 1
+        })),
+        Out::Const(_) => None,
+    }).collect();
+    if slots.is_empty() {
+        slots.push(0);
+    }
+    let w = slots.len();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), syms });
-    // The rows a first scan going on from a cut reads (decision 0206), where they are those it left in place (in
-    // the order they lie): the recorded runs hold them as they hold the range's.
-    let left_in_place = match parts.first() {
-        Some(Part::Scan(s)) => s.rel.ids.as_ref().map_or(Some(None), |v| v.is_sorted().then_some(Some(v))),
+    let listed = match &parts[0] {
+        Part::Scan(Scans::Listed(l)) => Some(l.rel.ids()),
         _ => None,
     };
-    // A view's scan first is read a window at a time (its rows listed first) under a budget or for each binding.
-    let windowed_view = limit.is_some_and(|l| l.budget != u64::MAX) || !ys.is_empty();
-    // The plan's order of the rows (AD-010): run once over a first scan of its whole range as it lies, or of the rows
-    // a cut left in it, rows offered.
-    let order = match (&drive, parts.first(), &j.steps[spans[0].0]) {
-        (Drive::Once, Some(Part::Scan(_)), Step::Atom { src, keys, .. }) if shift == 0 && keys.is_empty() && first.is_none() && ranged_first.is_none() && rel.is_some()
-            && left_in_place.is_some() =>
-        {
-            let (_, _, lo, hi, _, _, _) = rows_of(j, store, src, true);
-            // A run's first row's place among the scan's rows.
-            let place = |at: u32| left_in_place.flatten().map_or(at - lo, |v| v.partition_point(|&id| id < at) as u32);
-            let ranges = match src {
-                Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
-                Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
-            };
-            // A check of the plan (`order_verify`): whether the scan's recorded runs hold, its rows read where they lie.
-            let ranges_hold = (cfg!(debug_assertions) || super::order_verify()).then(|| {
-                let value = |id: u32, c: usize| match src {
-                    Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].data.value(id, store.rels[*r].k, c),
-                    Src::In(r, _) => j.bound(r).value(id as usize, c),
-                };
-                ranges.iter().map(|(a, b, c)| (*a, *b, (a + 1..*b).find(|&id| c.iter().map(|&x| value(id - 1, x).cmp(&value(id, x))).find(|o| o.is_ne()).is_some_and(|o| o.is_gt())))).collect::<Vec<_>>()
-            });
-            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
-                Ok(parts) => {
-                    let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
-                        let led = super::led_by(&a, &store.rels[head].idx[0].cols);
-                        if led != Some(None) && crate::code_rule_dsl::prof::on() {
-                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
-                        }
-                        // Leading with none of the head's first order: the writer writes that run sorted.
-                        (place(at), a.cols, led.unwrap_or(Some(0)))
-                    }).collect();
-                    let (_, cols, led) = parts[0].clone();
-                    let spec = ranges_hold.map(|h| format!("scan {lo}..{hi} left in place {:?}, its runs (from, to, first row out of order) {h:?}", left_in_place.map(|v| v.map(|v| v.len())))).unwrap_or_default();
-                    Some(HeadOrder { runs: true, led, cols, last: None, parts, starts: None, spec })
-                }
-                Err(why) => {
-                    super::why_unplanned(why);
-                    if crate::code_rule_dsl::prof::on() {
-                        let (what, name) = match src {
-                            Src::Delta(r) => ("class, a delta", store.rels[*r].table.to_string()),
-                            Src::Full(r) | Src::FullMulti(r, _) => ("class, a component's whole", store.rels[*r].table.to_string()),
-                            Src::In(r, _) => { let r = j.bound(r); (if r.view.is_some() { "class, a view" } else { "class, a held relation" }, r.name.get().map_or("?".to_string(), |n| n.to_string())) }
-                        };
-                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: {why}: {what} {name}"), (hi - lo) as usize);
-                        if why == "its plan derives no order of its head" {
-                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: class {:?} :: {} | {}", ranges.first().map(|r| r.2.clone()), super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0)), (hi - lo) as usize);
-                        }
-                    }
-                    // Its plan derives no order of the head: the writer writes the run sorted.
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                }
-            }
-        }
-        // Its first scan going on from a cut, the rows it left read in the order it recorded (`Rows0::by`): the head's
-        // order from that order, one run.
-        (Drive::Once, Some(Part::Scan(scan0)), Step::Atom { keys, src, .. }) if shift == 0 && keys.is_empty() && first.is_none() && ranged_first.is_none() && rel.is_some()
-            && let Some(by) = left_by.as_ref() =>
-        {
-            match super::arrives_from(j, store, true, spans[0].0, by, &[]) {
-                Ok(a) => {
-                    // Leading with none of the head's first order: the writer writes the run sorted.
+    let order = if rel.is_none() {
+        super::why_unplanned("class: its rows put aside");
+        None
+    } else if listed.is_some() {
+        // A list's rows (a screen's, a cut's) are no run of the first scan's order: the writer writes them sorted.
+        super::why_unplanned("class: its first scan listed");
+        None
+    } else if let Some((lo, hi, src)) = scan.filter(|_| !bindings_first) {
+        // The plan's order of the rows (AD-010): its first scan's range as it lies, in its recorded runs.
+        let ranges = match src {
+            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
+            Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
+        };
+        match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
+            Ok(runs) => {
+                let runs: Vec<(u32, Vec<usize>, Option<usize>)> = runs.into_iter().map(|(at, a)| {
+                    // Leading with none of the head's first order: the writer writes that run sorted.
                     let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
-                    // A check of the plan (`order_verify`): whether the rows the cut left lie in its recorded order.
-                    let spec = if cfg!(debug_assertions) || super::order_verify() {
-                        let value = |id: u32, c: usize| match src {
-                            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].data.value(id, store.rels[*r].k, c),
-                            Src::In(r, _) => j.bound(r).value(id as usize, c),
-                        };
-                        let ids: Vec<u32> = (0..scan0.rel.total()).map(|p| scan0.rel.id(p)).collect();
-                        let out = ids.windows(2).position(|w| by.iter().map(|&c| value(w[0], c).cmp(&value(w[1], c))).find(|o| o.is_ne()).is_some_and(|o| o.is_gt()));
-                        format!("a cut's rows left, {} in its order {:?}: first out of it at {out:?}, ascending ids {}", ids.len(), &by[..], ids.is_sorted())
-                    } else {
-                        String::new()
-                    };
-                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None, spec })
-                }
-                Err(why) => {
-                    super::why_unplanned(why);
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                }
+                    (at - lo, a.cols, led)
+                }).collect();
+                let (_, cols, led) = runs[0].clone();
+                Some(HeadOrder { runs: true, led, cols, last: None, parts: runs, starts: None, spec: String::new() })
+            }
+            Err(why) => {
+                super::why_unplanned(why);
+                // Its plan derives no order of the head: the writer writes the run sorted.
+                (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
             }
         }
-        // Its first scan probed by a key (`First`): each binding's probe's rows in its order (`probed_arrives`), the
-        // head's rows of each a planned run.
-        (Drive::Once | Drive::Bindings(..), Some(Part::Scan(_)), Step::Atom { .. }) if shift == 0 && first.is_some() && rel.is_some() && limit.is_none_or(|l| l.only.is_none()) => {
-            match super::probed_arrives(j, store, true, spans[0].0, &[]) {
-                Ok(a) => {
-                    let led = super::led_by(&a, &store.rels[head].idx[0].cols);
-                    if led != Some(None) && crate::code_rule_dsl::prof::on() {
-                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), 1);
-                    }
-                    // Leading with none of the head's first order: the writer writes each run sorted.
-                    let led = led.unwrap_or(Some(0));
-                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None, spec: String::new() })
-                }
-                Err(why) => {
-                    super::why_unplanned(why);
-                    if crate::code_rule_dsl::prof::on() {
-                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: class, probed first: {why} :: {} | {}", super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0)), 1);
-                    }
-                    // Its plan derives no order of the head: the writer writes each run sorted.
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                }
-            }
-        }
-        // Its first scan narrowed by a range (`RangedFirst`): each binding's rows in the order the range is read in
-        // (`ranged_arrives`), the head's rows of each a planned run.
-        (Drive::Once | Drive::Bindings(..), Some(Part::Scan(_)), Step::Atom { .. }) if shift == 0 && ranged_first.is_some() && rel.is_some() && limit.is_none_or(|l| l.only.is_none()) => {
-            let as_lies = super::ranged_as_lies(j, store, spans[0].0);
-            match super::ranged_arrives(j, store, true, spans[0].0, &[]) {
-                Ok(a) => {
-                    // Leading with none of the head's first order: the writer writes each run sorted.
-                    let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
-                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None, spec: String::new() })
-                }
-                // The range read as it lies, its rows those of it the range holds (`cands::scan_within`'s range): in
-                // its recorded runs, each binding's ids ascending.
-                Err(_) if let Some((src, true)) = as_lies => {
-                    let (_, _, lo, hi, _, _, _) = rows_of(j, store, src, true);
-                    let ranges = match src {
-                        Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
-                        Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
-                    };
-                    match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
-                        Ok(parts) => {
-                            let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
-                                // Leading with none of the head's first order: the writer writes that run sorted.
-                                let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
-                                (at, a.cols, led)
-                            }).collect();
-                            let starts = parts.iter().map(|p| p.0).collect();
-                            let (_, cols, led) = parts[0].clone();
-                            Some(HeadOrder { runs: true, led, cols, last: None, parts, starts: Some(starts), spec: String::new() })
-                        }
-                        Err(why) => {
-                            super::why_unplanned(why);
-                            (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                        }
-                    }
-                }
-                Err(why) => {
-                    super::why_unplanned(why);
-                    // Its plan derives no order of the head: the writer writes each run sorted.
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                }
-            }
-        }
-        (Drive::Once, Some(Part::Scan(_)), Step::Atom { keys, .. }) if shift == 0 => {
-            super::why_unplanned(if rel.is_none() {
-                "class: its rows put aside"
-            } else if limit.is_some_and(|l| l.only.is_some()) {
-                "class: its first scan going on from a cut"
-            } else if ranged_first.is_some() {
-                "class: its first scan ranged"
-            } else if !keys.is_empty() {
-                "class: its first scan probed, no binding's probe"
-            } else {
-                "class: its first scan probed, ranged or cut"
-            });
-            None
-        }
-        (Drive::Once, Some(Part::Scan(_)), _) if shift == 0 => { super::why_unplanned("class: its first scan probed, ranged or cut"); None }
-        // A level's pairs (`PairRows`), in left row order then right row order (`Kernel::Join`): left rows ascending
-        // are the first atom's as they lie, its recorded runs planning the head's (the right rows for one left row in
-        // no order known); a run starts at its first left row's first pair.
-        // The pairs' part stands for steps 0 (the left rows) and 1 (`spans` start at the second).
-        (Drive::Once, Some(Part::Scan(scan)), _) if shift == 1 && rel.is_some() && limit.is_none_or(|l| l.only.is_none())
-            && let Step::Atom { src: Src::In(r0, _), .. } = &j.steps[0]
-            && scan.rel.pairs.as_ref().is_some_and(|p| !p.lids.is_empty() && p.lids.is_sorted()) =>
-        {
-            let lids = &scan.rel.pairs.as_ref().expect("a level's pairs").lids;
-            let (lo, hi) = (lids[0], lids[lids.len() - 1] + 1);
-            let ranges = j.bound(r0).orders().ranges(lo, hi);
-            match super::planned_arrives(j, store, true, 0, &ranges, lo, hi, &[], Some(1)) {
-                Ok(parts) => {
-                    let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
-                        // Leading with none of the head's first order: the writer writes that run sorted.
-                        let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
-                        (lids.partition_point(|&l| l < at) as u32, a.cols, led)
-                    }).collect();
-                    let (_, cols, led) = parts[0].clone();
-                    Some(HeadOrder { runs: true, led, cols, last: None, parts, starts: None, spec: String::new() })
-                }
-                Err(why) => {
-                    super::why_unplanned(why);
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                }
-            }
-        }
-        // A view's scan first, its rows found through a block's index (`Form::Group`): a bucket holds its rows in id
-        // order (`Index::offs`), so a key's are some of the relation's rows as they lie, in its recorded runs, each
-        // run's first place found among them; a scan run whole (not windowed) of one run alone.
-        (Drive::Once, Some(Part::ViewScan(v)), Step::Atom { src: Src::In(r0, _), .. }) if shift == 0 && rel.is_some() && limit.is_none_or(|l| l.only.is_none())
-            && matches!(v.reader().probed.form, Form::Group(..)) =>
-        {
-            let n = j.bound(r0).len() as u32;
-            let ranges = j.bound(r0).orders().ranges(0, n);
-            match super::planned_arrives(j, store, true, spans[0].0, &ranges, 0, n, &[], None) {
-                Ok(parts) if parts.len() == 1 || windowed_view => {
-                    let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
-                        // Leading with none of the head's first order: the writer writes that run sorted.
-                        let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
-                        (at, a.cols, led)
-                    }).collect();
-                    let starts = (parts.len() > 1).then(|| parts.iter().map(|p| p.0).collect());
-                    let (_, cols, led) = parts[0].clone();
-                    Some(HeadOrder { runs: true, led, cols, last: None, parts, starts, spec: String::new() })
-                }
-                Ok(_) => {
-                    super::why_unplanned("class: a view's scan of several runs, run whole");
-                    None
-                }
-                Err(why) => {
-                    super::why_unplanned(why);
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                }
-            }
-        }
-        // A view's part's scan first, read through any other form: a key's rows in its probe's order where it has one
-        // (`probed_arrives`, as `ordered_as` reads them), one run.
-        (Drive::Once, Some(Part::ViewScan(_)), Step::Atom { .. }) if shift == 0 && rel.is_some() && limit.is_none_or(|l| l.only.is_none()) => {
-            match super::probed_arrives(j, store, true, spans[0].0, &[]) {
-                Ok(a) => {
-                    // Leading with none of the head's first order: the writer writes the run sorted.
-                    let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
-                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None, spec: String::new() })
-                }
-                Err(why) => {
-                    super::why_unplanned(why);
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None, spec: String::new() })
-                }
-            }
-        }
-        (Drive::Once, _, _) => { super::why_unplanned(if shift == 1 { "class: a level's pairs" } else { "class: its first part a view's" }); None }
-        _ => { super::why_unplanned("class: for each value"); None }
+    } else {
+        // Its bindings' rows: their order no plan's; the writer writes them sorted.
+        super::why_unplanned("class: its first scan its bindings");
+        None
     };
     let order = order.map(|mut o| {
         if cfg!(debug_assertions) || super::order_verify() {
-            o.spec = format!("class: {} | {} | parts {:?} | {}", super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0), o.parts, o.spec);
+            o.spec = format!("class: {} | {} | parts {:?}", super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0), o.parts);
         }
         o
     });
-    // Its signature (`signature`, the plan's §2): each part's form and its emit's, made for every run. A chain a form
-    // of which no part has (`Unfit`) runs no class: counted, it is the walk's to run, before any row is made.
     let emit_form = {
         use rerail_join_forms::Emit;
         match &order {
@@ -4311,271 +2125,138 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Some(0) => Emit::WriterSorted,
                 Some(m) => Emit::Led(m.min(u8::MAX as usize) as u8),
             },
-            // Its plan derives no order: its writer's open run, written sorted (`plan_open`).
             _ => Emit::WriterSorted,
         }
     };
-    let first_form = first.as_ref().map(|f| f.probed.form.sig());
-    let sig = match signature(j, store, kinds, &spans, &parts, shift == 1, first_form, ranged_first.is_some(), emit_form) {
-        Ok(sig) => sig,
-        Err(unfit) => {
-            if crate::code_rule_dsl::prof::on() {
-                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: {unfit} :: {}", super::spec_line(j, store)), 1);
-            }
-            return Ok(Made { n: 0, counts: Vec::new(), work: 0, aside: None, ends: Vec::new(), spent: None, repeats: 0, over: false, uncut: false, unfit: true });
-        }
-    };
-    // The plan's chain (its kinds), the site's parts and the generator's built chain are one: checked in debug
-    // builds, and over a corpus where its orders are (`RERAIL_ORDER_VERIFY`).
-    if cfg!(debug_assertions) || super::order_verify() {
-        let plan_kinds: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-        let why = if paired.is_none() && sig.names() != plan_kinds {
-            Some(format!("the signature's parts {:?}, the plan's {plan_kinds:?}", sig.names()))
-        } else if !rerail_join_classes::class::built(&sig.names()) {
-            Some(format!("the signature's chain not built: {sig}"))
-        } else {
-            None
-        };
-        if let Some(why) = why {
-            assert!(!cfg!(debug_assertions), "{why}");
-            eprintln!("RERAIL_CLASS_VERIFY: {why} :: {}", super::spec_line(j, store));
-        }
-    }
     if let Some(o) = order.as_ref().filter(|o| o.runs) {
         fresh[head].plan_run_led(o.led);
     }
-    // Profiled (and in setfix's own tests), its chain line: its runs, CPU, rows and keys counted under it.
-    let chain = (crate::code_rule_dsl::prof::on() || cfg!(test)).then(|| sig.to_string());
+    // Profiled (and in setfix's own tests), its chain line: its parts in their forms and its head's write.
+    let chain = (crate::code_rule_dsl::prof::on() || cfg!(test)).then(|| format!("{} · Emit<{emit_form}>", names.join(" · ")));
     if let Some(c) = &chain {
         *j.class_chain.lock().unwrap() = Some(format!("{CHAIN}{c}"));
     }
-    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, collect, aside: aside.then(Vec::new), live: Vec::new(), hashes: Vec::new(), kept: Vec::new(), made_cols: Vec::new(), order };
-    heads = Heads { st: RefCell::new(st) };
+    let mut st = HeadState { terms, at, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, collect, aside: aside.then(Vec::new), cols: Vec::new(), live: Vec::new(), hashes: Vec::new(), kept: Vec::new(), order };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
-    // Decision 0206: the work is what the class did (`class_work`): its lookups and rows, as the walk's is the steps
-    // it entered (`arrive_at`). Under a budget the scan's rows go a chunk at a time, and the
-    // run stops at the first chunk that took it past the budget; the rows after are left.
     let budget = limit.map_or(u64::MAX, |l| l.budget);
-    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| class_work(&step_outs(parts, &kinds, &spans, counts, steps, runs, shift, lefts), parts, &spans);
-    // Profiled, each part's own time to its step's place (`StepClock`, as the walk's: the source and each part a
-    // step, the sink the head's rows made), added to the join's `step_ns`; not for a run aside (the check's walk
-    // adds its own).
-    let clock = (!aside).then(|| StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table))).flatten().map(|c| Ticking(RefCell::new(c), spans.iter().map(|&(i, _)| i).chain([steps]).collect()));
+    // The bindings run (the first step entered once each), so far.
+    let runs = Cell::new(0u64);
+    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_>]| class_work(&step_outs(parts, &kinds, &spans, counts, steps, runs.get().max(1)), parts, &spans);
+    // Profiled, each part's own ticks (`Ticks`, a place a part and the emit after them), charged to its step's place on
+    // the walk's clock (`StepClock`) after the run.
+    let mut step_clock = (!aside).then(|| StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table))).flatten();
+    let ticks = if step_clock.is_some() { rerail_join_classes::parts::Ticks::start(0) } else { rerail_join_classes::parts::Ticks::off() };
     let profiled = !aside && crate::code_rule_dsl::logic::profile::on();
     if profiled && rerail_prof::code_rule_dsl::logic::profile::bound::<Keys>().0 {
         for l in parts.iter().flat_map(Part::lookups) {
             l.counting();
         }
     }
-    let (mut at, mut total, mut cut, mut runs) = (0u32, 0u32, false, 0u64);
-    // The rows of the bindings before this one, for the work a row takes (a budget's windows).
-    let mut done_rows = 0u64;
-    // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
-    // a cut left where the run goes on from one (decision 0206).
-    let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
-    // Windowed where it has a budget, runs for each value, or reads the rows a cut left (a checked class run aside
-    // from a cut walk's rerun, whose budget is unspent: read whole, it made every row of the scan again).
-    let windowed = budget != u64::MAX || !ys.is_empty() || view_only.is_some();
-    let mut view_rows: Vec<u32> = Vec::new();
-    let mut vals = vec![0i64; ys.len()];
-    let mut ends = Vec::new();
-    // A batch run whole: its first part a scan of a probe by the bindings (`First`), not a ranged one, or of the
-    // bindings themselves (`Kind::Bindings`).
-    let bindings = kinds.first() == Some(&Kind::Bindings);
-    let whole_batch = batched && (first.is_some() || bindings) && matches!(parts[0], Part::Scan(_));
     drop(setup);
-    {
-        // Its emit form, once for the run (`Emit<InOrder>`, `Emit<Collect>`), the class's chain compiled for each.
-        let collects = { let st = heads.st.borrow(); st.aside.is_some() || st.collect.is_some() };
-        let emit = EmitSetup::<InOrder> { slots: Vec::new(), out: &heads };
-        collected = Collects(&heads);
-        let emit_collect = EmitSetup::<Collect> { slots: Vec::new(), out: &collected };
-        // A run a binding: the walk's once, for each value `next` gives, or for each a walk took.
+    let out = Collect::default();
+    let emit = EmitSetup::<Collecting> { slots, out: &out };
+    // Its first scan's rows: a run's `lo..hi`, a list's places, its bindings'.
+    let (base, total) = match (listed, scan.filter(|_| !bindings_first)) {
+        (Some(ids), _) => (0, ids.len() as u32),
+        (None, Some((lo, hi, _))) => (lo, hi - lo),
+        (None, None) => (0, all.map_or(1, |(_, n)| n as u32)),
+    };
+    let bindings = match &parts[0] {
+        Part::Scan(Scans::Bindings(b)) => Some(&b.rel),
+        _ => None,
+    };
+    // A run of its bindings: a batch's all at once; the check's one at a time (each one's rows end at its place in
+    // `ends`); a run's one binding, of its presets.
+    let one_each = matches!(drive, Drive::Bindings(..));
+    match (bindings, all) {
+        (Some(b), Some((vals, n))) => b.set(vals, n as u32),
+        (Some(b), None) => b.set(&[], 1),
+        (None, _) => {}
+    }
+    let mut ends: Vec<usize> = Vec::new();
+    let (mut at, mut cut) = (0u32, false);
+    if let Drive::Each(_, next) = &mut drive {
+        // For each value `next` gives: its binding's rows made, then handed back with the next one asked for.
+        let b = bindings.expect("a walk for each value scans its bindings");
+        let mut vals = vec![0i64; ys.len()];
         loop {
-            match &mut drive {
-                Drive::Once if runs > 0 => break,
-                Drive::Once => {}
-                Drive::Each(_, next) => {
-                    let st = &mut *heads.st.borrow_mut();
-                    let out = st.collect.as_deref_mut().expect("a join run for each value collects");
-                    if !next(out, &mut vals) {
-                        break;
-                    }
-                    out.clear();
-                }
-                Drive::Batch(..) if whole_batch && runs > 0 => break,
-                Drive::Batch(..) if whole_batch => {}
-                Drive::Bindings(_, all, n) | Drive::Batch(_, all, n) => {
-                    if runs == *n {
-                        break;
-                    }
-                    let k = runs as usize * ys.len();
-                    vals.copy_from_slice(&all[k..k + ys.len()]);
-                }
+            let given = st.collect.as_deref_mut().expect("a join run for each value collects");
+            if !next(given, &mut vals) {
+                break;
             }
-            runs += 1;
-            // Each binding's rows after the first: a planned run of their own.
-            if runs > 1 {
-                let st = &mut *heads.st.borrow_mut();
-                if let Some(o) = st.order.as_mut() {
-                    o.last = None;
-                    // A scan of several parts: its window at the binding's first row starts the run (below).
-                    if o.runs && o.parts.len() <= 1 {
-                        let led = o.led;
-                        st.fresh[st.head].plan_run_led(led);
-                    }
-                }
+            given.clear();
+            b.set(&vals, 1);
+            runs.set(runs.get() + 1);
+            if !rerail_join_classes::class::run_site(&parts, &counts, &ticks, &emit) {
+                unreachable!("a built class runs");
             }
-            // A scan's rows a window at a time; a view's scan's whole, once (`fits`).
-            match &mut parts[0] {
-                Part::Scan(scan) if whole_batch && bindings => {
-                    let Drive::Batch(_, all, n) = &drive else { unreachable!("a whole batch") };
-                    // Every binding a row, each its own (`Scanned::bind_of`).
-                    let mut of = scan.rel.bind_of.take().unwrap_or_default();
-                    of.clear();
-                    of.extend(0..*n as u32);
-                    scan.rel.binds.clear();
-                    scan.rel.binds.extend_from_slice(all);
-                    scan.rel.bind_of = Some(of);
-                    scan.rel.hi = *n as u32;
-                    total = scan.rel.total();
-                }
-                Part::Scan(scan) if whole_batch => {
-                    let (Drive::Batch(_, all, n), Some(f)) = (&drive, &first) else { unreachable!("a whole batch's first probe") };
-                    // Every binding's rows, each place's binding beside it (`Scanned::bind_of`).
-                    let mut ids = scan.rel.ids.take().unwrap_or_default();
-                    let mut of = scan.rel.bind_of.take().unwrap_or_default();
-                    f.ids_batch(ys, all, *n as usize, first_tests, &mut ids, &mut of);
-                    scan.rel.binds.clear();
-                    scan.rel.binds.extend_from_slice(all);
-                    scan.rel.bind_of = Some(of);
-                    scan.rel.read.get_mut().first = NONE_READ;
-                    scan.rel.bind_rows(ids, true);
-                    total = scan.rel.total();
-                }
-                Part::Scan(scan) => {
-                    scan.rel.bind.copy_from_slice(&vals);
-                    // A view's rows read before are the last binding's (`Scanned::read`, by place): this binding's
-                    // ids (`First::ids`) or window are others.
-                    scan.rel.read.get_mut().first = NONE_READ;
-                    if let Some(f) = &first {
-                        // A probe's rows: a view's source's (`Ordered` reads them as they are), into the room of the
-                        // binding before's (`ids_into`); a test's first row alone.
-                        let mut ids = scan.rel.ids.take().unwrap_or_default();
-                        f.ids_into(ys, &vals, &mut ids);
-                        if first_tests {
-                            ids.truncate(1);
-                        }
-                        scan.rel.bind_rows(ids, true);
-                    } else if let Some(f) = &ranged_first {
-                        let (ids, source) = f.ids(ys, &vals);
-                        // Each part's first place among the binding's ids.
-                        if let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
-                            for (p, &at) in o.parts.iter_mut().zip(starts) {
-                                p.0 = ids.partition_point(|&id| id < at) as u32;
-                            }
-                            if !o.spec.is_empty() && !ids.is_sorted() {
-                                let w = ids.windows(2).position(|w| w[0] > w[1]).unwrap_or(0);
-                                o.spec.push_str(&format!(" | ranged ids NOT ascending: {} ids, at {w}: {:?}", ids.len(), &ids[w.saturating_sub(2)..(w + 3).min(ids.len())]));
-                            }
-                        }
-                        scan.rel.bind_rows(ids, source);
-                    }
-                    total = scan.rel.total();
-                }
-                Part::ViewScan(v) if windowed => {
-                    view_rows = v.scan_rows().expect("a view's scan first of constant keys (`fits`)");
-                    if let Some(o) = view_only {
-                        view_rows = match &o.order {
-                            Some(order) => {
-                                // The cut's order, of the rows this scan gives.
-                                let mut given = view_rows;
-                                given.sort_unstable();
-                                order.iter().copied().filter(|&id| o.has(id) && given.binary_search(&id).is_ok()).collect()
-                            }
-                            None => view_rows.into_iter().filter(|&id| o.has(id)).collect(),
-                        };
-                    }
-                    // Each part's first place among the scan's rows.
-                    if let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
-                        for (p, &at) in o.parts.iter_mut().zip(starts) {
-                            p.0 = view_rows.partition_point(|&id| id < at) as u32;
-                        }
-                    }
-                    total = view_rows.len() as u32;
-                }
-                _ => total = 1,
+            st.take(&out.rows.borrow(), w);
+            out.rows.borrow_mut().clear();
+            if st.error.is_some() {
+                break;
             }
-            let window = if budget == u64::MAX || !matches!(parts[0], Part::Scan(_) | Part::ViewScan(_)) || (matches!(parts[0], Part::ViewScan(_)) && !windowed) { total.max(1) } else { CHUNK as u32 };
-            let budgeted = window < total.max(1) || (budget != u64::MAX && window == CHUNK as u32);
-            at = 0;
-            loop {
-                // Under a budget, each window sized to the budget left at the work a row took so far (the first a
-                // few rows), so a cut overshoots it by a window's rows at most, as the walk's by a row (0206).
-                let window = if budgeted {
-                    let spent = work(&counts, &parts, runs);
-                    let rows = done_rows + u64::from(at);
-                    if rows == 0 { FIRST_WINDOW.min(window) } else { (u128::from(budget.saturating_sub(spent)) * u128::from(rows)).div_ceil(u128::from(spent.max(1))).clamp(1, u128::from(window)) as u32 }
-                } else {
-                    window
-                };
-                let mut end = (at + window).min(total);
-                // A planned run a recorded run of the scan: its window ends where the next run starts.
-                {
-                    let st = &mut *heads.st.borrow_mut();
-                    if let Some(o) = st.order.as_mut().filter(|o| o.parts.len() > 1) {
-                        let k = o.parts.partition_point(|p| p.0 <= at);
-                        if let Some(next) = o.parts.get(k) {
-                            end = end.min(next.0);
-                        }
-                        let (start, cols, led) = &o.parts[k - 1];
-                        if *start == at && (at > 0 || runs > 1) {
-                            o.cols.clone_from(cols);
-                            o.led = *led;
-                            o.last = None;
-                            if o.runs {
-                                let led = o.led;
-                                st.fresh[st.head].plan_run_led(led);
-                            }
-                        }
-                    }
-                }
-                match &parts[0] {
-                    Part::Scan(scan) => {
-                        scan.rel.from.set(at);
-                        scan.rel.to.set(end);
-                    }
-                    Part::ViewScan(v) if windowed => *v.rows.borrow_mut() = Some(view_rows[at as usize..end as usize].to_vec()),
-                    _ => {}
-                }
-                let ran = if collects {
-                    rerail_join_classes::class::run_site(&parts, &counts, &Clocked(clock.as_ref()), &emit_collect)
-                } else {
-                    rerail_join_classes::class::run_site(&parts, &counts, &Clocked(clock.as_ref()), &emit)
-                };
-                if !ran {
-                    unreachable!("a planned class is built");
-                }
-                at = end;
-                if at >= total || heads.st.borrow().error.is_some() {
-                    break;
-                }
-                if work(&counts, &parts, runs) > budget {
-                    cut = true;
-                    break;
-                }
-            }
-            done_rows += u64::from(at);
-            let st = heads.st.borrow();
-            ends.push(st.aside_len());
-            if st.error.is_some() || cut {
+            if work(&counts, &parts) > budget {
+                cut = true;
                 break;
             }
         }
     }
-    if let Some(k) = clock {
-        k.0.borrow_mut().end(j, "class");
+    while !matches!(drive, Drive::Each(..)) {
+        // Under a budget, each window sized to the budget left at the work a row took so far (the first a few rows), so
+        // a cut overshoots it by a window's rows at most, as the walk's by a row (0206).
+        let window = if one_each {
+            1
+        } else if budget != u64::MAX {
+            let spent = work(&counts, &parts);
+            if at == 0 { FIRST_WINDOW } else { (u128::from(budget.saturating_sub(spent)) * u128::from(at)).div_ceil(u128::from(spent.max(1))).clamp(1, u128::from(CHUNK as u32)) as u32 }
+        } else {
+            WINDOW_MOST
+        };
+        let mut end = (at + window).min(total);
+        // A planned run a recorded run of the scan: its window ends where the next run starts.
+        if let Some(o) = st.order.as_mut().filter(|o| o.parts.len() > 1) {
+            let k = o.parts.partition_point(|p| p.0 <= at);
+            if let Some(next) = o.parts.get(k) {
+                end = end.min(next.0);
+            }
+            let (start, cols, led) = &o.parts[k - 1];
+            if *start == at && at > 0 {
+                o.cols.clone_from(cols);
+                o.led = *led;
+                o.last = None;
+                if o.runs {
+                    st.fresh[st.head].plan_run_led(*led);
+                }
+            }
+        }
+        let Part::Scan(s) = &parts[0] else { unreachable!("a scan first") };
+        s.window(base + at, base + end);
+        if bindings.is_some() {
+            runs.set(runs.get() + u64::from(end - at));
+        }
+        if !rerail_join_classes::class::run_site(&parts, &counts, &ticks, &emit) {
+            unreachable!("a built class runs");
+        }
+        st.take(&out.rows.borrow(), w);
+        out.rows.borrow_mut().clear();
+        if one_each {
+            ends.push(st.aside_len());
+        }
+        at = end;
+        if at >= total || st.error.is_some() {
+            break;
+        }
+        if work(&counts, &parts) > budget {
+            cut = true;
+            break;
+        }
+    }
+    ticks.stop();
+    if let Some(c) = step_clock.as_mut() {
+        let places: Vec<usize> = spans.iter().map(|&(i, _)| i).chain([steps]).collect();
+        c.charge(&places, |k| (ticks.ticks(k), ticks.switches(k)));
+        c.end(j, "class");
     }
     // Profiled, its chain line's counts (`CHAIN`): a run, and its rows in (the first step's after its source), out
     // (the head's rows made) and its keys (its parts' distinct keys looked up).
@@ -4583,7 +2264,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         use crate::code_rule_dsl::prof::count_named_args;
         count_named_args(format_args!("{CHAIN}{c}"), 1);
         count_named_args(format_args!("{CHAIN_ROWS_IN}{c}"), counts[0].get() as usize);
-        count_named_args(format_args!("{CHAIN_ROWS_OUT}{c}"), heads.st.borrow().n as usize);
+        count_named_args(format_args!("{CHAIN_ROWS_OUT}{c}"), st.n as usize);
         let keys: u64 = parts.iter().flat_map(|p| p.lookups()).map(|l| l.distinct().unwrap_or(0)).sum();
         count_named_args(format_args!("{CHAIN_KEYS}{c}"), keys as usize);
     }
@@ -4591,14 +2272,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // walk counts its own; and the parts that ran.
     if profiled {
         for (p, &(i, _)) in spans.iter().enumerate() {
-            let walked = match &parts[p] {
-                Part::ViewScan(v) | Part::ViewJoin(v) | Part::ViewSemi(v) | Part::ViewAnti(v) => Some(v.reader().walked.get()),
-                _ => None,
-            };
             for (q, l) in parts[p].lookups().into_iter().enumerate() {
                 let Some(x) = j.step_lookups.get(i + q) else { continue };
                 x[0].add(l.asks.get());
-                x[1].add(walked.unwrap_or(l.walked.get()));
+                x[1].add(l.walked.get());
                 x[2].add(l.found.get());
                 x[4].add(l.distinct().unwrap_or(0));
             }
@@ -4606,221 +2283,70 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         *j.class_parts.lock().unwrap() = kinds.iter().zip(&spans).map(|(k, &(i, n))| (k.name(), i, n)).collect();
     }
     let spent = (budget != u64::MAX).then(|| {
-        // The bindings' scan first reads no source's rows: cut, it leaves every row the walk was to read, as the walk's
-        // whose first step reads none (no rows known, `led` not).
-        if bindings {
-            return Spent { work: work(&counts, &parts, runs), left: cut.then_some(None), done: 0, led: false };
-        }
-        let Step::Atom { src, .. } = &j.steps[0] else { unreachable!() };
-        let left_ids: Vec<u32> = match &parts[0] {
-            Part::Scan(scan) => (at..total).map(|p| scan.rel.id(p)).collect(),
-            Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
-            _ => unreachable!("a class's first part under a budget is its scan or a view's"),
+        let Some((lo, hi, src)) = scan.filter(|_| !bindings_first) else {
+            // Its bindings' scan reads no source's rows first: cut, it leaves every row the walk was to read, as the
+            // walk's whose first step reads none (no rows known, `led` not).
+            return Spent { work: work(&counts, &parts), left: cut.then_some(None), done: 0, led: false };
         };
-        // The order it read them in, where known: a cut's (`left_by`), or a ranged scan's through its order
-        // (`ranged_order`); rows read as they lie are ascending.
-        let by = match (&parts[0], &ranged_first) {
-            (Part::Scan(_), Some(_)) => super::ranged_order(j, store, 0).map(|c| c.into_iter().collect()),
-            (Part::Scan(_), None) => left_by.clone(),
-            _ => None,
+        // The rows it left, in the order it read them: a list's (its cut's order on `left_by`), or ascending.
+        let left_ids: Vec<u32> = match listed {
+            Some(ids) => ids[at as usize..].to_vec(),
+            None => (lo + at..hi).collect(),
         };
-        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, by)));
-        Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
+        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, left_by.clone())));
+        Spent { work: work(&counts, &parts), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
-    // A whole batch is one run of its every binding, each entering its first step as the walk's does (`n`).
-    let entered = match &drive {
-        Drive::Batch(_, _, n) if whole_batch => *n,
-        _ => runs,
-    };
-    let out = step_outs(&parts, &kinds, &spans, &counts, steps, entered, shift, lefts);
-    let work = class_work(&out, &parts, &spans);
-    let st = &mut *heads.st.borrow_mut();
+    let outs = step_outs(&parts, &kinds, &spans, &counts, steps, runs.get().max(1));
+    let work = class_work(&outs, &parts, &spans);
     // Its planned run ends with it.
     if st.order.take().is_some_and(|o| o.runs) {
         st.fresh[st.head].plan_end();
     }
+    let over = parts.iter().any(|p| match p {
+        Part::Agg(AggKeyed::Search(a)) => a.over.get(),
+        Part::Agg(AggKeyed::Merge(a)) => a.over.get(),
+        Part::Agg(AggKeyed::Ranged(a)) => a.over.get(),
+        Part::Agg(AggKeyed::Group(a)) => a.over.get(),
+        _ => false,
+    });
+    let repeats: u64 = parts.iter().map(|p| match p {
+        Part::Probe(Keyed::Search(s)) => s.probed.0.repeats(),
+        Part::Probe(Keyed::Merge(s)) => s.probed.read.repeats(),
+        _ => 0,
+    }).sum();
+    if repeats > 0 {
+        REPEATS.fetch_add(repeats, std::sync::atomic::Ordering::Relaxed);
+        REPEATED.with(|r| r.set(r.get() + repeats));
+    }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())), uncut, unfit: false }),
+        None => Ok(Made { n: st.n, counts: outs, work, aside: st.aside.take(), ends: if one_each { ends } else { vec![st.aside_len()] }, spent, repeats, over, uncut, unfit: false }),
     }
 }
 
-/// The text of value `v` into `buf`: a made text's from `book` (`made`), else a symbol's as `Interner::with_name`
-/// reads it (no text for a value no atom is).
-fn push_text(buf: &mut String, v: i64, made: bool, atoms: &crate::content_store::atoms::Atoms, book: &Texts) {
-    if made {
-        // SAFETY: the book's texts are its own or lie where their sources are, live while the run is.
-        buf.push_str(std::str::from_utf8(unsafe { book.borrow().get(v) }.unwrap_or(&[])).unwrap_or(""));
-    } else if let Ok(a) = crate::content_store::atoms::Sym::try_from(v)
-        && atoms.with_str(a, |s| buf.push_str(s)).is_none()
-    {
-        buf.push_str(&atoms.value(a).ok().flatten().unwrap_or_default());
-    }
-}
 
-/// A text test's call as the walk's `Step::Test` makes it: its matcher's verdict where it has one (kept by symbol,
-/// decision 0478 step 2d, where it has a test's place and its subject is a symbol), else `strings::test` of its
-/// subject and pattern; a value (the row kept) where the verdict is the step's `want`.
-fn test_call<'a>(j: &'a JoinRule, step: &'a Step, made: u8, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts) -> FuncCall<'a> {
-    let Step::Test { op, matcher, test, want, .. } = step else { unreachable!("a test's call is of a test") };
-    let m = matcher.as_ref().map(|h| &**j.bound(h));
-    let (op, test, want) = (op.as_str(), test.as_ref().copied(), *want);
-    Box::new(move |vals: &[i64], _out: &mut Vec<u8>| {
-        let (v, p) = (vals[0], vals[1]);
-        let mut subject = String::new();
-        let hit = match (m, test, u32::try_from(v)) {
-            (Some(m), Some(t), Ok(sym)) if made & 1 == 0 => {
-                let verdicts = atoms.kept();
-                match verdicts.get(t, sym) {
-                    crate::content_store::atoms::PASSES => true,
-                    crate::content_store::atoms::FAILS => false,
-                    _ => {
-                        push_text(&mut subject, v, false, &atoms, &book);
-                        let hit = m.is_match(&subject);
-                        verdicts.put(t, sym, hit);
-                        hit
-                    }
-                }
-            }
-            (Some(m), ..) => {
-                push_text(&mut subject, v, made & 1 != 0, &atoms, &book);
-                m.is_match(&subject)
-            }
-            (None, ..) => {
-                let mut pattern = String::new();
-                push_text(&mut pattern, p, made & 2 != 0, &atoms, &book);
-                push_text(&mut subject, v, made & 1 != 0, &atoms, &book);
-                crate::code_rule_dsl::logic::strings::test(op, &subject, &pattern)
-            }
-        };
-        if hit == want { FuncOut::Num(1) } else { FuncOut::None }
-    })
-}
-
-/// A string join's call as the walk's `Step::StrJoin` makes it: its probe of a row's key values (`cands::candidates`,
-/// the step's own hints and memo), each live match that holds its keys and tests read as its `by` columns then `x`
-/// (numbers before symbols, a symbol by its text), sorted, distinct, and their `x` texts joined by `sep`.
-fn strjoin_call<'a>(j: &'a JoinRule, store: &'a Store, step: &'a Step, atoms: Arc<crate::content_store::atoms::Atoms>) -> FuncCall<'a> {
-    let Step::StrJoin { src, keys, tests, x, by, sep, .. } = step else { unreachable!("a string join's call is of a string join") };
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    enum Sortable {
-        Number(i64),
-        Text(String),
-    }
-    let none = Book::of_ids();
-    let name = move |v: i64| {
-        let mut t = String::new();
-        push_text(&mut t, v, false, &atoms, &none);
-        t
-    };
-    let sep_text = name(*sep);
-    let state = RefCell::new(([0u32; runs::HINTS], LastProbe::default()));
-    Box::new(move |vals: &[i64], out: &mut Vec<u8>| {
-        let (hints, last) = &mut *state.borrow_mut();
-        let (rows, cands) = super::cands::candidates(j, src, store, vals, keys, hints, last, 0, None, false);
-        let sortable = |v: i64, sym: bool| if sym { Sortable::Text(name(v)) } else { Sortable::Number(v) };
-        let mut got: Vec<(Vec<Sortable>, String)> = Vec::new();
-        cands.any(|id| {
-            if rows.dead(id) {
-                return false;
-            }
-            let row = rows.row(id);
-            if keys.iter().zip(vals).all(|(&(c, _), &k)| row.at(c) == k) && tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0)) {
-                let value = if x.1 { name(row.at(x.0)) } else { row.at(x.0).to_string() };
-                got.push((by.iter().chain([x]).map(|&(c, sym)| sortable(row.at(c), sym)).collect(), value));
-            }
-            false
-        });
-        got.sort();
-        got.dedup();
-        let joined = got.into_iter().map(|(_, v)| v).collect::<Vec<_>>().join(&sep_text);
-        out.extend_from_slice(joined.as_bytes());
-        FuncOut::Text
-    })
-}
-
-/// A function's call as the walk's `Step::Func` makes it (`strings::functions::eval`): each text argument a symbol's
-/// text (`Interner::with_name`'s: no text for a value no atom is) or, its bit in `made`, a made text's from the
-/// book; each number argument its value. A number for a function of a number, a text for one of a text; else none.
-/// `kept`: the id its text is kept by in the store's rolling cache for its first argument's symbol (decision 0478
-/// step 2e, `setfix::kept_text`): the cache's text is taken where it holds one, and a text made is kept.
-fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings::functions::Kind>, made: u8, kept: Option<u32>, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts) -> FuncCall<'a> {
-    use crate::code_rule_dsl::logic::strings::functions::{eval, signature, Kind as Of};
-    use rusqlite::types::Value;
-    let text = signature(name).is_some_and(|(_, _, k)| k == Of::Text);
-    Box::new(move |vals: &[i64], out: &mut Vec<u8>| {
-        const ARGS: usize = 8;
-        let keep = kept.zip(vals.first().and_then(|&v| u32::try_from(v).ok()));
-        if text && let Some((f, s)) = keep && let Some(t) = atoms.kept().text(f, s) {
-            out.extend_from_slice(t.as_bytes());
-            return FuncOut::Text;
-        }
-        let mut buf = String::new();
-        let (mut ends, mut numbers) = ([0usize; ARGS], [0i64; ARGS]);
-        let (mut nt, mut nn) = (0, 0);
-        for (k, (&v, kind)) in vals.iter().zip(&kinds).enumerate() {
-            match kind {
-                Of::Text => {
-                    push_text(&mut buf, v, made >> k & 1 != 0, &atoms, &book);
-                    ends[nt] = buf.len();
-                    nt += 1;
-                }
-                Of::Number => {
-                    numbers[nn] = v;
-                    nn += 1;
-                }
-            }
-        }
-        let mut strs = [""; ARGS];
-        let mut from = 0;
-        for (s, &end) in strs.iter_mut().zip(&ends[..nt]) {
-            *s = &buf[from..end];
-            from = end;
-        }
-        match eval(name, &strs[..nt], &numbers[..nn]) {
-            Value::Integer(n) if !text => FuncOut::Num(n),
-            Value::Text(t) if text => {
-                if let Some((f, s)) = keep {
-                    atoms.kept().keep_text(f, s, &t);
-                }
-                out.extend_from_slice(t.as_bytes());
-                FuncOut::Text
-            }
-            _ => FuncOut::None,
-        }
-    })
-}
-
-/// The store's hash of a made text (`rerail_atoms::hash_str`, its atoms' tables'), by which its atom is found.
-fn atom_hash(b: &[u8]) -> u64 {
-    std::str::from_utf8(b).map_or(0, rerail_atoms::hash_str)
-}
-
-/// The walk's counts (`arrive_at`) of a class's run so far, a step's rows in and out: its first step entered once a
-/// binding (`runs`: a whole batch's, its bindings), each step's rows out the next one's in, and the last step's the head's. From a level's pairs
-/// (`shift`), the first step's rows out are the left rows it entered (`lefts`), and the class's source's are the
-/// second step's. A part over several steps counts each one's rows out by its program's passed counts
-/// (`RowProg::filter`: an atom's its matches, then each fused step's; a filter's its rows in, then each step's; a
-/// witness's its first atom's matches tried, then each probe's held), a map's each its rows.
-#[allow(clippy::too_many_arguments)]
-fn step_outs(parts: &[Part<'_, SetfixSite>], kinds: &[Kind], spans: &[(usize, usize)], counts: &[Cell<u64>; STEPS_MOST], steps: usize, runs: u64, shift: usize, lefts: u64) -> Vec<[u64; 2]> {
+/// The walk's counts (`arrive_at`) of a class's run so far, a step's rows in and out: its first step entered once
+/// (`runs`), each step's rows out the next one's in, and the last step's the head's. A part over several steps counts
+/// each one's rows out by its program's passed counts (`RowProg::filter`: an atom's its matches, then each fused
+/// step's; a filter's its rows in, then each step's), a map's each its rows.
+fn step_outs(parts: &[Part<'_>], kinds: &[Kind], spans: &[(usize, usize)], counts: &[Cell<u64>; STEPS_MOST], steps: usize, runs: u64) -> Vec<[u64; 2]> {
     let mut out = vec![[0u64; 2]; steps];
     out[0][0] = runs;
-    if shift == 1 {
-        out[0][1] = lefts;
-    }
     for (p, &(i, span)) in spans.iter().enumerate() {
         let passed = match &parts[p] {
-            Part::Scan(s) => s.passed.borrow().clone(),
-            Part::Probe(s) | Part::Semi(s) => s.passed.borrow().clone(),
+            Part::Scan(s) => s.passed(),
+            Part::Probe(k) | Part::Semi(k) => match k {
+                Keyed::Search(s) => s.passed.borrow().clone(),
+                Keyed::Merge(s) => s.passed.borrow().clone(),
+                Keyed::Ranged(s) => s.passed.borrow().clone(),
+                Keyed::Group(s) => s.passed.borrow().clone(),
+            },
             Part::Filter(s) => s.passed.borrow().clone(),
-            Part::ViewScan(s) | Part::ViewJoin(s) => s.passed.borrow().clone(),
-            Part::Witness(s) => s.passed.borrow().clone(),
             _ => Vec::new(),
         };
         for q in 0..span {
             out[i + q][1] = match kinds[p] {
-                // Its rows in its first count, then each step's out (a filter's, the bindings' scan's).
+                // Its rows in its first count, then each step's out (a filter's).
                 Kind::Filter | Kind::Bindings => passed[1 + q],
                 Kind::Map | Kind::Pass => counts[p].get(),
                 _ if q + 1 < span => passed[q],
@@ -4838,7 +2364,7 @@ fn step_outs(parts: &[Part<'_, SetfixSite>], kinds: &[Kind], spans: &[(usize, us
 /// factored). Its first step once a binding; a step it looks up for, its lookups (`Lookups::asks`: a chunk's distinct
 /// keys, once each, and the witness's probes once a candidate); any other, the rows into it (`out`, the step before's
 /// rows out); and the head its rows. Unlooked-up, it is the walk's counts' work unfactored.
-fn class_work(out: &[[u64; 2]], parts: &[Part<'_, SetfixSite>], spans: &[(usize, usize)]) -> u64 {
+fn class_work(out: &[[u64; 2]], parts: &[Part<'_>], spans: &[(usize, usize)]) -> u64 {
     let mut entered: Vec<u64> = (0..out.len()).map(|s| if s == 0 { out[0][0] } else { out[s - 1][1] }).collect();
     for (p, &(i, _)) in spans.iter().enumerate() {
         for (q, l) in parts[p].lookups().into_iter().enumerate() {
@@ -5713,36 +3239,4 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
     c.parts.push(ClassPart::emit_of(0, &head)?.head_texts(&made)?);
     c.texts |= !made.is_empty();
     Ok(c)
-}
-
-
-#[cfg(test)]
-pub(super) fn reads_through_source(v: &View) -> bool {
-    matches!(Data::of_view(v), Data::View(_))
-}
-
-#[cfg(test)]
-pub(super) fn grows_a_block(rel: &InRel, chunks: usize) -> bool {
-    let ix = rel.index(&[0]);
-    let g = Grows::new(rel, &ix);
-    (0..chunks).any(|_| g.block(CHUNK).is_some())
-}
-
-#[cfg(test)]
-pub(super) fn scan_reads_each_binding(v: &View, bindings: &[Vec<u32>]) -> Vec<Vec<i64>> {
-    let mut s = Scanned {
-        data: Data::of_view(v), cols: vec![0], read: RefCell::new(ViewChunk::new()), lo: 0, hi: 0, ids: None,
-        ids_source: false, from: Cell::new(0), to: Cell::new(0), dead: Dead::None, some_dead: false, bind: Vec::new(), bind_of: None, binds: Vec::new(),
-        pairs: None,
-    };
-    bindings
-        .iter()
-        .map(|ids| {
-            s.bind_rows(ids.clone(), true);
-            s.to.set(s.total());
-            let mut out = vec![0i64; ids.len()];
-            s.read_range(0, 0, &mut out);
-            out
-        })
-        .collect()
 }

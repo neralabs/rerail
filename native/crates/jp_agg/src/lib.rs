@@ -11,9 +11,9 @@ use rerail_jp_keyed::{Places, ProbeSetup};
 /// or most of their column `col`; bound into `slot` (`bind`), else a row whose slot `slot` is not it no longer live.
 /// A least or most of no match is no row; a sum past 64 bits sets `over` (the program's counter: its stratum's rows
 /// are then the host's).
-pub struct Agg<D: Site = Program>(core::marker::PhantomData<D>);
-pub struct AggSetup<'a, const S: usize, D: Site = Program> {
-    pub probe: ProbeSetup<'a, S, D>,
+pub struct Agg<F: ProbeForm>(core::marker::PhantomData<F>);
+pub struct AggSetup<'a, const S: usize, F: ProbeForm> {
+    pub probe: ProbeSetup<'a, S, F>,
     /// 0 a count, 1 a sum, 2 the least, 3 the most.
     pub kind: u32,
     /// The probe's column of the value folded (none for a count).
@@ -28,9 +28,9 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
     pub folds: core::cell::RefCell<Vec<(i64, bool)>>,
 }
 
-impl<const S: usize, D: Site> Step<S> for Agg<D> {
-    type Setup<'a> = AggSetup<'a, S, D>;
-    fn run<N: Rest<S>>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ProbeForm> Step<S> for Agg<F> {
+    type Setup<'a> = AggSetup<'a, S, F>;
+    fn run<N: Rest<S>>(s: &AggSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         let p = &s.probe;
         // No test of a match against its row: each distinct key's matches folded once (`holding`, a key the chunk's
         // rows share read once), each row given its key's fold, as the walk's summary of a key (`Summary`, its bag)
@@ -129,11 +129,11 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
     }
 }
 
-impl<D: Site> Agg<D> {
+impl<F: ProbeForm> Agg<F> {
     /// `run`'s fold of a chunk whose matches pass no test against their rows: the chunk's distinct keys' matches
     /// (`ProbeSetup::spans`, `holding`), each key's folded once, then each live row its key's value.
     #[inline(never)]
-    fn by_key<const S: usize>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>) {
+    fn by_key<const S: usize>(s: &AggSetup<'_, S, F>, c: &mut Chunk<S>) {
         let p = &s.probe;
         let mut places = p.places.borrow_mut();
         let Places { at, of, from } = &mut **places;

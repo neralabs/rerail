@@ -1,162 +1,18 @@
 //! A captured class run again on the CPU (`capture::Capture`, the class lab's): its records (`ClassPart`) set up as
-//! the CPU's parts over the blocks where they lie (`Blocked`, the device's reads: a relation's rows in place, a key's
-//! bucket of its hashed index, dead rows by its kills' bits), its rows collected (`Collect`), the generated class of
+//! the CPU's parts over the blocks where they lie (`join_site`'s data: a scan's rows `OneRun`, a key's bucket of its
+//! hashed index `Group`, dead rows by its kills' bits), its rows collected (`Collect`), the generated class of
 //! its chain run (`classes::run`).
 
 use crate::capture::{Capture, HeadCol};
-use crate::chunk::{CHUNK, Chunk};
+
 use crate::class::{Part, SLOTS};
 use crate::device::{ARITH, CONST, CPO_CAT, CPO_DOT, CPO_MADE, CPO_NONE, CPO_SYM, CPT_BETWEEN, CPT_CAT, CPT_COPY, CPT_DIGITS, CPT_DOT, CPT_FOUND_OR_NONE, CPT_REPLACE, ClassPart, DOC, NONE, SLOT};
-use crate::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
+use crate::parts::{AggSetup, Collect, Collecting, Dead, EmitSetup, FilterSetup, Group, GroupRead, MapSetup, OneRun, OneRunRows, ProbeSetup, STEPS_MOST, ScanSetup, Segs, Val};
+use rerail_jp_part::{AggKeyed, Keyed};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{Book, Make, MadeTextSetup, Opnd, TextIsSetup, TextOpSetup, Texts};
 use rerail_blocks::block::Block;
 use rerail_blocks::relation::Relation;
-use rerail_blocks::rows::ColRead;
-use std::cell::RefCell;
-
-/// The blocks' site: relations read where their blocks lie, as the device reads them.
-pub struct Blocked;
-
-impl Site for Blocked {
-    type Rows<'a> = BlockRows<'a>;
-    type Probed<'a> = BlockProbe<'a>;
-    type View<'a> = crate::view::NoView;
-}
-
-/// A scan's rows: `from..to` of a relation, dead where its kills' bits say.
-pub struct BlockRows<'a> {
-    rel: &'a Relation,
-    from: u32,
-    to: u32,
-    dead: &'a [u64],
-}
-
-impl RelRows for BlockRows<'_> {
-    #[inline(always)]
-    fn len(&self) -> usize {
-        (self.to - self.from) as usize
-    }
-    #[inline(always)]
-    fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
-        self.rel.rows.read_range(c, self.from + from, out);
-    }
-    #[inline(always)]
-    fn dead_word(&self, w: usize) -> u64 {
-        let at = self.from as usize + 64 * w;
-        let (q, r) = (at / 64, at % 64);
-        let lo = self.dead.get(q).copied().unwrap_or(0) >> r;
-        if r == 0 { lo } else { lo | self.dead.get(q + 1).copied().unwrap_or(0) << (64 - r) }
-    }
-}
-
-/// A probe of a relation in its block: a key's bucket of its hashed index `index` (`Relation::group`), or every row
-/// where it has no keys; its columns `cols` read at a candidate's row; dead rows not candidates.
-pub struct BlockProbe<'a> {
-    rel: &'a Relation,
-    index: Option<usize>,
-    cols: Vec<ColRead>,
-    dead: &'a [u64],
-    /// The candidates its lookups gave, and the keys looked up (a profile's: `Ran::cands`).
-    seen: &'a core::cell::Cell<[u64; 2]>,
-}
-
-impl BlockProbe<'_> {
-    #[inline(always)]
-    fn dead(&self, id: u32) -> bool {
-        self.dead.get(id as usize / 64).is_some_and(|w| w >> (id % 64) & 1 != 0)
-    }
-}
-
-impl At for BlockProbe<'_> {
-    #[inline(always)]
-    fn at(&self, p: u32, c: usize) -> i64 {
-        self.cols[c].get(p)
-    }
-}
-
-impl Probed for BlockProbe<'_> {
-    const EXACT: bool = false;
-    fn empty(&self) -> bool {
-        self.rel.rows.len() == 0
-    }
-    #[inline(always)]
-    fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let any_dead = self.dead.iter().any(|&w| w != 0);
-        let before = spans.len();
-        let s0: u64 = spans.iter().map(|&(_, a, b)| u64::from(b - a)).sum();
-        let _count = Count { spans: &*spans as *const Vec<(u16, u32, u32)>, before, s0, n: n as u64, seen: self.seen };
-        let Some(index) = self.index.filter(|_| nkeys > 0) else {
-            let len = self.rel.rows.len();
-            for j in 0..n as u16 {
-                if any_dead {
-                    spans.extend((0..len).filter(|&id| !self.dead(id)).map(|id| (j, id, id + 1)));
-                } else {
-                    spans.push((j, 0, len));
-                }
-            }
-            return;
-        };
-        let mut hs = [rerail_blocks::SEED; CHUNK];
-        for q in 0..nkeys {
-            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
-                *h = rerail_blocks::mix(*h, x);
-            }
-        }
-        for (j, &h) in hs[..n].iter().enumerate() {
-            self.rel.group_of_tag(index, h, |id| {
-                if !(any_dead && self.dead(id)) {
-                    spans.push((j as u16, id, id + 1));
-                }
-            });
-        }
-    }
-}
-
-/// Adds a `spans` call's candidates and keys to its probe's count when it ends.
-struct Count<'a> {
-    spans: *const Vec<(u16, u32, u32)>,
-    before: usize,
-    s0: u64,
-    n: u64,
-    seen: &'a core::cell::Cell<[u64; 2]>,
-}
-
-impl Drop for Count<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the spans the call wrote, which outlive it.
-        let spans = unsafe { &*self.spans };
-        let all: u64 = spans.iter().map(|&(_, a, b)| u64::from(b - a)).sum();
-        let _ = self.before;
-        let [c, k] = self.seen.get();
-        self.seen.set([c + all - self.s0, k + self.n]);
-    }
-}
-
-/// A class's rows, collected: each live row's emitted slots, in order.
-#[derive(Default)]
-pub struct Collect {
-    pub rows: RefCell<Vec<i64>>,
-}
-
-/// The replay's emit form: its rows collected (`Collect`).
-pub struct Collecting;
-
-impl crate::parts::EmitForm for Collecting {
-    type Out<'o> = Collect;
-}
-
-impl Sink for Collect {
-    #[inline(always)]
-    fn take<const S: usize>(&self, slots: &[usize], c: &Chunk<S>) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        let mut rows = self.rows.borrow_mut();
-        for &r in &at[..n] {
-            rows.extend(slots.iter().map(|&k| c.cols[k][r as usize & (CHUNK - 1)]));
-        }
-    }
-}
 
 /// The relation at offset `at` of `block`.
 fn rel_at(block: &Block, at: u64) -> &Relation {
@@ -211,7 +67,6 @@ fn prog(p: &ClassPart) -> RowProg {
         last: (p.last != NONE).then_some(p.last),
         passed: p.passed[..p.npassed as usize].iter().map(|&b| (b != NONE).then_some(b)).collect(),
         // The device's record reads a node's document as its top half (`device_class` refuses a chunk's cells).
-        docs: None,
         binds: (0..p.nbinds as usize)
             .map(|i| {
                 let w = p.bind_src[i];
@@ -240,11 +95,6 @@ fn slot_of(v: Option<Opnd>) -> Result<usize, String> {
     }
 }
 
-/// The store's hash of a text (`rerail_atoms::hash_str`), by which a made text's atom is found.
-fn atom_hash(b: &[u8]) -> u64 {
-    use std::hash::BuildHasher;
-    std::str::from_utf8(b).map_or(0, |s| foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(s))
-}
 
 /// The dead rows of `p`'s relation `rel` in `b`: its kills' bits where it has kills, else its own.
 fn dead_of<'b>(b: &'b Block, p: &ClassPart, rel: &'b Relation) -> &'b [u64] {
@@ -252,13 +102,14 @@ fn dead_of<'b>(b: &'b Block, p: &ClassPart, rel: &'b Relation) -> &'b [u64] {
 }
 
 /// A probe's part of record `p` over its relation in `b` (`ClassPart::probe`'s inverse).
-fn probe<'b>(b: &'b Block, p: &ClassPart, seen: &'b core::cell::Cell<[u64; 2]>) -> ProbeSetup<'b, SLOTS, Blocked> {
+fn probe<'b>(b: &'b Block, p: &ClassPart, seen: &'b core::cell::Cell<[u64; 2]>) -> ProbeSetup<'b, SLOTS, Group> {
     let rel = rel_at(b, p.rel);
     let nk = p.nkeys as usize;
     let all = &p.cols[..p.ncols as usize];
     let keys = (0..nk).map(|i| (val(p, p.key[i]), all[i] as usize)).collect();
     let index = (nk > 0).then_some(p.index as usize);
-    let probed = BlockProbe { rel, index, cols: all.iter().map(|&c| rel.rows.reader(c as usize)).collect(), dead: dead_of(b, p, rel), seen };
+    let cols: Vec<usize> = all.iter().map(|&c| c as usize).collect();
+    let probed = GroupRead::new(rel, index, &cols, dead_of(b, p, rel), seen);
     // A device record's slots alone: its matches carry no more (`DEVICE_SLOTS`).
     ProbeSetup::over(probed, keys, prog(p)).carrying((0..crate::class::DEVICE_SLOTS).collect())
 }
@@ -301,10 +152,10 @@ pub struct Ran {
     pub distinct: Vec<Option<usize>>,
 }
 
-/// A class run over the blocks' site: its parts, each step's rows in, its emit; false where none of its chain is built.
-/// The caller's (the lab passes `class::run_site`, every class): this crate's library instantiates none over `Blocked`,
-/// so a crate that never replays builds no copy of the classes for it.
-pub type Runner<'r> = &'r dyn Fn(&[Part<'_, Blocked>], &[core::cell::Cell<u64>; STEPS_MOST], &EmitSetup<'_, Collecting>) -> bool;
+/// A class run over the blocks: its parts (each keyed part in `Group`, the device's hashed index; each scan
+/// `OneRun`), each step's rows in, its emit; false where none of its chain is built. The caller's (the lab passes
+/// `class::run_site`).
+pub type Runner<'r> = &'r dyn Fn(&[Part<'_>], &[core::cell::Cell<u64>; STEPS_MOST], &EmitSetup<'_, Collecting>) -> bool;
 
 /// `c` run once by its class (`class`, the caller's) over its blocks, `atoms` its atoms' directory
 /// (`AtomsDir::root`). Why not: a part the replay has no form of, or no class built of its chain.
@@ -318,7 +169,7 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
     let block = |k: usize| -> Result<&Block, String> { c.part_block[k].map(|b| &c.blocks[b]).ok_or_else(|| format!("part {k} ({}) reads no block", c.chain[k])) };
     let n = c.parts.len().checked_sub(1).ok_or("no parts")?;
     let seen: Vec<core::cell::Cell<[u64; 2]>> = (0..n).map(|_| Default::default()).collect();
-    let mut parts: Vec<Part<'_, Blocked>> = Vec::with_capacity(n);
+    let mut parts: Vec<Part<'_>> = Vec::with_capacity(n);
     for (k, p) in c.parts[..n].iter().enumerate() {
         let name = c.chain[k].as_str();
         if p.hof != NONE {
@@ -330,18 +181,18 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
                 let b = block(k)?;
                 let rel = rel_at(b, p.rel);
                 let to = if p.to != 0 { p.to } else { rel.rows.len() };
-                let rows = BlockRows { rel, from: p.from, to, dead: dead_of(b, p, rel) };
-                Part::Scan(ScanSetup::over(rows, p.cols[..p.ncols as usize].iter().map(|&c| c as usize).collect(), prog(p)))
+                let rows: OneRunRows<'_> = OneRunRows::new(Segs::new().part(0, 0, rel, p.cols[..p.ncols as usize].iter().map(|&c| c as usize + 1).max().unwrap_or(0)), p.from, to, Dead::bits(dead_of(b, p, rel)));
+                Part::Scan(crate::parts::Scans::OneRun(ScanSetup::<OneRun>::over(rows, p.cols[..p.ncols as usize].iter().map(|&c| c as usize).collect(), prog(p))))
             }
-            "Probe" => Part::Probe(probe(block(k)?, p, &seen[k])),
-            "Semi" => Part::Semi(probe(block(k)?, p, &seen[k])),
-            "Anti" => Part::Anti(probe(block(k)?, p, &seen[k])),
+            "Probe" => Part::Probe(Keyed::Group(probe(block(k)?, p, &seen[k]))),
+            "Semi" => Part::Semi(Keyed::Group(probe(block(k)?, p, &seen[k]))),
+            "Anti" => Part::Anti(Keyed::Group(probe(block(k)?, p, &seen[k]))),
             "Agg" => {
                 let col = (p.agg_kind != 0).then_some(p.agg_col as usize);
-                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default(), bound: None, folds: Default::default() })
+                Part::Agg(AggKeyed::Group(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default(), bound: None, folds: Default::default() }))
             }
             "Filter" => Part::Filter(FilterSetup::new(prog(p))),
-            "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect(), docs: None }),
+            "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect() }),
             "Pass" => Part::Pass,
             "MadeText" => {
                 let x = opnd(p, 0);
@@ -360,8 +211,8 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
                 let m = MadeTextSetup::new(atoms, book.clone(), x, make, p.tto as usize);
                 Part::MadeText(match p.tfound {
                     0 => m,
-                    CPT_FOUND_OR_NONE => m.found(atom_hash).or_none(),
-                    _ => m.found(atom_hash),
+                    CPT_FOUND_OR_NONE => m.found().or_none(),
+                    _ => m.found(),
                 })
             }
             "TextIs" => {
@@ -385,8 +236,8 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
     }
     if counting {
         for p in &parts {
-            if let Part::Probe(s) | Part::Semi(s) | Part::Anti(s) = p {
-                s.lookups.counting();
+            if let Part::Probe(k) | Part::Semi(k) | Part::Anti(k) = p {
+                k.lookups().counting();
             }
         }
     }
@@ -401,12 +252,12 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
     let setup = EmitSetup { slots: emit.clone(), out: &sink };
     let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
     if !class(&parts, &counts, &setup) {
-        return Err(format!("no class built of {}", c.chain.join(",")));
+        return Err(format!("no class built of {}", parts.iter().map(Part::name).collect::<Vec<_>>().join(",")));
     }
     let distinct = parts
         .iter()
         .map(|p| match p {
-            Part::Probe(s) | Part::Semi(s) | Part::Anti(s) => s.lookups.keys.borrow().as_ref().map(std::collections::HashSet::len),
+            Part::Probe(k) | Part::Semi(k) | Part::Anti(k) => k.lookups().keys.borrow().as_ref().map(std::collections::HashSet::len),
             _ => None,
         })
         .collect();

@@ -3298,6 +3298,12 @@ impl Rows {
         self.segs.iter().map(|(_, p)| p).chain(self.tail.iter().filter(|t| t.len() > 0))
     }
 
+    /// Its parts as a reader in place takes them (`join_site::Segs`), in id order: each part's first id, the row of
+    /// its relation that id is, and its columns' readers (its own, resolved once).
+    pub fn segs(&self) -> impl Iterator<Item = (u32, u32, &[rerail_blocks::rows::ColRead])> {
+        self.segs.iter().map(|(first, p)| (*first, p.skip, &p.cols[..])).chain(self.tail.iter().filter(|t| t.len() > 0).map(|t| (self.from, t.skip, &t.cols[..])))
+    }
+
     /// Rows `lo..hi`, part by part in id order: each part, the rows of it (its own row numbers `from..to`), and the
     /// id of row `from`. A sequential reader finds each part once, not each row's (rows gathered from many relations,
     /// `append_part`, lie in many parts).

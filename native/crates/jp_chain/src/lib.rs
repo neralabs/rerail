@@ -73,8 +73,68 @@ pub struct Join<T>(core::marker::PhantomData<T>);
 /// Where a class's time goes, step by step (a site's step clock: setfix's `StepClock`): `to` enters place `at` (the
 /// source 0, part `k` after it `k`, the sink last) and gives back the place it left. `()` keeps none, and its calls
 /// are no code.
-pub trait Clock {
+pub trait Clock: sealed::Sealed {
     fn to(&self, at: usize) -> usize;
+}
+
+/// The clocks' seal: `()` and `Ticks`, plain data its reader takes after the run; no maker's clock is called from a
+/// class.
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for () {}
+    impl Sealed for super::Ticks {}
+}
+
+/// The places a clock keeps (a source, its parts, its sink); a place past them is charged to the last.
+pub const PLACES: usize = 32;
+
+/// A clock that keeps each place's ticks and switches (`rerail_ukl_rust::stage_prof::ticks`), read by its maker after
+/// the run (`ticks`, `switches`).
+pub struct Ticks {
+    /// Whether it keeps time: a clock off keeps none, at a branch a switch (one type, so each class is built once).
+    on: bool,
+    at: core::cell::Cell<usize>,
+    last: core::cell::Cell<u64>,
+    ticks: [core::cell::Cell<u64>; PLACES],
+    switches: [core::cell::Cell<u64>; PLACES],
+}
+
+impl Ticks {
+    /// A clock at place `at` from now.
+    pub fn start(at: usize) -> Self {
+        Ticks { on: true, at: core::cell::Cell::new(at.min(PLACES - 1)), last: core::cell::Cell::new(rerail_ukl_rust::stage_prof::ticks()), ticks: Default::default(), switches: Default::default() }
+    }
+    /// A clock that keeps no time.
+    pub fn off() -> Self {
+        Ticks { on: false, at: core::cell::Cell::new(0), last: core::cell::Cell::new(0), ticks: Default::default(), switches: Default::default() }
+    }
+    /// Its ticks to now charged to the place it is at.
+    pub fn stop(&self) {
+        let _ = Clock::to(self, self.at.get());
+    }
+    /// Place `k`'s ticks, and the switches into and out of it.
+    pub fn ticks(&self, k: usize) -> u64 {
+        self.ticks[k.min(PLACES - 1)].get()
+    }
+    pub fn switches(&self, k: usize) -> u64 {
+        self.switches[k.min(PLACES - 1)].get()
+    }
+}
+
+impl Clock for Ticks {
+    #[inline(always)]
+    fn to(&self, at: usize) -> usize {
+        if !self.on {
+            return 0;
+        }
+        let t = rerail_ukl_rust::stage_prof::ticks();
+        let was = self.at.get();
+        self.ticks[was].set(self.ticks[was].get() + t.wrapping_sub(self.last.get()));
+        self.switches[was].set(self.switches[was].get() + 1);
+        self.last.set(t);
+        self.at.set(at.min(PLACES - 1));
+        was
+    }
 }
 
 impl Clock for () {

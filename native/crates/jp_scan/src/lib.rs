@@ -5,13 +5,12 @@ use rerail_join_chunk::{CHUNK, Chunk, WORDS};
 use rerail_jp_chain::{Rest, Source, Step};
 use rerail_jp_rowprog::{BATCH, Bind, Read, RowProg, Rows, Src};
 use rerail_join_site::*;
-use rerail_blocks::relation::Relation;
 
 /// A relation's rows, its dead rows not live, through its row program (`prog`, its columns `cols` of the relation):
 /// a chunk of its columns read where they lie, its tests and operations over them, its binds into their slots.
-pub struct Scan<D: Site = Program>(core::marker::PhantomData<D>);
-pub struct ScanSetup<'a, D: Site = Program> {
-    pub rel: D::Rows<'a>,
+pub struct Scan<F: ScanForm>(core::marker::PhantomData<F>);
+pub struct ScanSetup<'a, F: ScanForm> {
+    pub rel: F::Data<'a>,
     pub cols: Vec<usize>,
     pub prog: RowProg,
     /// Its plain binds, each `(relation column, slot)`, read straight into their slots (`RowProg::is_plain`).
@@ -22,9 +21,9 @@ pub struct ScanSetup<'a, D: Site = Program> {
     pub passed: core::cell::RefCell<Vec<u64>>,
 }
 
-impl<'a, D: Site> ScanSetup<'a, D> {
-    /// A scan of `rel`'s rows (as its site holds them): its columns `cols` read, through its row program `prog`.
-    pub fn over(rel: D::Rows<'a>, cols: Vec<usize>, prog: RowProg) -> Self {
+impl<'a, F: ScanForm> ScanSetup<'a, F> {
+    /// A scan of `rel`'s rows (its form's data): its columns `cols` read, through its row program `prog`.
+    pub fn over(rel: F::Data<'a>, cols: Vec<usize>, prog: RowProg) -> Self {
         let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (cols[c], slot),
             _ => unreachable!("a plain program's binds are columns"),
@@ -35,21 +34,9 @@ impl<'a, D: Site> ScanSetup<'a, D> {
     }
 
     /// A scan of `rel`'s columns `binds`, each `(column, slot)`, and nothing else.
-    pub fn binding_over(rel: D::Rows<'a>, binds: &[(usize, usize)]) -> Self {
+    pub fn binding_over(rel: F::Data<'a>, binds: &[(usize, usize)]) -> Self {
         let prog = RowProg { binds: binds.iter().enumerate().map(|(i, &(_, slot))| (Bind::Read(Read { src: Src::Col(i), doc: false }), slot)).collect(), ..RowProg::default() };
         ScanSetup::over(rel, binds.iter().map(|b| b.0).collect(), prog)
-    }
-}
-
-impl<'a> ScanSetup<'a, Program> {
-    /// `over` a relation in its block (the program's site).
-    pub fn new(rel: &'a Relation, cols: Vec<usize>, prog: RowProg) -> Self {
-        ScanSetup::over(rel, cols, prog)
-    }
-
-    /// `binding_over` a relation in its block.
-    pub fn binding(rel: &'a Relation, binds: &[(usize, usize)]) -> Self {
-        ScanSetup::binding_over(rel, binds)
     }
 }
 
@@ -69,9 +56,9 @@ impl Rows for Scanned<'_> {
     }
 }
 
-impl<const S: usize, D: Site> Source<S> for Scan<D> {
-    type Setup<'a> = ScanSetup<'a, D>;
-    fn each<N: Rest<S>>(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ScanForm> Source<S> for Scan<F> {
+    type Setup<'a> = ScanSetup<'a, F>;
+    fn each<N: Rest<S>>(s: &ScanSetup<'_, F>, c: &mut Chunk<S>, next: &mut N) {
         let rows = &s.rel;
         let n = rows.len();
         let mut scratch = s.scratch.borrow_mut();
@@ -192,19 +179,17 @@ impl<const S: usize> Step<S> for Filter {
 }
 
 /// A map of a chunk's rows (the program's `stage_map_range`): each bind's slot a column of its own or a constant
-/// (`doc`: its document, `docs`), over every row.
+/// (`doc`: its document), over every row.
 pub struct Map;
 pub struct MapSetup {
     pub binds: Vec<(rerail_jp_rowprog::Read, usize)>,
-    /// A based cell's document, where its rule's chunk has cells (`rowprog::Docs`).
-    pub docs: Option<rerail_jp_rowprog::Docs>,
 }
 
 impl<const S: usize> Step<S> for Map {
     type Setup<'a> = MapSetup;
     fn run<N: Rest<S>>(s: &MapSetup, c: &mut Chunk<S>, next: &mut N) {
         let n = c.n;
-        let doc = |v: i64| rerail_jp_rowprog::doc_of(s.docs.as_ref(), v);
+        let doc = rerail_jp_rowprog::doc_of;
         for &(x, slot) in &s.binds {
             match x.src {
                 Src::Const(v) => c.cols[slot][..n].fill(if x.doc { doc(v) } else { v }),

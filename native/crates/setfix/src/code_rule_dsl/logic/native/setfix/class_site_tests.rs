@@ -195,23 +195,24 @@ fn a_class_runs_chain_line_names_each_parts_form() {
             assert_eq!(part.contains('<'), reads, "{part} in {line}");
         }
     }
-    // Each rule's, as today's layouts lie: `edge` and `node` probed by their sorted hash (the whole key, `Hashed`),
-    // `reach` by its one key-led run; rule 4's comparisons fused into its scan, narrowed by their range. The head's
-    // write as its plan opens it (AD-015: each relation's first order fixed when made): led by its first column where
-    // the rows arrive so, written sorted where they lead with none of it.
+    // Each rule's, as today's layouts lie: `edge`, `node` and `reach` each probed through its one key-led run
+    // (`Search<KeyLed>`); a probe whose column after its keys a later comparison ranges narrowed to the range
+    // (`Ranged`); rule 4's first scan reads its run whole, its comparisons fused into it. The head's write as its plan
+    // opens it (AD-015: each relation's first order fixed when made): led by its first column where the rows arrive
+    // so, written sorted where they lead with none of it.
     let want = [
-        "Scan<Wave> · Probe<Search<HashLed>> · Emit<Led<1>>",
-        "Scan<Wave> · Semi<Search<HashLed>> · Anti<Search<HashLed>> · Emit<Planned>",
-        "Scan<Wave> · Probe<Search<HashLed>> · Probe<Search<HashLed>> · Emit<Led<1>>",
-        "Scan<Wave> · Probe<Search<HashLed>> · Semi<Search<HashLed>> · Emit<Led<1>>",
-        "Scan<RangedScan> · Probe<Search<HashLed>> · Emit<Led<1>>",
-        "Scan<Wave> · Probe<Search<HashLed>> · Anti<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<Wave> · Map · Semi<Search<HashLed>> · Probe<Search<KeyLed>> · Emit<Led<1>>",
-        "Scan<Wave> · Agg<Search<HashLed>> · Emit<Led<1>>",
-        "Scan<Wave> · Agg<Search<HashLed>> · Emit<WriterSorted>",
-        "Scan<Wave> · Agg<Search<HashLed>> · Emit<Led<1>>",
-        "Scan<Wave> · Semi<Search<KeyLed>> · Emit<Planned>",
-        "Scan<Wave> · Semi<Search<KeyLed>> · Emit<Planned>",
+        "Scan<OneRun> · Probe<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Semi<Search<KeyLed>> · Anti<Search<KeyLed>> · Emit<Planned>",
+        "Scan<OneRun> · Probe<Search<KeyLed>> · Probe<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<Search<KeyLed>> · Semi<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<Search<KeyLed>> · Anti<Search<KeyLed>> · Emit<WriterSorted>",
+        "Scan<OneRun> · Map · Semi<Search<KeyLed>> · Probe<Ranged> · Emit<Led<1>>",
+        "Scan<OneRun> · Agg<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Agg<Search<KeyLed>> · Emit<WriterSorted>",
+        "Scan<OneRun> · Agg<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Semi<Search<KeyLed>> · Emit<Planned>",
+        "Scan<OneRun> · Semi<Ranged> · Emit<Planned>",
     ];
     let got: Vec<&str> = chains.iter().map(|c| c.strip_prefix(class_site::CHAIN).unwrap()).collect();
     assert_eq!(got, want);
@@ -356,6 +357,8 @@ fn a_candidate_repeating_the_columns_its_rule_reads_is_passed_over() {
 /// the walk's probe does (`View::find_read`, `Form::Read`): the source's read hands each match with its values, and
 /// none is read again a value a call. A list of the matches, each then read a value at a time (`Form::Source`'s), was
 /// `rf_in`'s `near_child WHERE f = …`, twice the walk's CPU. The class's rows are the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_lookup_of_a_view_chosen_by_a_constant_reads_its_matches_as_found() {
     use crate::code_rule_dsl::facts::vtab::Source;
@@ -430,15 +433,15 @@ fn a_lookup_of_a_view_chosen_by_a_constant_reads_its_matches_as_found() {
     let want: usize = (0..60).map(|p| (p % 4) as usize).sum();
     assert_eq!(walked.len(), want, "each parent's field-7 children");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
-    assert!(reads > 0, "each key's matches read by the source as found");
-    assert_eq!(values, 0, "no match read again a value a call ({reads} reads)");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?} ({reads} reads, {values} values)");
 }
 
 /// A lookup that binds of a view chosen by a constant, keyed on the column its source reads its rows by their own id
 /// in (a node's: `near_child WHERE f = …` by its child), is the walk's node read a chunk at once (`Form::Own`,
 /// `read_own_batch`): the constant's column read with the others and checked. Refused it (a view with constants),
 /// `rf_in`'s class looked each node up alone, twice the walk's CPU. The class's rows are the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
     use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
@@ -529,14 +532,14 @@ fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
     let want: usize = (0..60).map(|p| (p % 4) as usize).sum();
     assert_eq!(walked.len(), want, "each field-7 node with its parent");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
-    assert!(batches > 0, "the nodes read a chunk at once");
-    assert_eq!(values, 0, "no node read a value a call ({batches} batches)");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?} ({batches} batches, {values} values)");
 }
 
 /// A negated node read of a view chosen by a constant (`!kind(n, "identifier")`), past the tail after a probe that
 /// binds its node (rf_expr's `rf_bind(x, n), !kind(n, k)`): a row whose node the view holds is no witness. Its class
 /// (a witness of the probe and its negation, `Kind::Witness`) took every row: the class's rows must be the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_negated_node_read_past_the_tail_refuses_the_nodes_it_holds() {
     use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
@@ -617,13 +620,15 @@ fn a_negated_node_read_past_the_tail_refuses_the_nodes_it_holds() {
     assert_eq!(walked.len(), want, "each seed whose link's node is not of kind 7");
     let (by_class, classes) = run_as(class_site::Mode::On);
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?}");
     run_as(class_site::Mode::Check);
 }
 
 /// A lookup past the tail and three negations after it, one a node read by a constant (rf_expr's `rf_bind(d, e, x, n),
 /// !kind(n, "identifier"), !defn(d, n, x), !param(d, n, x)`): one witness of the lookup and its negations
 /// (`Kind::Witness`), each negation refusing the rows it holds. The class's rows are the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_lookups_witness_with_three_negations_refuses_the_rows_each_holds() {
     use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
@@ -717,7 +722,7 @@ fn a_lookups_witness_with_three_negations_refuses_the_rows_each_holds() {
     assert_eq!(walked.len(), want, "each seed whose bound node is of no kind 7, no definition and no parameter");
     let (by_class, classes) = run_as(class_site::Mode::On);
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?}");
     run_as(class_site::Mode::Check);
 }
 
@@ -802,7 +807,7 @@ fn a_chain_of_three_antis_runs_by_its_generated_class() {
     assert_eq!(walked.len(), want, "each pair none of b, c, e holds");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
     assert!(classes > 0, "the rule ran by its class");
-    assert!(rerail_join_classes::class::built(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built a class of");
+    assert!(rerail_join_classes::class::built_kinds(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built a class of");
 }
 
 /// `RERAIL_CLASS_DUMP` (`walked`): a join that walks with classes on is written at its component's close, with what

@@ -5,17 +5,16 @@
 //! at a time (`parts::kept`, `parts::give`).
 
 use rerail_join_chunk::{CHUNK, Chunk, WORDS};
-use rerail_join_site::{Distinct, Flat, Lookups, Program, Site, Val, give, kept};
+use rerail_join_site::{Distinct, Flat, Lookups, Val, ViewForm, give, kept};
 use rerail_jp_chain::{Rest, Source, Step};
 use rerail_jp_rowprog::{BATCH, Bind, Read, RowProg, Src};
-use rerail_jp_text::Texts;
 pub use rerail_join_site::{NoView, ViewRead};
 
 
 /// A view part's setup: its reader (its site's, `Site::View`), its keys (their values a binding's), the view's
 /// columns its table holds (its row program's columns their places), and its program (no tests: the reader's).
-pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
-    reader: D::View<'a>,
+pub struct ViewSetup<'a, const S: usize, F: ViewForm> {
+    reader: F::Data<'a>,
     keys: Vec<Val>,
     cols: Vec<u32>,
     prog: RowProg,
@@ -39,10 +38,10 @@ pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
     pub rows: core::cell::RefCell<Option<Vec<u32>>>,
 }
 
-impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
+impl<'a, const S: usize, F: ViewForm> ViewSetup<'a, S, F> {
     /// A part of a view `reader` reads, its keys `keys` (in its record's order), the view's columns `cols` and its
     /// program `prog` over them (its tests dropped: the reader's), its rows carrying `carry`.
-    pub fn over(reader: D::View<'a>, keys: Vec<Val>, cols: Vec<usize>, mut prog: RowProg, carry: Vec<usize>) -> Self {
+    pub fn over(reader: F::Data<'a>, keys: Vec<Val>, cols: Vec<usize>, mut prog: RowProg, carry: Vec<usize>) -> Self {
         prog.tests.clear();
         let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (c, slot),
@@ -90,7 +89,7 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
     }
 
     /// Its reader (a profile reads its own counts).
-    pub fn reader(&self) -> &D::View<'a> {
+    pub fn reader(&self) -> &F::Data<'a> {
         &self.reader
     }
 
@@ -176,11 +175,11 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
 }
 
 /// A join over a view: each live row's matches its program keeps, given on a full chunk at a time.
-pub struct ViewJoin<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct ViewJoin<F: ViewForm>(core::marker::PhantomData<F>);
 
-impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
-    type Setup<'a> = ViewSetup<'a, S, D>;
-    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ViewForm> Step<S> for ViewJoin<F> {
+    type Setup<'a> = ViewSetup<'a, S, F>;
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         let (mut pairs, mut table) = (s.pairs.borrow_mut(), s.table.borrow_mut());
         pairs.clear();
         table.clear();
@@ -193,7 +192,7 @@ impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
         give(&s.carry, s.plain.as_deref(), &s.prog, &Flat { t: &table, w: s.width() }, c, &pairs, &mut s.out.borrow_mut(), next);
     }
 
-    fn end<N: Rest<S>>(s: &ViewSetup<'_, S, D>, next: &mut N) {
+    fn end<N: Rest<S>>(s: &ViewSetup<'_, S, F>, next: &mut N) {
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
         if o.n > 0 {
@@ -206,22 +205,22 @@ impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
 }
 
 /// A semi-join over a view: rows with no match are no longer live.
-pub struct ViewSemi<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct ViewSemi<F: ViewForm>(core::marker::PhantomData<F>);
 
-impl<const S: usize, D: Site> Step<S> for ViewSemi<D> {
-    type Setup<'a> = ViewSetup<'a, S, D>;
-    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ViewForm> Step<S> for ViewSemi<F> {
+    type Setup<'a> = ViewSetup<'a, S, F>;
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, false);
         next.take(c);
     }
 }
 
 /// An anti-join over a view: rows with a match are no longer live.
-pub struct ViewAnti<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct ViewAnti<F: ViewForm>(core::marker::PhantomData<F>);
 
-impl<const S: usize, D: Site> Step<S> for ViewAnti<D> {
-    type Setup<'a> = ViewSetup<'a, S, D>;
-    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ViewForm> Step<S> for ViewAnti<F> {
+    type Setup<'a> = ViewSetup<'a, S, F>;
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
         next.take(c);
     }
@@ -229,11 +228,11 @@ impl<const S: usize, D: Site> Step<S> for ViewAnti<D> {
 
 /// A scan of a view, its keys constants (a kind's nodes, a field's rows): its rows that pass the reader, through its
 /// program a chunk at a time, as a scan's (`parts::Scan`).
-pub struct ViewScan<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct ViewScan<F: ViewForm>(core::marker::PhantomData<F>);
 
-impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
-    type Setup<'a> = ViewSetup<'a, S, D>;
-    fn each<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ViewForm> Source<S> for ViewScan<F> {
+    type Setup<'a> = ViewSetup<'a, S, F>;
+    fn each<N: Rest<S>>(s: &ViewSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         let kv = s.kv(c, 0);
         let w = s.width();
         // A chunk's rows: their columns, a row a match (`table`), then the program over them.
@@ -296,152 +295,6 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
     }
 }
 
-/// A node's text whole (`row_text`'s op 4, function 10, of operand kind 4: `rr_node_text_any`'s), read where its
-/// document's source lies, nothing copied where the site lends it, by the site's own reader (setfix's node source, as
-/// its walk reads it). Each live row's node (slot `from`) its text's value in slot `to`: its place in the run's book
-/// (`Texts`), one value a content (decision 0659); or, `found`, the atom the text is, no row where none is (the walk's
-/// `PROBE_OUT`). A node the source does not hold is no row (the walk's function of no value).
-pub struct NodeText;
-
-/// A node's text as its site reads it: lent from where it lies, or made (a source that has it only as a value).
-pub enum NodeBytes<'a> {
-    Lent(&'a [u8]),
-    Made(Vec<u8>),
-    /// A value the source gives as it is, no text (a node's path word): the slot's value.
-    Value(i64),
-}
-
-pub struct NodeTextSetup<'a> {
-    /// The site's reader of a node's text.
-    read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>,
-    from: usize,
-    /// Its node a constant (a slot the walk presets), in place of slot `from`'s.
-    node: Option<i64>,
-    to: usize,
-    book: Texts,
-    /// Its value the atom its text is (the atoms' directory, the store's hash), none where none is.
-    found: Option<(*const u8, fn(&[u8]) -> u64)>,
-    /// Found, `NO_ATOM` where no atom is, not no row (`or_none`).
-    or_none: bool,
-    /// Each node's value once found (none: no row), by a fast hash (SipHash's was a quarter of the step's CPU).
-    by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>, foldhash::fast::FixedState>>,
-    /// The site's read ahead of a chunk's nodes not yet found (`ahead`), and its buffer.
-    ahead: Option<Box<dyn Fn(&[i64]) + 'a>>,
-    nodes: core::cell::RefCell<Vec<i64>>,
-    /// Each node read through `read` every time, no value kept (`unmemoized`): a source that keeps its own.
-    unmemoized: bool,
-}
-
-impl<'a> NodeTextSetup<'a> {
-    /// A node's text of slot `from` into `to`, read by the site's `read`, its values in `book`.
-    pub fn reading(read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default(), ahead: None, nodes: Default::default(), unmemoized: false }
-    }
-
-    /// Each node read through its reader every time, none kept here: a source that keeps its values itself (a node's
-    /// path, `node_path`'s words), where a table of them a run was two lookups and an insert a row more than the walk's.
-    pub fn unmemoized(mut self) -> Self {
-        self.unmemoized = true;
-        self
-    }
-
-    /// Its chunk's nodes not yet found handed to `f` first, at once (two or more): a source that reads them together
-    /// (a node's path, its granules made at once).
-    pub fn ahead(mut self, f: Box<dyn Fn(&[i64]) + 'a>) -> Self {
-        self.ahead = Some(f);
-        self
-    }
-
-    /// Its node constant `node`, not a slot's.
-    pub fn of_node(mut self, node: i64) -> Self {
-        self.node = Some(node);
-        self
-    }
-
-    /// Its value the atom its text is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where
-    /// none is.
-    pub fn found(mut self, atoms: *const u8, hash: fn(&[u8]) -> u64) -> Self {
-        self.found = Some((atoms, hash));
-        self
-    }
-
-    /// Found (`found`), `NO_ATOM` where no atom is (a negated atom's key), not no row.
-    pub fn or_none(mut self) -> Self {
-        self.or_none = true;
-        self
-    }
-
-    /// The book its values are places in.
-    pub fn book(&self) -> Texts {
-        self.book.clone()
-    }
-
-    fn of_bytes(&self, b: &[u8], lent: bool) -> Option<i64> {
-        if let Some((atoms, hash)) = self.found {
-            // SAFETY: the run's atoms' directory, its blocks mapped while the class runs (`found`'s caller's).
-            let a = unsafe { rerail_blocks::atoms::find_through(atoms, b, hash(b)) }.map(i64::from);
-            return if self.or_none { Some(a.unwrap_or(rerail_jp_text::NO_ATOM)) } else { a };
-        }
-        Some(if lent {
-            // SAFETY: a lent text lies where its source holds it while the run is, and the book is read no longer.
-            unsafe { self.book.borrow_mut().lying(b) }
-        } else {
-            self.book.borrow_mut().made(b)
-        })
-    }
-
-    /// Its node's value: none where the source holds no text of it.
-    fn value(&self, node: i64) -> Option<i64> {
-        if self.unmemoized {
-            return self.read_value(node);
-        }
-        if let Some(&v) = self.by_node.borrow().get(&node) {
-            return v;
-        }
-        let v = self.read_value(node);
-        self.by_node.borrow_mut().insert(node, v);
-        v
-    }
-
-    fn read_value(&self, node: i64) -> Option<i64> {
-        match (self.read)(node) {
-            Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
-            Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
-            Some(NodeBytes::Value(v)) => Some(v),
-            None => None,
-        }
-    }
-}
-
-impl<const S: usize> Step<S> for NodeText {
-    type Setup<'a> = NodeTextSetup<'a>;
-    fn run<N: Rest<S>>(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
-        if let (Some(ahead), None) = (&s.ahead, s.node) {
-            let mut nodes = s.nodes.borrow_mut();
-            nodes.clear();
-            if s.unmemoized {
-                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]));
-            } else {
-                let by_node = s.by_node.borrow();
-                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]).filter(|n| !by_node.contains_key(n)));
-            }
-            if nodes.len() >= 2 {
-                ahead(&nodes);
-            }
-        }
-        for &r in &at[..n] {
-            let r = r as usize;
-            match s.value(s.node.unwrap_or(c.cols[s.from][r])) {
-                Some(v) => c.cols[s.to][r] = v,
-                None => c.live[r / 64] &= !(1 << (r % 64)),
-            }
-        }
-        next.take(c);
-    }
-}
-
 /// A witness's key (`witness_probe`'s): a slot of the binding, a column of the first atom's match, a constant.
 #[derive(Clone, Copy, Debug)]
 pub enum WKey {
@@ -452,13 +305,13 @@ pub enum WKey {
 
 /// A witness (`witness_count_one`, decision 0277): each live row kept where its first atom has a match whose every
 /// probe after holds (a row of its keys, an anti-join's none), as the CPU's walk takes them; its rows otherwise as
-/// they came (no bind). Read through its site's readers (`Site::View`), so its witnesses are the site's. It counts,
+/// they came (no bind). Read through its form's readers (`ViewForm`), so its witnesses are the site's. It counts,
 /// as the walk does, the first atom's matches it tried and each probe's rows that held (`passed`).
-pub struct Witness<D: Site = Program>(core::marker::PhantomData<D>);
-pub struct WitnessSetup<'a, D: Site = Program> {
-    main: D::View<'a>,
+pub struct Witness<F: ViewForm>(core::marker::PhantomData<F>);
+pub struct WitnessSetup<'a, F: ViewForm> {
+    main: F::Data<'a>,
     keys: Vec<Val>,
-    probes: Vec<(D::View<'a>, Vec<WKey>, bool)>,
+    probes: Vec<(F::Data<'a>, Vec<WKey>, bool)>,
     /// The first atom's matches tried, then each probe's that held.
     pub passed: core::cell::RefCell<Vec<u64>>,
     /// Its lookups (a profile's): the first atom's, then each probe's.
@@ -490,14 +343,14 @@ struct WitnessBufs {
     held: Vec<bool>,
 }
 
-impl<'a, D: Site> WitnessSetup<'a, D> {
+impl<'a, F: ViewForm> WitnessSetup<'a, F> {
     /// Its readers: its first atom's, then each probe's.
-    pub fn readers(&self) -> impl Iterator<Item = &D::View<'a>> {
+    pub fn readers(&self) -> impl Iterator<Item = &F::Data<'a>> {
         core::iter::once(&self.main).chain(self.probes.iter().map(|p| &p.0))
     }
 
     /// A witness of `main` (its site's reader) by `keys`, its probes each `(reader, keys, anti)`.
-    pub fn over(main: D::View<'a>, keys: Vec<Val>, probes: Vec<(D::View<'a>, Vec<WKey>, bool)>) -> Self {
+    pub fn over(main: F::Data<'a>, keys: Vec<Val>, probes: Vec<(F::Data<'a>, Vec<WKey>, bool)>) -> Self {
         let passed = core::cell::RefCell::new(vec![0; 1 + probes.len()]);
         let lookups = (0..=probes.len()).map(|_| Lookups::default()).collect();
         let mut reads = keys.clone();
@@ -525,9 +378,9 @@ impl<'a, D: Site> WitnessSetup<'a, D> {
     }
 }
 
-impl<const S: usize, D: Site> Step<S> for Witness<D> {
-    type Setup<'a> = WitnessSetup<'a, D>;
-    fn run<N: Rest<S>>(s: &WitnessSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ViewForm> Step<S> for Witness<F> {
+    type Setup<'a> = WitnessSetup<'a, F>;
+    fn run<N: Rest<S>>(s: &WitnessSetup<'_, F>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         if n == 0 {
@@ -699,114 +552,5 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
             }
         }
         next.take(c);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::cell::Cell;
-
-    /// A reader of rows `(key, col 0)` held by key, counting its calls: `find` (a key's every row), `each_keys` and
-    /// `exists_keys` (a round's).
-    #[derive(Default)]
-    struct Held {
-        rows: Vec<(i64, i64)>,
-        found: Cell<u64>,
-        chunks: Cell<u64>,
-    }
-
-    impl ViewRead for &Held {
-        unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) {
-            self.found.set(self.found.get() + 1);
-            rows.clear();
-            for d in 0..n {
-                from[d] = rows.len() as u32;
-                for (r, &(k, _)) in self.rows.iter().enumerate() {
-                    if k == kv[d] {
-                        rows.push(r as u32);
-                        if first {
-                            break;
-                        }
-                    }
-                }
-            }
-            from[n] = rows.len() as u32;
-        }
-        unsafe fn scan(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
-            unreachable!("a witness scans none")
-        }
-        unsafe fn get(&self, r: u32, _: u32) -> i64 {
-            self.rows[r as usize].1
-        }
-        unsafe fn each_keys(&self, kvs: &[i64], _: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
-            self.chunks.set(self.chunks.get() + 1);
-            for d in 0..nd {
-                for (r, &(k, _)) in self.rows.iter().enumerate() {
-                    if k == kvs[d] && !f(d, r as u32) {
-                        break;
-                    }
-                }
-            }
-        }
-        unsafe fn exists_keys(&self, kvs: &[i64], _: usize, n: usize, held: &mut [bool]) {
-            self.chunks.set(self.chunks.get() + 1);
-            for (j, h) in held[..n].iter_mut().enumerate() {
-                *h = self.rows.iter().any(|&(k, _)| k == kvs[j]);
-            }
-        }
-    }
-
-    struct Test;
-    impl Site for Test {
-        type Rows<'a> = &'a rerail_blocks::relation::Relation;
-        type Probed<'a> = rerail_join_site::InPlace<'a>;
-        type View<'a> = &'a Held;
-    }
-
-    /// A witness (`r(d) :- k(d), m(d, n), !x(n)`) reads its first atom's rows of a chunk's open keys in one call
-    /// (`each_keys`, setfix's one probe a chunk) and tests its probe on every match a call (`exists_keys`), not a
-    /// call a key or a match: a round each open key's next 4 matches, then 8, 16, until each has its first witness.
-    /// Its counts are the walk's, each key's matches taken in order until its first witness. A call a key and a
-    /// match, `rf_local_rr_dk`'s 69 k lookups cost 1.3 s against the walk's 0.24 s, which asks a chunk at a time.
-    #[test]
-    fn a_witness_reads_its_matches_and_tests_its_probes_a_chunk_at_once() {
-        // Key d < 100 has nodes 10d .. 10d + d % 5; x holds the nodes ending 0 or 1, so key d has a witness (its
-        // third node) when d % 5 >= 3. Key 1000 has 30 nodes, x holding its first 12: its witness the 13th, in the
-        // third round.
-        let mut rows: Vec<(i64, i64)> = (0..100i64).flat_map(|d| (0..d % 5).map(move |i| (d, 10 * d + i))).collect();
-        rows.extend((0..30).map(|i| (1_000, 20_000 + 10 * i + i64::from(i >= 12) * 5)));
-        let m = Held { rows, ..Held::default() };
-        let x = Held { rows: (0..21_000i64).filter(|n| n % 10 < 2).map(|n| (n, n)).collect(), ..Held::default() };
-        let s: WitnessSetup<'_, Test> = WitnessSetup::over(&m, vec![Val::Slot(0)], vec![(&x, vec![WKey::Col(0)], true)]);
-        // Each key d < 100 three times (rows that share a key share its answer), then key 1000.
-        let mut c = Chunk::<1>::boxed();
-        c.set_all_live(301);
-        for r in 0..300 {
-            c.cols[0][r] = (r % 100) as i64;
-        }
-        c.cols[0][300] = 1_000;
-        // The chain's rest past the witness: each chunk it passes, its live rows kept.
-        struct Kept(Vec<i64>);
-        impl rerail_jp_chain::Rest<1> for Kept {
-            fn take(&mut self, c: &mut Chunk<1>) {
-                self.0 = (0..c.n).filter(|&r| c.is_live(r)).map(|r| c.cols[0][r]).collect();
-            }
-            fn ends(&mut self) {}
-        }
-        let mut rest = Kept(Vec::new());
-        Witness::<Test>::run(&s, &mut c, &mut rest);
-        let kept = rest.0;
-        let mut want: Vec<i64> = (0..300).map(|r| r % 100).filter(|d| d % 5 >= 3).collect();
-        want.push(1_000);
-        assert_eq!(kept, want, "each key with a node x does not hold");
-        assert_eq!((m.chunks.get(), m.found.get()), (3, 0), "the first atom read a round at once (4, 8, 16 matches a key), never a key at a time");
-        assert_eq!((x.chunks.get(), x.found.get()), (3, 0), "the probe asked a round's matches at once, never a match at a time");
-        // As the walk counts: key d % 5 == 3 or 4 tries three nodes (its witness the third), others all; key 1000 13.
-        let tried: u64 = (0..100i64).map(|d| match d % 5 { 3 | 4 => 3, k => k as u64 }).sum();
-        let passed = s.passed.borrow().clone();
-        assert_eq!(passed[0], 3 * tried + 13, "the matches tried, counted for each row");
-        let held: u64 = (0..100i64).map(|d| u64::from(d % 5 >= 3)).sum();
-        assert_eq!(passed[1], 3 * held + 1, "a probe's rows that held: one a witness");
     }
 }

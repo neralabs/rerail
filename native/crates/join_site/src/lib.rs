@@ -9,6 +9,17 @@ use rerail_jp_rowprog::{BATCH, RowProg, Rows};
 use rerail_blocks::relation::{Relation, RelationW};
 use rerail_blocks::rows::RowsW;
 
+mod forms;
+pub use forms::*;
+
+/// The class traits' seal: only this crate's types implement them, each plain data its maker fills with views of
+/// what it holds, read by this crate's code (`forms`). A class calls no code of its maker's: an impl of a class trait
+/// anywhere else (setfix's) fails to compile.
+mod sealed {
+    pub trait Sealed {}
+}
+pub(crate) use sealed::Sealed;
+
 
 /// Address space a class's rows reserve (nothing resident until written; a relation block's, `rerail_blocks::long`'s
 /// reservation): 4 GiB, 256 MiB where there is no mapping.
@@ -210,12 +221,34 @@ impl Out {
 
 /// Where a class's rows go, as its site takes them: the program's table (`Out`), setfix's fresh rows (its own, in
 /// `rerail_setfix`). A chunk's live rows' slots `slots`, in order.
-pub trait Sink {
+pub trait Sink: Sealed {
     fn take<const S: usize>(&self, slots: &[usize], c: &Chunk<S>);
 }
 
 
 /// The program's rows: each slot's written to its column of the `Out` (only counted, where it counts).
+impl Sealed for Out {}
+
+/// A class's rows, collected: each live row's emitted slots, in order (a lab replay's, a check's).
+#[derive(Default)]
+pub struct Collect {
+    pub rows: core::cell::RefCell<Vec<i64>>,
+}
+
+impl Sealed for Collect {}
+
+impl Sink for Collect {
+    #[inline(always)]
+    fn take<const S: usize>(&self, slots: &[usize], c: &Chunk<S>) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let mut rows = self.rows.borrow_mut();
+        for &r in &at[..n] {
+            rows.extend(slots.iter().map(|&k| c.cols[k][r as usize & (CHUNK - 1)]));
+        }
+    }
+}
+
 impl Sink for Out {
     #[inline(always)]
     fn take<const S: usize>(&self, slots: &[usize], c: &Chunk<S>) {
@@ -300,7 +333,7 @@ pub enum Val {
 
 /// What a probe's matches are read through: column `c` of the match at place `p` (the probe's columns: its keys',
 /// then its binds'). A view's chunk of matches (`Flat`), or a relation's index read where it lies (`Probed`).
-pub trait At {
+pub trait At: Sealed {
     fn at(&self, p: u32, c: usize) -> i64;
     /// Column `c` at places `ps`, into `out` (as long).
     #[inline(always)]
@@ -317,6 +350,8 @@ pub struct Flat<'t> {
     pub w: usize,
 }
 
+impl Sealed for Flat<'_> {}
+
 impl At for Flat<'_> {
     #[inline(always)]
     fn at(&self, p: u32, c: usize) -> i64 {
@@ -325,7 +360,7 @@ impl At for Flat<'_> {
 }
 
 /// A relation's index as a site holds it, read where it lies: each key's candidate places, and each place's
-/// columns (`At`). The device's hashed index (`InPlace`), or setfix's orders (its `Site`).
+/// columns (`At`): a form's data (`forms`).
 pub trait Probed: At {
     /// Whether every candidate holds its key (a sorted order's range): none is compared.
     const EXACT: bool;
@@ -343,91 +378,14 @@ pub trait Probed: At {
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>);
 }
 
-/// Where a class's relations and indexes lie: the parts that read them are generic over it, each site's class
-/// monomorphised over its own (`Program`, the join program's; setfix's walk's, in `rerail_setfix`).
-pub trait Site: 'static {
-    type Rows<'a>: RelRows;
-    type Probed<'a>: Probed;
-    /// A view's rows as the site reads them (a view part's, `view::ViewRead`).
-    type View<'a>: ViewRead;
-}
-
 /// A relation's rows as a site holds them, read where they lie: a scan's (`Scan`).
-pub trait RelRows {
+pub trait RelRows: Sealed {
     /// Its rows (a scan reads `0..len`).
     fn len(&self) -> usize;
     /// Column `c` of rows `from..from + out.len()`.
     fn read_range(&self, c: usize, from: u32, out: &mut [i64]);
     /// Its dead rows `64 w..64 w + 64`, a bit a row from its first (0 past its words).
     fn dead_word(&self, w: usize) -> u64;
-}
-
-impl RelRows for &Relation {
-    #[inline(always)]
-    fn len(&self) -> usize {
-        self.rows.len() as usize
-    }
-    #[inline(always)]
-    fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
-        self.rows.read_range(c, from, out);
-    }
-    #[inline(always)]
-    fn dead_word(&self, w: usize) -> u64 {
-        self.own_dead().get(w).copied().unwrap_or(0)
-    }
-}
-
-/// The join program's site: a relation in its block and its hashed index there (`InPlace`).
-pub struct Program;
-
-impl Site for Program {
-    type Rows<'a> = &'a Relation;
-    type Probed<'a> = InPlace<'a>;
-    type View<'a> = NoView;
-}
-
-/// A relation's hashed index read where it lies, as the program's stage reads it: a key's bucket by its hash
-/// (`Index::offs`, `mask`), its places' rows (`Index::rows`), each column of a row read in the relation's rows.
-pub struct InPlace<'a> {
-    rows: &'a [u32],
-    offs: &'a [u32],
-    mask: u64,
-    /// A reader of each column the probe reads (its keys', then its binds').
-    cols: Vec<rerail_blocks::rows::ColRead>,
-    _rel: core::marker::PhantomData<&'a Relation>,
-}
-
-impl<'a> InPlace<'a> {
-    /// `rel`'s index `index`, its columns `cols` read.
-    pub fn new(rel: &'a Relation, index: usize, cols: &[usize]) -> Self {
-        let ix = rel.index_at(index);
-        InPlace { rows: ix.rows.as_slice(), offs: ix.offs.as_slice(), mask: ix.mask, cols: cols.iter().map(|&c| rel.rows.reader(c)).collect(), _rel: core::marker::PhantomData }
-    }
-}
-
-impl At for InPlace<'_> {
-    #[inline(always)]
-    fn at(&self, p: u32, c: usize) -> i64 {
-        self.cols[c].get(self.rows[p as usize])
-    }
-}
-
-impl Probed for InPlace<'_> {
-    const EXACT: bool = false;
-    fn empty(&self) -> bool {
-        self.offs.is_empty()
-    }
-    #[inline(never)]
-    fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut h = [rerail_blocks::SEED; CHUNK];
-        for i in 0..nkeys {
-            mix_lanes(&mut h[..n], &kv[i * CHUNK..i * CHUNK + n]);
-        }
-        spans.extend(h[..n].iter().enumerate().map(|(j, &h)| {
-            let b = (h & self.mask) as usize;
-            (j as u16, self.offs[b], self.offs[b + 1])
-        }));
-    }
 }
 
 /// A chunk's distinct keys (`of`): a table of the keys seen in the chunk, each slot the chunk it was written in
@@ -682,11 +640,11 @@ impl<X: At, const S: usize> Rows for Matches<'_, X, S> {
     }
 }
 
-/// A view's rows as a site reads them (a view part's reader, `Site::View`): a chunk's keys' matches looked up together,
+/// A view's rows as a site reads them (a view part's reader): a chunk's keys' matches looked up together,
 /// a scan's rows of constant keys, each match's columns. The reader checks every key and test: its matches are the
 /// view's. There is no lookup of one key: a part hands the reader its chunk's distinct keys at once, so the reader's
 /// probe is one pass over them (its order's merge, its index's buckets a chunk at a time), never a walk a key.
-pub trait ViewRead {
+pub trait ViewRead: Sealed {
     /// The rows of keys `0..n` (key `d`'s `q`th value at `kv[q * CHUNK + d]`, `n <= CHUNK`), looked up together:
     /// key `d`'s rows at `rows[from[d]..from[d + 1]]`, in the reader's order; only its first where `first`.
     ///
@@ -723,8 +681,10 @@ pub trait ViewRead {
     unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]);
 }
 
-/// No view: a site that reads none (`Program`, a relation in its block).
+/// No view: a class that reads none.
 pub enum NoView {}
+
+impl Sealed for NoView {}
 
 impl ViewRead for NoView {
     unsafe fn find(&self, _: &[i64], _: usize, _: bool, _: &mut Vec<u32>, _: &mut [u32; CHUNK + 1]) {

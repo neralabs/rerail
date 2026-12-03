@@ -7,3 +7,4 @@ description = "A join class's chain as a type (join class crates, step b): Then<
 
 [dependencies]
 rerail-join-chunk = { path = "../join_chunk" }
+rerail-ukl-rust = { path = "../ukl_rust" }

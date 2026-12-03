@@ -25,8 +25,10 @@ rerail-jp-agg = { path = "../jp_agg" }
 rerail-jp-text = { path = "../jp_text" }
 rerail-jp-nodes = { path = "../jp_nodes" }
 rerail-jp-part = { path = "../jp_part" }
-# The classes, generated (`join-lab gen-classes --crates ../jc`): each in a crate of its families' chains.
+# The classes, generated (`join-gen --crates ../jc`): each in a crate of its families' chains.
 rerail-jc = { path = "../jc" }
+# The generator's constants the dispatch and the device read (`UNBUILT`, `LATTICE_PROBES`).
+rerail-join-gen = { path = "../join_gen" }
 rerail-ukl-rust = { path = "../ukl_rust" }
 rerail-accel = { path = "../../../accel", optional = true }
 rerail-accel-gpu = { path = "../../../accel/gpu", optional = true }

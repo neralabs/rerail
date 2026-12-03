@@ -15,7 +15,7 @@ pub mod chunk {
     pub use rerail_join_chunk::*;
 }
 pub mod class;
-mod classes;
+pub mod classes;
 pub mod dedup;
 pub mod device;
 pub mod parts;
@@ -34,5 +34,5 @@ pub mod view {
 }
 
 pub use chunk::{CHUNK, Chunk};
-pub use parts::{Anti, At, Emit, Filter, InPlace, Map, Pass, Join, Probe, ProbeSetup, Probed, Program, STEPS_MOST, Scan, Semi, Site, Source, Step, TextLen, Val};
+pub use parts::{Anti, At, Emit, Filter, Map, Pass, Join, Probe, ProbeSetup, Probed, STEPS_MOST, Scan, Semi, Source, Step, TextLen, Val};
 pub use text::{SubText, TextIs};

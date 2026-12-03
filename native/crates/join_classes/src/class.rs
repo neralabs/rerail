@@ -2,7 +2,6 @@
 //! parts' names of a shape's stage records as the device's catalogue holds them (`form_names`: the generator's).
 
 use crate::parts::{EmitSetup, STEPS_MOST, Val};
-use crate::parts::Site;
 use crate::rowprog::{Bind, Read, RowProg, Src};
 pub use rerail_jp_part::{DEVICE_SLOTS, PART_NAMES, Part, SLOTS};
 
@@ -423,27 +422,35 @@ pub fn form_names(d: &[Desc]) -> Result<Vec<&'static str>, String> {
     Ok(specs(d)?.iter().map(Spec::name).collect())
 }
 
-/// The parts' names, as `rerail_join_shapes::parts` names them.
-pub fn names<D: Site>(parts: &[Part<'_, D>]) -> Vec<&'static str> {
+/// The parts' names in their forms, as a chain line and `classes::BUILT` name them (`Part::name`).
+pub fn names(parts: &[Part<'_>]) -> Vec<String> {
     parts.iter().map(Part::name).collect()
+}
+
+/// Whether a class is built of a chain of the parts' kinds `kinds` (`Probe` of `Probe<Search<KeyLed>>`), in some forms
+/// (`classes::BUILT`), or a device kernel (`classes::KERNELS`): a rule of such a chain is planned a class, its run's
+/// forms checked by `built`.
+pub fn built_kinds<N: AsRef<str>>(kinds: &[N]) -> bool {
+    let same = |c: &[&str]| c.len() == kinds.len() && c.iter().zip(kinds).all(|(a, b)| rerail_join_gen::kind(a) == b.as_ref());
+    crate::classes::KERNELS.iter().any(|c| same(c)) || crate::classes::BUILT.iter().any(|c| same(c))
 }
 
 /// Whether a class of the parts `names` is built (`classes::BUILT`, the generator's): else the rule walks, and its
 /// chain is one for the generator (`join-lab gen-classes`).
-pub fn built(names: &[&str]) -> bool {
-    crate::classes::BUILT.contains(&names)
+pub fn built<N: AsRef<str>>(names: &[N]) -> bool {
+    crate::classes::BUILT.iter().any(|c| c.len() == names.len() && c.iter().zip(names).all(|(a, b)| *a == b.as_ref()))
 }
 
 /// The profile's count of a rule's runs with no class (`RERAIL_PROF`), the reason after it: setfix's site's.
 pub const UNFIT: &str = "setfix.class unfit: ";
 /// The reason of a run whose parts fit but have no class built, the parts' names after it, by commas: what `join-lab
 /// gen-classes --unfit` reads.
-pub const UNBUILT: &str = "no class of the parts ";
+pub const UNBUILT: &str = rerail_join_gen::UNBUILT;
 
-/// The class of `parts` run at its own site (`Site`): its rows taken by `emit`'s sink, each step's rows in added to
+/// The class of `parts` run, each part reading its form's data where it lies: its rows taken by `emit`'s sink, each step's rows in added to
 /// `counts` (the step after the source's at 0), each part's own time to its place on `clock` (`Clock`; `()` keeps
 /// none). False where no class of those parts is built.
-pub fn run_site<D: Site, K: crate::parts::Clock, F: crate::parts::EmitForm>(parts: &[Part<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, F>) -> bool {
+pub fn run_site<K: crate::parts::Clock, F: crate::parts::EmitForm>(parts: &[Part<'_>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, F>) -> bool {
     crate::classes::run(parts, counts, clock, emit)
 }
 

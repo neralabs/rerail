@@ -1,12 +1,12 @@
 //! A join class's parts set up (`Part`): what a run's chain of parts is, matched by the generated classes (`jc_*`
 //! crates) to the class of those parts; and the slots a class's chunks hold.
 
-use rerail_join_site::{Program, Site};
+use rerail_join_site::{Bindings, Group, KeyLed, Listed, Merge, OneRun, ProbeForm, Ranged, ScanForm, Search};
 use rerail_jp_agg::AggSetup;
 use rerail_jp_keyed::ProbeSetup;
-use rerail_jp_nodes::{NodeTextSetup, ViewSetup, WitnessSetup};
 use rerail_jp_scan::{FilterSetup, MapSetup, ScanSetup};
-use rerail_jp_text::{MadeTextSetup, SubTextSetup, TextCmpSetup, TextIsSetup, TextLenSetup, TextOpSetup, TextTestSetup};
+use rerail_jp_nodes::WitnessSetup;
+use rerail_jp_text::{MadeTextSetup, SubTextSetup, TextCmpSetup, TextIsSetup, TextLenSetup, TextOpSetup};
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class. A
 /// chunk's columns are written and read only where a part binds or carries them, so the slots unused cost nothing.
@@ -15,42 +15,119 @@ pub const SLOTS: usize = 24;
 /// slot past them.
 pub const DEVICE_SLOTS: usize = 12;
 
-/// Every part's name (`Part::name`): the names a chain of parts is written in.
-pub const PART_NAMES: &[&str] = &[
-    "Scan", "TextLen", "Probe", "Anti", "Semi", "Filter", "Map", "Pass", "Agg", "SubText", "TextIs", "ViewScan", "ViewJoin", "ViewSemi", "ViewAnti",
-    "NodeText", "MadeText", "TextCmp", "TextTest", "TextOp", "Witness", "Func", "Split",
-];
+/// Every part's kind, as a chain line names it before its form (`Probe` of `Probe<Search<KeyLed>>`).
+pub const PART_NAMES: &[&str] = &["Scan", "TextLen", "Probe", "Anti", "Semi", "Filter", "Map", "Pass", "Agg", "SubText", "TextIs", "MadeText", "TextCmp", "TextOp", "Witness"];
 
-/// A part set up.
-pub enum Part<'a, D: Site = Program> {
-    Scan(ScanSetup<'a, D>),
+/// A scan's setup in its form: the form is the type its class is built for (`Scan<OneRun>`).
+pub enum Scans<'a> {
+    OneRun(ScanSetup<'a, OneRun>),
+    Listed(ScanSetup<'a, Listed>),
+    Bindings(ScanSetup<'a, Bindings>),
+}
+
+impl Scans<'_> {
+    pub fn form(&self) -> &'static str {
+        match self {
+            Scans::OneRun(_) => <OneRun as ScanForm>::NAME,
+            Scans::Listed(_) => <Listed as ScanForm>::NAME,
+            Scans::Bindings(_) => <Bindings as ScanForm>::NAME,
+        }
+    }
+    /// Its rows (the first), and each passed count (`RowProg::filter`).
+    pub fn passed(&self) -> Vec<u64> {
+        match self {
+            Scans::OneRun(s) => s.passed.borrow().clone(),
+            Scans::Listed(s) => s.passed.borrow().clone(),
+            Scans::Bindings(s) => s.passed.borrow().clone(),
+        }
+    }
+    /// Its rows those at places `lo..hi` of its run or list (a window).
+    pub fn window(&self, lo: u32, hi: u32) {
+        match self {
+            Scans::OneRun(s) => s.rel.window(lo, hi),
+            Scans::Listed(s) => s.rel.window(lo, hi),
+            Scans::Bindings(s) => s.rel.window(lo, hi),
+        }
+    }
+}
+
+/// A keyed part's setup in its form: the form is the type its class is built for (`Probe<Search<KeyLed>>`).
+pub enum Keyed<'a, const S: usize> {
+    Search(ProbeSetup<'a, S, Search<KeyLed>>),
+    Merge(ProbeSetup<'a, S, Merge<KeyLed>>),
+    Ranged(ProbeSetup<'a, S, Ranged>),
+    Group(ProbeSetup<'a, S, Group>),
+}
+
+impl<const S: usize> Keyed<'_, S> {
+    pub fn form(&self) -> &'static str {
+        match self {
+            Keyed::Search(_) => <Search<KeyLed> as ProbeForm>::NAME,
+            Keyed::Merge(_) => <Merge<KeyLed> as ProbeForm>::NAME,
+            Keyed::Ranged(_) => <Ranged as ProbeForm>::NAME,
+            Keyed::Group(_) => <Group as ProbeForm>::NAME,
+        }
+    }
+    pub fn lookups(&self) -> &rerail_join_site::Lookups {
+        match self {
+            Keyed::Search(s) => &s.lookups,
+            Keyed::Merge(s) => &s.lookups,
+            Keyed::Ranged(s) => &s.lookups,
+            Keyed::Group(s) => &s.lookups,
+        }
+    }
+}
+
+/// An aggregate's setup in its probe's form.
+pub enum AggKeyed<'a, const S: usize> {
+    Search(AggSetup<'a, S, Search<KeyLed>>),
+    Merge(AggSetup<'a, S, Merge<KeyLed>>),
+    Ranged(AggSetup<'a, S, Ranged>),
+    Group(AggSetup<'a, S, Group>),
+}
+
+impl<const S: usize> AggKeyed<'_, S> {
+    pub fn form(&self) -> &'static str {
+        match self {
+            AggKeyed::Search(_) => <Search<KeyLed> as ProbeForm>::NAME,
+            AggKeyed::Merge(_) => <Merge<KeyLed> as ProbeForm>::NAME,
+            AggKeyed::Ranged(_) => <Ranged as ProbeForm>::NAME,
+            AggKeyed::Group(_) => <Group as ProbeForm>::NAME,
+        }
+    }
+    pub fn lookups(&self) -> &rerail_join_site::Lookups {
+        match self {
+            AggKeyed::Search(s) => &s.probe.lookups,
+            AggKeyed::Merge(s) => &s.probe.lookups,
+            AggKeyed::Ranged(s) => &s.probe.lookups,
+            AggKeyed::Group(s) => &s.probe.lookups,
+        }
+    }
+}
+
+/// A part set up, in its form.
+pub enum Part<'a> {
+    Scan(Scans<'a>),
     TextLen(TextLenSetup),
-    Probe(ProbeSetup<'a, SLOTS, D>),
-    Anti(ProbeSetup<'a, SLOTS, D>),
-    Semi(ProbeSetup<'a, SLOTS, D>),
+    Probe(Keyed<'a, SLOTS>),
+    Anti(Keyed<'a, SLOTS>),
+    Semi(Keyed<'a, SLOTS>),
     Filter(FilterSetup),
     Map(MapSetup),
     Pass,
-    Agg(AggSetup<'a, SLOTS, D>),
+    Agg(AggKeyed<'a, SLOTS>),
     SubText(SubTextSetup),
     TextIs(TextIsSetup),
-    ViewScan(ViewSetup<'a, SLOTS, D>),
-    ViewJoin(ViewSetup<'a, SLOTS, D>),
-    ViewSemi(ViewSetup<'a, SLOTS, D>),
-    ViewAnti(ViewSetup<'a, SLOTS, D>),
-    NodeText(NodeTextSetup<'a>),
     MadeText(MadeTextSetup),
     TextCmp(TextCmpSetup),
-    TextTest(TextTestSetup),
     TextOp(TextOpSetup),
-    Witness(WitnessSetup<'a, D>),
-    Func(rerail_jp_text::FuncSetup<'a>),
-    /// A row's text split into its parts (setfix's alone: no device kernel has one, `DEVICE_PARTS`).
-    Split(rerail_jp_text::SplitSetup<'a, SLOTS>),
+    /// A witness of its first atom and probes, each read through its key-led run.
+    Witness(WitnessSetup<'a, Search<KeyLed>>),
 }
 
-impl<D: Site> Part<'_, D> {
-    pub fn name(&self) -> &'static str {
+impl Part<'_> {
+    /// Its kind (`PART_NAMES`).
+    pub fn kind(&self) -> &'static str {
         match self {
             Part::Scan(_) => "Scan",
             Part::TextLen(_) => "TextLen",
@@ -63,31 +140,31 @@ impl<D: Site> Part<'_, D> {
             Part::Agg(_) => "Agg",
             Part::SubText(_) => "SubText",
             Part::TextIs(_) => "TextIs",
-            Part::ViewScan(_) => "ViewScan",
-            Part::ViewJoin(_) => "ViewJoin",
-            Part::ViewSemi(_) => "ViewSemi",
-            Part::ViewAnti(_) => "ViewAnti",
-            Part::NodeText(_) => "NodeText",
             Part::MadeText(_) => "MadeText",
             Part::TextCmp(_) => "TextCmp",
-            Part::TextTest(_) => "TextTest",
             Part::TextOp(_) => "TextOp",
             Part::Witness(_) => "Witness",
-            Part::Func(_) => "Func",
-            Part::Split(_) => "Split",
         }
     }
 
-    /// Its lookups (a profile's), by its steps from its first: a probe's, an aggregate's, a view's; a witness's first
-    /// atom's, then each probe's. None for a part that looks nothing up.
+    /// Its name in a chain line: its kind, and its form where it has one (`Probe<Search<KeyLed>>`, `Scan<OneRun>`).
+    pub fn name(&self) -> String {
+        match self {
+            Part::Scan(s) => format!("Scan<{}>", s.form()),
+            Part::Probe(k) | Part::Anti(k) | Part::Semi(k) => format!("{}<{}>", self.kind(), k.form()),
+            Part::Agg(a) => format!("Agg<{}>", a.form()),
+            Part::Witness(_) => format!("Witness<{}>", <Search<KeyLed> as ProbeForm>::NAME),
+            _ => self.kind().to_owned(),
+        }
+    }
+
+    /// Its lookups (a profile's): a probe's, an aggregate's. None for a part that looks nothing up.
     pub fn lookups(&self) -> Vec<&rerail_join_site::Lookups> {
         match self {
-            Part::Probe(s) | Part::Anti(s) | Part::Semi(s) => vec![&s.lookups],
-            Part::Agg(s) => vec![&s.probe.lookups],
-            Part::ViewScan(s) | Part::ViewJoin(s) | Part::ViewSemi(s) | Part::ViewAnti(s) => vec![&s.lookups],
+            Part::Probe(k) | Part::Anti(k) | Part::Semi(k) => vec![k.lookups()],
+            Part::Agg(a) => vec![a.lookups()],
             Part::Witness(s) => s.lookups.iter().collect(),
             _ => Vec::new(),
         }
     }
-
 }

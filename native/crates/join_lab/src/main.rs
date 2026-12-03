@@ -214,38 +214,48 @@ fn main() {
             }
         }
         "gen-classes" => {
-            // The classes of the catalogue's first `--top N` shapes by their rows (100 by default), and of each
-            // `--also a,b,..` chain: the file `-o` (`join_classes/src/classes.rs`), and each shape's chain or why it has
-            // none, listed.
+            // The classes of the catalogue's first `--top N` shapes by their rows (100 by default), each in the forms its
+            // parts were read in before forms were named (`rerail_join_gen::in_forms`), and of each `--also` chain (in
+            // forms: `Scan<OneRun>,Probe<Search<KeyLed>>`), made by the generator (`rerail_join_gen`): the file `-o`
+            // (`join_classes/src/classes.rs`), its kernels beside it, its crates under `--crates`; each shape's chain or
+            // why it has none, listed.
             let text = std::fs::read_to_string(target).unwrap_or_else(|e| panic!("{target}: {e}"));
             let cat = rerail_join_lab::catalogue::parse(&text);
             let mut entries: Vec<&rerail_join_lab::catalogue::Entry> = cat.values().collect();
             entries.sort_by_key(|e| e.at);
             let top = flag(&args, "--top").and_then(|k| k.parse().ok()).unwrap_or(100usize);
-            let mut also: Vec<Vec<String>> = args.windows(2).filter(|w| w[0] == "--also").map(|w| w[1].split(',').map(str::to_owned).collect()).collect();
-            // And each chain a generated file builds (`--keep classes.rs`), first: a file made again drops none.
+            // Each chain a generated file builds (`--keep classes.rs`), first, and its kernels' chains in their places.
+            let mut chains: Vec<Vec<String>> = Vec::new();
+            let mut kernels: Vec<Vec<String>> = Vec::new();
             if let Some(keep) = flag(&args, "--keep") {
                 let text = std::fs::read_to_string(keep).unwrap_or_else(|e| panic!("{keep}: {e}"));
-                for chain in rerail_join_lab::generate::built(&text) {
-                    if !also.contains(&chain) {
-                        also.push(chain);
-                    }
-                }
+                chains = rerail_join_gen::built(&text);
+                kernels = rerail_join_gen::kernel_chains(&text);
             }
+            let add = |chains: &mut Vec<Vec<String>>, c: Vec<String>| {
+                if !chains.contains(&c) {
+                    chains.push(c);
+                }
+            };
+            for w in args.windows(2).filter(|w| w[0] == "--also") {
+                add(&mut chains, w[1].split(',').map(str::to_owned).collect());
+            }
+            let mut why = String::from("From the shape catalogue's first shapes by their rows (`join-lab gen-classes`).");
             // And each chain a run of the engine found no class of (`--unfit LOG`, a `RERAIL_PROF` run's report), the
             // dearest first, those run at least `--unfit-min N` times (1 by default) whose walks took at least
-            // `--unfit-min-ms MS` of CPU (0 by default; a profiled run's report gives it, `JoinRule::unbuilt`). Each
-            // `--unfit` report is read, their counts summed.
+            // `--unfit-min-ms MS` of CPU (0 by default). Each `--unfit` report is read, their counts summed.
             let logs: Vec<&String> = args.windows(2).filter(|w| w[0] == "--unfit").map(|w| &w[1]).collect();
             if !logs.is_empty() {
+                why.push_str("\nAnd the chains a run of the engine found no class of (`--unfit`: a `RERAIL_PROF` run's report).");
                 let min = flag(&args, "--unfit-min").and_then(|k| k.parse().ok()).unwrap_or(1usize);
                 let min_ms = flag(&args, "--unfit-min-ms").and_then(|k| k.parse().ok()).unwrap_or(0.0f64);
                 let text: String = logs.iter().map(|log| std::fs::read_to_string(log).unwrap_or_else(|e| panic!("{log}: {e}"))).collect::<Vec<_>>().join("\n");
-                for (chain, runs, ms) in rerail_join_lab::generate::unbuilt(&text) {
-                    let take = runs >= min && ms >= min_ms && !also.contains(&chain);
-                    println!("unfit: {} ({runs} runs, {ms:.1} ms){}", chain.join(","), if take { "" } else { ": not taken" });
+                for (chain, runs, ms) in rerail_join_gen::unbuilt(&text) {
+                    let ok = chain.iter().all(|n| rerail_join_gen::check(n).is_ok());
+                    let take = ok && runs >= min && ms >= min_ms && !chains.contains(&chain);
+                    println!("unfit: {} ({runs} runs, {ms:.1} ms){}", chain.join(","), if take { "" } else if ok { ": not taken" } else { ": no part's form" });
                     if take {
-                        also.push(chain);
+                        chains.push(chain);
                     }
                 }
             }
@@ -255,28 +265,36 @@ fn main() {
                 let min = flag(&args, "--walked-min-ms").and_then(|k| k.parse().ok()).unwrap_or(0.0f64);
                 let rules = rerail_join_lab::walked::load(std::path::Path::new(dir)).unwrap_or_else(|e| panic!("{e}"));
                 for (chain, ms) in rerail_join_lab::walked::chains(&rules) {
-                    if ms >= min && !also.contains(&chain) {
+                    let chain = if chain.iter().all(|n| rerail_join_gen::check(n).is_ok()) { Some(chain) } else { rerail_join_gen::in_forms(&chain) };
+                    if let Some(chain) = chain.filter(|c| ms >= min && !chains.contains(c)) {
                         println!("walked: {} ({ms:.1} ms)", chain.join(","));
-                        also.push(chain);
+                        chains.push(chain);
                     }
                 }
             }
+            let mut report = Vec::new();
+            for e in entries.iter().take(top) {
+                let p = rerail_join_lab::generate::parts_of(e);
+                if let Ok(names) = &p {
+                    let kinds: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+                    if let Some(c) = rerail_join_gen::in_forms(&kinds) {
+                        add(&mut chains, c);
+                    }
+                }
+                report.push((e.name.clone(), p));
+            }
             // Its arguments as the file records them: the catalogue by its name alone (no machine's path).
-            // `-o` and its path are left out whatever the path, and every other path is its file's name: a path may be a
-            // machine's.
-            // `--crates` and its path are left out as `-o`'s are.
+            // `-o` and `--crates` and their paths are left out, and every other path is its file's name.
             let out_at = args.iter().position(|a| a == "-o");
             let crates_at = args.iter().position(|a| a == "--crates");
             let shown: Vec<String> = args[1..]
                 .iter()
                 .enumerate()
                 .filter(|&(i, _)| [out_at, crates_at].iter().all(|at| at.is_none_or(|o| i + 1 != o && i + 1 != o + 1)))
-                // A path (the catalogue, `--keep`'s, `--unfit`'s) by its file's name alone.
                 .map(|(i, a)| if i == 0 || matches!(args[i].as_str(), "--keep" | "--unfit" | "--walked") { std::path::Path::new(a).file_name().map_or(a.clone(), |f| f.to_string_lossy().into_owned()) } else { a.clone() })
                 .collect();
-            let made = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
-            let (file, kernels, report) = (made.file, made.kernels, made.report);
-            let mut why: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+            let made = rerail_join_gen::classes(&chains, &kernels, &why, &format!("(join-lab gen-classes) {}", shown.join(" "))).unwrap_or_else(|e| panic!("{e}"));
+            let mut whys: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
             let mut with = 0;
             for (name, p) in &report {
                 match p {
@@ -287,40 +305,20 @@ fn main() {
                     Err(e) => {
                         println!("{name}: none: {e}");
                         let key = e.split(": ").last().unwrap_or(e).split(" (").next().unwrap_or(e).to_owned();
-                        *why.entry(key).or_default() += 1;
+                        *whys.entry(key).or_default() += 1;
                     }
                 }
             }
             println!("{with} of {} shapes with a class; the rest by why:", report.len());
-            let mut why: Vec<_> = why.into_iter().collect();
-            why.sort_by(|a, b| b.1.cmp(&a.1));
-            for (w, n) in why {
+            let mut whys: Vec<_> = whys.into_iter().collect();
+            whys.sort_by(|a, b| b.1.cmp(&a.1));
+            for (w, n) in whys {
                 println!("  {n:4} {w}");
             }
             if let Some(out) = flag(&args, "-o") {
-                std::fs::write(&out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
-                // The device's kernels of the same chains, beside it (`classes.uglykl`).
-                let k = std::path::Path::new(&out).with_file_name("classes.uglykl");
-                std::fs::write(&k, kernels).unwrap_or_else(|e| panic!("{}: {e}", k.display()));
-                // The class crates under `--crates DIR` (`native/crates/jc`): each written, and each an earlier making
-                // wrote that this one does not, removed.
                 let dir = std::path::PathBuf::from(flag(&args, "--crates").unwrap_or_else(|| panic!("-o needs --crates DIR, where the class crates go")));
-                let keep: Vec<&str> = made.crates.iter().map(|c| c.dir.as_str()).collect();
-                if let Ok(rd) = std::fs::read_dir(&dir) {
-                    for e in rd.flatten() {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        let ours = std::fs::read_to_string(e.path().join("src/lib.rs")).is_ok_and(|t| t.contains(rerail_join_lab::generate::GENERATED));
-                        if name.starts_with("jc_") && ours && !keep.contains(&name.as_str()) {
-                            std::fs::remove_dir_all(e.path()).unwrap_or_else(|err| panic!("{}: {err}", e.path().display()));
-                        }
-                    }
-                }
-                for c in &made.crates {
-                    let at = dir.join(&c.dir);
-                    std::fs::create_dir_all(at.join("src")).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-                    std::fs::write(at.join("Cargo.toml"), &c.cargo).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-                    std::fs::write(at.join("src/lib.rs"), &c.lib).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-                }
+                let trash = std::env::temp_dir().join("join-gen-removed");
+                rerail_join_gen::write(&made, std::path::Path::new(&out), &dir, &trash).unwrap_or_else(|e| panic!("{out}: {e}"));
                 println!("{} class crates in {}", made.crates.len() - 1, dir.display());
             }
         }

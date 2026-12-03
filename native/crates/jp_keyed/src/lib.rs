@@ -5,12 +5,11 @@ use rerail_join_chunk::{CHUNK, Chunk, WORDS};
 use rerail_jp_chain::{Rest, Step};
 use rerail_jp_rowprog::{Bind, Read, RowProg, Src};
 use rerail_join_site::*;
-use rerail_blocks::relation::Relation;
 
 
 
-pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
-    pub probed: D::Probed<'a>,
+pub struct ProbeSetup<'a, const S: usize, F: ProbeForm> {
+    pub probed: F::Data<'a>,
     pub keys: Vec<(Val, usize)>,
     /// Values its probed reads after the keys' (`kv` past them, `CHUNK` a value): the ends of a range it narrows
     /// each key's candidates to (`bounded`). Empty: none.
@@ -61,25 +60,10 @@ impl Default for Places {
 }
 
 
-impl<'a, const S: usize> ProbeSetup<'a, S, Program> {
-    /// A probe of `rel` by its index `index`: its `keys`, the probe's columns after them `cols` (the relation's), and
-    /// its row program `prog` over them.
-    pub fn new(rel: &'a Relation, index: usize, keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg) -> Self {
-        let all: Vec<usize> = keys.iter().map(|k| k.1).chain(cols.iter().copied()).collect();
-        ProbeSetup::over(InPlace::new(rel, index, &all), keys, prog)
-    }
-
-    /// A probe of `rel` by its index `index`, its matches' columns `binds` each `(column, slot)`, and nothing else.
-    pub fn binding(rel: &'a Relation, index: usize, keys: Vec<(Val, usize)>, binds: &[(usize, usize)]) -> Self {
-        let nk = keys.len();
-        let prog = RowProg { binds: binds.iter().enumerate().map(|(i, &(_, slot))| (Bind::Read(Read { src: Src::Col(nk + i), doc: false }), slot)).collect(), ..RowProg::default() };
-        ProbeSetup::new(rel, index, keys, binds.iter().map(|b| b.0).collect(), prog)
-    }
-}
-
-impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
-    /// A probe through `probed` (its columns the keys', then the binds'), its `keys` and row program `prog`.
-    pub fn over(probed: D::Probed<'a>, keys: Vec<(Val, usize)>, prog: RowProg) -> Self {
+impl<'a, const S: usize, F: ProbeForm> ProbeSetup<'a, S, F> {
+    /// A probe through `probed` (its form's data: its columns the keys', then the binds'), its `keys` and row program
+    /// `prog`.
+    pub fn over(probed: F::Data<'a>, keys: Vec<(Val, usize)>, prog: RowProg) -> Self {
         let mut out = Chunk::<S>::boxed();
         out.n = 0;
         let kv = vec![0; keys.len() * CHUNK];
@@ -144,7 +128,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         let most: usize = spans.iter().map(|&(_, lo, hi)| (hi - lo) as usize).sum();
         // Every candidate tried (not only each key's first) and compared: its key columns read a column at a time
         // over them all (`At::gather`, a relation's where its rows lie), not a value a candidate and column.
-        if !first && !(<D::Probed<'a> as Probed>::EXACT || self.probed.exact()) && most > 1 {
+        if !first && !(<F::Data<'a> as Probed>::EXACT || self.probed.exact()) && most > 1 {
             let (ps, ds, vals, ok) = &mut *self.cands.borrow_mut();
             ps.clear();
             ds.clear();
@@ -215,7 +199,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     #[inline(always)]
     pub fn holds(&self, p: u32, kv: &[i64], j: usize) -> bool {
         let x = &self.probed;
-        if <D::Probed<'a> as Probed>::EXACT || x.exact() {
+        if <F::Data<'a> as Probed>::EXACT || x.exact() {
             return true;
         }
         match self.keys.len() {
@@ -362,11 +346,11 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
 
 /// A join's probe: each live row's matches its row program keeps, each a row of its slots and the match's binds,
 /// given on a full chunk at a time.
-pub struct Probe<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct Probe<F: ProbeForm>(core::marker::PhantomData<F>);
 
-impl<const S: usize, D: Site> Step<S> for Probe<D> {
-    type Setup<'a> = ProbeSetup<'a, S, D>;
-    fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ProbeForm> Step<S> for Probe<F> {
+    type Setup<'a> = ProbeSetup<'a, S, F>;
+    fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         // The chunk's matches first, each its row's place and the match's place (`pairs`), those its program keeps,
         // then the rows out a column at a time, a chunk of them full at a time.
         let mut pairs = s.pairs.borrow_mut();
@@ -389,7 +373,7 @@ impl<const S: usize, D: Site> Step<S> for Probe<D> {
         }
     }
 
-    fn end<N: Rest<S>>(s: &ProbeSetup<'_, S, D>, next: &mut N) {
+    fn end<N: Rest<S>>(s: &ProbeSetup<'_, S, F>, next: &mut N) {
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
         if o.n > 0 {
@@ -402,11 +386,11 @@ impl<const S: usize, D: Site> Step<S> for Probe<D> {
 }
 
 /// An anti-join's probe: rows with a match are no longer live.
-pub struct Anti<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct Anti<F: ProbeForm>(core::marker::PhantomData<F>);
 
-impl<const S: usize, D: Site> Step<S> for Anti<D> {
-    type Setup<'a> = ProbeSetup<'a, S, D>;
-    fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ProbeForm> Step<S> for Anti<F> {
+    type Setup<'a> = ProbeSetup<'a, S, F>;
+    fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
         next.take(c);
     }
@@ -414,11 +398,11 @@ impl<const S: usize, D: Site> Step<S> for Anti<D> {
 
 
 /// A semi-join's probe: rows with no match are no longer live.
-pub struct Semi<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct Semi<F: ProbeForm>(core::marker::PhantomData<F>);
 
-impl<const S: usize, D: Site> Step<S> for Semi<D> {
-    type Setup<'a> = ProbeSetup<'a, S, D>;
-    fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, F: ProbeForm> Step<S> for Semi<F> {
+    type Setup<'a> = ProbeSetup<'a, S, F>;
+    fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, F>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, false);
         next.take(c);
     }
