@@ -408,8 +408,12 @@ static IDENTITIES: LazyLock<Mutex<HashMap<String, ((u64, u64, u128), Option<i64>
 
 /// How many times a database file's identity changed from what this process may have read of it (`forget_identity`,
 /// `opened_identity`): a store made at its path, by this process or another, or a store about to be deleted. Changed
-/// under `IDENTITIES`'s lock. A read that began before a change may be of the file before it: it is neither kept nor
-/// used (`Atoms::attach` reads again).
+/// under `IDENTITIES`'s lock. A read that began before a change is never kept for the file (`Atoms::identity`), and one
+/// that a change overtook before it took its atoms is made again (`Atoms::attach`). A read of none between a store's
+/// commit and its `opened_identity` still takes none's atoms for its own connection: in this process only the
+/// connections `initialize` opens can read then (a store's own connections open from a handle `open_with` returns,
+/// after it), and they write its schema and identity, no row that names an atom; the store's atoms are registered
+/// after, and displace none's.
 static IDENTITY_CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// The store at `path` is about to be deleted (`ContentStore::forget`): the identity read of it is gone.

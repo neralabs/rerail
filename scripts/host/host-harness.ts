@@ -425,7 +425,7 @@ const CODEX_METADATA_MODEL = "gpt-5.2";
 
 /** Codex's model catalog, with `deployment` described as {@link CODEX_METADATA_MODEL} when the catalog does not list it. */
 async function codexCatalog(codexHome: string, deployment: string): Promise<string> {
-  const listed = await run(hostCli("codex"), ["debug", "models"], { env: { ...process.env, CODEX_HOME: codexHome }, timeout: 60_000 });
+  const listed = await run(hostCli("codex"), ["debug", "models"], { env: { ...process.env, CODEX_HOME: codexHome }, timeout: 60_000, outputLimit: 64 * 1024 * 1024 });
   if (listed.exitCode !== 0) throw new Error(`FAILED prerequisite: \`codex debug models\` exited ${listed.exitCode}: ${bounded(listed.stderr)}`);
   const catalog = JSON.parse(listed.stdout) as { models: Array<Record<string, unknown>> };
   if (catalog.models.some(model => model.slug === deployment)) return listed.stdout;
