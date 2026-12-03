@@ -5023,14 +5023,9 @@ async function twoBranches(): Promise<string> {
  * A bridge opened on `root` with its baseline taken, and its auditor's calls. `checkouts` are the checkouts the session
  * works in, whose walk it takes part in.
  */
-async function opened(
-  root: string,
-  extra: Partial<CodeRuleAuditor> = {},
-  { worktreeWalkGapMs = 0, checkouts, worktreeWalks }: { worktreeWalkGapMs?: number; checkouts?: SessionCheckouts; worktreeWalks?: WorktreeWalks } = {},
-) {
+async function opened(root: string, extra: Partial<CodeRuleAuditor> = {}, { worktreeWalkGapMs = 0, checkouts }: { worktreeWalkGapMs?: number; checkouts?: SessionCheckouts } = {}) {
   const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
-  const options = { worktreeWalkGapMs, ...(checkouts === undefined ? {} : { checkouts }), ...(worktreeWalks === undefined ? {} : { worktreeWalks }) };
-  const bridge = createBridge(root, { ...auditor(auditGeneratedEdits), ...extra }, options);
+  const bridge = createBridge(root, { ...auditor(auditGeneratedEdits), ...extra }, { worktreeWalkGapMs, ...(checkouts === undefined ? {} : { checkouts }) });
   await bridge.openWorkspace("session-1");
   await bridge.checkpoint("turn");
   await bridge.settleWorktreeWalk();
@@ -7605,18 +7600,15 @@ describe("CodeRuleBridge and Git's own writes", () => {
     await awaitClockAfter(join(worktree, "src", "a.py"), join(worktree, "src", "new.py"));
     asyncGitCalls.failing = "--unmerged";
     try {
-      // Walks that read every worktree: the walk after the shell's result reads the worktree whether or not its
-      // change notice came first. With the platform's notices a Windows runner's walk read it only past the case's
-      // limit (#1413), and Git never listed the entries again.
-      const worktreeWalks = new WorktreeWalks({ gapMs: 0, fullWalkMs: 0 });
-      const { bridge, auditGeneratedEdits } = await opened(root, checkoutsAt(root, [worktree]), { checkouts: workingIn(worktree), worktreeWalks });
-      // Git lists the entries again once the walk's verdicts read that checkout's `HEAD`, the first read of it.
-      asyncGitCalls.before = args => {
-        if (readsHead(args) && args[args.indexOf("-C") + 1] === worktree) asyncGitCalls.failing = undefined;
-      };
+      const { bridge, auditGeneratedEdits } = await opened(root, checkoutsAt(root, [worktree]), { checkouts: workingIn(worktree) });
+      // Git lists the entries from the next listing on: the walk's verdicts after the shell's result. A read of the
+      // checkout's `HEAD` is no sign of that walk: Git is asked for it only while the HEAD reader's inputs are younger
+      // than its settle time (2 s), and a Windows runner opened the session later than that (#1413).
+      asyncGitCalls.failing = undefined;
+      asyncGitCalls.args.length = 0;
       await shell(bridge, () => writeFile(join(worktree, "src", "new.py"), "mine\n"));
       await bridge.settleWorktreeWalk();
-      expect(asyncGitCalls.failing).toBeUndefined();
+      expect(asyncGitCalls.args.some(args => args.includes("--unmerged") && args[args.indexOf("-C") + 1] === worktree)).toBe(true);
       await shell(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nours\nmine\n"));
       await bridge.settleWorktreeWalk();
       expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
