@@ -71,6 +71,8 @@ mod cells;
 pub mod device_chunk;
 pub mod view_docs;
 pub mod forms;
+/// Cone executors (decision 0765): a cone's exits made by Rust, read as forms.
+pub mod cones;
 use guests::GuestRows;
 
 /// Which projection of the tree a batch serves.
@@ -3041,6 +3043,9 @@ pub struct Batch {
     /// SPIKE (`spike_strata`, the planner's): the batch's tree by node row and its strata's lookups, made at the first
     /// spiked stratum and dropped with the batch.
     pub spike: OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Each cone executor's value over the batch (`cones::Executor::run`), by its name: made once, at the first read
+    /// of one of its exits or by a cone that calls it.
+    cone_values: std::sync::Mutex<Vec<(&'static str, Arc<std::sync::OnceLock<Result<Arc<dyn std::any::Any + Send + Sync>, String>>>)>>,
 }
 
 /// What a batch's groups share, and the batches it grows into (decision 0431 §6): its vocabulary, and the producers of
@@ -3260,6 +3265,25 @@ fn in_block<T: cells::Cell>(block: &Arc<Block>, items: &[T]) -> Cells<T> {
         items.len()
     })
     .expect("a batch's block holds its indexes")
+}
+
+impl Batch {
+    /// Cone executor `name`'s value over the batch, made by `make` once (`cones`): the first caller makes it, any other
+    /// waits for it.
+    pub fn cone_value(&self, name: &'static str, make: impl FnOnce() -> Result<Arc<dyn std::any::Any + Send + Sync>, String>) -> Result<Arc<dyn std::any::Any + Send + Sync>, String> {
+        let cell = {
+            let mut all = self.cone_values.lock().unwrap_or_else(|p| p.into_inner());
+            match all.iter().find(|(n, _)| *n == name) {
+                Some((_, c)) => c.clone(),
+                None => {
+                    let c = Arc::new(std::sync::OnceLock::new());
+                    all.push((name, c.clone()));
+                    c
+                }
+            }
+        };
+        cell.get_or_init(make).clone()
+    }
 }
 
 impl Batch {
@@ -4948,6 +4972,7 @@ impl Batch {
             by_file_key: OnceLock::new(),
             spike: OnceLock::new(),
             by_module: OnceLock::new(),
+            cone_values: Default::default(),
             shared: Arc::clone(&grown.shared),
             outer: if alone { last.clone() } else { None },
             keeps_strings: grown.keeps_strings && !alone,
