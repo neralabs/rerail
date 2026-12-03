@@ -46,7 +46,7 @@ pub unsafe fn room_of_room_of_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			id94c0b6beb7f40fc(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i82ae10d8a7ed38eb(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

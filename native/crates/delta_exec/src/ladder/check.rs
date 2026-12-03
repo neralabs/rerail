@@ -99,17 +99,33 @@ fn output_changes(prog: &Program, chain: &Chain) -> Result<Vec<usize>, Broken> {
 /// The operator's own phases of a step's ledger, as (operation.phase, launches, items): the wave's operations and its
 /// one host read. The traces' folds are the traces' (by size, amortized: their own law), not the program's; a device
 /// launch's `reads` is the validation word's count, not a phase.
-fn own_phases(ledger: Vec<crate::dir::PhaseWork>) -> Vec<(String, u64, u64)> {
-    ledger.into_iter().filter(|p| (p.op.starts_with("wave_") || p.phase == "host") && p.phase != "reads").map(|p| (format!("{}.{}", p.op, p.phase), p.launches, p.items)).collect()
+fn own_phases(ledger: Vec<crate::dir::PhaseWork>) -> Vec<PhaseRow> {
+    // A device launch's reads and walked rows are its pseudo-phase `reads`' (one word a launch): its walked rows kept,
+    // its launch not counted twice.
+    ledger
+        .into_iter()
+        .filter(|p| p.op.starts_with("wave_") || p.phase == "host")
+        .map(|p| (format!("{}.{}", p.op, p.phase), if p.phase == "reads" { 0 } else { p.launches }, p.items, p.walked))
+        .collect()
+}
+
+/// A phase's (name, launches, items, rows walked) in an edit's ledger: the rows walked are P1's touched rows, each
+/// candidate a probe examined and each row a walk of a change or a round's runs read. An index's probe walks its key's
+/// rows, the same at N and 2N; a scan walks the state.
+pub type PhaseRow = (String, u64, u64, u64);
+
+/// A ledger's rows walked.
+fn walked(own: &[PhaseRow]) -> u64 {
+    own.iter().map(|l| l.3).sum()
 }
 
 /// A ledger's wave launches.
-fn wave_launches(own: &[(String, u64, u64)]) -> u64 {
+fn wave_launches(own: &[PhaseRow]) -> u64 {
     own.iter().filter(|l| l.0.starts_with("wave_")).map(|l| l.1).sum()
 }
 
 /// A ledger's launches of Δfix's gate (two a round, and a delta's recheck's): what its rounds are counted by.
-fn gates(own: &[(String, u64, u64)]) -> u64 {
+fn gates(own: &[PhaseRow]) -> u64 {
     own.iter().filter(|l| l.0 == "wave_gate.gate").map(|l| l.1).sum()
 }
 
@@ -123,7 +139,7 @@ fn one_line(points: &BTreeSet<(u64, u64)>) -> bool {
 }
 
 /// A step's work: rows read, probes, rows written, and the wave's launches.
-pub type StepWork = (u64, u64, u64, u64);
+pub type StepWork = (u64, u64, u64, u64, u64);
 
 /// C8 and C11: `prog` over the last state of `base`, then over that state and a disjoint copy of it (each value plus
 /// 1000), each followed by the same `edits` (restricted to set changes of the base). Where the program is keyed (no
@@ -134,7 +150,7 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
     let op = super::op(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
     let mut works: Vec<Vec<StepWork>> = Vec::new();
     let mut changes: Vec<Vec<usize>> = Vec::new();
-    let mut ledgers: Vec<Vec<Vec<(String, u64, u64)>>> = Vec::new();
+    let mut ledgers: Vec<Vec<Vec<PhaseRow>>> = Vec::new();
     for chain in doubled(base, edits) {
         changes.push(output_changes(prog, &chain)?);
         let (ins, heads) = inputs_of(bench, &input_shapes(), &chain).map_err(|e| broken("setup", e))?;
@@ -152,7 +168,7 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
             if host > 1 {
                 return Err(broken("C11", format!("step {k} read the host {host} times")));
             }
-            w.push((got.rows_read, got.probes, got.rows_written, launches));
+            w.push((got.rows_read, got.probes, got.rows_written, launches, walked(&ledger)));
             phases.push(ledger);
         }
         bench.dir.validate(false);
@@ -166,8 +182,8 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
             // A mixed runner places each launch by its seed, and the CPU and a device count a phase's items apart:
             // its phases compare only where every launch runs in one place.
             if works[0][k] != works[1][k] || (!mixed && ledgers[0][k] != ledgers[1][k]) {
-                let diff: Vec<String> = ledgers[0][k].iter().zip(&ledgers[1][k]).filter(|(a, b)| a != b).map(|(a, b)| format!("{} (launches, items) {:?} at N, {:?} at 2N", a.0, (a.1, a.2), (b.1, b.2))).collect();
-                return Err(broken("C8", format!("edit {k}'s work grew with the state: (rows read, probes, rows written, launches) {:?} at N, {:?} at 2N; {}", works[0][k], works[1][k], diff.join("; "))));
+                let diff: Vec<String> = ledgers[0][k].iter().zip(&ledgers[1][k]).filter(|(a, b)| a != b).map(|(a, b)| format!("{} (launches, items, walked) {:?} at N, {:?} at 2N", a.0, (a.1, a.2, a.3), (b.1, b.2, b.3))).collect();
+                return Err(broken("C8", format!("edit {k}'s work grew with the state: (rows read, probes, rows written, launches, rows walked) {:?} at N, {:?} at 2N; {}", works[0][k], works[1][k], diff.join("; "))));
             }
         }
     }
@@ -214,7 +230,7 @@ pub const K_PER_ATOM: f64 = 6.0;
 /// The largest of each edit's work over its measure (`measures`), past the first step (the state's own from ∅).
 pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, String> {
     let m = measures(prog, chain)?;
-    Ok(works.iter().zip(&m).skip(1).map(|(w, &m)| (w.0 + w.1 + w.2) as f64 / m.max(1) as f64).fold(0.0, f64::max))
+    Ok(works.iter().zip(&m).skip(1).map(|(w, &m)| (w.0 + w.1 + w.2 + w.4) as f64 / m.max(1) as f64).fold(0.0, f64::max))
 }
 
 /// One grid case of rung `rung` at `seed`: a program, a chain and the edits doubled; every checker, and whether C8
@@ -269,7 +285,7 @@ fn staged_chain(chain: &Chain) -> Chain {
 }
 
 /// Each edit of a staged run: each stage's work, its wave's launches (`own_phases`), and its phases.
-pub type StagedWork = Vec<Vec<(crate::contract::Work, u64, Vec<(String, u64, u64)>)>>;
+pub type StagedWork = Vec<Vec<(crate::contract::Work, u64, Vec<PhaseRow>)>>;
 
 /// Whether `prog` has a recursive head: it runs over levelled outputs (`super::Layered<true>`), Δfix's rounds.
 pub fn has_recursion(prog: &Program) -> bool {
@@ -370,10 +386,10 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
     let compared = prog.keyed() && changes[0][1..] == changes[1][1..];
     if compared {
         for k in 1..works[0].len() {
-            let at = |w: &StagedWork| w[k].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1)).collect::<Vec<_>>();
+            let at = |w: &StagedWork| w[k].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1, walked(&s.2))).collect::<Vec<_>>();
             let phases = |w: &StagedWork| w[k].iter().map(|s| s.2.clone()).collect::<Vec<_>>();
             if at(&works[0]) != at(&works[1]) || (!bench.ops.mixed_launches().is_some() && phases(&works[0]) != phases(&works[1])) {
-                return Err(broken("C8", format!("edit {k}'s work grew with the state: each stage's (rows read, probes, rows written, launches) {:?} at N, {:?} at 2N", at(&works[0]), at(&works[1]))));
+                return Err(broken("C8", format!("edit {k}'s work grew with the state: each stage's (rows read, probes, rows written, launches, rows walked) {:?} at N, {:?} at 2N", at(&works[0]), at(&works[1]))));
             }
         }
     }
@@ -390,12 +406,12 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
             return Err(broken("C11", format!("stage {s}'s edits' (gates, launches) lie on no one line: {made:?}; {}", diff.join("; "))));
         }
     }
-    let summed: Vec<StepWork> = works[0].iter().map(|w| w.iter().fold((0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1))).collect();
+    let summed: Vec<StepWork> = works[0].iter().map(|w| w.iter().fold((0, 0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1, a.4 + walked(&s.2)))).collect();
     let k = if prog.keyed() { k_of(prog, &runs[0], &summed).map_err(|e| broken("oracle", e))? } else { 0.0 };
     if k > K_PER_ATOM * prog.atoms() as f64 {
         let m = measures(prog, &runs[0]).map_err(|e| broken("oracle", e))?;
-        let each: Vec<String> = summed.iter().zip(&m).enumerate().skip(1).map(|(i, (w, m))| format!("edit {i}: {:?} over {m}", (w.0, w.1, w.2))).collect();
-        return Err(broken("C8", format!("k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms; (rows read, probes, rows written): {}", prog.atoms(), each.join("; "))));
+        let each: Vec<String> = summed.iter().zip(&m).enumerate().skip(1).map(|(i, (w, m))| format!("edit {i}: {:?} over {m}", (w.0, w.1, w.2, w.4))).collect();
+        return Err(broken("C8", format!("k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms; (rows read, probes, rows written, rows walked): {}", prog.atoms(), each.join("; "))));
     }
     Ok((compared, k))
 }

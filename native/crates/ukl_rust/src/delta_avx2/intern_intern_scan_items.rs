@@ -46,7 +46,7 @@ pub unsafe fn intern_scan_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			id9d1fe0afaa2a619(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i82410ca34e89b05a(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

@@ -213,11 +213,11 @@ fn r6_a_change_that_cancels_cuts_the_next_stratum_off() {
     let steps = super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
     // Strata: q (0); r and p (1); s (2). Step 1 (e(1, 2) added) changes q, not r: s's stratum does no work (its
     // launches find r's change empty on the device: the host reads no word to skip them, AD-004).
-    let rows = |w: &crate::contract::Work| w.rows_read + w.probes + w.rows_written;
+    let rows = |s: &(crate::contract::Work, u64, Vec<super::check::PhaseRow>)| s.0.rows_read + s.0.probes + s.0.rows_written + s.2.iter().map(|p| p.3).sum::<u64>();
     assert_eq!(steps.len(), 3);
-    assert!(rows(&steps[1][0].0) > 0 && rows(&steps[1][1].0) > 0, "q's and r's strata work");
-    assert_eq!(rows(&steps[1][2].0), 0, "s's stratum is cut off: {:?}", steps[1][2].0);
-    assert!(rows(&steps[2][2].0) > 0, "e(1, 1) gone: r loses (1, 1), so s's stratum works");
+    assert!(rows(&steps[1][0]) > 0 && rows(&steps[1][1]) > 0, "q's and r's strata work");
+    assert_eq!(rows(&steps[1][2]), 0, "s's stratum is cut off: {:?}", steps[1][2]);
+    assert!(rows(&steps[2][2]) > 0, "e(1, 1) gone: r loses (1, 1), so s's stratum works");
 }
 
 /// R6's program over random chains, every checker.
@@ -514,7 +514,7 @@ fn r12_one_document_of_many_edited() {
     let work = |n: i64| {
         let (mut bench, atoms) = bench();
         let w = super::check::strata_run(&mut bench, atoms, &prog, &edits(&[documents(n), edit.clone()])).unwrap_or_else(|b| panic!("{n} documents: {} broken: {}", b.id, b.what));
-        w[1].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1)).collect::<Vec<_>>()
+        w[1].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1, s.2.iter().map(|p| p.3).sum::<u64>())).collect::<Vec<_>>()
     };
     assert_eq!(work(4), work(8), "L7: an edit of one document costs work with the documents it leaves alone");
 }

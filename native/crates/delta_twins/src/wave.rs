@@ -42,7 +42,7 @@
 use crate::chains::{self as ch, CHAIN_WORDS, COL_WORDS, FCOL_NONE, KFORM, NONE32, SRC_DOC, STEP_WORDS, VIEW_DOC, VIEW_NODE_COL};
 use crate::tape::Reads;
 use crate::{Ctx, Tile, TwinPhase};
-use rerail_blocks::bistate::{Bistate, ColumnIndex, Read, RowId};
+use rerail_blocks::bistate::{ColumnIndex, Read, RowId};
 use rerail_blocks::gens::{BODY_AT, Table, set_word, word};
 use rerail_blocks::layer::{Runs, ShapeW, runs_claim_in, runs_set_in};
 use rerail_blocks::relation::View;
@@ -818,6 +818,7 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
                 })
             };
             for i in lo as usize..n as usize {
+                env.table.walk(1);
                 if rfits(i) && !f(i as u32, r.diff(i)) {
                     return;
                 }
@@ -857,11 +858,17 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
         }
         return;
     }
-    let (before, after) = (env.state(e, rel(env.rels, e, RL_BEFORE)), env.state(e, rel(env.rels, e, RL_AFTER)));
+    // The change walked as the device walks it (`wv_xwalk`, which also leaves out a sign no pass takes), each row it
+    // examines counted (P1's touched rows): the
+    // after state's ids past the before state's end (+1); then each member above the before state, its kills (a
+    // layer's) or its pairs gone (a delta's, each found in the state below it by a probe of its whole row), or, when
+    // the after state's members do not reach the before state's head, the before state's ids walked (−1).
+    let (bh, ah) = (rel(env.rels, e, RL_BEFORE), rel(env.rels, e, RL_AFTER));
+    let (before, after) = (env.state(e, bh), env.state(e, ah));
     let Some(a) = after else {
-        // Every row gone.
+        // Every row gone: a probe of no key, every row walked.
         if let Some(b) = before {
-            for id in Read::live_ids(&b) {
+            for id in Read::matching(&b, &[], &[]) {
                 if fits(&b, id) && !f(id.get(), -1) {
                     return;
                 }
@@ -869,20 +876,58 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
         }
         return;
     };
-    let bi = match before {
-        None => Bistate::cold(a),
-        Some(b) => Bistate::new(b, a),
-    };
-    for id in bi.added() {
-        if fits(bi.after(), id) && !f(id.get(), 1) {
+    let bend = before.as_ref().map_or(0, |b| Read::end(b).get());
+    for id in bend..Read::end(&a).get() {
+        env.table.walk(1);
+        let id = RowId::new(id);
+        if Read::live(&a, id) && fits(&a, id) && !f(id.get(), 1) {
             return;
         }
     }
-    if let Some(b) = bi.before() {
-        for id in bi.gone() {
-            if fits(b, id) && !f(id.get(), -1) {
-                return;
+    let Some(b) = before else { return };
+    let arity = rel(env.rels, e, RL_ARITY) as usize;
+    let chain = |h: Option<u32>| rerail_blocks::layer::State::chain(env.table, h, arity).expect("a bound relation's state, its layers reached by reference");
+    let sa = chain(Some(ah));
+    let gone = |id: u32, below: Option<u32>| id < bend && chain(below).live(id) && fits(&b, RowId::new(id));
+    if let Some(above) = sa.above(Some(&chain(Some(bh)))) {
+        for &m in above.as_slice() {
+            match sa.member(m) {
+                rerail_blocks::layer::Member::Layer(l) => {
+                    let below = l.below().map(|(b, _)| b);
+                    for &id in l.kills() {
+                        env.table.walk(1);
+                        if gone(id, below) && !f(id, -1) {
+                            return;
+                        }
+                    }
+                }
+                rerail_blocks::layer::Member::Delta(d) => {
+                    let below = chain(d.below());
+                    for i in 0..d.n() {
+                        env.table.walk(1);
+                        if !d.runs.first(i) || d.runs.net(i) >= 0 {
+                            continue;
+                        }
+                        let cols: [ColumnIndex; ch::MAX_ARITY] = core::array::from_fn(|c| ColumnIndex::new(c as u16));
+                        let key: [i64; ch::MAX_ARITY] = core::array::from_fn(|c| if c < arity { d.runs.get(i, c) } else { 0 });
+                        let found = below.matching(&cols[..arity], &key[..arity]).map(RowId::get).find(|&id| (0..arity).all(|c| below.get(id, c) == key[c]));
+                        if let Some(id) = found
+                            && gone(id, d.below())
+                            && !f(id, -1)
+                        {
+                            return;
+                        }
+                    }
+                }
             }
+        }
+        return;
+    }
+    for id in 0..bend {
+        env.table.walk(1);
+        let id = RowId::new(id);
+        if Read::live(&b, id) && !Read::live(&a, id) && fits(&b, id) && !f(id.get(), -1) {
+            return;
         }
     }
 }
@@ -907,6 +952,10 @@ fn each_run_match(env: &Env<'_>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_A
     let mut x = word::<u32>(map, b);
     while x != 0 {
         let i = (x - 1) as usize;
+        // The bucket's rows of the key (its other keys are the table's load, not the run's rows).
+        if (0..st.arity).all(|c| kv[c].is_none_or(|v| r.get(i, c) == v)) {
+            env.table.walk(1);
+        }
         let under = !env.fix.capped() || r.get(i, level) < i64::from(env.fix.level);
         if r.diff(i) > 0 && under && fits(i) && !f(i as u32 | RUN_ROW, 1) {
             return;

@@ -45,7 +45,7 @@ pub unsafe fn wave_gate_gate_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			icb49004995ac21ec(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			if52c71b3aae4941a(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

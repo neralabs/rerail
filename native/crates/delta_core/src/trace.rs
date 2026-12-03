@@ -222,6 +222,7 @@ pub struct State<'a> {
     arity: u32,
     part: Option<i64>,
     reads: Option<&'a AtomicU64>,
+    walked: Option<&'a AtomicU64>,
 }
 
 /// Block ids of a chain's layers, newest first: as many as it has, at most `MAX_LAYERS`.
@@ -242,7 +243,7 @@ impl<'a> State<'a> {
     /// Each layer is checked once: reached, committed, of `arity` columns, where the layer above refers to it, and
     /// referred to by it (O§2: a reference is a block id and an offset, the layer's header); at most `MAX_LAYERS`.
     pub fn chain(reach: &'a dyn Reach, head: Option<Id>, arity: usize) -> Result<State<'a>, ChainError> {
-        let s = State { reach, head, arity: arity as u32, part: None, reads: reach.reads() };
+        let s = State { reach, head, arity: arity as u32, part: None, reads: reach.reads(), walked: reach.walked() };
         let (mut at, mut depth, mut layers) = (head.map(|h| (h, None)), 0usize, false);
         while let Some((id, off)) = at {
             depth += 1;
@@ -322,6 +323,14 @@ impl<'a> State<'a> {
     /// Whether two states of one trace are the same state.
     pub fn same(&self, other: &State<'_>) -> bool {
         self.head == other.head && self.part == other.part && self.arity == other.arity
+    }
+
+    /// `n` rows a probe walked (its candidates, each examined: P1's touched rows), where the reach counts them.
+    #[inline]
+    pub fn walk(&self, n: usize) {
+        if let Some(r) = self.walked {
+            r.fetch_add(n as u64, Relaxed);
+        }
     }
 
     #[inline]
@@ -918,9 +927,18 @@ impl Iterator for ProbeIter<'_> {
             if let Some((l, ids)) = &mut self.inner {
                 let (cs, ks) = (&self.cs[..self.n], &self.k[..self.n]);
                 let span = self.chain.span(l);
+                // A delta's key bucket holds other keys too (its table's load, not the state's rows): its key's walked.
+                let keyed = matches!(ids, Candidates::Keyed { .. });
                 for id in ids.by_ref() {
                     self.chain.touch(1);
-                    if span.contains(&id) && self.chain.holds(l, id) && l.cmp_key(id, cs, ks) == Ordering::Equal && !self.chain.killed_above(l, id) {
+                    if !span.contains(&id) {
+                        continue;
+                    }
+                    let hit = l.cmp_key(id, cs, ks) == Ordering::Equal;
+                    if hit || !keyed {
+                        self.chain.walk(1);
+                    }
+                    if self.chain.holds(l, id) && hit && !self.chain.killed_above(l, id) {
                         return Some(RowId::new(id));
                     }
                 }

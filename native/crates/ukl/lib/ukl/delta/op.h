@@ -285,15 +285,25 @@ UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(CLIF_BLOCK_SPACE const uint8_t*
     return n != 0u && last->id == DESC_WORK_ROW ? (CLIF_BLOCK_SPACE uint32_t*)(last->addr + BODY_AT) : 0;
 }
 
-// The validation mode's word zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`).
+// The validation mode's words zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`): its state reads,
+// then its walked rows.
 UKL_INLINE void delta_work_reset(CLIF_BLOCK_SPACE const uint8_t* t) {
     CLIF_BLOCK_SPACE uint32_t* w = delta_work(t);
-    if (w != 0) *w = 0u;
+    if (w != 0) {
+        w[0] = 0u;
+        w[1] = 0u;
+    }
 }
 
 // `n` state reads counted, where the launch counts them (the twins' `State::touch`).
 UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
     if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work, n);
+}
+
+// `n` rows walked (a probe's candidates, a walk of a change's ids or a round's runs: P1's touched rows), where the
+// launch counts them (the twins' `State::walk`, `Table::walk`): the validation mode's second word.
+UKL_INLINE void delta_walk(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 1, n);
 }
 #define SLOT(k) blk(t, slots[k])
 

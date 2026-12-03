@@ -642,8 +642,14 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
     h ^= h >> 15u;
     uint32_t level = runs_arity(r) - 1u, nx = px_word(map, cap, p, PX_NEXT);
     uint32_t b = px_word(map, cap, p, PX_BUCKETS) + 4u * (h & (px_word(map, cap, p, PX_NB) - 1u));
+    CLIF_BLOCK_SPACE uint32_t* work = delta_work(x.t);
     for (uint32_t y = U32(map, b); y != 0u; y = U32(map, nx + 4u * (y - 1u))) {
         uint32_t i = y - 1u;
+        // The bucket's rows of the key (its other keys are the table's load, not the run's rows).
+        bool key = true;
+        for (uint32_t c = 0u; c < st_arity(x.ch, s) && key; c++)
+            if ((mask >> c & 1u) != 0u) key = runs_get(r, i, c) == wv_xval(x, st_col(s, c));
+        if (key) delta_walk(work, 1u);
         if (runs_sign(r, i) <= 0) continue;
         if (fx_capped(x.f) && runs_get(r, i, level) >= (int64_t)x.f.level) continue;
         if (!wv_rfits(x, s, r, i)) continue;
@@ -690,6 +696,7 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         if (lo >= hi) return 0u;
         CBlk r = fx_runs(x.t, x.f, own);
         for (uint32_t id = lo; id < hi; id++) {
+            delta_walk(delta_work(x.t), 1u);
             if (!wv_rfits(x, s, r, id)) continue;
             n = wv_xemit(x, s, id, runs_sign(r, id), out, at, n);
             if (first) return n;
@@ -712,7 +719,10 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         }
         return n;
     }
+    // Each row the walk examines counted (P1's touched rows).
+    CLIF_BLOCK_SPACE uint32_t* work = delta_work(x.t);
     for (uint32_t id = bend, end = adds ? state_end(x.t, a) : bend; id < end; id++) {
+        delta_walk(work, 1u);
         if (!state_live(x.t, a, id) || !wv_xfits(x, s, e, a, id) || !wv_flips(x, s, e, id, 1)) continue;
         n = wv_xemit(x, s, id, up, out, at, n);
         if (first) return n;
@@ -724,6 +734,7 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         for (k = a; k != b;) {
             Layer l = layer_of(x.t, k);
             for (uint32_t j = 0u, nk = member_kills_n(l); j < nk; j++) {
+                delta_walk(work, 1u);
                 uint32_t id = member_kill(x.t, l, j);
                 if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
                 n = wv_xemit(x, s, id, -up, out, at, n);
@@ -734,6 +745,7 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         return n;
     }
     for (uint32_t id = 0u; id < bend; id++) {
+        delta_walk(work, 1u);
         if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
         n = wv_xemit(x, s, id, -up, out, at, n);
         if (first) return n;

@@ -45,7 +45,7 @@ pub unsafe fn merge_enckeys_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i6dd6a1cba3a21d0e(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			ibb0b1dad44f0ec04(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

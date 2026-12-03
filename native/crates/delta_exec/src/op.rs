@@ -1404,7 +1404,7 @@ fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: 
                 let ns = sig.slots.len();
                 let (pins, table) = launch.parts();
                 // The validation mode: every state the twin reads through the table counts its reads.
-                let table = if dir.validating() { table.counting(dir.state_reads()) } else { table };
+                let table = if dir.validating() { table.counting(dir.state_reads()).walking(dir.state_walked()) } else { table };
                 let held: Vec<std::sync::Arc<rerail_blocks::block::Block>> = pins.iter().map(|p| std::sync::Arc::clone(p.block())).collect();
                 let blocks: Vec<&rerail_blocks::block::Block> = held.iter().map(|b| &**b).collect();
                 let mut out = Vec::with_capacity(run.len());
@@ -1438,7 +1438,8 @@ fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: 
                 // The launch's state reads, every phase's (a kernel counts into one word), in the ledger beside its
                 // phases' items and turns.
                 if let Some(w) = work {
-                    dir.account(sig.name, "reads", true, 0, dir.work_word_reads(w)?);
+                    let (reads, walked) = dir.work_word_reads(w)?;
+                    dir.account(sig.name, "reads", true, 0, reads, walked);
                 }
                 drove?
             }
@@ -1688,7 +1689,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
         let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
         let mut err: Option<String> = answer.as_ref().err().cloned();
         if let (Ok(a), true) = (&answer, dir.validating()) {
-            dir.account("batch", "launches", false, u64::from(a.launches), 0);
+            dir.account("batch", "launches", false, u64::from(a.launches), 0, 0);
         }
         // The launch whose refusal is the flush's (its checks, and those before, say why): its read-back's. The
         // answer's refusal word names the launch that stopped the batch, a fault or an overflow (a rerun, not a
@@ -1802,7 +1803,7 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
         for t in 0..n.max(1) {
             dir.charge(sig.name, p.name)?;
             if dir.validating() {
-                dir.account(sig.name, p.name, first && t == 0, if t == 0 { m } else { 0 }, 0);
+                dir.account(sig.name, p.name, first && t == 0, if t == 0 { m } else { 0 }, 0, 0);
             }
         }
     }
@@ -1857,7 +1858,7 @@ pub const HEADER: &str = "header";
 fn charge_header(sig: &Signature, dir: &Directory, first: bool) -> Result<(), String> {
     dir.charge(sig.name, HEADER)?;
     if dir.validating() {
-        dir.account(sig.name, HEADER, first, 1, 0);
+        dir.account(sig.name, HEADER, first, 1, 0, 0);
     }
     Ok(())
 }
@@ -1996,6 +1997,7 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             let any_order = matches!(phase.across, Across::Nothing | Across::Combine | Across::Rounds);
             let order = if tiling.seed == 0 || !any_order { (0..tiles).collect() } else { shuffled(tiles, tiling.seed ^ turn as u64) };
             let read0 = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed);
+            let walked0 = dir.state_walked().load(std::sync::atomic::Ordering::Relaxed);
             for k2 in order {
                 let lo = k2 * t;
                 r.run(k, Tile { lo: lo as u32, hi: (lo + t).min(n) as u32 })?;
@@ -2008,7 +2010,8 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             }
             if dir.validating() {
                 let reads = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed) - read0;
-                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, n as u64, reads);
+                let walked = dir.state_walked().load(std::sync::atomic::Ordering::Relaxed) - walked0;
+                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, n as u64, reads, walked);
             }
             if let Some(m) = r.meter()
                 && !m.no_needs()

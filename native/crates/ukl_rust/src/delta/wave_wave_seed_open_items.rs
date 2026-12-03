@@ -45,7 +45,7 @@ pub unsafe fn wave_seed_open_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i4503a01493444451(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i6d36f89abafd7543(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

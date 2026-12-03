@@ -45,7 +45,7 @@ pub unsafe fn consolidate_pscan_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ie18fe3ec05377e08(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			if8e177aa428c1086(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

@@ -43,4 +43,9 @@ pub trait Reach: Sync {
     fn reads(&self) -> Option<&core::sync::atomic::AtomicU64> {
         None
     }
+    /// The count the rows a launch's probes walk go into (each candidate a probe examines, `trace::State::walk`):
+    /// P1's touched rows, which a scan's grow with the state and an index's do not; `None`, not counted.
+    fn walked(&self) -> Option<&core::sync::atomic::AtomicU64> {
+        None
+    }
 }

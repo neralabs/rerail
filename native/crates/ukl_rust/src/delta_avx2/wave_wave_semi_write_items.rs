@@ -46,7 +46,7 @@ pub unsafe fn wave_semi_write_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			id42ea6ce5cab1c8d(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i03fa38b2ed01d3e6(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

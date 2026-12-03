@@ -226,6 +226,8 @@ pub struct PhaseWork {
     pub turns: u64,
     pub items: u64,
     pub reads: u64,
+    /// The rows its probes and walks examined (P1's touched rows: a scan's grow with the state, an index's do not).
+    pub walked: u64,
 }
 
 /// The validation mode: whether it is on, the count its launches' state reads go into, and the ledger.
@@ -233,6 +235,7 @@ pub struct PhaseWork {
 struct Work {
     on: Cell<bool>,
     reads: std::sync::atomic::AtomicU64,
+    walked: std::sync::atomic::AtomicU64,
     ledger: RefCell<Vec<PhaseWork>>,
     /// The word a device launch's kernels count their state reads into (`kind::WORK`): made when the mode is first
     /// turned on.
@@ -373,11 +376,12 @@ impl Directory {
         Ok(self.work.word.filter(|_| self.validating()))
     }
 
-    /// The state reads a device launch's kernels counted into the validation mode's word.
-    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<u64, String> {
-        // Its count's 4 bytes alone, from where the device left them.
-        let r = self.read_range("the validation mode's count", id, BODY_AT, 4)?;
-        Ok(u64::from(u32::from_le_bytes(r.bytes().try_into().expect("4 bytes"))))
+    /// The state reads and the rows walked a device launch's kernels counted into the validation mode's words.
+    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<(u64, u64), String> {
+        // Its two counts' 8 bytes alone, from where the device left them.
+        let r = self.read_range("the validation mode's count", id, BODY_AT, 8)?;
+        let w = |k: usize| u64::from(u32::from_le_bytes(r.bytes()[4 * k..4 * k + 4].try_into().expect("4 bytes")));
+        Ok((w(0), w(1)))
     }
 
     /// Whether the validation mode is on.
@@ -390,8 +394,13 @@ impl Directory {
         &self.work.reads
     }
 
+    /// The count a validating launch's walked rows go into (`gens::Table::walking`).
+    pub(crate) fn state_walked(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.walked
+    }
+
     /// One turn of `op`'s phase `phase` over `items` items, its state reads `reads`; `first`, its launch's first turn.
-    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64) {
+    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64, walked: u64) {
         let mut l = self.work.ledger.borrow_mut();
         let w = match l.iter().position(|w| w.op == op && w.phase == phase) {
             Some(i) => &mut l[i],
@@ -404,6 +413,7 @@ impl Directory {
         w.turns += 1;
         w.items += items;
         w.reads += reads;
+        w.walked += walked;
     }
 
     /// The work ledger since it was last taken, by operation and phase in the order first run; emptied.

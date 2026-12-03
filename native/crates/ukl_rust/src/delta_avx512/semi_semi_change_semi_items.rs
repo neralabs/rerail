@@ -46,7 +46,7 @@ pub unsafe fn semi_change_semi_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i93d8c5ca53a15073(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			id1841309e11a3db2(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

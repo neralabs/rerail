@@ -49,6 +49,7 @@ mod shared_40;
 mod shared_41;
 mod shared_42;
 mod shared_43;
+mod shared_44;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_delta_guard;
@@ -332,7 +333,7 @@ pub const PROGRAMS: [u64; 13] = [
     0xa8016d726ffbb07b, // trace
     0x657a29f9615ad6cf, // house
     0x8c23f551375dccda, // chains
-    0x78cbd89fb0694c6d, // wave
+    0x2bbc6618b9ed2d26, // wave
     0xe1526b1944992bb1, // program
     0xfa765b2df7173ef0, // refs
     0x4f973dbc0b1127ec, // square
@@ -553,7 +554,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w16 as Kernel),
             ("chains_finish", chains_chains_finish::chains_finish_w16 as Kernel),
         ],
-        0x78cbd89fb0694c6d => vec![
+        0x2bbc6618b9ed2d26 => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", wave_delta_guard::delta_guard_w16 as Kernel),
