@@ -101,8 +101,9 @@ packs/<id>/
   as for `heldOff` below: they refuse the document, or `pack.json` for `dimensions`, and would drop the whole pack.
   Once core is at that release the pack validation fails a range that admits them, and the Release pull
   request raises the range of each such pack it releases ([release](release.md#release-pull-request)). The Release pull
-  request also has each released core from 0.1.5 check the pack's rules, so a rule an older core refuses for any other
-  reason raises the range too; the pack validation reads only the maps.
+  request also has each released core from 0.1.5 load the pack, so a rule an older core refuses for any other reason
+  (a library relation it lacks, say) raises the range too; the pack validation reads only the maps. Before it tags a
+  pack, the release run has every published core the range admits load the tarball, and publishes nothing they refuse.
 - **`rerail.core`** (optional, `{ "rerail": { "core": "0.2.3" } }`): the first core release whose engine runs the
   pack's rules written in `.rerail` as they are written, when that is later than the release that first reads one. A
   rule that reads a library relation or an engine feature newer than that says so here, and one that offers fixes,
@@ -1073,6 +1074,11 @@ The publish gate is:
   written in `.rerail`; every check and rule), so a check added to the contract gates publishing with no workflow change;
 - `npm pack`, and a check that the tarball holds only `package.json` and what `files` publishes, never validation
   material whatever `files` says (`packedFileFailures` in `conformance/pack-validation.ts`);
+- the tarball loaded by every published core its core range admits, with the loader `rerail packs update` runs
+  (`packedPackRefusals` in `scripts/release/core.mjs`). The Release pull request raised the range for its own commit,
+  and a run can pack a later one (one whose run was cancelled is released by the next push's), whose rules a core the
+  range admits may refuse. A range whose oldest core is not on npm yet passes only on the commit that releases that
+  core, whose own engine the validation above ran. Only a release runs it: a push, or the Release pull request's dry run;
 - the tag, made as soon as the two checks above pass and before anything is published, so a pack's release never
   waits on npm; then, side by side, its GitHub Release and `npm publish --access public --tag next` with npm trusted
   publishing (the `release` environment, so a reviewer approves the run).
