@@ -498,7 +498,7 @@ fn read_from<T: rerail_blocks::Pod + Copy>(buf: &Buffer, at: usize, n: usize) ->
         return rerail_blocks::vector::Vector::new();
     }
     assert!(buf.length() as usize >= (at + n) * size_of::<T>(), "gpu lane: reading past a buffer");
-    // copy: not block data (a kernel's output, handed to the caller as its own)
+    // A kernel's output, handed to the caller as its own
     // SAFETY: a buffer the device finished writing (the submission completed); values `at..at + n` fit it.
     unsafe { std::slice::from_raw_parts((buf.contents() as *const T).add(at), n) }.iter().copied().collect()
 }
@@ -734,7 +734,7 @@ impl Planner<'_> {
             return self.alloc(16);
         }
         let lease = shared::lease(bytes).unwrap_or_else(|e| panic!("gpu lane: {e}"));
-        // copy: not block data (a caller's column, not page-aligned, which the device cannot wrap in place)
+        // A caller's column, not page-aligned, which the device cannot wrap in place
         // SAFETY: the lease is the planner's alone and at least `bytes` long; no command uses it yet.
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), lease.host(), bytes) };
         let b = lease.device_buffer().clone();
@@ -957,7 +957,7 @@ impl Planner<'_> {
             let queue = self.alloc((5 + capacity as u64) * 4);
             let args = WalkArgs { comps: comps as u32, seeds: seeds.len() as u32, capacity };
             let buf = |b: &Buffer| Bind::Buf(b.clone());
-            // copy: derived (the condensed DAG's arrays, made above from the graphs' edges; no block's)
+            // The condensed DAG's arrays, made above from the graphs' edges; no block's
             let [rows, soff, sdst, toff, tdst, poff, pdst, moff, mout, seeds, pending] = [&rows, &soff, &sdst, &toff, &tdst, &poff, &pdst, &moff, &mout, &seeds, &pending].map(|v| self.upload(&v[..]));
             let binds = vec![
                 ("R", buf(&r)),

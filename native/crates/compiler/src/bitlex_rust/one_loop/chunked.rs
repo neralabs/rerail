@@ -304,6 +304,12 @@ pub trait Out {
     fn known(&self, _i: usize) -> Option<Result<Token, u32>> {
         None
     }
+    /// The token pass's answer at record `i` where this walk writes nodes and the token's are its first alone, or it and
+    /// one child (its content): the token's end and nodes. `None` where the walk reads the token itself.
+    #[inline(always)]
+    fn short(&self, _i: usize) -> Option<(usize, u32)> {
+        None
+    }
     /// Token `t`, its first byte at `start`, as its nodes would have been written: its end.
     #[inline(always)]
     unsafe fn skip(&mut self, _start: u64, t: Token) -> usize {
@@ -547,9 +553,9 @@ impl At {
 /// Part 2b: `Cursor::resume`). Where it stops: at the next chunk's first record, or the file's end.
 ///
 /// # Safety
-/// `state` is a writer's state, its room reserved and its blocks made for the tape the chunks write; `kept` has room
-/// for every block's rows (`writer16::kept_at`); `at` is the chunk's state (the phases'); no other chunk writes this
-/// one's nodes.
+/// `state` is a writer's state, its room reserved and its blocks made for the tape the chunks write; `kept` is the
+/// writers from the middle's scratch (`writer16::kept_init`'s); `at` is the chunk's state (the phases'); no other chunk
+/// writes this one's nodes.
 pub unsafe fn write_range(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, at: &At, stop: usize, kept: *mut u64) -> Stop {
     let mut ret = std::boxed::Box::new([0u8; DEPTH]);
     // The levels it holds, at their depths.

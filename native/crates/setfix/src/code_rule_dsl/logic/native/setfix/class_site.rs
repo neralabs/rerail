@@ -1125,8 +1125,12 @@ impl Ordered<'_> {
                 found_at.clear();
                 found_at.resize(n, (0, 0));
                 let m = perm.len();
+                // By packed keys in lanes (`keysort`), keys already in order as they are; by comparison where even
+                // ranked the packed keys need more than 63 bits.
                 if n > 1 {
                     counted(super::CLASS_MERGED);
+                }
+                if n > 1 && !super::keysort::sorted_slots(kv, perm, n, by) {
                     by.sort_unstable_by(|&a, &b| {
                         let (a, b) = (a as usize, b as usize);
                         (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
@@ -3818,7 +3822,6 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 });
                 let ends: Vec<Val> = limit.iter().map(|&(k, _)| val(k)).collect();
                 let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
-                let bound = limit.map(|(k, strict)| (val(k), strict));
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Sum => 1,
@@ -4550,10 +4553,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             return Spent { work: work(&counts, &parts, runs), left: cut.then_some(None), done: 0, led: false };
         }
         let Step::Atom { src, .. } = &j.steps[0] else { unreachable!() };
-        let left_ids: Vec<u32> = match &parts[0] {
-            Part::Scan(scan) => (at..total).map(|p| scan.rel.id(p)).collect(),
-            Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
-            _ => unreachable!("a class's first part under a budget is its scan or a view's"),
+        // The rows left, listed only where it was cut: under a budget it was listed after every run, cut or not
+        // (decision 0206 sets a probe's budget before each of its runs).
+        let left_ids = || -> Vec<u32> {
+            match &parts[0] {
+                Part::Scan(scan) => (at..total).map(|p| scan.rel.id(p)).collect(),
+                Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
+                _ => unreachable!("a class's first part under a budget is its scan or a view's"),
+            }
         };
         // The order it read them in, where known: a cut's (`left_by`), or a ranged scan's through its order
         // (`ranged_order`); rows read as they lie are ascending.
@@ -4562,7 +4569,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             (Part::Scan(_), None) => left_by.clone(),
             _ => None,
         };
-        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, by)));
+        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids(), by)));
         Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
     // A whole batch is one run of its every binding, each entering its first step as the walk's does (`n`).

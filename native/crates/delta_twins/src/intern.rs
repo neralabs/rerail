@@ -2,15 +2,16 @@
 //! changed document's identifiers and strings written into the atoms block, the one program global every level
 //! shares, with its node → symbol facts. Its slots: the blocks of the document's source and of its tape (read, where
 //! the file layer placed them; two blobs, which may lie in one block or two), the atoms block (read-write) and the
-//! document's symbols block (read-write: its header the host's, its facts the operation's).
+//! document's symbols block (write), the language's table (read) and the names the answer gives the document (read).
 //!
 //! The symbols block is the document's node → symbol relation, partitioned by the document (its node ids are its own,
 //! L9) and laid out by node id: for each node, the symbol of its text when it is a name (an identifier or a variable:
 //! what the `text` view reads; an operator's is the language's name for its token, found, never made) and the symbol
 //! of its value when it is a string (what `value` reads), 0 where it has none. Only identifiers and strings make new
-//! atoms: a number is its value, and punctuation is the language's. Its header: the body's length (a block's first word, what a freeze keeps), the nodes'
-//! count, the document's path and module (the answer's, written by the host) and their symbols. Once written it is
-//! frozen, and housed as a blob. The language's names (its kinds and fields) and K-form's step kinds are interned
+//! atoms: a number is its value, and punctuation is the language's. Before its nodes it holds the symbols of the
+//! document's path and module, and nothing else: its nodes' count and the tape's view are the tape's own, read where
+//! the tape lies, and the path and module are the names block's. Its length is its nodes' (`syms_bytes`), which the
+//! scan reports as the launch ends (`Ctx::seal`). Once written it is frozen, and housed as a blob. The language's names (its kinds and fields) and K-form's step kinds are interned
 //! once, by the first run that finds them missing (one find, of the last of them: they are appended in order), so a
 //! read finds every name a view or a pass compares.
 //!
@@ -36,7 +37,7 @@ crate::params! {
 
 /// A tape's view, in words (`rerail_clif::view::TapeView`): its reads' offsets from the tape's first byte
 /// (`f16::view_in_place`: format 16's or 17's), what the device's tape reads read it by (`<ukl/reads/tape.h>`). A fact of the
-/// tape's bytes alone, written once into its document's symbols block.
+/// tape's bytes alone: a kernel makes it from the tape's header where the tape lies (`<ukl/delta/rr.h>`'s `rr_of`).
 pub const VIEW_WORDS: usize = 34;
 
 /// K-form's step kinds, which a pass writes as symbols.
@@ -49,15 +50,21 @@ pub const ATOMS: usize = 2;
 const SYMS: usize = 3;
 /// The language's table (read; `language_bytes`): what a kernel reads a node's kind by, and the names it interns.
 pub const LANG: usize = 4;
+/// The names the answer gives the document (read): its path and its module, the host's own input.
+pub const NAMES: usize = 5;
 
-const LEN_AT: usize = BODY_AT;
-pub const N_AT: usize = BODY_AT + 8;
-pub const PATH_SYM_AT: usize = BODY_AT + 16;
-pub const MODULE_SYM_AT: usize = BODY_AT + 20;
-pub const PATH_LEN_AT: usize = BODY_AT + 24;
-pub const MODULE_LEN_AT: usize = BODY_AT + 28;
-pub const VIEW_AT: usize = BODY_AT + 32;
-pub const NAMES_AT: usize = VIEW_AT + 4 * VIEW_WORDS;
+/// The names block's words: the path's and the module's lengths, then their bytes (the host's, `intern::launch`).
+pub const GIVEN_PATH_LEN_AT: usize = BODY_AT;
+pub const GIVEN_MODULE_LEN_AT: usize = BODY_AT + 4;
+pub const GIVEN_AT: usize = BODY_AT + 8;
+
+/// The symbols block's words: the path's symbol, the module's, then each node's text and value symbols.
+pub const PATH_SYM_AT: usize = BODY_AT;
+pub const MODULE_SYM_AT: usize = BODY_AT + 4;
+pub const NODES_AT: usize = BODY_AT + 8;
+
+/// The language block's body length, its first word.
+const LANG_LEN_AT: usize = BODY_AT;
 
 /// The language block's words, at `BODY_AT`: its body's length, its codes' and its names' counts; then each code's
 /// entry by its number in the table (its kind, its field at `LANG_FIELD`, and `LANG_EXTRA`: a comment); each name's
@@ -69,9 +76,10 @@ pub const LANG_CODES_AT: usize = BODY_AT + 16;
 pub const LANG_FIELD: u32 = 16;
 pub const LANG_EXTRA: u32 = 1 << 31;
 
-/// The names the scan interns once, in order: the language's kinds and fields, and K-form's step kinds.
+/// The names the scan interns once, in order: the language's kinds and fields, the names `chains` compares (the views
+/// and the comparisons' operators: `chains::CHAIN_NAMES`), and K-form's step kinds, last.
 pub fn language_names() -> impl DoubleEndedIterator<Item = &'static str> + Clone {
-    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).chain(&STEP_KINDS).copied().filter(|n| !n.is_empty())
+    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).copied().filter(|n| !n.is_empty()).chain(crate::chains::CHAIN_NAMES).chain(STEP_KINDS)
 }
 
 /// The `.rerail` language's table, by code number: each code's kind and field (`entry_kind_field`'s) and whether it
@@ -95,7 +103,7 @@ pub fn language_bytes() -> usize {
 /// The language block written (its room `language_bytes`): once, for every document's `intern`.
 pub fn write_language(bytes: &mut [u8]) {
     let (nc, nn) = (language_codes().count(), language_names().count());
-    set_word::<u64>(bytes, LEN_AT, language_bytes() as u64);
+    set_word::<u64>(bytes, LANG_LEN_AT, language_bytes() as u64);
     set_word::<u32>(bytes, LANG_CODES_N_AT, nc as u32);
     set_word::<u32>(bytes, LANG_NAMES_N_AT, nn as u32);
     for (k, e) in language_codes().enumerate() {
@@ -104,45 +112,48 @@ pub fn write_language(bytes: &mut [u8]) {
     let (ends, first) = (LANG_CODES_AT + 4 * nc, LANG_CODES_AT + 4 * (nc + nn));
     let mut at = first;
     for (k, n) in language_names().enumerate() {
-        bytes[at..at + n.len()].copy_from_slice(n.as_bytes()); // copy: derived (the language's names, written once)
+        bytes[at..at + n.len()].copy_from_slice(n.as_bytes());
         at += n.len();
         set_word::<u32>(bytes, ends + 4 * k, (at - first) as u32);
     }
 }
 
-fn nodes_at(path_len: usize, module_len: usize) -> usize {
-    NAMES_AT + (path_len + module_len).next_multiple_of(8)
-}
-
-/// A symbols block's body bytes for `n` nodes and the answer's `path` and `module`.
-pub fn syms_bytes(n: usize, path: &str, module: &str) -> usize {
-    nodes_at(path.len(), module.len()) + 8 * n - BODY_AT
-}
-
-/// A symbols block's header, written by the host before `intern` runs: the nodes' count, the tape's view, the path
-/// and the module.
-pub fn init_syms(bytes: &mut [u8], n: usize, view: &[u32; VIEW_WORDS], path: &str, module: &str) {
-    set_word::<u64>(bytes, LEN_AT, syms_bytes(n, path, module) as u64);
-    set_word::<u64>(bytes, N_AT, n as u64);
-    for (k, &w) in view.iter().enumerate() {
-        set_word::<u32>(bytes, VIEW_AT + 4 * k, w);
+crate::params! {
+    /// `language`'s params: none it reads (the table is the language's own).
+    pub struct LanguageP {
+        pub pad: u64,
     }
-    set_word::<u32>(bytes, PATH_LEN_AT, path.len() as u32);
-    set_word::<u32>(bytes, MODULE_LEN_AT, module.len() as u32);
-    bytes[NAMES_AT..NAMES_AT + path.len()].copy_from_slice(path.as_bytes()); // copy: derived (the answer's path, written once)
-    bytes[NAMES_AT + path.len()..NAMES_AT + path.len() + module.len()].copy_from_slice(module.as_bytes()); // copy: derived (its module)
 }
 
-/// The nodes' count.
+/// `language` (AD-003 B9): the language's table written by an operation, once a directory, into its one slot.
+fn language(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let ([], [table]) = c.views([], [0]);
+    write_language(table);
+}
+
+/// `language`: one item.
+pub const LANGUAGE: &[TwinPhase] = &[TwinPhase { name: "write", items: |_| 1, run: language, again: None }];
+
+/// A symbols block's body bytes for `n` nodes.
+pub const fn syms_bytes(n: usize) -> usize {
+    NODES_AT - BODY_AT + 8 * n
+}
+
+/// The path and the module a names block gives.
+pub fn given_names(names: &[u8]) -> (&str, &str) {
+    let (p, m) = (word::<u32>(names, GIVEN_PATH_LEN_AT) as usize, word::<u32>(names, GIVEN_MODULE_LEN_AT) as usize);
+    let s = |a: usize, b: usize| core::str::from_utf8(&names[a..b]).expect("names written from a &str");
+    (s(GIVEN_AT, GIVEN_AT + p), s(GIVEN_AT + p, GIVEN_AT + p + m))
+}
+
+/// The nodes of the format 16 tape `tape` (its own bytes), from its header, read where it lies.
+pub fn tape_nodes(tape: &[u8]) -> usize {
+    word::<u32>(tape, rerail_rr_syntax::tape_format::f16::head::NODES) as usize
+}
+
+/// The nodes a symbols block of `bytes` (as long as its body, `syms_bytes`) holds.
 pub fn count(syms: &[u8]) -> usize {
-    word::<u64>(syms, N_AT) as usize
-}
-
-/// The document's path and module, as the answer named them.
-pub fn names(syms: &[u8]) -> (&str, &str) {
-    let (p, m) = (word::<u32>(syms, PATH_LEN_AT) as usize, word::<u32>(syms, MODULE_LEN_AT) as usize);
-    let s = |a: usize, b: usize| core::str::from_utf8(&syms[a..b]).expect("names written from a &str");
-    (s(NAMES_AT, NAMES_AT + p), s(NAMES_AT + p, NAMES_AT + p + m))
+    (syms.len().saturating_sub(NODES_AT)) / 8
 }
 
 /// The path's and the module's symbols.
@@ -150,18 +161,18 @@ pub fn doc_syms(syms: &[u8]) -> (u32, u32) {
     (word::<u32>(syms, PATH_SYM_AT), word::<u32>(syms, MODULE_SYM_AT))
 }
 
-fn node_at(syms: &[u8], n: usize) -> usize {
-    nodes_at(word::<u32>(syms, PATH_LEN_AT) as usize, word::<u32>(syms, MODULE_LEN_AT) as usize) + 8 * n
+const fn node_at(n: usize) -> usize {
+    NODES_AT + 8 * n
 }
 
 /// Node `n`'s text symbol (a leaf's), 0 for none.
 pub fn text(syms: &[u8], n: usize) -> u32 {
-    word::<u32>(syms, node_at(syms, n))
+    word::<u32>(syms, node_at(n))
 }
 
 /// Node `n`'s value symbol (a string's), 0 for none.
 pub fn value(syms: &[u8], n: usize) -> u32 {
-    word::<u32>(syms, node_at(syms, n) + 4)
+    word::<u32>(syms, node_at(n) + 4)
 }
 
 /// `s`'s id in the atoms, made when it has none.
@@ -225,13 +236,12 @@ fn hash(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let p = <InternP as crate::Params>::read(c.params);
     let ([source, tape, atoms], [syms]) = c.views([SOURCE, TAPE, ATOMS], [SYMS]);
     let r = reads(source, tape, &p);
-    assert_eq!(count(syms), r.len(), "a symbols block of the tape's nodes");
     let find = |s: &str| find_in(atoms, s, hash_bytes(s.as_bytes()));
     for n in tile.items() {
         let (t, v) = names_of(&r, n);
         let t = t.map_or(0, |(s, make)| find(s).unwrap_or(if make { NEW } else { FIND }));
         let v = v.map_or(0, |s| find_value(atoms, &s).unwrap_or(NEW));
-        let at = node_at(syms, n);
+        let at = node_at(n);
         set_word::<u32>(syms, at, t);
         set_word::<u32>(syms, at + 4, v);
     }
@@ -241,8 +251,9 @@ fn hash(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 /// document's path and module, then every name the hash phase marked, in node order: new ids by that order.
 fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = <InternP as crate::Params>::read(c.params);
-    let ([source, tape], [atoms, syms]) = c.views([SOURCE, TAPE], [ATOMS, SYMS]);
+    let ([source, tape, names], [atoms, syms]) = c.views([SOURCE, TAPE, NAMES], [ATOMS, SYMS]);
     let r = reads(source, tape, &p);
+    let n_nodes = r.len();
     let last = language_names().next_back().expect("the language's names");
     if find_in(atoms, last, hash_bytes(last.as_bytes())).is_none() {
         for n in language_names() {
@@ -250,13 +261,13 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
     }
     let (ps, ms) = {
-        let (path, module) = names(syms);
+        let (path, module) = given_names(names);
         (put(atoms, path), put(atoms, module))
     };
     set_word::<u32>(syms, PATH_SYM_AT, ps);
     set_word::<u32>(syms, MODULE_SYM_AT, ms);
     for n in 0..r.len() {
-        let at = node_at(syms, n);
+        let at = node_at(n);
         let (t, v) = (word::<u32>(syms, at), word::<u32>(syms, at + 4));
         if t != NEW && t != FIND && v != NEW {
             continue;
@@ -270,11 +281,18 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             set_word::<u32>(syms, at + 4, put_value(atoms, &s));
         }
     }
+    c.seal(SYMS, syms_bytes(n_nodes));
+}
+
+/// The tape's nodes, from its header where it lies: the hash phase's items.
+fn nodes(c: &Ctx<'_, '_, '_>) -> u32 {
+    let p = <InternP as crate::Params>::read(c.params);
+    tape_nodes(&c.read(TAPE)[p.tape_at as usize..]) as u32
 }
 
 /// `intern` (*0736: Operations* §10: a hash build, then a scan for new ids): the hash phase an item a node, then the
 /// ordered scan, one item.
 pub const INTERN: &[TwinPhase] = &[
-    TwinPhase { name: "hash", items: |c| count(c.read(SYMS)) as u32, run: hash, again: None },
+    TwinPhase { name: "hash", items: nodes, run: hash, again: None },
     TwinPhase { name: "scan", items: |_| 1, run: scan, again: None },
 ];

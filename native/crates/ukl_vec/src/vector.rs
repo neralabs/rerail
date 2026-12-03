@@ -142,14 +142,19 @@ pub fn vectorize_joining(p: &Program, kernel: u32, join_nodes: usize) -> R<Kerne
         let starts: Vec<usize> = kids(&e.b, 0).into_iter().filter(|&c| kind(&e.b, c) == Kind::Body).collect();
         let caller = |call: usize| starts.partition_point(|&s| s < call).checked_sub(1).map(|k| starts[k]);
         drop(e);
+        // A round that wants no body the rounds before did not make is the fixed point: the next would be this one.
+        let mut grew = false;
         for (call, c) in std::mem::take(&mut a.wanted) {
             // A function written once for its calls has its fallback body at a call where neither it nor its caller
             // reaches a sync point: a context is what shows a group's lanes reach one together, and a callee's
             // result of one value (its context's) what keeps its caller's control so.
             let syncs = a.sync[call] || caller(call).is_none_or(|b| a.sync[b]);
             if !c.is_empty() && (syncs || !joins(p, &kv, callees[&call], join_nodes)) {
-                known.entry(at[&call].clone()).or_default().insert(c);
+                grew |= known.entry(at[&call].clone()).or_default().insert(c);
             }
+        }
+        if !grew {
+            break;
         }
     }
     let e = emit(p, &kv, kernel, node, &none_known, &sites)?;

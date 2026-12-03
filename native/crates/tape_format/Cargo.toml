@@ -38,6 +38,8 @@ rustc-hash = "=2.1.3"
 
 [dev-dependencies]
 rerail-tape-format = { path = ".", features = ["test-hooks"] }
+# The values the reads' generated Rust (`rerail_reads::lanes`) takes, for its checks against the Rust reads.
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 # The reads in Cranelift's IR, JIT-compiled and run against this crate's readers (decision 0310).
 rerail-clif = { path = "../clif" }
 # The reads and the writer's ops as UKL, run on the process's GPU (Metal, CUDA) against this crate's readers and

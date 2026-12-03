@@ -915,7 +915,6 @@ impl KeptW {
         // files' rows move once into one file, and the files they leave are swept (0353 rule 5).
         // SAFETY: `len` bytes just allocated in this open block; the source is the frozen file's range of the rows,
         // whose references are relative and all within it (`Prepared::place_in`), both 8-aligned.
-        // copy: growth (a merge's move, above)
         unsafe { std::ptr::copy_nonoverlapping(kept.file.base_ptr().add(from), self.block.base_ptr().add(at), len) };
         self.pend(meta, ROWS, (at, len), first, kept.atoms_max.unwrap_or(NO_ATOMS));
         Ok(())
@@ -954,7 +953,7 @@ impl KeptW {
         let mut name = |s: &str, strings: &mut Vec<u8>| {
             *names.entry(s.to_owned()).or_insert_with(|| {
                 let at = strings.len() as u32;
-                // copy: not block data: the relations' names, a string table being built.
+                // The relations' names, a string table being built.
                 strings.extend_from_slice(s.as_bytes());
                 (at, s.len() as u32)
             })
@@ -969,7 +968,7 @@ impl KeptW {
                 reads.push((at, len, *d));
             }
             let types_at = strings.len() as u32;
-            // copy: not block data: the entry's types, the same table.
+            // The entry's types, the same table.
             strings.extend_from_slice(&p.types);
             entries.push((rel_at, rel_len, reads_at, types_at));
         }
@@ -979,7 +978,7 @@ impl KeptW {
         let root: *mut KeptRoot = self.block.ptr(self.root);
         // SAFETY: the arrays were just allocated in this open block, sized as written; the root is its own.
         unsafe {
-            // copy: not block data: the string table built above, into the file it describes.
+            // The string table built above, into the file it describes.
             std::ptr::copy_nonoverlapping(strings.as_ptr(), ss, strings.len());
             for (i, &(at, len, d)) in reads.iter().enumerate() {
                 let r = &mut *rs.add(i);

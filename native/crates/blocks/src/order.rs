@@ -257,9 +257,10 @@ mod tests {
         assert_eq!(runs(&l.picked(&[3, 1, 2])), vec![(0, 1, Order::on(0, &[])), (1, 3, Order::on(0, &[]))]);
     }
 
-    /// An order of runs of equal keys, searched by fences alone and by fences and prints, finds each key's span as a
-    /// scan does, for keys present and absent, and keys whose rows cross fences: by its first column (printed on it),
-    /// and by both columns (printed on the first alone, or on both).
+    /// An order of runs of equal keys, searched by fences alone, by fences and prints, and with no fences (AD-005: an
+    /// `Order` index may keep none), finds each key's span as a scan does, for keys present and absent, and keys whose
+    /// rows cross fences: by its first column (printed on it), and by both columns (printed on the first alone, or on
+    /// both).
     #[test]
     fn an_orders_search_finds_a_scans_span() {
         // Rows (3k, j): each lead 3k held k % 5 + 1 times (150 more for some, crossing fences), j its place among them.
@@ -282,6 +283,8 @@ mod tests {
         for lead_key in -2..1210i64 {
             let key = [lead_key];
             assert_eq!(find(n, &fences, &[], 0, &key, cmp(&key)), span(&key), "fences, key {key:?}");
+            assert_eq!(find(n, &[], &[], 0, &key, cmp(&key)), span(&key), "no fences, key {key:?}");
+            same(find(n, &[], &lead, 1, &key, cmp(&key)), span(&key), &format!("no fences, printed on the lead, key {key:?}"));
             same(find(n, &fences, &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
             same(find(n, &fences, &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, a lead key {key:?} (bisected)"));
             for j in [-1, 0, 2, 7, 160] {

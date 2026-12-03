@@ -3205,6 +3205,58 @@ pairs(x, y) :- defs(_, x), calls(_, y), both(x, y).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A program's stage cut (`phases::cut`) is kept in the store beside its combined program: the next run reads its
+/// layers back, cuts nothing, and writes what a run that cut its stages writes, as does a run on a fresh store.
+#[test]
+fn a_second_run_reads_its_stage_cut_from_the_store() {
+    const PROGRAM: &str = r#"
+.decl defs(d: doc, x: symbol) cross_file staged
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl calls(d: doc, y: symbol) cross_file staged
+calls(d, y) :- kind(n, "call"), field(n, "function", f), text(f, y), docof(n, d).
+.decl used(n: node, x: symbol)
+used(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defs(_, x).
+.decl unused(n: node, x: symbol)
+unused(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !called(x).
+.decl called(y: symbol) cross_file staged
+called(y) :- calls(_, y).
+.output used
+.output unused
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("stage-cut");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let call = if i + 1 < names.len() { format!("{}()\n", names[i + 1]) } else { String::new() };
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{call}")).unwrap();
+    }
+    crate::install_store_functions();
+    let run = |store: &str, out: &str| -> (Vec<String>, Vec<Vec<String>>) {
+        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join(store)));
+        let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+        super::run(PROGRAM, &dir.join("ws"), None, &dir.join(out), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let cut: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("the program's stages")).collect();
+        let outputs = super::super::output::Outputs::open(&dir.join(out)).unwrap();
+        let rows = ["used", "unused"].map(|name| {
+            let mut rows: Vec<String> = outputs.get(name).map(|r| r.shown()).unwrap_or_default().into_iter().map(|row| format!("{row:?}")).collect();
+            rows.sort();
+            rows
+        });
+        (cut, rows.to_vec())
+    };
+    let (first, cut_rows) = run("store.sqlite", "out-1");
+    assert!(first.is_empty(), "the first run cuts its stages: {first:?}");
+    assert_eq!(cut_rows[1].len(), 1, "a is called by none: {cut_rows:?}");
+    let (second, kept_rows) = run("store.sqlite", "out-2");
+    assert!(second.iter().any(|d| d.contains("1 layers, read from the store")), "the second reads its one layer: {second:?}");
+    assert_eq!(kept_rows, cut_rows, "the kept cut's outputs are the cut's");
+    let (_, fresh_rows) = run("fresh.sqlite", "out-3");
+    assert_eq!(fresh_rows, cut_rows, "and a fresh store's");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A staging probe joins another read only through the file's own rows. `hit(n, c)` reads `defs(c)` (staged) at a `c`
 /// that `sup`, a cross-file relation, binds and no row of the file does: a probe fixing `defs`' read at `c` was the
 /// file's calls times every `c` of every file (`internal_dead_code`'s `reach_edges`, `hierarchy(o, c, _)` beside

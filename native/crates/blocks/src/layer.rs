@@ -26,20 +26,20 @@
 
 use crate::bistate::{ColStats, ColumnIndex, Flips, Since, WordIndex};
 // A trace's state and its reads in place: the floor's (`rerail_delta_core::trace`).
-pub use rerail_delta_core::trace::{ChainError, ChainFlips, MAX_BELOW, MAX_LAYERS, ProbeIter, Ranges, Scan, State};
+pub use rerail_delta_core::trace::{ChainError, ChainFlips, Delta, MAX_BELOW, MAX_LAYERS, Member, ProbeIter, Ranges, Scan, State};
 use crate::gens::{BODY_AT, Id, Table, word};
 use crate::relation::{Relation, View};
 
 // The shape's words, its bounds and the δ runs block: the floor's one definition (`rerail_delta_core::runs`).
 pub use rerail_delta_core::runs::{
-    IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, Runs, RunsHead, ShapeW, init_runs, runs_bytes, runs_claim_in, runs_set_in,
+    CHANGED_AT, CLAIMED_AT, DIGEST_LO_AT, IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, RUNS_MAGIC, RUNS_MAGIC_AT, Runs, RunsHead, ShapeW, begin_runs, init_runs, runs_bytes, runs_cap, runs_claim_in, runs_set_in,
 };
 // A layer's format and its reads: the floor's one definition (`rerail_delta_core::layer`).
 pub use rerail_delta_core::layer::{
     COMMITTED, ENC_DICT, ENC_OPEN, ENC_PACKED, ENC_RANGED, IX_BLOOM, IX_FENCES, IX_HASH, IX_ORDER, IX_PERM, IX_PRINTS, LAYER_BODY, LAYER_MAGIC, Layer,
     LayerHead, OPEN, OwnRows, RETAIN_RUN, bloom_key, partition_point,
 };
-use rerail_delta_core::runs::{CLAIMED_AT, NEEDED_AT, RUNS_MAGIC};
+use rerail_delta_core::runs::NEEDED_AT;
 /// A column's type: its width in the block.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ColType {
@@ -293,7 +293,84 @@ impl<'a> RunsW<'a> {
             }
         }
         self.pin.atomics::<AtomicU32>(self.head.diff_at as usize + 4 * i as usize, 1).expect("a write pin")[0].store(diff as u32, Relaxed);
+        self.index(i, row, diff);
         Some(i)
+    }
+
+    /// Place `i`'s cell in column `c`, as another writer left it.
+    fn cell(&self, i: u32, c: usize) -> i64 {
+        use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
+        let at = self.head.col_at[c] as usize;
+        if self.head.shape.width(c) == 8 {
+            self.pin.atomics::<AtomicI64>(at + 8 * i as usize, 1).expect("a write pin")[0].load(Relaxed)
+        } else {
+            i64::from(self.pin.atomics::<AtomicU32>(at + 4 * i as usize, 1).expect("a write pin")[0].load(Relaxed) as i32)
+        }
+    }
+
+    /// Place `i`'s value indexed (AD-004), as `runs_set_in` indexes it, by atomics: its cells written before its key
+    /// is taken (a fence), its slot claimed by compare-and-swap, a slot another place holds compared by that place's
+    /// cells, its diff added to the slot's net, its digest's move added to the block's (the low word's carry into the
+    /// high one).
+    fn index(&self, i: u32, row: &[i64], diff: i32) {
+        use std::sync::atomic::{AtomicU32, Ordering::{Relaxed, SeqCst}, fence};
+        let h = &self.head;
+        let word = |at: usize| &self.pin.atomics::<AtomicU32>(at, 1).expect("a write pin")[0];
+        fence(SeqCst);
+        let d = rerail_delta_core::hash::row_digest(row.iter().copied());
+        let same = |p: u32| {
+            fence(SeqCst);
+            (0..row.len()).all(|c| self.cell(p, c) == row[c])
+        };
+        let mask = h.mask as usize;
+        let mut s = (d as usize) & mask;
+        let first = loop {
+            let key = word(h.keys_at as usize + 4 * s);
+            let cur = match key.load(Relaxed) {
+                0 => match key.compare_exchange(0, i + 1, SeqCst, SeqCst) {
+                    Ok(_) => break true,
+                    Err(seen) => seen,
+                },
+                k => k,
+            };
+            if same(cur - 1) {
+                break false;
+            }
+            s = (s + 1) & mask;
+        };
+        // The value's first place, linked into its key's bucket on each key column (`RunsHead::kix_at`).
+        if first {
+            for (c, &kix) in h.kix_at.iter().enumerate().take(row.len()) {
+                if kix != 0 {
+                    let b = kix as usize + 4 * rerail_delta_core::runs::key_slot(row[c], h.mask);
+                    let old = word(b).swap(i + 1, Relaxed);
+                    word(rerail_delta_core::runs::key_next_at(kix, h.mask) as usize + 4 * i as usize).store(old, Relaxed);
+                }
+            }
+        }
+        word(h.slot_at as usize + 4 * i as usize).store(s as u32, Relaxed);
+        // Its row's bounds, a row added: each word's min or max taken only when it moves it.
+        if diff > 0 {
+            for (c, &v) in row.iter().enumerate() {
+                let (lo, hi) = rerail_delta_core::runs::bound_words(v, h.shape.width(c));
+                let at = rerail_delta_core::runs::BOUNDS_AT + 16 * c;
+                for (j, x, min) in [(0, lo, true), (1, lo, false), (2, hi, true), (3, hi, false)] {
+                    let w = word(at + 4 * j);
+                    let cur = w.load(Relaxed);
+                    if min && x < cur {
+                        w.fetch_min(x, Relaxed);
+                    } else if !min && x > cur {
+                        w.fetch_max(x, Relaxed);
+                    }
+                }
+            }
+        }
+        let was = word(h.nets_at as usize + 4 * s).fetch_add(diff as u32, Relaxed) as i32;
+        word(rerail_delta_core::runs::CHANGED_AT).fetch_add(rerail_delta_core::runs::changed_by(was, diff) as u32, Relaxed);
+        let g = rerail_delta_core::runs::pair_digest(d, diff);
+        let lo = word(rerail_delta_core::runs::DIGEST_LO_AT).fetch_add(g as u32, Relaxed);
+        let carry = u32::from(lo.checked_add(g as u32).is_none());
+        word(rerail_delta_core::runs::DIGEST_HI_AT).fetch_add(((g >> 32) as u32).wrapping_add(carry), Relaxed);
     }
 }
 
@@ -335,7 +412,7 @@ pub struct LayerSpec {
 impl LayerSpec {
     fn of(widths: &[u32], sort: Option<u16>, n: usize) -> LayerSpec {
         let mut w = [0; MAX_COLS];
-        // copy: not block data: the layer's column widths, its spec.
+        // The layer's column widths, its spec.
         w[..widths.len()].copy_from_slice(widths);
         LayerSpec { widths: w, arity: widths.len(), sort, keys: [[0; MAX_KEY]; MAX_IX + 1], key_len: [0; MAX_IX + 1], nkeys: 0, min_log: one_chunk(n) }
     }
@@ -454,7 +531,8 @@ impl<'a> View<'a> {
     /// each checked once (`trace::State::chain`).
     pub fn chain(table: &'a Table<'a>, head: Option<Id>, arity: usize) -> Result<View<'a>, String> {
         let s = State::chain(table, head, arity).map_err(|e| e.to_string())?;
-        let top = head.map(|h| s.layer(h).rows);
+        // A delta head (AD-004) has no relation: its state is named by its head.
+        let top = head.and_then(|h| s.member(h).layer().map(|l| l.rows));
         Ok(View { base: None, top, arity: arity as u32, chain: Some(s) })
     }
 

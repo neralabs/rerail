@@ -6,8 +6,8 @@
 //! word is byte `j` of the block's 64 source bytes. Operation `i` defines value `%i`. Every
 //! executor lowers each operation to straight bit operations:
 //!
-//! - the CPU interpreter here: one dispatch per operation over the blocks, each block a NEON
-//!   compare and a bitmask (a SWAR form off aarch64);
+//! - the CPU interpreter here: one dispatch per operation over the blocks, each block a vector
+//!   compare and a bitmask (`rerail_simd`: NEON, SSE or AVX2);
 //! - the native IR (`native_ir::BlockNative`), which Cranelift (`native_cpu_block`) emits as one
 //!   loop over blocks around a straight-line body, and Metal (`metal_block_program`) emits as a
 //!   straight-line kernel;
@@ -22,6 +22,7 @@
 
 use rerail_blocks::vector::Vector;
 use crate::Error;
+use rerail_simd::prelude::*;
 
 /// The bits of a file's start an `Early` may move: Metal's narrowest lane has 16 bytes, so its
 /// word 16 bits; the CPU's word is 64.
@@ -202,8 +203,16 @@ pub mod carry {
         unsafe { vmull_p64(word, u64::MAX) as u64 }
     }
 
-    /// Elsewhere, six shift-XOR rounds.
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
+    /// On x86-64 with PCLMULQDQ (simdjson haswell's): the same multiply, `pclmulqdq`.
+    #[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+    pub fn prefix_xor(word: u64) -> u64 {
+        use core::arch::x86_64::*;
+        // SAFETY: `pclmulqdq` is enabled for this target.
+        unsafe { _mm_cvtsi128_si64(_mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(word as i64), _mm_set1_epi8(-1))) as u64 }
+    }
+
+    /// Elsewhere (no carry-less multiply in the build), six shift-XOR rounds.
+    #[cfg(not(any(all(target_arch = "aarch64", target_feature = "aes"), all(target_arch = "x86_64", target_feature = "pclmulqdq"))))]
     pub fn prefix_xor(mut word: u64) -> u64 {
         for k in [1, 2, 4, 8, 16, 32] {
             word ^= word << k;
@@ -1890,50 +1899,24 @@ pub fn mask_tail(words: &mut [u64], len: usize) {
     }
 }
 
-/// `eq` over one block: four 16-byte compares and simdjson's arm64 `to_bitmask`.
-#[cfg(target_arch = "aarch64")]
+/// `eq` over one block: a compare of its 64 bytes and the mask's bits (`rerail_simd`, `std::simd`'s interface: NEON's
+/// four registers, AVX2's two).
 pub fn eq(block: &[u8; 64], byte: u8) -> u64 {
-    use core::arch::aarch64::*;
-    // SAFETY: NEON is in the aarch64 baseline; each load reads 16 bytes of the 64-byte block.
-    unsafe {
-        let c = vdupq_n_u8(byte);
-        let at = |offset: usize| vceqq_u8(vld1q_u8(block.as_ptr().add(offset)), c);
-        to_bitmask(at(0), at(16), at(32), at(48))
-    }
+    u8x64::from_array(*block).simd_eq(u8x64::splat(byte)).to_bitmask()
 }
 
-/// Off aarch64, the SWAR form.
-#[cfg(not(target_arch = "aarch64"))]
-pub fn eq(block: &[u8; 64], byte: u8) -> u64 {
-    eq_swar(block, byte)
+/// A block's bytes' classes (`ClassTable`): two nibble lookups, each a 16-byte table (simdjson's `classify`: NEON's
+/// `tbl`, x86's `pshufb`), and their AND.
+#[inline(always)]
+fn classes(t: &ClassTable, d: u8x64) -> u8x64 {
+    let lo = (d & u8x64::splat(0x0f)).lookup16(Simd::from_array(t.lo));
+    let hi = (d >> u8x64::splat(4)).lookup16(Simd::from_array(t.hi));
+    lo & hi
 }
 
-/// `class` over one block: two nibble lookups per 16 bytes (`vqtbl1q_u8`, as simdjson's arm64
-/// `classify`), an AND, a test against the class bits, and the bitmask.
-#[cfg(target_arch = "aarch64")]
+/// `class` over one block: its bytes' classes (`classes`), a test against the class bits, and the bitmask.
 pub fn class(block: &[u8; 64], table: &ClassTable, bits: u8) -> u64 {
-    use core::arch::aarch64::*;
-    // SAFETY: NEON is in the aarch64 baseline; each load reads 16 bytes of the block or a table.
-    unsafe {
-        let lo = vld1q_u8(table.lo.as_ptr());
-        let hi = vld1q_u8(table.hi.as_ptr());
-        let nibble = vdupq_n_u8(0x0f);
-        let sel = vdupq_n_u8(bits);
-        let at = |offset: usize| {
-            let d = vld1q_u8(block.as_ptr().add(offset));
-            let l = vqtbl1q_u8(lo, vandq_u8(d, nibble));
-            let h = vqtbl1q_u8(hi, vshrq_n_u8::<4>(d));
-            vtstq_u8(vandq_u8(l, h), sel)
-        };
-        to_bitmask(at(0), at(16), at(32), at(48))
-    }
-}
-
-/// Off aarch64, the same lookups by SWAR are not available; the portable form reads the tables
-/// a byte at a time. It is not a measured path (x86 would use `pshufb`).
-#[cfg(not(target_arch = "aarch64"))]
-pub fn class(block: &[u8; 64], table: &ClassTable, bits: u8) -> u64 {
-    block.iter().enumerate().fold(0, |m, (j, &b)| m | (u64::from(table.member(b, bits)) << j))
+    (classes(table, u8x64::from_array(*block)) & u8x64::splat(bits)).simd_ne(u8x64::splat(0)).to_bitmask()
 }
 
 /// Each block's bytes one back: byte `j` of block `i`'s is stream byte `64 i + j - 1`, 0x00
@@ -1952,58 +1935,11 @@ pub fn before_blocks(blocks: &[[u8; 64]]) -> Vector<[u8; 64]> {
         .collect()
 }
 
-/// `pair` over one block, given the block's bytes one back: two lookups at each, an AND of the
-/// class bytes, a test against the class bits, and the bitmask.
-#[cfg(target_arch = "aarch64")]
+/// `pair` over one block, given the block's bytes one back: the classes of each (`classes`), their AND, a test
+/// against the class bits, and the bitmask.
 pub fn pair(prev: &[u8; 64], block: &[u8; 64], before: &ClassTable, table: &ClassTable, bits: u8) -> u64 {
-    use core::arch::aarch64::*;
-    // SAFETY: NEON is in the aarch64 baseline; each load reads 16 bytes of a block or a table.
-    unsafe {
-        let classes = |t: &ClassTable, d: uint8x16_t| {
-            let l = vqtbl1q_u8(vld1q_u8(t.lo.as_ptr()), vandq_u8(d, vdupq_n_u8(0x0f)));
-            let h = vqtbl1q_u8(vld1q_u8(t.hi.as_ptr()), vshrq_n_u8::<4>(d));
-            vandq_u8(l, h)
-        };
-        let sel = vdupq_n_u8(bits);
-        let at = |offset: usize| {
-            let p = classes(before, vld1q_u8(prev.as_ptr().add(offset)));
-            let b = classes(table, vld1q_u8(block.as_ptr().add(offset)));
-            vtstq_u8(vandq_u8(p, b), sel)
-        };
-        to_bitmask(at(0), at(16), at(32), at(48))
-    }
-}
-
-/// Off aarch64, a byte at a time (not a measured path).
-#[cfg(not(target_arch = "aarch64"))]
-pub fn pair(prev: &[u8; 64], block: &[u8; 64], before: &ClassTable, table: &ClassTable, bits: u8) -> u64 {
-    (0..64).fold(0, |m, j| {
-        let both = before.lo[usize::from(prev[j] & 15)] & before.hi[usize::from(prev[j] >> 4)]
-            & table.lo[usize::from(block[j] & 15)] & table.hi[usize::from(block[j] >> 4)];
-        m | (u64::from(both & bits != 0) << j)
-    })
-}
-
-/// simdjson's arm64 `simd8x64<bool>::to_bitmask`: each byte weighted by its bit, then three
-/// rounds of pairwise adds.
-#[cfg(target_arch = "aarch64")]
-unsafe fn to_bitmask(
-    m0: core::arch::aarch64::uint8x16_t,
-    m1: core::arch::aarch64::uint8x16_t,
-    m2: core::arch::aarch64::uint8x16_t,
-    m3: core::arch::aarch64::uint8x16_t,
-) -> u64 {
-    use core::arch::aarch64::*;
-    const WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-    // SAFETY: NEON is in the aarch64 baseline; the load reads the 16-byte constant.
-    unsafe {
-        let w = vld1q_u8(WEIGHTS.as_ptr());
-        let s0 = vpaddq_u8(vandq_u8(m0, w), vandq_u8(m1, w));
-        let s1 = vpaddq_u8(vandq_u8(m2, w), vandq_u8(m3, w));
-        let s = vpaddq_u8(s0, s1);
-        let s = vpaddq_u8(s, s);
-        vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s))
-    }
+    let both = classes(before, u8x64::from_array(*prev)) & classes(table, u8x64::from_array(*block));
+    (both & u8x64::splat(bits)).simd_ne(u8x64::splat(0)).to_bitmask()
 }
 
 /// `eq` over one block by SWAR: eight 8-byte words, each a zero-byte test and a multiply that

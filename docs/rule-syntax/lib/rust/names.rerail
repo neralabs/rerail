@@ -98,6 +98,10 @@ rs_pat_path(n) :- rs_walk(_, n), kind(n, "identifier"), text(n, "None").
 // Approximation: the item may be in any scope around the pattern; main also stops at a module boundary and at a
 // binding made later in the scope.
 rs_pat_path(n) :- rs_walk(_, n), kind(n, "identifier"), text(n, x), rs_path_item(s, x), within(n, s).
+// Walked from n's ancestors, then rs_path_item looked up by (s, x): from s, each item's scope would be read whole
+// (rr-walk-costs, RR301).
+.shape within bound n
+.shape rs_path_item bound s, x
 .decl rs_path_item(s: node, x: symbol)  // scope s holds an item that an identifier pattern of name x reads
 rs_path_item(s, x) :- rs_item(s, x, _, it, _), (kind(it, "const_item") ; kind(it, "static_item")).
 rs_path_item(s, x) :- rs_item(s, x, _, it, _), kind(it, "struct_item"), !rs_braced(it).

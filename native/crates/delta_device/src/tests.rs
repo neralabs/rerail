@@ -41,7 +41,7 @@ fn values_block(dir: &mut Directory, v: &[i64]) -> BlockId {
 }
 
 /// A values block's facts: `(position, value)`.
-fn values(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn values(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     samples::vals(b).iter().enumerate().map(|(i, &v)| vec![i as i64, v]).collect()
 }
 
@@ -52,31 +52,7 @@ fn square() -> &'static Signature {
     Box::leak(Box::new(Signature::new("square", Box::leak(slots.into_boxed_slice()), ParamsLayout::of::<NoParams>(), Box::leak(shape.into_boxed_slice()), Independence::Along("items"), values)))
 }
 
-/// `square`'s UKL version: `square_map_items`, the input's count; `square_map`, an item's square, read and written
-/// through the device table where the blocks lie. `power` 3 is a broken one, the cube.
-fn square_ukl(power: u32) -> &'static str {
-    let (n_at, vals_at) = (BODY_AT + 8, BODY_AT + 16);
-    let v = if power == 3 { "v * v * v" } else { "v * v" };
-    Box::leak(
-        format!(
-            r#"
-#include <ukl/delta/op.h>
-DELTA_COUNT(square_map_items) {{ return (uint32_t)U64(SLOT(0), {n_at}u); }}
-DELTA_LANES(square_map)
-{{
-    DELTA_ITEM(k);
-    Blk src = SLOT(0), o = SLOT(1);
-    uint64_t n = U64(src, {n_at}u);
-    U64(o, {BODY_AT}u) = 16u + 8u * n;
-    U64(o, {n_at}u) = n;
-    int64_t v = ((CLIF_BLOCK_SPACE const int64_t*)(src + {vals_at}u))[k];
-    ((CLIF_BLOCK_SPACE int64_t*)(o + {vals_at}u))[k] = {v};
-}}
-"#
-        )
-        .into_boxed_str(),
-    )
-}
+use rerail_delta_exec::ukl::square_ukl;
 
 const EVERY_BACKEND: Devices = Devices(Devices::CPU.0 | Devices::METAL.0 | Devices::CUDA.0 | Devices::HIP.0 | Devices::OPENCL.0);
 
@@ -163,12 +139,12 @@ fn a_kernel_follows_references_through_the_device_table() {
     let mut dir = Directory::default();
     let a = values_block(&mut dir, &(0..1000).map(|i| i * 3 + 1).collect::<Vec<_>>());
     let b = values_block(&mut dir, &(0..500).map(|i| -i).collect::<Vec<_>>());
+    let ops = rerail_delta_exec::op::Runner::new().unwrap();
     let c = dir.make(kind::FACTS, 64);
-    dir.refer(c, a, BODY_AT).unwrap();
-    dir.refer(c, b, BODY_AT).unwrap();
+    ops.refer(&mut dir, c, &[(a, BODY_AT), (b, BODY_AT)]).unwrap();
     dir.freeze(c).unwrap();
     let top = dir.make(kind::FACTS, 64);
-    dir.refer(top, c, BODY_AT).unwrap();
+    ops.refer(&mut dir, top, &[(c, BODY_AT)]).unwrap();
     let l = dir.read("device probe", &[top]).unwrap();
     let t = l.table();
     let dt = rerail_blocks::gens::device_table(&t, &l.pins(), &shared.device).unwrap();
@@ -289,6 +265,20 @@ fn every_ukl_version_checks_against_its_twin() {
     Runner::on(Box::new(gpu)).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// A repro of one operation's UKL version (`RERAIL_UKL_OP`, `order` by default) on the tests' device: each case at
+/// each tiling checked apart against its twin, every verdict printed, failing if any differs.
+#[test]
+fn one_ukl_version_checks_against_its_twin() {
+    device();
+    let gpu = Gpu::new().expect("the tests' device");
+    let op = std::env::var("RERAIL_UKL_OP").unwrap_or_else(|_| "order".into());
+    let got = rerail_delta_exec::ukl::check_alone(&gpu, &op);
+    for (case, t, r) in &got {
+        eprintln!("{op} case {case} at {t:?}: {}", r.as_ref().map_or_else(|e| e.chars().take(300).collect::<String>(), |_| "same".into()));
+    }
+    assert!(got.iter().all(|(_, _, r)| r.is_ok()), "{op}: a UKL run differs from its twin");
+}
+
 /// l0's cold boot run on the tests' device, and on runners that pick the device or the CPU for each launch by a seed:
 /// each one's K-form is the CPU run's, by meaning.
 #[test]
@@ -314,8 +304,9 @@ fn the_boot_run_on_the_device_or_mixed_is_the_cpus() {
 
 /// AD-003's residency (R4): the boot run on a device in a memory domain of its own (replicas forced, as on a discrete
 /// card) finds what the CPU finds. Every block a launch reaches is placed in the device's memory as the launch reaches
-/// it (`Directory::place`), no flush or launch end brings one back, and what moves to the host is only what a host use
-/// names (`Directory::moved`): fewer bytes than the blocks the device holds.
+/// it (`Directory::place`), no flush or launch end brings one back, and what moves to the host is what the host's
+/// uses name (`Directory::moves_by_use`): an operation placed on the host, a host read, a freeze's length word. Each
+/// use is listed with its moves: the host reads AD-003's B steps remove.
 #[test]
 fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     use rerail_delta_exec::boot::cold_k_form;
@@ -328,10 +319,136 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     let got = cold_k_form(&mut bench, &base("replicas")).unwrap_or_else(|e| panic!("{e}"));
     let ((placed, held), (moves, moved)) = (bench.dir.placings(), bench.dir.moved());
     eprintln!("replicas: {placed} placed ({held} bytes reserved); {moves} moves to the host, {moved} bytes");
+    let by = bench.dir.moves_by_use();
+    for (op, n, bytes) in &by {
+        eprintln!("  {op}: {n} moves, {bytes} bytes");
+    }
     assert!(got == want, "the K-form on replicas is the CPU's");
     assert!(placed > 0, "the device's launches placed their blocks in its memory");
     assert!(moves > 0, "the host's reads brought what they name");
     assert!(moved < held, "only what the host reads moves: {moved} bytes of {held}");
+    let (n, bytes) = by.iter().fold((0, 0), |(n, b), m| (n + m.1, b + m.2));
+    assert_eq!((n, bytes), (moves, moved), "every move is a host use's, named");
+    assert!(by.iter().all(|m| m.0 != "eviction"), "no budget, no eviction: {by:?}");
+    // What may move (measured 2026-12-01 on the M5's Metal, 62 moves, 7.5 MB of 250 MB
+    // placed, 7.3 MB of it the test's own `read`, 112 MB before AD-003's range reads): the answers, counts and control
+    // words the host reads as they leave a run, each a range read of the bytes it reads (a step's answer: its runs
+    // blocks' counters, AD-004); its lookups where the
+    // relations lie (the names in the atoms by ranges, a probe of a trace's open runs); and the test's own reading of
+    // the K-form (`Trace::read`). L1 reads none of its inputs on the host (`DeltaOp::READS_STATES`). Any other use
+    // bringing a block back fails here, by its name.
+    const MAY_MOVE: [&str; 11] = [
+        "a runs block's counters",
+        "the run's answer: its asks against its names",
+        "the blobs' names",
+        "a parts block's answer",
+        "k0_pass's docs",
+        "k0_pass",
+        "cache",
+        "atoms",
+        "a trace's open runs",
+        "read",
+        "a cache's key",
+    ];
+    let other: Vec<_> = by.iter().filter(|m| !MAY_MOVE.contains(&m.0)).collect();
+    assert!(other.is_empty(), "a host use brought a device's block back: {other:?}");
+    // A lookup, an answer, a count or a control word moves the bytes it reads (a range read), not the block's copy.
+    const RANGED: [&str; 7] = ["a runs block's counters", "atoms", "a parts block's answer", "k0_pass's docs", "k0_pass", "cache", "a cache's key"];
+    let ranged: u64 = by.iter().filter(|m| RANGED.contains(&m.0)).map(|m| m.2).sum();
+    assert!(ranged < 4096, "a host lookup or answer moved {ranged} bytes, more than the bytes it reads: {by:?}");
+    // Launches placed on the CPU or the device by a seed: each CPU launch brings what it reads or writes of what the
+    // device wrote (a read the bytes its block uses, a write all the copy holds), and the device's next launch sends
+    // what the CPU wrote.
+    for seed in 1..=2u64 {
+        let mut bench = Bench::on(Runner::mixed(Box::new(Gpu::discrete(1).expect("the tests' device")), seed).unwrap_or_else(|e| panic!("{e}")));
+        let got = cold_k_form(&mut bench, &base(&format!("mixed-{seed}"))).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let [cpu, dev] = bench.ops.mixed_launches().expect("a mixed runner");
+        eprintln!("replicas, mixed seed {seed}: {cpu} launches on the CPU, {dev} on the device; {:?} moves", bench.dir.moved());
+        assert!(cpu > 0 && dev > 0, "seed {seed}: launches on both");
+        assert!(got == want, "seed {seed}: a mixed run on replicas finds what the CPU finds");
+    }
+}
+
+/// AD-003's residency (R5) on the device: the boot run with every block made in the device's own memory, in the
+/// host's domain (`Gpu::in_device_memory`, `Directory::with_memory`: the managed path, as on NVIDIA's discrete cards
+/// on Linux) finds what the CPU finds, read in place by the host and the device, nothing moved by the directory.
+#[test]
+fn the_boot_run_in_the_devices_memory_is_the_cpus() {
+    use rerail_delta_exec::boot::cold_k_form;
+    use rerail_delta_exec::contract::Bench;
+    device();
+    let base = |name: &str| std::env::temp_dir().join(format!("rerail-boot-memory-{}-{name}", std::process::id()));
+    let want = cold_k_form(&mut Bench::new().unwrap(), &base("cpu")).unwrap_or_else(|e| panic!("{e}"));
+    let on = Runner::on(Box::new(Gpu::in_device_memory().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut bench = Bench::on(on);
+    let got = cold_k_form(&mut bench, &base("memory")).unwrap_or_else(|e| panic!("{e}"));
+    let made = bench.dir.made_in_memory();
+    eprintln!("device memory: {made} blocks made there; moves {:?}", bench.dir.moved());
+    assert!(got == want, "the K-form in the device's memory is the CPU's");
+    assert!(made > 0, "the blocks were made in the device's memory");
+    assert_eq!((bench.dir.moved(), bench.dir.placings().0), ((0, 0), 0), "one copy, read in place: nothing placed or moved");
+}
+
+/// AD-003's R5 measurement, on the tests' device: the boot run three ways (the host's memory read in place, every
+/// block in the device's own memory, replicas in a domain of the device's own), each after one warm run: each one's
+/// time, and what each moved. Each finds what the CPU finds.
+#[test]
+fn the_boot_run_three_ways_measured() {
+    use rerail_delta_exec::boot::cold_k_form;
+    use rerail_delta_exec::contract::Bench;
+    device();
+    let base = |name: &str| std::env::temp_dir().join(format!("rerail-boot-3way-{}-{name}", std::process::id()));
+    let want = cold_k_form(&mut Bench::new().unwrap(), &base("cpu")).unwrap_or_else(|e| panic!("{e}"));
+    type Way = (&'static str, fn() -> Option<Gpu>);
+    let ways: [Way; 3] = [("host memory", Gpu::host), ("device memory", Gpu::in_device_memory), ("replicas", || Gpu::discrete(1))];
+    for (name, gpu) in ways {
+        let mut best = std::time::Duration::MAX;
+        // Its blocks in the device's memory, its copies placed (and their bytes), its moves (and theirs).
+        type Counts = (u64, (u64, u64), (u64, u64));
+        let mut last: Option<Counts> = None;
+        for round in 0..2 {
+            let mut bench = Bench::on(Runner::on(Box::new(gpu().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")));
+            let began = std::time::Instant::now();
+            let got = cold_k_form(&mut bench, &base(&format!("{name}-{round}"))).unwrap_or_else(|e| panic!("{name}: {e}"));
+            best = best.min(began.elapsed());
+            assert!(got == want, "{name}: the K-form is the CPU's");
+            last = Some((bench.dir.made_in_memory(), bench.dir.placings(), bench.dir.moved()));
+        }
+        let (made, (placed, held), (moves, moved)) = last.unwrap();
+        eprintln!("{name}: {:.1} ms; {made} blocks in device memory; {placed} copies placed ({held} bytes); {moves} moves to the host ({moved} bytes)", best.as_secs_f64() * 1e3);
+    }
+}
+
+/// AD-003's residency (R3b) on the device: a result word a device's launch wrote in its own memory comes back alone,
+/// 8 bytes, as a run's result code would; the rest of the block stays the device's.
+#[test]
+fn a_result_word_a_device_wrote_comes_back_alone() {
+    device();
+    let gpu = Gpu::discrete(1).expect("the tests' device");
+    let sig = square();
+    let mut reg = Registry::default();
+    let op = reg.declare(sig).unwrap();
+    reg.register_reference(Version::twin(op, "twin", SQUARE, sig.shape)).unwrap();
+    let ukl = Version { imp: Impl::Ukl { source: square_ukl(2), entry: "square" }, devices: EVERY_BACKEND, status: Status::Default, ..Version::twin(op, "square ukl", SQUARE, sig.shape) };
+    let case = |dir: &mut Directory| square_case(&gpu, dir);
+    let checked = reg.check_on(&ukl, &gpu, &case, &[Tiling::WHOLE]).unwrap();
+    reg.register(ukl, checked).unwrap();
+    let mut dir = Directory::default();
+    let c = square_case(&gpu, &mut dir);
+    Runner::of(reg).run_on(&dir, sig, &gpu, &c.slots, &[], Tiling::WHOLE).unwrap();
+    let out = c.slots[1];
+    assert!(dir.block(out).unwrap().is_host_stale(), "the written block stays in the device's memory");
+    assert_eq!(dir.moved(), (0, 0), "nothing came back at the launch's end");
+    let n = dir.read_range("a result", out, BODY_AT + 8, 8).unwrap();
+    assert_eq!(n.bytes(), &1000u64.to_le_bytes(), "the count the kernel wrote");
+    drop(n);
+    assert_eq!(dir.moved(), (1, 8), "the result word alone");
+    let v = (999i64 * 7919 % 5000) - 2500;
+    let last = dir.read_range("a value", out, BODY_AT + 16 + 999 * 8, 8).unwrap();
+    assert_eq!(last.bytes(), &(v * v).to_le_bytes(), "the last square, where the kernel wrote it");
+    drop(last);
+    assert_eq!(dir.moved(), (2, 16));
+    assert!(dir.block(out).unwrap().is_host_stale(), "the rest of the block is still the device's alone");
 }
 
 /// AD-003's R6 on the device: the boot run on replicas within a budget far below what it places (the copies least
@@ -572,12 +689,10 @@ fn l9_as_it_runs_on_the_device_or_mixed() {
 fn the_cpu_programs_rust_is_the_checked_in_one() {
     use rerail_ukl_vec::rs::Target;
     let write = std::env::var_os("UKL_RS_WRITE").is_some();
-    // The operations' modules, and the tests' samples (`square_ukl`'s square and cube).
-    let mut sources = rerail_delta_exec::ukl::sources();
-    sources.extend([("square", square_ukl(2).to_string()), ("cube", square_ukl(3).to_string())]);
+    // The operations' modules and the tests' samples, as `ukl-sources` writes them (`ukl::cpu_programs`).
     for (target, module, group) in [(Target::Neon, "delta", 8), (Target::Avx2, "delta_avx2", 8), (Target::Avx512, "delta_avx512", 16)] {
         let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src")).join(module);
-        let programs: Vec<(String, String)> = sources.iter().map(|(m, source)| (m.to_string(), super::program_text(source, group))).collect();
+        let programs = rerail_delta_exec::ukl::cpu_programs(group);
         for (_, text) in &programs {
             assert_eq!(rerail_ukl_vec::delta_digest(text), rerail_ukl_rust::digest(text, &[]), "the digest the files name a program by is the one its device finds it by");
         }
@@ -609,5 +724,31 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
         assert!(stale.is_empty(), "{} is not the CPU programs' Rust (UKL_RS_WRITE=1 writes it): {stale:?}", dir.display());
         let extra: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| !files.iter().any(|(f, _)| f == n)).collect();
         assert!(extra.is_empty(), "{}: files no program has (UKL_RS_WRITE=1 removes them): {extra:?}", dir.display());
+    }
+}
+
+/// The delta join ladder (*Delta Join Ladder*) on the tests' device and on mixed runners: R0's, R6's, R8's, R10's,
+/// R11's and R12's programs (the closure's edits adding and removing: R9's removal by levels; R10's mutual and
+/// non-linear recursion; R11's recursion among strata; R12's inputs partitioned by document) and a case of each grid reached, every checker against the oracle (C9, C10:
+/// the UKL versions give the twins' rows, work and launches wherever each launch runs).
+#[test]
+fn the_ladder_holds_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{R0_PROGRAMS, R6_PROGRAM, R8_PROGRAM, R10_PROGRAMS, R11_PROGRAM, R12_PROGRAM, grid_case, program_case};
+    use rerail_delta_exec::sym::Atoms;
+    device();
+    // One bench a placement, every case on it: a runner on the device loads its kernels once.
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 5).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    for (name, mut bench) in benches {
+        let atoms = Atoms::new(&mut bench.dir);
+        for text in R0_PROGRAMS.into_iter().chain([R6_PROGRAM, R8_PROGRAM]).chain(R10_PROGRAMS).chain([R11_PROGRAM, R12_PROGRAM]) {
+            program_case(&mut bench, atoms, text, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        for rung in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+            grid_case(&mut bench, atoms, rung, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
     }
 }

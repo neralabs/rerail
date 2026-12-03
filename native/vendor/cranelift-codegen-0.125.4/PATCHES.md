@@ -43,7 +43,8 @@ Four crates change; each is crates.io's 0.125.4 with the branch's diff for it:
       after the loop. Each block's walk starts from its parent's loop stack: a sibling outside the loop had popped
       it, and LICM hoisted nothing;
     - the rewrites (`opts.rs`, `opts/arithmetic.isle`, `prelude_opt.isle`): `((a + b) + k) + d` is not rebalanced
-      to `(a + b) + (k + d)` when `k` is a constant, whose sum would be made in the loop. An add of a constant is
+      to `(a + b) + (k + d)` when `k` is a constant, whose sum would be made in the loop, nor when `d` is one (a
+      strided row's lanes at `x + k` for one `x`, one add each). An add of a constant is
       not rematerialized in a loop deeper than where it is;
     - AArch64's addresses (`isa/aarch64/lower.isle`, `machinst/lower.rs`, `prelude_lower.isle`): a sum with a
       constant offset is one register and an immediate, shared by the loads at offsets. A sum that several loads

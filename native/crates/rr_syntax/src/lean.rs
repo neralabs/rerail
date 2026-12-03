@@ -1,5 +1,6 @@
-//! A lean `.rerail` parser for the tape alone: the baseline the compiled grammar is measured against
-//! (docs/parser-generators/30-a-lean-rust-baseline.md). It is not on the product's path.
+//! A lean `.rerail` parser for the tape alone: the engine's parser of a rule file's tape (`TapeImage::encode_rr`,
+//! through `formats::rr_tape` and `tape_to`), and the baseline the compiled grammar is measured against
+//! (docs/parser-generators/30-a-lean-rust-baseline.md). `syntax::Parser` gives the statements and the syntax errors.
 //!
 //! It reads the grammar `syntax::Parser` reads and gives the same tape (`crate::tape`), node for
 //! node, written as a fast hand-written parser would be:
@@ -13,8 +14,9 @@
 //!   word bits; a comment, string or backtick literal by its micro-lexer, run from its start.
 //! - **No statements.** Only the tape is built: the engine's tape, format 16, written by
 //!   `rerail_tape_format::Writer` as the parse goes. Each node's key, size and tail are written in
-//!   the writer's window as it opens and closes, and each statement's nodes passed to format 16's ops
-//!   at its commit (decisions 0140, 0434, 0631). The window's widths are guessed from the source's
+//!   the writer's window as it opens and closes, and the statements' nodes passed to format 16's ops
+//!   at a commit, once the window holds `BATCH` nodes past the last: whole statements, final, as at a
+//!   statement's commit, but a run long enough for its passes (decisions 0140, 0434, 0631). The window's widths are guessed from the source's
 //!   length, and the file parsed again at the right ones where the guess was wrong. The open nodes and
 //!   their children are a stack.
 //! - **A wrap** (an operator found after its left operand: `a - b`, `x <= y`) puts its node
@@ -396,7 +398,9 @@ fn lex(src: &str) -> Lexed {
 }
 
 /// `lex`, the source hashed as it is read where `HASHED` (`SourceHash`): each window's bytes a kilobyte behind it, while
-/// they are in the cache, so the document's one hash is the parse's.
+/// they are in the cache, so the document's one hash is the parse's. A function of its own: inlined in the parse's,
+/// its token loop's values were kept on the stack, a load more in each token's chain.
+#[inline(never)]
 fn lex_with<const HASHED: bool>(src: &str, hash: &mut rerail_tape_format::f16::SourceHash) -> Lexed {
     let b = src.as_bytes();
     let n = b.len();
@@ -637,6 +641,14 @@ pub struct Sink16<'a> {
 }
 
 impl Sink16<'_> {
+    /// The sink given `source`'s digest (`sha256`), as a reader that took it gives it: the parse takes none (a test's
+    /// measure of the parse without its hash).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn given_digest(mut self, sha256: [u8; 32], source: &[u8]) -> Self {
+        self.target.sha256 = Some(rerail_tape_format::f16::SourceDigest::taken(sha256, source));
+        self
+    }
+
     /// A sink of tapes in `format`, with each block's presence where `blocks`.
     pub fn new(format: rerail_tape_format::Format, blocks: bool) -> Self {
         Self::placing(format, blocks, None)
@@ -644,7 +656,9 @@ impl Sink16<'_> {
 
     /// `new`, its tape written in a room of `rooms` where there is one (`None`: its own vector).
     pub fn placing(format: rerail_tape_format::Format, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>) -> Self {
-        let number = std::sync::Arc::new(crate::tape::number);
+        // One numbering for every document (`rerail_tape_format`'s thread numbers keep its numbers while it is the same).
+        static NUMBER: std::sync::LazyLock<std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>> = std::sync::LazyLock::new(|| std::sync::Arc::new(crate::tape::number));
+        let number = std::sync::Arc::clone(&NUMBER);
         Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z: format.z(), g17: format.g17(), named: None, blocks, number, rooms, sha256: None }, lay: None }
     }
 
@@ -747,13 +761,21 @@ fn tape_at<L: Layout, F: Finish>(src: &str, lexed: &Lexed, layout: L, digest: Op
     out.push(code(Kind::SourceFile as u16, 0, false), 0);
     let next_comment = comments.first().map_or(u32::MAX, |c| c.0);
     let mut p = Parser { b: src.as_bytes(), t: toks, n: *n, i: 0, no_named: false, out, open: vec![(0, 0)], deepest: 1, kids: Vec::with_capacity(64), comments, comment: 0, next_comment };
+    // The nodes a commit waits for. A statement's run (a few dozen nodes) paid each pass's setup again; 256, 1,024,
+    // 4,096 and a whole document measured 79.5, 78.7, 80.1 and 81.4 ms on the corpus (17p; 86.4 a statement).
+    const BATCH: usize = 1024;
+    let mut committed = p.out.len();
     while p.kind() != EOF {
         let save = p.mark();
         if p.statement().is_err() {
             p.recover(save);
         }
-        // The statement's nodes are final: their codes are written now.
-        p.out.commit();
+        // The statement's nodes are final: their codes are written once the window holds `BATCH` of them, and the
+        // rest by the finish.
+        if p.out.len() - committed >= BATCH {
+            p.out.commit();
+            committed = p.out.len();
+        }
     }
     // Comments after the last statement are the file's.
     p.comments_before(0, u32::MAX);
@@ -920,8 +942,11 @@ impl<L: Layout> Parser<'_, L> {
     #[inline(always)]
     fn field(&mut self, field: Field) {
         if let Some(last) = self.last() {
-            let (kind, _) = kind_field(self.out.key(last as usize));
-            self.out.set_key(last as usize, code(kind, field as u16, false));
+            // `code(kind, field, false)` of its kind (`kind_field`): an error's key as it is, another's its kind and
+            // `field`, its flags none.
+            self.out.update_key(last as usize, |k| {
+                if k >> 16 & u32::from(rerail_tape_format::CODE_ERROR) != 0 { code(ERROR, 0, false) } else { k & 0x3ff | (field as u32) << 10 }
+            });
         }
     }
 

@@ -838,10 +838,11 @@ pub mod tests {
     fn hex(s: &str) -> String {
         rerail_prof::code_rule_dsl::prof::lower_hex(s.as_bytes())
     }
+    /// The walk's summaries (decision 0706 E3), shared across two rules and their slots: run by the walk, as a rule whose
+    /// shape has no join class is (a class folds each distinct key of its chunk once, `AggSetup::folds`).
     #[test]
     fn native_join_shares_summaries_across_rules_and_independent_slots() {
-        // The walk's summaries (`Pool`): a join class folds its aggregates itself (`Part::Agg`).
-        super::super::with_join_classes(false, || {
+        with_join_classes(false, || {
             let db = connection();
             db.execute_batch("CREATE TEMP TABLE owners(g INTEGER); INSERT INTO owners VALUES(1),(2),(3);
                 CREATE TEMP TABLE events(id INTEGER,g INTEGER,v INTEGER); INSERT INTO events VALUES(0,1,7),(1,1,7),(2,1,3),(3,2,-2);").unwrap();
@@ -973,10 +974,11 @@ pub mod tests {
         assert_eq!(run(&store, &full), vec![2, 10, 7], "the dead row is in no group, and the cached group is stale");
     }
 
+    /// The walk's summaries (decision 0706 E3): a bag folded once for each key its many uses demand, run by the walk, as a
+    /// rule whose shape has no join class is (a class folds each distinct key of its chunk once, `AggSetup::folds`).
     #[test]
     fn repeated_native_consumers_fold_each_demanded_bag_once() {
-        // The walk's summaries (`Pool`): a join class folds its aggregates itself (`Part::Agg`).
-        super::super::with_join_classes(false, || {
+        with_join_classes(false, || {
             let db = connection();
             db.execute_batch("CREATE TEMP TABLE events AS WITH RECURSIVE groups(g) AS (VALUES(0) UNION ALL SELECT g+1 FROM groups WHERE g<999), vals(i,v) AS (VALUES(0,7),(1,7),(2,3)) SELECT g*3+i AS id,g,v FROM groups CROSS JOIN vals;
                 CREATE TEMP TABLE owners AS WITH RECURSIVE copies(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM copies WHERE i<19) SELECT g*20+i AS id,g FROM (SELECT DISTINCT g FROM events) CROSS JOIN copies;").unwrap();

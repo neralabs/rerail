@@ -1082,6 +1082,23 @@ impl ObservedShared {
         run_counts().folds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// What a chunk's or stratum's view observed (`made`), with the sums handed in and not folded yet, added to `into`:
+    /// what `fold` would leave in `made`, without folding them into a copy of its published sums, which a reader of
+    /// its `made` (a stratum composing its ancestors', `observed_with`) does not read. Folded first, every stratum's
+    /// view copied its ancestors' sums, each ancestor once a stratum reading it.
+    fn made_into(&self, into: &mut Option<Observed>) {
+        let Some(made) = self.made.as_ref() else { return };
+        let _folding = self.folding.lock();
+        let made = made.lock();
+        let pending = self.pending.lock();
+        let outside = self.outside.lock();
+        for o in std::iter::once(&*made).chain(pending.iter()).chain(std::iter::once(&*outside)) {
+            if !o.is_empty() {
+                into.get_or_insert_with(Observed::default).add(o.clone());
+            }
+        }
+    }
+
     /// `f` on the run's sums, as a thread observing outside a job does: folded and published at once.
     fn change(&self, f: impl FnOnce(&mut Observed)) {
         let _folding = self.folding.lock();
@@ -1268,12 +1285,7 @@ pub(in crate::code_rule_dsl) fn observed_made(chunk: &SharedObserved) -> Observe
 pub(in crate::code_rule_dsl) fn observed_with(at: &Arc<Observed>, layers: &[&SharedObserved]) -> Arc<Observed> {
     let mut observed: Option<Observed> = None;
     for l in layers {
-        l.fold(true);
-        let Some(made) = l.made.as_ref() else { continue };
-        let made = made.lock();
-        if !made.is_empty() {
-            observed.get_or_insert_with(Observed::default).add(made.clone());
-        }
+        l.made_into(&mut observed);
     }
     // A layer over `at`, read beneath it; past `LAYERS_MOST` deep, one layer of them all.
     let Some(mut own) = observed else { return Arc::clone(at) };

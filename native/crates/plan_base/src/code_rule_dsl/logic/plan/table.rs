@@ -217,7 +217,7 @@ impl<K: StatKey, T: Stat> Overlay<K, T> {
         if Arc::get_mut(&mut self.top).is_none() {
             let depth = self.top.depth + 1;
             if depth > FOLD_DEPTH {
-                // copy: derived: an overlay's layers folded into one, as a version folds (0241)
+                // An overlay's layers folded into one, as a version folds (0241)
                 let mut flat = Layer::empty();
                 for k in self.keys() {
                     let v = self.get(&k).expect("listed").clone();

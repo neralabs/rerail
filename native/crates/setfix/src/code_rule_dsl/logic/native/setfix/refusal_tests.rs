@@ -14,7 +14,7 @@ fn a_refused_seed_reads_the_relations_it_was_parsed_with() {
     let db = Connection::open(&path).unwrap();
     crate::code_rule_dsl::logic::native::register(&db).unwrap();
     hold_rows(&db, "r", vec![b'i'], rerail_blocks::vector![1, 2, 3], 3);
-    let parsed = on(&db).derived.lock().get("r").cloned().expect("r held");
+    let parsed = on(&db).derived.read().get("r").cloned().expect("r held");
     // A scan of `r`, then a probe of it by the scan's value.
     let r = format!("r:{}", hex("r"));
     let spec = JoinSpec::parse(&format!("pos {r} v0\npos {r} v0\nhead v0")).unwrap().encode();
@@ -50,7 +50,7 @@ fn a_refused_seeds_count_reads_its_inputs_index() {
     crate::code_rule_dsl::logic::native::register(&db).unwrap();
     hold_rows(&db, "t", vec![b'i', b'i'], rerail_blocks::vector![1, 10, 2, 20], 2);
     hold_rows(&db, "r", vec![b'i', b'i'], rerail_blocks::vector![1, 10, 1, 10, 2, 20, 2, 21], 4);
-    let r_rel = on(&db).derived.lock().get("r").cloned().expect("r held");
+    let r_rel = on(&db).derived.read().get("r").cloned().expect("r held");
     // Another join made `r`'s index by its columns in the other order first: a probe reads its key in that order.
     let first = r_rel.index(&[1, 0]);
     let (t, r) = (format!("r:{}", hex("t")), format!("r:{}", hex("r")));

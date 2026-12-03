@@ -386,6 +386,40 @@ fn the_rules_and_ws_rust_make_one_graph_by_symbol() {
     }
 }
 
+/// The program's `.references` setting reaches the rules' graph as it reaches W's Rust: a sibling link (a method
+/// decorated `legacy_sync` refers to its class's `_lazy` method) and constructor fields (`self._conn` is `__init__`'s
+/// `conn`, so `self._conn.commit()` is `Conn.commit`). The setting's relations are declared by a module of the library
+/// (`python/references-defs.rerail`), lowered with no setting: the run states them on its whole program
+/// (`constants::state_references`). Before, the rules made neither kind of edge (2,401 edges of W's alone on the data
+/// layer's `all`, and 69 dead-code findings of the rules' alone).
+#[test]
+fn the_references_setting_reaches_the_rules_graph_as_ws() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/a.py",
+            "def legacy_sync(f):\n    return f\n\n\nclass Conn:\n    def commit(self):\n        return 1\n\n\nclass Store:\n    def __init__(self, conn: Conn):\n        self._conn = conn\n\n    def save(self):\n        return self._conn.commit()\n\n    @legacy_sync\n    def fetch(self):\n        return 1\n\n    def fetch_lazy(self):\n        return 2\n",
+        ),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let head = concat!(
+        ".language python\n.scope include \"**/*.py\"\n",
+        ".references {\"siblingLinks\": [{\"decorator\": \"legacy_sync$\", \"name\": {\"replace\": \"$\", \"by\": \"_lazy\"}}], ",
+        "\"constructorFields\": {\"fieldToParameter\": {\"replace\": \"^_\", \"by\": \"\"}}}",
+    );
+    let outs = tempfile::tempdir().unwrap();
+    let (rules_edges, rules_open) = bare_graph(head, "python/references.rerail", dir.path(), &outs.path().join("rules"));
+    let (rust_edges, rust_open) = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("rust"));
+    assert!(rust_edges.iter().any(|(_, _, via)| via == "sibling"), "W's graph has no sibling edge to compare: {rust_edges:?}");
+    assert_eq!(rules_edges, rust_edges);
+    assert_eq!(rules_open, rust_open);
+}
+
 /// The reference graph made by the rules (`python/references.rerail`) against the same graph from W's Rust
 /// (`python/references_w.rerail`: `calls::summarize` per file, `Graph::link_references` once), on the corpus at
 /// `RERAIL_REFERENCE_CORPUS` under `internal_dead_code`'s policy scope: the two graphs are equal by symbol, and each run's CPU is

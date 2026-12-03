@@ -82,6 +82,18 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
             }
             continue;
         }
+        // A keyed read of a derived input (the order planner's record, `serving::note`): its probes and the rows they
+        // found, by the key's columns, whatever form served it.
+        if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
+            && !keys.is_empty()
+            && needs(j, i).is_none()
+        {
+            let (rel, _) = j.src_in(rel, ix);
+            if rel.view.is_none() && !rel.base && let Some(name) = rel.name.get() {
+                let cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                super::serving::note(name, rel.k, &cols, tests, out, rel.len() as u64);
+            }
+        }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a
         // probe makes, an index in the input's block, a kept chain): its probes, the rows its input held, and this
         // plan as a reader. The search prices the probe by it (`orders_of`); a membership test's is E2's.
@@ -220,7 +232,17 @@ pub(super) fn items(reads: &BTreeSet<String>, held: impl Fn(&str) -> Option<Arc<
             eprintln!("RERAIL_INDEX_TRACE level wants {a:?} {u:?} held {held:?} pays {:?}", held.map(|(n, _, _)| access::pays(&a.kind, n as u64, *u)));
         }
     }
-    let wanted: Vec<(Access, Use)> = o.0.lock().unwrap().iter().filter(|(a, _)| reads.contains(&a.rel)).map(|(a, u)| (a.clone(), *u)).collect();
+    // Each read relation's range of the run's accesses (ordered by relation, its least kind the empty order), in
+    // the map's order: every access of the run walked under the lock, the level's strata's scans (`observe`)
+    // waited on it (the 50-file data layer, 316 samples blocked).
+    let wanted: Vec<(Access, Use)> = {
+        let all = o.0.lock().unwrap();
+        reads
+            .iter()
+            .flat_map(|rel| all.range(Access { rel: rel.clone(), kind: Kind::Order(Vec::new()) }..).take_while(move |(a, _)| a.rel == *rel))
+            .map(|(a, u)| (a.clone(), *u))
+            .collect()
+    };
     let mut out = Vec::new();
     for (a, u) in wanted {
         // A view's value index (E4), on the source the view is bound to.

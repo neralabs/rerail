@@ -179,7 +179,7 @@ impl<T: Pod> Vector<T> {
         if self.len > 0 {
             self.check(0, self.len, false);
             // SAFETY: the old region holds `len` written `T`s; the new one is this vector's alone.
-            // copy: growth: an array that outgrew its region, moved once, as a vector's growth moves it
+            // An array that outgrew its region, moved once, as a vector's growth moves it
             unsafe { std::ptr::copy_nonoverlapping(self.ptr, ptr, self.len) };
         }
         if let Some(old) = self.mem.as_mut() {
@@ -201,7 +201,7 @@ impl<T: Pod> Vector<T> {
         if self.len > 0 {
             self.check(0, self.len, false);
             // SAFETY: as `reserve`'s.
-            // copy: growth: an array that outgrew its region, moved once, as a vector's growth moves it
+            // An array that outgrew its region, moved once, as a vector's growth moves it
             unsafe { std::ptr::copy_nonoverlapping(self.ptr, ptr, self.len) };
         }
         if let Some(old) = self.mem.as_mut() {
@@ -235,7 +235,7 @@ impl<T: Pod> Vector<T> {
         Some(unsafe { self.ptr.add(self.len).read() })
     }
 
-    // copy: derived: an array's values written once where they are computed
+    // An array's values written once where they are computed
     pub fn extend_from_slice(&mut self, src: &[T])
     where
         T: Copy,
@@ -243,7 +243,7 @@ impl<T: Pod> Vector<T> {
         self.reserve(src.len());
         self.check(self.len, src.len(), true);
         // SAFETY: room for `src` past `len`, this vector's alone, apart from `src`.
-        // copy: derived: the values `extend_from_slice` writes
+        // The values `extend_from_slice` writes
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.add(self.len), src.len()) };
         self.len += src.len();
     }
@@ -483,7 +483,7 @@ impl<T: Pod + Copy> Clone for Vector<T> {
             return Vector { queued: region.queued_ptr(), mem: Some(region), room: self.room.clone(), ptr: self.ptr, len: self.len, cap: 0, _t: PhantomData };
         }
         let mut v = Vector { room: self.room.clone(), ..Vector::new() };
-        // copy: derived: an array written again for a holder of its own (`Clone`), as a `Vec`'s clone is
+        // An array written again for a holder of its own (`Clone`), as a `Vec`'s clone is
         v.extend_from_slice(self);
         v
     }
@@ -753,7 +753,7 @@ impl<T: Pod + Copy + Send> rayon::iter::FromParallelIterator<T> for Vector<T> {
             });
         let mut out = Vector::with_capacity(runs.iter().map(|r| r.len()).sum());
         for r in &runs {
-            // copy: derived: each thread's run of a parallel collect, written once in order (as rayon's `Vec`'s)
+            // Each thread's run of a parallel collect, written once in order (as rayon's `Vec`'s)
             out.extend_from_slice(r);
         }
         out

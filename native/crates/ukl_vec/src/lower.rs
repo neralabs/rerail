@@ -28,6 +28,12 @@ pub struct Func {
     pub cold: bool,
     /// Its parameters' names (a kernel's, for its launch).
     pub names: Vec<String>,
+    /// Each parameter whose pointer is to `const` (a kernel's read-only buffer): its definition's, for the Rust that
+    /// types its kernels' parameters (`rs`).
+    pub ro: Vec<bool>,
+    /// The file its body is written in (a macro's, the file of its use): what tells the UglyKL library's functions
+    /// (`ukl/`), the engine's reads and a kernel's own apart.
+    pub file: String,
 }
 
 /// The program lowered: its kernel tape, and what its launches read (each function's signature, each structure's
@@ -46,9 +52,16 @@ pub struct Program {
     pub globals: HashMap<String, (Ty, u32)>,
     /// Where `data`'s bytes are in the tape's words, and how many: found once, not at each launch.
     data_at: (usize, usize),
+    /// Each function the libraries have, the same body (`library`): found once, on first asking.
+    library: std::sync::OnceLock<Vec<Option<crate::lib_rs::Entry>>>,
 }
 
 impl Program {
+    /// Each function the libraries' Rust has, the same body (`lib_rs::matches`): what a kernel's Rust calls.
+    pub fn library(&self) -> &[Option<crate::lib_rs::Entry>] {
+        self.library.get_or_init(|| crate::lib_rs::matches(self))
+    }
+
     /// The program's constant memory (its `Data` node's bytes), read in place.
     pub fn data(&self) -> &[u8] {
         let (at, n) = self.data_at;
@@ -164,7 +177,7 @@ pub fn lower(source: &crate::Source, tape: &rerail_c_lean::Tape) -> R<Program> {
         let at = v.ws(d, 1, 0).as_ptr() as usize - tape.words.as_ptr() as usize;
         (at / 4, n)
     };
-    Ok(Program { tape, funcs: l.funcs, structs: l.structs, stacks, sites: l.sites, typedefs: l.typedefs, tags: l.tags, globals, data_at })
+    Ok(Program { tape, funcs: l.funcs, structs: l.structs, stacks, sites: l.sites, typedefs: l.typedefs, tags: l.tags, globals, data_at, library: std::sync::OnceLock::new() })
 }
 
 /// Each function's stack, its frame and its deepest callee's: no kernel recurses (a kernel's vector tape inlines
@@ -515,6 +528,23 @@ impl L<'_> {
         Ok(out)
     }
 
+    /// Each of a function declarator's parameters (as `params` gives them): whether it points to `const` (`const T *p`,
+    /// whose qualifier is the declaration's; `T *const p`'s is the pointer's own).
+    fn params_ro(&self, f: usize) -> Vec<bool> {
+        let Some(list) = self.c.child(f, "parameters") else { return Vec::new() };
+        let mut out = Vec::new();
+        for p in self.named(list) {
+            let void = self.c.child(p, "declarator").is_none() && self.c.child(p, "type").is_some_and(|t| self.c.text(t) == "void");
+            if void {
+                continue;
+            }
+            let pointer = self.c.child(p, "declarator").is_some_and(|d| matches!(self.c.kind(d), "pointer_declarator" | "abstract_pointer_declarator"));
+            let konst = self.c.children(p).into_iter().any(|c| self.c.kind(c) == "type_qualifier" && self.c.text(c) == "const");
+            out.push(pointer && konst);
+        }
+        out
+    }
+
     // The file's scope.
 
     fn top(&mut self, d: usize) -> R<()> {
@@ -584,7 +614,7 @@ impl L<'_> {
             f.names = params.into_iter().map(|p| p.0).collect();
             return id;
         }
-        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect() });
+        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect(), ro: Vec::new(), file: String::new() });
         let id = (self.funcs.len() - 1) as u32;
         self.fnames.entry(name.to_string()).or_default().push(id);
         id
@@ -713,6 +743,16 @@ impl L<'_> {
             "true" => Ok((I32, 1)),
             "false" => Ok((I32, 0)),
             "identifier" if self.lookup(self.c.text(e)).is_none() && self.enums.contains_key(self.c.text(e)) => Ok((I32, self.enums[self.c.text(e)])),
+            // A variable of static storage, an integer: const (`global`), its value its bytes in constant memory (a
+            // specialization constant on this path, `UKL_CONSTANT_U32`'s, as the label passes' `tape_format`).
+            "identifier" if self.lookup(self.c.text(e)).is_some_and(|v| v.ty.is_int() && matches!(v.place, Place::Global(_))) => {
+                let v = self.lookup(self.c.text(e)).expect("a variable").clone();
+                let Place::Global(at) = v.place else { unreachable!("a global") };
+                let n = self.size(&v.ty) as usize;
+                let mut b = [0u8; 8];
+                b[..n].copy_from_slice(&self.data[at as usize..at as usize + n]);
+                Ok((v.ty, u64::from_le_bytes(b)))
+            }
             "parenthesized_expression" => {
                 let x = self.inner(e)?;
                 self.constant_typed(x)
@@ -849,8 +889,11 @@ impl L<'_> {
         let params = self.params(f)?;
         let kernel = self.has_attr(d, "ukl_kernel");
         let id = self.declare(&name, ret.clone(), params.clone(), kernel);
+        self.funcs[id as usize].ro = self.params_ro(f);
         self.funcs[id as usize].called |= self.has_attr(d, "noinline");
         self.funcs[id as usize].cold |= self.has_attr(d, "cold");
+        let place = self.src.place(self.c.start(d) as u32);
+        self.funcs[id as usize].file = place.split(':').next().unwrap_or("").to_string();
         let body = self.c.child(d, "body").map_or_else(|| self.err(d, "a function with no body"), Ok)?;
         // [id, frame bytes, threadgroup bytes, return type, parameters, (offset, type) a parameter]
         let mut words = vec![id, 0, 0, self.m(&ret).0, params.len() as u32];
@@ -945,6 +988,20 @@ impl L<'_> {
                 // condition the hint's argument.
                 let c = self.c.child(s, "condition").expect("a condition");
                 let (hint, c) = self.hinted(c)?;
+                // A constant condition (a specialization constant's test, as a format's): only the branch it takes. Its
+                // other, lowered as the lanes' branch, ran its loops masked and kept its variables across the phases'
+                // barriers (the label passes' parents: 182 instructions a node for a format 17 read no batch of 16 makes).
+                if let Ok((t, v)) = self.constant_typed(c) {
+                    if crate::ops::truth(self.m(&t), v) != 0 {
+                        self.stmt(self.c.child(s, "consequence").expect("a consequence"))?;
+                    } else if let Some(e) = self.c.child(s, "alternative") {
+                        let x = self.inner(e)?;
+                        self.stmt(x)?;
+                    } else {
+                        self.b.leaf(Kind::Empty, &[]);
+                    }
+                    return Ok(());
+                }
                 let n = self.b.open(Kind::If, &[site, hint]);
                 self.cond(c)?;
                 self.stmt(self.c.child(s, "consequence").expect("a consequence"))?;
@@ -1127,7 +1184,9 @@ impl L<'_> {
     /// one expression.
     fn init(&mut self, i: usize, ty: &Ty, var: (u32, u32, u32), inner: u32) -> R<()> {
         if self.c.kind(i) != "initializer_list" {
-            return self.assign_to(|l| l.b.leaf(Kind::Local, &[var.0, var.1, inner, var.2]), ty, i);
+            // The whole variable's value (not an element of a list's, after its `Zero`): its declaration's.
+            let declares = inner == 0 && self.size(ty) as u32 == var.1;
+            return self.assign_to(|l| l.b.leaf(Kind::Local, &[var.0, var.1, inner, var.2]), ty, i, declares);
         }
         // `{...}`: zero, then each element, as a comma's operands.
         let elements: Vec<(Ty, u32)> = match ty {
@@ -1152,15 +1211,16 @@ impl L<'_> {
         Ok(())
     }
 
-    /// An assignment of `value` to a `ty` at the address `place` writes.
-    fn assign_to(&mut self, place: impl FnOnce(&mut Self) -> usize, ty: &Ty, value: usize) -> R<()> {
+    /// An assignment of `value` to a `ty` at the address `place` writes; `declares` where it is a variable's
+    /// declaration's value.
+    fn assign_to(&mut self, place: impl FnOnce(&mut Self) -> usize, ty: &Ty, value: usize, declares: bool) -> R<()> {
         if ty.m(&self.structs).is_agg() {
             let n = self.b.open(Kind::Copy, &[self.size(ty) as u32]);
             place(self);
             self.rv(value)?;
             self.b.close(n);
         } else {
-            let n = self.b.open(Kind::Store, &[self.m(ty).0]);
+            let n = self.b.open(Kind::Store, &[self.m(ty).0, u32::from(declares)]);
             place(self);
             self.rv_as(value, ty)?;
             self.b.close(n);
@@ -1709,7 +1769,7 @@ impl L<'_> {
                 self.rv(r)?;
                 self.b.close(n);
             } else {
-                let n = self.b.open(Kind::Store, &[self.m(t).0]);
+                let n = self.b.open(Kind::Store, &[self.m(t).0, 0]);
                 self.lv(l)?;
                 self.rv_as(r, t)?;
                 self.b.close(n);
@@ -1735,7 +1795,7 @@ impl L<'_> {
             && self.pure(l)
             && let Some((a, b)) = self.product(r, t)?
         {
-            let n = self.b.open(Kind::Store, &[m.0]);
+            let n = self.b.open(Kind::Store, &[m.0, 0]);
             self.lv(l)?;
             self.fma(e, t, (a, o == Op::Sub), b, (l, false))?;
             self.b.close(n);

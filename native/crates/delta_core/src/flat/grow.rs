@@ -151,7 +151,7 @@ impl<T: Pod + Copy> Grow<T> {
         if len > 0 {
             // SAFETY: the old room's first `len` items, written, into room no claim overlaps (new, or the spare it
             // gave up, which nothing else holds).
-            // copy: growth: the vector outgrew its room, moved once.
+            // The vector outgrew its room, moved once.
             unsafe { core::ptr::copy_nonoverlapping(self.base(), to, len) };
         }
         let (old_at, old_bytes) = (addr(&self.head.at), cap * size_of::<T>());

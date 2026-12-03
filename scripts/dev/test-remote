@@ -169,7 +169,7 @@ def stopped_guests(need):
     machine, so a Windows host and its Linux side (`shares`) count once, the one that fits."""
     out, seen = [], set()
     for h in farm.hosts():
-        if not h.get("enabled", True) or not h.get("tests", True) or h.get("by_name") or not need.fits(h):
+        if not h.get("enabled", True) or not h.get("tests", True) or h.get("by_name") or farm.is_lease_host(h) or not need.fits(h):
             continue
         base = farm.shared_base(h)
         if base.get("guest") and base["name"] not in seen and farm.health(h).get("guest") == "stopped":
@@ -216,6 +216,13 @@ def choose(named, need, roots):
             return None, None, None, f"{named} is not in the farm's configuration"
         if need.why_not(host):
             return None, None, None, f"{named} does not fit: {need.why_not(host)}"
+        # A lease host (farm 71) runs one checkout's work for hours: this one's lease, taken if free,
+        # or a refusal naming who holds it until when (nothing waits for a lease).
+        why, said_lease = farm.lease_for(host, CHECKOUT)
+        if why:
+            return None, None, None, why
+        if said_lease:
+            say(said_lease)
         h = farm.health(host, fresh=True)
         if not h.get("ok") and h.get("guest") in ("stopped", "starting", "unknown") and guest.request_start(host):
             base = guest.spec(host)[0]
@@ -223,9 +230,9 @@ def choose(named, need, roots):
             if farm.host_os(host) == "windows" and base["name"] != named:
                 what = f"{base['name']}, its WSL (which runs its Windows jobs)"
             if guest.is_cloud(base["guest"]):
-                b = guest.budget()
+                b = guest.budget(base['guest'])
                 what += (f", a cloud VM at US${base['guest'].get('cost_per_hour', '?')}/h (today US${b['day']} of US${b['day_limit']};"
-                         f" it stops when idle {base['guest'].get('idle_minutes', guest.IDLE_MINUTES)} min, and by {guest.cloud_limits()['max_hours']} h)")
+                         f" it stops when idle {base['guest'].get('idle_minutes', guest.IDLE_MINUTES)} min, and by {guest.cloud_limits(base['guest'])['max_hours']} h)")
             say(f"{named}: starting {what} (guest.py; up to {guest.START_SECONDS // 60} min)")
             h = wait_for_guest(host)
         if not h.get("ok"):

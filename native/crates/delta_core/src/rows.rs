@@ -656,7 +656,7 @@ impl Rows {
                     }
                 } else {
                     // SAFETY: as above, 8-byte values.
-                    // copy: memory hierarchy: a chunk of a column read into the caller's buffer, as the reads above do.
+                    // A chunk of a column read into the caller's buffer, as the reads above do.
                     o.copy_from_slice(unsafe { core::slice::from_raw_parts((p as *const i64).add(place), len) });
                 }
             }
@@ -719,7 +719,7 @@ impl Rows {
                     }
                 }
             } else {
-                // copy: not block data: into a computation's scratch, a freeze's or a packer's (`read_col`'s callers), never a reader's.
+                // Into a computation's scratch, a freeze's or a packer's (`read_col`'s callers), never a reader's.
                 o.copy_from_slice(unsafe { core::slice::from_raw_parts(p as *const i64, len) });
             }
             k += 1;
@@ -740,7 +740,7 @@ impl Rows {
                     *d = x as u32;
                 }
             } else {
-                // copy: derived: the values the caller computed, written once into the column's chunk.
+                // The values the caller computed, written once into the column's chunk.
                 unsafe { core::slice::from_raw_parts_mut(p as *mut i64, len) }.copy_from_slice(v);
             }
             k += 1;
@@ -771,7 +771,7 @@ impl Rows {
                 }
             } else {
                 // SAFETY: as above, 8-byte values.
-                // copy: derived: the values the caller computed, written once into the column's chunk.
+                // The values the caller computed, written once into the column's chunk.
                 unsafe { core::slice::from_raw_parts_mut((p as *mut i64).add(place), len) }.copy_from_slice(v);
             }
             done += len;

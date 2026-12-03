@@ -30,12 +30,30 @@ pub struct Ref {
 
 crate::pod_struct!(Ref { id, at });
 
-/// The reference table of a block, read in place: what it refers to, each a block id and an offset in it. A block
-/// without one refers to nothing.
-pub fn refs(bytes: &[u8]) -> &[Ref] {
+/// The reference table of a block, read in place: what it refers to, each a block id and an offset in it. None for a
+/// block whose writer wrote no table (a block's references are its writer's, AD-003 A4: nothing is read from zeros).
+pub fn refs(bytes: &[u8]) -> Option<&[Ref]> {
     if bytes.len() < BODY_AT || word::<u32>(bytes, REFS_AT) != REFS_MAGIC {
-        return &[];
+        return None;
     }
     let n = word::<u32>(bytes, REFS_AT + 4) as usize;
-    words::<Ref>(bytes, REFS_AT + 8, n.min(MAX_REFS))
+    assert!(n <= MAX_REFS, "a reference table of at most MAX_REFS references: {n}");
+    Some(words::<Ref>(bytes, REFS_AT + 8, n))
+}
+
+/// A block's reference table written by the operation that fills it, first, in its header phase (AD-003 A4; every
+/// version of it alike: the twin's Rust, the UKL's `delta_refer`): its mark, then each reference `pairs` holds (a
+/// block id, then the offset in it, native order) whose id is not `NONE`, in order. Its count of references.
+pub fn write_refs(bytes: &mut [u8], pairs: &[u8]) -> usize {
+    crate::pod::set_word::<u32>(bytes, REFS_AT, REFS_MAGIC);
+    let mut n = 0;
+    for p in pairs.as_chunks::<{ size_of::<Ref>() }>().0 {
+        let r = Ref { id: word::<u32>(p, 0), at: word::<u32>(p, 4) };
+        if r.id != crate::runs::NONE && n < MAX_REFS {
+            crate::pod::set_word(bytes, REFS_AT + 8 + size_of::<Ref>() * n, r);
+            n += 1;
+        }
+    }
+    crate::pod::set_word::<u32>(bytes, REFS_AT + 4, n as u32);
+    n
 }

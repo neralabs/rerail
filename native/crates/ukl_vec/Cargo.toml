@@ -10,12 +10,16 @@ description = "UKL on the CPU as vector code between sync points (decision 0567)
 test-hooks = ["rerail-ukl/test-hooks", "rerail-c-lean/test-hooks", "rerail-tape-format/test-hooks"]
 
 [dependencies]
+# `std::simd`'s interface on stable: the vector runner's lane masks (`run::tomask`).
+rerail-simd = { path = "../simd" }
 # The kernel's source: UKL preprocessed as OpenCL C (its shim and library, carried).
 rerail-ukl = { path = "../ukl" }
 # Its C tape (tree-sitter-c's).
 rerail-c-lean = { path = "../c_lean" }
 # The tapes the passes read and write.
 rerail-tape-format = { path = "../tape_format" }
+# The tape's view (`TapeView`): where the libraries' source reads its format (`lib_rs::source`).
+rerail-reads = { path = "../reads" }
 # The code tape compiled (`jit`, decision 0567 step 3), as the engine's other JIT modules are (`rerail-clif`).
 cranelift-codegen = "=0.125.4"
 cranelift-frontend = "=0.125.4"
@@ -30,3 +34,8 @@ rerail-ukl-vec = { path = ".", features = ["test-hooks"] }
 rerail-clif = { path = "../clif", default-features = false, features = ["test-hooks"] }
 # The engine's kernels as Rust: the digest of the source a kernel there was written from (`digest`).
 rerail-ukl-rust = { path = "../ukl_rust" }
+
+# The explorer's data shows the JIT's machine code (`cl::compile_listed`, a test hook).
+[[example]]
+name = "explorer"
+required-features = ["test-hooks"]

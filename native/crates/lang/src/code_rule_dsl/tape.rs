@@ -1278,7 +1278,6 @@ impl TapeImage {
         if own.placed() || !placed::reads_tapes() {
             return Ok(own.clone());
         }
-        // copy (0353 step 4a): a tape in no room where a device reads tapes (a writer refused its room, a tape read
         // from bytes in hand) written into one. It goes when every writer and load writes into its room.
         const INTO_ROOM: rerail_prof::copies::Site = rerail_prof::copies::Site::new(17, "4a", "a tape in no room written into one (place_stored)");
         let len = self.stored_len();
@@ -1297,7 +1296,6 @@ impl TapeImage {
     fn emit_into(&self, out: &mut [u8]) -> std::io::Result<()> {
         let mut at = 0;
         self.emit(&mut |b| {
-            // copy (0353 step 4a): `place_stored`'s, a tape in no room written into one.
             out[at..at + b.len()].copy_from_slice(b);
             at += b.len();
         })

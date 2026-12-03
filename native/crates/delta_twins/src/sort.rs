@@ -37,7 +37,7 @@ pub fn sort_chunks(items: &mut [u32], tile: Tile, cmp: impl Fn(u32, u32) -> Orde
         while width < m {
             let whole = Tile { lo: 0, hi: m.div_ceil(width).div_ceil(2) as u32 };
             merge_pairs(chunk, &mut buf[..m], whole, width, &cmp);
-            // copy: not block data: the merge's buffer, its runs moved back.
+            // The merge's buffer, its runs moved back.
             chunk.copy_from_slice(&buf[..m]);
             width *= 2;
         }
@@ -64,8 +64,8 @@ pub fn merge_pairs(src: &[u32], dst: &mut [u32], tile: Tile, width: usize, cmp: 
             }
             o += 1;
         }
-        dst[o..o + (mid - i)].copy_from_slice(&src[i..mid]); // copy: not block data (a run's rest, into the merge's buffer)
+        dst[o..o + (mid - i)].copy_from_slice(&src[i..mid]);
         o += mid - i;
-        dst[o..o + (hi - j)].copy_from_slice(&src[j..hi]); // copy: not block data (the other run's rest)
+        dst[o..o + (hi - j)].copy_from_slice(&src[j..hi]);
     }
 }

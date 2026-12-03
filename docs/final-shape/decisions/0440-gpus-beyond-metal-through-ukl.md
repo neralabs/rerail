@@ -2,8 +2,12 @@
 
 Numbered 0400 where it was written (renumbered at the merge of Native-and-GPU-strata, whose 0400 is the small root's).
 
-Status: partly built (audited 2026-11-23). Left: step 10 block directory/coherency across domains, 11 partitioned
-memory on discrete GPU, 12 multi-GPU/host; ROCm/HIP and WebGPU backends. Draft (2026-11-18); the four questions of §9
+Status: partly built (2026-12-02). Steps 1 to 9 built. Steps 10 and 11 built as AD-003 (a block lives where its
+writer runs): the delta executor's directory keeps each block's copy in a device's domain, brought to the version a
+launch reads and moved back only for what the host reads, within the domain's budget; on NVIDIA's discrete cards on
+Linux a block is the card's managed memory (`region::DeviceMemory`), read in place by both. The HIP backend is built
+(2026-11-22, on a Radeon 680M; kernels shipped per target, decision 0645); Apple's OpenCL is not supported (decision
+0752). Not started: step 12 (several GPUs and hosts) and the WebGPU backend (§3.4). Draft (2026-11-18); the four questions of §9
 answered by the user the same day (recorded there, and folded into §3.3, §5, §7 and §8). The user asked for Rerail to
 run on any GPU, starting with CUDA, "without rewriting all of the kernels over and over again", by way of MLDB's UKL
 (the Ugly Kernel Language). It covers the platform layer, the kernel language, subroutines, the C preprocessor, a

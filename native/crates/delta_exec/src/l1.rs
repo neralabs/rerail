@@ -26,16 +26,15 @@
 //! Its Rust beyond `k0_pass` and `drop_parts` is the wiring of these ports.
 
 use crate::cache::Sizes;
-use crate::contract::{Asks, At, CacheW, Cx, DeltaOp, In, Out, Port, PortGlobal, PortIn, PortOut, PortSet, Ports, Work, outs};
+use crate::contract::{Asks, At, CacheBody, CacheW, Cx, DeltaOp, In, Out, Port, PortGlobal, PortIn, PortOut, PortSet, Ports, Work, outs};
 use crate::dir::{BlockId, Directory};
-use crate::drop::{Parts, drop_parts};
+use crate::drop::{Parts, drop_parts_wide};
 use crate::semi::{self, Side};
 use crate::trace::open_runs;
-use rerail_blocks::layer::Runs;
 use crate::files::{BlobId, DocIds};
 use crate::k0::{DocsIn, DocsOf, RowCols, k0_pass, room_launch, room_read};
 use crate::kform::{self, RELATIONS};
-use rerail_blocks::bistate::{Bistate, Read};
+use rerail_blocks::bistate::Bistate;
 use rerail_blocks::layer::{ColType, Shape};
 use rerail_blocks::relation::View;
 
@@ -89,6 +88,8 @@ pub const TAPE_PATH: usize = 1;
 pub const TAPE_SOURCE: usize = 3;
 pub const TAPE_TAPE: usize = 7;
 pub const TAPE_SYMS: usize = 11;
+// The cross-file wave reads the document set's path and symbols blob where this row holds them.
+const _: () = assert!(TAPE_PATH == rerail_delta_twins::wave::DOC_PATH_COL && TAPE_SYMS == rerail_delta_twins::wave::DOC_SYMS_COL);
 
 /// Document `d`'s row in the tape port: at `path` (its symbol), in `grammar`, its blobs `doc` and its symbols blob.
 pub fn tape_row(d: i64, path: i64, grammar: i64, doc: &DocIds, syms: &BlobId) -> [i64; 15] {
@@ -102,8 +103,42 @@ pub fn row_blobs(row: &[i64]) -> (DocIds, BlobId) {
     (DocIds { source: b(TAPE_SOURCE), tape: b(TAPE_TAPE) }, b(TAPE_SYMS))
 }
 
-/// L1: `k0_pass` over its tape port's changed documents, its operations the runner's (`Cx::ops`).
-pub struct L1;
+/// What a file-grain operator reads its documents with (B§4's strategy, L1's): one pass over the documents read, their
+/// rows (+1) into its outputs' δ runs, once the gone documents' kept rows are retracted (`drop_parts`). L1's is
+/// `k0_pass`; a program's single-file wave (`wave::single_file`) is another.
+pub trait Reader {
+    /// Its cache: L1's keeps each document's sizes (`Sizes`, its pass's), read for its runs' room; `()` keeps none,
+    /// its runs' room the documents' nodes and the kept rows.
+    type Cache: CacheBody;
+    /// Whether its pass keeps its documents' sizes in its cache.
+    const SIZES: bool;
+    /// The name of the operator it makes (`FileGrain`), in the work ledger.
+    const OP: &'static str;
+    /// Its one pass over documents `docs` into the runs `runs` (+1), the modules `gone` letting go of their sizes.
+    fn pass(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, gone: &Parts, runs: &[BlockId; RELATIONS.len()], cache: Option<BlockId>) -> Result<(), String>;
+}
+
+/// L1's reader: `k0_pass`, which keeps each document's sizes.
+pub struct K0;
+
+impl Reader for K0 {
+    type Cache = Sizes;
+    const SIZES: bool = true;
+    const OP: &'static str = "L1";
+
+    fn pass(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, gone: &Parts, runs: &[BlockId; RELATIONS.len()], cache: Option<BlockId>) -> Result<(), String> {
+        k0_pass(cx.ops, cx.dir, atoms, docs, gone, 1, runs, cache).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// A file-grain operator over L1's ports: its tape port's changed documents read by its reader, its operations the
+/// runner's (`Cx::ops`).
+pub struct FileGrain<R>(pub R);
+
+/// L1: `k0_pass` over its tape port's changed documents.
+pub type L1 = FileGrain<K0>;
+pub const L1: L1 = FileGrain(K0);
 
 /// The want rows' key column (`contract::want_shape`: `(port, key)`, partitioned by key): L1's is a document.
 const WANT_KEY: usize = 1;
@@ -122,8 +157,11 @@ pub const TAPE_ARITY: usize = 15;
 struct Selected {
     rows: BlockId,
     parts: BlockId,
-    /// Its parts' room: a bound on the partitions it retracts, the host's.
+    /// Its parts' room: a bound on the partitions it retracts, the host's; 0 where it did not launch (nothing wrote
+    /// its parts, AD-003 B5).
     parts_cap: usize,
+    /// Its rows' bound, the host's: the documents it may read (its runs block's room is at least this).
+    rows_cap: usize,
 }
 
 impl Selected {
@@ -134,44 +172,46 @@ impl Selected {
 
     /// Its parts, as the selection sealed them, read once its launch is done; refused where its rows outgrew their
     /// room (their bound is wrong).
-    fn sealed(&self, dir: &Directory) -> Result<Parts, String> {
-        let r = Runs::new(dir.read("L1's selection", &[self.rows])?.block(0)).needed();
-        if r > 0 {
-            return Err(format!("L1's selection outgrew its room by {r} rows: its bound is wrong"));
-        }
-        Parts::sealed(dir, self.parts)
+    fn sealed(&self) -> Parts {
+        // Its parts as the selection sealed them, read by the next operation as they lie (AD-003 B1): at most its room.
+        // Rows past their room are `docs_of`'s to refuse (it reads them).
+        Parts::bounded(self.parts, self.parts_cap)
     }
 }
 
-impl L1 {
-    /// `k0_pass` over documents `docs`, one launch, into the outputs' runs (+1), their sizes kept in `cache` where the
+impl<R: Reader> FileGrain<R> {
+    /// The reader's pass over documents `docs`, into the outputs' runs (+1), their sizes kept in `cache` where the
     /// modules `gone` let go of theirs.
     #[allow(clippy::too_many_arguments)]
-    fn pass(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, gone: Option<&Parts>, out: &Out<L1Ports>, cache: Option<BlockId>, work: &mut Work) -> Result<(), String> {
+    fn pass(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, gone: &Parts, out: &Out<L1Ports>, cache: Option<BlockId>, work: &mut Work) -> Result<(), String> {
         let runs: [BlockId; RELATIONS.len()] = core::array::from_fn(|k| out.block(L1Ports::relation(k)));
         work.rows_read += docs.n as u64;
-        work.rows_written += k0_pass(cx.ops, cx.dir, atoms, docs, gone, 1, &runs, cache).map_err(|e| e.to_string())?;
-        Ok(())
+        // The rows it placed are counted by its outputs' commits (AD-003 B1).
+        self.0.pass(cx, atoms, docs, gone, &runs, cache)
     }
 }
 
-impl DeltaOp for L1 {
+impl<R: Reader> DeltaOp for FileGrain<R> {
     type Ports = L1Ports;
-    type Cache = Sizes;
+    type Cache = R::Cache;
+    // Its work is operations: its inputs stay where they lie, and the host's record of their layers sizes it.
+    const READS_STATES: bool = false;
+    const NAME: Option<&'static str> = Some(R::OP);
 
-    fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, want: Option<&Bistate<View<'_>>>, cache: &mut CacheW<Sizes>, out: &mut Out<L1Ports>, asks: &mut Asks<L1Ports>) -> Result<Work, String> {
+    fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, _no_states: Option<&Bistate<View<'_>>>, cache: &mut CacheW<R::Cache>, out: &mut Out<L1Ports>, asks: &mut Asks<L1Ports>) -> Result<Work, String> {
         let work = Work::default();
         // L1's grain is the document: a wanted relation of a document is all of that document's relations
         // (over-demand at its grain, which D1 allows).
-        if ins.is_identity() && want.is_none_or(Bistate::is_identity) {
+        if ins.is_identity() && ins.want_changed().is_none_or(|c| c == 0) {
             return Ok(work);
         }
         let atoms = ins.global(L1Ports::ATOMS).block;
-        let sel = self.select(cx, ins, want, asks)?;
+        let sel = self.select(cx, ins, asks)?;
         // The documents read: the selection's added rows, joined with the blobs' rows by `docs_of`, at most its room
-        // (its maker's note, `open_runs`): nothing read before the launches that read them are queued (AD-002).
-        let cap = cx.dir.noted(sel.rows);
-        let docs = match DocsIn::launch(cx.ops, cx.dir, sel.rows, cap, DOC_COLS, cx.blobs.head()) {
+        // (the host's bound): nothing read before the launches that read them are queued (AD-002).
+        let cap = sel.rows_cap;
+        let named = cx.blobs.blocks(cx.dir);
+        let docs = match DocsIn::launch(cx.ops, cx.dir, sel.rows, cap, DOC_COLS, cx.blobs.head(), &named) {
             Ok(d) => d,
             Err(e) => {
                 sel.release(cx.dir);
@@ -187,7 +227,7 @@ impl DeltaOp for L1 {
         // Every document of the tape port: its state's rows, from ∅ (`change_rows`, cold), read whole.
         let atoms = ins.global(L1Ports::ATOMS).block;
         let a = Side { before: None, after: ins.head(L1Ports::TAPE), arity: TAPE_ARITY, col: 0 };
-        let n = Read::end(ins.port(L1Ports::TAPE)).get() as usize;
+        let n = ins.bound(L1Ports::TAPE);
         let rows = open_runs(cx.dir, &tape_shape().encode()?, n);
         let none = match Parts::open(cx.dir, 0) {
             Ok(p) => p,
@@ -196,29 +236,42 @@ impl DeltaOp for L1 {
                 return Err(e);
             }
         };
-        let docs = semi::select(cx.ops, cx.dir, &a, None, semi::How::RETRACTED, rows, none).and_then(|()| DocsIn::of_rows(cx.ops, cx.dir, rows, n, DOC_COLS, cx.blobs.head()));
+        // Its parts are the documents gone k0 is given: none retracted from ∅ (the host's own count, nothing read),
+        // sealed by the selection's launch, which every document k0 reads needs.
+        let named = cx.blobs.blocks(cx.dir);
+        let docs = semi::select(cx.ops, cx.dir, &a, None, semi::How::RETRACTED, rows, none).and_then(|_| DocsIn::of_rows(cx.ops, cx.dir, rows, n, DOC_COLS, cx.blobs.head(), &named));
         cx.dir.release(rows);
-        cx.dir.release(none);
-        let docs = docs?;
+        let docs = match docs {
+            Ok(d) => d,
+            Err(e) => {
+                cx.dir.release(none);
+                return Err(e);
+            }
+        };
         let mut work = Work::default();
-        let ran = self.pass(cx, atoms, &docs, None, out, None, &mut work);
+        let ran = self.pass(cx, atoms, &docs, &Parts::bounded(none, 0), out, None, &mut work);
+        cx.dir.release(none);
         docs.release(cx.dir);
         ran
     }
 }
 
-impl L1 {
+impl<R: Reader> FileGrain<R> {
     /// The run's selection (`Selected`): one launch.
-    fn select(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, want: Option<&Bistate<View<'_>>>, asks: &Asks<L1Ports>) -> Result<Selected, String> {
-        let tape = ins.port(L1Ports::TAPE);
+    fn select(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, asks: &Asks<L1Ports>) -> Result<Selected, String> {
         let (before, after) = ins.heads(L1Ports::TAPE);
         let a = Side { before, after, arity: TAPE_ARITY, col: 0 };
-        let (gone, added) = tape.counts();
-        let (want_gone, moved) = want.map_or((0, false), |w| (w.counts().0, !w.is_identity()));
-        let rows_cap = if moved { Read::end(tape.after()).get() as usize } else { gone + added };
-        let b = match (want, ins.want_heads()) {
-            (Some(w), Some((before, after))) => Some((Side { before, after, arity: Read::arity(w.after()), col: WANT_KEY }, asks.block(L1Ports::TAPE)?)),
-            _ => None,
+        // The rooms, from the host's record of the layers between the heads (bounds: a row gone and added again
+        // counts twice), nothing read.
+        let changed = ins.changed(L1Ports::TAPE);
+        let want_changed = ins.want_changed().unwrap_or(0);
+        let rows_cap = if want_changed > 0 { ins.bound(L1Ports::TAPE) } else { changed };
+        // The rows gone, which the parts name: none from the empty state (a cold port, a first want).
+        let gone = if before.is_some() { changed } else { 0 };
+        let want_gone = if matches!(ins.want_heads(), Some((Some(_), _))) { want_changed } else { 0 };
+        let b = match ins.want_heads() {
+            Some((before, after)) => Some((Side { before, after, arity: crate::contract::want_shape().columns.len(), col: WANT_KEY }, asks.block(L1Ports::TAPE)?)),
+            None => None,
         };
         let rows = open_runs(cx.dir, &tape_shape().encode()?, rows_cap);
         let parts = match Parts::open(cx.dir, gone + want_gone) {
@@ -231,7 +284,7 @@ impl L1 {
         // Read after the launches that read it are queued (`Selected::sealed`, AD-002).
         let ran = semi::select(cx.ops, cx.dir, &a, b.as_ref().map(|(s, k)| (s, *k)), semi::How::RETRACTED, rows, parts);
         match ran {
-            Ok(()) => Ok(Selected { rows, parts, parts_cap: gone + want_gone }),
+            Ok(launched) => Ok(Selected { rows, parts, parts_cap: if launched { gone + want_gone } else { 0 }, rows_cap }),
             Err(e) => {
                 cx.dir.release(rows);
                 cx.dir.release(parts);
@@ -244,19 +297,22 @@ impl L1 {
     /// runs need from the cache's sizes, then `drop_parts` over each kept output and one `k0_pass`. What `docs_of`,
     /// the selection, `cache_open` and `room_of` wrote is read at one host point, all four queued first (AD-002).
     #[allow(clippy::too_many_arguments)]
-    fn retract_and_read(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: DocsOf, sel: &Selected, cache: &mut CacheW<Sizes>, out: &mut Out<L1Ports>, mut work: Work) -> Result<Work, String> {
-        if cx.dir.noted(sel.rows) == 0 && sel.parts_cap == 0 {
+    fn retract_and_read(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: DocsOf, sel: &Selected, cache: &mut CacheW<R::Cache>, out: &mut Out<L1Ports>, mut work: Work) -> Result<Work, String> {
+        if sel.rows_cap == 0 && sel.parts_cap == 0 {
             // Only its demand moved (or a document no one wants): nothing to read or retract.
             docs.release(cx.dir);
             return Ok(work);
         }
         // The cache opened for the run, and the room its retractions need (`room_of`, over the parts the selection
-        // may name), queued behind `docs_of`.
+        // may name), queued behind `docs_of`: a reader that keeps no sizes opens none.
         let bounded = Parts::bounded(sel.parts, sel.parts_cap);
         let queued = (|| {
+            if !R::SIZES {
+                return Ok((None, None));
+            }
             let cache_id = cache.write(cx)?;
             let room = if bounded.is_empty() { None } else { Some(room_launch(cx.ops, cx.dir, cache_id, &bounded, docs.docs)?) };
-            Ok::<_, String>((cache_id, room))
+            Ok::<_, String>((Some(cache_id), room))
         })();
         let (cache_id, room) = match queued {
             Ok(q) => q,
@@ -265,8 +321,8 @@ impl L1 {
                 return Err(e);
             }
         };
-        // The host point: the documents, the selection's parts, whether the cache held the run's before, the rooms.
-        let docs = match docs.finish(cx.dir) {
+        // The the selection's parts, whether the cache held the run's before, the rooms.
+        let docs = match docs.finish(cx.ops, cx.dir) {
             Ok(d) => d,
             Err(e) => {
                 if let Some(r) = room {
@@ -276,9 +332,19 @@ impl L1 {
             }
         };
         let ran = (|| {
-            let parts = sel.sealed(cx.dir)?;
+            // The partitions it lists, by its count word (its room is the host's bound on them).
+            let parts = sel.sealed();
+            let parts = if parts.is_empty() {
+                parts
+            } else {
+                let [n] = cx.dir.words("a parts block's answer", parts.id(), rerail_delta_twins::drop::N_AT)?;
+                Parts::bounded(parts.id(), n as usize)
+            };
             let room = room.map(|r| room_read(cx.dir, r)).transpose()?;
-            let sized = cache_held(cx.dir, cache_id)?;
+            let sized = match cache_id {
+                Some(c) => cache_held(cx.dir, c)?,
+                None => false,
+            };
             Ok::<_, String>((parts, room, sized))
         })();
         let (parts, room, sized) = match ran {
@@ -297,7 +363,7 @@ impl L1 {
     /// over each kept output, then one `k0_pass`. In an open batch the rows they push are counted by a check of the
     /// runs once they are done (AD-002), into the late work.
     #[allow(clippy::too_many_arguments)]
-    fn read_docs(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, parts: &Parts, room: Option<[u64; RELATIONS.len()]>, sized: bool, cache: BlockId, out: &mut Out<L1Ports>, work: &mut Work) -> Result<(), String> {
+    fn read_docs(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, parts: &Parts, room: Option<[u64; RELATIONS.len()]>, sized: bool, cache: Option<BlockId>, out: &mut Out<L1Ports>, work: &mut Work) -> Result<(), String> {
         if docs.is_empty() && parts.is_empty() {
             return Ok(());
         }
@@ -308,52 +374,26 @@ impl L1 {
             (false, Some(r)) => r,
             _ => [docs.nodes; RELATIONS.len()],
         };
+        // A kept relation's rows bound its retractions: the host's record of its trace (AD-003 B1), no read.
         for (k, n) in need.into_iter().enumerate() {
-            let kept = match out.kept(L1Ports::relation(k)) {
-                Some(h) if !sized && !parts.is_empty() => {
-                    let l = cx.dir.read("a kept relation's rows", &[h])?;
-                    let table = l.table();
-                    let v = View::chain(&table, Some(h.0), RELATIONS[k].1)?;
-                    Read::end(&v).get() as usize
-                }
-                _ => 0,
-            };
+            let kept = if out.kept(L1Ports::relation(k)).is_some() && !sized && !parts.is_empty() { out.kept_rows(L1Ports::relation(k)) } else { 0 };
             out.room(cx.dir, L1Ports::relation(k), n as usize + kept)?;
         }
         work.rows_read += parts.len() as u64;
-        // Each runs block's rows before the run's pushes (a block no launch has written yet: read with no wait).
-        let runs: Vec<BlockId> = outs::<L1Ports>().map(|k| out.block(k)).collect(); // copy: not block data (the runs blocks' ids)
-        let mut before = Vec::with_capacity(runs.len()); // copy: not block data (each runs block's rows so far)
-        for &r in &runs {
-            before.push(Runs::new(cx.dir.read("L1's runs", &[r])?.block(0)).head.claimed);
-        }
-        let counted = work.rows_written;
-        for k in outs::<L1Ports>() {
-            if let Some(kept) = out.kept(k) {
-                work.rows_written += drop_parts(cx.ops, cx.dir, kept, parts, -1, out.block(k))?;
-            }
-        }
-        self.pass(cx, atoms, docs, Some(parts), out, Some(cache), work)?;
-        if cx.dir.puts_checks_off() {
-            let synced = work.rows_written - counted;
-            let held: Vec<_> = runs.iter().filter_map(|&r| cx.dir.block(r)).collect(); // copy: not block data (handles held)
-            cx.dir.check_after(Box::new(move |dir: &Directory| {
-                let _held = held;
-                let mut pushed = 0u64;
-                for (&r, &b) in runs.iter().zip(&before) {
-                    pushed += u64::from(Runs::new(dir.read("L1's runs", &[r])?.block(0)).head.claimed - b);
-                }
-                dir.add_late(0, pushed.saturating_sub(synced));
-                Ok(())
-            }))?;
-        }
+        // The pairs its launches push are their own count (AD-003 B1): nothing counted on the host; an outgrown runs
+        // block is the commit's to answer.
+        // One launch over every kept output (each its own instance).
+        let each: Vec<(BlockId, BlockId)> = outs::<L1Ports>().filter_map(|k| out.kept(k).map(|kept| (kept, out.block(k)))).collect();
+        drop_parts_wide(cx.ops, cx.dir, &each, parts, -1)?;
+        self.pass(cx, atoms, docs, parts, out, cache, work)?;
         Ok(())
     }
 }
 
 /// Whether L1's cache held the run's before when `cache_open` opened it (its `held` word), read where it lies.
 fn cache_held(dir: &Directory, cache: BlockId) -> Result<bool, String> {
-    Ok(rerail_delta_twins::cache::held(dir.read("cache", &[cache])?.block(0)))
+    let [held] = dir.words("cache", cache, rerail_delta_twins::cache::HELD_AT)?;
+    Ok(held != 0)
 }
 
 #[cfg(test)]

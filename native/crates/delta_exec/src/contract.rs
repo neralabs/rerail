@@ -28,7 +28,7 @@
 //! (`Out`) and committed by `consolidate`. One harness (`harness`) checks every law of any `DeltaOp` over a chain of
 //! edits.
 
-use crate::cache::OpCache;
+use crate::cache::{CacheKey, OpCache};
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::cache::cache_facts;
 use std::marker::PhantomData;
@@ -37,8 +37,8 @@ use crate::files::BlobRows;
 use crate::op::{Runner, Tiling};
 use crate::trace::{RollUp, Trace};
 use rerail_blocks::bistate::{Bistate, ColumnIndex, Read};
-use rerail_blocks::layer::{ColType, Runs, RunsW, Shape};
-use rerail_blocks::region::{BlockPin, pin_block};
+use rerail_blocks::layer::{ColType, Runs, RunsW, Shape, ShapeW};
+use rerail_blocks::region::BlockPin;
 use rerail_blocks::relation::View;
 use rerail_delta_twins::cache as cache_twin;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -198,24 +198,46 @@ pub struct Cx<'c> {
 }
 
 /// A bistate per input port of `P`, read where its layers lie, with the heads it is between (a frozen layer's block
-/// id), and each global between two states.
+/// id), and each global between two states. An operator whose work is all operations (`DeltaOp::READS_STATES`
+/// false) is given no bistate: its inputs are not brought to the host, and it sizes its work by `changed`.
 pub struct In<'t, P> {
     ports: Vec<Bistate<View<'t>>>,
     heads: Vec<(Option<BlockId>, Option<BlockId>)>,
+    /// Each port's bound on its rows after (`Trace::bound`: the host's own record, AD-003 B1).
+    bounds: Vec<usize>,
+    /// Each port's bound on its rows gone and added between its heads, and the want's (`None`: no want):
+    /// `Trace::changed_between`, the host's own record.
+    changed: Vec<usize>,
+    want_changed: Option<usize>,
     globals: Vec<GlobalIn>,
     want: WantIn,
     of: PhantomData<fn() -> P>,
 }
 
 impl<'t, P> In<'t, P> {
+    /// Input port `p`'s bound on its rows after: the host's record of its trace (AD-003 B1), no read.
+    pub fn bound(&self, p: PortIn<P>) -> usize {
+        self.bounds[p.0]
+    }
+
     /// The heads the want's bistate is between (`None`: every output wanted).
     pub fn want_heads(&self) -> WantIn {
         self.want
     }
 
-    /// Input port `p`'s bistate.
+    /// Input port `p`'s bound on its rows gone and added between its heads: the host's record, no read.
+    pub fn changed(&self, p: PortIn<P>) -> usize {
+        self.changed[p.0]
+    }
+
+    /// The want's bound on its rows gone and added (`None`: no want, every output wanted): the host's record.
+    pub fn want_changed(&self) -> Option<usize> {
+        self.want_changed
+    }
+
+    /// Input port `p`'s bistate (an operator that reads states on the host, `DeltaOp::READS_STATES`).
     pub fn port(&self, p: PortIn<P>) -> &Bistate<View<'t>> {
-        &self.ports[p.0]
+        self.ports.get(p.0).expect("a port's bistate: its operator reads states (DeltaOp::READS_STATES)")
     }
 
     /// The heads input port `p`'s bistate is between.
@@ -228,9 +250,11 @@ impl<'t, P> In<'t, P> {
         self.globals[g.0]
     }
 
-    /// Whether every input is the identity, by the layers' counts and the globals' (L4's check).
+    /// Whether every input is the identity, by the layers' counts and the globals' (L4's check): the bistates'
+    /// when they were read, else the host's record of the layers between the heads.
     pub fn is_identity(&self) -> bool {
-        self.ports.iter().all(|b| b.is_identity()) && self.globals.iter().all(GlobalIn::is_identity)
+        let ports = if self.ports.len() == self.changed.len() { self.ports.iter().all(|b| b.is_identity()) } else { self.changed.iter().all(|&c| c == 0) };
+        ports && self.globals.iter().all(GlobalIn::is_identity)
     }
 }
 
@@ -238,11 +262,18 @@ impl<'t, P> In<'t, P> {
 pub struct At<'t, P> {
     ports: Vec<View<'t>>,
     heads: Vec<Option<BlockId>>,
+    /// Each port's bound on its rows (`Trace::bound`, AD-003 B1).
+    bounds: Vec<usize>,
     globals: Vec<Global>,
     of: PhantomData<fn() -> P>,
 }
 
 impl<'t, P> At<'t, P> {
+    /// Input port `p`'s bound on its rows: the host's record of its trace (AD-003 B1), no read.
+    pub fn bound(&self, p: PortIn<P>) -> usize {
+        self.bounds[p.0]
+    }
+
     /// Input port `p`'s state.
     pub fn port(&self, p: PortIn<P>) -> &View<'t> {
         &self.ports[p.0]
@@ -264,7 +295,11 @@ impl<'t, P> At<'t, P> {
 /// result is its output trace's before"), read where it lies.
 pub struct Out<P> {
     runs: Vec<BlockId>,
+    /// Each port's rows' shape: its trace's.
+    shapes: Vec<ShapeW>,
     kept: Vec<Option<BlockId>>,
+    /// Each port's bound on its kept rows (`Trace::bound`, AD-003 B1).
+    kept_rows: Vec<usize>,
     of: PhantomData<fn() -> P>,
 }
 
@@ -294,12 +329,12 @@ impl<P> Asks<P> {
         self.runs.get(port.0).copied().flatten().ok_or_else(|| format!("input port {} is not asked of (PortSet::ASKED)", port.0))
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     /// A writer of its asks of input port `port`, pinned to write while it lives: refused for a port its port set
     /// does not ask of.
     pub fn writer(&self, dir: &Directory, port: PortIn<P>) -> Result<Writer, String> {
         let r = self.runs.get(port.0).copied().flatten().ok_or_else(|| format!("input port {} is not asked of (PortSet::ASKED)", port.0))?;
-        let b = dir.block(r).ok_or("an ask's runs, held by nothing")?;
-        Ok(Writer { pin: pin_block(&b, "an operator's asks", true)? })
+        Ok(Writer { pin: dir.runs_pin(r, &asks_shape().encode()?, "an operator's asks")? })
     }
 }
 
@@ -316,6 +351,13 @@ pub fn want_shape() -> Shape {
 pub trait WantRows {
     fn each(&self, f: &mut dyn FnMut(usize, i64));
     fn holds(&self, port: usize, key: i64) -> bool;
+}
+
+/// A plan block of `rows` as the run's want (AD-003 A5): `(port, key)` rows, each +1.
+pub fn want_plan(ops: &Runner, dir: &mut Directory, rows: &dyn WantRows) -> Result<crate::plan::Plan, String> {
+    let mut given = Vec::new();
+    rows.each(&mut |p, k| given.push((vec![p as i64, k], 1)));
+    crate::plan::Plan::write(ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Want, shape: want_shape().encode()?, rows: &given }])
 }
 
 /// Every one of `ports` output ports wanted at `key` (a run's productions: every relation of one document).
@@ -374,38 +416,42 @@ impl<P> Out<P> {
         self.kept[port.0]
     }
 
+    /// Port `port`'s bound on its kept rows: the host's record of its trace (AD-003 B1), no read.
+    pub fn kept_rows(&self, port: PortOut<P>) -> usize {
+        self.kept_rows[port.0]
+    }
+
     /// Port `port`'s runs with room for `cap` rows: opened again at that room when it has less and nothing is pushed
     /// yet. An operator that knows the room its run needs (its cache's) asks for it before its first write, and the
     /// run does not outgrow its runs and run again.
     pub fn room(&mut self, dir: &mut Directory, port: PortOut<P>, cap: usize) -> Result<(), String> {
         let (port, r) = (port.0, self.runs[port.0]);
-        let h = {
-            let l = dir.read("room", &[r])?;
-            Runs::new(l.block(0)).head
-        };
-        if h.cap as usize >= cap {
-            return Ok(());
-        }
-        if h.claimed != 0 {
+        // Nothing has begun it (AD-003 A4), and its room is the host's own note of it: nothing is read.
+        if dir.begun(r) {
             return Err(format!("port {port}'s room asked after a write"));
         }
-        self.runs[port] = crate::trace::open_runs(dir, &h.shape, cap);
+        if dir.noted(r) >= cap {
+            return Ok(());
+        }
+        self.runs[port] = crate::trace::open_runs(dir, &self.shapes[port], cap);
         dir.release(r);
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     /// A writer of port `port`, pinned to write while it lives.
     pub fn writer(&self, dir: &Directory, port: PortOut<P>) -> Result<Writer, String> {
-        let b = dir.block(self.runs[port.0]).ok_or("an output's runs, held by nothing")?;
-        Ok(Writer { pin: pin_block(&b, "an operator's output", true)? })
+        Ok(Writer { pin: dir.runs_pin(self.runs[port.0], &self.shapes[port.0], "an operator's output")? })
     }
 }
 
-/// One output port's writer: pushes `(row, ±1)` into its runs block.
+#[cfg(any(test, feature = "test-hooks"))]
+/// One output port's writer: pushes `(row, ±1)` into its runs block (tests' operators', AD-003 B5).
 pub struct Writer {
     pin: BlockPin,
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 impl Writer {
     /// Pushes `row` with `diff`: false past the block's room (counted; the driver runs the operator again at the
     /// size it needed).
@@ -418,19 +464,20 @@ impl Writer {
 /// header marked open before the run's first write.
 pub struct CacheW<C> {
     cache: OpCache,
-    from: u64,
+    from: CacheKey,
     begun: bool,
     of: PhantomData<fn() -> C>,
 }
 
 impl<C: CacheBody> CacheW<C> {
     /// The cache `cache` for a run from state `from`.
-    pub(crate) fn new(cache: OpCache, from: u64) -> CacheW<C> {
+    pub(crate) fn new(cache: OpCache, from: CacheKey) -> CacheW<C> {
         CacheW { cache, from, begun: false, of: PhantomData }
     }
 
     /// `f` of its body, read where it lies, when it holds the run's before (or this run has begun writing it):
-    /// `None` when it reads as ∅.
+    /// `None` when it reads as ∅ (a test operator's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn body<R>(&self, cx: &Cx<'_>, f: impl FnOnce(C::Read<'_>) -> R) -> Result<Option<R>, String> {
         let Some(c) = self.read(cx)? else { return Ok(None) };
         let l = cx.dir.read("an operator's cache", &[c])?;
@@ -438,12 +485,13 @@ impl<C: CacheBody> CacheW<C> {
     }
 
     /// The cache block to read, when it holds the run's before (or this run has begun writing it): `None` when it
-    /// reads as ∅, open or naming another state.
+    /// reads as ∅, open or naming another state (a test operator's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn read(&self, cx: &Cx<'_>) -> Result<Option<BlockId>, String> {
         if self.begun {
             return Ok(Some(self.cache.0));
         }
-        let holds = cache_twin::holds(cx.dir.read("cache", &[self.cache.0])?.block(0), self.from);
+        let holds = cache_twin::holds(cx.dir.read("cache", &[self.cache.0])?.block(0), self.from.digest(cx.dir)?);
         Ok(holds.then_some(self.cache.0))
     }
 
@@ -451,7 +499,7 @@ impl<C: CacheBody> CacheW<C> {
     /// not hold the run's before.
     pub fn write(&mut self, cx: &mut Cx<'_>) -> Result<BlockId, String> {
         if !self.begun {
-            self.cache.begin(cx.ops, cx.dir, self.from)?;
+            self.cache.begin(cx.ops, cx.dir, &self.from)?;
             self.begun = true;
         }
         Ok(self.cache.0)
@@ -469,6 +517,15 @@ pub trait DeltaOp {
     type Ports: PortSet;
     /// What its cache keeps (P§12's `type Cache`).
     type Cache: CacheBody;
+
+    /// Whether its delta reads its ports' and its want's states on the host (a test's operator, the contract's oracle).
+    /// An operator whose work is all operations (L1) reads none: its inputs stay where they lie, and its delta is
+    /// given no bistates (`want` `None`; `In::changed` and `In::want_changed` size its work).
+    const READS_STATES: bool = true;
+
+    /// Its name in the work ledger (`Directory::account`): its type's, unless it is a generic's instance (L1, a
+    /// `FileGrain` of its reader), which names itself.
+    const NAME: Option<&'static str> = None;
 
     /// L1: equal to `run` on both sides, diffed. P1: its work follows the deltas. `want` is the demand on its outputs
     /// (`None`: all of them); `asks` its demand on its inputs.
@@ -505,17 +562,16 @@ fn ports_of<O: DeltaOp>() -> Result<Ports, String> {
 /// An input port's trace and the heads of the run's two states.
 pub type InPort<'a> = (&'a Trace, Option<BlockId>, Option<BlockId>);
 
-/// The digest a cache names: its operator's inputs' states, by content, port by port, then each global's count (an
-/// append-only block's content to its count is fixed).
-fn inputs_digest(dir: &Directory, ports: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<u64, String> {
+/// The state a cache names: its operator's inputs' states, by content, port by port (their heads' state digest words,
+/// read where they lie, `CacheKey::digest`), then its want's (a cache made under one want reads as ∅
+/// under another); and each global's count, the host's own part (an append-only block's content to its count is
+/// fixed).
+fn inputs_key(ports: &[Option<BlockId>], globals: &[Global], want: Option<Option<BlockId>>) -> CacheKey {
     let mut d = 0u64;
-    for (i, (t, h)) in ports.iter().enumerate() {
-        d = rerail_blocks::layer::mix(d ^ t.digest(dir, *h)?.wrapping_add(i as u64));
-    }
     for (i, g) in globals.iter().enumerate() {
         d = rerail_blocks::layer::mix(d ^ g.count.wrapping_add((ports.len() + i) as u64));
     }
-    Ok(d)
+    CacheKey { state: d, heads: ports.iter().copied().chain(want).collect() }
 }
 
 /// The room a port's runs block is first opened with; a run past it runs again at the size it needed.
@@ -531,8 +587,15 @@ pub struct Instance {
     pub outs: Vec<Trace>,
     pub cache: OpCache,
     pub want: Trace,
+    /// Its want's rows, as the host last gave them (`set_want`): none when resumed from a kept run.
+    want_rows: Option<usize>,
+    /// The want it last gave and the head that left (`set_want`): the host's own record.
+    want_last: Option<WantGiven>,
     pub asks: Vec<Option<Trace>>,
 }
+
+/// The want an instance last gave, and the head that left (`Instance::set_want`).
+type WantGiven = (Option<BlockId>, Vec<(usize, i64)>);
 
 /// The want a run is under: its want trace between two heads (`Instance::set_want`), or `None`, every output wanted.
 pub type WantIn = Option<(Option<BlockId>, Option<BlockId>)>;
@@ -544,7 +607,7 @@ impl Instance {
         // A requests trace is read as a chain, as the want is: the document set reads its change since it last let
         // documents go (`DocSet::forget_unasked`); rolled up at a run's end (`roll_up_asks`).
         let asks = (0..ports.ins.len()).map(|p| O::Ports::ASKED.contains(&p).then(|| Trace::new(&asks_shape()).map(|t| t.with_roll_up(RollUp::Never))).transpose()).collect::<Result<_, _>>()?;
-        Ok(Instance { outs, cache: OpCache::new(dir), want: Self::want_trace()?, asks })
+        Ok(Instance { outs, cache: OpCache::new(dir), want: Self::want_trace()?, want_rows: Some(0), want_last: None, asks })
     }
 
     /// The want trace: no roll-up while a run reads it (its before is a layer in its chain); rolled up at the run's end
@@ -553,17 +616,21 @@ impl Instance {
         Ok(Trace::new(&want_shape())?.with_roll_up(RollUp::Never))
     }
 
-    /// Its want's layers since `since` rolled up (a run's end: its before is no longer read).
-    pub fn roll_up_want(&mut self, cx: &mut Cx<'_>, since: Option<BlockId>) -> Result<(), String> {
-        self.want.roll_up_run(cx.ops, cx.dir, since, Tiling::WHOLE).map(drop)
+    /// Its want's folds due (a run's end: its before is no longer read; `Trace::roll_up_run`). A fold is the same
+    /// state at a new head: the record of the rows it last gave follows it, so an unchanged want still cuts off.
+    pub fn roll_up_want(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        let was = self.want.head();
+        self.want.roll_up_run(cx.ops, cx.dir, Tiling::WHOLE)?;
+        if let Some(w) = self.want_last.as_mut().filter(|w| w.0 == was) {
+            w.0 = self.want.head();
+        }
+        Ok(())
     }
 
-    /// Its requests traces' layers since `since` (a port each, its head at the run's start) rolled up: a run's end.
-    pub fn roll_up_asks(&mut self, cx: &mut Cx<'_>, since: &[Option<BlockId>]) -> Result<(), String> {
-        for (t, s) in self.asks.iter_mut().zip(since) {
-            if let Some(t) = t {
-                t.roll_up_run(cx.ops, cx.dir, *s, Tiling::WHOLE)?;
-            }
+    /// Its requests traces' folds due: a run's end.
+    pub fn roll_up_asks(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        for t in self.asks.iter_mut().flatten() {
+            t.roll_up_run(cx.ops, cx.dir, Tiling::WHOLE)?;
         }
         Ok(())
     }
@@ -573,6 +640,8 @@ impl Instance {
     pub fn resumed(mut self, place: u32, outs: &[Option<BlockId>], want: Option<BlockId>, asks: &[Option<BlockId>]) -> Instance {
         self.outs = std::mem::take(&mut self.outs).into_iter().enumerate().map(|(k, t)| t.resumed(place, outs.get(k).copied().flatten())).collect();
         self.want = std::mem::replace(&mut self.want, Self::want_trace().expect("the want's shape")).resumed(place, want);
+        self.want_rows = if want.is_some() { None } else { Some(0) };
+        self.want_last = None;
         self.asks = std::mem::take(&mut self.asks).into_iter().enumerate().map(|(p, t)| t.map(|t| t.resumed(place, asks.get(p).copied().flatten()))).collect();
         self
     }
@@ -586,9 +655,9 @@ impl Instance {
 
     /// A run's end, for the outputs read as chains: each one's layers since `since` (its head at the run's start)
     /// rolled up, then the geometric policy below (`Trace::roll_up_run`).
-    pub fn roll_up_outs(&mut self, cx: &mut Cx<'_>, chained: &[usize], since: &[Option<BlockId>]) -> Result<(), String> {
+    pub fn roll_up_outs(&mut self, cx: &mut Cx<'_>, chained: &[usize]) -> Result<(), String> {
         for &o in chained {
-            self.outs[o].roll_up_run(cx.ops, cx.dir, since[o], Tiling::WHOLE)?;
+            self.outs[o].roll_up_run(cx.ops, cx.dir, Tiling::WHOLE)?;
         }
         Ok(())
     }
@@ -609,49 +678,58 @@ impl Instance {
         self.asks.get(p).and_then(Option::as_ref)
     }
 
-    /// Its want moved to `rows` (`(port, key)`), a layer of their change on its want trace, written into its runs as
-    /// it is found: the heads the run's want is between (the identity when they are the same rows).
+    /// Its want moved to `rows` (`(port, key)`): the rows entered as the want of a plan block of their own (AD-003 A5),
+    /// then `set_want_planned`.
+    /// The rows the same as it last gave, at the head it left: the identity, nothing launched (the host's own record of
+    /// its own input).
     pub fn set_want(&mut self, cx: &mut Cx<'_>, rows: &dyn WantRows) -> Result<(Option<BlockId>, Option<BlockId>), String> {
-        let before = self.want.head();
-        // The want's change, read where its state lies: its rows `rows` lacks, gone; those of `rows` it lacks, added
-        // (by its canonical order, key first).
-        let row = |s: &View<'_>, id| (Read::get(s, id, ColumnIndex::new(0)) as usize, Read::get(s, id, ColumnIndex::new(1)));
-        let held = |s: &View<'_>, p: usize, k: i64| Read::matching(s, &[ColumnIndex::new(1), ColumnIndex::new(0)], &[k, p as i64]).next().is_some();
-        let change = |s: &View<'_>, f: &mut dyn FnMut(usize, i64, i32)| {
-            for id in s.live_ids() {
-                let (p, k) = row(s, id);
-                if !rows.holds(p, k) {
-                    f(p, k, -1);
-                }
-            }
-            rows.each(&mut |p, k| {
-                if !held(s, p, k) {
-                    f(p, k, 1);
-                }
-            });
-        };
-        let n = self.want.reading(cx.dir, before, |s| {
-            let mut n = 0;
-            change(s, &mut |_, _, _| n += 1);
-            n
-        })?;
-        if n == 0 {
-            return Ok((before, before));
+        let mut given = Vec::new();
+        rows.each(&mut |p, k| given.push((p, k)));
+        if let Some((h, last)) = &self.want_last
+            && *h == self.want.head()
+            && *last == given
+        {
+            return Ok((*h, *h));
         }
-        let after = push_with(cx.ops, cx.dir, &mut self.want, n, |dir, t, w| {
-            t.reading(dir, before, |s| {
-                let mut room = true;
-                change(s, &mut |p, k, diff| room &= w.push(&[p as i64, k], diff).is_some());
-                if room { Ok(()) } else { Err("room for the want's change".to_string()) }
-            })?
-        })?;
-        Ok((before, Some(after)))
+        let plan = want_plan(cx.ops, cx.dir, rows)?;
+        let set = self.set_want_planned(cx, &plan);
+        plan.release(cx.dir);
+        if let Ok((_, after)) = &set {
+            self.want_last = Some((*after, given));
+        }
+        set
+    }
+
+    /// Its want moved to the plan's want (B6): its change is `replace_rows`' over the whole want given, an anti step of
+    /// each side against the other (a given row the want lacks comes, a row of the want no given row is goes), written
+    /// on the device into a layer of the want trace. The host reads no row: the heads the run's want is between.
+    pub fn set_want_planned(&mut self, cx: &mut Cx<'_>, plan: &crate::plan::Plan) -> Result<(Option<BlockId>, Option<BlockId>), String> {
+        use crate::plan::Tag;
+        let before = self.want.head();
+        let given = plan.at(Tag::Want).ok_or("a plan without the run's want")?;
+        // Its room: every given row come and every row of the want gone, at most (the host's own counts: it gave both;
+        // a want resumed from a kept run has its rows counted where they lie).
+        let held = match self.want_rows {
+            Some(n) => n,
+            None => self.want.bound(cx.dir),
+        };
+        let runs = self.want.try_open(cx.dir, (plan.rows(Tag::Want) + held).max(1))?;
+        let arity = self.want.shape().arity();
+        if let Err(e) = crate::semi::replace_given(cx.ops, cx.dir, before, arity, arity, given, true, runs) {
+            cx.dir.release(runs);
+            return Err(e);
+        }
+        self.want.push(cx.ops, cx.dir, runs, Tiling::WHOLE)?;
+        self.want_rows = Some(plan.rows(Tag::Want));
+        Ok((before, self.want.head()))
     }
 
     /// Empties its outputs, want and requests (a cold run's start).
     pub fn clear(&mut self, dir: &mut Directory) {
         self.outs.iter_mut().for_each(|t| t.clear(dir));
         self.want.clear(dir);
+        self.want_rows = Some(0);
+        self.want_last = None;
         self.asks.iter_mut().flatten().for_each(|t| t.clear(dir));
     }
 
@@ -664,35 +742,33 @@ impl Instance {
 
     /// One run of `op` over `ins`, each input port's trace between two heads, under `want` (its want trace between two
     /// heads; `None`: every output wanted): its outputs' change pushed into a runs block a port and its asks' change a
-    /// runs block an asked port, each then committed (an empty one is not: the trace stays where it was), and the
-    /// cache committed with the state the run made when the run wrote it. A run whose runs outgrew their room runs
+    /// runs block an asked port, each then pushed as its trace's delta (one holding no pair is not: the trace stays
+    /// where it was; AD-004), and the cache committed with the state the run made when the run wrote it. A run whose runs outgrew their room runs
     /// again at the size they needed, from a cache read as ∅ (its first attempt's writes may be half done).
     pub fn step<O: DeltaOp>(&mut self, op: &O, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn], want: WantIn) -> Result<Work, String> {
-        let befores: Vec<(&Trace, Option<BlockId>)> = ins.iter().map(|p| (p.0, p.1)).collect();
-        let afters: Vec<(&Trace, Option<BlockId>)> = ins.iter().map(|p| (p.0, p.2)).collect();
+        let befores: Vec<Option<BlockId>> = ins.iter().map(|p| p.1).collect();
+        let afters: Vec<Option<BlockId>> = ins.iter().map(|p| p.2).collect();
         let (gb, ga): (Vec<Global>, Vec<Global>) = (globals.iter().map(|g| g.side(false)).collect(), globals.iter().map(|g| g.side(true)).collect());
-        let (mut from, mut to) = (inputs_digest(cx.dir, &befores, &gb)?, inputs_digest(cx.dir, &afters, &ga)?);
-        // The state a cache names is its inputs' and its want's: a cache made under one want reads as ∅ under another.
-        if let Some((wb, wa)) = want {
-            from = rerail_blocks::layer::mix(from ^ self.want.digest(cx.dir, wb)?.rotate_left(17));
-            to = rerail_blocks::layer::mix(to ^ self.want.digest(cx.dir, wa)?.rotate_left(17));
-        }
+        let from = inputs_key(&befores, &gb, want.map(|w| w.0));
+        let to = inputs_key(&afters, &ga, want.map(|w| w.1));
         let mut cap = vec![FIRST_RUNS; self.outs.len()];
         let mut ask_cap = vec![FIRST_RUNS; self.asks.len()];
         let mut again = 0;
-        // The validation mode, for an operator declared per partition (L9): the outputs' befores held as a reader
-        // holds a generation (the commit may roll them up), to read each output's change against its inputs' after.
+        // The validation mode, for an operator declared per partition (L9): the outputs' befores held as a reader holds
+        // them (`Trace::hold`: no fold reaches below them), to read each output's change against its inputs' after.
         let l9 = cx.dir.validating() && <O::Ports as PortSet>::PER_PARTITION;
         let outs_before = self.heads();
-        let _held: Vec<_> = if l9 { outs_before.iter().flatten().filter_map(|&h| cx.dir.block(h)).collect() } else { Vec::new() }; // copy: not block data (handles held)
+        if l9 {
+            self.outs.iter_mut().zip(&outs_before).for_each(|(t, b)| t.hold(*b));
+        }
         loop {
-            let runs: Vec<BlockId> = self.outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
-            let mut out = Out::<O::Ports> { runs, kept: self.heads(), of: PhantomData };
-            let mut asks = Asks::<O::Ports> { runs: self.asks.iter().zip(&ask_cap).map(|(t, &c)| t.as_ref().map(|t| t.open(cx.dir, c))).collect(), of: PhantomData };
+            let runs: Vec<BlockId> = self.outs.iter().zip(&cap).map(|(t, &c)| t.try_open(cx.dir, c)).collect::<Result<_, _>>()?;
+            let mut out = Out::<O::Ports> { runs, shapes: self.outs.iter().map(|t| *t.shape()).collect(), kept: self.heads(), kept_rows: self.outs.iter().map(|t| t.bound(cx.dir)).collect(), of: PhantomData };
+            let mut asks = Asks::<O::Ports> { runs: self.asks.iter().zip(&ask_cap).map(|(t, &c)| t.as_ref().map(|t| t.try_open(cx.dir, c)).transpose()).collect::<Result<_, _>>()?, of: PhantomData };
             let release = |dir: &mut Directory, out: &Out<O::Ports>, asks: &Asks<O::Ports>| out.runs.iter().chain(asks.runs.iter().flatten()).for_each(|&r| dir.release(r));
             // After an attempt that outgrew its runs, a cache it wrote is open: it reads as ∅, and its first write
             // resets it.
-            let mut cache = CacheW::<O::Cache>::new(self.cache, from);
+            let mut cache = CacheW::<O::Cache>::new(self.cache, from.clone());
             // The validation mode: the operator's own reads of its ports' states and its want's (the host's), counted
             // apart from its launches' (each launch accounts its own).
             let host_reads = std::sync::atomic::AtomicU64::new(0);
@@ -700,22 +776,28 @@ impl Instance {
             let work = {
                 let wanted = want.map_or(Vec::new(), |(b, a)| [b, a].into_iter().flatten().collect());
                 let heads: Vec<BlockId> = ins.iter().flat_map(|p| [p.1, p.2]).flatten().chain(wanted).collect();
-                let l = cx.dir.read("an operator's inputs", &heads)?;
-                let table = if validating { l.table().counting(&host_reads) } else { l.table() };
+                // An operator whose work is all operations reads no state on the host: its inputs stay where they lie.
+                let l = if O::READS_STATES { Some(cx.dir.read("an operator's inputs", &heads)?) } else { None };
+                let table = l.as_ref().map(|l| if validating { l.table().counting(&host_reads) } else { l.table() });
                 let mut ports = Vec::with_capacity(ins.len());
-                for (t, b, a) in ins {
-                    let after = t.state(&table, *a)?;
-                    ports.push(match b {
-                        None => Bistate::cold(after),
-                        Some(_) => Bistate::new(t.state(&table, *b)?, after),
-                    });
+                let mut w = None;
+                if let Some(table) = &table {
+                    for (t, b, a) in ins {
+                        let after = t.state(table, *a)?;
+                        ports.push(match b {
+                            None => Bistate::cold(after),
+                            Some(_) => Bistate::new(t.state(table, *b)?, after),
+                        });
+                    }
+                    w = match want {
+                        None => None,
+                        Some((None, a)) => Some(Bistate::cold(self.want.state(table, a)?)),
+                        Some((b, a)) => Some(Bistate::new(self.want.state(table, b)?, self.want.state(table, a)?)),
+                    };
                 }
-                let w = match want {
-                    None => None,
-                    Some((None, a)) => Some(Bistate::cold(self.want.state(&table, a)?)),
-                    Some((b, a)) => Some(Bistate::new(self.want.state(&table, b)?, self.want.state(&table, a)?)),
-                };
-                let input = In { ports, heads: ins.iter().map(|p| (p.1, p.2)).collect(), globals: globals.to_vec(), want, of: PhantomData };
+                let changed = ins.iter().map(|(t, b, a)| t.changed_between(cx.dir, *b, *a)).collect();
+                let want_changed = want.map(|(b, a)| self.want.changed_between(cx.dir, b, a));
+                let input = In { ports, heads: ins.iter().map(|p| (p.1, p.2)).collect(), bounds: ins.iter().map(|p| p.0.bound(cx.dir)).collect(), changed, want_changed, globals: globals.to_vec(), want, of: PhantomData };
                 op.delta(cx, &input, w.as_ref(), &mut cache, &mut out, &mut asks)
             };
             let work = match work {
@@ -728,55 +810,52 @@ impl Instance {
             if validating {
                 cx.dir.account(op_name::<O>(), "host", again == 0, 1, host_reads.load(std::sync::atomic::Ordering::Relaxed));
             }
-            let mut over = false;
-            for (k, &r) in out.runs.iter().enumerate() {
-                let l = cx.dir.read("an operator's output", &[r])?;
-                let rr = Runs::new(l.block(0));
-                if rr.needed() > 0 {
-                    cap[k] = rr.len() + rr.needed();
-                    over = true;
-                }
-            }
-            for (p, r) in asks.runs.iter().enumerate() {
-                let Some(r) = *r else { continue };
-                let l = cx.dir.read("an operator's asks", &[r])?;
-                let rr = Runs::new(l.block(0));
-                if rr.needed() > 0 {
-                    ask_cap[p] = rr.len() + rr.needed();
-                    over = true;
-                }
-            }
-            // The rows its launches' checks counted once they were done (AD-002): the outputs' reads above waited for
-            // them. An attempt run again counts none of its own.
+            // The rows its launches' checks counted once they were done (AD-002). An attempt run again counts none of
+            // its own.
             let (late_read, late_written) = cx.dir.take_late();
-            if over {
-                release(cx.dir, &out, &asks);
+            // Every output and ask pushed as its runs lie (AD-004: no commit; no room check on the host); a runs block
+            // that outgrew its room comes back from its counters with the room its writers needed,
+            // and the step runs again at that room.
+            let answered: u64 = self.outs.iter().map(Trace::answered).sum();
+            enum Port {
+                Out(usize),
+                Ask(usize),
+            }
+            let mut ports: Vec<Port> = Vec::new();
+            let mut items = Vec::new();
+            for (k, (t, &r)) in self.outs.iter_mut().zip(&out.runs).enumerate() {
+                items.push((t, r));
+                ports.push(Port::Out(k));
+            }
+            for (p, (t, r)) in self.asks.iter_mut().zip(&asks.runs).enumerate() {
+                if let (Some(t), Some(r)) = (t.as_mut(), *r) {
+                    items.push((t, r));
+                    ports.push(Port::Ask(p));
+                }
+            }
+            if let Err(rooms) = Trace::push_wide(cx.ops, cx.dir, &mut items, Tiling::WHOLE)? {
+                for (i, room) in rooms {
+                    match ports[i] {
+                        Port::Out(k) => cap[k] = room,
+                        Port::Ask(p) => ask_cap[p] = room,
+                    }
+                }
                 again += 1;
                 continue;
             }
-            // Every output and ask that got rows committed in one launch, the empty ones let go.
-            let commits = self.outs.iter_mut().zip(out.runs.iter().copied().map(Some)).chain(self.asks.iter_mut().flatten().zip(asks.runs.iter().copied().filter(Option::is_some)));
-            let mut items = Vec::new(); // copy: not block data (the traces to commit)
-            for (t, r) in commits {
-                let r = r.expect("an asked port's runs");
-                if crate::trace::holds_rows(cx.dir, r)? {
-                    items.push((t, r));
-                } else {
-                    cx.dir.release(r);
-                }
-            }
-            if !items.is_empty() {
-                Trace::commit_wide(cx.ops, cx.dir, &mut items, Tiling::WHOLE)?;
-            }
             if cache.begun() {
-                self.cache.commit(cx.ops, cx.dir, to)?;
+                self.cache.commit(cx.ops, cx.dir, &to)?;
             }
             if l9 {
-                self.changed_within(cx.dir, ins, want, &outs_before)?;
+                let checked = self.changed_within(cx.dir, ins, want, &outs_before);
+                self.outs.iter_mut().zip(&outs_before).for_each(|(t, b)| t.let_go(*b));
+                checked?;
             }
             let mut work = work;
             work.rows_read += late_read;
             work.rows_written += late_written;
+            // The pairs its outputs' pushes took, their counters' (the producing operation's count, not the host's).
+            work.rows_written += self.outs.iter().map(Trace::answered).sum::<u64>() - answered;
             if again > 0 {
                 work.excess.push((OUTGROWN, again));
             }
@@ -786,9 +865,9 @@ impl Instance {
 }
 
 /// An operator's name in the validation mode's ledger: its type's, without its path.
-fn op_name<O>() -> &'static str {
+fn op_name<O: DeltaOp>() -> &'static str {
     let n = std::any::type_name::<O>();
-    n.rsplit("::").next().unwrap_or(n)
+    O::NAME.unwrap_or_else(|| n.rsplit("::").next().unwrap_or(n))
 }
 
 impl Instance {
@@ -799,7 +878,7 @@ impl Instance {
         if ins.iter().any(|p| p.1.is_none()) {
             return Ok(());
         }
-        let mut parts = BTreeSet::new(); // copy: derived (the changed partitions, the check's answer)
+        let mut parts = BTreeSet::new();
         {
             let wanted = want.map_or(Vec::new(), |(b, a)| [b, a].into_iter().flatten().collect());
             let heads: Vec<BlockId> = ins.iter().flat_map(|p| [p.1, p.2]).flatten().chain(wanted).collect();
@@ -825,7 +904,7 @@ impl Instance {
         for (k, (t, before)) in self.outs.iter().zip(outs_before).enumerate() {
             let l = t.read(dir, &[*before, t.head()])?;
             let table = l.table();
-            let mut beyond = Vec::new(); // copy: derived (the breach, named)
+            let mut beyond = Vec::new();
             t.change(&table, *before, t.head())?.changed_parts(&mut |p| {
                 if !parts.contains(&p) {
                     beyond.push(p);
@@ -843,7 +922,17 @@ impl Instance {
 /// compare with the plain function's. Tests and the law harness only: no product build has it.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn oracle_rows(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String> {
-    // copy: derived (the oracle's rows)
+    // A recursive relation's rows by their keys: its level (0364) is the run's own, a derivation from below, which a
+    // delta and a cold run may give differently. `levelled_rows` reads them whole.
+    let key = t.shape().arity() - usize::from(t.shape().level_col().is_some());
+    Ok(levelled_rows(dir, t, head)?.into_iter().map(|mut r| {
+        r.truncate(key);
+        r
+    }).collect())
+}
+
+/// A trace's live rows at `head`, every column read, a recursive relation's level among them.
+pub fn levelled_rows(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String> {
     t.reading(dir, head, |s| s.live_ids().map(|id| ColumnIndex::all(Read::arity(s)).map(|c| Read::get(s, id, c)).collect()).collect())
 }
 
@@ -856,23 +945,39 @@ pub struct Change {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// The plain function's output on the inputs' states `heads`: `run` into fresh output traces, committed, read.
+/// The plain function's output on the inputs' states `heads`: `run` into fresh output traces, pushed, read (a
+/// recursive relation's by key: `oracle_rows`).
 pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
+    apply_read(op, cx, ins, globals, oracle_rows)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `apply`, its outputs read whole (`levelled_rows`: a recursive relation's levels among its columns).
+pub fn apply_whole<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
+    apply_read(op, cx, ins, globals, levelled_rows)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+type ReadRows = fn(&Directory, &Trace, Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String>;
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn apply_read<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global], read: ReadRows) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
     let ports = ports_of::<O>()?;
     let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
     let mut cap = vec![FIRST_RUNS; outs.len()];
     loop {
-        let runs: Vec<BlockId> = outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
-        let mut out = Out::<O::Ports> { runs, kept: vec![None; outs.len()], of: PhantomData };
+        let runs: Vec<BlockId> = outs.iter().zip(&cap).map(|(t, &c)| t.try_open(cx.dir, c)).collect::<Result<_, _>>()?;
+        let mut out = Out::<O::Ports> { runs, shapes: outs.iter().map(|t| *t.shape()).collect(), kept: vec![None; outs.len()], kept_rows: vec![0; outs.len()], of: PhantomData };
         {
             let heads: Vec<BlockId> = ins.iter().filter_map(|p| p.1).collect();
             let l = cx.dir.read("the reference's inputs", &heads)?;
             let table = l.table();
             let views = ins.iter().map(|(t, h)| t.state(&table, *h)).collect::<Result<Vec<_>, _>>()?;
-            op.run(cx, &At { ports: views, heads: ins.iter().map(|p| p.1).collect(), globals: globals.to_vec(), of: PhantomData }, &mut out)?;
+            op.run(cx, &At { ports: views, heads: ins.iter().map(|p| p.1).collect(), bounds: ins.iter().map(|p| p.0.bound(cx.dir)).collect(), globals: globals.to_vec(), of: PhantomData }, &mut out)?;
         }
         let mut over = false;
-        for (k, &r) in out.runs.iter().enumerate() {
+        // A port's runs nothing began hold no pair (AD-003 A4).
+        for (k, &r) in out.runs.iter().enumerate().filter(|(_, r)| cx.dir.begun(**r)) {
             let l = cx.dir.read("the reference's output", &[r])?;
             let rr = Runs::new(l.block(0));
             if rr.needed() > 0 {
@@ -886,8 +991,8 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
         }
         let mut rows = Vec::with_capacity(outs.len());
         for (t, &r) in outs.iter_mut().zip(&out.runs) {
-            let head = t.commit(cx.ops, cx.dir, r, Tiling::WHOLE)?;
-            rows.push(oracle_rows(cx.dir, t, Some(head))?);
+            let head = t.push(cx.ops, cx.dir, r, Tiling::WHOLE)?;
+            rows.push(read(cx.dir, t, head)?);
         }
         return Ok(rows);
     }
@@ -987,7 +1092,7 @@ pub trait Stage {
     fn step(&mut self, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn]) -> Result<Work, String>;
     fn instance(&self) -> &Instance;
     fn instance_mut(&mut self) -> &mut Instance;
-    /// The plain function on its inputs' states and its globals'.
+    /// The plain function on its inputs' states and its globals', its outputs read whole (`apply_whole`).
     fn apply(&self, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String>;
 }
 
@@ -1024,7 +1129,7 @@ impl<O: DeltaOp> Stage for Staged<'_, O> {
     }
 
     fn apply(&self, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
-        apply(self.op, cx, ins, globals)
+        apply_whole(self.op, cx, ins, globals)
     }
 }
 
@@ -1046,6 +1151,32 @@ pub struct Piped {
 /// only, no launch, its output where it was. The first breach is returned.
 #[allow(clippy::too_many_arguments)]
 pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], stages: &mut [Box<dyn Stage + '_>], wires: &[Vec<Wire>], gwires: &[Vec<usize>]) -> Result<Piped, Broken> {
+    pipeline_laws_with(bench, ins, heads, globals, stages, wires, gwires, &mut |_, _, _, _| Ok(()))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A stage's step at a state: its work, its launches, and in the validation mode its phases' ledger (`take_work`).
+pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>);
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A pipeline's check at each state (`pipeline_laws_with`): the state, each stage's composed outputs, each stage's step,
+/// and each stage's outputs as the threaded pipeline holds them, read whole (`levelled_rows`: their levels too).
+pub type StateCheck<'c> = dyn FnMut(usize, &[Vec<BTreeSet<Vec<i64>>>], &[StageStep], &[Vec<BTreeSet<Vec<i64>>>]) -> Result<(), Broken> + 'c;
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `pipeline_laws`, and at each state `check` given the state, each stage's composed outputs (the cold reference) and
+/// each stage's step: a caller's own laws over them (the delta join ladder's oracle, its work over a doubled state).
+#[allow(clippy::too_many_arguments)]
+pub fn pipeline_laws_with(
+    bench: &mut Bench,
+    ins: &[Trace],
+    heads: &[Vec<Option<BlockId>>],
+    globals: &[Vec<Global>],
+    stages: &mut [Box<dyn Stage + '_>],
+    wires: &[Vec<Wire>],
+    gwires: &[Vec<usize>],
+    check: &mut StateCheck<'_>,
+) -> Result<Piped, Broken> {
     let fail = |law, step, what: String| Broken { law, step, what };
     let ports: Vec<Ports> = stages.iter().map(|s| s.ports()).collect::<Result<_, _>>().map_err(|e| fail("setup", 0, e))?;
     if gwires.len() != stages.len() || globals.len() != heads.len() {
@@ -1076,7 +1207,7 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
     for k in 0..heads.len() {
         let mut cx = bench.cx();
         // The composed reference: each stage's plain function on its sources' composed outputs, in traces of its own.
-        let mut composed: Vec<Vec<BTreeSet<Vec<i64>>>> = Vec::new(); // copy: derived (the reference's rows)
+        let mut composed: Vec<Vec<BTreeSet<Vec<i64>>>> = Vec::new();
         let mut built: Vec<(Vec<Trace>, Vec<Option<BlockId>>)> = Vec::new();
         for (s, st) in stages.iter().enumerate() {
             let rows = {
@@ -1098,13 +1229,23 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
                 at.push(if pairs.is_empty() { None } else { Some(push_layer(cx.ops, cx.dir, &mut t, &pairs).map_err(|e| fail("reference", k, e))?) });
                 traces.push(t);
             }
-            composed.push(rows);
+            // Compared by key: a recursive relation's level is the run's own (`oracle_rows`).
+            composed.push(rows.into_iter().zip(&ports[s].outs).map(|(r, p)| {
+                let key = p.shape.columns.len() - usize::from(p.shape.levels);
+                r.into_iter().map(|mut r| {
+                    r.truncate(key);
+                    r
+                }).collect()
+            }).collect());
             built.push((traces, at));
         }
-        // The threaded pipeline: each stage stepped over its sources' change, its sources' befores held (a stage's
-        // commit may roll them up).
+        // The threaded pipeline: each stage stepped over its sources' change, its sources' befores held (`Trace::hold`:
+        // no fold reaches below them) until every stage has read them.
         let befores: Vec<Vec<Option<BlockId>>> = stages.iter().map(|s| s.instance().heads()).collect();
-        let _held: Vec<_> = befores.iter().flatten().flatten().filter_map(|&h| cx.dir.block(h)).collect(); // copy: not block data (handles held)
+        let mut steps: Vec<StageStep> = Vec::new();
+        for (st, b) in stages.iter_mut().zip(&befores) {
+            st.instance_mut().outs.iter_mut().zip(b).for_each(|(t, b)| t.hold(*b));
+        }
         for s in 0..stages.len() {
             let (done, rest) = stages.split_at_mut(s);
             let st = &mut rest[0];
@@ -1118,7 +1259,9 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
             let gs: Vec<GlobalIn> = gwires[s].iter().map(|&i| GlobalIn { block: globals[k][i].block, before: (k > 0).then(|| globals[k - 1][i].count), after: globals[k][i].count }).collect();
             let identity = k > 0 && src.iter().all(|p| p.1 == p.2) && gs.iter().all(GlobalIn::is_identity);
             let launched = cx.ops.launches();
+            cx.dir.take_work();
             let work = st.step(&mut cx, &src, &gs).map_err(|e| fail("L6", k, format!("stage {s}: {e}")))?;
+            steps.push((work.clone(), cx.ops.launches() - launched, cx.dir.take_work()));
             if identity {
                 seen.cutoffs += 1;
                 if !work.is_checks_only() || cx.ops.launches() != launched {
@@ -1133,9 +1276,14 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
                 return Err(fail("L6", k, format!("stage {s}'s output is not the composed function's: {got:?}, want {:?}", composed[s])));
             }
         }
-        // The run's end: the outputs read as chains rolled up, their readers done.
+        let whole: Vec<Vec<BTreeSet<Vec<i64>>>> = stages.iter().map(|st| st.instance().outs.iter().map(|t| levelled_rows(cx.dir, t, t.head())).collect::<Result<_, _>>()).collect::<Result<_, _>>().map_err(|e| fail("L6", k, e))?;
+        check(k, &composed, &steps, &whole)?;
+        // The run's end: the befores let go, and the outputs read as chains folded as due, their readers done.
+        for (st, b) in stages.iter_mut().zip(&befores) {
+            st.instance_mut().outs.iter_mut().zip(b).for_each(|(t, b)| t.let_go(*b));
+        }
         for (s, st) in stages.iter_mut().enumerate() {
-            st.instance_mut().roll_up_outs(&mut cx, &chained[s], &befores[s]).map_err(|e| fail("L6", k, format!("stage {s}'s roll-up: {e}")))?;
+            st.instance_mut().roll_up_outs(&mut cx, &chained[s]).map_err(|e| fail("L6", k, format!("stage {s}'s roll-up: {e}")))?;
         }
         seen.steps += 1;
     }
@@ -1162,10 +1310,12 @@ impl Bench {
             Some(m) => Directory::default().with_memory(m),
             None => Directory::default(),
         };
+        // Its small blocks in regions (decision 0749 3'a): a launch binds a few, however many blocks it reaches.
         let dir = match ops.budget() {
             Some(b) => dir.with_device_budget(b),
             None => dir,
-        };
+        }
+        .with_regions();
         Bench { ops, dir, blobs: BlobRows::new() }
     }
 
@@ -1187,8 +1337,14 @@ impl Bench {
         // letting it go), released, its file removed.
         if let Some((id, _)) = &pins {
             let mut keep = bench.dir.reach(&[*id]);
-            // The blocks the blobs' rows name, read where the rows lie.
-            bench.blobs.rows_trace().reading(&bench.dir, bench.blobs.head(), |s| keep.extend(s.live_ids().map(|r| BlockId(Read::get(s, r, ColumnIndex::new(4)) as u32))))?;
+            // The blocks the blobs' rows name (AD-003 A6, B7): B4's anti step of the rows against nothing, kept, and
+            // recorded as the blocks the rows' readers reach.
+            let named = bench.blobs.named(&bench.ops, &mut bench.dir)?;
+            for b in named {
+                if !keep.contains(&b) {
+                    keep.push(b);
+                }
+            }
             for b in bench.dir.owned() {
                 if !keep.contains(&b) {
                     bench.dir.release(b);
@@ -1238,7 +1394,8 @@ pub fn inputs_of(bench: &mut Bench, shapes: &[Shape], chain: &Chain) -> Result<I
     Ok((ins, heads))
 }
 
-/// Trace `t`'s next layer, of the `(row, ±1)` pairs `pairs`: its new head.
+#[cfg(any(test, feature = "test-hooks"))]
+/// Trace `t`'s next layer, of the `(row, ±1)` pairs `pairs`: its new head (tests' and the harness's inputs, AD-003 B5).
 pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Trace, pairs: &[(R, i32)]) -> Result<BlockId, String> {
     push_with(ops, dir, t, pairs.len(), |_, _, w| {
         for (r, d) in pairs {
@@ -1250,12 +1407,12 @@ pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Tr
 
 /// A layer of at most `n` pairs on `t`, committed: `fill` pushes them into its runs block, reading what it needs where
 /// it lies (a state of `t` itself among them: its layers are other blocks), so no pair is gathered first. The runs
-/// block is let go when `fill` fails.
+/// block is let go when `fill` fails. Tests' and the harness's (AD-003 B5).
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fill: impl FnOnce(&Directory, &Trace, &RunsW<'_>) -> Result<(), String>) -> Result<BlockId, String> {
     let id = t.open(dir, n.max(1));
     let filled = {
-        let b = dir.block(id).expect("made");
-        let pin = pin_block(&b, "a layer's pairs", true)?;
+        let pin = dir.runs_pin(id, t.shape(), "a layer's pairs")?;
         let w = RunsW::new(&pin);
         fill(dir, t, &w)
     };
@@ -1263,7 +1420,7 @@ pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fil
         dir.release(id);
         return Err(e);
     }
-    t.commit(ops, dir, id, Tiling::WHOLE)
+    t.consolidate(ops, dir, id, Tiling::WHOLE)?.ok_or_else(|| "a layer's pairs, begun by their write: a head".to_string())
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1332,7 +1489,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
         let rows_before = outs_of(&cx, &threaded).map_err(|e| fail("L1", k, e))?;
         let cache_before = {
             let l = cx.dir.read("the harness", &[threaded.cache.0]).map_err(setup)?;
-            crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0)))
+            crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0), None))
         };
         let w = move_want(&mut cx, &mut threaded, k).map_err(|e| fail("L1", k, e))?;
         let work = threaded.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L1", k, e))?;
@@ -1362,7 +1519,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
                 return Err(fail("D1", k, "over-demand (every output) changed what the want asks".into()));
             }
             // The asks suffice: each asked port restricted to the keys asked of it.
-            let mut asked: Vec<Option<BTreeSet<i64>>> = Vec::new(); // copy: derived (the keys asked of each port)
+            let mut asked: Vec<Option<BTreeSet<i64>>> = Vec::new();
             for a in &threaded.asks {
                 asked.push(match a {
                     None => None,
@@ -1388,7 +1545,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
             }
             let cache_after = {
                 let l = cx.dir.read("the harness", &[threaded.cache.0]).map_err(setup)?;
-                crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0)))
+                crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0), None))
             };
             if cache_after != cache_before {
                 return Err(fail("L4", k, "every input the identity, and its cache changed".into()));
@@ -1422,8 +1579,7 @@ fn inputs_where(cx: &mut Cx<'_>, ports: &Ports, ins: &[Trace], heads: &[Option<B
     let mut traces = Vec::with_capacity(ins.len());
     let mut at = Vec::with_capacity(ins.len());
     for (p, t) in ins.iter().enumerate() {
-        // copy: derived (the harness's restricted input, a test's)
-        let rows: Vec<(Vec<i64>, i32)> = oracle_rows(cx.dir, t, heads[p])?.into_iter().filter(|r| keep(p, r)).map(|r| (r, 1)).collect();
+        let rows: Vec<(Vec<i64>, i32)> = levelled_rows(cx.dir, t, heads[p])?.into_iter().filter(|r| keep(p, r)).map(|r| (r, 1)).collect();
         let mut n = Trace::new(&ports.ins[p].shape)?.with_roll_up(RollUp::Never);
         at.push(if rows.is_empty() { None } else { Some(push_layer(cx.ops, cx.dir, &mut n, &rows)?) });
         traces.push(n);
@@ -1438,7 +1594,7 @@ fn inputs_where(cx: &mut Cx<'_>, ports: &Ports, ins: &[Trace], heads: &[Option<B
 /// no input holds. Where it breaks, the operator reads across partitions, whatever its ports' types say.
 fn by_partition<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ports: &Ports, ins: &[Trace], heads: &[Option<BlockId>], globals: &[Global], full: &[BTreeSet<Vec<i64>>]) -> Result<(), String> {
     let col = |s: &Shape| s.partition.map(|c| c as usize).ok_or("a per-partition operator's port with no partition");
-    let mut parts = BTreeSet::new(); // copy: derived (the inputs' partitions)
+    let mut parts = BTreeSet::new();
     for (p, t) in ins.iter().enumerate() {
         let c = col(&ports.ins[p].shape)?;
         parts.extend(oracle_rows(cx.dir, t, heads[p])?.into_iter().map(|r| r[c]));

@@ -228,7 +228,13 @@ fn prefix_xor(w: u64) -> u64 {
         // SAFETY: the `aes` target feature (PMULL) is enabled for this build.
         unsafe { std::arch::aarch64::vmull_p64(w, !0) as u64 }
     }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: the `pclmulqdq` target feature is enabled for this build.
+        unsafe { _mm_cvtsi128_si64(_mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(w as i64), _mm_set1_epi8(-1))) as u64 }
+    }
+    #[cfg(not(any(all(target_arch = "aarch64", target_feature = "aes"), all(target_arch = "x86_64", target_feature = "pclmulqdq"))))]
     {
         let mut w = w;
         for shift in [1, 2, 4, 8, 16, 32] {

@@ -445,6 +445,10 @@ struct Lane {
 pub(crate) struct Writer {
     shared: Shared,
     lane: Mutex<Option<Lane>>,
+    /// Whether `lane` holds the writer's lane (`ContentStore::started`): a gather or a job joining a wave checks this,
+    /// not the lane's lock, which a seal holds while it closes the run's gathers. Cleared as the last handle takes the
+    /// lane; no handle is left to read it meanwhile.
+    started: std::sync::atomic::AtomicBool,
     /// The handles and holds of the store.
     handles: std::sync::atomic::AtomicUsize,
     /// The store's identity (`store_identity`), set by its first handle: a store created again at the path has
@@ -635,7 +639,11 @@ fn unregister(path: &Path, w: &Arc<Writer>) {
     }
     // Every run's wave still open is sealed: the store's last handle takes no more writes.
     w.seal_all();
-    let lane = w.lane.lock().expect("the writer").take();
+    let lane = {
+        let mut lane = w.lane.lock().expect("the writer");
+        w.started.store(false, std::sync::atomic::Ordering::Release);
+        lane.take()
+    };
     if let Some(Lane { tx, thread }) = lane {
         let (jobs, bytes) = w.shared.state.lock().map(|s| (s.jobs, s.bytes)).unwrap_or_default();
         let t = std::time::Instant::now();
@@ -754,7 +762,7 @@ impl ContentStore {
             super::hazards::warm_fault("a write gathered for the store", || what.to_owned());
         }
         // The writer's lane, started: the gather is closed into a wave sealed from any thread.
-        w.lane.lock().expect("the writer").get_or_insert_with(|| self.start_writer(w));
+        self.started(w);
         let kind = std::any::TypeId::of::<G>();
         let full = {
             let mut s = w.shared.state.lock().expect("the writer's state");
@@ -841,10 +849,17 @@ impl ContentStore {
             return true;
         }
         let queued: Queued = (job, bytes, keys, run, what);
+        // In a run, a job joins the run's wave still being written (the lane started, its lock not taken: a seal holds
+        // it while it closes the run's gathers); a job run alone follows it, a wave of its own. Outside a run, a job
+        // is a wave of its own.
+        if wave != 0 && run == Run::InWave {
+            self.started(w);
+            w.shared.state.lock().expect("the writer's state").open.entry(wave).or_default().push(queued);
+            return true;
+        }
         let mut lane = w.lane.lock().expect("the writer");
         let lane = lane.get_or_insert_with(|| self.start_writer(w));
-        // In a run, a job joins the run's wave still being written; a job run alone follows it, a wave of its own.
-        // Outside a run, a job is a wave of its own.
+        w.started.store(true, std::sync::atomic::Ordering::Release);
         let wave = match (wave, run) {
             (0, _) | (_, Run::Alone) => {
                 let mut s = w.shared.state.lock().expect("the writer's state");
@@ -860,10 +875,7 @@ impl ContentStore {
                 waves.push(Wave { jobs: vec![queued], alone: run == Run::Alone, run: wave, finished: false });
                 waves
             }
-            (wave, Run::InWave) => {
-                w.shared.state.lock().expect("the writer's state").open.entry(wave).or_default().push(queued);
-                return true;
-            }
+            (_, Run::InWave) => unreachable!("a job joining a wave is queued above"),
         };
         for wave in wave {
             if let Err(mpsc::SendError(wave)) = lane.tx.send(wave) {
@@ -878,6 +890,14 @@ impl ContentStore {
             }
         }
         true
+    }
+
+    /// `w`'s lane, started where it is not: the lane's lock taken only the first time.
+    fn started(&self, w: &Arc<Writer>) {
+        if !w.started.load(std::sync::atomic::Ordering::Acquire) {
+            w.lane.lock().expect("the writer").get_or_insert_with(|| self.start_writer(w));
+            w.started.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 
     fn start_writer(&self, w: &Arc<Writer>) -> Lane {

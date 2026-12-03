@@ -177,7 +177,7 @@ impl From<String> for Text {
 
 impl From<&str> for Text {
     fn from(s: &str) -> Self {
-        // copy: not block data: a text made from a string slice (tests, edits)
+        // A text made from a string slice (tests, edits)
         Text(Home::from(crate::Vector::from(s.as_bytes())))
     }
 }
