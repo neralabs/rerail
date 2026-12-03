@@ -64,7 +64,7 @@ pub enum Bind {
 }
 
 /// The most matches a pass takes.
-pub const BATCH: usize = crate::chunk::CHUNK;
+pub const BATCH: usize = rerail_join_chunk::CHUNK;
 
 /// A stage's row program, set up from its record: what of a match its program reads. Empty (`is_empty`), its matches
 /// are its rows out and its binds its relation's columns.

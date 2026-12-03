@@ -1,0 +1,9 @@
+[package]
+name = "rerail-jp-chain"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A join class's chain as a type (join class crates, step b): Then<Step, Rest> to Done, driven as one loop."
+
+[dependencies]
+rerail-join-chunk = { path = "../join_chunk" }

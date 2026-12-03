@@ -8,68 +8,8 @@ use crate::chunk::{CHUNK, Chunk, WORDS};
 use crate::parts::{Distinct, Flat, Lookups, Program, Rest, Site, Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
+pub use rerail_join_site::{NoView, ViewRead};
 
-/// A view's rows as a site reads them (a view part's reader, `Site::View`): a chunk's keys' matches looked up together,
-/// a scan's rows of constant keys, each match's columns. The reader checks every key and test: its matches are the
-/// view's. There is no lookup of one key: a part hands the reader its chunk's distinct keys at once, so the reader's
-/// probe is one pass over them (its order's merge, its index's buckets a chunk at a time), never a walk a key.
-pub trait ViewRead {
-    /// The rows of keys `0..n` (key `d`'s `q`th value at `kv[q * CHUNK + d]`, `n <= CHUNK`), looked up together:
-    /// key `d`'s rows at `rows[from[d]..from[d + 1]]`, in the reader's order; only its first where `first`.
-    ///
-    /// # Safety
-    ///
-    /// The reader's rows are live (as it was made over them).
-    unsafe fn find(&self, kv: &[i64], n: usize, first: bool, rows: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]);
-    /// A scan's rows (its keys constants, `kv`), each given to `f` while it returns true.
-    ///
-    /// # Safety
-    ///
-    /// As `find`'s.
-    unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool);
-    /// Row `r`'s column `col` (one the setup's `cols` names).
-    ///
-    /// # Safety
-    ///
-    /// As `find`'s; `r` is a row it gave, its last `find`'s where its rows are a batch's.
-    unsafe fn get(&self, r: u32, col: u32) -> i64;
-    /// The rows of a chunk's `nd` keys, key by key in order, each given to `f` with its key's place while `f` returns
-    /// true for that key (`kvs` as `find`'s `kv`, `nk` values a key): a witness's round of each key's next matches,
-    /// stopped at a key's round's end, which `find` (a key's every row) cannot.
-    ///
-    /// # Safety
-    ///
-    /// As `find`'s.
-    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, f: impl FnMut(usize, u32) -> bool);
-    /// Whether each of a chunk's `n` keys has a row: `kvs` as `each_keys`'s, `held[j]` key `j`'s (a semi- or
-    /// anti-join's test, a chunk of keys at once; `nk` 0 asks whether the reader has a row at all).
-    ///
-    /// # Safety
-    ///
-    /// As `find`'s.
-    unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]);
-}
-
-/// No view: a site that reads none (`Program`, a relation in its block).
-pub enum NoView {}
-
-impl ViewRead for NoView {
-    unsafe fn find(&self, _: &[i64], _: usize, _: bool, _: &mut Vec<u32>, _: &mut [u32; CHUNK + 1]) {
-        match *self {}
-    }
-    unsafe fn scan(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
-        match *self {}
-    }
-    unsafe fn get(&self, _: u32, _: u32) -> i64 {
-        match *self {}
-    }
-    unsafe fn each_keys(&self, _: &[i64], _: usize, _: usize, _: impl FnMut(usize, u32) -> bool) {
-        match *self {}
-    }
-    unsafe fn exists_keys(&self, _: &[i64], _: usize, _: usize, _: &mut [bool]) {
-        match *self {}
-    }
-}
 
 /// A view part's setup: its reader (its site's, `Site::View`), its keys (their values a binding's), the view's
 /// columns its table holds (its row program's columns their places), and its program (no tests: the reader's).
