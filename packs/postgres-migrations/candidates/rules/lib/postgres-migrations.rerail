@@ -57,8 +57,9 @@
 //   run, and reporting every applied migration would list hundreds of findings nobody can fix. A table created by a
 //   pending migration of the same folder is new in every environment; without a base only the same file shows that.
 //   git_rev needs a repository: outside one (test-rr's fixture directory) it is unreadable and every rule that negates
-//   it is withheld, so the cases carry a one-commit `.git` (`cases/_git/`). test-rr passes no `--base`, so a test that
-//   reads every case migration gives `pgm_applied` no rows (`.given pgm_applied`).
+//   it is withheld, so the cases carry a one-commit `.git` (`upstream/postgres-migrations-practice/authored/_git/`).
+//   test-rr passes no `--base`, so a test that reads every case migration gives `pgm_applied` no rows (`.given
+//   pgm_applied`).
 //
 // Other databases
 //   A project may keep migrations for another database beside its PostgreSQL ones (MySQL and PostgreSQL Prisma folders

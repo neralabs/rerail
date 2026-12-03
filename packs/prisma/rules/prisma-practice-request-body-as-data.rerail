@@ -328,29 +328,29 @@ rbd_test_doc(d) :- path_part(d, p), (p = "__tests__" ; p = "__mocks__" ; p = "te
 rbd_test_doc(d) :- file_name(d, f), (glob("*.test.*", f) ; glob("*.spec.*", f) ; glob("*.cy.*", f) ;
     glob("*.stories.*", f) ; glob("*.story.*", f)).
 
-// The cases, `cases/prisma-practice-request-body-as-data/`, read as one repository: each line ending in `// caught` is
-// reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-request-body-as-data/`, read as one repository: each
+// line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-request-body-as-data/package.json"
-    .fixture "prisma/schema.prisma" from "../cases/prisma-practice-request-body-as-data/prisma/schema.prisma"
-    .fixture "src/app/api/events/route.ts" from "../cases/prisma-practice-request-body-as-data/src/app/api/events/route.ts"
-    .fixture "src/app/api/profile/__tests__/route.test.ts" from "../cases/prisma-practice-request-body-as-data/src/app/api/profile/__tests__/route.test.ts"
-    .fixture "src/app/api/profile/route.ts" from "../cases/prisma-practice-request-body-as-data/src/app/api/profile/route.ts"
-    .fixture "src/app/posts/actions.ts" from "../cases/prisma-practice-request-body-as-data/src/app/posts/actions.ts"
-    .fixture "src/app/settings/page.tsx" from "../cases/prisma-practice-request-body-as-data/src/app/settings/page.tsx"
-    .fixture "src/lib/auth.ts" from "../cases/prisma-practice-request-body-as-data/src/lib/auth.ts"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-request-body-as-data/src/lib/db.ts"
-    .fixture "src/lib/posts.ts" from "../cases/prisma-practice-request-body-as-data/src/lib/posts.ts"
-    .fixture "src/lib/schemas.ts" from "../cases/prisma-practice-request-body-as-data/src/lib/schemas.ts"
-    .fixture "src/pages/api/users/[id].ts" from "../cases/prisma-practice-request-body-as-data/src/pages/api/users/[id].ts"
-    .fixture "src/server/hono.ts" from "../cases/prisma-practice-request-body-as-data/src/server/hono.ts"
-    .fixture "src/server/services.ts" from "../cases/prisma-practice-request-body-as-data/src/server/services.ts"
-    .fixture "src/server/trpc.ts" from "../cases/prisma-practice-request-body-as-data/src/server/trpc.ts"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-request-body-as-data/tsconfig.json"
-    .fixture "src/db/drizzle.ts" from "../cases/prisma-practice-request-body-as-data/src/db/drizzle.ts"
-    .fixture "src/drizzle/profile.ts" from "../cases/prisma-practice-request-body-as-data/src/drizzle/profile.ts"
-    .fixture "packages/forms/package.json" from "../cases/prisma-practice-request-body-as-data/packages/forms/package.json"
-    .fixture "packages/forms/src/actions.ts" from "../cases/prisma-practice-request-body-as-data/packages/forms/src/actions.ts"
+    .fixture "package.json" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/package.json"
+    .fixture "prisma/schema.prisma" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/prisma/schema.prisma"
+    .fixture "src/app/api/events/route.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/app/api/events/route.ts"
+    .fixture "src/app/api/profile/__tests__/route.test.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/app/api/profile/__tests__/route.test.ts"
+    .fixture "src/app/api/profile/route.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/app/api/profile/route.ts"
+    .fixture "src/app/posts/actions.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/app/posts/actions.ts"
+    .fixture "src/app/settings/page.tsx" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/app/settings/page.tsx"
+    .fixture "src/lib/auth.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/lib/auth.ts"
+    .fixture "src/lib/db.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/lib/db.ts"
+    .fixture "src/lib/posts.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/lib/posts.ts"
+    .fixture "src/lib/schemas.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/lib/schemas.ts"
+    .fixture "src/pages/api/users/[id].ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/pages/api/users/[id].ts"
+    .fixture "src/server/hono.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/server/hono.ts"
+    .fixture "src/server/services.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/server/services.ts"
+    .fixture "src/server/trpc.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/server/trpc.ts"
+    .fixture "tsconfig.json" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/tsconfig.json"
+    .fixture "src/db/drizzle.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/db/drizzle.ts"
+    .fixture "src/drizzle/profile.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/src/drizzle/profile.ts"
+    .fixture "packages/forms/package.json" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/packages/forms/package.json"
+    .fixture "packages/forms/src/actions.ts" from "../upstream/prisma-practice/authored/prisma-practice-request-body-as-data/packages/forms/src/actions.ts"
     .expect _ at "src/app/api/events/route.ts":7
     .expect _ at "src/app/api/events/route.ts":9
     .expect _ at "src/app/api/profile/route.ts":9
