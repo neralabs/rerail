@@ -76,14 +76,39 @@ fn facts(label: &str, path: &str, source: &str) -> Arc<Facts> {
 
 /// Each path child's word, by tape node, after checking that it decodes back to it.
 fn round_trip(label: &str, path: &str, source: &str, atoms: &Interned) -> (Arc<Facts>, HashMap<u32, u64>, usize) {
+    round_trip_some(label, path, source, atoms, false)
+}
+
+/// `round_trip`, where `widest` of the widest parent's children only its first, middle and last and the nodes below
+/// them: a path costs its parents' children (`step_to`), so every child of a list of `n` is `n` squared.
+fn round_trip_some(label: &str, path: &str, source: &str, atoms: &Interned, widest: bool) -> (Arc<Facts>, HashMap<u32, u64>, usize) {
     let facts = facts(label, path, source);
     let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
     let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
     let paths = DocPaths::new(&p, &dialect, path).expect("ids by definition");
     let f = p.f();
+    // The widest parent's children, and those of them taken.
+    let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
+    for x in 0..f.len() as u32 {
+        if let Some(q) = f.parent(x) {
+            kids.entry(q).or_default().push(x);
+        }
+    }
+    let wide = kids.iter().max_by_key(|(_, k)| k.len()).map(|(&q, k)| (q, k.clone()));
+    let taken = |x: u32| {
+        let Some((q, k)) = wide.as_ref().filter(|_| widest) else { return true };
+        let mut up = x;
+        while let Some(parent) = f.parent(up) {
+            if parent == *q {
+                return [k[0], k[k.len() / 2], k[k.len() - 1]].contains(&up);
+            }
+            up = parent;
+        }
+        true
+    };
     let mut words = HashMap::new();
     let mut anchored = 0;
-    for x in 0..f.len() as u32 {
+    for x in (0..f.len() as u32).filter(|&x| taken(x)) {
         // Only the root and nodes on path children all the way up: the paths' tree.
         let mut up = x;
         let mut reached = true;
@@ -110,7 +135,8 @@ fn round_trip(label: &str, path: &str, source: &str, atoms: &Interned) -> (Arc<F
 }
 
 /// Every node the paths reach, in each language, decodes from its path to itself, and no two share a word; a deep
-/// tree and a long list are placed under anchors and still fit their words.
+/// tree and a long list are placed under anchors and still fit their words (of the long list, its first, middle and
+/// last elements: each path costs its parents' children, so all 70,000 would cost 70,000 squared).
 #[test]
 fn a_node_path_decodes_to_its_node_in_every_language() {
     // 300 parentheses are one only-child run: its steps fit a word (gamma(300)), no anchor.
@@ -134,7 +160,7 @@ fn a_node_path_decodes_to_its_node_in_every_language() {
     ];
     let atoms = Interned::default();
     for &(label, path, source) in cases {
-        let (_, words, anchored) = round_trip(label, path, source, &atoms);
+        let (_, words, anchored) = round_trip_some(label, path, source, &atoms, path.contains("long"));
         assert!(words.len() > 5, "{label}: {} paths", words.len());
         if path.contains("sums") || path.contains("long") {
             assert!(anchored > 0, "{label} {path}: anchors placed");
@@ -144,11 +170,11 @@ fn a_node_path_decodes_to_its_node_in_every_language() {
     }
 }
 
-/// An edit inside one function leaves every path of another function as it was: its granule's key and its steps.
-/// Anchors are placed from each parent's step lengths, counted once a walk (`Lengths`): one path in a deep granule
-/// makes the full steps of its own chain alone. The anchors' walk made every node's bits again from its base, and for
-/// every candidate above it, through the document's shared steps: quadratic in the depth, and every parent of the
-/// granule's steps made and held (50 M lookups on `all`, a third of the dead-code program's run).
+/// A path's anchors are of its own chain (decision 0722 §5, amended): a path in a deep granule is made from its own
+/// chain alone, and a shallow node beside the deep ones keeps the granule's start as its base, whatever anchors
+/// the deep nodes below their common ancestors need. The granule's walk placed anchors from every node of it, so an
+/// edit deep in a granule moved its shallow nodes' paths, and the walk read the whole granule for one path (2.2 s of
+/// the dead-code program's run on `all`).
 #[test]
 fn a_path_in_a_deep_granule_makes_its_own_chains_steps_alone() {
     let sums = format!("x = {}1{}\n", "(1 + ".repeat(300), ")".repeat(300));
@@ -174,11 +200,11 @@ fn a_path_in_a_deep_granule_makes_its_own_chains_steps_alone() {
     let word = paths.encode(&p, &dialect, &atoms, x).unwrap();
     assert!(atoms.text((word >> 32) as u32).unwrap().contains("\t@"), "the deep node's path is under anchors");
     assert_eq!(paths.decode(&p, &dialect, &atoms, word), Some(x));
-    let (walked, held) = paths.work();
-    let walked = walked as usize;
-    let parents = (0..f.len() as u32).filter(|&q| reached(q).is_some() && (0..f.len() as u32).any(|c| f.parent(c) == Some(q) && reached(c).is_some())).count();
-    assert!(walked > 300 && walked <= parents, "the anchors' walk counted each parent once: {walked} of {parents}");
-    assert!(held <= depth(x), "the steps held are the path's chain's: {held}, the chain {}", depth(x));
+    // The assignment's target, `x`, in the same granule: its base is the granule's start, no anchor.
+    let target = (0..f.len() as u32).filter_map(reached).find(|&y| f.text(y) == "x").unwrap();
+    let shallow = paths.encode(&p, &dialect, &atoms, target).unwrap();
+    assert!(!atoms.text((shallow >> 32) as u32).unwrap().contains("\t@"), "a shallow node's path has no anchor");
+    assert_eq!(paths.decode(&p, &dialect, &atoms, shallow), Some(target));
 }
 
 #[test]
@@ -215,7 +241,7 @@ fn a_small_files_paths_need_no_anchor() {
         let mut lines = Vec::new();
         for (&x, &w) in &words {
             if let Some(q) = f.parent(x) {
-                let bits = paths.steps(f, &dialect, q).to(x).map(|b| b.len());
+                let bits = paths.down(f, &dialect, q, &[x]).map(|b| b.len());
                 lines.push(format!("{} > {}: step {bits:?}, base {:?}", dialect.name(f, q), dialect.name(f, x), atoms.text((w >> 32) as u32)));
             }
         }

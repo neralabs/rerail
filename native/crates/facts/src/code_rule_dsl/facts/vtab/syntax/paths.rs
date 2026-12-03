@@ -363,6 +363,8 @@ pub struct Steps {
 trait Sink: Default {
     fn put(&mut self, v: u64, n: u32);
     fn gamma(&mut self, v: u32);
+    /// The bits written.
+    fn bits(&self) -> u32;
 }
 
 impl Sink for Bits {
@@ -372,9 +374,12 @@ impl Sink for Bits {
     fn gamma(&mut self, v: u32) {
         Bits::gamma(self, v)
     }
+    fn bits(&self) -> u32 {
+        self.len()
+    }
 }
 
-/// A step's bits counted, not written: `DocPaths::anchors` places anchors by lengths alone.
+/// A step's bits counted, not written: `chain_cuts` places anchors by lengths alone.
 #[derive(Default, Clone, Copy)]
 struct Len(u32);
 
@@ -385,10 +390,13 @@ impl Sink for Len {
     fn gamma(&mut self, v: u32) {
         self.0 += gamma_len(v + 1);
     }
+    fn bits(&self) -> u32 {
+        self.0
+    }
 }
 
-/// Parent `q`'s children and each one's step, written into `B`: the one encoding of a step (`Steps::of`'s bits,
-/// `Lengths::of`'s counts).
+/// Parent `q`'s children and each one's step, written into `B`: the encoding of a step (`Steps::of`'s bits, read when
+/// a path is decoded), `step_to`'s for one child.
 fn steps_into<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> (Children, Vec<B>) {
     let codes = &dialect.paths;
     let parent = codes.parent(dialect.code(f, q));
@@ -436,22 +444,96 @@ fn steps_into<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> (Chi
     (ch, bits)
 }
 
-/// Parent `q`'s steps as lengths: each child's, and its only child (`Steps::only`). What anchors are placed by.
-struct Lengths {
-    kids: Vec<(u32, u32)>,
-    only: Option<u32>,
+/// The step from parent `q` to its path child `c`, written into `B` (`steps_into`'s, for that child alone), and whether
+/// `c` is `q`'s only child (`Steps::only`: its one path child, its step no bits). `None` where `c` is no path child of
+/// `q`. Two reads of `q`'s children, nothing kept: a path is made from its own chain (`chain_cuts`, `DocPaths::down`).
+fn step_to<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32, c: u32) -> Option<(B, bool)> {
+    let codes = &dialect.paths;
+    let parent = codes.parent(dialect.code(f, q));
+    let n = parent.map_or(0, |p| p.slots.len());
+    let code_of = |x: u32| {
+        let code = dialect.code(f, x);
+        if code == u16::MAX { dialect.names.len() as u16 } else { code }
+    };
+    // `c`'s field and kind; then its siblings in its field before it (and of its kind there), and all of them.
+    let (mut at, mut kids, mut escaped) = (None, 0u32, false);
+    path_children(f, q, |x, field| {
+        kids += 1;
+        escaped |= parent.and_then(|p| p.slot(field)).is_none();
+        if x == c {
+            at = Some((field, code_of(x)));
+        }
+    });
+    let (field, kind) = at?;
+    let (mut ordinal, mut ordinal_kind, mut held, mut past) = (0u32, 0u32, 0u32, false);
+    path_children(f, q, |x, fd| {
+        past |= x == c;
+        if fd == field {
+            held += 1;
+            if !past {
+                ordinal += 1;
+                ordinal_kind += u32::from(code_of(x) == kind);
+            }
+        }
+    });
+    let slot = parent.and_then(|p| p.slot(field));
+    let w = width(if escaped { n + 1 } else { n });
+    let mut b = B::default();
+    match slot {
+        Some(sl) => b.put(sl as u64, w),
+        None => {
+            b.put(n as u64, w);
+            b.put(u64::from(field), codes.field_bits);
+        }
+    }
+    match slot.and_then(|sl| parent.map(|p| &p.slots[sl])).filter(|sc| sc.grouped) {
+        Some(sc) => {
+            let name = dialect.code_name(if usize::from(kind) == dialect.names.len() { u16::MAX } else { kind });
+            match sc.rank.get(name) {
+                Some(&r) => b.gamma(r),
+                None => {
+                    b.gamma(sc.kinds.len() as u32);
+                    b.put(u64::from(kind), codes.kind_bits);
+                }
+            }
+            b.gamma(ordinal_kind);
+        }
+        None if held > 1 => b.gamma(ordinal),
+        None => {}
+    }
+    let empty = b.bits() == 0;
+    Some((b, kids == 1 && empty))
 }
 
-impl Lengths {
-    fn of(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> Lengths {
-        let (ch, lens) = steps_into::<Len>(f, dialect, q);
-        let kids: Vec<(u32, u32)> = ch.kids.iter().zip(&lens).map(|(k, l)| (k.0, l.0)).collect();
-        let only = (kids.len() == 1 && kids[0].1 == 0).then(|| kids[0].0);
-        Lengths { kids, only }
+/// The anchors on a node's path, by their index in its `chain` (the nodes from the granule's `start` down to it;
+/// decision 0722 §5, amended): down the chain from the start, where a node's steps from its base would pass a word, its
+/// deepest ancestor within `ANCHOR_REACH` bits of that base becomes an anchor (the shallowest below the base where none
+/// is), again until its steps fit. Of the chain alone: no other node of the granule moves its base, so a path is made
+/// from its own chain, each parent's children read once, and nothing is kept.
+fn chain_cuts(f: FactsIn<'_>, dialect: &super::Dialect, start: u32, chain: &[u32]) -> Vec<usize> {
+    // Each chain node's step from its parent, as a length, and whether it is its parent's only child; its bits from
+    // its base.
+    let lens: Vec<Option<(Len, bool)>> = (0..chain.len()).map(|i| step_to::<Len>(f, dialect, if i == 0 { start } else { chain[i - 1] }, chain[i])).collect();
+    let (mut cuts, mut downs): (Vec<usize>, Vec<Down>) = (Vec::new(), Vec::with_capacity(chain.len()));
+    let base_of = |cuts: &[usize]| cuts.last().map_or(0, |&c| c + 1);
+    for i in 0..chain.len() {
+        let before = if i == base_of(&cuts) { Down::START } else { downs[i - 1] };
+        downs.push(before.then(lens[i]));
+        loop {
+            let base = base_of(&cuts);
+            if base > i || downs[i].len() <= WORD_STEPS {
+                break;
+            }
+            // Within reach of the base: the deepest strictly above the node; else the shallowest below the base.
+            let a = (base..i).take_while(|&k| downs[k].len() <= ANCHOR_REACH).last().unwrap_or(base);
+            cuts.push(a);
+            // Below the new anchor, each node's bits are from it.
+            for k in a + 1..=i {
+                downs[k] = if k == a + 1 { Down::START } else { downs[k - 1] }.then(lens[k]);
+            }
+        }
     }
-    fn to(&self, c: u32) -> Option<u32> {
-        self.kids.iter().find(|k| k.0 == c).map(|k| k.1)
-    }
+    cuts
 }
 
 impl Steps {
@@ -525,20 +607,14 @@ pub fn root_of(text: &str) -> Option<&str> {
     unit_of(text)?.rsplit_once('\t').map(|(root, _)| root)
 }
 
-/// One document's node paths (decision 0722): its granules' keys, found by key, and each granule's anchors, placed
-/// the first time a path of the granule is made. Made over a whole projection of the document (`Projected::new`), so
+/// One document's node paths (decision 0722): its granules' keys, found by key. Made over a whole projection of the document (`Projected::new`), so
 /// its granules are the numbering's whatever a batch narrowed.
 pub struct DocPaths {
     path: String,
     keys: Vec<String>,
     by_key: HashMap<String, u32>,
-    anchors: std::sync::Mutex<FxHashMap<u32, std::sync::Arc<std::collections::BTreeSet<u32>>>>,
-    /// Each parent's steps, made the first time a path passes it.
-    steps: std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Steps>>>,
     /// Each base's atom (`encode`), by its granule, its deepest anchor (the granule's start where none) and the atoms.
     bases: std::sync::RwLock<FxHashMap<(u32, u32, usize), u32>>,
-    /// The parents whose step lengths the anchors' walks counted (`Lengths`), over all of them: a parent once a walk.
-    walked: std::sync::atomic::AtomicU64,
 }
 
 /// A node placed in its document's paths (`DocPaths::place`).
@@ -558,24 +634,7 @@ impl DocPaths {
     pub fn new(p: &super::Projected, dialect: &super::Dialect, path: &str) -> Option<DocPaths> {
         let keys = p.path_table(dialect)?.keys(p, dialect);
         let by_key = keys.iter().enumerate().map(|(g, k)| (k.clone(), g as u32)).collect();
-        Some(DocPaths { path: path.to_owned(), keys, by_key, anchors: Default::default(), steps: Default::default(), bases: Default::default(), walked: Default::default() })
-    }
-
-    /// The work its paths took (tests): the parents the anchors' walks counted, and the parents whose full steps are
-    /// held.
-    #[cfg(any(test, feature = "test-hooks"))]
-    pub fn work(&self) -> (u64, usize) {
-        (self.walked.load(std::sync::atomic::Ordering::Relaxed), self.steps.read().unwrap_or_else(std::sync::PoisonError::into_inner).len())
-    }
-
-    /// Parent `q`'s steps.
-    pub fn steps(&self, f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> std::sync::Arc<Steps> {
-        if let Some(st) = self.steps.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&q) {
-            return std::sync::Arc::clone(st);
-        }
-        let made = std::sync::Arc::new(Steps::of(f, dialect, q));
-        let mut cache = self.steps.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::sync::Arc::clone(cache.entry(q).or_insert(made))
+        Some(DocPaths { path: path.to_owned(), keys, by_key, bases: Default::default() })
     }
 
     /// The steps from `from` down through `nodes` (each a path child of the one before): each node's step, but where a
@@ -584,23 +643,18 @@ impl DocPaths {
         let mut b = Bits::default();
         let (mut q, mut i) = (from, 0);
         while i < nodes.len() {
-            let mut st = self.steps(f, dialect, q);
-            if st.only.is_some() {
+            let (step, only) = step_to::<Bits>(f, dialect, q, nodes[i])?;
+            if only {
+                // A run of only children: how many the path takes, less one.
                 let mut k = 0;
-                while i < nodes.len() && st.only == Some(nodes[i]) {
+                while i < nodes.len() && step_to::<Len>(f, dialect, q, nodes[i]).is_some_and(|(_, o)| o) {
                     q = nodes[i];
                     i += 1;
                     k += 1;
-                    if i < nodes.len() {
-                        st = self.steps(f, dialect, q);
-                    }
-                }
-                if k == 0 {
-                    return None;
                 }
                 b.gamma(k - 1);
             } else {
-                b.0.extend_from_slice(&st.to(nodes[i])?.0);
+                b.0.extend_from_slice(&step.0);
                 q = nodes[i];
                 i += 1;
             }
@@ -613,10 +667,10 @@ impl DocPaths {
         let mut r = Reader { bits: &bits.0, at: 0 };
         let mut x = from;
         while !r.done() {
-            let st = self.steps(f, dialect, x);
+            let st = Steps::of(f, dialect, x);
             if st.only.is_some() {
                 for _ in 0..r.gamma()? + 1 {
-                    x = self.steps(f, dialect, x).only?;
+                    x = Steps::of(f, dialect, x).only?;
                 }
             } else {
                 x = st.read(&mut r)?;
@@ -675,8 +729,7 @@ impl DocPaths {
             c = f.parent(c)?;
         }
         chain.reverse();
-        let anchors = self.anchors(p, dialect, g);
-        let cuts: Vec<usize> = chain.iter().enumerate().filter(|(_, c)| anchors.contains(c)).map(|(i, _)| i).collect();
+        let cuts = chain_cuts(f, dialect, start, &chain);
         let (from, at) = cuts.last().map_or((start, 0), |&i| (chain[i], i + 1));
         let steps = self.down(f, dialect, from, &chain[at..])?;
         debug_assert!(steps.len() <= WORD_STEPS, "anchors keep a path's steps in its word");
@@ -799,92 +852,9 @@ impl DocPaths {
         Some(out)
     }
 
-    /// Granule `g`'s anchors (decision 0722 §5): from its start, in preorder, a node whose steps from its base pass a
-    /// word's makes its deepest ancestor within `ANCHOR_REACH` bits of that base an anchor (the shallowest below it
-    /// where none is, itself at worst), again until its steps fit. A node's base is its nearest anchor at or above
-    /// it, else the granule's start. Nested granules' nodes are theirs.
-    fn anchors(&self, p: &super::Projected, dialect: &super::Dialect, g: usize) -> std::sync::Arc<std::collections::BTreeSet<u32>> {
-        if let Some(a) = self.anchors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&(g as u32)) {
-            return std::sync::Arc::clone(a);
-        }
-        let (f, table) = (p.f(), p.path_table(dialect).expect("a document with paths has its granules"));
-        let (start, _) = table.start_up(g);
-        let mut anchors = std::collections::BTreeSet::new();
-        // The chain below the start to the node being placed, which of it are anchors, and each node's `Down`: the
-        // bits from its base (the node after the last anchor above it, the start where none) down to it, as `down`
-        // makes them. Carried down the chain a node at a time: made again from the base for every node of the
-        // granule, and for every candidate above it, the walk was quadratic in its depth, each step a lookup of its
-        // parent's steps under the document's lock (50 M lookups for 2.9 M steps on `all`, a third of the dead-code
-        // program's run). The lengths are counted (`Lengths`), each parent's once a walk: its full steps, each child's
-        // bits and their maps, are made only for a path's own chain.
-        let (mut chain, mut marks, mut downs): (Vec<u32>, Vec<bool>, Vec<Down>) = (Vec::new(), Vec::new(), Vec::new());
-        let mut stack: Vec<(u32, usize)> = vec![(start, 0)];
-        // Each parent's step lengths, made once for this walk: the shared `steps` hold full steps, for paths' own.
-        let lengths: std::cell::RefCell<FxHashMap<u32, std::rc::Rc<Lengths>>> = Default::default();
-        let lengths_of = |q: u32| -> std::rc::Rc<Lengths> {
-            if let Some(l) = lengths.borrow().get(&q) {
-                return std::rc::Rc::clone(l);
-            }
-            let l = std::rc::Rc::new(Lengths::of(f, dialect, q));
-            debug_assert!({
-                let st = Steps::of(f, dialect, q);
-                st.only == l.only && st.kids.iter().zip(&st.bits).all(|(&c, b)| l.to(c) == Some(b.len()))
-            }, "a step's length is its bits'");
-            lengths.borrow_mut().insert(q, std::rc::Rc::clone(&l));
-            l
-        };
-        // Chain index `i`'s `Down`, from the one above it (or its base's start).
-        let down_at = |chain: &[u32], downs: &[Down], base: usize, i: usize| {
-            let (from, before) = if i == base { (if base == 0 { start } else { chain[base - 1] }, Down::START) } else { (chain[i - 1], downs[i - 1]) };
-            let d = before.then(&lengths_of(from), chain[i]);
-            debug_assert_eq!(d.len(), self.down(f, dialect, if base == 0 { start } else { chain[base - 1] }, &chain[base..=i]).map_or(u32::MAX, |b| b.len()), "a carried length is `down`'s");
-            d
-        };
-        while let Some((x, depth)) = stack.pop() {
-            // The chain holds x's ancestors below the start, then x (at `depth - 1`): an earlier sibling's branch goes.
-            chain.truncate(depth.saturating_sub(1));
-            marks.truncate(depth.saturating_sub(1));
-            downs.truncate(depth.saturating_sub(1));
-            if depth > 0 {
-                chain.push(x);
-                marks.push(false);
-                let base = marks.iter().rposition(|&m| m).map_or(0, |b| b + 1);
-                let d = down_at(&chain, &downs, base, chain.len() - 1);
-                downs.push(d);
-                loop {
-                    let base = marks.iter().rposition(|&m| m).map_or(0, |b| b + 1);
-                    if base == chain.len() || downs[chain.len() - 1].len() <= WORD_STEPS {
-                        break;
-                    }
-                    // Within reach of the base: the deepest strictly above x; else the shallowest below the base.
-                    let at = (base..chain.len() - 1).take_while(|&i| downs[i].len() <= ANCHOR_REACH).last();
-                    let a = at.unwrap_or(base);
-                    marks[a] = true;
-                    anchors.insert(chain[a]);
-                    // Below the new anchor, each node's bits are from it.
-                    for i in a + 1..chain.len() {
-                        downs[i] = down_at(&chain, &downs, a + 1, i);
-                    }
-                }
-            }
-            path_children(f, x, |c, _| {
-                if table.granule_of(c) == Some(g) {
-                    stack.push((c, depth + 1));
-                }
-            });
-            // Children in order: the stack pops the first first.
-            let n = stack.iter().rev().take_while(|e| e.1 == depth + 1).count();
-            let len = stack.len();
-            stack[len - n..].reverse();
-        }
-        self.walked.fetch_add(lengths.borrow().len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let anchors = std::sync::Arc::new(anchors);
-        self.anchors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(g as u32, std::sync::Arc::clone(&anchors));
-        anchors
-    }
 }
 
-/// `DocPaths::down`'s bits from a base to a node, as a length, carried a step at a time (`DocPaths::anchors`): the
+/// `DocPaths::down`'s bits from a base to a node, as a length, carried a step at a time (`chain_cuts`): the
 /// bits of the steps closed, and the run of only children open (written as its length less one, in gamma, when it
 /// closes). `None` where `down` makes none.
 #[derive(Clone, Copy)]
@@ -893,14 +863,16 @@ struct Down(Option<(u32, u32)>);
 impl Down {
     /// At the base: no bits.
     const START: Down = Down(Some((0, 0)));
-    /// The bits `down` makes after this, one step further, to `c` below the parent whose steps are `st`.
-    fn then(self, st: &Lengths, c: u32) -> Down {
+    /// The bits `down` makes after this, one step further, by the step there (`step_to`'s: its length, and whether
+    /// it is its parent's only child; `None`, no path step).
+    fn then(self, step: Option<(Len, bool)>) -> Down {
         let Some((closed, run)) = self.0 else { return self };
-        if st.only.is_some() {
-            // An only child continues the run; another node under a parent of one is no path step.
-            return Down((st.only == Some(c)).then_some((closed, run + 1)));
+        match step {
+            // An only child continues the run.
+            Some((_, true)) => Down(Some((closed, run + 1))),
+            Some((n, false)) => Down(Some((closed + gamma_len(run) + n.0, 0))),
+            None => Down(None),
         }
-        Down(st.to(c).map(|n| (closed + gamma_len(run) + n, 0)))
     }
     /// Its bits' length (`u32::MAX` where none).
     fn len(self) -> u32 {
