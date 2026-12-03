@@ -723,6 +723,14 @@ agent's next turn, is no JSON` (or `is not the list Rerail writes there`) `: the
 still records its event, gives the agent its own steers and holds the next ones in a new file, so the line is written
 once. The steers the damaged file held are lost, since Rerail keeps them nowhere else.
 
+Codex sends no `PostToolUse` for a shell call that is a patch Codex applies itself, so Rerail keeps that call in a
+file beside the session's held steers until the session's next hook sends its result. When that file is left
+unreadable the same way, the line's reason is `<path>, where Rerail holds Codex's shell patch calls until a later hook
+sends their results, is no JSON` (or `is not the list Rerail writes there`) `: the calls it held end with the agent's
+turn`, and the line gives the event as `unknown`. The hook still records its event and removes the file, so the line
+is written once; the next such call starts a new file. Rerail checks the calls the damaged file held when the agent's
+turn ends, as it checks any call whose result never comes, instead of at the session's next hook.
+
 With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
 nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
 Code, Codex, OMP and Pi show the line under the session's start, and Cursor's agent is asked to begin its first reply
