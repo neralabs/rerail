@@ -2448,6 +2448,18 @@ fn run_observed_within(
     let _plans = super::KeepPlans::start();
     // And the values derived from them (`logic::derived`): each chunk's join specs.
     let _derived = crate::code_rule_dsl::logic::derived::Keep::start();
+    // A session's run takes its session after its phases, which run beside its preparation (`phases::start`): they
+    // are the session's runs too, each holding it in turn, and their run waits for them. Held first, the run waited
+    // for its phases at their rows (below) while they waited for it: a slower cut (`RERAIL_CUT_CHECK`) or a loaded
+    // machine let the preparation reach here first. Its phases holding it first, it waited here all the same.
+    let mut phases_taken = None;
+    let phases_under_way = match phases_under_way {
+        Some(under_way) if session::would_hold() => {
+            phases_taken = Some(under_way.wait()?);
+            None
+        }
+        under_way => under_way,
+    };
     // A session's run (`session`, decision 0063): its store and its memo, held for the run.
     let held = session::current();
     let mut docs = docs;
@@ -3221,8 +3233,11 @@ fn run_observed_within(
     // entry: `calls_p3`'s `types__owner`, read per file, made a definition moved to a module of its own a new plan,
     // and the program's part, finding no documents' table under it (0458), took every document as changed.
     // The phases' rows and runs, where the run first reads them: run beside its preparation (`phases::start`).
-    if let Some(under_way) = phases_under_way {
-        let (facts, runs) = under_way.wait()?;
+    let taken = match phases_under_way {
+        Some(under_way) => Some(under_way.wait()?),
+        None => phases_taken,
+    };
+    if let Some((facts, runs)) = taken {
         debug_assert_eq!(
             planned_keys.iter().flatten().cloned().collect::<BTreeSet<_>>(),
             runs.iter().flat_map(|r| r.keys.iter().cloned()).collect::<BTreeSet<_>>(),

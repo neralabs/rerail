@@ -338,8 +338,7 @@ relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the ma
 - **Checked:** `RERAIL_CUT_CHECK=1` cuts by the loop of whole stages too and fails on any difference in a layer (its
   name, exports, probes, exports read whole, shares, its program's image) or the program left. The data layer: 43
   programs, the 5-layer one included, the same, under `RERAIL_SPLIT_CHECK=1` too; the stage tests the same.
-  It is for whole runs: in a session (`a_contexts_staged_read_is_made_again_on_an_edit`) the run holds its session
-  while it waits for its phases' thread, which a phase run under the check asks the session of, and the two wait on
-  each other. That test passes without it, and under `RERAIL_SPLIT_CHECK=1`.
+  In a session too: a session's run takes its session after its phases (decision 0738, 2026-12-03); before, the
+  check's slower cut let the run hold it while it waited for its phases, which waited for it.
 - **Measured**, the 50-file data layer, same-time pairs against the loop: later layers 0.25 s → 0.15 s each, the cut
   1.30 s → 0.92 s of the main thread; the run 338–339 G → 331–332 G instructions; the same findings.
