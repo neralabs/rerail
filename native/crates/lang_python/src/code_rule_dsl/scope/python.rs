@@ -5,7 +5,8 @@ use super::{
     Access, Binding, BuildError, Builder, Form, Grammar, Import, ImportKind, NodeRef, Origin,
     Reading, Reference, ScopeKind, ScopeTable, Site, VALUE,
 };
-use crate::code_rule_dsl::identifier::python_identifier as identifier;
+use crate::code_rule_dsl::identifier::python_name;
+use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::tree::Tree;
 use ast_grep_core::{Doc, Node};
@@ -212,11 +213,16 @@ fn python() -> &'static Python {
 
 type Visit = Result<(), BuildError>;
 
+/// The name a Python identifier node (or a dotted name's part, an attribute) denotes.
+pub(crate) fn identifier<'r, S: Syntax<'r>>(node: &S) -> std::borrow::Cow<'r, str> {
+    python_name(node.text())
+}
+
 fn fields() -> &'static Fields {
     &python().fields
 }
 
-fn field<'r, D: Doc>(node: &Node<'r, D>, id: u16) -> Option<Node<'r, D>> {
+fn field<'r, S: Syntax<'r>>(node: &S, id: u16) -> Option<S> {
     if id == 0 {
         None
     } else {
@@ -224,12 +230,12 @@ fn field<'r, D: Doc>(node: &Node<'r, D>, id: u16) -> Option<Node<'r, D>> {
     }
 }
 
-fn same<D: Doc>(left: &Node<'_, D>, right: Option<&Node<'_, D>>) -> bool {
+fn same<'r, S: Syntax<'r>>(left: &S, right: Option<&S>) -> bool {
     right.is_some_and(|right| right.node_id() == left.node_id())
 }
 
 /// Builds a Python file's table: Ruff's visit of the module, then its string type definitions.
-pub(crate) fn visit<D: Doc>(builder: &mut Builder, root: &Node<'_, D>, reading: Reading) -> Visit {
+pub(crate) fn visit<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading: Reading) -> Visit {
     visit_module(builder, root, reading)?;
     builder.table.sort_references();
     string_type_definitions(builder, root, reading)
@@ -237,7 +243,7 @@ pub(crate) fn visit<D: Doc>(builder: &mut Builder, root: &Node<'_, D>, reading: 
 
 /// Orders each name's bindings as Ruff adds them: the body in order, then what function bodies
 /// bind into the scope (`nonlocal`, placeholders). Marks what a nested `nonlocal` rebinds.
-pub(crate) fn finish<D: Doc>(table: &mut ScopeTable, root: &Node<'_, D>) {
+pub(crate) fn finish<'r, S: Syntax<'r>>(table: &mut ScopeTable, root: &S) {
     for scope in &mut table.scopes {
         for bindings in scope.bindings.values_mut() {
             bindings.sort_by_key(|binding| (binding.deferred, binding.offset));
@@ -255,9 +261,9 @@ pub(crate) fn finish<D: Doc>(table: &mut ScopeTable, root: &Node<'_, D>) {
 /// Visits a module; `deferred_annotations` reads every annotation after it, as
 /// `from __future__ import annotations` does; a stub also reads its other type definitions and
 /// its class bases after it.
-pub(super) fn visit_module<D: Doc>(
+pub(super) fn visit_module<'r, S: Syntax<'r>>(
     builder: &mut Builder,
-    root: &Node<'_, D>,
+    root: &S,
     reading: Reading,
 ) -> Visit {
     let mut visitor = Visitor::new(builder, reading);
@@ -321,18 +327,18 @@ impl<'b, 'd> Visitor<'b, 'd> {
 }
 
 impl Visitor<'_, '_> {
-    fn tag<D: Doc>(&self, node: &Node<'_, D>) -> Tag {
-        self.py.grammar.tag(node)
+    fn tag<'r, S: Syntax<'r>>(&self, node: &S) -> Tag {
+        self.py.grammar.tag_of(node.kind_id())
     }
 
-    fn children<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn children<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         for child in node.named() {
             self.visit(&child)?;
         }
         Ok(())
     }
 
-    fn visit_field<D: Doc>(&mut self, node: &Node<'_, D>, id: u16) -> Visit {
+    fn visit_field<'r, S: Syntax<'r>>(&mut self, node: &S, id: u16) -> Visit {
         match field(node, id) {
             Some(child) => self.visit(&child),
             None => Ok(()),
@@ -340,7 +346,7 @@ impl Visitor<'_, '_> {
     }
 
     /// An expression or statement evaluated in the current scope.
-    fn visit<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn visit<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         self.builder.enter()?;
         let fields = fields();
         match self.tag(node) {
@@ -659,9 +665,9 @@ impl Visitor<'_, '_> {
 
     /// Binds `name` where an assignment in the current scope lands: the nearest enclosing function
     /// for a `nonlocal` name, else the current scope (a `global` name too, as in Ruff).
-    fn bind_here<D: Doc>(
+    fn bind_here<'r, S: Syntax<'r>>(
         &mut self,
-        name: &Node<'_, D>,
+        name: &S,
         offset: usize,
         import: Option<Import>,
         site: Site,
@@ -669,10 +675,10 @@ impl Visitor<'_, '_> {
         self.bind_in(self.builder.current, name, offset, import, site);
     }
 
-    fn bind_in<D: Doc>(
+    fn bind_in<'r, S: Syntax<'r>>(
         &mut self,
         scope: u32,
-        name: &Node<'_, D>,
+        name: &S,
         offset: usize,
         import: Option<Import>,
         site: Site,
@@ -714,7 +720,7 @@ impl Visitor<'_, '_> {
     /// A bare annotation `x: T` (Ruff's `Annotation` binding, which does not count as assigned):
     /// added only where its scope binds no such name yet, a `nonlocal` declaration included
     /// (Ruff then keeps it as a delayed annotation, outside the scope).
-    fn annotate<D: Doc>(&mut self, statement: &Node<'_, D>, name: &Node<'_, D>) {
+    fn annotate<'r, S: Syntax<'r>>(&mut self, statement: &S, name: &S) {
         let scope = self.builder.current;
         let text = identifier(name);
         let offset = statement.range().end;
@@ -741,7 +747,7 @@ impl Visitor<'_, '_> {
 
     /// Records a module-level `__all__ =`, `+=` or `: T =` (Ruff's `in_dunder_all_assignment`).
     /// Of a chained `a = b = v`, only the first target counts.
-    fn dunder_all<D: Doc>(&mut self, node: &Node<'_, D>) {
+    fn dunder_all<'r, S: Syntax<'r>>(&mut self, node: &S) {
         if self.builder.current == 0
             && field(node, fields().right).is_some()
             && node
@@ -757,7 +763,7 @@ impl Visitor<'_, '_> {
 
     /// A `del` target: a name is read in the current scope only and, unless the `del` is
     /// conditional, unbound (Ruff's `handle_node_delete`); attributes and subscripts are loads.
-    fn delete_target<D: Doc>(&mut self, statement: &Node<'_, D>, target: &Node<'_, D>) -> Visit {
+    fn delete_target<'r, S: Syntax<'r>>(&mut self, statement: &S, target: &S) -> Visit {
         match self.tag(target) {
             Tag::Identifier => {
                 // Ruff resolves a `del` in place, stubs included.
@@ -791,7 +797,7 @@ impl Visitor<'_, '_> {
     /// Where `x = v` (or `x: T = v`) binds `left`: the value is the innermost right-hand side
     /// (`a = b = v` gives both `v`), for a plain name (Ruff's `find_binding_value`; unpacked
     /// targets take their element, see `unpack`).
-    fn assignment_site<D: Doc>(&self, node: &Node<'_, D>, left: &Node<'_, D>) -> Site {
+    fn assignment_site<'r, S: Syntax<'r>>(&self, node: &S, left: &S) -> Site {
         let fields = fields();
         let value = innermost_value(node);
         // `(x) = v` is a plain name; tree-sitter reads the parentheses as a tuple pattern.
@@ -894,7 +900,7 @@ impl Visitor<'_, '_> {
     }
 
     /// Assignment targets: names bind, attributes and subscripts are loads.
-    fn targets<D: Doc>(&mut self, node: &Node<'_, D>, offset: usize, site: Site) -> Visit {
+    fn targets<'r, S: Syntax<'r>>(&mut self, node: &S, offset: usize, site: Site) -> Visit {
         match self.tag(node) {
             Tag::Identifier => {
                 let start = node.range().start;
@@ -924,7 +930,7 @@ impl Visitor<'_, '_> {
 
     /// An assigned or deleted target that is no name: a subscript's parts are read as Ruff walks
     /// them, not as a typing subscript.
-    fn store<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn store<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         if self.tag(node) != Tag::Subscript {
             return self.visit(node);
         }
@@ -935,7 +941,7 @@ impl Visitor<'_, '_> {
     }
 
     /// Parameter names of a `parameters` or `lambda_parameters` node, bound at `offset`.
-    fn bind_parameters<D: Doc>(&mut self, parameters: &Node<'_, D>, offset: usize) {
+    fn bind_parameters<'r, S: Syntax<'r>>(&mut self, parameters: &S, offset: usize) {
         let fields = fields();
         for parameter in parameters.named() {
             let name = match self.tag(&parameter) {
@@ -977,7 +983,7 @@ impl Visitor<'_, '_> {
     }
 
     /// Defaults, which run in the enclosing scope when the function is defined.
-    fn visit_defaults<D: Doc>(&mut self, parameters: &Node<'_, D>) -> Visit {
+    fn visit_defaults<'r, S: Syntax<'r>>(&mut self, parameters: &S) -> Visit {
         for parameter in parameters.named() {
             if matches!(
                 self.tag(&parameter),
@@ -990,7 +996,7 @@ impl Visitor<'_, '_> {
     }
 
     /// Annotations, which run in the enclosing (or type-parameter) scope.
-    fn visit_annotations<D: Doc>(&mut self, parameters: &Node<'_, D>) -> Visit {
+    fn visit_annotations<'r, S: Syntax<'r>>(&mut self, parameters: &S) -> Visit {
         for parameter in parameters.named() {
             if matches!(
                 self.tag(&parameter),
@@ -1034,7 +1040,7 @@ impl Visitor<'_, '_> {
     }
 
     /// Visits `node` as a type definition (Ruff's `visit_type_definition`), or in place.
-    fn type_definition<D: Doc>(&mut self, node: &Node<'_, D>, type_definition: bool) -> Visit {
+    fn type_definition<'r, S: Syntax<'r>>(&mut self, node: &S, type_definition: bool) -> Visit {
         if type_definition {
             self.lazily(|visitor| visitor.visit(node))
         } else {
@@ -1045,7 +1051,7 @@ impl Visitor<'_, '_> {
     /// The qualified name `node` denotes where it is read (Ruff's `resolve_qualified_name`): a name
     /// or an attribute chain on one whose head resolves to an import, or an unshadowed builtin of
     /// the target version (`["", name, ...]`).
-    fn qualified<D: Doc>(&self, node: &Node<'_, D>) -> Option<Vec<String>> {
+    fn qualified<'r, S: Syntax<'r>>(&self, node: &S) -> Option<Vec<String>> {
         const WRAPPERS: &[&str] = &["parenthesized_expression", "type"];
         let mut tail = Vec::new();
         let mut head = unparenthesized(node, WRAPPERS);
@@ -1102,7 +1108,7 @@ impl Visitor<'_, '_> {
 
     /// A call a stub reads typing-aware: the callee first, then each argument, a type definition
     /// where Ruff's `Checker::visit_expr` reads one for `typing`'s special callables.
-    fn typing_call<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn typing_call<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         let Some(function) = node.field("function") else {
             return self.children(node);
         };
@@ -1136,7 +1142,7 @@ impl Visitor<'_, '_> {
             && match positional.as_slice() {
                 [_] => true,
                 [_, second] => {
-                    unparenthesized(second, &["parenthesized_expression"]).kind() == "none"
+                    unparenthesized::<S>(second, &["parenthesized_expression"]).kind() == "none"
                 }
                 _ => false,
             };
@@ -1218,7 +1224,7 @@ impl Visitor<'_, '_> {
     }
 
     /// `NamedTuple("N", [("a", int), ...])`: each two-element display's second element is a type.
-    fn named_tuple_fields<D: Doc>(&mut self, display: &Node<'_, D>) -> Visit {
+    fn named_tuple_fields<'r, S: Syntax<'r>>(&mut self, display: &S) -> Visit {
         self.builder.enter()?;
         for element in display
             .named()
@@ -1247,7 +1253,7 @@ impl Visitor<'_, '_> {
 
     /// A dictionary display whose values are types: `TypedDict("T", {"a": int})` (where a `**`
     /// entry's value is one too) or `NamedTuple("N", **{"a": int})` (where it is not).
-    fn dictionary_values<D: Doc>(&mut self, display: &Node<'_, D>, splat_is_type: bool) -> Visit {
+    fn dictionary_values<'r, S: Syntax<'r>>(&mut self, display: &S, splat_is_type: bool) -> Visit {
         self.builder.enter()?;
         for entry in display
             .named()
@@ -1272,7 +1278,7 @@ impl Visitor<'_, '_> {
     /// A subscript a stub reads typing-aware (Ruff's `match_annotated_subscript`): the value first;
     /// a generic's slice is a type definition, `Annotated`'s first element, a `TypedDict`
     /// display's values; a `Literal`'s slice defers nothing.
-    fn typing_subscript<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn typing_subscript<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         let Some(value) = node.field("value") else {
             return self.children(node);
         };
@@ -1329,7 +1335,7 @@ impl Visitor<'_, '_> {
     /// An annotation: read in place, or after the module under `from __future__ import annotations`
     /// (Ruff's deferred type definitions), where it is a forward reference too: typing-only, so
     /// its names resolve in the module first.
-    fn annotation<D: Doc>(&mut self, node: &Node<'_, D>, id: u16) -> Visit {
+    fn annotation<'r, S: Syntax<'r>>(&mut self, node: &S, id: u16) -> Visit {
         if let Some(annotation) = field(node, id) {
             self.definition(&annotation);
         }
@@ -1344,7 +1350,7 @@ impl Visitor<'_, '_> {
 
     /// Whether `head` is a name an import bound so far to a member `members` holds under another
     /// name (`from typing import List as L`).
-    fn imports_member<D: Doc>(&self, head: &Node<'_, D>, members: &dyn Fn(&str) -> bool) -> bool {
+    fn imports_member<'r, S: Syntax<'r>>(&self, head: &S, members: &dyn Fn(&str) -> bool) -> bool {
         if self.tag(head) != Tag::Identifier {
             return false;
         }
@@ -1366,7 +1372,7 @@ impl Visitor<'_, '_> {
     }
 
     /// Records a type definition: an annotation, a type alias's value, a type parameter's bound.
-    fn definition<D: Doc>(&mut self, node: &Node<'_, D>) {
+    fn definition<'r, S: Syntax<'r>>(&mut self, node: &S) {
         self.builder.type_roots.push(TypeRoot {
             node: NodeRef::of(node),
             kind: RootKind::Definition,
@@ -1375,10 +1381,10 @@ impl Visitor<'_, '_> {
 
     /// Opens the annotation scope of PEP 695 type parameters and binds them; false without any.
     /// A bound and a PEP 696 default (`T: B = D`, `type_default`) are read lazily in that scope.
-    fn type_parameters<D: Doc>(
+    fn type_parameters<'r, S: Syntax<'r>>(
         &mut self,
-        owner: &Node<'_, D>,
-        list: Option<Node<'_, D>>,
+        owner: &S,
+        list: Option<S>,
     ) -> Result<bool, BuildError> {
         let Some(list) = list else { return Ok(false) };
         self.builder.push(ScopeKind::TypeParams, owner.range());
@@ -1436,7 +1442,7 @@ impl Visitor<'_, '_> {
         Ok(true)
     }
 
-    fn function<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn function<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         let fields = fields();
         let outer = self.builder.current;
         let parameters = field(node, fields.parameters);
@@ -1475,7 +1481,7 @@ impl Visitor<'_, '_> {
     /// Ruff's `set_globals`: where a function or class is defined, each name its body declares
     /// `global` that the module does not bind yet gets a placeholder module binding, so later
     /// module code has no F821. Inside a function body that happens after the whole module.
-    fn declare_globals<D: Doc>(&mut self, node: &Node<'_, D>, outer: u32) -> Visit {
+    fn declare_globals<'r, S: Syntax<'r>>(&mut self, node: &S, outer: u32) -> Visit {
         let Some(body) = field(node, fields().body) else {
             return Ok(());
         };
@@ -1516,7 +1522,7 @@ impl Visitor<'_, '_> {
     }
 
     /// Names a function body declares `global`, outside nested functions and classes.
-    fn declared_globals<D: Doc>(&mut self, node: &Node<'_, D>, names: &mut Vec<String>) -> Visit {
+    fn declared_globals<'r, S: Syntax<'r>>(&mut self, node: &S, names: &mut Vec<String>) -> Visit {
         for child in node.named() {
             match self.tag(&child) {
                 Tag::GlobalStatement => {
@@ -1551,7 +1557,7 @@ impl Visitor<'_, '_> {
         Ok(())
     }
 
-    fn lambda<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn lambda<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         let fields = fields();
         let parameters = field(node, fields.parameters);
         if let Some(parameters) = &parameters {
@@ -1566,7 +1572,7 @@ impl Visitor<'_, '_> {
         Ok(())
     }
 
-    fn class<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn class<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         let fields = fields();
         let outer = self.builder.current;
         let typed = self.type_parameters(node, field(node, fields.type_parameters))?;
@@ -1599,7 +1605,7 @@ impl Visitor<'_, '_> {
     }
 
     /// `type X[T] = value`: the name binds where the statement is, the value is lazy and sees `T`.
-    fn type_alias<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn type_alias<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         let fields = fields();
         let mut name = None;
         let mut parameters = None;
@@ -1640,7 +1646,7 @@ impl Visitor<'_, '_> {
 
     /// The first iterable runs in the enclosing scope; targets, conditions, later iterables and the
     /// element run in the comprehension's own scope.
-    fn comprehension<D: Doc>(&mut self, node: &Node<'_, D>) -> Visit {
+    fn comprehension<'r, S: Syntax<'r>>(&mut self, node: &S) -> Visit {
         let fields = fields();
         let clauses = node
             .named()
@@ -1649,7 +1655,7 @@ impl Visitor<'_, '_> {
         let body = field(node, fields.body);
         let first = clauses
             .iter()
-            .find(|clause| self.tag(clause) == Tag::ForInClause)
+            .find(|clause| self.tag::<S>(clause) == Tag::ForInClause)
             .and_then(|clause| field(clause, fields.right));
         if let Some(first) = &first {
             self.visit(first)?;
@@ -1683,7 +1689,7 @@ impl Visitor<'_, '_> {
         Ok(())
     }
 
-    fn dotted<D: Doc>(&self, node: &Node<'_, D>) -> String {
+    fn dotted<'r, S: Syntax<'r>>(&self, node: &S) -> String {
         node.named()
             .map(|part| identifier(&part).into_owned())
             .collect::<Vec<_>>()
@@ -1692,7 +1698,7 @@ impl Visitor<'_, '_> {
 
     /// Records that Ruff's traversal sees `module` imported at `statement` (`add_module`): at the
     /// depth of the function bodies around it.
-    fn seen<D: Doc>(&mut self, statement: &Node<'_, D>, module: &str) {
+    fn seen<'r, S: Syntax<'r>>(&mut self, statement: &S, module: &str) {
         let mut depth = 0;
         let mut current = Some(self.builder.current);
         while let Some(index) = current {
@@ -1708,7 +1714,7 @@ impl Visitor<'_, '_> {
     }
 
     /// `import a.b` binds `a` (to `a`); `import a.b as c` binds `c` to `a.b`.
-    fn import<D: Doc>(&mut self, node: &Node<'_, D>) {
+    fn import<'r, S: Syntax<'r>>(&mut self, node: &S) {
         let offset = node.range().end;
         let fields = fields();
         for item in node.named() {
@@ -1765,7 +1771,7 @@ impl Visitor<'_, '_> {
 
     /// `from m import x as y` binds `y` to `m.x`. A relative module binds without a qualified name;
     /// `*` binds nothing (Ruff: star imports never shadow).
-    fn import_from<D: Doc>(&mut self, node: &Node<'_, D>) {
+    fn import_from<'r, S: Syntax<'r>>(&mut self, node: &S) {
         let offset = node.range().end;
         let fields = fields();
         let module_node = field(node, fields.module_name);
@@ -1862,7 +1868,7 @@ impl Visitor<'_, '_> {
     }
 
     /// A `case` pattern: capture names bind for the guard and body; value patterns are loads.
-    fn case_pattern<D: Doc>(&mut self, node: &Node<'_, D>, offset: usize) -> Visit {
+    fn case_pattern<'r, S: Syntax<'r>>(&mut self, node: &S, offset: usize) -> Visit {
         self.builder.enter()?;
         match self.tag(node) {
             Tag::CasePattern | Tag::AsPattern => {
@@ -1936,7 +1942,7 @@ impl Visitor<'_, '_> {
     }
 
     /// A capture binds at its pattern: the case, `as`, splat or keyword pattern around the name.
-    fn capture<D: Doc>(&mut self, name: &Node<'_, D>, offset: usize) {
+    fn capture<'r, S: Syntax<'r>>(&mut self, name: &S, offset: usize) {
         if identifier(name) != "_" {
             let pattern = name.parent().unwrap_or_else(|| name.clone());
             self.bind_here(name, offset, None, site(Form::Match, &pattern));
@@ -1945,7 +1951,7 @@ impl Visitor<'_, '_> {
 }
 
 /// The innermost right-hand side of an assignment (`v` in `a = b = v`).
-fn innermost_value<'r, D: Doc>(node: &Node<'r, D>) -> Option<Node<'r, D>> {
+fn innermost_value<'r, S: Syntax<'r>>(node: &S) -> Option<S> {
     let right = fields().right;
     let mut value = field(node, right)?;
     while value.kind() == "assignment" {
@@ -1955,7 +1961,7 @@ fn innermost_value<'r, D: Doc>(node: &Node<'r, D>) -> Option<Node<'r, D>> {
 }
 
 /// The named children of a node, comments aside.
-fn elements<'r, D: Doc>(node: &Node<'r, D>) -> Vec<Node<'r, D>> {
+fn elements<'r, S: Syntax<'r>>(node: &S) -> Vec<S> {
     node.named()
         .filter(|child| child.kind() != "comment")
         .collect()
@@ -1963,7 +1969,7 @@ fn elements<'r, D: Doc>(node: &Node<'r, D>) -> Vec<Node<'r, D>> {
 
 /// What a pair of parentheses around one element holds: `(x)` as a target (tree-sitter reads it
 /// as a tuple pattern without a comma) or an expression.
-pub(super) fn unparenthesized<'r, D: Doc>(node: &Node<'r, D>, kinds: &[&str]) -> Node<'r, D> {
+pub(super) fn unparenthesized<'r, S: Syntax<'r>>(node: &S, kinds: &[&str]) -> S {
     let mut node = node.clone();
     while kinds.contains(&node.kind().as_ref()) && !node.children().any(|child| child.kind() == ",")
     {
@@ -1979,7 +1985,7 @@ pub(super) fn unparenthesized<'r, D: Doc>(node: &Node<'r, D>, kinds: &[&str]) ->
 /// Ruff's `find_binding_value` does (nested displays too), where Python binds that element: the
 /// arities agree, or the element comes before a starred target (and, with arities that agree,
 /// after it). A starred value hides every position from its own on; a set's order is unknown.
-fn unpack<D: Doc>(target: &Node<'_, D>, value: &Node<'_, D>, out: &mut Vec<(usize, NodeRef)>) {
+fn unpack<'r, S: Syntax<'r>>(target: &S, value: &S, out: &mut Vec<(usize, NodeRef)>) {
     let target = unparenthesized(target, &["parenthesized_expression", "tuple_pattern"]);
     let value = unparenthesized(value, &["parenthesized_expression"]);
     if target.kind() == "identifier" {
@@ -1998,7 +2004,7 @@ fn unpack<D: Doc>(target: &Node<'_, D>, value: &Node<'_, D>, out: &mut Vec<(usiz
         return;
     }
     let (targets, values) = (elements(&target), elements(&value));
-    let starred = |node: &Node<'_, D>, kinds: &[&str]| kinds.contains(&node.kind().as_ref());
+    let starred = |node: &S, kinds: &[&str]| kinds.contains(&node.kind().as_ref());
     let star_target = targets
         .iter()
         .position(|node| starred(node, &["list_splat_pattern", "list_splat"]));
@@ -2019,7 +2025,7 @@ fn unpack<D: Doc>(target: &Node<'_, D>, value: &Node<'_, D>, out: &mut Vec<(usiz
 }
 
 /// A binding site with no value or annotation.
-fn site<D: Doc>(form: Form, node: &Node<'_, D>) -> Site {
+fn site<'r, S: Syntax<'r>>(form: Form, node: &S) -> Site {
     Site {
         form,
         node: Some(NodeRef::of(node)),
@@ -2029,7 +2035,7 @@ fn site<D: Doc>(form: Form, node: &Node<'_, D>) -> Site {
 }
 
 /// An annotation's expression, without the `type` node around it.
-fn annotation_ref<D: Doc>(annotation: &Node<'_, D>) -> NodeRef {
+fn annotation_ref<'r, S: Syntax<'r>>(annotation: &S) -> NodeRef {
     let mut inner = annotation.named().filter(|child| child.kind() != "comment");
     match (inner.next(), inner.next()) {
         (Some(expression), None) if annotation.kind() == "type" => NodeRef::of(&expression),
@@ -2040,7 +2046,7 @@ fn annotation_ref<D: Doc>(annotation: &Node<'_, D>) -> NodeRef {
 /// Whether a `del` is conditional, so Ruff adds no `Deletion` for it: inside an `if`, `while` or
 /// `match` anywhere above it, an `except` handler of its own function or class, or the `else` of
 /// a loop or `try` (Ruff's `on_conditional_branch`, `in_exception_handler`, `in_orelse`).
-fn conditional_delete<D: Doc>(statement: &Node<'_, D>) -> bool {
+fn conditional_delete<'r, S: Syntax<'r>>(statement: &S) -> bool {
     let mut own_body = true;
     for ancestor in statement.ancestors() {
         match ancestor.kind().as_ref() {
@@ -2108,7 +2114,7 @@ fn typing_callable(name: &[String], settings: Option<&PythonTyping>) -> Option<C
 
 /// A call argument's keyword: `name=value` or, with no name, `**value`. `None` for a positional or
 /// starred argument.
-fn keyword_argument<'r, D: Doc>(item: &Node<'r, D>) -> Option<(Option<String>, Node<'r, D>)> {
+fn keyword_argument<'r, S: Syntax<'r>>(item: &S) -> Option<(Option<String>, S)> {
     match item.kind().as_ref() {
         "keyword_argument" => Some((
             item.field("name")

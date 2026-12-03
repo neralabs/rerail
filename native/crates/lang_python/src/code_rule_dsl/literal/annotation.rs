@@ -42,8 +42,8 @@ pub fn kind_name(id: u16) -> &'static str {
 /// checker reports in the expression where `host` places the string (`semantic`) are `ERROR` nodes
 /// after the expression, children of the root, each over the offending node (the whole string
 /// for a complex one) and valued by Ruff's message.
-pub(crate) fn parse<D: ast_grep_core::Doc>(
-    node: &ast_grep_core::Node<'_, D>,
+pub(crate) fn parse<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(
+    node: &S,
     offset: usize,
     host: &semantic::Host<'_>,
 ) -> Option<SubTree> {

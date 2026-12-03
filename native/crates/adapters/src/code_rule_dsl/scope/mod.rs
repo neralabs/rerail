@@ -1401,6 +1401,12 @@ impl<T: Copy + Default> Grammar<T> {
             .unwrap_or_default()
     }
 
+    /// The tag of kind symbol `kind`.
+    #[inline]
+    pub fn tag_of(&self, kind: u16) -> T {
+        self.tags.get(usize::from(kind)).copied().unwrap_or_default()
+    }
+
     pub fn field(&self, name: &str) -> u16 {
         self.ts.field_id_for_name(name).map_or(0, |id| id.get())
     }

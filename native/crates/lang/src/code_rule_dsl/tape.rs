@@ -53,6 +53,8 @@ pub mod validated;
 /// A document's tape through one API, in the run's format (decision 0293).
 pub mod formats;
 pub mod placed;
+/// A tape read directly: a node its number and code, through its own format (`TNode`, `Syntax`).
+pub mod direct;
 pub mod token_census;
 // The lean parsers' adapters (`tape::<language>_lean`) are rerail-lean-tapes', above this crate: the engine reads a
 // dialect through the parser it registers in the router (`install_parsers`), a file (`TreeParser::parse`), a fragment

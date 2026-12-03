@@ -51,7 +51,7 @@ pub struct NodeRef {
 }
 
 impl NodeRef {
-    pub fn of<D: Doc>(node: &Node<'_, D>) -> Self {
+    pub fn of<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(node: &S) -> Self {
         let range = node.range();
         Self {
             start: range.start as u32,

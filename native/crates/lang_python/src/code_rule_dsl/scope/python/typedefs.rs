@@ -21,7 +21,8 @@ use super::super::{
 };
 use super::super::{Origin, ScopeKind};
 use super::{Visit, Visitor};
-use crate::code_rule_dsl::identifier::python_identifier;
+use super::identifier as python_identifier;
+use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::literal::{SubDoc, annotation, semantic};
 use crate::code_rule_dsl::module_path::ModulePath;
 use ast_grep_core::{AstGrep, Doc, Node};
@@ -129,7 +130,7 @@ pub use crate::code_rule_dsl::scope::{RootKind, TypeRoot};
 /// The name a subscript's value or a call's callee ends with.
 /// Borrowed from the source where it lies (an owned name a callee was 1.22 M on cold PostHog); owned only where an
 /// escape is decoded.
-pub(super) fn last_segment<'r, D: Doc>(node: &Node<'r, D>) -> std::borrow::Cow<'r, str> {
+pub(super) fn last_segment<'r, S: Syntax<'r>>(node: &S) -> std::borrow::Cow<'r, str> {
     match node.kind().as_ref() {
         "attribute" => node.field("attribute").map(|attribute| python_identifier(&attribute)).unwrap_or_default(),
         _ => python_identifier(node),
@@ -153,10 +154,10 @@ impl Flags {
 /// builtin's (`["", name]`), then the attribute names after the head; a relative import or a
 /// definition by the module path, where there is one. `None` for a name bound otherwise, a
 /// deleted one, or an expression that is no name or attribute chain.
-pub(crate) fn qualified_name<D: Doc>(
+pub(crate) fn qualified_name<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     module: Option<&ModulePath>,
-    node: &Node<'_, D>,
+    node: &S,
 ) -> Option<Vec<String>> {
     let mut tail = Vec::new();
     let mut head = node.clone();
@@ -429,8 +430,8 @@ fn callable(segments: &[String], settings: Option<&PythonTyping>) -> Option<Call
 }
 
 /// A string Ruff's `Expr::StringLiteral` is: no `f`, `b` or `t` prefix in any part.
-fn plain_string<D: Doc>(node: &Node<'_, D>) -> bool {
-    let parts: Vec<Node<'_, D>> = if node.kind() == "string" {
+fn plain_string<'r, S: Syntax<'r>>(node: &S) -> bool {
+    let parts: Vec<S> = if node.kind() == "string" {
         vec![node.clone()]
     } else {
         node.named()
@@ -448,7 +449,7 @@ fn plain_string<D: Doc>(node: &Node<'_, D>) -> bool {
 }
 
 /// The expression a `type` node wraps.
-fn unwrap_type<'r, D: Doc>(node: &Node<'r, D>) -> Node<'r, D> {
+fn unwrap_type<'r, S: Syntax<'r>>(node: &S) -> S {
     if node.kind() == "type" {
         let mut inner = node.named().filter(|child| child.kind() != "comment");
         if let (Some(expression), None) = (inner.next(), inner.next()) {
@@ -459,7 +460,7 @@ fn unwrap_type<'r, D: Doc>(node: &Node<'r, D>) -> Node<'r, D> {
 }
 
 /// The elements of a list or tuple display (parentheses aside).
-fn display_elements<'r, D: Doc>(node: &Node<'r, D>) -> Option<Vec<Node<'r, D>>> {
+fn display_elements<'r, S: Syntax<'r>>(node: &S) -> Option<Vec<S>> {
     matches!(node.kind().as_ref(), "list" | "tuple").then(|| {
         node.named()
             .filter(|child| child.kind() != "comment")
@@ -494,11 +495,11 @@ impl Classifier<'_> {
     }
 
     /// Walks `node` with Ruff's flags, collecting the string type definitions in `found`.
-    fn walk<'r, D: Doc>(
+    fn walk<'r, S: Syntax<'r>>(
         &mut self,
-        node: &Node<'r, D>,
+        node: &S,
         flags: Flags,
-        found: &mut Vec<Node<'r, D>>,
+        found: &mut Vec<S>,
     ) -> Visit {
         self.enter()?;
         let kind = node.kind();
@@ -522,11 +523,11 @@ impl Classifier<'_> {
         Ok(())
     }
 
-    fn walk_all<'r, D: Doc>(
+    fn walk_all<'r, S: Syntax<'r>>(
         &mut self,
-        nodes: &[Node<'r, D>],
+        nodes: &[S],
         flags: Flags,
-        found: &mut Vec<Node<'r, D>>,
+        found: &mut Vec<S>,
     ) -> Visit {
         for node in nodes {
             self.walk(node, flags, found)?;
@@ -534,14 +535,14 @@ impl Classifier<'_> {
         Ok(())
     }
 
-    fn subscript<'r, D: Doc>(
+    fn subscript<'r, S: Syntax<'r>>(
         &mut self,
-        node: &Node<'r, D>,
+        node: &S,
         flags: Flags,
-        found: &mut Vec<Node<'r, D>>,
+        found: &mut Vec<S>,
     ) -> Visit {
         let value = node.field("value");
-        let slices: Vec<Node<'r, D>> = node
+        let slices: Vec<S> = node
             .named()
             .filter(|child| {
                 child.kind() != "comment"
@@ -575,7 +576,7 @@ impl Classifier<'_> {
                 .and_then(|segments| subscript_kind(&segments, self.table.reading.typing))
         };
         // A slice of several elements is Ruff's tuple.
-        let elements: Vec<Node<'r, D>> = match slices.as_slice() {
+        let elements: Vec<S> = match slices.as_slice() {
             [single] if single.kind() == "tuple" => single
                 .named()
                 .filter(|child| child.kind() != "comment")
@@ -612,18 +613,18 @@ impl Classifier<'_> {
 
     /// tree-sitter-python's annotation subscript, `Name[T, ...]`: the name, then a `type_parameter`
     /// holding each element as a `type`.
-    fn generic_type<'r, D: Doc>(
+    fn generic_type<'r, S: Syntax<'r>>(
         &mut self,
-        node: &Node<'r, D>,
+        node: &S,
         flags: Flags,
-        found: &mut Vec<Node<'r, D>>,
+        found: &mut Vec<S>,
     ) -> Visit {
         let mut parts = node.named().filter(|child| child.kind() != "comment");
         let Some(value) = parts.next() else {
             return Ok(());
         };
         self.walk(&value, flags, found)?;
-        let elements: Vec<Node<'r, D>> = parts
+        let elements: Vec<S> = parts
             .filter(|part| part.kind() == "type_parameter")
             .flat_map(|parameter| {
                 parameter
@@ -660,11 +661,11 @@ impl Classifier<'_> {
     }
 
     /// A dict display whose keys are not types and whose values are.
-    fn dict<'r, D: Doc>(
+    fn dict<'r, S: Syntax<'r>>(
         &mut self,
-        dict: &Node<'r, D>,
+        dict: &S,
         flags: Flags,
-        found: &mut Vec<Node<'r, D>>,
+        found: &mut Vec<S>,
     ) -> Visit {
         for entry in dict.named() {
             match entry.kind().as_ref() {
@@ -683,11 +684,11 @@ impl Classifier<'_> {
         Ok(())
     }
 
-    fn call<'r, D: Doc>(
+    fn call<'r, S: Syntax<'r>>(
         &mut self,
-        node: &Node<'r, D>,
+        node: &S,
         flags: Flags,
-        found: &mut Vec<Node<'r, D>>,
+        found: &mut Vec<S>,
     ) -> Visit {
         let function = node.field("function");
         if let Some(function) = &function {
@@ -701,11 +702,11 @@ impl Classifier<'_> {
             return Ok(());
         };
         // Arguments in source order: positional (a starred one too) and keyword.
-        let items: Vec<Node<'r, D>> = arguments
+        let items: Vec<S> = arguments
             .named()
             .filter(|child| child.kind() != "comment")
             .collect();
-        let positional: Vec<&Node<'r, D>> = items
+        let positional: Vec<&S> = items
             .iter()
             .filter(|item| {
                 !matches!(
@@ -714,7 +715,7 @@ impl Classifier<'_> {
                 )
             })
             .collect();
-        let keyword = |item: &Node<'r, D>| -> Option<String> {
+        let keyword = |item: &S| -> Option<String> {
             (item.kind() == "keyword_argument")
                 .then(|| {
                     item.field("name")
@@ -722,7 +723,7 @@ impl Classifier<'_> {
                 })
                 .flatten()
         };
-        let value = |item: &Node<'r, D>| -> Node<'r, D> {
+        let value = |item: &S| -> S {
             match item.kind().as_ref() {
                 "keyword_argument" => item.field("value").unwrap_or_else(|| item.clone()),
                 _ => item.clone(),
@@ -761,7 +762,7 @@ impl Classifier<'_> {
             }
             Some(Callable::TypeForm) => {
                 for (index, item) in positional.iter().enumerate() {
-                    self.walk(item, flags.with(index == 0), found)?;
+                    self.walk::<S>(item, flags.with(index == 0), found)?;
                 }
                 for item in items
                     .iter()
@@ -772,7 +773,7 @@ impl Classifier<'_> {
             }
             Some(Callable::TypeVar) => {
                 for (index, item) in positional.iter().enumerate() {
-                    self.walk(item, flags.with(index > 0), found)?;
+                    self.walk::<S>(item, flags.with(index > 0), found)?;
                 }
                 for item in &items {
                     match item.kind().as_ref() {
@@ -789,22 +790,22 @@ impl Classifier<'_> {
             Some(Callable::NamedTuple) => {
                 for (index, item) in positional.iter().enumerate() {
                     if index == 0 {
-                        self.walk(item, non, found)?;
+                        self.walk::<S>(item, non, found)?;
                         continue;
                     }
-                    match display_elements(item) {
+                    match display_elements::<S>(item) {
                         Some(elements) => {
                             for element in elements {
-                                match display_elements(&element).filter(|pair| pair.len() == 2) {
+                                match display_elements::<S>(&element).filter(|pair| pair.len() == 2) {
                                     Some(pair) => {
-                                        self.walk(&pair[0], non, found)?;
-                                        self.walk(&pair[1], def, found)?;
+                                        self.walk::<S>(&pair[0], non, found)?;
+                                        self.walk::<S>(&pair[1], def, found)?;
                                     }
-                                    None => self.walk(&element, non, found)?,
+                                    None => self.walk::<S>(&element, non, found)?,
                                 }
                             }
                         }
-                        None => self.walk(item, non, found)?,
+                        None => self.walk::<S>(item, non, found)?,
                     }
                 }
                 for item in &items {
@@ -826,16 +827,16 @@ impl Classifier<'_> {
             Some(Callable::TypedDict) => {
                 for (index, item) in positional.iter().enumerate() {
                     if index > 0 && item.kind() == "dictionary" {
-                        self.dict(item, flags, found)?;
+                        self.dict::<S>(item, flags, found)?;
                     } else {
-                        self.walk(item, non, found)?;
+                        self.walk::<S>(item, non, found)?;
                     }
                 }
                 let legacy = self.table.reading.target_minor() < 13
                     && match positional.as_slice() {
                         [_] => true,
                         [_, second] => {
-                            unparenthesized(second, &["parenthesized_expression"]).kind() == "none"
+                            unparenthesized::<S>(second, &["parenthesized_expression"]).kind() == "none"
                         }
                         _ => false,
                     };
@@ -865,7 +866,7 @@ impl Classifier<'_> {
                     }
                 } else {
                     for (index, item) in positional.iter().enumerate() {
-                        self.walk(item, flags.with(index == 0), found)?;
+                        self.walk::<S>(item, flags.with(index == 0), found)?;
                     }
                     for item in items
                         .iter()
@@ -883,9 +884,9 @@ impl Classifier<'_> {
 /// Classifies the string type definitions under the recorded roots, parses them, reads their
 /// names in the scopes they occur in, and repeats for the strings nested in them. Their names are
 /// deferred forward references: they see every binding, the module's first.
-pub fn string_type_definitions<D: Doc>(
+pub fn string_type_definitions<'r, S: Syntax<'r>>(
     builder: &mut Builder,
-    root: &Node<'_, D>,
+    root: &S,
     reading: Reading,
 ) -> Visit {
     let mut roots = std::mem::take(&mut builder.type_roots);
@@ -896,14 +897,14 @@ pub fn string_type_definitions<D: Doc>(
         if type_root.node.end <= walked_to {
             continue;
         }
-        let Some(node) = type_root.node.find(root.clone()) else {
+        let Some(node) = root.locate(type_root.node.start as usize, type_root.node.end as usize, type_root.node.kind) else {
             continue;
         };
         let definition = match &type_root.kind {
             RootKind::Definition => true,
             RootKind::Candidate => false,
             RootKind::AliasValue(annotation) => {
-                let Some(annotation) = annotation.find(root.clone()) else {
+                let Some(annotation) = root.locate(annotation.start as usize, annotation.end as usize, annotation.kind) else {
                     continue;
                 };
                 qualified_name(&builder.table, builder.module.as_ref(), &annotation).is_some_and(
@@ -945,11 +946,11 @@ pub fn string_type_definitions<D: Doc>(
 }
 
 /// Walks one root with Ruff's flags, `definition` set or not.
-fn classify<'r, D: Doc>(
+fn classify<'r, S: Syntax<'r>>(
     builder: &mut Builder,
-    node: &Node<'r, D>,
+    node: &S,
     definition: bool,
-    found: &mut Vec<Node<'r, D>>,
+    found: &mut Vec<S>,
 ) -> Visit {
     let flags = Flags {
         definition,
@@ -970,10 +971,10 @@ fn classify<'r, D: Doc>(
 }
 
 /// Parses each string type definition found, once, and records it; returns the new ones' indices.
-fn register<D: Doc, R: Doc>(
+fn register<'a, 'r, S: Syntax<'a>, R: Syntax<'r>>(
     builder: &mut Builder,
-    root: &Node<'_, R>,
-    found: &[Node<'_, D>],
+    root: &R,
+    found: &[S],
 ) -> Result<Vec<usize>, BuildError> {
     let mut added = Vec::new();
     for node in found {
@@ -1037,7 +1038,7 @@ fn register<D: Doc, R: Doc>(
 /// The scopes around a string in the table's scope `scope`, outermost first, as Ruff's semantic
 /// checks tell them apart: a function's `async` and a comprehension's kind are read from the
 /// source (a comprehension inside a string type definition reads as a list's).
-fn host_scopes<R: Doc>(builder: &Builder, root: &Node<'_, R>, scope: u32) -> Vec<semantic::Scope> {
+fn host_scopes<'r, R: Syntax<'r>>(builder: &Builder, root: &R, scope: u32) -> Vec<semantic::Scope> {
     let mut scopes = Vec::new();
     let mut current = Some(scope);
     while let Some(index) = current {
@@ -1058,7 +1059,7 @@ fn host_scopes<R: Doc>(builder: &Builder, root: &Node<'_, R>, scope: u32) -> Vec
                         .and_then(|node| semantic::Comprehension::of(&node.kind()))
                         .unwrap_or(semantic::Comprehension::List),
                     is_async: node.is_some_and(|node| {
-                        node.named()
+                        Syntax::named(&node)
                             .filter(|clause| clause.kind() == "for_in_clause")
                             .any(|clause| clause.children().any(|token| token.kind() == "async"))
                     }),
@@ -1073,7 +1074,7 @@ fn host_scopes<R: Doc>(builder: &Builder, root: &Node<'_, R>, scope: u32) -> Vec
 }
 
 /// The node of `root`'s document whose range is `range`.
-fn node_at<'r, D: Doc>(root: &Node<'r, D>, range: &std::ops::Range<usize>) -> Option<Node<'r, D>> {
+fn node_at<'r, S: Syntax<'r>>(root: &S, range: &std::ops::Range<usize>) -> Option<S> {
     let mut node = root.clone();
     loop {
         if node.range() == *range {
