@@ -85,10 +85,15 @@ interface RepositoriesRead {
  * How long a client has to send its headers, then its whole request. Both bound receiving the request only, never how
  * long a handler takes to answer, so no response is cut short: `/mcp` answers each POST with one JSON body (no SSE
  * stream: `mcp.ts`), and the dashboard's change stream (`GET /api/changes`) is a GET received at once and answered for
- * as long as the page shows. Between requests a kept-alive connection is closed by Node's `keepAliveTimeout`, not
- * these. Loopback carries the largest native body in well under 60 seconds.
+ * as long as the page shows. Loopback carries the largest native body in well under 60 seconds.
+ *
+ * Between requests a kept-alive connection is its client's to close (`keepAliveTimeout: 0`): only the client knows
+ * whether a next request comes. A client whose event loop is held while the daemon closes the connection sends that
+ * request before it reads the close, and the request fails unread: an MCP SDK client holds its loop for seconds in
+ * `listTools()` while it compiles every tool's output check, then sends its first call at once. Clients close the
+ * connections they leave idle, and the peer probes below end one whose client is gone.
  */
-const HTTP_TIMEOUTS = { headersTimeout: 10_000, requestTimeout: 60_000 } as const;
+const HTTP_TIMEOUTS = { headersTimeout: 10_000, requestTimeout: 60_000, keepAliveTimeout: 0 } as const;
 /**
  * How long a connection may carry nothing before the system starts asking its peer whether it is still there (TCP
  * keepalive): a peer that answers none of the probes is gone, and the system closes the connection. Only a request
