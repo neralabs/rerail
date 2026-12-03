@@ -29,6 +29,7 @@ pub mod run;
 pub mod ssa;
 pub mod ty;
 pub mod vector;
+pub mod wgsl;
 
 /// A failure on the way: the preprocessor's errors, or the parser's refusal, with where.
 #[derive(Debug)]
