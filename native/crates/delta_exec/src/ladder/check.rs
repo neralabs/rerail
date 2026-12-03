@@ -297,9 +297,9 @@ pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, St
 }
 
 /// One grid case of rung `rung` at `seed`: a program, a chain and the edits doubled; every checker, and whether C8
-/// compared, and C8's k (0 where the program is not keyed). Its failure is the case printed whole, ready to be a named
-/// case.
-pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Result<(bool, f64, usize), String> {
+/// compared, C8's k (0 where the program is not keyed), the program's atoms and its longest body. Its failure is the
+/// case printed whole, ready to be a named case.
+pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Result<(bool, f64, usize, usize), String> {
     let mut rng = Rng::new(seed ^ (u64::from(rung) << 32));
     let f = super::draw::Features::of(rung);
     // Every other seed draws until its program is keyed, so C8 compares one case in eight at least at every rung (a
@@ -317,7 +317,7 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
     let (edits, _) = super::draw::chain_of(&mut rng, 5, &draw);
     let label = format!("R{rung} seed {seed}");
     let (compared, k) = case(bench, atoms, &prog, &chain, &edits, &label).map_err(|b| format!("{label}: {} broken: {}\nkinds: {kinds:?}\n{}", b.id, b.what, pasted(&prog, &chain, &edits)))?;
-    Ok((compared, k, prog.atoms()))
+    Ok((compared, k, prog.atoms(), prog.longest()))
 }
 
 /// A case as a named test's call (`named`), to paste.

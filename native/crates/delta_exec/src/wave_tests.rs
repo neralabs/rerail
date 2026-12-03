@@ -100,15 +100,15 @@ fn p2s_wave_over_an_edited_l0_is_the_diff_of_two_cold_runs() {
     assert!(changes > 0, "the edit changed the wave's rows");
 }
 
-/// Four cross-file rules over two input relations (J3: the Rebuild Plan's §10, step 1): a self-join and a join with a
-/// filter, each projecting `y` away (counted heads); a join keeping every variable, and a source of `_` (set heads,
-/// rechecked: `starts`' lost rows often derived again).
+/// Four cross-file rules over two input relations (J3: the Rebuild Plan's §10, step 1): a self-join, a join with a
+/// filter and a source of `_`, each projecting a column away (`y` or `_`: counted heads, AD-020); and a join keeping
+/// every variable (a set head, rechecked).
 const TWO_RULES: &str = "two(x, z) :- edge(x, y), edge(y, z).\ntagged(x, t) :- edge(x, y), label(y, t), t != 3.\nlink(x, y, t) :- edge(x, y), label(y, t).\nstarts(x) :- edge(x, _).\n";
 
 /// A counts port's symbol: never a rule's relation (a counts entry is found by its head's entry, not by name).
 const COUNTS: u32 = u32::MAX - 1;
 
-/// `TWO_RULES`' ports: `edge` and `label` in; `two`, `tagged`, `link` and `starts` out, then `two`'s and `tagged`'s
+/// `TWO_RULES`' ports: `edge` and `label` in; `two`, `tagged`, `link` and `starts` out, then `two`'s, `tagged`'s and `starts`'
 /// counts (their columns and a count).
 struct TwoRules;
 
@@ -123,7 +123,7 @@ fn pair() -> rerail_blocks::layer::Shape {
 impl crate::contract::PortSet for TwoRules {
     const INS: usize = 2;
     const GLOBALS: usize = 0;
-    const OUTS: usize = 6;
+    const OUTS: usize = 7;
 
     fn ports() -> crate::contract::Ports {
         use crate::contract::{Port, Ports};
@@ -134,6 +134,7 @@ impl crate::contract::PortSet for TwoRules {
             Port { name: "starts", shape: cols(1) },
             Port { name: "two#counts", shape: cols(3) },
             Port { name: "tagged#counts", shape: cols(3) },
+            Port { name: "starts#counts", shape: cols(2) },
         ];
         Ports { ins: vec![Port { name: "edge", shape: pair() }, Port { name: "label", shape: pair() }], globals: Vec::new(), outs }
     }
@@ -143,8 +144,8 @@ impl crate::contract::PortSet for TwoRules {
 fn two_rules_op(fx: &mut Fx) -> Cross<TwoRules> {
     let ch = lowered(fx, &[("two.rerail", TWO_RULES)]);
     assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "every rule cross-file");
-    let outs = vec![fx.s("two") as u32, fx.s("tagged") as u32, fx.s("link") as u32, fx.s("starts") as u32, COUNTS, COUNTS];
-    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5)], stratum: None, ports: core::marker::PhantomData }
+    let outs = vec![fx.s("two") as u32, fx.s("tagged") as u32, fx.s("link") as u32, fx.s("starts") as u32, COUNTS, COUNTS, COUNTS];
+    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5), None, Some(6)], stratum: None, ports: core::marker::PhantomData }
 }
 
 /// Each row's derivations among `derived` (a row once a derivation): the rows, and their counts as `(row, count)`.
@@ -164,8 +165,8 @@ fn two_rules_rows(edge: &BTreeSet<Vec<i64>>, label: &BTreeSet<Vec<i64>>) -> Vec<
     let (two, two_n) = counted(edge.iter().flat_map(|a| edge.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], b[1]])));
     let (tagged, tagged_n) = counted(edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1] && b[1] != 3).map(move |b| vec![a[0], b[1]])));
     let link = edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], a[1], b[1]])).collect();
-    let starts = edge.iter().map(|a| vec![a[0]]).collect();
-    vec![two, tagged, link, starts, two_n, tagged_n]
+    let (starts, starts_n) = counted(edge.iter().map(|a| vec![a[0]]));
+    vec![two, tagged, link, starts, two_n, tagged_n, starts_n]
 }
 
 /// The program of `docs` lowered into its chains on `fx`: its K-form read by L1, then `chains`.

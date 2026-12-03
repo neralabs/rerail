@@ -439,6 +439,10 @@ UKL_INLINE void probe_below(UKL_PRIVATE Probe* p, uint32_t lc, int64_t cap) {
     p->cap = cap;
 }
 
+// Whether row `id` of layer `l` lies at or past the probe's cap: none of the probe's key, as a layer that narrows the
+// cap never gives it (`ProbeIter`'s twin: a scan's row walked, a key bucket's read alone; a delta's bound past it).
+UKL_INLINE bool probe_past(UKL_PRIVATE const Probe* p, Layer l, uint32_t id) { return p->lc != NONE && layer_get(l, id, p->lc) >= p->cap; }
+
 // The narrowed run of layer `l` (`Layer::below_prefix_range`, then `Layer::below_order_range`): `p->kind`, `p->i` and
 // `p->end` set, and true; false when no order of it sorts the key's rows by the probe's `lc` next.
 UKL_INLINE bool probe_open_below(UKL_PRIVATE Probe* p, Layer l) {
@@ -605,7 +609,7 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
             p->i = U32(p->l.rows, p->kn + 4u * k);
             // Walked: each live row of the key (`Probe`'s twin: a version killed above is read, not walked). A key
             // bucket holds other keys too (its table's load, not the state's rows): its key's alone.
-            if (probe_cmp(p, p->l, id, p->n) != 0) continue;
+            if (probe_cmp(p, p->l, id, p->n) != 0 || probe_past(p, p->l, id)) continue;
             if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
             // A version killed above, no fold has removed yet: the trace's log-structured work (`State::unfold`).
             delta_unfold(p->l.work, 1u);
@@ -622,7 +626,7 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
                 continue;
             }
             // Walked: each candidate not of the key (a scan's rows), and each live row of it.
-            if (probe_cmp(p, p->l, id, p->n) != 0) { delta_walk(p->l.work, 1u); continue; }
+            if (probe_cmp(p, p->l, id, p->n) != 0 || probe_past(p, p->l, id)) { delta_walk(p->l.work, 1u); continue; }
             if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
             delta_unfold(p->l.work, 1u);
         }
@@ -651,7 +655,7 @@ UKL_INLINE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
             uint32_t mask = U32(l.rows, RUNS_MASK_AT);
             uint64_t kn = delta_key_next_at(kix, mask);
             for (uint32_t y = U32(l.rows, kix + 4u * delta_key_slot(probe_val(p, 0u), mask)); y != 0u; y = U32(l.rows, kn + 4u * (y - 1u)))
-                if (probe_cmp(p, l, l.start + y - 1u, p->n) == 0) total++;
+                if (probe_cmp(p, l, l.start + y - 1u, p->n) == 0 && !probe_past(p, l, l.start + y - 1u)) total++;
             continue;
         }
         if (p->n != 0u && !probe_may(p, id)) continue;

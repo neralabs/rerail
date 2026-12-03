@@ -169,19 +169,28 @@ fn the_checkers_catch_a_wrong_engine() {
 fn grid(rung: u32, seeds: u64) {
     let seeds = std::env::var("RERAIL_LADDER_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(seeds);
     let (mut failed, mut compared, mut k) = (Vec::new(), 0, (0.0, 0, 0));
+    // C8's k for each body length (the ladder's R4): the largest k an atom over the programs whose longest body is that
+    // long.
+    let mut by_atoms = std::collections::BTreeMap::<usize, (f64, u64)>::new();
     for seed in 0..seeds {
         let (mut bench, atoms) = bench();
         match grid_case(&mut bench, atoms, rung, seed) {
-            Ok((c, ck, n)) => {
+            Ok((c, ck, n, longest)) => {
                 compared += u64::from(c);
                 if ck / n as f64 > k.0 {
                     k = (ck / n as f64, n, seed);
+                }
+                let e = by_atoms.entry(longest).or_insert((0.0, seed));
+                if ck / n as f64 > e.0 {
+                    *e = (ck / n as f64, seed);
                 }
             }
             Err(e) => failed.push(e),
         }
     }
     eprintln!("R{rung}: C8 compared {compared} of {seeds} cases; k {:.2} for each atom at most (seed {}, {} atoms)", k.0, k.2, k.1);
+    let lengths: Vec<String> = by_atoms.iter().map(|(n, (k, seed))| format!("{n}: {k:.2} (seed {seed})")).collect();
+    eprintln!("R{rung}: k an atom by longest body: {}", lengths.join(", "));
     assert!(failed.is_empty(), "{} of {seeds} cases broke:\n\n{}", failed.len(), failed.join("\n\n"));
     // C8 must have compared work in one case in eight at least, or it says little of the rung.
     assert!(8 * compared >= seeds, "C8 compared {compared} of {seeds} cases");
@@ -212,7 +221,8 @@ fn named_case(program: &str, chain: &str, edits: &str, hand: &[Hand<'_>]) {
         }
     }
     let (mut bench, atoms) = bench();
-    super::check::named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{e}"));
+    let (compared, k) = super::check::named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("C8 compared: {compared}; k {k:.2} ({} atoms, the longest body {})", prog.atoms(), prog.longest());
 }
 
 /// R1: a projection's counts (a counted head) through an add, a remove and two rewrites: one that keeps the count,
@@ -390,7 +400,105 @@ fn r3_grid() {
     grid(3, 16);
 }
 
-/// R4's grid: bodies of up to four atoms, self-joins.
+/// R4: a self-join whose relation changes, a term for each of its reads: `e` read twice (a counted head) and three
+/// times (a triangle, a set head). A loop `e(1, 1)` added meets itself on both reads, one derivation (`q(1, 1)`
+/// count 1); a rewrite moves the loop; the triangle's rows come and go with one of its edges.
+#[test]
+fn r4_a_self_join_whose_relation_changes() {
+    named_case(
+        "q(x, z) :- e(x, y), e(y, z).\ns(x, y, z) :- e(x, y), e(y, z), e(z, x).\n",
+        "+e(1, 2) +e(2, 3); +e(3, 1); +e(1, 1); -e(1, 1) +e(2, 2); -e(2, 2) -e(3, 1)",
+        "+e(5, 5); +e(3, 1) -e(5, 5); -e(1, 2)",
+        &[
+            &[("q", &[&[1, 3]]), ("q#counts", &[&[1, 3, 1]])],
+            &[
+                ("q", &[&[1, 3], &[2, 1], &[3, 2]]),
+                ("q#counts", &[&[1, 3, 1], &[2, 1, 1], &[3, 2, 1]]),
+                ("s", &[&[1, 2, 3], &[2, 3, 1], &[3, 1, 2]]),
+            ],
+            &[
+                ("q", &[&[1, 1], &[1, 2], &[1, 3], &[2, 1], &[3, 1], &[3, 2]]),
+                ("q#counts", &[&[1, 1, 1], &[1, 2, 1], &[1, 3, 1], &[2, 1, 1], &[3, 1, 1], &[3, 2, 1]]),
+                ("s", &[&[1, 1, 1], &[1, 2, 3], &[2, 3, 1], &[3, 1, 2]]),
+            ],
+            &[
+                ("q", &[&[1, 2], &[1, 3], &[2, 1], &[2, 2], &[2, 3], &[3, 2]]),
+                ("q#counts", &[&[1, 2, 1], &[1, 3, 1], &[2, 1, 1], &[2, 2, 1], &[2, 3, 1], &[3, 2, 1]]),
+                ("s", &[&[1, 2, 3], &[2, 2, 2], &[2, 3, 1], &[3, 1, 2]]),
+            ],
+            &[("q", &[&[1, 3]]), ("q#counts", &[&[1, 3, 1]])],
+        ],
+    );
+}
+
+/// R4: a body whose terms run in another order than its key order, every one of its three relations changed in one
+/// step: the middle term starts from `h`, reads `e` before it in key order (its rows kept) and `f` past it (its sign's
+/// side). Every term reaches each atom by a key (`x`), so C8 compares. A derivation of `r(1, 4)` swapped for another
+/// in one step, one row gone and two come on two other atoms, keeps its count.
+#[test]
+fn r4_a_body_whose_term_order_differs_from_its_key_order() {
+    named_case(
+        "r(x, w) :- e(x, y), h(x, y, w), f(x, w).\n",
+        "+e(1, 2) +h(1, 2, 4) +f(1, 4); -e(1, 2) +e(1, 3) +h(1, 3, 4) +h(1, 3, 5) -f(1, 4) +f(1, 5); +e(1, 2) +f(1, 4) -h(1, 3, 5) +h(1, 2, 5); -e(1, 3) +e(1, 4) +h(1, 4, 4) -f(1, 5) +f(1, 6) +h(1, 2, 6); -e(1, 2) -e(1, 4) +e(9, 9)",
+        "+e(8, 2) +h(8, 2, 4) +f(8, 4); -h(1, 3, 4) -e(9, 9); +e(9, 9)",
+        &[
+            &[("r", &[&[1, 4]]), ("r#counts", &[&[1, 4, 1]])],
+            &[("r", &[&[1, 5]]), ("r#counts", &[&[1, 5, 1]])],
+            &[("r", &[&[1, 4], &[1, 5]]), ("r#counts", &[&[1, 4, 2], &[1, 5, 1]])],
+            &[("r", &[&[1, 4], &[1, 6]]), ("r#counts", &[&[1, 4, 2], &[1, 6, 1]])],
+            &[],
+        ],
+    );
+}
+
+/// R4: five atoms round one key (`x`), each term keyed whichever atom it starts from, so C8 compares and records k at
+/// five atoms: `e` read twice, a test `g(x)`, and `h` binding the pair `e` read. A count is the pairs `(a, b)`: they go
+/// with `g`, come back swapped, and halve with one of `e`'s rows.
+#[test]
+fn r4_five_atoms_round_one_key() {
+    named_case(
+        "q(x, y) :- e(x, a), e(x, b), f(x, y), g(x), h(x, a, b).\n",
+        "+e(1, 2) +e(1, 3) +f(1, 7) +g(1) +h(1, 2, 3) +h(1, 3, 3) +h(1, 2, 2); -g(1); +g(1) +e(1, 4) +h(1, 4, 2) -h(1, 3, 3); +f(1, 8) -e(1, 3); +e(5, 5) +g(5) +h(5, 5, 5) +f(5, 7)",
+        "+e(6, 6) +g(6) +h(6, 6, 6) +f(6, 1); -h(1, 2, 2); +h(1, 2, 2) -g(5)",
+        &[
+            &[("q", &[&[1, 7]]), ("q#counts", &[&[1, 7, 3]])],
+            &[],
+            &[("q", &[&[1, 7]]), ("q#counts", &[&[1, 7, 3]])],
+            &[("q", &[&[1, 7], &[1, 8]]), ("q#counts", &[&[1, 7, 2], &[1, 8, 2]])],
+            &[("q", &[&[1, 7], &[1, 8], &[5, 7]]), ("q#counts", &[&[1, 7, 2], &[1, 8, 2], &[5, 7, 1]])],
+        ],
+    );
+}
+
+/// R4: a body of five atoms (the generator's are four at most, §2): `e` read four times, a walk of four edges, then `f`.
+/// Each count is the number of walks, which a loop and a cycle's edges multiply: `q(3, _)`'s three walks at the end.
+/// A term from a later atom reaches `e(x, a)` with nothing bound, in key order, so C8 does not compare it
+/// (`Program::keyed`); `r4_five_atoms_round_one_key` records k at five atoms.
+#[test]
+fn r4_a_five_atom_body() {
+    let q = |ys: &[(i64, i64)]| -> Vec<Vec<i64>> { ys.iter().flat_map(|&(x, n)| [vec![x, 8, n], vec![x, 9, n]]).collect() };
+    let (s3, s4, s5) = (q(&[(3, 1), (4, 1), (5, 1)]), q(&[(5, 1)]), q(&[(1, 1), (2, 2), (3, 3), (4, 1), (5, 1)]));
+    let rows = |c: &[Vec<i64>]| -> Vec<Vec<i64>> { c.iter().map(|r| r[..2].to_vec()).collect() };
+    let (r3, r4, r5) = (rows(&s3), rows(&s4), rows(&s5));
+    fn as_ref(v: &[Vec<i64>]) -> Vec<&[i64]> {
+        v.iter().map(Vec::as_slice).collect()
+    }
+    let (c3, c4, c5, w3, w4, w5) = (as_ref(&s3), as_ref(&s4), as_ref(&s5), as_ref(&r3), as_ref(&r4), as_ref(&r5));
+    named_case(
+        "q(x, y) :- e(x, a), e(a, b), e(b, c), e(c, d), f(d, y).\n",
+        "+e(1, 2) +e(2, 3) +e(3, 4) +e(4, 5) +f(5, 9); +e(5, 5); +f(5, 8) -e(2, 3); +e(2, 3) +e(3, 3) -e(4, 5); +e(4, 5)",
+        "+e(6, 1); -e(3, 3); +e(3, 3) -f(5, 8)",
+        &[
+            &[("q", &[&[1, 9]]), ("q#counts", &[&[1, 9, 1]])],
+            &[("q", &[&[1, 9], &[2, 9], &[3, 9], &[4, 9], &[5, 9]]), ("q#counts", &[&[1, 9, 1], &[2, 9, 1], &[3, 9, 1], &[4, 9, 1], &[5, 9, 1]])],
+            &[("q", &w3), ("q#counts", &c3)],
+            &[("q", &w4), ("q#counts", &c4)],
+            &[("q", &w5), ("q#counts", &c5)],
+        ],
+    );
+}
+
+/// R4's grid: bodies of up to four atoms, self-joins (a five-atom body is `r4_a_five_atom_body`).
 #[test]
 fn r4_grid() {
     grid(4, 16);
@@ -521,7 +629,8 @@ fn r8_a_closure_keeps_every_invariant() {
         let (chain, kinds) = super::draw::chain_of(&mut rng, 8, &super::draw::kinds(super::draw::Features::of(8)));
         let (edits, _) = super::draw::chain_of(&mut rng, 5, &super::draw::kinds(super::draw::Features::of(8)));
         let (mut bench, atoms) = bench();
-        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}")).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}"))
+            .unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\n{}", b.id, b.what, super::check::pasted(&prog, &chain, &edits)));
     }
 }
 
@@ -597,7 +706,8 @@ fn r9_a_closure_keeps_every_invariant() {
         let (chain, kinds) = super::draw::chain(&mut rng, 8);
         let (edits, _) = super::draw::chain(&mut rng, 5);
         let (mut bench, atoms) = bench();
-        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}")).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}"))
+            .unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\n{}", b.id, b.what, super::check::pasted(&prog, &chain, &edits)));
     }
 }
 

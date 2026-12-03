@@ -726,12 +726,13 @@ impl<'a> State<'a> {
             at = m.below();
             total += match m {
                 Member::Delta(d) => match (!cs.is_empty()).then(|| d.runs.key_first(cs[0] as usize, ks[0])).flatten() {
-                    // The bucket's places of the key: its keys compared, as a hash index's lookup compares them.
+                    // The bucket's places of the key: its keys compared, as a hash index's lookup compares them, and
+                    // under the cap (`below`), on the row the compare reads.
                     Some(mut next) => {
                         let mut n = 0;
                         while let Some(i) = next.checked_sub(1) {
                             self.touch(1);
-                            n += usize::from(m.cmp_key(d.start + i, cs, ks) == Ordering::Equal);
+                            n += usize::from(m.cmp_key(d.start + i, cs, ks) == Ordering::Equal && below.is_none_or(|(c, v)| m.get(d.start + i, c as usize) < v));
                             next = d.runs.key_next(cs[0] as usize, i);
                         }
                         n
@@ -1010,14 +1011,16 @@ impl Iterator for ProbeIter<'_> {
                 // index excludes), and each live row of it. A delta's key bucket holds other keys too (its table's load,
                 // not the state's rows): its key's alone. A row of the key killed above is a version no fold has removed
                 // yet: read (`touch`), not walked, and counted as the trace's log-structured work (`unfold`), which the
-                // run's total amortizes.
+                // run's total amortizes. A row of the key at or past the cap (`below`) is none of the probe's key, as a
+                // layer that narrows the cap never gives it: a scan's row, walked; a key bucket's, read alone.
                 let keyed = matches!(ids, Candidates::Keyed { .. });
+                let below = self.below;
                 for id in ids.by_ref() {
                     self.chain.touch(1);
                     if !span.contains(&id) {
                         continue;
                     }
-                    let hit = l.cmp_key(id, cs, ks) == Ordering::Equal;
+                    let hit = l.cmp_key(id, cs, ks) == Ordering::Equal && below.is_none_or(|(c, v)| l.get(id, c as usize) < v);
                     let live = hit && self.chain.holds(l, id) && !self.chain.killed_above(l, id);
                     if live || (!hit && !keyed) {
                         self.chain.walk(1);

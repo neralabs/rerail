@@ -198,6 +198,12 @@ impl Program {
         self.rules.iter().flat_map(|r| &r.body).filter(|l| matches!(l, Lit::Atom { .. })).count()
     }
 
+    /// The most atoms one body holds, positive and negated: the program's body length (the ladder's R4 records C8's k for
+    /// each).
+    pub fn longest(&self) -> usize {
+        self.rules.iter().map(|r| r.body.iter().filter(|l| matches!(l, Lit::Atom { .. })).count()).max().unwrap_or(0)
+    }
+
     /// Whether `rel` is counted: one of its rules projects a body column away, a variable its head does not read or a
     /// `_` of a positive atom ("Changes in their size" §A; the ladder's R1: `h(x) :- e(x, _)` counted), and it is not
     /// recursive (a recursive head is levelled, never counted).

@@ -52,7 +52,8 @@ impl Rng {
 /// What a rung's programs may use (the *Delta Join Ladder*, §5): each rung adds one.
 #[derive(Clone, Copy, Debug)]
 pub struct Features {
-    /// The most positive atoms that bind (R1: one; R2, R3: two; R4: four).
+    /// The most positive atoms that bind (R1: one; R2, R3: two; from R4: four, §2's most a body; R4's five-atom body is
+    /// a named case).
     pub atoms: usize,
     /// A relation read twice in a body (R4).
     pub self_join: bool,
@@ -261,6 +262,10 @@ pub enum Kind {
     ToEmpty,
     Rewrite,
     Undo,
+    /// A relation read twice, changed (R4): rows of one pair input that join one another in one step (`a → b`,
+    /// `b → c`, a loop `c → c`) and a live row of it gone, so a body that reads it twice meets the step's change on
+    /// both of its reads.
+    SelfJoin,
     /// A row's support taken while another derivation holds (R10): a live row `(a, b)` of a pair input gone, and a way
     /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
     /// higher level.
@@ -275,7 +280,8 @@ pub enum Kind {
 }
 
 /// The edit kinds a rung's chains draw after their first (§4): R1's add, remove, identity (by value too), to ∅,
-/// rewrite and undo; both sides from R2's two atoms; another support from R10; the documents' from R12. R8's
+/// rewrite and undo; both sides from R2's two atoms; a relation read twice from R4's self-joins; another support from
+/// R10; the documents' from R12. R8's
 /// recursion only adds (Δfix's adds).
 pub fn kinds(f: Features) -> Vec<Kind> {
     if f.recursion && !f.neg {
@@ -284,6 +290,9 @@ pub fn kinds(f: Features) -> Vec<Kind> {
     let mut k = vec![Kind::Add, Kind::Remove, Kind::Identity, Kind::Again, Kind::ToEmpty, Kind::Rewrite, Kind::Undo];
     if f.atoms >= 2 {
         k.push(Kind::Both);
+    }
+    if f.self_join {
+        k.push(Kind::SelfJoin);
     }
     if f.mutual {
         k.push(Kind::Support);
@@ -364,6 +373,16 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     n[last] = (n[last] + 1 + rng.value()) % rng.domain();
                     step[p].push((r, -1));
                     if !live[p].contains(&n) {
+                        step[p].push((n, 1));
+                    }
+                }
+            }
+            Kind::SelfJoin => {
+                let p = rng.below(2);
+                remove(rng, &live[p], &mut step[p], 1);
+                let (a, b, c) = (rng.value(), rng.value(), rng.value());
+                for n in [vec![a, b], vec![b, c], vec![c, c]] {
+                    if !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
                         step[p].push((n, 1));
                     }
                 }

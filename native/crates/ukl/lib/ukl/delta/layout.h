@@ -387,8 +387,8 @@
 #define UNPLACED 268435455u
 #define NOROW 268435454u
 #define SET_CAP_AT 320u
-#define SET_WIDTH_AT 324u
 #define SET_TABLE_AT 384u
+#define SET_WIDTH_AT 324u
 #define SET_WORDS 4u
 #define SET_CLAIM 0u
 #define SET_SUM 1u
