@@ -59,22 +59,23 @@ impl CallRules for Python {
     }
 
     /// A definition a later binding replaces is no longer what its name denotes.
-    fn definition_keys<I: Iterator<Item = Name>>(
-        name: &Name,
+    fn definition_keys<I: Iterator<Item = LinkId>>(
+        _: &LinkNames,
+        name: LinkId,
         flags: u8,
-        spellings: impl FnOnce(&Name) -> I,
-        key: impl FnMut(Name),
+        spellings: impl FnOnce(LinkId) -> I,
+        key: impl FnMut(LinkId),
     ) {
         if flags & SHADOWED == 0 {
             spellings(name).for_each(key);
         }
     }
 
-    fn label(name: &Name) -> Cow<'_, str> {
-        Cow::Borrowed(name.text())
+    fn label(name: &str) -> Cow<'_, str> {
+        Cow::Borrowed(name)
     }
 
-    fn link(graph: &Graph, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link {
-        graph.link_python(name, hops, followed)
+    fn link(graph: &Graph, name: LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
+        graph.link_python(&name, hops, followed)
     }
 }

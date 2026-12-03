@@ -6,6 +6,7 @@
 
 pub mod closure;
 pub mod contracts;
+pub mod link_names;
 pub mod names;
 // cratify: `php` is rerail-lang-php's (it mounts it)
 // cratify: `python` is rerail-lang-python's (it mounts it)

@@ -3,6 +3,7 @@
 //! seed definitions, whose cost is the region it reaches, not the graph. The dense closure over
 //! strongly connected components (`close`, 64 terms a word) remains as the tests' oracle.
 
+use super::link_names::{LinkId, LinkNames};
 use super::names::Name;
 // cratify: a re-export of rerail-lang-php's, which its facades of this module make
 use super::summary::{BASE, CLASS, DECORATED, METACLASS, OPEN, Summary, UNKNOWN_BASE};
@@ -60,18 +61,41 @@ pub struct Link {
     pub open: bool,
 }
 
+/// A name a caller asks the graph about: one of its ids, or a summary's shared name (as the graph's: its text's id).
+pub trait AsLink {
+    fn link_id(&self, names: &LinkNames) -> LinkId;
+}
+
+impl AsLink for LinkId {
+    fn link_id(&self, _: &LinkNames) -> LinkId {
+        *self
+    }
+}
+
+impl AsLink for Name {
+    fn link_id(&self, names: &LinkNames) -> LinkId {
+        names.intern(self.family(), self.text())
+    }
+}
+
+impl<T: AsLink + ?Sized> AsLink for &T {
+    fn link_id(&self, names: &LinkNames) -> LinkId {
+        (**self).link_id(names)
+    }
+}
+
 /// A linked name: what it links to, the names linking it followed (aliases, star imports), and
 /// the files whose summaries call it.
 #[derive(Clone, Debug)]
 struct Memo {
     defs: Box<[DefRef]>,
     open: bool,
-    followed: Box<[Name]>,
+    followed: Box<[LinkId]>,
     users: Vec<u32>,
 }
 
 impl Memo {
-    fn set(&mut self, link: Link, followed: Vec<Name>) {
+    fn set(&mut self, link: Link, followed: Vec<LinkId>) {
         self.defs = link.defs.into_boxed_slice();
         self.open = link.open;
         self.followed = followed.into_boxed_slice();
@@ -101,6 +125,8 @@ pub struct Seed {
 pub struct GraphFile {
     path: Arc<str>,
     pub summary: Arc<Summary>,
+    /// The summary's names as the graph's ids, in order.
+    pub ids: Box<[LinkId]>,
     /// `(definition, callee definition)`, sorted.
     edges: Vec<(u32, DefRef)>,
     /// Definitions that call something open.
@@ -113,90 +139,89 @@ pub struct GraphFile {
 
 /// A module's entry: the modules it `import *`s, and whether its summary is open (a syntax error
 /// may hide a definition).
-type Module = (Arc<[Name]>, bool);
+type Module = (Arc<[LinkId]>, bool);
 
 /// What one file puts in the name tables, under its module's names.
 #[derive(Default)]
 struct Contribution {
-    defs: HashMap<Name, Vec<(u32, u8)>>,
-    aliases: HashMap<Name, Vec<Name>>,
-    opaque: HashMap<Name, Vec<()>>,
-    modules: HashMap<Name, Vec<Module>>,
-    supers: HashMap<Name, Vec<(Name, u8)>>,
-    children: HashMap<Name, Vec<Name>>,
+    defs: HashMap<LinkId, Vec<(u32, u8)>>,
+    aliases: HashMap<LinkId, Vec<LinkId>>,
+    opaque: HashMap<LinkId, Vec<()>>,
+    modules: HashMap<LinkId, Vec<Module>>,
+    supers: HashMap<LinkId, Vec<(LinkId, u8)>>,
+    children: HashMap<LinkId, Vec<LinkId>>,
 }
 
 impl Contribution {
-    fn of(path: &str, summary: &Summary) -> Self {
+    /// `summary`'s entries, under the graph's ids of its names (`ids`: the summary's names in order).
+    fn of(names: &LinkNames, path: &str, summary: &Summary, ids: &[LinkId]) -> Self {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Contribution, summary.defs.len() as u64, 0);
         let mut contribution = Self::default();
         // A file is named by its package module, and by its path where that differs.
-        let module = summary.module.map(|module| summary.interned(module));
+        let module = summary.module.map(|module| ids[module as usize]);
         let alternate = crate::code_rule_dsl::language::base(Family::Python)
             .path_module(path)
-            .filter(|alternate| Some(alternate.as_str()) != module.map(Name::text));
-        let names = |name: &Name| {
+            .filter(|alternate| Some(alternate.as_str()) != module.map(|module| names.text(module)));
+        let spell = |name: LinkId| {
             let renamed = module
                 .zip(alternate.as_deref())
                 .and_then(|(module, alternate)| {
-                    let rest = name.text().strip_prefix(module.text())?;
+                    let rest = names.text(name).strip_prefix(names.text(module))?;
                     (rest.is_empty() || rest.starts_with('.'))
-                        .then(|| Name::new(name.family(), &format!("{alternate}{rest}")))
+                        .then(|| names.intern(names.family(name), &format!("{alternate}{rest}")))
                 });
-            std::iter::once(name.clone()).chain(renamed)
+            std::iter::once(name).chain(renamed)
         };
         for (local, def) in summary.defs.iter().enumerate() {
-            let name = summary.interned(def.name);
-            {
-                let pack = language_pack::pack(name.family());
-                language_pack::calls_definition_keys(pack, name, def.flags, names, |key| {
-                    contribution
-                        .defs
-                        .entry(key)
-                        .or_default()
-                        .push((local as u32, def.flags))
-                })
-            };
+            let name = ids[def.name as usize];
+            let pack = language_pack::pack(names.family(name));
+            language_pack::calls_definition_keys(pack, names, name, def.flags, spell, |key| {
+                contribution
+                    .defs
+                    .entry(key)
+                    .or_default()
+                    .push((local as u32, def.flags))
+            });
         }
         for (key, target, kind) in &summary.supers {
-            let target = summary.interned(*target);
-            for key in names(summary.interned(*key)) {
+            let target = ids[*target as usize];
+            for key in spell(ids[*key as usize]) {
                 contribution
                     .supers
-                    .entry(key.clone())
+                    .entry(key)
                     .or_default()
-                    .push((target.clone(), *kind));
+                    .push((target, *kind));
                 if *kind == super::PARENT {
                     contribution
                         .children
-                        .entry(target.clone())
+                        .entry(target)
                         .or_default()
                         .push(key);
                 }
             }
         }
         for (alias, target) in &summary.aliases {
-            for name in names(summary.interned(*alias)) {
+            for name in spell(ids[*alias as usize]) {
                 contribution
                     .aliases
                     .entry(name)
                     .or_default()
-                    .push(summary.interned(*target).clone());
+                    .push(ids[*target as usize]);
             }
         }
         for opaque in &summary.opaque {
-            for name in names(summary.interned(*opaque)) {
+            for name in spell(ids[*opaque as usize]) {
                 contribution.opaque.entry(name).or_default().push(());
             }
         }
         let stars = summary
             .stars
             .iter()
-            .map(|star| summary.interned(*star).clone())
+            .map(|star| ids[*star as usize])
             .collect::<Arc<[_]>>();
         // A path's module name (`path_module`) is Python's.
-        let alternate = alternate.map(|alternate| Name::new(Family::Python, &alternate));
-        for name in module.cloned().into_iter().chain(alternate) {
+        let alternate = alternate.map(|alternate| names.intern(Family::Python, &alternate));
+        for name in module.into_iter().chain(alternate) {
             contribution
                 .modules
                 .insert(name, vec![(Arc::clone(&stars), summary.open)]);
@@ -205,19 +230,24 @@ impl Contribution {
     }
 }
 
+/// `summary`'s names as the graph's ids, in order.
+fn ids_of(names: &LinkNames, summary: &Summary) -> Box<[LinkId]> {
+    summary.names.iter().map(|name| names.intern(name.family(), name.text())).collect()
+}
+
 /// Entries by name, each with the slot of the file it comes from.
-type Entries<T> = HashMap<Name, Vec<(u32, T)>>;
+type Entries<T> = HashMap<LinkId, Vec<(u32, T)>>;
 
 /// Replaces `file`'s entries in `table` by `new`'s where they differ from `old`'s, collecting the
 /// names whose entries changed.
 fn replace<T: PartialEq>(
     table: &mut Entries<T>,
     file: u32,
-    mut old: HashMap<Name, Vec<T>>,
-    new: HashMap<Name, Vec<T>>,
-    mut changed: Option<&mut HashSet<Name>>,
+    mut old: HashMap<LinkId, Vec<T>>,
+    new: HashMap<LinkId, Vec<T>>,
+    mut changed: Option<&mut HashSet<LinkId>>,
 ) {
-    let drop = |table: &mut Entries<T>, name: &Name| {
+    let drop = |table: &mut Entries<T>, name: &LinkId| {
         if let Some(entries) = table.get_mut(name) {
             entries.retain(|(owner, _)| *owner != file);
             if entries.is_empty() {
@@ -387,22 +417,22 @@ fn relay_callers(file: &mut GraphFile, first: &[u32], changes: &mut CallerChange
 
 /// Whether a lookup of a name reads an entry `keys` changed: a prefix of it is a key, or it is a
 /// key's parent, whose members a key adds or removes.
-fn reader(keys: &HashSet<Name>) -> impl Fn(&Name) -> bool + '_ {
+fn reader<'k>(names: &'k LinkNames, keys: &'k HashSet<LinkId>) -> impl Fn(&LinkId) -> bool + 'k {
     let parents = keys
         .iter()
-        .filter_map(|key| key.parent().cloned())
+        .filter_map(|key| names.parent(*key))
         .collect::<HashSet<_>>();
     // Such a name shares a key's root: most names are told apart by their root alone, without
     // walking their lineage.
     let mut roots = keys
         .iter()
-        .map(|key| key.root().clone())
+        .map(|key| names.root(*key))
         .collect::<Vec<_>>();
     roots.sort_unstable();
     roots.dedup();
-    move |name: &Name| {
-        roots.binary_search(name.root()).is_ok()
-            && (parents.contains(name) || name.lineage().any(|name| keys.contains(name)))
+    move |name: &LinkId| {
+        roots.binary_search(&names.root(*name)).is_ok()
+            && (parents.contains(name) || names.lineage(*name).any(|name| keys.contains(&name)))
     }
 }
 
@@ -411,13 +441,13 @@ fn reader(keys: &HashSet<Name>) -> impl Fn(&Name) -> bool + '_ {
 #[derive(Clone, Debug)]
 struct ClassMemo {
     /// The workspace classes it derives from directly, by their own names.
-    bases: Vec<Name>,
+    bases: Vec<LinkId>,
     /// A base of it no name denotes.
     orphan: bool,
-    followed: Box<[Name]>,
+    followed: Box<[LinkId]>,
     /// Names a lookup through a star import found no one had named: once one is, the lookup
     /// may find it.
-    missing: Box<[(Family, Box<str>)]>,
+    missing: Box<[(LinkId, Box<str>)]>,
 }
 
 type Staged = (Arc<str>, u32, Option<Arc<Summary>>, Option<Arc<Summary>>);
@@ -440,8 +470,10 @@ thread_local! {
 pub struct Graph {
     /// A declared-symbol graph links classes themselves and does not dispatch to subclasses.
     pub references: bool,
+    /// The names its files and links use (`LinkNames`): every map below is keyed by their ids.
+    pub names: Arc<LinkNames>,
     pub reference_contracts: super::contracts::Key,
-    reference_classes: HashMap<String, Vec<Name>>,
+    reference_classes: HashMap<String, Vec<LinkId>>,
     /// Files by slot; a removed file's slot is reused.
     pub slots: Vec<Option<GraphFile>>,
     free: Vec<u32>,
@@ -449,28 +481,28 @@ pub struct Graph {
     paths: BTreeMap<Arc<str>, u32>,
     /// Definitions by qualified name: their index in the file, and flags.
     pub by_name: Entries<(u32, u8)>,
-    pub aliases: Entries<Name>,
+    pub aliases: Entries<LinkId>,
     /// Python: module and class members bound to a value no name denotes.
     pub opaque: Entries<()>,
     pub modules: Entries<Module>,
     /// PHP: class-likes' parents, traits and interfaces, and trait adaptations, by lowercased
     /// class (or `class.method`) name. Python: classes' bases and metaclasses.
-    pub supers: Entries<(Name, u8)>,
+    pub supers: Entries<(LinkId, u8)>,
     /// The classes that extend each class (PHP: by lowercased name; Python: by the name the
     /// subclass writes its base by).
-    pub children: Entries<Name>,
+    pub children: Entries<LinkId>,
     /// Python: each workspace class's direct subclasses, by their definitions' own names.
-    pub subclasses: HashMap<Name, Vec<Name>>,
+    pub subclasses: HashMap<LinkId, Vec<LinkId>>,
     /// Python: the classes a base of which no name denotes, which may derive from any class.
-    pub orphans: Vec<Name>,
+    pub orphans: Vec<LinkId>,
     /// Python: each workspace class's contribution to `subclasses` and `orphans`.
-    class_memos: HashMap<Name, ClassMemo>,
-    links: HashMap<Name, Memo>,
+    class_memos: HashMap<LinkId, ClassMemo>,
+    links: HashMap<LinkId, Memo>,
     /// Linked names by the roots an update's changed names must share to relink them (`reader`):
     /// each name's own root and those of the names it followed. An entry may be stale (a name
     /// since unlinked, or no longer following that root): lookups read the name's memo, and the
     /// index is rebuilt once it holds twice the entries it held when last built.
-    link_roots: HashMap<Name, Vec<Name>>,
+    link_roots: HashMap<LinkId, Vec<LinkId>>,
     link_root_entries: usize,
     link_roots_built: usize,
     /// Per slot, its first definition's number: definitions are numbered by file path, then in
@@ -613,7 +645,7 @@ impl Graph {
             let mut labelled = Vec::new();
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::RowsEdges, summary.edges.len() as u64 + summary.references.len() as u64, 0);
             for &(owner, name) in &summary.edges {
-                rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::RowsTargets, self.links[summary.interned(name)].defs.len() as u64, 0);
+                rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::RowsTargets, self.links[&file.ids[name as usize]].defs.len() as u64, 0);
                 let text = summary.name(name);
                 let vias = [
                     referenced
@@ -623,7 +655,7 @@ impl Graph {
                         .contains(&(owner, text.to_owned()))
                         .then_some("sibling"),
                 ];
-                for to in self.links[summary.interned(name)].defs.iter() {
+                for to in self.links[&file.ids[name as usize]].defs.iter() {
                     labelled.extend(vias.iter().flatten().map(|via| (owner, *to, *via)));
                 }
             }
@@ -729,11 +761,11 @@ impl Graph {
             if let Some(old) = &old {
                 // The file no longer calls what its old summary called.
                 for target in &old.summary.targets {
-                    let name = old.summary.interned(*target);
-                    if let Some(memo) = self.links.get_mut(name) {
+                    let name = old.ids[*target as usize];
+                    if let Some(memo) = self.links.get_mut(&name) {
                         memo.users.retain(|user| Some(*user) != known);
                         if memo.users.is_empty() {
-                            orphans.push(name.clone());
+                            orphans.push(name);
                         }
                     }
                 }
@@ -757,14 +789,18 @@ impl Graph {
             });
             staged.push((path, slot, old, summary));
         }
+        let names = &*self.names;
         let contribution = |(path, _, old, new): &Staged| {
-            let of = |summary: &Option<Arc<Summary>>| {
-                summary
-                    .as_ref()
-                    .map(|summary| Contribution::of(path, summary))
-                    .unwrap_or_default()
+            let of = |summary: &Option<Arc<Summary>>| match summary {
+                Some(summary) => {
+                    let ids = ids_of(names, summary);
+                    (Contribution::of(names, path, summary, &ids), ids)
+                }
+                None => Default::default(),
             };
-            (of(old), of(new))
+            let (before, _) = of(old);
+            let (after, ids) = of(new);
+            (before, after, ids)
         };
         let contributions = parallel(&staged, contribution);
         // Before anything is linked, no link can go stale.
@@ -775,7 +811,7 @@ impl Graph {
         let mut removed = Vec::new();
         let mut touched = Vec::new();
         let mut dropped = Vec::new();
-        for ((path, slot, _, summary), (before, after)) in staged.into_iter().zip(contributions) {
+        for ((path, slot, _, summary), (before, after, ids)) in staged.into_iter().zip(contributions) {
             replace(
                 &mut self.by_name,
                 slot,
@@ -852,6 +888,7 @@ impl Graph {
                     self.slots[slot as usize] = Some(GraphFile {
                         path,
                         summary,
+                        ids,
                         edges: Vec::new(),
                         open: Vec::new(),
                         caller_offsets,
@@ -874,16 +911,15 @@ impl Graph {
         let linked = keys.is_some();
         let mut keys = keys.unwrap_or_default();
         if self.references && (!linked || !keys.is_empty()) {
-            let mut classes = HashMap::<String, Vec<Name>>::new();
+            let mut classes = HashMap::<String, Vec<LinkId>>::new();
             for file in self.slots.iter().flatten() {
                 for def in &file.summary.defs {
                     if def.flags & CLASS != 0 {
-                        let name = file.summary.interned(def.name);
-                        let short = name.text().rsplit('.').next().unwrap_or(name.text());
+                        let name = file.ids[def.name as usize];
                         classes
-                            .entry(short.to_owned())
+                            .entry(self.names.segment(name).to_owned())
                             .or_default()
-                            .push(name.clone());
+                            .push(name);
                     }
                 }
             }
@@ -892,7 +928,7 @@ impl Graph {
             }
             for short in self.reference_classes.keys().chain(classes.keys()) {
                 if self.reference_classes.get(short) != classes.get(short) {
-                    keys.insert(Name::new(
+                    keys.insert(self.names.intern(
                         Family::Python,
                         &format!("<global-class>.{short}"),
                     ));
@@ -908,11 +944,12 @@ impl Graph {
                 orphans_changed = orphans;
             }
         }
-        let reads = reader(&keys);
-        let is_stale = |name: &Name, memo: &Memo| {
+        let names = Arc::clone(&self.names);
+        let reads = reader(&names, &keys);
+        let is_stale = |name: &LinkId, memo: &Memo| {
             reads(name)
                 || memo.followed.iter().any(&reads)
-                || (orphans_changed && name.text().ends_with('^'))
+                || (orphans_changed && names.text(*name).ends_with('^'))
         };
         let stale = if keys.is_empty() {
             Vec::new()
@@ -924,13 +961,13 @@ impl Graph {
                 .collect::<Vec<_>>()
         } else {
             // A name `reads` shares a key's root, itself or through a name it followed.
-            let mut roots = keys.iter().map(Name::root).collect::<Vec<_>>();
+            let mut roots = keys.iter().map(|key| names.root(*key)).collect::<Vec<_>>();
             roots.sort_unstable();
             roots.dedup();
             let mut seen = HashSet::new();
             roots
                 .into_iter()
-                .filter_map(|root| self.link_roots.get(root))
+                .filter_map(|root| self.link_roots.get(&root))
                 .flatten()
                 .filter(|name| seen.insert(*name))
                 .filter(|name| {
@@ -1084,26 +1121,18 @@ impl Graph {
         let summaries = slots
             .iter()
             .filter_map(|slot| {
-                Some((
-                    *slot,
-                    Arc::clone(&self.slots[*slot as usize].as_ref()?.summary),
-                ))
+                let file = self.slots[*slot as usize].as_ref()?;
+                Some((*slot, Arc::clone(&file.summary), file.ids.clone()))
             })
             .collect::<Vec<_>>();
         let unlinked = summaries
             .iter()
-            .flat_map(|(_, summary)| {
-                summary
-                    .targets
-                    .iter()
-                    .map(|target| summary.interned(*target))
-            })
-            .filter(|name| !self.links.contains_key(*name))
+            .flat_map(|(_, summary, ids)| summary.targets.iter().map(|target| ids[*target as usize]))
+            .filter(|name| !self.links.contains_key(name))
             .collect::<HashSet<_>>()
             .into_iter()
-            .cloned()
             .collect::<Vec<_>>();
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkTargets, summaries.iter().map(|(_, s)| s.targets.len() as u64).sum(), unlinked.len() as u64);
+        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkTargets, summaries.iter().map(|(_, s, _)| s.targets.len() as u64).sum(), unlinked.len() as u64);
         let linked = parallel(&unlinked, |name| self.link_followed(name));
         self.links.reserve(unlinked.len());
         for (name, (link, followed)) in unlinked.into_iter().zip(linked) {
@@ -1117,12 +1146,12 @@ impl Graph {
             memo.set(link, followed);
             self.links.insert(name, memo);
         }
-        for (slot, summary) in &summaries {
+        for (slot, summary, ids) in &summaries {
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkUsers, summary.targets.len() as u64, 0);
             for target in &summary.targets {
                 let memo = self
                     .links
-                    .get_mut(summary.interned(*target))
+                    .get_mut(&ids[*target as usize])
                     .expect("every callee name is linked");
                 memo.users.push(*slot);
             }
@@ -1130,10 +1159,10 @@ impl Graph {
     }
 
     /// Indexes `name`, which follows `followed`, under the roots a change must share to relink it.
-    fn index_link(&mut self, name: &Name, followed: &[Name]) {
+    fn index_link(&mut self, name: &LinkId, followed: &[LinkId]) {
         let mut roots = std::iter::once(name)
             .chain(followed)
-            .map(Name::root)
+            .map(|name| self.names.root(*name))
             .collect::<Vec<_>>();
         roots.sort_unstable();
         roots.dedup();
@@ -1164,12 +1193,13 @@ impl Graph {
     /// `slot`'s definitions' edges and the definitions calling something open, from the links of
     /// what they call.
     fn resolve_edges(&self, slot: u32) -> Option<FileEdges> {
-        let summary = &self.slots[slot as usize].as_ref()?.summary;
+        let file = self.slots[slot as usize].as_ref()?;
+        let summary = &file.summary;
         let mut edges = Vec::new();
         let mut open = Vec::new();
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveEdges, summary.edges.len() as u64, 0);
         for (owner, name) in &summary.edges {
-            let memo = &self.links[summary.interned(*name)];
+            let memo = &self.links[&file.ids[*name as usize]];
             rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::ResolveEdges, 0, memo.defs.len() as u64);
             if memo.open && open.last() != Some(owner) {
                 open.push(*owner);
@@ -1364,7 +1394,7 @@ impl Graph {
                 .filter(|file| {
                     file.summary.targets.iter().any(|target| {
                         self.links
-                            .get(file.summary.interned(*target))
+                            .get(&file.ids[*target as usize])
                             .is_some_and(|memo| memo.defs.iter().any(|def| defs.contains(def)))
                     })
                 })
@@ -1428,13 +1458,14 @@ impl Graph {
         let name = summary.interned(summary.defs[def.local as usize].name);
         {
             let pack = language_pack::pack(name.family());
-            pack.calls_label(name)
+            pack.calls_label(name.text())
         }
     }
 
     /// What a call of `name` links to, in number order, and whether it may be a module member no
     /// definition gives.
-    pub fn link_of(&self, name: &Name) -> (std::borrow::Cow<'_, [DefRef]>, bool) {
+    pub fn link_of(&self, name: impl AsLink) -> (std::borrow::Cow<'_, [DefRef]>, bool) {
+        let name = &name.link_id(&self.names);
         match self.links.get(name) {
             Some(memo) => (std::borrow::Cow::Borrowed(&memo.defs), memo.open),
             None => {
@@ -1461,7 +1492,7 @@ impl Graph {
         for file in self.slots.iter().flatten() {
             for target in &file.summary.targets {
                 stats.targets += 1;
-                match self.links.get(file.summary.interned(*target)) {
+                match self.links.get(&file.ids[*target as usize]) {
                     Some(memo) if memo.open => stats.open_targets += 1,
                     Some(memo) if memo.defs.is_empty() => stats.unlinked_targets += 1,
                     None => stats.unlinked_targets += 1,
@@ -1545,7 +1576,7 @@ impl Graph {
     }
 
     /// What `name` links to, and the names linking it followed.
-    fn link_followed(&self, name: &Name) -> (Link, Vec<Name>) {
+    fn link_followed(&self, name: &LinkId) -> (Link, Vec<LinkId>) {
         let mut followed = Vec::new();
         let link = self.link_name(name, 0, &mut followed);
         followed.sort_unstable();
@@ -1553,7 +1584,7 @@ impl Graph {
         (link, followed)
     }
 
-    pub fn link_name(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link {
+    pub fn link_name(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkName, 1, 0);
         if hops > MAX_HOPS {
             return Link {
@@ -1562,8 +1593,8 @@ impl Graph {
             };
         }
         {
-            let pack = language_pack::pack(name.family());
-            pack.calls_link(self, name, hops, followed)
+            let pack = language_pack::pack(self.names.family(*name));
+            pack.calls_link(self, *name, hops, followed)
         }
     }
 
@@ -1578,7 +1609,7 @@ impl Graph {
     /// What `name` itself names: its functions, what instantiating its class runs, what it
     /// aliases, and whether a binding of it is a value no name denotes or a decorator's. `None`
     /// where nothing does.
-    pub fn member(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Option<Link> {
+    pub fn member(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Option<Link> {
         let defs = self.by_name.get(name);
         let aliases = self.aliases.get(name);
         let opaque = self.opaque.contains_key(name);
@@ -1617,7 +1648,7 @@ impl Graph {
     /// What calling class `class` runs: `__new__` and `__init__` as its method resolution order
     /// gives them (`object`'s run nothing of the workspace), and a workspace metaclass's
     /// `__call__`.
-    pub fn instantiate(&self, class: &Name, hops: u32, followed: &mut Vec<Name>) -> Link {
+    pub fn instantiate(&self, class: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
         let Some(order) = self.mro(class, hops, followed) else {
             return OPEN_LINK;
         };
@@ -1659,16 +1690,14 @@ impl Graph {
         order: &[Mro],
         attribute: &str,
         hops: u32,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Option<Link> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkLookup, order.len() as u64, 0);
         let mut uncertain = false;
         for entry in order {
             match entry {
                 Mro::Workspace(class) => {
-                    let Some(member) =
-                        Name::get(class.family(), &format!("{}.{attribute}", class.text()))
-                    else {
+                    let Some(member) = self.names.find_under(*class, attribute) else {
                         continue;
                     };
                     if let Some(mut link) = self.member(&member, hops + 1, followed) {
@@ -1686,7 +1715,7 @@ impl Graph {
     /// Class `class`'s method resolution order (C3), its workspace classes by name and others'
     /// as `External`. `None` where it is unknown: the name is no one workspace class, a base no
     /// name denotes, an inconsistent order.
-    pub fn mro(&self, class: &Name, hops: u32, followed: &mut Vec<Name>) -> Option<Vec<Mro>> {
+    pub fn mro(&self, class: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Option<Vec<Mro>> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkMro, 1, 0);
         if hops > MAX_HOPS {
             return None;
@@ -1721,7 +1750,7 @@ impl Graph {
 
     /// The class `name` denotes as a base: a workspace class, through aliases and star imports;
     /// another module's (`External`); `None` where it may be any value.
-    pub fn class_of(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Option<Mro> {
+    pub fn class_of(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Option<Mro> {
         self.class_noting(name, hops, followed, &mut Vec::new())
     }
 
@@ -1729,20 +1758,20 @@ impl Graph {
     /// one has named yet.
     fn class_noting(
         &self,
-        name: &Name,
+        name: &LinkId,
         hops: u32,
-        followed: &mut Vec<Name>,
-        missing: &mut Vec<(Family, Box<str>)>,
+        followed: &mut Vec<LinkId>,
+        missing: &mut Vec<(LinkId, Box<str>)>,
     ) -> Option<Mro> {
         if hops > MAX_HOPS {
             return None;
         }
         if self.references
-            && let Some((module, short)) = name.text().split_once(".<base>.")
+            && let Some((module, short)) = self.names.text(*name).split_once(".<base>.")
         {
-            let family = name.family();
+            let family = self.names.family(*name);
             for kind in ["imported", "class"] {
-                let key = Name::new(family, &format!("{module}.<{kind}>.{short}"));
+                let key = self.names.intern(family, &format!("{module}.<{kind}>.{short}"));
                 followed.push(key.clone());
                 if let Some(aliases) = self.aliases.get(&key) {
                     for (_, target) in aliases {
@@ -1755,7 +1784,7 @@ impl Graph {
                     }
                 }
             }
-            followed.push(Name::new(family, &format!("<global-class>.{short}")));
+            followed.push(self.names.intern(family, &format!("<global-class>.{short}")));
             return match self.reference_classes.get(short).map(Vec::as_slice) {
                 Some([class]) => Some(Mro::Workspace(class.clone())),
                 _ => None,
@@ -1771,7 +1800,7 @@ impl Graph {
         if self.opaque.contains_key(name) {
             return None;
         }
-        let only = |entries: &[(u32, Name)]| {
+        let only = |entries: &[(u32, LinkId)]| {
             let (_, first) = entries.first()?;
             entries
                 .iter()
@@ -1781,12 +1810,13 @@ impl Graph {
         if let Some(entries) = self.aliases.get(name) {
             return self.class_noting(&only(entries)?, hops + 1, followed, missing);
         }
-        for prefix in name.lineage().skip(1) {
-            let rest = &name.text()[prefix.text().len()..];
+        for prefix in self.names.lineage(*name).skip(1) {
+            let prefix = &prefix;
+            let rest = &self.names.text(*name)[self.names.text(*prefix).len() + 1..];
             if let Some(entries) = self.aliases.get(prefix)
                 && let Some(target) = only(entries).filter(|target| target != prefix)
             {
-                let renamed = Name::new(target.family(), &format!("{}{rest}", target.text()));
+                let renamed = self.names.under(target, rest);
                 return self.class_noting(&renamed, hops + 1, followed, missing);
             }
             if self.by_name.contains_key(prefix) || self.opaque.contains_key(prefix) {
@@ -1798,9 +1828,8 @@ impl Graph {
                     .iter()
                     .flat_map(|(_, (stars, _))| stars.iter())
                     .find_map(|star| {
-                        let text = format!("{}{rest}", star.text());
-                        let Some(starred) = Name::get(star.family(), &text) else {
-                            missing.push((star.family(), text.into_boxed_str()));
+                        let Some(starred) = self.names.find_under(*star, rest) else {
+                            missing.push((*star, rest.into()));
                             return None;
                         };
                         match self.class_noting(&starred, hops + 1, followed, missing)? {
@@ -1816,11 +1845,11 @@ impl Graph {
     /// Python: each class's subclasses and the orphan classes, by text.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn hierarchy(&self) -> (BTreeMap<String, Vec<String>>, Vec<String>) {
-        let text = |names: &[Name]| names.iter().map(|name| name.text().to_owned()).collect();
+        let text = |names: &[LinkId]| names.iter().map(|name| self.names.text(*name).to_owned()).collect();
         (
             self.subclasses
                 .iter()
-                .map(|(class, children)| (class.text().to_owned(), text(children)))
+                .map(|(class, children)| (self.names.text(*class).to_owned(), text(children)))
                 .collect(),
             text(&self.orphans),
         )
@@ -1829,7 +1858,7 @@ impl Graph {
     /// Brings each workspace class's contribution to `subclasses` and `orphans` up to date: every
     /// class before anything is linked, else those whose lookups read one of `keys`. Returns the
     /// classes whose subclasses changed, and whether the orphans did.
-    fn python_classes(&mut self, keys: Option<&HashSet<Name>>) -> (Vec<Name>, bool) {
+    fn python_classes(&mut self, keys: Option<&HashSet<LinkId>>) -> (Vec<LinkId>, bool) {
         let classes = match keys {
             None => {
                 self.class_memos.clear();
@@ -1838,7 +1867,8 @@ impl Graph {
                 self.supers.keys().cloned().collect::<Vec<_>>()
             }
             Some(keys) => {
-                let reads = reader(keys);
+                let names = Arc::clone(&self.names);
+                let reads = reader(&names, keys);
                 let mut classes = self
                     .class_memos
                     .iter()
@@ -1848,7 +1878,7 @@ impl Graph {
                             || memo
                                 .missing
                                 .iter()
-                                .any(|(family, text)| Name::get(*family, text).is_some())
+                                .any(|(star, rest)| names.find_under(*star, rest).is_some())
                     })
                     .map(|(class, _)| class.clone())
                     .collect::<HashSet<_>>();
@@ -1863,9 +1893,12 @@ impl Graph {
         let memos = parallel(&classes, |class| self.python_class(class));
         let mut bases = HashSet::new();
         let mut orphans_changed = false;
-        fn by_text(class: &Name) -> impl FnMut(&Name) -> std::cmp::Ordering + '_ {
-            move |other| other.text().cmp(class.text())
-        }
+        let names = Arc::clone(&self.names);
+        let names = &*names;
+        let by_text = |class: &LinkId| {
+            let class = names.text(*class);
+            move |other: &LinkId| names.text(*other).cmp(class)
+        };
         for (class, memo) in classes.into_iter().zip(memos) {
             let (new_bases, new_orphan) = memo.as_ref().map_or((Vec::new(), false), |memo| {
                 (memo.bases.clone(), memo.orphan)
@@ -1908,11 +1941,11 @@ impl Graph {
     }
 
     /// What workspace class `class` contributes to `subclasses` and `orphans`, if it is one.
-    fn python_class(&self, class: &Name) -> Option<ClassMemo> {
+    fn python_class(&self, class: &LinkId) -> Option<ClassMemo> {
         let entries = self.supers.get(class)?;
         // A class is keyed by its module's name and by its path's: index it once.
         if !{
-            let pack = language_pack::pack(class.family());
+            let pack = language_pack::pack(self.names.family(*class));
             pack.calls_subclasses()
         } || self.own_name(class).as_ref() != Some(class)
         {
@@ -1948,13 +1981,13 @@ impl Graph {
     }
 
     /// The name the definition `name` links to gives itself (its module's, not its path's).
-    fn own_name(&self, name: &Name) -> Option<Name> {
+    fn own_name(&self, name: &LinkId) -> Option<LinkId> {
         let (slot, (local, _)) = self.by_name.get(name)?.first()?;
-        let summary = &self.slots[*slot as usize].as_ref()?.summary;
-        Some(summary.interned(summary.defs[*local as usize].name).clone())
+        let file = self.slots[*slot as usize].as_ref()?;
+        Some(file.ids[file.summary.defs[*local as usize].name as usize])
     }
 
-    pub fn union(&self, names: Vec<Name>, hops: u32, followed: &mut Vec<Name>) -> Link {
+    pub fn union(&self, names: Vec<LinkId>, hops: u32, followed: &mut Vec<LinkId>) -> Link {
         let mut link = Link::default();
         for name in names {
             let next = self.link_name(&name, hops + 1, followed);
@@ -1993,8 +2026,8 @@ impl Link {
 /// module's, whose attributes are unknown here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mro {
-    Workspace(Name),
-    External(Name),
+    Workspace(LinkId),
+    External(LinkId),
 }
 
 /// C3's merge of `sequences` (each base's order, then the bases); `None` where no order is
@@ -2109,7 +2142,7 @@ impl Graph {
 
     #[cfg(any(test, feature = "test-hooks"))]
     /// What `name` links to: its memo where a file calls it, else linked now.
-    fn linked<'s>(&'s self, name: &Name, computed: &'s mut Option<Link>) -> (&'s [DefRef], bool) {
+    fn linked<'s>(&'s self, name: &LinkId, computed: &'s mut Option<Link>) -> (&'s [DefRef], bool) {
         match self.links.get(name) {
             Some(memo) => (&memo.defs, memo.open),
             None => {
@@ -2121,7 +2154,8 @@ impl Graph {
 
     #[cfg(any(test, feature = "test-hooks"))]
     /// The answer for a call of `name`.
-    pub fn status(&self, closure: &Closure, name: &Name) -> Status {
+    pub fn status(&self, closure: &Closure, name: impl AsLink) -> Status {
+        let name = &name.link_id(&self.names);
         let mut computed = None;
         let (defs, open) = self.linked(name, &mut computed);
         let mut status = Status {
@@ -2140,7 +2174,8 @@ impl Graph {
     #[cfg(any(test, feature = "test-hooks"))]
     /// The qualified names from a call of `name` to a definition matching `term`'s seed, along the
     /// hops the closure kept; empty when the call does not reach it.
-    pub fn chain(&self, closure: &Closure, name: &Name, term: usize) -> Vec<String> {
+    pub fn chain(&self, closure: &Closure, name: impl AsLink, term: usize) -> Vec<String> {
+        let name = &name.link_id(&self.names);
         let bit = 1 << term;
         let mut computed = None;
         let (defs, _) = self.linked(name, &mut computed);
@@ -2162,7 +2197,8 @@ impl Graph {
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fn link_is_open(&self, name: &Name) -> bool {
+    pub fn link_is_open(&self, name: impl AsLink) -> bool {
+        let name = &name.link_id(&self.names);
         self.link_name(name, 0, &mut Vec::new()).open
     }
 

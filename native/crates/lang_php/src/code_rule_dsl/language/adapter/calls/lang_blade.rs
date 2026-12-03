@@ -50,20 +50,21 @@ impl CallRules for Blade {
         <Php as CallRules>::callee_at(node, summary, tables)
     }
 
-    fn definition_keys<I: Iterator<Item = Name>>(
-        name: &Name,
+    fn definition_keys<I: Iterator<Item = LinkId>>(
+        names: &LinkNames,
+        name: LinkId,
         flags: u8,
-        spellings: impl FnOnce(&Name) -> I,
-        key: impl FnMut(Name),
+        spellings: impl FnOnce(LinkId) -> I,
+        key: impl FnMut(LinkId),
     ) {
-        <Php as CallRules>::definition_keys(name, flags, spellings, key)
+        <Php as CallRules>::definition_keys(names, name, flags, spellings, key)
     }
 
-    fn label(name: &Name) -> Cow<'_, str> {
+    fn label(name: &str) -> Cow<'_, str> {
         <Php as CallRules>::label(name)
     }
 
-    fn link(graph: &Graph, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link {
+    fn link(graph: &Graph, name: LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
         <Php as CallRules>::link(graph, name, hops, followed)
     }
 }

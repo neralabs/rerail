@@ -3,7 +3,7 @@
 use super::{Refusal, Refused};
 use crate::code_rule_dsl::calls::FileTables;
 use crate::code_rule_dsl::calls::closure::{Graph, Link};
-use crate::code_rule_dsl::calls::names::Name;
+use crate::code_rule_dsl::calls::link_names::{LinkId, LinkNames};
 use crate::code_rule_dsl::calls::summary::{Callee, SHADOWED, Summary};
 use crate::code_rule_dsl::language::{Family, GrammarDialect};
 use crate::code_rule_dsl::module_path::ModulePath;
@@ -76,19 +76,20 @@ pub trait CallRules {
 
     /// Gives `key` each name a definition named `name` (with `flags`) is linked by;
     /// `spellings` gives a name's spellings (by its module's name and by its path's).
-    fn definition_keys<I: Iterator<Item = Name>>(
-        name: &Name,
+    fn definition_keys<I: Iterator<Item = LinkId>>(
+        names: &LinkNames,
+        name: LinkId,
         flags: u8,
-        spellings: impl FnOnce(&Name) -> I,
-        key: impl FnMut(Name),
+        spellings: impl FnOnce(LinkId) -> I,
+        key: impl FnMut(LinkId),
     );
 
     /// A definition's qualified name `name`, as its language writes it.
-    fn label(name: &Name) -> Cow<'_, str>;
+    fn label(name: &str) -> Cow<'_, str>;
 
     /// What a call of `name` links to in `graph`, `hops` aliases in, noting the names it read in
     /// `followed`.
-    fn link(graph: &Graph, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link;
+    fn link(graph: &Graph, name: LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link;
 }
 
 /// TypeScript, TSX and JavaScript: the registry refuses `calls`.
@@ -138,19 +139,20 @@ impl CallRules for Refused {
         None
     }
 
-    fn definition_keys<I: Iterator<Item = Name>>(
-        _: &Name,
+    fn definition_keys<I: Iterator<Item = LinkId>>(
+        _: &LinkNames,
+        _: LinkId,
         _: u8,
-        _: impl FnOnce(&Name) -> I,
-        _: impl FnMut(Name),
+        _: impl FnOnce(LinkId) -> I,
+        _: impl FnMut(LinkId),
     ) {
     }
 
-    fn label(name: &Name) -> Cow<'_, str> {
-        Cow::Borrowed(name.text())
+    fn label(name: &str) -> Cow<'_, str> {
+        Cow::Borrowed(name)
     }
 
-    fn link(_: &Graph, _: &Name, _: u32, _: &mut Vec<Name>) -> Link {
+    fn link(_: &Graph, _: LinkId, _: u32, _: &mut Vec<LinkId>) -> Link {
         Link::default()
     }
 }
@@ -158,7 +160,7 @@ impl CallRules for Refused {
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod kit {
     use super::{CallFeature, CallRules};
-    use crate::code_rule_dsl::calls::names::Name;
+    use crate::code_rule_dsl::calls::link_names::LinkNames;
     use crate::code_rule_dsl::language::GrammarDialect;
     use crate::code_rule_dsl::language::adapter::{Adapter, Refusal};
     use crate::code_rule_dsl::module_path::ModulePath;
@@ -230,17 +232,19 @@ pub mod kit {
 
         let (name, label) = expect.label;
         assert_eq!(
-            <C<A> as CallRules>::label(&Name::new(A::FAMILY, name)),
+            <C<A> as CallRules>::label(name),
             label
         );
 
         for (name, flags, keys) in expect.keys {
             let mut read = Vec::new();
+            let names = LinkNames::default();
             <C<A> as CallRules>::definition_keys(
-                &Name::new(A::FAMILY, name),
+                &names,
+                names.intern(A::FAMILY, name),
                 *flags,
-                |name| [name.clone(), Name::new(A::FAMILY, "alt.f")].into_iter(),
-                |key| read.push(key.text().to_owned()),
+                |name| [name, names.intern(A::FAMILY, "alt.f")].into_iter(),
+                |key| read.push(names.text(key).to_owned()),
             );
             assert_eq!(read, *keys, "{name} {flags}");
         }
