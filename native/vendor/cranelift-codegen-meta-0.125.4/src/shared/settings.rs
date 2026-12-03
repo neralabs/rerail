@@ -19,6 +19,28 @@ pub(crate) fn define() -> SettingGroup {
     );
 
     settings.add_bool(
+        "remat_vector_constants",
+        "Make vector constants again in each block where they are used, loops too (rerail's patch).",
+        r#"
+            Held across a loop, a vector constant takes a register, and where the loop's values exceed the
+            registers it is spilled and loaded each time round; made again it frees the register, for an
+            instruction each time round. The compiler's caller knows the loops' register pressure and sets it.
+        "#,
+        false,
+    );
+
+    settings.add_bool(
+        "wide_vectors",
+        "Vector registers hold 256 bits (x64 with AVX2; rerail's patch).",
+        r#"
+            A function may hold 256-bit vectors (`I32X8` and the like) in its vector registers: the register
+            allocator's spills, reloads and moves of them, their spill slots and a callee's saves of them are 256
+            bits wide. Set where the code uses 256-bit types; it needs AVX2.
+        "#,
+        false,
+    );
+
+    settings.add_bool(
         "regalloc_verbose_logs",
         "Enable verbose debug logs for regalloc2.",
         r#"

@@ -1188,7 +1188,9 @@ impl L<'_> {
     /// one expression.
     fn init(&mut self, i: usize, ty: &Ty, var: (u32, u32, u32), inner: u32) -> R<()> {
         if self.c.kind(i) != "initializer_list" {
-            return self.assign_to(|l| l.b.leaf(Kind::Local, &[var.0, var.1, inner, var.2]), ty, i);
+            // The whole variable's value (not an element of a list's, after its `Zero`): its declaration's.
+            let declares = inner == 0 && self.size(ty) as u32 == var.1;
+            return self.assign_to(|l| l.b.leaf(Kind::Local, &[var.0, var.1, inner, var.2]), ty, i, declares);
         }
         // `{...}`: zero, then each element, as a comma's operands.
         let elements: Vec<(Ty, u32)> = match ty {
@@ -1213,15 +1215,16 @@ impl L<'_> {
         Ok(())
     }
 
-    /// An assignment of `value` to a `ty` at the address `place` writes.
-    fn assign_to(&mut self, place: impl FnOnce(&mut Self) -> usize, ty: &Ty, value: usize) -> R<()> {
+    /// An assignment of `value` to a `ty` at the address `place` writes; `declares` where it is a variable's
+    /// declaration's value.
+    fn assign_to(&mut self, place: impl FnOnce(&mut Self) -> usize, ty: &Ty, value: usize, declares: bool) -> R<()> {
         if ty.m(&self.structs).is_agg() {
             let n = self.b.open(Kind::Copy, &[self.size(ty) as u32]);
             place(self);
             self.rv(value)?;
             self.b.close(n);
         } else {
-            let n = self.b.open(Kind::Store, &[self.m(ty).0]);
+            let n = self.b.open(Kind::Store, &[self.m(ty).0, u32::from(declares)]);
             place(self);
             self.rv_as(value, ty)?;
             self.b.close(n);
@@ -1770,7 +1773,7 @@ impl L<'_> {
                 self.rv(r)?;
                 self.b.close(n);
             } else {
-                let n = self.b.open(Kind::Store, &[self.m(t).0]);
+                let n = self.b.open(Kind::Store, &[self.m(t).0, 0]);
                 self.lv(l)?;
                 self.rv_as(r, t)?;
                 self.b.close(n);
@@ -1796,7 +1799,7 @@ impl L<'_> {
             && self.pure(l)
             && let Some((a, b)) = self.product(r, t)?
         {
-            let n = self.b.open(Kind::Store, &[m.0]);
+            let n = self.b.open(Kind::Store, &[m.0, 0]);
             self.lv(l)?;
             self.fma(e, t, (a, o == Op::Sub), b, (l, false))?;
             self.b.close(n);

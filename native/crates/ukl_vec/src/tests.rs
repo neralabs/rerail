@@ -167,7 +167,7 @@ fn the_written_sources_lower_and_vectorize() {
                     let vt = t.elapsed().as_secs_f64();
                     let t = std::time::Instant::now();
                     let names = |id: u32| if id == u32::MAX { vk.name.clone() } else { p.funcs[id as usize].name.clone() };
-                    let ssa = super::ssa::build(&vk.tape, &names, &|id| p.funcs[id as usize].called);
+                    let ssa = super::ssa::build(&vk.tape, p.data(), &names, &|id| p.funcs[id as usize].called);
                     if let (Ok(dir), Ok(s)) = (std::env::var("RERAIL_UKL_VEC_SSA"), &ssa) {
                         std::fs::write(format!("{dir}/{f}.ssa"), s.listing()).unwrap();
                     }
@@ -208,6 +208,271 @@ fn ran_with(prelude: &str, body: &str) -> Vec<u32> {
     assert_eq!(run_on(&p, &k, super::run::Exec::Jit), interpreted, "compiled against interpreted");
     ssa_runs_equal(&p, &k, &interpreted);
     interpreted
+}
+
+/// A scalar `const` variable of static storage (a specialization constant's, `UKL_CONSTANT_U32`) is its value in the
+/// SSA, as the AOT's Rust takes it: no load of constant memory, and the kernel runs as interpreted.
+#[test]
+fn a_constant_of_static_storage_is_its_value() {
+    let prelude = "static const uint32_t fmt = 16u;\nstatic const int32_t neg = -3;\nstatic const uint32_t table[2] = {5u, 7u};\n";
+    let body = "    out[lid] = (fmt != 0u && lid == 12u ? fmt : lid) + (uint32_t)neg + table[lid & 1u];";
+    let want: Vec<u32> = (0..64u32).map(|l| (if l == 12 { 16 } else { l }).wrapping_add((-3i32) as u32).wrapping_add([5, 7][l as usize & 1])).collect();
+    assert_eq!(ran_with(prelude, body), want);
+    let text = format!(
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+    );
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let s = ssa_of(&p, &k);
+    let f = &s.funcs[0];
+    let loads = f.insts.iter().filter(|i| i.op == super::ssa::O::Load && f.inst(i.a).op == super::ssa::O::Global).count();
+    assert_eq!(loads, 0, "a load of a scalar constant's own address:\n{}", s.listing());
+    // The table's element at a lane's index stays a load.
+    assert!(f.insts.iter().any(|i| i.op == super::ssa::O::Load), "the table's load:\n{}", s.listing());
+}
+
+/// A loop with no barrier inside one whose body has one (`label_parents`' pointer jumping, its rounds between
+/// barriers) starts no region of a chunked kernel at its header: its chunks run it through, each in turn, rather than
+/// take turns at each time round (`ssa::regions`, its labels from none for each set of starts). As many regions start
+/// as with the inner loop unrolled, and each runs as interpreted at every width.
+#[test]
+fn a_loop_inside_one_with_a_barrier_starts_no_region() {
+    let body = |inner: &str| {
+        format!(
+            "    uint32_t x = lid;\n    for (uint32_t r = 0u; r < 3u; r++) {{\n        uint32_t s = 0u;\n{inner}        ukl_tg_barrier();\n        out[lid] = s ^ x;\n        ukl_tg_barrier();\n        x = out[(lid + 5u) & 63u] + r;\n    }}\n    out[lid] = x;"
+        )
+    };
+    let looped = body("        for (uint32_t k = 0u; k < 4u; k++)\n            if (((lid >> k) & 1u) != 0u) s += out[(lid * 4u + k) & 63u];\n");
+    let unrolled = body(&(0..4).map(|k| format!("        if (((lid >> {k}u) & 1u) != 0u) s += out[(lid * 4u + {k}u) & 63u];\n")).collect::<String>());
+    let starts = |b: &str| {
+        let (p, k) = kernel_of(b);
+        let s = ssa_of(&p, &k);
+        let f = &s.funcs[0];
+        let (_, resume) = super::ssa::regions(f, &super::ssa::group_decisions(&s, f));
+        resume.iter().filter(|&&r| r).count()
+    };
+    assert_eq!(starts(&looped), starts(&unrolled), "the regions that start, with the inner loop and unrolled");
+    let want = ran_with("", &unrolled);
+    assert_eq!(ran_with("", &looped), want, "the loop against its unrolled form");
+}
+
+/// Kernel `t_rows` of body `body` over `rows` (64 rows of 12 words) and `out`, run by the interpreter and the
+/// compiled SSA at each width, which must agree; each width's code for a chunk whose lanes all run, to `code`.
+fn rows_kernel_runs(body: &str, code: &mut dyn FnMut(u32, &str)) -> super::ssa::Ssa {
+    let text = format!(
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
+UKL_DEFINE_KERNEL(rule, t_rows,\n\
+                  RWBUFFER, uint32_t, rows, \"[768]\",\n\
+                  RWBUFFER, uint32_t, out, \"[64]\",\n\
+                  LID0,     uint32_t, lid, ,\n\
+                  LANE,     uint16_t, lane, )\n\
+{{\n{body}\n}}\n"
+    );
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rows").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let run = |k: &super::vector::Kernel, exec| {
+        let mut rows: Vec<u32> = (0..768u32).map(|x| x.wrapping_mul(0x9e37_79b9) >> 5).collect();
+        let mut out = vec![0u32; 64];
+        let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
+        let args = [ptr(rows.as_mut_ptr().cast()), ptr(out.as_mut_ptr().cast()), super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4])];
+        super::run::run(&p, k, &args, super::run::Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec }).unwrap_or_else(|e| panic!("{exec:?}: {}", e.0));
+        (rows, out)
+    };
+    let want = run(&k, super::run::Exec::Interpret);
+    let ssa = ssa_of(&p, &k);
+    for w in [1u32, 2, 4, 8, 16, 32] {
+        let (c, _) = super::cl::compile_listed(&ssa, &k.name, w, &super::exec::places()).unwrap_or_else(|e| panic!("{e}"));
+        code(w, c.listing.last().expect("the kernel's code for a chunk whose lanes all run"));
+        let at = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = at.cl.set(Ok(c));
+        assert_eq!(run(&at, super::run::Exec::Ssa), want, "{body}: the compiled SSA at width {w}");
+    }
+    ssa
+}
+
+/// The addresses of a lane's index scaled (AArch64's `LSL 2`, `UXTW 2`) in the code for a chunk whose lanes all run,
+/// at 4 lanes and more.
+fn scaled_addresses(w: u32, code: &str, counts: &mut Vec<usize>) {
+    if w >= 4 && cfg!(target_arch = "aarch64") {
+        counts.push(code.lines().filter(|l| l.contains("LSL 2") || l.contains("LSL #2") || l.contains("UXTW #2")).count());
+    }
+}
+
+/// A loop's loads and stores whose lanes are evenly apart, at its counter past each lane's row (`rows[lid * 12 + b]`):
+/// each lane's address one add of a constant to lane 0's, made once a pass (Cranelift's `((a + b) + c) + k` kept so,
+/// not `(a + b) + (c + k)`, a sum of its own at each lane). The second loop's counter, declared and stepped where only
+/// some lanes run (`lid < 40`), is one value for them (`ssa`'s `scoped`: no lane that has the counter keeps an old
+/// value), so its stores are evenly apart too, not each lane's index scaled.
+#[test]
+fn a_loops_rows_evenly_apart_are_each_one_add_past_the_first() {
+    let mut counts = Vec::new();
+    let ssa = rows_kernel_runs(
+        "    uint32_t s = 0u;\n    for (uint32_t b = 0u; b < 8u; b++)\n        s += rows[lid * 12u + b];\n    if (lid < 40u)\n        for (uint32_t b = 0u; b < 4u; b++)\n            rows[lid * 12u + 8u + b] = s + b;\n    out[lid] = s;",
+        &mut |w, code| scaled_addresses(w, code, &mut counts),
+    );
+    // The kernel's own such addresses (8 at 4 lanes), none more at more lanes (a lane's index scaled is one a lane).
+    assert!(counts.windows(2).all(|p| p[1] <= p[0]) && counts.iter().all(|&c| c <= 8), "addresses of a lane's index scaled at 4, 8, 16, 32 lanes: {counts:?}");
+    let selects = ssa.funcs[0].insts.iter().filter(|i| i.op == super::ssa::O::Select).count();
+    assert_eq!(selects, 0, "no loop counter kept in lanes:\n{}", ssa.listing());
+}
+
+/// The `any` tests of a kernel's SSA.
+fn anys(ssa: &super::ssa::Ssa) -> usize {
+    ssa.funcs[0].insts.iter().filter(|i| i.op == super::ssa::O::Any).count()
+}
+
+/// `if (c) continue;` whose lanes vary changes masks only: no branch around it on its own `any` of the lanes that
+/// leave (`ssa::Fb::only_exit`), as many tests as the same loop written `if (!c) ...`; and a variable declared in the
+/// loop's body, then set where some lanes run, is the lanes' new value or the declaration's, never the previous pass's
+/// (`Kind::Store`'s `declares`): no select of it carried round the loop.
+#[test]
+fn a_continue_alone_is_a_mask_and_a_declaration_drops_the_last_pass() {
+    let ssa = rows_kernel_runs(
+        "    uint32_t s = 0u;\n    for (uint32_t b = 0u; b < 8u; b++) {\n        uint32_t e = rows[lid * 12u + b];\n        if ((e & 3u) == 0u) continue;\n        uint32_t j = e >> 2;\n        if ((e & 4u) != 0u) j = e >> 3;\n        s += j;\n    }\n    out[lid] = s;",
+        &mut |_, _| {},
+    );
+    let plain = rows_kernel_runs(
+        "    uint32_t s = 0u;\n    for (uint32_t b = 0u; b < 8u; b++) {\n        uint32_t e = rows[lid * 12u + b];\n        if ((e & 3u) != 0u) {\n            uint32_t j = e >> 2;\n            if ((e & 4u) != 0u) j = e >> 3;\n            s += j;\n        }\n    }\n    out[lid] = s;",
+        &mut |_, _| {},
+    );
+    assert_eq!(anys(&ssa), anys(&plain), "as many tests of lanes as without the continue:\n{}", ssa.listing());
+    let f = &ssa.funcs[0];
+    let carried = f.insts.iter().filter(|i| i.op == super::ssa::O::Select && f.insts[i.c as usize].op == super::ssa::O::Param).count();
+    assert_eq!(carried, 1, "one select of a value carried round the loop, the sum's (`j`'s is not):\n{}", ssa.listing());
+}
+
+/// A division of lanes by a constant not 0, and of a uniform value by one: no test of the divisor for 0 (a branch to
+/// the kernel's failure, on a constant, that Cranelift's optimizer keeps). Each runs as interpreted.
+#[test]
+fn a_division_by_a_constant_tests_no_divisor() {
+    let mut fails = Vec::new();
+    rows_kernel_runs(
+        "    uint32_t x = rows[lid * 12u];\n    uint32_t k = rows[0] / 7u;\n    out[lid] = x / 32u + x % 12u + x / 12u + k;",
+        &mut |_, code| fails.push(code.lines().filter(|l| l.trim_start().starts_with("call") || l.trim_start().starts_with("blr")).map(str::to_string).collect::<Vec<_>>()),
+    );
+    assert!(fails.iter().all(Vec::is_empty), "calls of the failure at each width: {fails:?}");
+}
+
+/// Loads and stores whose lanes are evenly apart (each lane's row of 12 words), every lane's and a masked store:
+/// each lane's place a constant past lane 0's (`cl::Cg::strided`), as the AOT's Rust reads and writes a stride. The
+/// code for a chunk whose lanes all run scales no lane's index into an address for them: only the kernel's own such
+/// addresses, as many at every width.
+#[test]
+fn loads_and_stores_evenly_apart_are_each_a_constant_past_the_first() {
+    let mut counts = Vec::new();
+    rows_kernel_runs(
+        "    uint32_t s = rows[lid * 12u + 3u] * 3u + rows[lid * 12u + 7u];\n    rows[lid * 12u + 5u] = s;\n    if ((lid % 3u) != 0u)\n        rows[lid * 12u + 9u] = s;\n    out[lid] = s;",
+        &mut |w, code| {
+            scaled_addresses(w, code, &mut counts);
+        },
+    );
+    // The chunk's and its group's places: 5 (4 at 32 lanes, one chunk); a lane's index scaled is 1 to 3 a lane.
+    assert!(counts.iter().all(|&c| c <= 5), "addresses of a lane's index scaled at 4, 8, 16, 32 lanes: {counts:?}");
+}
+
+/// A lane's index made before a barrier (`lid * 12`), its region's value made again after it in a chunked kernel
+/// (`ssa::remade`: integer arithmetic of the thread's ids and constants), not kept: its lanes known evenly apart
+/// there, so its loads and stores are each a constant past lane 0's (no lane's index scaled into an address).
+#[test]
+fn an_index_made_before_a_barrier_is_evenly_apart_after_it() {
+    let mut counts = Vec::new();
+    rows_kernel_runs(
+        "    uint32_t r = lid * 12u;\n    uint32_t s = rows[r + 3u];\n    ukl_tg_barrier();\n    s = s * 3u + rows[r + 7u];\n    rows[r + 5u] = s;\n    out[lid] = s;",
+        &mut |w, code| {
+            if w >= 4 && cfg!(target_arch = "aarch64") {
+                counts.push(code.lines().filter(|l| l.contains("LSL 2") || l.contains("LSL #2") || l.contains("UXTW #2")).count());
+            }
+        },
+    );
+    // The chunk's and its group's places: at most 4; a lane's index scaled is 1 to 3 a lane (kept: 11, 20, 36).
+    assert!(counts.iter().all(|&c| c <= 4), "addresses of a lane's index scaled at 4, 8, 16, 32 lanes: {counts:?}");
+}
+
+/// Masked loads whose lanes are evenly apart: where a chunk's lanes all run (`lid < 37`: some chunks, not others),
+/// each lane's place a constant past lane 0's; else each running lane's own (a lane that does not run may have no
+/// place: `lid % 3`, in no chunk all). Each runs as interpreted at every width.
+#[test]
+fn masked_loads_evenly_apart_read_a_stride_where_every_lane_runs() {
+    rows_kernel_runs(
+        "    uint32_t s = 0u, t = 0u;\n    if ((lid % 3u) != 0u)\n        s = rows[lid * 12u + 1u];\n    if (lid < 37u)\n        t = rows[lid * 12u + 2u];\n    out[lid] = s * 3u + t;",
+        &mut |_, _| {},
+    );
+}
+
+/// Kernel `t_rows`: each lane copies a row of `rows` (48 bytes) whole, `rows[pick]`, and reads it: directly, by
+/// value in an inlined function, and through its address in a function that is not (`pick_word`, passed the row and
+/// the tape-like base `rows`). With `write`, the kernel writes `rows` too (after its reads, lane 0, a row no lane
+/// reads). Its result for each of 64 lanes: by the interpreter, then the compiled SSA at each width, which must agree.
+fn rows_run(pick: &str, write: bool) -> (super::ssa::Ssa, Vec<u32>) {
+    let (access, w) = if write { ("RWBUFFER", "    if (lid == 0u) rows[7].w[1] = s;\n") } else { ("ROBUFFER", "") };
+    let text = format!(
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
+typedef struct Row {{ uint32_t w[12]; }} Row;\n\
+static __attribute__((noinline)) uint32_t pick_word(UKL_GLOBAL const Row* base, UKL_PRIVATE const Row* r, uint32_t k) {{ return r->w[k % 12u] * (k + 1u) + base[k & 3u].w[2]; }}\n\
+UKL_INLINE uint32_t row_sum(UKL_GLOBAL const Row* base, Row r, uint32_t k) {{ return pick_word(base, &r, k) + r.w[(k + 5u) % 12u]; }}\n\
+UKL_DEFINE_KERNEL(rule, t_rows,\n\
+                  {access}, Row, rows, \"[8]\",\n\
+                  RWBUFFER, uint32_t, out, \"[64]\",\n\
+                  LID0,     uint32_t, lid, ,\n\
+                  LANE,     uint16_t, lane, )\n\
+{{\n\
+    Row r = rows[{pick}];\n\
+    uint32_t s = r.w[lid % 12u] + row_sum(rows, r, lid) + pick_word(rows, &r, lid + 3u);\n\
+{w}    out[lid] = s;\n\
+}}\n"
+    );
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rows").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let run = |k: &super::vector::Kernel, exec| {
+        let mut rows: Vec<u32> = (0..8 * 12u32).map(|x| x.wrapping_mul(0x9e37_79b9) >> 7).collect();
+        let mut out = vec![0u32; 64];
+        let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
+        let args = [ptr(rows.as_mut_ptr().cast()), ptr(out.as_mut_ptr().cast()), super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4])];
+        super::run::run(&p, k, &args, super::run::Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec }).unwrap_or_else(|e| panic!("{exec:?}: {}", e.0));
+        out
+    };
+    let want = run(&k, super::run::Exec::Interpret);
+    for w in [1u32, 2, 4, 8, 16, 32] {
+        let (c, _) = super::cl::compile(&ssa_of(&p, &k), &k.name, w, &super::exec::places()).unwrap_or_else(|e| panic!("{e}"));
+        let at = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = at.cl.set(Ok(c));
+        assert_eq!(run(&at, super::run::Exec::Ssa), want, "rows[{pick}], written {write}: the compiled SSA at width {w}");
+    }
+    (ssa_of(&p, &k), want)
+}
+
+/// A structure copied whole from a buffer the kernel does not write is read where it lies (`ssa::Fb::aliasable`):
+/// no copy of its bytes, the inlined function's copy of it read there too. A function taking pointers in lanes has a
+/// version taking them uniform, which a call whose running lanes pass one row each calls (`ssa::build`'s `uniform`):
+/// with one row for every lane, one for each 16 and each lane's own of 8, each runs as interpreted at every width.
+#[test]
+fn a_structure_copied_from_a_buffer_is_read_where_it_lies() {
+    for pick in ["3u", "lid / 16u", "lid & 7u"] {
+        let (s, _) = rows_run(pick, false);
+        let f = &s.funcs[0];
+        let copies: Vec<&super::ssa::Inst> = f.insts.iter().filter(|i| i.op == super::ssa::O::Copy).collect();
+        assert!(copies.is_empty(), "rows[{pick}]: no copy of the row:\n{}", s.listing());
+        assert!(s.versions.iter().enumerate().any(|(f, &o)| o as usize != f), "rows[{pick}]: a uniform-pointer version of pick_word:\n{}", s.listing());
+        // The version's call passes the first lanes its test took, not each taken again.
+        let firsts: Vec<(u32, u32)> = f.insts.iter().filter(|i| i.op == super::ssa::O::First).map(|i| (i.a, i.b)).collect();
+        let once: std::collections::HashSet<&(u32, u32)> = firsts.iter().collect();
+        assert_eq!(once.len(), firsts.len(), "rows[{pick}]: each first lane taken once:\n{}", s.listing());
+    }
+}
+
+/// The same where the kernel writes the buffer: the row is copied (`ssa::unwritten`), and the kernel runs as
+/// interpreted.
+#[test]
+fn a_structure_copied_from_a_buffer_the_kernel_writes_is_copied() {
+    let (s, _) = rows_run("lid & 7u", true);
+    let f = &s.funcs[0];
+    assert!(f.insts.iter().any(|i| i.op == super::ssa::O::Copy && i.m.0 == 48), "a copy of the row:\n{}", s.listing());
 }
 
 /// Each thread's `out[0..64)` from kernel `k` of `p` run over one group of 64 by `exec`.
@@ -496,7 +761,7 @@ fn compiled_code_kept_as_bytes_runs_the_same() {
 /// Kernel `k`'s SSA (`ssa`), built and checked, or the test fails with why; its listing to `RERAIL_UKL_VEC_SSA`'s
 /// directory when set.
 pub(crate) fn ssa_of(p: &super::lower::Program, k: &super::vector::Kernel) -> super::ssa::Ssa {
-    let s = super::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{}: {e}", k.name));
+    let s = super::ssa::build(&k.tape, p.data(), &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{}: {e}", k.name));
     if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
         std::fs::write(format!("{dir}/{}.ssa", k.name), s.listing()).unwrap();
     }
@@ -567,20 +832,28 @@ fn the_width_is_the_one_whose_registers_hold_the_values_live() {
     let (p2, k2) = kernel_of(&many_values_body());
     let many = super::pressure::of(&ssa_of(&p2, &k2));
     let w_many = super::pressure::width(&many, files);
-    // At width 8 each of the 20 lanes values is two vector registers: at least 40 live at the last.
+    // At width 8 each of the 20 lanes values is two 128-bit vector registers, or one 256-bit one (x86-64 with AVX2,
+    // `pressure::register_lanes`): at least 40, or 20, live at the last.
     let at8 = many.iter().map(|f| f.at[3].vec).max().unwrap();
-    assert!(at8 >= 40, "the 20 values at width 8: {at8} vector registers");
+    let least = 20 * 8 / super::pressure::register_lanes(8);
+    assert!(at8 >= least, "the 20 values at width 8: {at8} vector registers, under {least}");
     let ats = |ps: &[super::pressure::FuncPressure]| ps.iter().map(|f| (f.lanes, f.scalar, f.other, f.at[0], f.at[2], f.at[5])).collect::<Vec<_>>();
     assert!(w_few >= 8, "a kernel of few values runs wide: {w_few} ({:?})", ats(&few));
-    // The widths their launches are fastest at (`width_times`, and the split-float product's measurement): the 20
-    // accumulators at 4 lanes, where they fit the registers; the split-float product at 32.
-    assert_eq!(w_many, 4, "one of many values runs at 4 lanes ({:?})", ats(&many));
+    // The widths their launches are fastest at (`width_times`, the profiling build, on the M3, 2026-12-02): the 20
+    // accumulators at 4 lanes, where they fit the registers (238, 317, 302 and 282 us a launch at 4, 8, 16 and 32);
+    // the split-float product at 32 (33.0, 18.6, 13.3 and 9.9 us).
+    // In 256-bit registers (x86-64 with AVX2, the Zen 5, 2026-12-02): 547, 459, 370 and 393 us at 4, 8, 16 and 32
+    // lanes; 4 the slowest.
+    if super::pressure::register_lanes(8) == 4 {
+        assert_eq!(w_many, 4, "one of many values runs at 4 lanes ({:?})", ats(&many));
+    } else {
+        assert!(w_many >= 8, "one of many values runs at 8 lanes or more in 256-bit registers: {w_many} ({:?})", ats(&many));
+    }
     let (p3, k3) = split_floats();
     let split = super::pressure::of(&ssa_of(&p3, &k3));
     let w_split = super::pressure::width(&split, files);
     let costs: Vec<(u32, f64)> = super::pressure::WIDTHS.iter().enumerate().map(|(k, &w)| (w, super::pressure::lane_cost(&split, k, files))).collect();
-    // Measured (`width_times`, the profiling build, 2026-12-01, at a load of 6 to 21): 12.2, 8.0, 6.9 and 6.7 us a
-    // launch at 4, 8, 16 and 32 lanes. Its two fastest widths are 3% apart, and the model's costs of them 2%: either.
+    // Measured: 32 lanes 26% faster than 16 (above); the model's costs of them close (`pressure::WEIGHTS`): either.
     assert!(matches!(w_split, 16 | 32), "the split-float product runs at 16 or 32 lanes: a lane's cost at each width {costs:?} ({:?})", ats(&split));
     // Both run as the interpreter does at the width chosen.
     for (p, k) in [(&p, &k), (&p2, &k2)] {
@@ -623,12 +896,15 @@ fn width_times() {
                 })
                 .fold(f64::MAX, f64::min);
             eprintln!("BENCH w{w}: {best:.1} us a launch (chosen w{chosen})");
+            eprintln!("PARTS {} {w} {best:.3} {}", if b == &body { "many" } else { "few" }, super::pressure::parts_json(&ps, w, super::pressure::Files::host()));
+
         }
     }
     // The split-float product (`split_floats`): one group of 32 by 32, its inputs' bytes zero.
     let (p, k) = split_floats();
     let ssa = ssa_of(&p, &k);
-    let chosen = super::pressure::width(&super::pressure::of(&ssa), super::pressure::Files::host());
+    let ps = super::pressure::of(&ssa);
+    let chosen = super::pressure::width(&ps, super::pressure::Files::host());
     let (asg, aex, amt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
     let (mut csg, mut cex, mut cmt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
     let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
@@ -652,6 +928,7 @@ fn width_times() {
             })
             .fold(f64::MAX, f64::min);
         eprintln!("BENCH split-float w{w}: {best:.1} us a launch (chosen w{chosen})");
+        eprintln!("PARTS split {w} {best:.3} {}", super::pressure::parts_json(&ps, w, super::pressure::Files::host()));
     }
 }
 
@@ -771,8 +1048,9 @@ fn a_threadgroup_barrier_in_a_chunked_kernel_waits_for_the_other_simd_group() {
     assert!(super::fiber::prepared() > fibers, "the SIMD groups wait for each other as fibers");
 }
 
-/// A call keeps the caller's registers where the callee takes fewer than the caller keeps across it: a small function
-/// called while twelve lanes values live in its caller keeps its callers' registers (`CallConv::PreserveAll`), and the kernel runs as the interpreter does at every width.
+/// A call keeps the caller's registers where the caller keeps vector registers live across it
+/// (`pressure::keeps_callers`): a function called while twelve lanes values live in its caller keeps its callers'
+/// registers (`CallConv::PreserveAll`), and the kernel runs as the interpreter does at every width.
 #[test]
 fn a_small_callee_keeps_its_callers_registers() {
     let prelude = "static __attribute__((noinline)) uint32_t mix(uint32_t x) { return (x ^ (x >> 3)) * 2654435761u; }\n";
@@ -1333,10 +1611,15 @@ fn the_nearest_kernels_atomics_are_loads_stores_and_one_maximum() {
             // A compare's lanes as a mask: the compare's own, not one made again of its bool.
             let again = lines.windows(2).filter(|l| l[0].starts_with("ushr v") && l[0].ends_with("#31") && l[1].starts_with("cmeq v") && l[1].ends_with("#0")).count();
             assert!(w < 4 || again == 0, "w{w}: {again} masks made again of a compare's bools:\n{code}");
-            // A gather of `state[base + v]` as written by hand: each lane's 32-bit index out of its vector, and the
-            // load scales and extends it (`ldr w, [x, w, uxtw #2]`), and a store's lanes the same: no lane's 64-bit
-            // address made in vectors.
-            let scaled = lines.iter().filter(|l| l.starts_with("ldr w") && l.to_lowercase().ends_with(", uxtw #2]")).count();
+            // A gather of `state[base + v]` as written by hand: each lane's 32-bit index out of its vector, scaled and
+            // extended into its address (`ldr w, [x, w, uxtw #2]`, or for a load into its lane, `ld1 { v.s[k] }, [x]`,
+            // `add x, x, w, uxtw #2`, `lsl 2` of an index `umov` zero-extended), and a store's lanes the same: no lane's
+            // 64-bit address made in vectors.
+            let scaled = lines
+                .iter()
+                .map(|l| l.to_lowercase())
+                .filter(|l| (l.starts_with("ldr w") && l.ends_with(", uxtw #2]")) || (l.starts_with("add x") && (l.ends_with(", uxtw #2") || l.ends_with(", lsl 2"))))
+                .count();
             let widened = lines.iter().filter(|l| l.starts_with("shl v") && l.contains(".2d")).count();
             assert!(w < 4 || (scaled >= w as usize && widened == 0), "w{w}: {scaled} scaled lane loads, {widened} indexes scaled to addresses in vectors:\n{code}");
             // The thread's `cell` (its global id, a `uint32_t`) made as 32-bit lanes: no 64-bit lanes narrowed to it.
@@ -2253,5 +2536,84 @@ fn the_slots_kernels_rust_is_the_checked_in_one() {
         }
         let kept = std::fs::read_to_string(&at).unwrap_or_default();
         assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it):\n{rust}");
+    }
+}
+
+/// Shifts of each lane by its own lane's count (`ishl_lanes`, `ushr_lanes`, `sshr_lanes`, decision 0757) at 128 bits,
+/// each against the lane's own shift: of 32-bit lanes all three, of 64-bit lanes the left and the unsigned right (and
+/// the signed right where the target has it: NEON, not AVX2).
+#[test]
+fn lane_shifts_shift_each_lane_by_its_own_count() {
+    use cranelift_codegen::ir::types::{I32X4, I64X2};
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, Signature, UserFuncName};
+    use cranelift_codegen::settings::Configurable;
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_module::{Linkage, Module};
+    #[cfg(target_arch = "x86_64")]
+    if !std::arch::is_x86_feature_detected!("avx2") {
+        return;
+    }
+    let signed64 = cfg!(target_arch = "aarch64");
+    let mut flags = cranelift_codegen::settings::builder();
+    for (k, v) in [("opt_level", "speed"), ("enable_verifier", "true")] {
+        flags.set(k, v).unwrap();
+    }
+    let isa = cranelift_native::builder().unwrap().finish(cranelift_codegen::settings::Flags::new(flags)).unwrap();
+    let mut m = cranelift_jit::JITModule::new(cranelift_jit::JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+    let ptr = m.target_config().pointer_type();
+    let mut sig = Signature::new(m.isa().default_call_conv());
+    for _ in 0..3 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    let id = m.declare_function("f", Linkage::Local, &sig).unwrap();
+    let mut ctx = m.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, 0);
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let (pa, pb, po) = (b.block_params(e)[0], b.block_params(e)[1], b.block_params(e)[2]);
+        let fl = MemFlags::trusted();
+        let (x, n) = (b.ins().load(I32X4, fl, pa, 0), b.ins().load(I32X4, fl, pb, 0));
+        let r = [b.ins().ishl_lanes(x, n), b.ins().ushr_lanes(x, n), b.ins().sshr_lanes(x, n)];
+        for (k, v) in r.into_iter().enumerate() {
+            b.ins().store(fl, v, po, 16 * k as i32);
+        }
+        let (x, n) = (b.ins().load(I64X2, fl, pa, 16), b.ins().load(I64X2, fl, pb, 16));
+        let mut r = vec![b.ins().ishl_lanes(x, n), b.ins().ushr_lanes(x, n)];
+        if signed64 {
+            r.push(b.ins().sshr_lanes(x, n));
+        }
+        for (k, v) in r.into_iter().enumerate() {
+            b.ins().store(fl, v, po, 48 + 16 * k as i32);
+        }
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    m.define_function(id, &mut ctx).unwrap_or_else(|e| panic!("{e:?}"));
+    m.finalize_definitions().unwrap();
+    let f = m.get_finalized_function(id);
+    // SAFETY: the function's signature: three pointers, to 32, 32 and 96 bytes.
+    let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u32, *const u32, *mut u32)>(f) };
+    let a: [u32; 8] = [0x8000_0001, 0x1234_5678, 0xffff_fff0, 7, 0x8765_4321, 0x8000_0000, 0x0000_00f0, 0x1234_5678];
+    let n: [u32; 8] = [0, 1, 17, 31, 5, 0, 63, 0];
+    let mut out = [0u32; 24];
+    f(a.as_ptr(), n.as_ptr(), out.as_mut_ptr());
+    let want32: Vec<u32> = [|x: u32, k: u32| x << k, |x: u32, k: u32| x >> k, |x: u32, k: u32| ((x as i32) >> k) as u32]
+        .iter()
+        .flat_map(|op| (0..4).map(move |i| op(a[i], n[i])))
+        .collect();
+    assert_eq!(out[..12], want32[..], "32-bit lanes: shl, ushr, sshr");
+    let x = [u64::from(a[4]) | u64::from(a[5]) << 32, u64::from(a[6]) | u64::from(a[7]) << 32];
+    let k = [u64::from(n[4]), u64::from(n[6])];
+    let got = |o: usize| [0, 1].map(|i| u64::from(out[o + 2 * i]) | u64::from(out[o + 2 * i + 1]) << 32);
+    assert_eq!(got(12), [x[0] << k[0], x[1] << k[1]], "64-bit lanes: shl");
+    assert_eq!(got(16), [x[0] >> k[0], x[1] >> k[1]], "64-bit lanes: ushr");
+    if signed64 {
+        assert_eq!(got(20), [((x[0] as i64) >> k[0]) as u64, ((x[1] as i64) >> k[1]) as u64], "64-bit lanes: sshr");
     }
 }

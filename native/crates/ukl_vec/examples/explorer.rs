@@ -134,7 +134,7 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
                 }
                 let names = |i: u32| if i == u32::MAX { vk.name.clone() } else { p.funcs[i as usize].name.clone() };
                 let called = |i: u32| p.funcs[i as usize].called;
-                match ssa::build(&vk.tape, &names, &called) {
+                match ssa::build(&vk.tape, p.data(), &names, &called) {
                     Ok(s) => {
                         o.str("ssa", &s.listing());
                         // The JIT's machine code: each function's, at the width the kernel's pressure chooses.

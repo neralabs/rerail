@@ -63,6 +63,13 @@ pub struct FuncPressure {
     pub lanes: f64,
     pub scalar: f64,
     pub other: f64,
+    /// Its values that take no work (constants, arguments, parameters): a register or a move each.
+    pub values: f64,
+    /// Of its uniform operations (`other` apart): its loads, and its branches and jumps.
+    pub loads: f64,
+    pub control: f64,
+    /// Its branches on whether any lane is on (a mask's reduction its condition).
+    pub lanes_on: f64,
     /// Its loads and stores of 1- or 2-byte lanes some bytes apart: at 2 lanes or more a window's load or store and
     /// its shuffle (`cl`'s `load_bytes`, `store_span`), at one the lane's.
     pub bytes: f64,
@@ -74,6 +81,25 @@ pub struct FuncPressure {
     /// Its calls: the function called, and at each width the vector registers its values live across the call
     /// take (what the caller keeps, its result apart).
     pub across: Vec<(u32, [u32; 6])>,
+    /// Its calls, each times how often its block runs, and at each width the registers live across them (each
+    /// times how often): a call is made for each of a width's sets of lanes, and the registers live across it are
+    /// stored before it and loaded after (Cranelift's calls keep no vector register whole).
+    pub calls: f64,
+    pub call_regs: [f64; 6],
+    /// Each loop's: how often its header runs, and the registers of the values it carries round (its header's
+    /// parameters) at each width.
+    pub carried: Vec<(f64, [Pressure; 6])>,
+    /// Each block's operations by part, each times how often it runs: lanes, scalar, bytes, other, values, loads,
+    /// control, lanes_on (the function's are their sums).
+    pub work: Vec<[f64; 8]>,
+    /// Each loop's header block, in `carried`'s order.
+    pub headers: Vec<usize>,
+}
+
+/// The 32-bit lanes a vector register holds at width `w`: 8 where `cl` uses 256-bit registers (x86-64 with AVX2, 8
+/// lanes or more, decision 0755), else 4.
+pub fn register_lanes(w: u32) -> u32 {
+    if crate::cl::wide_registers(w) { 8 } else { 4 }
 }
 
 /// The registers value `x` of `f` takes at width `w`: vector, integer, float.
@@ -84,10 +110,10 @@ fn cost(f: &Func, x: V, w: u32) -> (u32, u32, u32) {
         Shape::None => (0, 0, 0),
         Shape::Uniform => scalar(i.m),
         Shape::Mask if w == 1 => (0, 1, 0),
-        Shape::Mask => (w.div_ceil(4), 0, 0),
+        Shape::Mask => (w.div_ceil(register_lanes(w)), 0, 0),
         Shape::Lanes if w == 1 => scalar(i.m),
         Shape::Lanes => {
-            let per = if i.m.bytes() == 8 && !i.m.is_agg() { 2 } else { 4 };
+            let per = if i.m.bytes() == 8 && !i.m.is_agg() { register_lanes(w) / 2 } else { register_lanes(w) };
             (w.div_ceil(per), 0, 0)
         }
     }
@@ -127,9 +153,12 @@ impl Bits {
 /// The times a loop's body is taken to run, for each time its loop is entered.
 pub const TRIP: f64 = 16.0;
 
-/// Each block's loop depth and its innermost loop's header (`usize::MAX` outside loops): the natural loops of the
-/// back edges (a jump to a block that dominates it).
-fn depths(f: &Func) -> (Vec<u32>, Vec<usize>) {
+/// A function's loops: each one's header, and its blocks (a flag for each of the function's).
+type Loops = Vec<(usize, Vec<bool>)>;
+
+/// Each block's loop depth and its innermost loop's header (`usize::MAX` outside loops), and the loops: the natural
+/// loops of the back edges (a jump to a block that dominates it).
+fn depths(f: &Func) -> (Vec<u32>, Vec<usize>, Loops) {
     let nb = f.blocks.len();
     let idom = crate::ssa::idoms(f);
     let dominates = |a: usize, mut b: usize| loop {
@@ -149,6 +178,7 @@ fn depths(f: &Func) -> (Vec<u32>, Vec<usize>) {
     }
     let mut depth = vec![0u32; nb];
     let mut inner = vec![(usize::MAX, usize::MAX); nb];
+    let mut bodies: Loops = Vec::new();
     for (b, _) in idom.iter().enumerate().filter(|&(_, &d)| d != usize::MAX) {
         for h in f.succs(b) {
             let h = h as usize;
@@ -171,9 +201,10 @@ fn depths(f: &Func) -> (Vec<u32>, Vec<usize>) {
                     inner[x] = (size, h);
                 }
             }
+            bodies.push((h, body));
         }
     }
-    (depth, inner.into_iter().map(|x| x.1).collect())
+    (depth, inner.into_iter().map(|x| x.1).collect(), bodies)
 }
 
 /// A lanes integer's steps, where they are a constant: lane `j`'s value is lane 0's plus `j * step`; `group`, the
@@ -261,13 +292,14 @@ fn strides(f: &Func) -> (Vec<Option<Stride>>, Vec<u32>) {
 pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
     let n = f.insts.len();
     let nb = f.blocks.len();
-    let (depth, inner) = depths(f);
+    let (depth, inner, bodies) = depths(f);
     let freq: Vec<f64> = depth.iter().map(|&d| TRIP.powi(d as i32)).collect();
     let (stride, _) = strides(f);
     // Each block's values read before it defines them (`gen`) and those it defines (its parameters among them).
     let mut gen_ = vec![Bits::new(n); nb];
     let mut def = vec![Bits::new(n); nb];
     let mut fp = FuncPressure::default();
+    let mut work = vec![[0.0; 8]; nb];
     for (b, blk) in f.blocks.iter().enumerate() {
         for &p in &blk.params {
             def[b].set(p);
@@ -305,20 +337,39 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
                 _ if shift => if stride[i.b as usize].is_some() { 'L' } else { 'e' },
                 O::Atomic if i.shape == Shape::Lanes => 'e',
                 O::Copy | O::Zero | O::Shuffle => 'e',
+                // A value with no work: a constant, an argument, a parameter (a register, or one move).
+                O::Const | O::Arg | O::Entry | O::Undef | O::Param | O::NoLanes | O::AllLanes => 'c',
                 _ => match i.shape {
                     Shape::Lanes | Shape::Mask => 'l',
                     _ => 'o',
                 },
             };
-            match kind {
-                'e' => fp.scalar += fr,
-                'b' => fp.bytes += fr,
-                'l' => fp.lanes += fr,
-                'L' => fp.lanes += 2.0 * fr,
-                _ => fp.other += fr,
-            }
+            // The block's work by part (`Work`'s order), then the function's.
+            let part = match kind {
+                'e' => 1,
+                'b' => 2,
+                'l' | 'L' => 0,
+                'c' => 4,
+                _ if i.op == O::Load => 5,
+                // A branch on whether any lane is on (its condition a mask's reduction): `lanes_on`.
+                _ if i.op == O::Br && matches!(f.inst(i.a).op, O::Any | O::AnyGroup) => 7,
+                _ if matches!(i.op, O::Br | O::Jump | O::Switch | O::Halt) => 6,
+                _ => 3,
+            };
+            work[b][part] += if kind == 'L' { 2.0 * fr } else { fr };
         }
     }
+    for w in &work {
+        fp.lanes += w[0];
+        fp.scalar += w[1];
+        fp.bytes += w[2];
+        fp.other += w[3];
+        fp.values += w[4];
+        fp.loads += w[5];
+        fp.control += w[6];
+        fp.lanes_on += w[7];
+    }
+    fp.work = work;
     // A chunked kernel's region boundaries: the kernel's own (its callees' cross-lane operations keep it at 32 lanes).
     let chunked = f.cross && f.body == 0;
     let dec = if chunked { crate::ssa::group_decisions(ssa, f) } else { vec![false; nb] };
@@ -359,56 +410,91 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
             break;
         }
     }
+    // Each loop's values: those its blocks (its inner loops' among them) read or define. A value live through a loop
+    // that it neither reads nor defines is spilled once, outside it, where registers run short: in the loop's
+    // pressure (each block's `here`, which `lane_cost` charges each time round) only the loop's own values count.
+    let mut touched: Vec<(usize, Bits)> = Vec::new();
+    for (h, body) in &bodies {
+        let at = match touched.iter().position(|t| t.0 == *h) {
+            Some(at) => at,
+            None => {
+                touched.push((*h, Bits::new(n)));
+                touched.len() - 1
+            }
+        };
+        for blk in f.blocks.iter().enumerate().filter(|&(b, _)| body[b]).map(|(_, blk)| blk) {
+            let t = &mut touched[at].1;
+            for &p in &blk.params {
+                t.set(p);
+            }
+            for &x in &blk.insts {
+                t.set(x);
+                for u in reads(f, x) {
+                    t.set(u);
+                }
+            }
+        }
+    }
     // Each block backwards from what it leaves live: at each instruction, what it defines and what is live after it,
     // then what it reads in place of what it defines.
     for (b, blk) in f.blocks.iter().enumerate() {
+        let own = touched.iter().find(|t| t.0 == inner[b]).map(|t| &t.1);
+        let hot = |x: V| own.is_none_or(|t| t.has(x));
         let mut live = live_out[b].clone();
+        // Every live value's registers (the function's peaks, `fp.at`), and the loop's own (`here`).
         let mut sum = [(0u32, 0u32, 0u32); 6];
-        for x in live.iter() {
+        let mut hsum = [(0u32, 0u32, 0u32); 6];
+        let add = |sum: &mut [(u32, u32, u32); 6], hsum: &mut [(u32, u32, u32); 6], x: V, sign: i32| {
             for (k, &w) in WIDTHS.iter().enumerate() {
                 let c = cost(f, x, w);
-                sum[k] = (sum[k].0 + c.0, sum[k].1 + c.1, sum[k].2 + c.2);
+                for (s, on) in [(&mut sum[k], true), (&mut hsum[k], hot(x))] {
+                    if !on {
+                        continue;
+                    }
+                    if sign > 0 {
+                        *s = (s.0 + c.0, s.1 + c.1, s.2 + c.2);
+                    } else {
+                        *s = (s.0 - c.0, s.1 - c.1, s.2 - c.2);
+                    }
+                }
             }
+        };
+        for x in live.iter() {
+            add(&mut sum, &mut hsum, x, 1);
         }
         let mut here = [Pressure::default(); 6];
-        let note = |sum: &[(u32, u32, u32); 6], fp: &mut FuncPressure, here: &mut [Pressure; 6]| {
+        let note = |sum: &[(u32, u32, u32); 6], hsum: &[(u32, u32, u32); 6], fp: &mut FuncPressure, here: &mut [Pressure; 6]| {
             for k in 0..6 {
-                for p in [&mut fp.at[k], &mut here[k]] {
-                    (p.vec, p.int, p.float) = (p.vec.max(sum[k].0), p.int.max(sum[k].1), p.float.max(sum[k].2));
-                }
+                let p = &mut fp.at[k];
+                (p.vec, p.int, p.float) = (p.vec.max(sum[k].0), p.int.max(sum[k].1), p.float.max(sum[k].2));
+                let p = &mut here[k];
+                (p.vec, p.int, p.float) = (p.vec.max(hsum[k].0), p.int.max(hsum[k].1), p.float.max(hsum[k].2));
             }
         };
-        let add = |sum: &mut [(u32, u32, u32); 6], x: V, sign: i32| {
-            for (k, &w) in WIDTHS.iter().enumerate() {
-                let c = cost(f, x, w);
-                let s = &mut sum[k];
-                if sign > 0 {
-                    *s = (s.0 + c.0, s.1 + c.1, s.2 + c.2);
-                } else {
-                    *s = (s.0 - c.0, s.1 - c.1, s.2 - c.2);
-                }
-            }
-        };
-        note(&sum, &mut fp, &mut here);
+        note(&sum, &hsum, &mut fp, &mut here);
         for &x in blk.insts.iter().rev() {
             if !live.has(x) {
                 // Defined, not read after: live at its definition only.
                 live.set(x);
-                add(&mut sum, x, 1);
+                add(&mut sum, &mut hsum, x, 1);
             }
-            note(&sum, &mut fp, &mut here);
+            note(&sum, &hsum, &mut fp, &mut here);
             live.clear(x);
-            add(&mut sum, x, -1);
+            add(&mut sum, &mut hsum, x, -1);
             if f.inst(x).op == O::Call {
                 fp.across.push((f.inst(x).a, std::array::from_fn(|k| sum[k].0 + sum[k].2)));
+                fp.calls += freq[b];
+                for (r, s) in fp.call_regs.iter_mut().zip(&sum) {
+                    *r += freq[b] * f64::from(s.0 + s.1 + s.2);
+                }
             }
             for u in reads(f, x) {
                 if !live.has(u) {
                     live.set(u);
-                    add(&mut sum, u, 1);
+                    add(&mut sum, &mut hsum, u, 1);
                 }
             }
-            note(&sum, &mut fp, &mut here);
+            note(&sum, &hsum, &mut fp, &mut here);
             let n = if chunked { crate::ssa::splits(f, &dec, b, x) } else { 0 };
             if n > 0 {
                 let r = kept(&live);
@@ -431,6 +517,18 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
             }
         }
         fp.blocks.push((freq[b], inner[b], here));
+        // A loop's header: the values it carries round (its parameters), at each width.
+        if bodies.iter().any(|(h, _)| *h == b) {
+            let mut c = [Pressure::default(); 6];
+            for &x in &blk.params {
+                for (k, &w) in WIDTHS.iter().enumerate() {
+                    let r = cost(f, x, w);
+                    (c[k].vec, c[k].int, c[k].float) = (c[k].vec + r.0, c[k].int + r.1, c[k].float + r.2);
+                }
+            }
+            fp.carried.push((freq[b], c));
+            fp.headers.push(b);
+        }
     }
     fp
 }
@@ -440,48 +538,241 @@ pub fn of(ssa: &Ssa) -> Vec<FuncPressure> {
     ssa.funcs.iter().map(|f| of_func(ssa, f)).collect()
 }
 
+/// The cycles of each part of a lane's work (`LaneCost`), on the targets the JIT runs on.
+#[derive(Clone, Copy, Debug)]
+pub struct Weights {
+    pub lanes: f64,
+    pub int: f64,
+    pub each: f64,
+    pub moves: f64,
+    pub other: f64,
+    pub values: f64,
+    pub loads: f64,
+    pub control: f64,
+    pub lanes_on: f64,
+    pub spilled: f64,
+    pub spilled_carried: f64,
+    pub region_ops: f64,
+    pub region_regs: f64,
+    pub calls: f64,
+    pub call_regs: f64,
+}
+
+/// The weights the width is chosen by. Fitted on the M3 (decision 0754, `width_times` and rerail-ukl-label's
+/// `paths`, the profiling build): with a lanes operation at half a cycle (the unit), the uniform work's cycles
+/// (`label_parents`' times at 4, 8 and 16 lanes against 32: 2.61, 1.68 and 1.28; these weights give 2.60, 1.68,
+/// 1.23 with the spills apart), and the spills' at those, where each kernel's fastest width is chosen with the
+/// widest margin (7.7%: `label_parents` at 32, the split-float product at 16 or 32, a kernel of few values at 8 or
+/// more, one of 20 accumulators in a loop at 4). With the old weights (a uniform operation a quarter of a cycle,
+/// each spill two thirds), `label_parents` ran at 4 lanes, its slowest.
+pub const WEIGHTS: Weights = Weights {
+    // A vector instruction, two a cycle; an integer one, four (the split-float matmul's loop at each width, its
+    // instructions counted and its time measured: they add rather than overlap).
+    lanes: 0.5,
+    int: 0.25,
+    // A lane-at-a-time access: a load or store, and at 2 lanes or more its lane's moves out of its vector and back
+    // (two cycles, measured: `width_times`).
+    each: 1.0 / 3.0,
+    moves: 2.0,
+    // A uniform operation, load or branch: several instructions (its values' frame loads, a mask's reduction, the
+    // branch) in a serial chain. A value that takes no work: a register, or a move.
+    other: 2.15,
+    values: 0.25,
+    loads: 2.15,
+    control: 2.15,
+    lanes_on: 2.15,
+    // A register past the target's at a loop's peak: the allocator splits it, spilled outside the loop where the
+    // loop does not read it (all but free); one the loop carries round, stored and reloaded each time round, on its
+    // chain.
+    spilled: 0.1,
+    spilled_carried: 2.1,
+    // A region boundary's dozen integer operations (the exchange's word, the next region's number and its check,
+    // the chunk loop, the dispatch); a register live across it, stored and loaded.
+    region_ops: 2.0,
+    region_regs: 2.0 / 3.0,
+    // A call: its arguments, the call and return, the callee's prologue and epilogue (about 20 integer
+    // instructions); a register live across it, stored and loaded.
+    calls: 5.0,
+    call_regs: 2.0 / 3.0,
+};
+
 /// The cost a lane of the kernel's functions at width `WIDTHS[k]`, the target's `files` (in cycles, per lane, each
 /// operation and spill times how often its block runs).
 pub fn lane_cost(ps: &[FuncPressure], k: usize, files: Files) -> f64 {
+    lane_parts(ps, k, files).iter().map(|c| c.cycles(&WEIGHTS)).sum()
+}
+
+/// A function's work a lane at a width (`lane_parts`), by its parts, each times how often its block runs: what
+/// `Weights` gives the cycles of.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LaneCost {
+    /// Vector instructions (a lanes operation is one of up to four lanes); at one lane, none.
+    pub lanes: f64,
+    /// At one lane, the lanes operations, as integer instructions.
+    pub int: f64,
+    /// Lane-at-a-time accesses, and at 2 lanes or more the same accesses' moves out of their vectors.
+    pub each: f64,
+    pub moves: f64,
+    /// Uniform operations, shared by the width's lanes: those that do work, values that take none (constants,
+    /// arguments, parameters), loads, branches and jumps, and branches on whether any lane is on.
+    pub other: f64,
+    pub values: f64,
+    pub loads: f64,
+    pub control: f64,
+    pub lanes_on: f64,
+    /// Registers past the target's, each a spill and a reload: each loop's peak each time round, the function's
+    /// outside loops once.
+    pub spilled: f64,
+    /// Of those, the registers of the values each loop carries round (its header's parameters) past the target's,
+    /// each time round.
+    pub spilled_carried: f64,
+    /// Below 32 lanes, a chunked kernel's region boundaries, and the registers live across them.
+    pub region_ops: f64,
+    pub region_regs: f64,
+    /// Calls, for each of the width's sets of lanes, and the registers live across them.
+    pub calls: f64,
+    pub call_regs: f64,
+}
+
+impl LaneCost {
+    pub fn cycles(&self, w: &Weights) -> f64 {
+        self.lanes * w.lanes
+            + self.int * w.int
+            + self.each * w.each
+            + self.moves * w.moves
+            + self.other * w.other
+            + self.values * w.values
+            + self.loads * w.loads
+            + self.control * w.control
+            + self.lanes_on * w.lanes_on
+            + self.spilled * w.spilled
+            + self.spilled_carried * w.spilled_carried
+            + self.region_ops * w.region_ops
+            + self.region_regs * w.region_regs
+            + self.calls * w.calls
+            + self.call_regs * w.call_regs
+    }
+}
+
+/// Whether at width `WIDTHS[k]` a loop's own values (`FuncPressure::blocks`, a block in a loop) take more vector
+/// registers than the target's: then its vector constants are made again in it each time round, rather than held in
+/// registers it has not got (`cl`'s `remat_vector_constants`). Where they fit, a register is cheaper than an
+/// instruction each time round (`width_times`: 20 accumulators at 4 lanes 31% slower with them made again).
+pub fn loops_short_of_vectors(ps: &[FuncPressure], k: usize, files: Files) -> bool {
+    WIDTHS[k] > 1 && ps.iter().any(|p| p.blocks.iter().any(|&(_, lp, at)| lp != usize::MAX && at[k].vec + at[k].float > files.vec))
+}
+
+/// What widths of their own could gain, at most: over the kernel's blocks, the sum of each one's cost (its work,
+/// its own peak's registers past the target's and, at a loop's header, the loop's carried ones) at the one width
+/// whose sum is least, and the sum of each one's at its own best width, with nothing for a change of width between
+/// them.
+pub fn block_bound(ps: &[FuncPressure], files: Files) -> (f64, f64) {
+    let past = |p: u32, have: u32| f64::from(p.saturating_sub(have));
+    let mut each = 0.0;
+    let mut sums = [0.0; 6];
+    let wt = &WEIGHTS;
+    for p in ps {
+        for (b, wk) in p.work.iter().enumerate() {
+            let (fr, _, at) = p.blocks[b];
+            let costs: Vec<f64> = (0..WIDTHS.len())
+                .map(|k| {
+                    let w = f64::from(WIDTHS[k]);
+                    let over = |at: Pressure| if w == 1.0 { past(at.int, files.int) + past(at.float, files.vec) } else { past(at.vec + at.float, files.vec) + past(at.int, files.int) };
+                    let wide = w >= 2.0;
+                    let lanes = if wide { (wk[0] + 2.0 * wk[2]) / w.min(f64::from(register_lanes(w as u32))) * wt.lanes + wk[1] * (wt.each + wt.moves) } else { wk[0] * wt.int + (wk[1] + wk[2]) * wt.each };
+                    let uniform = (wk[3] * wt.other + wk[4] * wt.values + wk[5] * wt.loads + wk[6] * wt.control + wk[7] * wt.lanes_on) / w;
+                    let carried = p.headers.iter().position(|&h| h == b).map_or(0.0, |j| p.carried[j].0 * over(p.carried[j].1[k]) * wt.spilled_carried);
+                    lanes + uniform + (fr * over(at[k]) * wt.spilled + carried) / w
+                })
+                .collect();
+            for (s, c) in sums.iter_mut().zip(&costs) {
+                *s += c;
+            }
+            each += costs.iter().copied().fold(f64::INFINITY, f64::min);
+        }
+    }
+    (sums.iter().copied().fold(f64::INFINITY, f64::min), each)
+}
+
+/// The kernel's `LaneCost` at width `w`, its functions' summed, as a JSON object of its parts: what `Weights` are
+/// fitted to (`width_times`, and rerail-ukl-label's `paths`, beside each width's measured time).
+pub fn parts_json(ps: &[FuncPressure], w: u32, files: Files) -> String {
+    let k = WIDTHS.iter().position(|&x| x == w).expect("a width of WIDTHS");
+    let mut t = LaneCost::default();
+    for c in lane_parts(ps, k, files) {
+        t.lanes += c.lanes;
+        t.int += c.int;
+        t.each += c.each;
+        t.moves += c.moves;
+        t.other += c.other;
+        t.values += c.values;
+        t.loads += c.loads;
+        t.control += c.control;
+        t.lanes_on += c.lanes_on;
+        t.spilled += c.spilled;
+        t.spilled_carried += c.spilled_carried;
+        t.region_ops += c.region_ops;
+        t.region_regs += c.region_regs;
+        t.calls += c.calls;
+        t.call_regs += c.call_regs;
+    }
+    let f = [
+        ("lanes", t.lanes), ("int", t.int), ("each", t.each), ("moves", t.moves), ("other", t.other), ("values", t.values),
+        ("loads", t.loads), ("control", t.control), ("lanes_on", t.lanes_on), ("spilled", t.spilled), ("spilled_carried", t.spilled_carried),
+        ("region_ops", t.region_ops), ("region_regs", t.region_regs), ("calls", t.calls), ("call_regs", t.call_regs),
+    ];
+    format!("{{{}}}", f.iter().map(|(n, v)| format!("\"{n}\":{v}")).collect::<Vec<_>>().join(","))
+}
+
+/// Each function's `LaneCost` at width `WIDTHS[k]`.
+pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> {
     let w = WIDTHS[k];
     let past = |p: u32, have: u32| f64::from(p.saturating_sub(have));
     ps.iter()
         .map(|p| {
-            // Each loop's registers past the target's at its peak: a spill and reload each time round (the
-            // function's outside loops, once). Floats share the vector registers on both targets.
+            // Registers past the target's. Floats share the vector registers on both targets.
+            let over = |at: Pressure| if w == 1 { past(at.int, files.int) + past(at.float, files.vec) } else { past(at.vec + at.float, files.vec) + past(at.int, files.int) };
+            // Each loop's at its peak, and those of the values it carries round.
             let mut peak: Vec<(usize, f64, f64)> = Vec::new();
             for &(fr, lp, at) in &p.blocks {
-                let at = at[k];
-                let x = if w == 1 { past(at.int, files.int) + past(at.float, files.vec) } else { past(at.vec + at.float, files.vec) + past(at.int, files.int) };
+                let x = over(at[k]);
                 match peak.iter_mut().find(|r| r.0 == lp) {
                     Some(r) => r.2 = r.2.max(x),
                     None => peak.push((lp, fr, x)),
                 }
             }
             let spilled: f64 = peak.iter().map(|r| r.1 * r.2).sum();
+            let spilled_carried: f64 = p.carried.iter().map(|&(fr, at)| fr * over(at[k])).sum();
+            let wide = w >= 2;
+            let chunked = w < 32;
             let w = f64::from(w);
-            let (vector, each) = if w >= 2.0 { (p.lanes + 2.0 * p.bytes, p.scalar) } else { (p.lanes, p.scalar + p.bytes) };
-            // A lane's cycles: its integer instructions at four a cycle, its vector ones at two, added (the
-            // split-float matmul's loop at each width, its instructions counted and its time measured: they add
-            // rather than overlap, and its vector code runs two a cycle, its integer code four). At one lane, the
-            // lanes operations are integer ones, a lane-at-a-time access a load or store; at more, a lanes
-            // operation is a vector one of up to four lanes, a lane-at-a-time access a load or store and its lane's
-            // moves out of its vector and back (two cycles, measured: `width_times`). The uniform operations and
-            // control are integer ones for the width's lanes; a spill a store and a reload.
-            let (int, vec) = if w == 1.0 { ((vector + p.other) / 4.0, 0.0) } else { (p.other / 4.0 / w, vector / (2.0 * w.min(4.0)) + 2.0 * each) };
-            // Below 32 lanes, a chunked kernel's region boundaries (`cl`'s chunk loop): for each chunk, a dozen
-            // integer operations (the exchange's word, the next region's number and its check, the chunk loop, the
-            // dispatch), and a store and a load of each register live across it.
-            let (rint, rmem) = if w < 32.0 { (p.exchanges * 12.0 / 6.0 / w, 2.0 * p.kept[k] / 3.0 / w) } else { (0.0, 0.0) };
-            let mem = (each + 2.0 * spilled / w) / 3.0 + rmem;
-            int + rint + vec + mem
+            LaneCost {
+                // At more than one lane a byte access some bytes apart is a window's load and its shuffle: two.
+                lanes: if wide { (p.lanes + 2.0 * p.bytes) / w.min(f64::from(register_lanes(w as u32))) } else { 0.0 },
+                int: if wide { 0.0 } else { p.lanes },
+                each: if wide { p.scalar } else { p.scalar + p.bytes },
+                moves: if wide { p.scalar } else { 0.0 },
+                other: p.other / w,
+                values: p.values / w,
+                loads: p.loads / w,
+                control: p.control / w,
+                lanes_on: p.lanes_on / w,
+                spilled: spilled / w,
+                spilled_carried: spilled_carried / w,
+                region_ops: if chunked { p.exchanges / w } else { 0.0 },
+                region_regs: if chunked { p.kept[k] / w } else { 0.0 },
+                calls: p.calls / w,
+                call_regs: p.call_regs[k] / w,
+            }
         })
-        .sum()
+        .collect()
 }
 
-/// Whether each function keeps its callers' registers (`CallConv::PreserveAll`) at width `WIDTHS[k]`:
-/// where its callers keep more vector registers live across a call of it than it takes itself, so saving in it the
-/// registers it writes costs less than its callers saving theirs. The kernel's function (the entry's) never.
+/// Whether each function keeps its callers' registers (`CallConv::PreserveAll`) at width `WIDTHS[k]`: wherever a
+/// caller keeps a vector register live across a call of it. Saved by the caller, such a value is stored where it is
+/// made and on every path after (the register allocator's spill), each round of a loop the call is in even where the
+/// call is seldom made (`label_parents`' calls of `clif_f16_get`, decision 0762); saved by the callee, only the
+/// registers it writes, only when it is called. The kernel's function (the entry's) never.
 pub fn keeps_callers(ps: &[FuncPressure], k: usize) -> Vec<bool> {
     let mut most = vec![0u32; ps.len()];
     for p in ps {
@@ -490,7 +781,7 @@ pub fn keeps_callers(ps: &[FuncPressure], k: usize) -> Vec<bool> {
             *m = (*m).max(regs[k]);
         }
     }
-    ps.iter().enumerate().map(|(f, p)| f != 0 && most[f] > p.at[k].vec + p.at[k].float).collect()
+    (0..ps.len()).map(|f| f != 0 && most[f] > 0).collect()
 }
 
 /// The width a kernel runs at on a target of `files`: the least cost a lane, the widest of equal ones (fewer

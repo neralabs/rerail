@@ -219,6 +219,12 @@ impl TypeVar {
                     "The `wider` constraint only applies to scalar ints or floats"
                 );
             }
+            DerivedFunc::HalfVector => {
+                assert!(*ts.lanes.iter().min().unwrap() > 1, "can't halve a scalar's lanes");
+            }
+            DerivedFunc::DoubleVector => {
+                assert!(*ts.lanes.iter().max().unwrap() < MAX_LANES, "can't double 256 lanes");
+            }
             DerivedFunc::LaneOf | DerivedFunc::AsTruthy | DerivedFunc::DynamicToVector => {
                 /* no particular assertions */
             }
@@ -251,6 +257,14 @@ impl TypeVar {
     }
     pub fn split_lanes(&self) -> TypeVar {
         self.derived(DerivedFunc::SplitLanes)
+    }
+    /// Half the lanes (rerail's patch).
+    pub fn half_vector(&self) -> TypeVar {
+        self.derived(DerivedFunc::HalfVector)
+    }
+    /// Twice the lanes (rerail's patch).
+    pub fn double_vector(&self) -> TypeVar {
+        self.derived(DerivedFunc::DoubleVector)
     }
     pub fn merge_lanes(&self) -> TypeVar {
         self.derived(DerivedFunc::MergeLanes)
@@ -331,6 +345,10 @@ pub(crate) enum DerivedFunc {
     DynamicToVector,
     Narrower,
     Wider,
+    /// Half the lanes, of the same type (rerail's patch: a 256-bit vector's halves, decision 0755).
+    HalfVector,
+    /// Twice the lanes, of the same type (rerail's patch).
+    DoubleVector,
 }
 
 impl DerivedFunc {
@@ -345,6 +363,8 @@ impl DerivedFunc {
             DerivedFunc::DynamicToVector => "dynamic_to_vector",
             DerivedFunc::Narrower => "narrower",
             DerivedFunc::Wider => "wider",
+            DerivedFunc::HalfVector => "half_vector",
+            DerivedFunc::DoubleVector => "double_vector",
         }
     }
 }
@@ -416,6 +436,8 @@ impl TypeSet {
             DerivedFunc::DynamicToVector => self.dynamic_to_vector(),
             DerivedFunc::Narrower => self.clone(),
             DerivedFunc::Wider => self.clone(),
+            DerivedFunc::HalfVector => self.half_vector(),
+            DerivedFunc::DoubleVector => self.double_vector(),
         }
     }
 
