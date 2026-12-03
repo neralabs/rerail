@@ -1647,9 +1647,13 @@ fn existence_reads(v: &std::sync::Arc<Version>) -> Result<Option<std::sync::Arc<
         .into_iter()
         .map(|c| c.rel)
         .collect();
+    // An existence relation's own rule (`rr_any_class_def_1(c) :- class_def(_, c)`) is the read it stands for: read
+    // through itself, it was its own reader, and every later layer's call (`again`) made a new version of the program
+    // that changed no row (the data layer's five, each split whole again).
+    let existence = |rel: &str| rel.split_once(ANY).is_some_and(|(p, _)| p.is_empty() || p.ends_with('_'));
     let reading: Vec<_> = v
         .rules()
-        .filter(|r| !natives.contains(&r.head().rel()) && !callables.contains(v.rel_name(r.head().rel())))
+        .filter(|r| !natives.contains(&r.head().rel()) && !callables.contains(v.rel_name(r.head().rel())) && !existence(v.rel_name(r.head().rel())))
         .filter(|r| r.body().any(|l| matches!(l.view(), Lit::Atom(a) if open(a).is_some())))
         .collect();
     if reading.is_empty() {
@@ -2622,5 +2626,21 @@ mod export_tests {
         let mut wrong = Builder::new(0, false);
         wrong.put("e", &[&one], &[]);
         assert!(super::read_exports("p", &*program, &declared, &declared.exports, &wrong.finish()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod existence_reads_tests {
+    /// A program `existence_reads` made is made no further: each existence relation's own rule is the read it stands
+    /// for (`rr_any_named_1(x) :- named(_, x, _)`), not one to read through itself. Read so, a later layer's call
+    /// (`stage`'s `again`) made a new version of the program every time, its rows the same, and split it whole again.
+    #[test]
+    fn a_program_of_existence_reads_is_read_as_it_is() {
+        let text = ".decl def(f: node, x: symbol)\ndef(f, x) :- kind(f, \"class_definition\"), field(f, \"name\", i), text(i, x).\n.decl named(d: doc, x: symbol, p: symbol)\nnamed(d, x, p) :- def(f, x), docof(f, d), doc(d, p, _).\n.decl known(x: symbol)\nknown(x) :- named(_, x, _).\n.output known\n";
+        let v = crate::code_rule_dsl::logic::rr::parse_version(text).unwrap();
+        let projected = super::existence_reads(&v).unwrap().expect("`named(_, x, _)` leaves its document open");
+        let heads: Vec<&str> = projected.rules().map(|r| projected.rel_name(r.head().rel())).collect();
+        assert!(heads.iter().any(|h| h.starts_with(super::ANY)), "an existence relation made: {heads:?}");
+        assert!(super::existence_reads(&projected).unwrap().is_none(), "projected again: {:?}", super::existence_reads(&projected).unwrap().map(|p| p.rules().map(|r| p.show_rule(r)).collect::<Vec<_>>()));
     }
 }
