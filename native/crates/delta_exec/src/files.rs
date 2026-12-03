@@ -419,8 +419,8 @@ pub fn put_row(ops: &Runner, dir: &mut Directory, t: &mut Trace, key: &[i64], ro
     t.write(ops, dir, &pairs[..n])
 }
 
-/// A document's key (decision 0052 §3, `rerail_blocks::blob::doc_key`): from its path's hash, the next free one on a
-/// collision, `taken` saying which are.
+/// A key from a path's hash (`rerail_blocks::blob::doc_key`), the next free one on a collision, `taken` saying which
+/// are: the tests' name for a document they load. A document set numbers its own (`DocSet::key`, AD-017).
 pub fn key_of(path: &str, taken: impl Fn(i64) -> bool) -> i64 {
     let mut k = rerail_blocks::blob::doc_key(path);
     while taken(k) {

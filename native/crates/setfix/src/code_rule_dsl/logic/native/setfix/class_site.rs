@@ -739,7 +739,8 @@ enum Form<'a> {
     Listed(&'a [u32]),
     /// A view's index not its source's (`Csr::source` false) in its block (`Csr::get`): the key's bucket, whose rows
     /// are places among the view's rows, each read as the source's row it is (`View::ids`; none: its own). The walk's
-    /// `Rows::In` read of `ix.get`.
+    /// `Rows::In` read of `ix.get`. The view's source may answer no lookup of the key's column: `main.rr_near_child_ks6
+    /// WHERE f = …` by its second, on the data layer's rules over 50 files, found none of the walk's 1,239 rows by the source.
     Places(&'a rerail_blocks::relation::Relation, usize, Option<&'a [u32]>),
     /// A view's source's rows of the key by its index of the key's `lead`th column, those that pass the view's
     /// filters (`View::find_keyed_into`); the step checks every key. The last key's rows are kept with the key (its
@@ -1054,8 +1055,12 @@ impl Ordered<'_> {
                 found_at.clear();
                 found_at.resize(n, (0, 0));
                 let m = perm.len();
+                // By packed keys in lanes (`keysort`), keys already in order as they are; by comparison where even
+                // ranked the packed keys need more than 63 bits.
                 if n > 1 {
                     counted(super::CLASS_MERGED);
+                }
+                if n > 1 && !super::keysort::sorted_slots(kv, perm, n, by) {
                     by.sort_unstable_by(|&a, &b| {
                         let (a, b) = (a as usize, b as usize);
                         (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
@@ -1676,7 +1681,7 @@ enum Kind {
     ViewSemi,
     ViewAnti,
     /// The rest of the steps past the tail as one witness per binding (`device::witness_stage`, decision 0277): an
-    /// atom over an input that binds, then its probes (`witness_at`).
+    /// atom over an input that binds, then its probes, of inputs or the component's relations (`witness_at`).
     Witness,
     /// A text a row makes (a cat, `str_concat`, a text function: `TextPart::Made`), as the device's `ROWTEXT` stage.
     MadeText,
@@ -2015,7 +2020,11 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let mut made_head: Vec<usize> = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
     made_head.extend(cat_head.iter().map(|&(_, s)| s));
     let c = if let Some((p, w)) = witness {
-        // Its part's slots bound before it, its first step (the rest its probes), no program.
+        // Its part's slots bound before it, its first step (the rest its probes), no program. A part between the
+        // tail and it that makes more than a row a binding (an atom that binds) makes the same head row again for
+        // each: the walk's one witness starts at the tail. Such a class offers no rows (`cut` none), as below: the data
+        // layer's `demand_p50_rr_h_cover`, a probe of `p50_reset` past its tail, made 1,810 rows for the walk's 844.
+        let more = spans[..p].iter().zip(&kinds[..p]).any(|(&(i, _), k)| i >= cut && matches!(k, Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin));
         let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
         if !whole {
             before.truncate(p + 1);
@@ -2026,7 +2035,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             fuseds.push(None);
             texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
+        Chain { kinds: whole.then_some(kinds), cut: (!more).then_some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate, a lookup), so the walk's first row made ends nothing they would make; a last step there that
@@ -2055,9 +2064,13 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
 
 /// Whether `j`'s steps from `i` are one witness as the device stages them (`device::witness_stage`, decision 0277),
 /// `bound` the slots bound before `i`: past the tail (`tail`), an atom over an input that binds slots, then at most
-/// `WITNESS_PROBES` atoms (or negated atoms) over inputs, keyed by slots bound before `i`, constants or the first
-/// atom's columns; none with a fused program, each within a stage's keys and tests, each read where the device reads
-/// it (`device_readable`). `cut`: the rule's tail (`tail`), asked once by the chain, not a step (its head's slots
+/// `WITNESS_PROBES` atoms (or negated atoms), keyed by slots bound before `i`, constants or the first atom's columns;
+/// none with a fused program, each within a stage's keys and tests, an input read where the device reads it
+/// (`device_readable`). A probe may read a relation of the component (a delta, or its rows so far): the class reads it
+/// as any probe does (`witness_reader`'s `ordered`), and the device's class has no witness part. The dead-code
+/// program's `flow0(m)` past its tail binds `$pn` by `dead_traits`, then tests `flow_dispatch`, a relation of its own
+/// recursion: walked, 316 ms of the run, where the order a directive forced ran by class (decision 0137's
+/// `.shape decl_class bound m`). `cut`: the rule's tail (`tail`), asked once by the chain, not a step (its head's slots
 /// listed again each time: a third of the chain's cost, made for each rule run).
 fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
     if i < cut {
@@ -2072,11 +2085,14 @@ fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
         return false;
     }
     rest.iter().enumerate().all(|(m, st)| {
-        let Step::Atom { src: Src::In(r, rx), keys: bk, tests: bt, .. } = st else { return false };
+        let Step::Atom { src: ps, keys: bk, tests: bt, .. } = st else { return false };
         j.device_fused_at(i + 1 + m).is_none()
             && bk.len() <= super::STAGE_KEYS
             && bt.len() <= super::STAGE_TESTS
-            && super::device_readable(j.src_in(r, rx).0, bk.len(), false).is_ok()
+            && match ps {
+                Src::In(r, rx) => super::device_readable(j.src_in(r, rx).0, bk.len(), false).is_ok(),
+                Src::Delta(_) | Src::Full(_) | Src::FullMulti(..) => true,
+            }
             && bk.iter().all(|&(_, k)| match k {
                 Key::Slot(x) => bound.contains(&x) || binds.iter().any(|&(_, b)| b == x),
                 Key::Const(_) => true,
@@ -3066,6 +3082,9 @@ pub(super) struct Made {
     pub spent: Option<Spent>,
     /// Candidates it passed over as repeats (`Ordered::repeat`): its bindings past them fewer than the walk's.
     pub repeats: u64,
+    /// Whether it offered with no cut, taking every row (`Plan::kinds`): a binding's rows past its first the same head
+    /// rows again, which the head's dedup drops (901918925e), so more made than the walk's one witness from the tail.
+    pub every: bool,
     /// Whether a sum passed 64 bits (`AggSetup::over`): its binding's rows not made, the walk's to make.
     pub over: bool,
 }
@@ -3355,6 +3374,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // From a level's pairs, the class's source stands for the first two steps.
     let shift = usize::from(paired.is_some());
     let kinds = if paired.is_some() { plan.paired_kinds(collecting) } else { plan.kinds(collecting) }.expect("a class of the walk's form");
+    let every = !collecting && if paired.is_some() { plan.pcut.is_none() } else { plan.cut.is_none() };
     let ys: &[usize] = match &drive {
         Drive::Once => &[],
         Drive::Each(ys, _) | Drive::Bindings(ys, _, _) | Drive::Batch(ys, _, _) => ys,
@@ -3596,7 +3616,18 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         (witness_reader(j, store, ps, pk, pt), wk, *neg)
                     })
                     .collect();
-                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
+                let mut w = WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes);
+                // SPIKE (`RERAIL_ANSWERS`): a first atom of a held relation (fixed while its stratum runs) keeps its
+                // holding rows by key across chunks.
+                if let Src::In(r, x) = src
+                    && let rel = j.src_in(r, x).0
+                    && rel.view.is_none()
+                    && super::table_step(j, i)
+            && let Some(t) = j.witness.get(i).and_then(|p| p.for_rel(super::answers::Stamp::of(rel)))
+                {
+                    w = w.remembering(t);
+                }
+                parts.push(Part::Witness(w));
                 continue;
             }
             Kind::Agg => {
@@ -3793,7 +3824,18 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             _ => Vec::new(),
         };
-        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test, true).repeating(repeat), kv, prog).bounded(ends);
+        let mut probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test, true).repeating(repeat), kv, prog).bounded(ends);
+        // SPIKE (`RERAIL_ANSWERS`): a probe of a held relation (fixed while its stratum runs) keeps its held places by
+        // key across its chunks.
+        if kind == Kind::Probe && range.is_none()
+            && let Src::In(r, x) = src
+            && let rel = j.src_in(r, x).0
+            && rel.view.is_none()
+            && super::table_step(j, i)
+            && let Some(t) = j.places.get(i).and_then(|p| p.for_rel(super::answers::Stamp::of(rel)))
+        {
+            probe = probe.remembering(t);
+        }
         // A match carries the slots bound before its step: its steps' before it, and a binding's.
         let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
         parts.push(match kind {
@@ -3836,14 +3878,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             l.counting();
         }
     }
+    // Measured (`repeats_on`): each part's lookups into its step's repeats, as the walk's asks (`KeysSeen`): each
+    // distinct key of a chunk an ask, the rows that shared it apart (`KeysSeen::shared`).
+    if !aside && super::repeats_on() {
+        for (p, &(i, _)) in spans.iter().enumerate() {
+            for (q, l) in parts[p].lookups().into_iter().enumerate() {
+                let Some(mut ks) = super::KeysSeen::of(j, i + q) else { continue };
+                l.noting(Box::new(move |n| match n {
+                    rerail_join_classes::parts::Note::Key(k, read) => {
+                        ks.key(k);
+                        ks.cands(read);
+                    }
+                    rerail_join_classes::parts::Note::Shared(m) => ks.shared(m),
+                }));
+            }
+        }
+    }
     let (mut at, mut total, mut cut, mut runs) = (0u32, 0u32, false, 0u64);
     // The rows of the bindings before this one, for the work a row takes (a budget's windows).
     let mut done_rows = 0u64;
     // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
     // a cut left where the run goes on from one (decision 0206).
     let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
-    // Windowed where it has a budget, runs for each value, or reads the rows a cut left (a checked class run aside
-    // from a cut walk's rerun, whose budget is unspent: read whole, it made every row of the scan again).
+    // Its rows a window at a time where a budget cuts them, a binding gives them, or a cut left them (`view_only`): a
+    // checked class (`run_aside`, no budget) of a cut's rows read every row of its key, the walk the cut's (the dead-code
+    // program's `imports` by its kind, 108,078 rows for 8,097).
     let windowed = budget != u64::MAX || !ys.is_empty() || view_only.is_some();
     let mut view_rows: Vec<u32> = Vec::new();
     let mut vals = vec![0i64; ys.len()];
@@ -4007,6 +4066,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
         }
         *j.class_parts.lock().unwrap() = kinds.iter().zip(&spans).map(|(k, &(i, n))| (k.name(), i, n)).collect();
+        // Measured (`repeats_on`): a scan's rows, each by its id, as the walk's (`KeysSeen::row`).
+        if !aside && super::repeats_on() && let (Part::Scan(scan), Some(&(i, _))) = (&parts[0], spans.first())
+            && let Some(mut ks) = super::KeysSeen::of(j, i)
+        {
+            ks.key(&[]);
+            for p in 0..if cut { at } else { total } {
+                ks.row(scan.rel.id(p));
+            }
+        }
     }
     let spent = (budget != u64::MAX).then(|| {
         // The bindings' scan first reads no source's rows: cut, it leaves every row the walk was to read, as the walk's
@@ -4036,7 +4104,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())) }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, every, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())) }),
     }
 }
 
@@ -4379,9 +4447,9 @@ impl Check {
     pub(super) fn compare(self, j: &JoinRule, n: u64, counts: &[[u64; 2]], work: u64) {
         let class = self.class.expect("a checked walk's class run");
         let w = j.out.len().max(1);
-        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times: its distinct rows the
-        // walk's, its counts past them fewer.
-        let repeats = class.repeats > 0;
+        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times, and one that offered
+        // with no cut (`Made::every`) more: its distinct rows the walk's, its counts past them other.
+        let repeats = class.repeats > 0 || class.every;
         let sorted = |v: &[i64]| {
             let mut rows: Vec<&[i64]> = v.chunks(w).collect();
             rows.sort_unstable();

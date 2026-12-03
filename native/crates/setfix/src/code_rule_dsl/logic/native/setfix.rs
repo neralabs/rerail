@@ -120,8 +120,10 @@ mod forms;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use forms::executor_names;
 mod cands;
+mod answers;
 mod class_site;
 mod walked;
+mod keysort;
 /// The relational lab's write-back over the run's setting (`set_write_back`): 0 the run's, 1 on, 2 off.
 #[cfg(any(test, feature = "test-hooks"))]
 static TEST_WRITE_BACK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -2365,6 +2367,8 @@ struct LastProbe {
     hits: u64,
     /// Measured (`RERAIL_REPEATS=on`): this step's probe keys in its run, against its earlier ones (`KeysSeen`).
     pub(super) keys_seen: Option<Box<KeysSeen>>,
+    /// SPIKE (`RERAIL_ANSWERS`): the step's answers by key, kept across its probes (`answers::Table`).
+    answers: answers::Table<answers::Ids>,
 }
 
 /// Measured with `RERAIL_REPEATS=on` (profiled runs only): how often a join step's work is asked again by the same
@@ -2377,27 +2381,89 @@ struct LastProbe {
 ///
 /// and the candidates each class read. Hashing every key costs: never on in a run that is measured for time.
 pub(super) fn repeats_on() -> bool {
-    crate::code_rule_dsl::logic::profile::on() && crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_REPEATS").is_ok_and(|v| v == "on"))
+    crate::code_rule_dsl::logic::profile::on() && rerail_prof::code_rule_dsl::logic::profile::bound::<Repeats>().0
+}
+
+/// Whether repeats are measured (`RERAIL_REPEATS=on`, unless the caller binds it: `with_repeats`).
+#[derive(Clone, Copy)]
+struct Repeats(bool);
+impl Default for Repeats {
+    fn default() -> Self {
+        Repeats(crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_REPEATS").is_ok_and(|v| v == "on")))
+    }
+}
+
+/// Runs `f` profiled, with repeats measured (a test's, without the environment).
+#[cfg(test)]
+pub(super) fn with_repeats<R>(f: impl FnOnce() -> R) -> R {
+    let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(Repeats(true));
+    crate::code_rule_dsl::logic::profile::set(true);
+    let r = f();
+    crate::code_rule_dsl::logic::profile::set(false);
+    r
+}
+
+/// Measured: per probe of component `name`, each step's repeat counts so far (`StepRepeats::counts`), taken.
+#[cfg(test)]
+pub(super) fn step_repeats(conn: impl Scoped, name: &str) -> Result<Vec<Vec<[u64; REPEAT_COUNTS]>>> {
+    let comp = component(conn.db(), name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body {
+        Body::Join(j) => j.repeats.iter().map(|r| std::mem::take(&mut r.lock().unwrap().counts)).collect(),
+        Body::Sql(_) | Body::Unplanned => Vec::new(),
+    }).collect())
 }
 
 /// A join step's repeat counts across its runs (`KeysSeen`): every key it has been asked by, and per class (`KeysSeen`'s
 /// order: new, adjacent, spread, earlier run) the asks and then the candidates they read.
 #[derive(Default)]
 pub struct StepRepeats {
-    ever: rustc_hash::FxHashSet<u64>,
+    /// Each key an ended run asked, by the walk (`walk`) it was first asked in.
+    ever: rustc_hash::FxHashMap<u64, u64>,
+    /// The walk being run: one more at each walk's start (`walk_starts`); its morsels' runs share it.
+    walk: u64,
+    /// The rows a scan of the step (no key) read in its earlier runs: a run that reads a part of the source (a cut's
+    /// rows left, a morsel's) asks the same empty key of other rows; a row read again is the repeat.
+    rows_ever: rustc_hash::FxHashSet<u32>,
     counts: [u64; REPEAT_COUNTS],
 }
 /// `StepRepeats::counts`: asks by class, then candidates by class.
-pub const REPEAT_COUNTS: usize = 8;
+pub const REPEAT_COUNTS: usize = 11;
+/// `StepRepeats::counts`' ninth: asks a join class answered by a key another row of their chunk asked (`shared`),
+/// looked up once: the repeats it saves already.
+const SHARED: usize = 8;
+/// `StepRepeats::counts`' last: asks by a key asked before within their chunk, whatever their class: the searches sharing
+/// within a chunk would save. A step asked a chunk at once (`ask_chunk`) counts against its chunk's earlier rows
+/// (`chunk`); a step the walk asks a row at a time, against its last `rowcode::CHUNK` asks, the rows a chunk would hold.
+const SAME_CHUNK: usize = 9;
+/// `StepRepeats::counts`' eleventh: asks of the earlier-run class whose key only a run of the same walk asked (another
+/// of its morsels), none of an earlier walk: a table frozen while a walk runs would not hold it.
+const SIBLING: usize = 10;
+
+/// A walk of join `j` starts (measured, `repeats_on`): its runs' keys are of a walk after the ones before.
+pub(super) fn walk_starts(j: &JoinRule) {
+    if !repeats_on() { return }
+    for r in &j.repeats { r.lock().unwrap().walk += 1 }
+}
 
 /// A step's keys in one run (`repeats_on`): merged into its join's `StepRepeats` when the run lets it go.
 pub(super) struct KeysSeen {
     to: Arc<Mutex<StepRepeats>>,
-    run: rustc_hash::FxHashSet<u64>,
+    /// Each key this run asked, by the number of its last ask (`asks`).
+    run: rustc_hash::FxHashMap<u64, u64>,
+    asks: u64,
     last: Option<u64>,
     /// The class of the ask being read, for its candidates.
     now: usize,
     counts: [u64; REPEAT_COUNTS],
+    /// The ask being read is a scan (no key): its candidates are classed row by row (`row`).
+    scan: bool,
+    /// The rows this run's scans read.
+    rows: rustc_hash::FxHashSet<u32>,
+    /// The keys the chunk being asked at once (`chunk`) has asked so far; `None` where asks come a row at a time.
+    in_chunk: Option<rustc_hash::FxHashSet<u64>>,
+    /// The walk this run is part of (`StepRepeats::walk`).
+    walk: u64,
 }
 
 impl KeysSeen {
@@ -2408,22 +2474,33 @@ impl KeysSeen {
     }
     /// A run's, counted into `to`.
     fn new(to: Arc<Mutex<StepRepeats>>) -> KeysSeen {
-        KeysSeen { to, run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS] }
+        let walk = to.lock().unwrap().walk;
+        KeysSeen { to, run: Default::default(), asks: 0, last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default(), in_chunk: None, walk }
     }
     /// An ask by `key`.
     pub(super) fn key(&mut self, key: &[i64]) {
         use std::hash::{Hash, Hasher};
+        // A scan asks no key: an ask of its own, its rows classed one by one (`row`).
+        self.scan = key.is_empty();
+        if self.scan {
+            self.counts[0] += 1;
+            self.now = 0;
+            return;
+        }
         let mut h = rustc_hash::FxHasher::default();
         key.hash(&mut h);
         self.hashed(h.finish());
     }
     /// An ask by a key hashed `h`.
     pub(super) fn hashed(&mut self, h: u64) {
+        let (at, before) = (self.asks, self.run.insert(h, self.asks));
+        self.asks += 1;
         let class = if self.last == Some(h) {
             1
-        } else if !self.run.insert(h) {
+        } else if before.is_some() {
             2
-        } else if self.to.lock().unwrap().ever.contains(&h) {
+        } else if let Some(&g) = self.to.lock().unwrap().ever.get(&h) {
+            if g == self.walk { self.counts[SIBLING] += 1 }
             3
         } else {
             0
@@ -2431,10 +2508,31 @@ impl KeysSeen {
         self.last = Some(h);
         self.now = class;
         self.counts[class] += 1;
+        let same = match &mut self.in_chunk {
+            Some(c) => !c.insert(h),
+            None => before.is_some_and(|b| at - b < rowcode::CHUNK as u64),
+        };
+        if same {
+            self.counts[SAME_CHUNK] += 1;
+        }
+    }
+    /// A chunk asked at once (`ask_chunk`) starts: its asks are counted against each other (`SAME_CHUNK`).
+    pub(super) fn chunk(&mut self) {
+        self.in_chunk.get_or_insert_default().clear();
     }
     /// The candidates the ask being read read.
     pub(super) fn cands(&mut self, n: u64) {
-        self.counts[4 + self.now] += n;
+        if !self.scan { self.counts[4 + self.now] += n; }
+    }
+    /// `n` asks a class answered by a key its chunk asked for another row (`join_classes::parts::Note::Shared`).
+    pub(super) fn shared(&mut self, n: u64) {
+        self.counts[SHARED] += n;
+    }
+    /// A scan's row `id` read: new, read before in this run (spread), or in an earlier run of the step.
+    pub(super) fn row(&mut self, id: u32) {
+        if !self.scan { return }
+        let class = if !self.rows.insert(id) { 2 } else if self.to.lock().unwrap().rows_ever.contains(&id) { 3 } else { 0 };
+        self.counts[4 + class] += 1;
     }
 }
 
@@ -2442,8 +2540,10 @@ impl Drop for KeysSeen {
     fn drop(&mut self) {
         let mut to = self.to.lock().unwrap();
         for (a, b) in to.counts.iter_mut().zip(self.counts) { *a += b; }
-        let run = std::mem::take(&mut self.run);
-        to.ever.extend(run);
+        let (run, walk) = (std::mem::take(&mut self.run), self.walk);
+        for h in run.into_keys() { to.ever.entry(h).or_insert(walk); }
+        let rows = std::mem::take(&mut self.rows);
+        to.rows_ever.extend(rows);
     }
 }
 
@@ -2464,7 +2564,7 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0], "new, adjacent, spread, earlier run; their candidates");
+        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0, 0, 2, 0], "new, adjacent, spread, earlier run; their candidates; two asks within a chunk's span");
         {
             let mut ks = KeysSeen::new(to.clone());
             for (k, cands) in [(2, 20), (2, 20), (4, 40)] {
@@ -2472,19 +2572,60 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0, 3, 1], "the earlier run's key from the same walk: a sibling's");
+        // A scan (no key) is classed by the rows it reads: a run over the rows a cut left reads new rows; a run that
+        // reads rows an earlier run read reads them again.
+        let rows: Arc<Mutex<StepRepeats>> = Default::default();
+        for ids in [&[1u32, 2, 3][..], &[4, 5], &[1, 2, 6, 6]] {
+            let mut ks = KeysSeen::new(rows.clone());
+            ks.key(&[]);
+            for &id in ids { ks.row(id) }
+            ks.cands(ids.len() as u64);
+        }
+        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2, 0, 0, 0], "a scan's rows: new, read twice in a run, read in an earlier run");
+        // Asks a chunk at a time: an ask by a key an earlier row of its chunk asked is counted again, beside its class
+        // (same chunk, last); a key asked in an earlier chunk is not. `5 6 5 | 6` is one such ask, of the four.
+        let chunks: Arc<Mutex<StepRepeats>> = Default::default();
+        {
+            let mut ks = KeysSeen::new(chunks.clone());
+            ks.chunk();
+            for k in [5, 6, 5] { ks.key(&[k]) }
+            ks.chunk();
+            ks.key(&[6]);
+        }
+        assert_eq!(chunks.lock().unwrap().counts, [2, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0], "new, spread; one ask its chunk asked before");
+        // Asked a row at a time, a chunk's span is `rowcode::CHUNK` asks of the step: after keys `0..CHUNK`, key 1
+        // is asked within one span of its first ask, key 0 past it.
+        let rows_at_a_time: Arc<Mutex<StepRepeats>> = Default::default();
+        {
+            let mut ks = KeysSeen::new(rows_at_a_time.clone());
+            for k in 0..rowcode::CHUNK as i64 { ks.key(&[k]) }
+            ks.key(&[1]);
+            ks.key(&[0]);
+        }
+        let c = rows_at_a_time.lock().unwrap().counts;
+        assert_eq!((c[0], c[2], c[SAME_CHUNK]), (rowcode::CHUNK as u64, 2, 1), "key 1 within the span, key 0 past it");
+        // A key an earlier walk asked is of an earlier run; one only a run of the same walk asked (another morsel's)
+        // is too, and counted again as a sibling's.
+        let walks: Arc<Mutex<StepRepeats>> = Default::default();
+        drop({ let mut ks = KeysSeen::new(walks.clone()); ks.key(&[1]); ks });
+        walks.lock().unwrap().walk += 1;
+        drop({ let mut ks = KeysSeen::new(walks.clone()); ks.key(&[2]); ks });
+        drop({ let mut ks = KeysSeen::new(walks.clone()); ks.key(&[1]); ks.key(&[2]); ks });
+        let c = walks.lock().unwrap().counts;
+        assert_eq!((c[0], c[3], c[SIBLING]), (2, 2, 1), "key 1 from the walk before, key 2 from a sibling");
         // A copy counts as a run of its own, never twice.
         let ks = KeysSeen::new(to.clone());
         drop(ks.clone());
         drop(ks);
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0, 3, 1]);
     }
 }
 
 /// A copy of a step's state starts a run of its own: its counts are not counted twice.
 impl Clone for KeysSeen {
     fn clone(&self) -> Self {
-        KeysSeen { to: self.to.clone(), run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS] }
+        KeysSeen { to: self.to.clone(), run: Default::default(), asks: 0, last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default(), in_chunk: None, walk: self.walk }
     }
 }
 
@@ -2510,6 +2651,15 @@ struct ProbeSettings {
     noted: bool,
     within_test: bool,
 }
+/// SPIKE: whether step `i` of `j` keeps a table (`answers::chosen_steps`; every step without a list).
+pub(super) fn table_step(j: &JoinRule, i: usize) -> bool {
+    let Some(set) = answers::chosen_steps() else { return true };
+    j.table_steps.get_or_init(|| {
+        let key = shape_key(j);
+        (0..j.steps.len()).map(|i| set.contains(&(i, key.clone()))).collect()
+    }).get(i).copied().unwrap_or(false)
+}
+
 impl LastProbe {
     /// An empty list of ids for a probe to fill: the memo's own, where no candidates hold it now, or the one it let go
     /// (`spare_ids`); else a new one.
@@ -2537,6 +2687,11 @@ impl LastProbe {
     /// `for_steps` for join `j`, each step's repeats measured where they are (`repeats_on`).
     fn for_join(j: &JoinRule) -> Vec<Option<Box<LastProbe>>> {
         let mut v = Self::for_steps(j.steps.len());
+        if answers::mode() != answers::Mode::Off {
+            for (i, (l, a)) in v.iter_mut().zip(&j.answers).enumerate() {
+                if let Some(l) = l && table_step(j, i) { l.answers = answers::Table::of(a); }
+            }
+        }
         if repeats_on() {
             for (i, l) in v.iter_mut().enumerate() {
                 if let Some(l) = l { l.keys_seen = KeysSeen::of(j, i); }
@@ -6086,6 +6241,20 @@ pub fn step_cpu(conn: impl Scoped, name: &str) -> Result<Vec<Vector<f64>>> {
         Body::Join(j) => {
             let c: Vector<f64> = j.step_ns.iter().map(|c| c.replace(0) as f64 / 1e9).collect();
             let mut shapes: Vec<Vec<u64>> = j.shapes.iter().map(|s| s.iter().map(|c| c.replace(0)).collect()).collect();
+            // SPIKE (`RERAIL_ANSWERS`): each step's answer table's counts, to the run's log.
+            if answers::mode() != answers::Mode::Off {
+                for (i, a) in j.answers.iter().enumerate() { let _ = a.label.set(format!("ids {name} step {i} | {}", shape_key(j))); }
+                for (i, a) in j.looks.iter().enumerate() { let _ = a.label.set(format!("looks {name} step {i} | {}", shape_key(j))); }
+                for (i, a) in j.places.iter().enumerate() { let _ = a.label.set(format!("places {name} step {i} | {}", shape_key(j))); }
+                for (i, a) in j.witness.iter().enumerate() { let _ = a.label.set(format!("witness {name} step {i} | {}", shape_key(j))); }
+                let tallies = j.answers.iter().map(|a| ("ids", &a.tally)).enumerate().chain(j.looks.iter().map(|a| ("looks", &a.tally)).enumerate());
+                for (i, (what, a)) in tallies {
+                    let t = *a.lock().unwrap();
+                    if t.hits + t.misses > 0 {
+                        eprintln!("ANSWERS {:?} {what} {name} step {i}: hits {} frozen {} misses {} too_many {} merges {} merge_ms {:.2} lock_ms {:.2} | {}", answers::mode(), t.hits, t.frozen_hits, t.misses, t.too_many, t.merges, t.merge_ns as f64 / 1e6, t.lock_ns as f64 / 1e6, shape_key(j));
+                    }
+                }
+            }
             // Measured, each step's repeats (`StepRepeats`), the rows it passed over as factored (`step_lookups`'
             // fourth), and its CPU (ns): the profile's `native_shapes.tsv` columns past the shapes.
             if repeats_on() {
@@ -11103,6 +11272,16 @@ pub struct JoinRule {
     pub step_ns: Vector<Count>,
     /// Measured (`repeats_on`): per step, how often it was asked again by a key it had (`StepRepeats`).
     pub repeats: Vec<Arc<Mutex<StepRepeats>>>,
+    /// SPIKE (`RERAIL_ANSWERS`): per step, its answers kept across runs and what they cost (`answers::Share`).
+    pub answers: Vec<Arc<answers::Share<answers::Ids>>>,
+    /// SPIKE (`RERAIL_LOOKS=on`): per step, its lookups' answers kept across runs (`cands::look`).
+    pub looks: Vec<Arc<answers::Share<answers::Look>>>,
+    /// SPIKE (`RERAIL_ANSWERS`): per step, its class probe's held places across chunks (`answers::Places`).
+    pub places: Vec<answers::Places>,
+    /// SPIKE (`RERAIL_ANSWERS`): per step, a witness's first atom's holding rows across chunks.
+    pub witness: Vec<answers::Places<Arc<[i64]>>>,
+    /// SPIKE: the steps that keep tables (`answers::chosen_steps`), found at the first ask.
+    pub table_steps: std::sync::OnceLock<Vec<bool>>,
     /// Profiled: per step, its `Rows::each` calls' shapes (`SHAPES`), taken with `step_ns` (`step_cpu`).
     pub shapes: Vector<[Count; SHAPES]>,
     /// Profiled: per step, its lookups (`LOOKUPS`), taken with `step_ns` (`step_profile`).
@@ -11164,6 +11343,11 @@ impl JoinRule {
             class_repeats: Default::default(),
             step_ns: (0..=n).map(|_| Default::default()).collect(),
             repeats: (0..n).map(|_| Default::default()).collect(),
+            answers: (0..n).map(|_| Default::default()).collect(),
+            looks: (0..n).map(|_| Default::default()).collect(),
+            places: (0..n).map(|_| Default::default()).collect(),
+            witness: (0..n).map(|_| Default::default()).collect(),
+            table_steps: Default::default(),
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             step_lookups: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             class_parts: Default::default(),
@@ -14250,6 +14434,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // A count from the step's count table, once it has one (`table`, decision 0098 §1).
                 let counting = *kind == ScalarKind::Count && col.is_none();
                 if counting && let Some(n) = table::count(&j.forms[i], j, src, keys, tests, &cx.key, cx.at0) {
+                    // Measured (`repeats_on`): an ask the table answered, no candidate read.
+                    if let Some(ks) = cx.last[i].as_deref_mut().and_then(|l| l.keys_seen.as_deref_mut()) { ks.key(&cx.key) }
                     if *bind { slots[*out] = n } else if slots[*out] != n { return }
                     go(cx, i + 1, slots);
                     return;
@@ -14280,6 +14466,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     if *bind { slots[*out] = v } else if slots[*out] != v { return }
                     return at_extreme(cx, i, slots, rows);
                 }
+                // Measured (`repeats_on`): the group's key an ask of the step, its fold's rows its candidates (none where the
+                // summaries held it).
+                if let Some(ks) = cx.last[i].as_deref_mut().and_then(|l| l.keys_seen.as_deref_mut()) { ks.key(&cx.key) }
                 let walked = std::cell::Cell::new(0u64);
                 // A group's fold: no span of its own (the step's CPU is the join's table's), and from where the step's
                 // last probe ended (`hints`: the keys come sorted where they can).
@@ -14310,6 +14499,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     };
                     pool.evaluate(bag, &cx.key, epoch, build)
                 } else { build(*col) };
+                note_cands(cx.last[i].as_deref_mut(), walked.get());
                 if counting { table::spent(&j.forms[i], j, i, walked.get()); }
                 if scalars::trace() {
                     let (name, n) = match src {
@@ -14809,6 +14999,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         join_filter::JoinFilter::choose(j, store)
     } else { None };
     let no_collect = collect.is_none();
+    walk_starts(j);
     let mut cx = Ctx { j, head, store, syms, fresh, n: 0, key: rerail_blocks::vector::Vector::new(), row: rerail_blocks::vector::Vector::new(), error: None, cap: super::width::Limits::here().cap, pending: Vec::new(), scratch, texts: Vec::new(), collect, at0: 0, seen0: false, hints: vec![[0; runs::HINTS]; j.steps.len()], vbits: vec![None; j.steps.len()], last: LastProbe::for_join(j),
                        factor, screen: screen.as_ref(), batch: kinds::batches(j, limit.is_none() || no_collect, screen.as_ref().map(|f| f.step), limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| o.0)), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0,
                        work: 0, budget: limit.as_ref().map_or(u64::MAX, |l| l.budget), stop: false,

@@ -2393,15 +2393,13 @@ fn run_observed_within(
                 };
                 (files, label)
             };
-            // The libraries come after the tree's files: a document's key is a function of its path (decision 0052),
-            // so a memoised row's node ids stay valid.
+            // Keyed once the store is open (`doc_keys`, below).
             let mut files = files;
             if !already_checked {
                 git::verify_sources(root, &mut files, &mut source_checks)?;
             }
             files.extend(libraries.iter().map(|(p, _)| p.clone()));
-            let keys = memo::doc_keys(&files);
-            (keys.into_iter().zip(files).collect(), HashMap::new(), label)
+            (files.into_iter().map(|f| (0, f)).collect(), HashMap::new(), label)
         }
     };
     // A library document is of the grammar phase 1 loaded it in, the run's (`sources.rerail`'s `library`): a C run's
@@ -2429,12 +2427,8 @@ fn run_observed_within(
             docs.iter().zip(digests).map(|((_, p), d)| ("doc".to_owned(), p.clone(), d)).collect()
         } else { Vec::new() };
     consulted.extend(source_checks);
-    let mut paths: HashMap<i64, String> = docs.iter().cloned().collect();
-    // The documents requests loaded (decision 0065 §2a), whose rows are not the run's findings: their keys.
-    let mut loaded_keys: std::collections::HashSet<i64> = std::collections::HashSet::new();
     // The library documents phase 1 handed on are loaded documents of this run, named by their modules.
     let mut given_modules: HashMap<String, Arc<str>> = libraries.iter().map(|(p, m)| (p.clone(), Arc::from(m.as_str()))).collect();
-    loaded_keys.extend(docs.iter().filter(|(_, p)| given_modules.contains_key(p)).map(|(d, _)| *d));
     // And the tree's Python files named by their package roots, not their paths (`package_root_modules`): `doc` and
     // `pkg` then agree with the imports that name them. A file's memoised rows hold its `doc` row, so the memo is
     // keyed by these names too (below).
@@ -2555,12 +2549,25 @@ fn run_observed_within(
             &own_store
         }
     };
-    // The run's guests' keys (decision 0391): the store's, read before the first wave, which find and claim them in
-    // memory; without a store, the run's own, shared by its chunks.
+    // The run's documents' and guests' keys (AD-017, decision 0391): the store's, read before the files are keyed and
+    // before the first wave, which find and claim them in memory; without a store, the run's own, shared by its chunks.
     let guest_keys = match tapes.as_ref() {
         Some(cache) => cache.guest_keys().map_err(|e| Error::Plan(e.to_string()))?,
         None => crate::content_store::guest_keys::GuestKeys::in_memory(),
     };
+    // The files' keys (AD-017): each its path's in the store's registry, the same in every run (decision 0052), so a
+    // memoised row's node ids stay valid; numbered densely, so a key column takes as few bits as the store has paths.
+    if t.is_none() {
+        let keys = memo::doc_keys(&guest_keys, &docs.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>());
+        for ((k, _), key) in docs.iter_mut().zip(keys) {
+            *k = key;
+        }
+    }
+    let mut paths: HashMap<i64, String> = docs.iter().cloned().collect();
+    // The documents requests loaded (decision 0065 §2a), whose rows are not the run's findings: their keys. The library
+    // documents phase 1 handed on are loaded documents of this run.
+    let mut loaded_keys: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    loaded_keys.extend(docs.iter().filter(|(_, p)| library_paths.contains(p.as_str())).map(|(d, _)| *d));
     // A file the run reads for its programs keeps its own key, as every file: it is its text's document, shown, and
     // its tree a guest of it under a hidden key (`guests::file_and_tree`, decision 0512).
     // `shortlex_min<>` orders the run's symbols by their text: the store's atoms (decision 0108).
@@ -7741,7 +7748,6 @@ fn run_observed_within(
         let _loading = crate::code_rule_dsl::logic::profile::span(|| "requests answered inside the fixpoint".into());
         let mut world = world::World::new(root, head);
         let corpus: BTreeSet<String> = world.canonical_corpus(docs.iter().map(|(_, p)| p));
-        let mut all_paths: Vec<String> = docs.iter().map(|(_, p)| p.clone()).collect();
         // Read from the cone's version: its answers (by request, in order), widths and inputs.
         let load_placed = super::body::Placed::whole(load.clone());
         let load_f = load_placed.fields()?;
@@ -8412,10 +8418,8 @@ fn run_observed_within(
                 }
                 break 'load out;
             }
-            // A document's key is a function of its path (decision 0052).
-            all_paths.extend(fresh.iter().map(|d| d.path.clone()));
-            let keys = memo::doc_keys(&all_paths);
-            let keys = &keys[keys.len() - fresh.len()..];
+            // A document's key is its path's in the store (AD-017).
+            let keys = memo::doc_keys(&guest_keys, &fresh.iter().map(|d| d.path.clone()).collect::<Vec<_>>());
             loaded_docs.extend(keys.iter().copied().zip(fresh.iter().map(|d| d.path.clone())));
             load_ledger.lock().unwrap_or_else(|e| e.into_inner()).documents.extend(fresh_files.iter().copied().zip(keys.iter().copied()));
             {

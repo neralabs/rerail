@@ -29,6 +29,9 @@ struct State {
     by_identity: HashMap<Identity, u32>,
     taken: HashSet<u32>,
     new: Vec<Claim>,
+    /// Per range (`next`'s `base`): the greatest key held in it, as far as `next` has found it; cleared when keys are
+    /// held from the store (`hold`).
+    tops: HashMap<u32, Option<u32>>,
 }
 
 impl GuestKeys {
@@ -49,6 +52,29 @@ impl GuestKeys {
             k = (k + 1) % span;
         }
         let key = base + k;
+        s.by_identity.insert(identity, key);
+        s.new.push(Claim { identity, key, path: path.to_owned() });
+        key
+    }
+
+    /// The key of `identity` (a document's, `next` of its path's identity): the one it holds, else the next past the
+    /// greatest key held in the range of `span` keys from `base`, claimed now. Keys so taken are dense: as many as the
+    /// identities the store has seen in the range, never given out again.
+    pub fn next(&self, identity: Identity, base: u32, span: u32, path: &str) -> u32 {
+        let mut s = self.state.lock();
+        if let Some(&key) = s.by_identity.get(&identity) {
+            return key;
+        }
+        let top = match s.tops.get(&base) {
+            Some(&top) => top,
+            None => s.taken.iter().copied().filter(|&k| k >= base && k - base < span).max(),
+        };
+        let mut k = top.map_or(0, |t| t - base + 1) % span;
+        while !s.taken.insert(base + k) {
+            k = (k + 1) % span;
+        }
+        let key = base + k;
+        s.tops.insert(base, Some(top.map_or(key, |t| t.max(key))));
         s.by_identity.insert(identity, key);
         s.new.push(Claim { identity, key, path: path.to_owned() });
         key
@@ -89,5 +115,6 @@ impl GuestKeys {
     fn hold(s: &mut State, identity: Identity, key: u32) {
         s.by_identity.insert(identity, key);
         s.taken.insert(key);
+        s.tops.clear();
     }
 }

@@ -821,6 +821,18 @@ pub struct Lookups {
     pub walked: core::cell::Cell<u64>,
     pub found: core::cell::Cell<u64>,
     pub keys: core::cell::RefCell<Option<std::collections::HashSet<Vec<i64>>>>,
+    /// Noting (`noting`): each key it looks up with the candidates that key read, and the rows a chunk's key
+    /// answered beside the row it was asked for (`Note`): a site's measure of repeated lookups.
+    note: core::cell::RefCell<Option<Box<dyn FnMut(Note<'_>) + Send>>>,
+    noting: core::cell::Cell<bool>,
+}
+
+/// A lookup as a part notes it (`Lookups::noting`).
+pub enum Note<'k> {
+    /// A key looked up (its keys' values, then a range's ends), and how many candidates it read.
+    Key(&'k [i64], u64),
+    /// Rows whose key another row of their chunk had: answered by that row's lookup, looked up once.
+    Shared(u64),
 }
 
 impl Lookups {
@@ -852,6 +864,62 @@ impl Lookups {
     pub fn key(&self, kv: &[i64]) {
         if let Some(k) = self.keys.borrow_mut().as_mut() {
             k.insert(kv.to_vec());
+        }
+    }
+
+    /// Whether it notes each lookup (`noting`).
+    pub fn notes(&self) -> bool {
+        self.noting.get()
+    }
+
+    /// Noting each lookup in `f` (`Note`).
+    pub fn noting(&self, f: Box<dyn FnMut(Note<'_>) + Send>) {
+        *self.note.borrow_mut() = Some(f);
+        self.noting.set(true);
+    }
+
+    /// Where noting, a chunk's lookups: its `n` rows' `nd` distinct keys (`kv`'s, `width` values a key, `CHUNK`
+    /// apart), each with the candidates of its spans (`(key, first, past the last)`).
+    #[inline(always)]
+    pub fn note_chunk(&self, kv: &[i64], width: usize, n: usize, nd: usize, spans: &[(u16, u32, u32)]) {
+        if self.noting.get() {
+            self.note_chunk_now(kv, width, n, nd, spans);
+        }
+    }
+
+    #[inline(never)]
+    fn note_chunk_now(&self, kv: &[i64], width: usize, n: usize, nd: usize, spans: &[(u16, u32, u32)]) {
+        let mut read = vec![0u64; nd];
+        for &(d, lo, hi) in spans {
+            if let Some(r) = read.get_mut(d as usize) {
+                *r += u64::from(hi - lo);
+            }
+        }
+        let mut note = self.note.borrow_mut();
+        let Some(f) = note.as_mut() else { return };
+        let mut key = vec![0i64; width];
+        for (d, &r) in read.iter().enumerate() {
+            for (q, x) in key.iter_mut().enumerate() {
+                *x = kv[q * CHUNK + d];
+            }
+            f(Note::Key(&key, r));
+        }
+        f(Note::Shared(n.saturating_sub(nd) as u64));
+    }
+
+    /// Where noting, one key looked up that read `read` candidates.
+    #[inline(always)]
+    pub fn note_key(&self, kv: &[i64], read: u64) {
+        if self.noting.get() && let Some(f) = self.note.borrow_mut().as_mut() {
+            f(Note::Key(kv, read));
+        }
+    }
+
+    /// Where noting, rows answered by a key another row of their chunk looked up.
+    #[inline(always)]
+    pub fn note_shared(&self, n: u64) {
+        if self.noting.get() && let Some(f) = self.note.borrow_mut().as_mut() {
+            f(Note::Shared(n));
         }
     }
 
@@ -890,6 +958,8 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     /// A plain probe's held matches' bound columns (`held_binds`), and a column's values at them.
     flat: core::cell::RefCell<Vec<i64>>,
     gathered: core::cell::RefCell<Vec<i64>>,
+    /// SPIKE: its held places by key, kept across its chunks (`remembering`).
+    remember: core::cell::RefCell<Option<Remembering>>,
 }
 
 /// A batch of a probe's matches, as its row program reads them.
@@ -937,13 +1007,21 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default() }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default(), remember: Default::default() }
     }
 
     /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
     pub fn bounded(mut self, ends: Vec<Val>) -> Self {
         self.kv.get_mut().resize((self.keys.len() + ends.len()) * CHUNK, 0);
         self.ends = ends;
+        self
+    }
+
+    /// SPIKE: it, its held places kept by key across its chunks in `to`'s way (`Remember`). Only a probe whose relation
+    /// is fixed while `to` is kept.
+    pub fn remembering(self, to: std::sync::Arc<Remembered>) -> Self {
+        let width = self.keys.len() + self.ends.len();
+        *self.remember.borrow_mut() = Some(Remembering::new(to, width));
         self
     }
 
@@ -1050,6 +1128,9 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// rows share the key), not the match's place.
     #[inline(always)]
     fn matched(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, by_held: bool) {
+        if !first && self.remember.borrow().as_ref().is_some_and(Remembering::on) {
+            return self.matched_remembered(c, pairs, by_held);
+        }
         with_probe_rows(|rows| self.matched_in(c, first, pairs, by_held, rows))
     }
 
@@ -1075,6 +1156,90 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         }
         self.lookups.add(nd as u64, tried, (pairs.len() - base) as u64);
         self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+        self.lookups.note_chunk(&kv, self.keys.len() + self.ends.len(), n, nd, &spans);
+    }
+
+    /// SPIKE: `matched` (every match), each distinct key's held places from the probe's table where it holds the key;
+    /// the others searched (`Probed::spans`, `holding`) and kept.
+    #[inline(never)]
+    fn matched_remembered(&self, c: &Chunk<S>, pairs: &mut Vec<(u16, u32)>, by_held: bool) {
+        let mut at = [0u16; CHUNK];
+        let mut of = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        if self.probed.empty() || n == 0 {
+            return;
+        }
+        let width = self.keys.len() + self.ends.len();
+        let mut kv = self.kv.borrow_mut();
+        let dense = n == c.n;
+        for (i, v) in self.keys.iter().map(|k| k.0).chain(self.ends.iter().copied()).enumerate() {
+            let vals = &mut kv[i * CHUNK..i * CHUNK + n];
+            match v {
+                Val::Slot(k) if dense => vals.copy_from_slice(&c.cols[k][..n]),
+                Val::Slot(k) => {
+                    let col = &c.cols[k];
+                    for (x, &r) in vals.iter_mut().zip(&at[..n]) {
+                        *x = col[r as usize & (CHUNK - 1)];
+                    }
+                }
+                Val::Const(x) => vals.fill(x),
+            }
+        }
+        let nd = self.distinct.borrow_mut().of(&mut kv, width, n, &mut of);
+        let mut rb = self.remember.borrow_mut();
+        let rm = rb.as_mut().expect("a remembering probe");
+        // Each distinct key held, or gathered among the keys to search (`miss_kv`, the `u`th at `miss_of[u]`).
+        let mut key = [0i64; 16];
+        let key = &mut key[..width.min(16)];
+        rm.got.clear();
+        rm.miss_of.clear();
+        for d in 0..nd {
+            for (q, x) in key.iter_mut().enumerate() { *x = kv[q * CHUNK + d]; }
+            let hit = rm.get(key);
+            if hit.is_none() {
+                let u = rm.miss_of.len();
+                for q in 0..width { rm.miss_kv[q * CHUNK + u] = kv[q * CHUNK + d]; }
+                rm.miss_of.push(d as u16);
+            }
+            rm.got.push(hit);
+        }
+        let nm = rm.miss_of.len();
+        let mut spans = self.spans.borrow_mut();
+        spans.clear();
+        let mut from_m = [0u32; CHUNK + 1];
+        let mut tried = 0;
+        if nm > 0 {
+            self.probed.spans(self.keys.len(), &rm.miss_kv, nm, &mut spans);
+            let mut held_m = std::mem::take(&mut rm.held);
+            tried = self.holding(&spans, &rm.miss_kv, nm, false, &mut held_m, &mut from_m);
+            for u in 0..nm {
+                for (q, x) in key.iter_mut().enumerate() { *x = rm.miss_kv[q * CHUNK + u]; }
+                let places: std::sync::Arc<[u32]> = held_m[from_m[u] as usize..from_m[u + 1] as usize].into();
+                let d = rm.miss_of[u] as usize;
+                rm.got[d] = Some(places.clone());
+                rm.put(key, places);
+            }
+            rm.held = held_m;
+        }
+        // Every distinct key's places, in its order (`held`, `from`), as `holding` gives them.
+        let mut held = self.held.borrow_mut();
+        held.clear();
+        let mut from = [0u32; CHUNK + 1];
+        for d in 0..nd {
+            from[d] = held.len() as u32;
+            held.extend_from_slice(rm.got[d].as_deref().unwrap_or(&[]));
+        }
+        from[nd] = held.len() as u32;
+        let base = pairs.len();
+        for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+            let (lo, hi) = (from[d as usize], from[d as usize + 1]);
+            if by_held {
+                pairs.extend((lo..hi).map(|t| (r, t)));
+            } else {
+                pairs.extend(held[lo as usize..hi as usize].iter().map(|&p| (r, p)));
+            }
+        }
+        self.lookups.add(nd as u64, tried, (pairs.len() - base) as u64);
     }
 
     /// A join's plain binds (`plain`, each `(probe column, slot)`) of the chunk's matches: the pairs (`matched`'s by
@@ -1142,6 +1307,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         }
         self.lookups.add(nd as u64, tried, held);
         self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+        self.lookups.note_chunk(&kv, self.keys.len() + self.ends.len(), n, nd, &spans);
     }
 
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
@@ -1659,6 +1825,28 @@ mod tests {
     use rerail_blocks::relation::{RelW, Spec};
     use std::sync::Mutex;
 
+    /// A chunk's lookups as noted (`Lookups::noting`): each distinct key (two columns, `CHUNK` apart) with the
+    /// candidates its spans hold, then the rows that shared a key; nothing where not noting.
+    #[test]
+    fn a_chunks_lookups_are_noted_key_by_key_with_the_rows_that_shared_them() {
+        let mut kv = vec![0i64; 2 * CHUNK];
+        (kv[0], kv[CHUNK]) = (7, 70);
+        (kv[1], kv[CHUNK + 1]) = (8, 80);
+        // Key 0's candidates in two spans (3 and 2), key 1's in one (4); five rows asked them.
+        let spans = [(0u16, 10u32, 13u32), (1, 20, 24), (0, 30, 32)];
+        let quiet = Lookups::default();
+        quiet.note_chunk(&kv, 2, 5, 2, &spans);
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = Lookups::default();
+        let into = got.clone();
+        l.noting(Box::new(move |n| into.lock().unwrap().push(match n {
+            Note::Key(k, r) => format!("{k:?} {r}"),
+            Note::Shared(m) => format!("shared {m}"),
+        })));
+        l.note_chunk(&kv, 2, 5, 2, &spans);
+        assert_eq!(*got.lock().unwrap(), ["[7, 70] 5", "[8, 80] 4", "shared 3"]);
+    }
+
     /// `Distinct::of` over chunks of keys all distinct, then of few keys each shared by many rows: every row's place
     /// holds its key, while it looks for shared keys and while it skips; after the skip it finds the shared ones again.
     #[test]
@@ -1872,5 +2060,135 @@ mod tests {
         assert_eq!(*probe.passed.borrow(), vec![matched.len() as u64, matched.len() as u64, kept.len() as u64]);
         // A filter's matches: every row it took.
         assert_eq!(filter.passed.borrow()[0], n as u64);
+    }
+}
+
+/// SPIKE (searches shared across chunks, "Pricing a Join's Searches" step 6): a probe's held places by key, kept
+/// across its chunks (`ProbeSetup::remembering`), so a key a later chunk asks again is not searched again. Only for a
+/// relation fixed while the probe's runs last (the site's to say). Where the table lives is its coordination cost:
+/// - `Run`: the probe's own, for its run's chunks: no coordination;
+/// - `Walk`: its own, read after a table its step's earlier runs left (`frozen`), read without a lock; its keys merged
+///   in once, as its run ends (one lock, a copy);
+/// - `Shared`: the step's one table, each ask and each new key under its lock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Remember { Run, Walk, Shared }
+
+type Places<V> = std::collections::HashMap<Box<[i64]>, V, foldhash::fast::FixedState>;
+
+/// A step's tables across its runs (`Remember::Walk`, `Shared`), and their counts.
+pub struct Remembered<V = std::sync::Arc<[u32]>> {
+    pub mode: Remember,
+    frozen: std::sync::Mutex<Option<std::sync::Arc<Places<V>>>>,
+    shared: std::sync::Mutex<Places<V>>,
+    /// Keys answered by the table, by a frozen table of earlier runs, searched; merges, and ns in merges and locks.
+    pub tally: std::sync::Mutex<RememberTally>,
+    /// Off for the rest of the run: its first `TRIAL` asks hit less than a quarter of the time (`Remembering::get`).
+    pub off: std::sync::atomic::AtomicBool,
+    /// Whether it is let go where its first asks rarely hit (`off`): not where its step was chosen for it.
+    pub trial: bool,
+}
+
+/// The asks a table is tried for before it is kept or let go (`Remembered::off`).
+pub const TRIAL: u64 = 4096;
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct RememberTally { pub hits: u64, pub frozen_hits: u64, pub misses: u64, pub merges: u64, pub merge_ns: u64, pub lock_ns: u64 }
+
+impl<V> Remembered<V> {
+    pub fn new(mode: Remember, trial: bool) -> Self {
+        Remembered { mode, frozen: Default::default(), shared: std::sync::Mutex::new(Places::default()), tally: Default::default(), off: Default::default(), trial }
+    }
+    /// Its tables emptied: the relation they answer changed.
+    pub fn forget(&self) {
+        *self.frozen.lock().unwrap() = None;
+        self.shared.lock().unwrap().clear();
+    }
+}
+
+/// A probe's own table (`ProbeSetup::remember`).
+pub(crate) struct Remembering<V: Clone = std::sync::Arc<[u32]>> {
+    to: std::sync::Arc<Remembered<V>>,
+    mine: Places<V>,
+    frozen: Option<std::sync::Arc<Places<V>>>,
+    tally: RememberTally,
+    /// A chunk's keys not held, gathered key by key (`CHUNK` a key), and each one's distinct key there.
+    pub(crate) miss_kv: Vec<i64>,
+    pub(crate) miss_of: Vec<u16>,
+    held: Vec<u32>,
+    pub(crate) got: Vec<Option<V>>,
+}
+
+impl<V: Clone> Remembering<V> {
+    pub(crate) fn new(to: std::sync::Arc<Remembered<V>>, width: usize) -> Self {
+        let frozen = (to.mode == Remember::Walk).then(|| to.frozen.lock().unwrap().clone()).flatten();
+        Remembering { to, mine: Places::default(), frozen, tally: RememberTally::default(), miss_kv: vec![0; width * CHUNK], miss_of: Vec::new(), held: Vec::new(), got: Vec::new() }
+    }
+
+    /// Whether the table is still asked (`Remembered::off`).
+    pub(crate) fn on(&self) -> bool { !self.to.off.load(std::sync::atomic::Ordering::Relaxed) }
+
+    pub(crate) fn get(&mut self, key: &[i64]) -> Option<V> {
+        let asks = self.tally.hits + self.tally.misses;
+        if self.to.trial && asks == TRIAL && self.tally.hits * 4 < asks {
+            self.to.off.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        match self.to.mode {
+            Remember::Shared => {
+                let t0 = std::time::Instant::now();
+                let hit = self.to.shared.lock().unwrap().get(key).cloned();
+                self.tally.lock_ns += t0.elapsed().as_nanos() as u64;
+                if hit.is_some() { self.tally.hits += 1 } else { self.tally.misses += 1 }
+                hit
+            }
+            Remember::Run | Remember::Walk => {
+                if let Some(a) = self.mine.get(key) {
+                    self.tally.hits += 1;
+                    return Some(a.clone());
+                }
+                if let Some(a) = self.frozen.as_ref().and_then(|m| m.get(key)) {
+                    self.tally.hits += 1;
+                    self.tally.frozen_hits += 1;
+                    return Some(a.clone());
+                }
+                self.tally.misses += 1;
+                None
+            }
+        }
+    }
+    pub(crate) fn put(&mut self, key: &[i64], places: V) {
+        match self.to.mode {
+            Remember::Shared => {
+                let t0 = std::time::Instant::now();
+                self.to.shared.lock().unwrap().insert(key.into(), places);
+                self.tally.lock_ns += t0.elapsed().as_nanos() as u64;
+            }
+            Remember::Run | Remember::Walk => { self.mine.insert(key.into(), places); }
+        }
+    }
+}
+
+impl<V: Clone> Drop for Remembering<V> {
+    fn drop(&mut self) {
+        if self.to.mode == Remember::Walk && !self.mine.is_empty() {
+            let t0 = std::time::Instant::now();
+            let mut g = self.to.frozen.lock().unwrap();
+            let mut m: Places<V> = match g.take() {
+                Some(m) => std::sync::Arc::try_unwrap(m).unwrap_or_else(|m| (*m).clone()),
+                None => Places::default(),
+            };
+            for (k, v) in self.mine.drain() { m.entry(k).or_insert(v); }
+            *g = Some(std::sync::Arc::new(m));
+            drop(g);
+            self.tally.merge_ns += t0.elapsed().as_nanos() as u64;
+            self.tally.merges += 1;
+        }
+        let t = self.tally;
+        let mut s = self.to.tally.lock().unwrap();
+        s.hits += t.hits;
+        s.frozen_hits += t.frozen_hits;
+        s.misses += t.misses;
+        s.merges += t.merges;
+        s.merge_ns += t.merge_ns;
+        s.lock_ns += t.lock_ns;
     }
 }

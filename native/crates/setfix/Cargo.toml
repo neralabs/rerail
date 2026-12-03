@@ -125,6 +125,8 @@ rerail-context = { path = "../context" }
 # Join classes (the design "Drop-in Join Classes"): a rule whose shape has one runs it in place of its walk, over
 # setfix's own rows and orders (`setfix::class_site`).
 rerail-join-classes = { path = "../join_classes" }
+# The packed key sort's lanes (`keysort`): std::simd's interface on stable Rust.
+rerail-simd = { path = "../simd" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-jit = { version = "=0.125.4", features = ["selinux-fix"] }
