@@ -3826,6 +3826,9 @@ impl KeptRows for LentRel {
     fn levels(&self) -> &[u32] {
         self.rel.levels()
     }
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.rel.laid()
+    }
 }
 
 /// `rel`'s entry: its rows lent whole, dead ones too, its dead bits and levels beside them (`LentRel`). `None` for a

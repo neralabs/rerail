@@ -788,7 +788,7 @@ pub fn pack(view: &View, spec: &Spec, kind: u32) -> (Block, PackStats) {
                 (cols, n)
             }
         };
-        let prepared = prepare_src(s, Src::Cols { raw: cols, n }, n, a, spec, None, Order::Column, true);
+        let prepared = prepare_src(s, Src::Cols { raw: cols, n }, n, a, spec, None, Order::Column, None, true);
         place(&prepared.plan, &prepared.order, kind)
     })
 }
@@ -809,7 +809,7 @@ pub fn pack_open(rel: &crate::relation::Relation, spec: &Spec, kind: u32) -> (Bl
             raw.chunks_mut(n.max(1)).enumerate().for_each(read)
         }
         let raw = &*raw;
-        let prepared = prepare_src(s, Src::Cols { raw, n }, n, a, spec, None, Order::Column, true);
+        let prepared = prepare_src(s, Src::Cols { raw, n }, n, a, spec, None, Order::Column, None, true);
         place(&prepared.plan, &prepared.order, kind)
     })
 }
@@ -950,9 +950,9 @@ pub enum Order {
 /// `n` rows of `a` columns (`raw`, column-major), with each row's level when they have one, prepared to be placed:
 /// `prepare_rows` over them.
 #[allow(clippy::too_many_arguments)]
-pub fn prepare<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, par: bool) -> Prepared<'s> {
+pub fn prepare<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
     assert_eq!(raw.len(), n * a);
-    prepare_src(s, Src::Cols { raw, n }, n, a, spec, levels, given, par)
+    prepare_src(s, Src::Cols { raw, n }, n, a, spec, levels, given, laid, par)
 }
 
 /// `rows`, with each row's level when they have one, prepared to be placed, read where they lie (decision 0353
@@ -967,15 +967,21 @@ pub fn prepare<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Sp
 /// `par`: its sorts, encodings' choices and placing spread over the host's cores past `PAR_MIN` (a relation packed
 /// on the run's path); else all on this thread (a kept put, written off the run's path, where the pool's share cost
 /// about 3x the cycles for 1.3-1.6x the wall: the put's work, not its wall, is what counts).
-pub fn prepare_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, levels: Option<&[u32]>, given: Order, par: bool) -> Prepared<'s> {
-    prepare_src(s, Src::Rows(rows), rows.n(), rows.arity(), spec, levels, given, par)
+///
+/// `laid`: how the rows lie, as their writers recorded them (AD-015: a relation's `Source::laid`), for
+/// `Order::Column` and `Order::Set`: kept in that order (`prepare_column`). `None`: rows no writer recorded an order
+/// for (a flat block's), sorted on the spec's column unless they lie in an order already.
+pub fn prepare_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
+    prepare_src(s, Src::Rows(rows), rows.n(), rows.arity(), spec, levels, given, laid, par)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, par: bool) -> Prepared<'s> {
+fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
     assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
+    assert!(laid.is_none_or(|l| l.len() as usize == n), "an order recorded for every row");
     if matches!(given, Order::Column | Order::Set | Order::Declared) {
-        return prepare_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, par);
+        let laid = laid.filter(|_| given != Order::Declared);
+        return prepare_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, laid, par);
     }
     let t0 = ticks();
     let key = canonical(spec, a);
@@ -1040,11 +1046,21 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
 /// (`relation::distinct_sorted`), never sorted on every column.
 /// `others`: whether another column's order is kept (`Order::Column`; `Order::Declared` keeps only the spec's).
 /// `set`: the rows are distinct already (`Order::Set`).
+/// `laid`: how they lie as their writers recorded them (AD-015). Where every run is led by one column's values, the
+/// same column's (`led_runs`), that column is the sort column whatever the spec's: one run is kept as it lies, its
+/// order recorded (no pass reads whether it is in order); several are merged on it (`sort::merge_runs`), never
+/// sorted. Else (runs led by several columns, or by a hash) as with none.
 #[allow(clippy::too_many_arguments)]
-fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, par: bool) -> Prepared<'s> {
+fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
     let t0 = ticks();
-    let sort = spec.sort.map(|c| c as usize).filter(|&c| c < a);
+    let led = laid.and_then(led_runs).filter(|(c, ..)| *c < a);
+    let sort = led.as_ref().map(|(c, ..)| *c).or_else(|| spec.sort.map(|c| c as usize)).filter(|&c| c < a);
+    // Rows in one recorded run need no range: nothing moves.
+    let one_run = led.as_ref().is_some_and(|(_, ends, _)| ends.len() <= 1);
     let range = sort.map(|c| {
+        if one_run {
+            return (c, 0, 0);
+        }
         let (lo, hi) = col_range(src, n, c);
         (c, lo, hi.max(lo))
     });
@@ -1058,7 +1074,8 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
     // table of every row's hash, read where they lie.
     let (m, on, cols, whole, worded) = match range {
         Some(_) => {
-            let (m, on, cols, whole, worded) = sorted_columns(s, src, a, range, others, set, ids, par, levels);
+            let lies = led.as_ref().map(|(_, ends, _)| &ends[..]);
+            let (m, on, cols, whole, worded) = sorted_columns(s, src, a, range, others, set, ids, par, levels, lies);
             (m, on, Some(cols), whole, worded)
         }
         None => {
@@ -1078,7 +1095,11 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
         }
         &*out
     }) };
-    let lead: Vec<u16> = on.map(|c| c as u16).into_iter().collect();
+    // The order recorded: a recorded run's (its value columns, `MAX_KEY` at most), else the column sorted on.
+    let lead: Vec<u16> = match (&led, on) {
+        (Some((_, ends, cols)), Some(_)) if ends.len() <= 1 => cols.clone(),
+        _ => on.map(|c| c as u16).into_iter().collect(),
+    };
     // The laid out columns are read in their order (none); else the source through the order.
     let mut plan = match cols {
         Some(raw) => plan(s, a, spec, &lead, Src::Cols { raw, n: m }, None, m, par, whole.as_deref()),
@@ -1087,6 +1108,25 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
     plan.levels = lv.map(|v| (v, choose_on(v, par)));
     let t3 = ticks();
     Prepared { plan, order: lead, in_order, ticks: [t1 - t0, t2 - t1, t3 - t2] }
+}
+
+/// `laid`'s runs where each is led by the values of one column, the same for all (none hashed): that column, each
+/// run's end, and the order to record where there is one run (its value columns, `MAX_KEY` at most). `None` for no
+/// rows, or runs led otherwise.
+fn led_runs(laid: &crate::order::Laid) -> Option<(usize, Vec<u32>, Vec<u16>)> {
+    let mut lead = None;
+    let mut ends = Vec::new();
+    for (_, b, o) in laid.runs() {
+        let crate::order::Lead::Col(c) = *o.lead() else { return None };
+        if lead.is_some_and(|l| l != c) {
+            return None;
+        }
+        lead = Some(c);
+        ends.push(b);
+    }
+    let first = laid.runs().next()?.2;
+    let cols = first.value_cols().take(crate::relation::MAX_KEY).map(|c| c as u16).collect();
+    Some((lead?, ends, cols))
 }
 
 /// `distinct_src`'s rows, sorted and distinct, as columns: `ids` (`0..n` on entry) sorted stably on the column the
@@ -1102,15 +1142,22 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
 /// time as the column is laid out, while the chunk is in cache: the plan then reads no column again for them.
 /// Where the rows (and their `levels`, a set's) fit a word each (`WORD_SORT_BITS`), they are sorted as words, and
 /// `ids` then hold no order: the last item returned is then the levels in the rows' order (`None`: `ids` hold it).
+/// `lies`: the rows' recorded runs' ends, each run in order on `want`'s column (`led_runs`): one lies in it, nothing
+/// read to find it so; several are merged (`sort::merge_runs`), not sorted. `None`: no order recorded (the order
+/// found as above).
 #[allow(clippy::too_many_arguments)]
-fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, set: bool, ids: &mut [u32], par: bool, levels: Option<&[u32]>) -> Sorted<'s> {
+fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, set: bool, ids: &mut [u32], par: bool, levels: Option<&[u32]>, lies: Option<&[u32]>) -> Sorted<'s> {
     let n = ids.len();
     let (c, lo, hi) = want.expect("a sort column");
     let varies = |c: usize| n > 0 && src.get(0, c) != src.get(n - 1, c);
-    let on = match col_sorted(src, n, c) {
-        true => Some(c),
-        false if others => (0..a).filter(|&k| k != c).find(|&k| varies(k) && col_sorted(src, n, k)),
-        false => None,
+    let on = match lies {
+        Some(ends) if ends.len() <= 1 => Some(c),
+        Some(_) => None,
+        None => match col_sorted(src, n, c) {
+            true => Some(c),
+            false if others => (0..a).filter(|&k| k != c).find(|&k| varies(k) && col_sorted(src, n, k)),
+            false => None,
+        },
     };
     let key = on.unwrap_or(c);
     let mut buf = [0i64; crate::col::CHUNK];
@@ -1120,7 +1167,7 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
     let mut words: Option<Words<'_>> = None;
     let moved = on.is_none() && {
         let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
-        if n > 1 && bits > 0 && bits <= WORD_SORT_BITS && !par && (set || levels.is_none()) && let Some(w) = rows_as_words(scratch, src, n, a, c, (lo, bits), levels) {
+        if n > 1 && bits > 0 && lies.is_none() && bits <= WORD_SORT_BITS && !par && (set || levels.is_none()) && let Some(w) = rows_as_words(scratch, src, n, a, c, (lo, bits), levels) {
             words = Some(w);
             true
         } else if n > 1 && bits > 0 {
@@ -1135,8 +1182,14 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
                 i += k;
             }
             let (tk, ti) = (scratch.take::<u64>(n), scratch.take::<u32>(n));
-            crate::sort::radix_pairs(keys, ids, bits, tk, ti, par);
-            sorted = Some(keys);
+            match lies {
+                // The recorded runs, each in order on the column, merged.
+                Some(ends) => sorted = Some(crate::sort::merge_runs(keys, ids, ends, tk, ti)),
+                None => {
+                    crate::sort::radix_pairs(keys, ids, bits, tk, ti, par);
+                    sorted = Some(keys);
+                }
+            }
             ids.iter().enumerate().any(|(i, &id)| id as usize != i)
         } else {
             false
@@ -1706,7 +1759,7 @@ mod tests {
                     // `sorted_columns`: the same rows kept, in the same order, laid out as columns.
                     let ids: &mut [u32] = s.take(n);
                     ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
-                    let (m, on, cols, _, _) = sorted_columns(s, src, 2, want, others, false, ids, true, None);
+                    let (m, on, cols, _, _) = sorted_columns(s, src, 2, want, others, false, ids, true, None, None);
                     assert_eq!((m, on, &ids[..m]), (was.0, was.1, &was_ids[..]), "columns: case {k}, others {others}");
                     for (j, &id) in was_ids.iter().enumerate() {
                         assert_eq!([cols[j], cols[m + j]], [raw[id as usize], raw[n + id as usize]], "case {k}, row {j}");
@@ -1741,10 +1794,10 @@ mod tests {
         let (a, b) = crate::scratch::with(|s| {
             let ca = s.take::<i64>(10_000);
             ca.copy_from_slice(&columns(&sorted));
-            let pa = prepare(s, ca, 5000, 2, &spec(2), None, Order::Column, true);
+            let pa = prepare(s, ca, 5000, 2, &spec(2), None, Order::Column, None, true);
             let cb = s.take::<i64>(10_200);
             cb.copy_from_slice(&columns(&shuffled));
-            let pb = prepare(s, cb, 5100, 2, &spec(2), None, Order::Column, true);
+            let pb = prepare(s, cb, 5100, 2, &spec(2), None, Order::Column, None, true);
             assert!(pa.in_order && !pb.in_order);
             assert_eq!((pa.len(), pb.len()), (5000, 5000), "duplicates dropped");
             (read(pa.place_in(&block).0), read(pb.place_in(&block).0))
@@ -1778,7 +1831,7 @@ mod tests {
                 crate::scratch::with(|s| {
                     let c = s.take::<i64>(3 * m);
                     c.copy_from_slice(&columns(rows));
-                    let p = prepare(s, c, m, 3, &spec(3), lv, order, par);
+                    let p = prepare(s, c, m, 3, &spec(3), lv, order, None, par);
                     assert!(!p.in_order);
                     let placed = p.place_in(&block).0;
                     let lvs: Option<Vec<i64>> = placed.levels().map(|l| (0..placed.len()).map(|i| l.get(i)).collect());
@@ -1804,10 +1857,10 @@ mod tests {
             let (a, b) = crate::scratch::with(|s| {
                 let ca = s.take::<i64>(10_000);
                 ca.copy_from_slice(&columns(rows));
-                let pa = prepare(s, ca, 5000, 2, &spec(2), None, Order::Column, true);
+                let pa = prepare(s, ca, 5000, 2, &spec(2), None, Order::Column, None, true);
                 let cb = s.take::<i64>(10_000);
                 cb.copy_from_slice(&columns(rows));
-                let pb = prepare(s, cb, 5000, 2, &spec(2), None, Order::Set, true);
+                let pb = prepare(s, cb, 5000, 2, &spec(2), None, Order::Set, None, true);
                 assert_eq!((pa.len(), pb.len(), pa.in_order), (5000, 5000, pb.in_order));
                 (read(pa.place_in(&block).0), read(pb.place_in(&block).0))
             });
@@ -1827,7 +1880,7 @@ mod tests {
             let c = s.take::<i64>(6000);
             // copy: not block data (the test's rows, as the input a writer hands)
             c.copy_from_slice(&columns(&rows));
-            let p = prepare(s, c, 3000, 2, &spec, None, Order::Column, true);
+            let p = prepare(s, c, 3000, 2, &spec, None, Order::Column, None, true);
             assert!(p.in_order, "nothing sorted");
             p.place_in(&block).0
         });
@@ -1874,7 +1927,7 @@ mod tests {
             let c = s.take::<i64>(2 * n);
             // copy: load (the test's rows into the scratch the pack reads)
             c.copy_from_slice(&columns(&rows));
-            let p = prepare(s, c, n, 2, &spec(2), None, Order::Column, true);
+            let p = prepare(s, c, n, 2, &spec(2), None, Order::Column, None, true);
             assert!(p.in_order);
             let (packed, stats) = p.place_in(&block);
             assert_eq!(read(packed), rows, "every value, by get");
@@ -1905,7 +1958,7 @@ mod tests {
             // copy: load (the test's rows into the scratch the pack reads)
             c.copy_from_slice(&columns(&rows));
             let held = Block::anon(kind::KEPT, 64 << 20);
-            let (pb, _) = prepare(s, c, n, 2, &both, None, Order::Column, true).place_in(&held);
+            let (pb, _) = prepare(s, c, n, 2, &both, None, Order::Column, None, true).place_in(&held);
             assert_eq!(pb.col(1).form().to_string(), "pack rel", "an order column after column 0, relative");
             assert_eq!(read(pb), rows, "every value, by get");
             for (i, r) in rows.iter().enumerate().step_by(5) {
@@ -1965,10 +2018,51 @@ mod tests {
             for (k, v) in (0..3).flat_map(|c| rows.iter().map(move |r| r[c])).enumerate() {
                 c[k] = v;
             }
-            let p = prepare(s, c, n, 3, &Spec { widths: vec![8; 3], sort: Some(0), indexes: Vec::new(), min_log: 0 }, None, Order::Rows, true);
+            let p = prepare(s, c, n, 3, &Spec { widths: vec![8; 3], sort: Some(0), indexes: Vec::new(), min_log: 0 }, None, Order::Rows, None, true);
             assert!(!p.in_order);
             let packed = p.place_in(&block).0;
             (0..packed.len()).map(|i| [packed.get(i, 0), packed.get(i, 1), packed.get(i, 2)]).collect::<Vec<_>>()
+        });
+        assert_eq!(got, want);
+    }
+
+    /// AD-015: rows recorded in one run in order on column 1 (not column 0) are kept as they lie, that order
+    /// recorded; rows recorded in two runs on column 1 are merged on it, as a stable sort on it orders them.
+    #[test]
+    fn rows_keep_the_order_their_writers_recorded() {
+        use crate::order::{Laid, Order as RowOrder};
+        let block = Block::anon(kind::KEPT, 16 << 20);
+        let read = |p: Prepared<'_>| {
+            let packed = p.place_in(&block).0;
+            (0..packed.len()).map(|i| [packed.get(i, 0), packed.get(i, 1)]).collect::<Vec<_>>()
+        };
+        // One run: column 1 ascends, column 0 does not.
+        let rows: Vec<[i64; 2]> = (0..3000).map(|i| [(i * 7919) % 3001, i]).collect();
+        let mut laid = Laid::no_rows();
+        laid.push(3000, RowOrder::on(1, &[0]));
+        let got = crate::scratch::with(|s| {
+            let c = s.take::<i64>(6000);
+            c.copy_from_slice(&columns(&rows));
+            let p = prepare(s, c, 3000, 2, &spec(2), None, Order::Column, Some(&laid), false);
+            assert!(p.in_order);
+            assert_eq!(p.order, vec![1, 0]);
+            read(p)
+        });
+        assert_eq!(got, rows);
+        // Two runs, each ascending on column 1, interleaved with each other.
+        let rows: Vec<[i64; 2]> = (0..2000).map(|i| [i, 2 * i]).chain((0..1000).map(|i| [5000 + i, 3 * i])).collect();
+        let mut laid = Laid::no_rows();
+        laid.push(2000, RowOrder::on(1, &[]));
+        laid.push(1000, RowOrder::on(1, &[]));
+        let mut want = rows.clone();
+        want.sort_by_key(|r| r[1]);
+        let got = crate::scratch::with(|s| {
+            let c = s.take::<i64>(6000);
+            c.copy_from_slice(&columns(&rows));
+            let p = prepare(s, c, 3000, 2, &spec(2), None, Order::Column, Some(&laid), false);
+            assert!(!p.in_order);
+            assert_eq!(p.order, vec![1]);
+            read(p)
         });
         assert_eq!(got, want);
     }
@@ -1983,7 +2077,7 @@ mod tests {
         crate::scratch::with(|s| {
             let c = s.take::<i64>(6000);
             c.copy_from_slice(&columns(&rows));
-            let p = prepare(s, c, 3000, 2, &spec(2), Some(&levels[..]), Order::Column, true);
+            let p = prepare(s, c, 3000, 2, &spec(2), Some(&levels[..]), Order::Column, None, true);
             assert!(!p.in_order);
             let (packed, _) = p.place_in(&block);
             let lv = packed.levels().expect("levels kept");
@@ -1996,7 +2090,7 @@ mod tests {
         crate::scratch::with(|s| {
             let c = s.take::<i64>(6000);
             c.copy_from_slice(&columns(&rows));
-            assert!(prepare(s, c, 3000, 2, &spec(2), None, Order::Column, true).place_in(&block).0.levels().is_none());
+            assert!(prepare(s, c, 3000, 2, &spec(2), None, Order::Column, None, true).place_in(&block).0.levels().is_none());
         });
     }
 }

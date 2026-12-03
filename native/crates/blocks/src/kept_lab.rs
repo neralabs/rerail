@@ -120,7 +120,7 @@ fn shape_once(name: &str, puts: usize, order: Order, make: &dyn Fn(usize) -> Col
     let mut packed = 0;
     for (k, c) in inputs.iter().enumerate() {
         let meta = Meta { key: FactKey { rel: "lab", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
-        let put = w.put_rows(meta, c, None, order).unwrap();
+        let put = w.put_rows(meta, c, None, order, None).unwrap();
         for (p, t) in parts.iter_mut().zip(put.ticks) {
             *p += t;
         }
@@ -306,7 +306,7 @@ fn kept_lab_small() {
                 let c = s.take::<i64>(2 * n);
                 c.copy_from_slice(raw);
                 let a = thread_counts();
-                let p = prepare(s, c, n, 2, &spec, None, Order::Set, false);
+                let p = prepare(s, c, n, 2, &spec, None, Order::Set, None, false);
                 let b = thread_counts();
                 let _ = p.place_in(&block);
                 let d = thread_counts();
@@ -358,14 +358,14 @@ fn kept_file_puts(root: &str, max_rows: usize) -> (Vec<crate::kept::KeptFacts>, 
                 1 => Order::Set,
                 _ => Order::Rows,
             };
-            puts.push((raw, n, a, order, key.rel.to_owned(), None));
+            puts.push((raw, n, a, order, key.rel.to_owned(), None, None));
         }
     }
     (files, puts)
 }
 
 /// A put to replay: its columns (column-major), rows, arity, order, relation and levels.
-type Replayed = (Vec<i64>, usize, usize, Order, String, Option<Vec<u32>>);
+type Replayed = (Vec<i64>, usize, usize, Order, String, Option<Vec<u32>>, Option<crate::order::Laid>);
 
 /// The run's puts as given (`RERAIL_KEPT_CAPTURE`'s files in `dir`, `kept::capture`), in the order put: those of at
 /// most `max_rows` rows, of the relations `only` names (comma-separated) where given.
@@ -385,7 +385,28 @@ fn captured(dir: &str, max_rows: usize, only: Option<&str>) -> Vec<Replayed> {
         let raw: Vec<i64> = b[at..at + n * a * 8].as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect();
         let levels = has_levels.then(|| b[at + n * a * 8..at + n * a * 8 + n * 4].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
         let order = [Order::Column, Order::Set, Order::Declared, Order::Rows, Order::AsGiven][order];
-        puts.push((raw, n, a, order, rel, levels));
+        // The recorded runs after the levels, where the capture holds them (`kept::capture`).
+        let mut at = at + n * a * 8 + if has_levels { n * 4 } else { 0 };
+        let laid = (at < b.len()).then(|| {
+            let mut next = || {
+                let v = u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize;
+                at += 8;
+                v
+            };
+            let mut l = crate::order::Laid::no_rows();
+            for _ in 0..next() {
+                let end = next() as u32;
+                let hashed: Vec<usize> = (0..next()).map(|_| next()).collect();
+                let values: Vec<usize> = (0..next()).map(|_| next()).collect();
+                let o = match hashed.split_first() {
+                    Some((&first, more)) => crate::order::Order::hashed(first, more, &values),
+                    None => crate::order::Order::on(values[0], &values[1..]),
+                };
+                l.push(end - l.len(), o);
+            }
+            l
+        });
+        puts.push((raw, n, a, order, rel, levels, laid));
     }
     puts
 }
@@ -428,20 +449,20 @@ fn kept_lab_replay() {
         // `KEPT_REPLAY_PUTS=n`: the puts made n times over (a sampler's run), each time into a new file; the last timed.
         for _ in 1..std::env::var("KEPT_REPLAY_PUTS").ok().and_then(|r| r.parse().ok()).unwrap_or(1usize) {
             let mut again = KeptW::create(&dir.join("again.blk"), 2, 2 * bytes + (256 << 20)).unwrap();
-            for (k, (raw, n, a, order, _, levels)) in puts.iter().enumerate() {
+            for (k, (raw, n, a, order, _, levels, laid)) in puts.iter().enumerate() {
                 let types = vec![b'i'; *a];
                 let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
-                again.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
+                again.put_cols(meta, raw, *n, *a, levels.as_deref(), *order, laid.as_ref()).unwrap();
             }
         }
         for c in &crate::packed::PLAN_COUNTS {
             c.store(0, std::sync::atomic::Ordering::Relaxed);
         }
         let (t0, c0) = (ticks(), thread_counts());
-        for (k, (raw, n, a, order, rel, levels)) in puts.iter().enumerate() {
+        for (k, (raw, n, a, order, rel, levels, laid)) in puts.iter().enumerate() {
             let types = vec![b'i'; *a];
             let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
-            let put = w.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
+            let put = w.put_cols(meta, raw, *n, *a, levels.as_deref(), *order, laid.as_ref()).unwrap();
             packed += put.bytes;
             let e = by_rel.entry(rel.clone()).or_default();
             (e.0, e.1) = (e.0 + 1, e.1 + n);
@@ -473,10 +494,10 @@ fn kept_lab_replay() {
     }
     // The top relations' biggest put's columns: each one's encoding, its bits and bytes, and its values' range.
     for (rel, _) in rels.iter().take(8) {
-        let Some((raw, n, a, order, _, levels)) = puts.iter().filter(|p| &p.4 == rel).max_by_key(|p| p.1) else { continue };
+        let Some((raw, n, a, order, _, levels, laid)) = puts.iter().filter(|p| &p.4 == rel).max_by_key(|p| p.1) else { continue };
         let spec = crate::relation::Spec { widths: vec![8; *a], sort: (*a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         let stats = crate::scratch::with(|s| {
-            let p = crate::packed::prepare(s, raw, *n, *a, &spec, levels.as_deref(), *order, false);
+            let p = crate::packed::prepare(s, raw, *n, *a, &spec, levels.as_deref(), *order, laid.as_ref(), false);
             let block = crate::alloc::host(crate::block::kind::KEPT, p.bytes() + (1 << 20));
             p.place_in(&block).1
         });
@@ -528,7 +549,7 @@ fn kept_lab_spike_word_sort() {
     let ident = [7u8; 32];
     let (mut tot_rows, mut tot_old, mut tot_new, mut skipped) = (0usize, 0u64, 0u64, 0usize);
     crate::scratch::holding(|| {
-        for (k, (raw, n, a, order, rel, _)) in puts.iter().enumerate() {
+        for (k, (raw, n, a, order, rel, _, laid)) in puts.iter().enumerate() {
             let (n, a) = (*n, *a);
             if n < 4096 || !matches!(order, Order::Set | Order::Column) {
                 continue;
@@ -547,7 +568,7 @@ fn kept_lab_spike_word_sort() {
             let old = (0..3)
                 .map(|r| {
                     let meta = Meta { key: FactKey { rel: "spike", ident: &ident, part: (k * 3 + r) as i64 }, digest: 0, reads: &[], types: &types };
-                    let p = w.put_cols(meta, raw, n, a, None, *order).unwrap();
+                    let p = w.put_cols(meta, raw, n, a, None, *order, laid.as_ref()).unwrap();
                     p.ticks[1] + p.ticks[2]
                 })
                 .min()
@@ -676,7 +697,7 @@ fn kept_lab_spike_sample_choice() {
     let (mut b_exact, mut b_samp) = (0usize, 0usize);
     let mut by_tag = [[0usize; 6]; 6];
     let mut worst: Vec<(f64, usize, String, &str, &str)> = Vec::new();
-    for (raw, n, a, _, rel, _) in &puts {
+    for (raw, n, a, _, rel, _, _) in &puts {
         let n = *n;
         if n <= 16 {
             continue;

@@ -186,6 +186,54 @@ pub fn radix_keys<'a>(keys: &'a mut [u64], bits: u32, tk: &'a mut [u64]) -> &'a 
     sk
 }
 
+/// Merges runs of `keys` (`ends`: each run's end, the last `keys.len()`), each sorted, with `ids` moved alongside,
+/// into one sorted run, stably: a key equal to another's keeps its run's place before later runs'. Merged in pairs, a
+/// pass over every key a round (`ends.len()` runs take its logarithm's rounds), between the keys and ids and `tk`
+/// and `ti` (room for as many). Returns whichever holds the keys merged; the ids merged are in `ids`.
+pub fn merge_runs<'a>(keys: &'a mut [u64], ids: &mut [u32], ends: &[u32], tk: &'a mut [u64], ti: &mut [u32]) -> &'a mut [u64] {
+    let n = keys.len();
+    debug_assert_eq!(ends.last().map_or(0, |&e| e as usize), n, "the runs end at the last key");
+    let (tk, ti) = (&mut tk[..n], &mut ti[..n]);
+    let mut bounds: Vec<usize> = std::iter::once(0).chain(ends.iter().map(|&e| e as usize)).collect();
+    let (mut sk, mut dk): (&'a mut [u64], &'a mut [u64]) = (keys, tk);
+    let (mut si, mut di): (&mut [u32], &mut [u32]) = (ids, ti);
+    let mut swapped = false;
+    while bounds.len() > 2 {
+        let mut next = Vec::with_capacity(bounds.len() / 2 + 2);
+        next.push(0);
+        let mut r = 0;
+        while r + 1 < bounds.len() {
+            let (lo, mid) = (bounds[r], bounds[r + 1]);
+            let hi = bounds.get(r + 2).copied().unwrap_or(mid);
+            let (mut i, mut j, mut o) = (lo, mid, lo);
+            while i < mid && j < hi {
+                // The right run's key first only where it is less: equal keys keep the left run's first.
+                let right = sk[j] < sk[i];
+                let at = if right { j } else { i };
+                (dk[o], di[o]) = (sk[at], si[at]);
+                (i, j) = if right { (i, j + 1) } else { (i + 1, j) };
+                o += 1;
+            }
+            dk[o..o + mid - i].copy_from_slice(&sk[i..mid]);
+            di[o..o + mid - i].copy_from_slice(&si[i..mid]);
+            o += mid - i;
+            dk[o..hi].copy_from_slice(&sk[j..hi]);
+            di[o..hi].copy_from_slice(&si[j..hi]);
+            next.push(hi);
+            r += 2;
+        }
+        bounds = next;
+        std::mem::swap(&mut sk, &mut dk);
+        std::mem::swap(&mut si, &mut di);
+        swapped = !swapped;
+    }
+    if swapped {
+        // The ids merged are in the room: copy them home (the keys are returned where they lie).
+        di.copy_from_slice(si); // copy: not block data (the merge's own room, its ids moved back home)
+    }
+    sk
+}
+
 /// Key bits a counting sort (`count_pairs`) takes at most: a table of 2^20 counts, 4 MB.
 const COUNT_BITS: u32 = 20;
 /// Keys a run in order holds at least, on average, for a counting sort (`count_pairs`).
@@ -303,6 +351,36 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs of keys, each sorted, merged with their ids: as a stable sort orders them (one run; two; many, some of
+    /// one key; an odd count).
+    #[test]
+    fn runs_merge_as_a_stable_sort_orders_them() {
+        let mut x: u64 = 0x1234_5678_9ABC_DEF1;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for (n, runs) in [(1usize, 1usize), (500, 1), (500, 2), (5000, 7), (5000, 64), (777, 3)] {
+            let mut ends: Vec<u32> = (1..runs).map(|_| (next() % n as u64) as u32).collect();
+            ends.push(n as u32);
+            ends.sort_unstable();
+            let mut keys: Vec<u64> = (0..n).map(|_| next() % 50).collect();
+            let mut lo = 0;
+            for &e in &ends {
+                keys[lo..e as usize].sort_unstable();
+                lo = e as usize;
+            }
+            let mut want: Vec<(u64, u32)> = keys.iter().copied().zip(0..).collect();
+            want.sort_by_key(|p| p.0);
+            let mut ids: Vec<u32> = (0..n as u32).collect();
+            let (mut tk, mut ti) = (vec![0u64; n], vec![0u32; n]);
+            let got = merge_runs(&mut keys, &mut ids, &ends, &mut tk, &mut ti).to_vec();
+            assert_eq!(got.into_iter().zip(ids).collect::<Vec<_>>(), want, "{n} keys in {runs} runs");
+        }
+    }
 
     /// Keys sorted by their low bits alone, the bits above moving with them (`radix_keys`): a few (insertion), dense
     /// low values (one counting pass) and sparse ones (digits), each as a stable sort on the low bits orders them.

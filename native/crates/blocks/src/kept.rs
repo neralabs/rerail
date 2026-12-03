@@ -613,8 +613,11 @@ fn capture_dir() -> Option<&'static Path> {
 
 /// A put's input to `capture_dir`, one file a put, numbered in the order put: words (little-endian) `n`, `a`, the
 /// order (`packed::Order` in its declared order), whether levels follow, the relation's name's bytes; the name; the
-/// columns (column-major); the levels.
-fn capture(rel: &str, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) {
+/// columns (column-major); the levels; then its recorded runs where given (`laid`): their count, and each run's end,
+/// its hashed columns' count and columns, its value columns' count and columns (none hashed: the first value column
+/// leads).
+#[allow(clippy::too_many_arguments)]
+fn capture(rel: &str, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order, laid: Option<&crate::order::Laid>) {
     use crate::packed::Order;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let Some(dir) = capture_dir() else { return };
@@ -632,6 +635,19 @@ fn capture(rel: &str, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, 
     b.extend_from_slice(rel.as_bytes());
     cols.iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
     levels.into_iter().flatten().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+    if let Some(l) = laid {
+        let mut w = vec![l.runs().count() as u64];
+        for (_, end, o) in l.runs() {
+            w.push(u64::from(end));
+            let hashed: Vec<usize> = o.hash_cols().map(|h| h.collect()).unwrap_or_default();
+            let values: Vec<usize> = o.value_cols().collect();
+            w.push(hashed.len() as u64);
+            w.extend(hashed.iter().map(|&c| c as u64));
+            w.push(values.len() as u64);
+            w.extend(values.iter().map(|&c| c as u64));
+        }
+        w.iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+    }
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::write(dir.join(format!("{seq:08}.kc")), b);
 }
@@ -680,21 +696,23 @@ impl KeptW {
     /// (`put`), in the calling thread's scratch, in order `given` (`packed::Order`) with column 0 its sort column:
     /// `Column`, sorted on column 0 only, so a probe of it is a range (`Packed::leads`); `Rows`, sorted on every
     /// column, the first `MAX_KEY` recorded; or as given.
-    pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
+    /// `laid`: how the rows lie, as their writers recorded them (`packed::prepare_rows`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order, laid: Option<&crate::order::Laid>) -> io::Result<Put> {
         if capture_dir().is_some() {
-            capture(meta.key.rel, cols, n, a, levels, given);
+            capture(meta.key.rel, cols, n, a, levels, given, laid);
         }
         // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
         let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
-            let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given, false);
+            let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given, laid, false);
             self.put(meta, &prepared)
         })
     }
 
     /// `rows`, read where they lie (decision 0353 step 8), packed as `put_cols` packs columns: nothing is read into
     /// columns first.
-    pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
+    pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order, laid: Option<&crate::order::Laid>) -> io::Result<Put> {
         let a = rows.arity();
         if capture_dir().is_some() {
             // The rows as given, read a chunk a call (`RowsIn::read`).
@@ -705,7 +723,7 @@ impl KeptW {
                     rows.read(c, crate::packed::At::From(k * crate::col::CHUNK), out);
                 }
             }
-            capture(meta.key.rel, &cols, n, a, levels, given);
+            capture(meta.key.rel, &cols, n, a, levels, given, laid);
         }
         // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
         let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
@@ -718,9 +736,9 @@ impl KeptW {
                 Some(cols) => {
                     rows.columns_into(cols);
                     let decode = crate::packed::ticks() - t0;
-                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given, false), decode)
+                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given, laid, false), decode)
                 }
-                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given, false), 0),
+                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given, laid, false), 0),
             };
             let mut put = self.put(meta, &prepared)?;
             put.ticks[0] = decode;
@@ -885,7 +903,7 @@ mod tests {
     /// Rows of two columns, as columns.
     fn put(w: &mut KeptW, m: Meta, rows: &[(i64, i64)], levels: Option<&[u32]>) -> Put {
         let cols: Vec<i64> = rows.iter().map(|r| r.0).chain(rows.iter().map(|r| r.1)).collect();
-        w.put_cols(m, &cols, rows.len(), 2, levels, crate::packed::Order::Column).unwrap()
+        w.put_cols(m, &cols, rows.len(), 2, levels, crate::packed::Order::Column, None).unwrap()
     }
 
     fn rows_of(k: &Kept) -> Vec<Vec<i64>> {
