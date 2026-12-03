@@ -768,9 +768,11 @@ pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> 
         .collect()
 }
 
-/// Whether each function keeps its callers' registers (`CallConv::PreserveAll`) at width `WIDTHS[k]`:
-/// where its callers keep more vector registers live across a call of it than it takes itself, so saving in it the
-/// registers it writes costs less than its callers saving theirs. The kernel's function (the entry's) never.
+/// Whether each function keeps its callers' registers (`CallConv::PreserveAll`) at width `WIDTHS[k]`: wherever a
+/// caller keeps a vector register live across a call of it. Saved by the caller, such a value is stored where it is
+/// made and on every path after (the register allocator's spill), each round of a loop the call is in even where the
+/// call is seldom made (`label_parents`' calls of `clif_f16_get`, decision 0762); saved by the callee, only the
+/// registers it writes, only when it is called. The kernel's function (the entry's) never.
 pub fn keeps_callers(ps: &[FuncPressure], k: usize) -> Vec<bool> {
     let mut most = vec![0u32; ps.len()];
     for p in ps {
@@ -779,7 +781,7 @@ pub fn keeps_callers(ps: &[FuncPressure], k: usize) -> Vec<bool> {
             *m = (*m).max(regs[k]);
         }
     }
-    ps.iter().enumerate().map(|(f, p)| f != 0 && most[f] > p.at[k].vec + p.at[k].float).collect()
+    (0..ps.len()).map(|f| f != 0 && most[f] > 0).collect()
 }
 
 /// The width a kernel runs at on a target of `files`: the least cost a lane, the widest of equal ones (fewer

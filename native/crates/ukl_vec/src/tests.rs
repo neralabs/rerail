@@ -982,8 +982,9 @@ fn a_threadgroup_barrier_in_a_chunked_kernel_waits_for_the_other_simd_group() {
     assert!(super::fiber::prepared() > fibers, "the SIMD groups wait for each other as fibers");
 }
 
-/// A call keeps the caller's registers where the callee takes fewer than the caller keeps across it: a small function
-/// called while twelve lanes values live in its caller keeps its callers' registers (`CallConv::PreserveAll`), and the kernel runs as the interpreter does at every width.
+/// A call keeps the caller's registers where the caller keeps vector registers live across it
+/// (`pressure::keeps_callers`): a function called while twelve lanes values live in its caller keeps its callers'
+/// registers (`CallConv::PreserveAll`), and the kernel runs as the interpreter does at every width.
 #[test]
 fn a_small_callee_keeps_its_callers_registers() {
     let prelude = "static __attribute__((noinline)) uint32_t mix(uint32_t x) { return (x ^ (x >> 3)) * 2654435761u; }\n";
