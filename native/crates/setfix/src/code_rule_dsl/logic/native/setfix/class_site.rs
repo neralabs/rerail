@@ -4238,7 +4238,8 @@ mod spike_probe {
     static TOTALS: [[AtomicU64; 4]; 11] = [const { [const { AtomicU64::new(0) }; 4] }; 11];
     static CALLS: AtomicU64 = AtomicU64::new(0);
     pub(super) fn on() -> bool {
-        rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some())
+        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+        *ON
     }
     pub(super) fn add(form: &super::Form<'_>, keys: usize, found: usize, ns: u64) {
         use super::Form as F;

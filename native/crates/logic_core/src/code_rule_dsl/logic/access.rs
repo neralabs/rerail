@@ -248,13 +248,17 @@ pub const WAVE_HASH_NS: f64 = 210.0;
 /// Value bitmaps' make: 31 ns a row a column, and 330 a distinct value (one bitmap each).
 pub const BITMAP_ROW_NS: f64 = 31.0;
 pub const BITMAP_VALUE_NS: f64 = 330.0;
-/// The walk's probe of a key of one row (`InRel::probe_each_in`), by form: an order 120 to 140 ns (in place the same),
-/// a block hash index 165 to 230, a wave's order printed on its whole key 125 to 149 (printed on its lead alone, 170 to
-/// 215), a hash-led one 245 to 330, bitmaps 220 (two columns) to 450 (three).
-pub const ORDER_PROBE_NS: f64 = 130.0;
-pub const BLOCK_PROBE_NS: f64 = 200.0;
-pub const WAVE_PROBE_NS: f64 = 135.0;
-pub const WAVE_HASH_PROBE_NS: f64 = 290.0;
+/// The walk's probe of a key (`cands::candidates`), by form, from the run: the all corpus's run, each probe's time by
+/// the index it read (`RERAIL_SPIKE_INDEX`'s `O125 walk probes`, unprofiled, a Linux farm host pinned to its big
+/// cores): an order a reader made 213 to 273 ns (in place the same), a block hash index 56 to 66 (its candidates
+/// checked after, `BLOCK_FOUND_NS`), a kept chain (a producer's order) 450 to 486; the 1 M probes the planner moved
+/// from blocks to orders cost 296 ns each as orders, 50 as blocks. (The lab's, 1.1 M rows probed at random, an order
+/// 120 to 140, a block 165 to 230, a producer's order 125 to 149, missed the run's: its relations' rows, a probe's
+/// own cost.) A hash-led order's, in proportion to the lab's; bitmaps' from the lab: 220 (two columns) to 450 (three).
+pub const ORDER_PROBE_NS: f64 = 270.0;
+pub const BLOCK_PROBE_NS: f64 = 60.0;
+pub const WAVE_PROBE_NS: f64 = 470.0;
+pub const WAVE_HASH_PROBE_NS: f64 = WAVE_PROBE_NS * 290.0 / 135.0;
 pub const BITMAP_PROBE_NS: f64 = 80.0;
 pub const BITMAP_COL_PROBE_NS: f64 = 120.0;
 /// The walk's row found, read and checked, past a probe's first, by form (a key of 27,500 rows): an order's 10 to 18
@@ -375,25 +379,29 @@ mod tests {
         Read { rows: 1e6, cols, probes, found: probes, tests: 0.0, class: 0.0, distinct: 1e6, lies: false, produced: true }
     }
 
+    /// Rows lying in the key's order are read in place, nothing made, while their probes (270 ns each) cost less
+    /// than a block hash index made (79 ns a row on two columns) and probed (60): to about 0.38 probes a row.
     #[test]
-    fn a_reader_of_the_order_its_rows_lie_in_reads_them_in_place() {
-        for probes in [1e2, 1e6, 1e8] {
+    fn a_reader_of_the_order_its_rows_lie_in_reads_them_in_place_while_its_probes_are_few() {
+        for probes in [1e2, 1e5] {
             assert_eq!(cheapest(&Read { lies: true, ..read(probes, 2) }).0, Form::InPlace, "{probes} probes: nothing made, an order's probe");
         }
+        assert_eq!(cheapest(&Read { lies: true, ..read(1e7, 2) }).0, Form::Block, "10 M probes: a block hash index made pays");
     }
 
     /// At the run's prices an order made from the frozen rows ahead of the walk costs less, made and probed, than one
-    /// its producer writes each wave (125 ns a row on the all corpus against 33 to 42), led by the key's columns or
-    /// by its hash: the producer's orders stay options, chosen where the prices make them cheapest.
+    /// its producer writes each wave (125 ns a row on the all corpus against 33 to 42, and a probe of it 470 against
+    /// 270), led by the key's columns or by its hash: the producer's orders stay options, chosen where the prices make
+    /// them cheapest. A read of few probes is an order's.
     #[test]
     fn an_order_made_ahead_costs_less_than_one_its_producer_writes_each_wave() {
         for cols in 1..=4 {
             for probes in [1e2, 1e5, 1.2e6, 1e7] {
                 let r = read(probes, cols);
-                assert_eq!(cheapest(&r).0, Form::Order, "{probes} probes of {cols} columns");
                 assert!(form_ns(Form::WaveOrder, &r).unwrap() > form_ns(Form::Order, &r).unwrap());
                 assert!(form_ns(Form::WaveHashOrder, &r).unwrap() > form_ns(Form::WaveOrder, &r).unwrap());
             }
+            assert_eq!(cheapest(&read(1e4, cols)).0, Form::Order, "10,000 probes of {cols} columns");
         }
     }
 
@@ -411,13 +419,13 @@ mod tests {
     /// A class reads a block hash index's groups for less than an order's runs (45 ns a key against 215), and an order
     /// makes for less (42 ns a row on two columns, against 79): a class's read probing more keys than its rows is a
     /// block hash index's, one probing fewer an order's; its whole-key tests, as many as its rows, are a block hash
-    /// index's, as an order's would need a sorted hash besides. The walk's read probing more is an order's.
+    /// index's, as an order's would need a sorted hash besides. The walk's read probing more is a block hash index's too.
     #[test]
     fn a_classs_read_probing_more_than_its_rows_is_a_block_hash_index() {
         for cols in 2..=4 {
             assert_eq!(cheapest(&Read { class: 1.0, ..read(1e7, cols) }).0, Form::Block, "a class's 10 M probes of {cols} columns");
             assert_eq!(cheapest(&Read { class: 1.0, ..read(1e5, cols) }).0, Form::Order, "a class's 0.1 M probes of {cols} columns");
-            assert_eq!(cheapest(&read(1e7, cols)).0, Form::Order, "the walk's 10 M probes of {cols} columns");
+            assert_eq!(cheapest(&read(1e7, cols)).0, Form::Block, "the walk's 10 M probes of {cols} columns");
             for probes in [1e6, 1.2e6, 1e7] {
                 let r = Read { class: 1.0, tests: probes, ..read(probes, cols) };
                 assert_eq!(cheapest(&r).0, Form::Block, "a class's {probes} tests of {cols} columns");
@@ -425,10 +433,14 @@ mod tests {
         }
     }
 
+    /// The walk probes a block hash index for less than an order (60 ns against 270) and an order makes for less
+    /// (42 ns a row on two columns, against 79): a read probing few of its rows has an order made, one probing many a
+    /// block hash index (the two even at about 0.18 probes a row on two columns, 0.08 on one).
     #[test]
-    fn a_reader_probing_more_than_its_rows_has_an_order_made_for_it() {
-        assert_eq!(cheapest(&read(4e6, 2)).0, Form::Order, "an order's probe is the cheapest, its make paid back");
-        assert_eq!(cheapest(&read(1e3, 1)).0, Form::Order, "one key column: an order makes and probes for less than a block hash index");
+    fn a_reader_probing_few_of_its_rows_has_an_order_made_and_many_a_block_hash_index() {
+        assert_eq!(cheapest(&read(1e4, 2)).0, Form::Order, "0.01 probes a row: an order's make is the cheaper");
+        assert_eq!(cheapest(&read(4e6, 2)).0, Form::Block, "4 probes a row: a block hash index's probe is the cheaper");
+        assert_eq!(cheapest(&read(1e3, 1)).0, Form::Order, "one key column, few probes: an order");
     }
 
     /// A relation no producer writes has no producer's order; a one-column key of few values, each probe finding a

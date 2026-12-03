@@ -346,9 +346,10 @@ fn a_test_by_two_columns_reads_the_filter_built_ahead() {
 
 /// The design "The Order Planner", P4: reads of `p` by its columns 1 and 2, and by 2 and 0, neither led by its first
 /// order (0, 1, 2). The run's first chunk has no record of them: its reader's open makes today's shape, a block hash
-/// index. Their reads recorded (`serving::note`), the next chunk plans each by its price: at the run's prices an order
-/// made from the frozen rows ahead of the walk (`Form::Order`) for both, the producer writing none
-/// (`serving::written`). An order the producer does write (`Rel::want_order`, as `written` asks where a producer's
+/// index. Their reads recorded (`serving::note`), the next chunk plans each by its price, the producer writing none
+/// (`serving::written`): at the run's prices the read probing few of its rows (1%) has an order made from the frozen
+/// rows ahead of the walk (`Form::Order`), the one probing ten a row keeps a block hash index (today's shape, its
+/// probe the cheaper). An order the producer does write (`Rel::want_order`, as `written` asks where a producer's
 /// form is cheapest) is kept with its rows, led by the key's columns, and readers in two strata read it
 /// (`Csr::chain`), every row of a key found.
 #[test]
@@ -374,15 +375,16 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
     let first = produced(None);
     let ix = first.index(&[1, 2]);
     assert!(ix.chain.is_none() && ix.block.is_some(), "the first chunk's reader: a block hash index, as before the planner");
-    super::serving::note("p", 3, &[2, 1], n as u64, n as u64, false, false, n as u64);
+    super::serving::note("p", 3, &[2, 1], n as u64 / 100, n as u64 / 100, false, false, n as u64);
     super::serving::note("p", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
-    // The next chunk: each read an order made ahead of its walk; the producer writes none.
+    // The next chunk: the few probes' read an order made ahead of its walk, the many's a block hash index; the
+    // producer writes none.
     let next = produced(None);
     assert_eq!(next.chains.len(), 1, "its first order alone");
-    for key in [[1usize, 2], [2, 0]] {
-        let ix = next.index(&key);
-        assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by {key:?}: an order made ahead of its walk");
-    }
+    let ix = next.index(&[1, 2]);
+    assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by [1, 2]: an order made ahead of its walk");
+    let ix = next.index(&[2, 0]);
+    assert!(ix.chain.is_none() && ix.block.is_some(), "the read by [2, 0]: a block hash index");
     // A producer's order: kept with its rows, read by two strata, making none.
     let written = produced(Some(&[2, 1]));
     for _stratum in 0..2 {
