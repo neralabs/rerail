@@ -13848,11 +13848,13 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         if exits.is_empty() {
             continue;
         }
-        let Some(cone) = g.cone_of(&exits).filter(|c| c.key == e.key()) else {
+        // No live cone: its exits are read by nothing that runs, so nothing is made either way.
+        let Some(cone) = g.cone_of(&exits) else { continue };
+        if cone.key != e.key() {
             crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || e.name().to_owned());
             // Where RERAIL_CONES_REPORT names a file, the cone as the program has it: its key (to pin an executor's),
             // its relations and inputs, and its rules.
-            if let (Ok(to), Some(cone)) = (crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT"), g.cone_of(&exits)) {
+            if let Ok(to) = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT") {
                 let names = |rs: &[RelId]| rs.iter().map(|r| g.name(*r)).collect::<Vec<_>>().join(" ");
                 let key: String = cone.key.iter().map(|b| format!("{b:02x}")).collect();
                 let mut text = format!("# executor {}: the program's cone has key {key}\nrelations: {}\nexits: {}\ninputs: {}\nbases: {}\n", e.name(), names(&cone.relations), names(&cone.exits), names(&cone.inputs), names(&cone.bases));
@@ -13864,7 +13866,7 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
                 std::fs::OpenOptions::new().create(true).append(true).open(&to).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{to}: {e}")))?;
             }
             continue;
-        };
+        }
         let reads = exec::all_reads(e).map_err(Error::Plan)?;
         if let Some(r) = reads.iter().find(|r| !v.declares(r)) {
             return Err(Error::Plan(format!("cone executor {}: it reads {r}, which the program does not declare", e.name())));
