@@ -276,8 +276,8 @@ feature/                  a linked worktree of the repository
 - **Git.** A committed `.rerail/rules/` runs in every checkout of that branch with Rerail started, and its messages reach
   the coding agent there.
 
-`/rerail-create` writes a rule here when you ask for this worktree only, or pick it under **Change something** in the
-read-back.
+`/rerail-create` writes a rule here when you ask for it in the repo, or for this worktree only, or pick In the repo under
+**Change something** in the read-back. Otherwise it keeps the rule on this computer.
 
 </details>
 
@@ -302,9 +302,10 @@ This worktree's own rules, in /src/acme-web-feature/.rerail/rules (pack worktree
 
 The `Not running` line shows only while Rerail is off in the worktree or the repo is not set up.
 
-In the dashboard for the worktree (`rerail manage`), these rules are the pack **This worktree**. Turning the pack or a
-rule on or off there changes this worktree only. Its Overview lists each left-out file and why, until it is fixed or
-removed.
+In the dashboard for the worktree (`rerail manage`), these rules are in **Custom rules**, and a rule's details say where
+it lives: In the repo, in `.rerail/rules`. The rules kept on this computer are listed beside them, tagged On this
+computer. Turning one of the folder's rules on or off there changes this worktree only. Its Overview lists each
+left-out file and why, until it is fixed or removed.
 
 </details>
 
