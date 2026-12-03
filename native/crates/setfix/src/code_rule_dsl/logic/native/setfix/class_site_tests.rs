@@ -941,3 +941,45 @@ fn a_first_scan_ranged_over_rows_laid_in_its_columns_order_reads_only_the_range(
     assert!(chains[0].is_some(), "the ranged rule run by its class");
     assert_eq!(counts[0][0].1 as usize, walked.len(), "the first scan read only the range's rows: {counts:?}");
 }
+
+/// A closure whose probe of an input finds many rows a key (47 a node, as a tree's reach over its edges finds a
+/// parent's children): its class's rows and counts are the walk's, the check holding each call to the walk.
+#[test]
+fn a_closures_probe_of_many_rows_a_key_makes_the_walks_rows() {
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            let edges: Vec<String> = (0..3_000i64).flat_map(|i| (0..47i64).map(move |d| format!("({i}, {})", (i * 13 + d * 61 + d * d) % 3_000))).collect();
+            db.execute_batch(&format!("CREATE TABLE wide(c0, c1); INSERT INTO wide VALUES {}; CREATE TABLE reach(c0); CREATE TABLE seen(c0);", edges.join(", "))).unwrap();
+            let wide = format!("t:b:{}:{}:ii", hex("wide"), hex("c0, c1"));
+            let spec = [
+                "name many".to_owned(),
+                format!("rel reach i from {}", hex("SELECT 7 AS c0 UNION SELECT 9 UNION SELECT 2000")),
+                "rel seen i empty".to_owned(),
+                // Not a closure (decision 0098: a component of one relation): `seen` beside it.
+                format!("join 0 0 {}", hex(&format!("pos d0 v0\npos {wide} v0 v1\nhead v1"))),
+                format!("join 1 0 {}", hex(&format!("pos d0 v0\npos {wide} v0 v1\nlt v1 i:100\nhead v1"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "many", 0).unwrap();
+            let chains = class_chains(&db, "many").unwrap();
+            let counts = step_counts(&db, "many").unwrap();
+            close(&db, "many").unwrap();
+            let mut out: Vec<i64> = db.prepare("SELECT c0 FROM reach").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, chains, counts)
+        })
+    };
+    let (walked, _, walk_counts) = run_as(class_site::Mode::Off);
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("dump");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (by_class, chains, counts) = super::walked::with_dump(&dir, || run_as(class_site::Mode::On));
+    let dumped: Vec<String> = std::fs::read_dir(&dir).map(|d| d.flat_map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap().lines().map(|l| l.chars().take(600).collect()).collect::<Vec<_>>()).collect()).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("{chains:?} {counts:?} {walk_counts:?} {} rows", walked.len());
+    assert!(chains[0].is_some(), "the closure run by its class: {dumped:?}");
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert_eq!(counts, walk_counts, "the class's counts are the walk's");
+    run_as(class_site::Mode::Check);
+}

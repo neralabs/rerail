@@ -1465,6 +1465,8 @@ pub(super) struct Made {
     pub uncut: bool,
     /// Whether its chain had no signature (`Unfit`): it ran nothing, the walk's to run.
     pub unfit: bool,
+    /// A check's (`Mode::Check`): its signature and the layouts its atoms read, as a difference from the walk names them.
+    pub diag: String,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
@@ -1551,7 +1553,7 @@ fn unfit(j: &JoinRule, store: &Store, why: &str) -> Result<Made> {
     if crate::code_rule_dsl::prof::on() {
         crate::code_rule_dsl::prof::count_named_args(format_args!("{}{why} :: {}", rerail_join_classes::class::UNFIT, super::spec_line(j, store)), 1);
     }
-    Ok(Made { n: 0, counts: Vec::new(), work: 0, aside: None, ends: Vec::new(), spent: None, repeats: 0, over: false, uncut: false, unfit: true })
+    Ok(Made { n: 0, counts: Vec::new(), work: 0, aside: None, ends: Vec::new(), spent: None, repeats: 0, over: false, uncut: false, unfit: true, diag: String::new() })
 }
 
 /// Whether a row program reads a document (`Read::doc`): a based cell's document is its chunk's cells', which no
@@ -1607,7 +1609,12 @@ fn key_led<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
         (Src::In(r, x), None) => {
             let (rel, ix) = j.src_in(r, x);
             let index = ix.runs(rel).ok_or("an input's probe by no order: no form")?;
-            (index, index.key_led_run(None).ok_or("an order of several runs, or hash-led: no Runs or HashLed form")?)
+            let run = index.key_led_run(None).ok_or("an order of several runs, or hash-led: no Runs or HashLed form")?;
+            // The order's run holds every row of the input, as `cands::candidates`' read of it does.
+            if run.ids.len() != rel.len() {
+                return Err("an input's order holding other rows than the input's: no form");
+            }
+            (index, run)
         }
         _ => unreachable!("a component's source has its relation"),
     };
@@ -2615,12 +2622,36 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         REPEATS.fetch_add(repeats, std::sync::atomic::Ordering::Relaxed);
         REPEATED.with(|r| r.set(r.get() + repeats));
     }
+    let diag = if aside { layouts(j, store, &sig.to_string()) } else { String::new() };
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: outs, work, aside: st.aside.take(), ends: if one_each { ends } else { vec![st.aside_len()] }, spent, repeats, over, uncut, unfit: false }),
+        None => Ok(Made { n: st.n, counts: outs, work, aside: st.aside.take(), ends: if one_each { ends } else { vec![st.aside_len()] }, spent, repeats, over, uncut, unfit: false, diag }),
     }
 }
 
+
+/// A check's account of a class run (`Made::diag`): its signature `sig`, and each atom's layout as it read it: a
+/// delta's rows and its relation's parts, an input's parts and the orders and value index its probe could read.
+fn layouts(j: &JoinRule, store: &Store, sig: &str) -> String {
+    let mut out = format!("signature {sig}");
+    for (i, s) in j.steps.iter().enumerate() {
+        let Step::Atom { src, .. } = s else { continue };
+        match src {
+            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => {
+                let rel = &store.rels[*r];
+                let parts: Vec<u32> = rel.data.segs().map(|(first, _, _)| first).collect();
+                out += &format!("; step {i}: {} lo {} hi {} n {} wave {} indexed {} parts {parts:?}", rel.table, rel.lo, rel.hi, rel.n, rel.wave, rel.indexed);
+            }
+            Src::In(r, x) => {
+                let (rel, ix) = j.src_in(r, x);
+                let parts: Vec<u32> = rel.rows.segs().map(|(first, _, _)| first).collect();
+                let runs = ix.runs(rel).map(|o| o.key_led_run(None).map(|r| r.ids.len()));
+                out += &format!("; step {i}: input of {} rows, parts {parts:?}, key {:?}, by value kind {} index {}, runs {runs:?}", rel.len(), ix.cols, ix.by_value_kind(), ix.by_value_index(rel).is_some());
+            }
+        }
+    }
+    out
+}
 
 /// The walk's counts (`arrive_at`) of a class's run so far, a step's rows in and out: its first step entered once
 /// (`runs`), each step's rows out the next one's in, and the last step's the head's. A part over several steps counts
@@ -2861,7 +2892,7 @@ impl Check {
             if self.each.is_some() { "for each value" } else { "once" },
             first_rows(j),
             row_diff(rows, &self.walked, w, &|v| j.document(v)),
-            super::rule_detail(j)
+            format!("{}\n{}", class.diag, super::rule_detail(j))
         );
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
