@@ -258,8 +258,8 @@ declare module "*/ui/settings-writes.js" {
   export function packSwitchWrites(packId: string, enabled: boolean): SettingPut[];
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
-    setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
-    setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
+    setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<boolean>;
+    setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<boolean>;
   };
 }
 

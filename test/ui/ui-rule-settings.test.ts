@@ -114,7 +114,8 @@ describe("the page's rule setting writes", () => {
     await vi.waitFor(() => expect(writes()).toHaveLength(2));
     expect(writes()[1]!.body).toMatchObject({ folder: "web", owner: "checkout", targets: [{ kind: "rule", id: "eslint:no-var" }], on: false });
     writes()[1]!.answer(200, {});
-    await saving;
+    // It says it saved, so a write that must follow it (Custom rules' All switch) can go.
+    expect(await saving).toBe(true);
 
     expect(toast).toHaveBeenCalledWith("Off.");
   });
@@ -123,7 +124,7 @@ describe("the page's rule setting writes", () => {
     const saving = page().setEnabled(["eslint:no-var"], false, "Off.");
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     writes()[0]!.answer(503, { error: "daemon restarting" });
-    await saving;
+    expect(await saving).toBe(false);
 
     expect(stored("eslint:no-var").enabled).toBe(true);
     expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Couldn’t save\. PUT \/api\/repository\/settings answered 503/u));

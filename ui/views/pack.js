@@ -127,7 +127,7 @@ export function render(root) {
 }
 
 /** The whole-pack switch: a mixed or all-off page turns every rule on, an all-on page turns them all off. */
-function togglePage() {
+async function togglePage() {
   const all = pageAll();
   if (all === null || all.length === 0) return;
   const turnOn = switchTurnsOn(packSwitch(all).state), pack = pagePack();
@@ -138,10 +138,11 @@ function togglePage() {
   // A pack's rules follow one setting for the pack.
   if (pack) { writes.setPackEnabled(pack.id, turnOn, label, failure); return; }
   // Custom rules holds two kinds. The checkout's own rules follow one setting too, which belongs to this worktree; the
-  // rules kept on this computer have no pack, so each gets its own. The two writes go in order and say the same.
+  // rules kept on this computer have no pack, so each gets its own, written for the repository. The second write
+  // waits for the first and is sent only if it saved, so a failure's toast is never followed by one that says all.
   const own = all.filter(isRepoRule), kept = all.filter(r => !isRepoRule(r));
-  if (own.length > 0) writes.setPackEnabled(own[0].source.id, turnOn, label, failure);
-  if (kept.length > 0) writes.setEnabled(kept.map(r => r.rule.id), turnOn, label, failure);
+  const saved = own.length === 0 || await writes.setPackEnabled(own[0].source.id, turnOn, label, failure);
+  if (saved && kept.length > 0) await writes.setEnabled(kept.map(r => r.rule.id), turnOn, label, failure);
 }
 
 export const actions = {

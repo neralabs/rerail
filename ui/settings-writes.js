@@ -99,10 +99,10 @@ export function settingWrites({ toast, invalidate, owner }) {
    * The repository, owner and rows are fixed when the action starts: switching repository mid-save writes nothing there.
    * `label` is the toast once saved, the daemon's words once a change was made but not confirmed on the disk
    * (`sendAll`); `failed` begins the toast when a write fails, before the error. `packId` is the one pack the change is
-   * to, which decides its owner.
+   * to, which decides its owner. Resolves to whether every write was saved on this page's repository.
    */
   async function save(puts, rules, show, label, failed = SAVE_FAILED, packId = undefined) {
-    if (puts.length === 0) return;
+    if (puts.length === 0) return true;
     const scope = captureScope();
     const by = owner(packId);
     const before = new Map(rules.map(r => [r, { ...r }]));
@@ -122,7 +122,7 @@ export function settingWrites({ toast, invalidate, owner }) {
     }
     const { failure, saved } = outcome;
     // Another repository's page now: these rows and the outcome are not its.
-    if (!inScope(scope)) return;
+    if (!inScope(scope)) return false;
     if (failure === null) {
       toast(label);
     } else {
@@ -133,6 +133,7 @@ export function settingWrites({ toast, invalidate, owner }) {
     }
     invalidate();
     refreshNow();
+    return failure === null;
   }
 
   /** Switch rules on or off, at every folder each is added at. */
