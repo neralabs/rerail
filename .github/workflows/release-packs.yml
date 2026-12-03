@@ -336,11 +336,20 @@ jobs:
           PACK: ${{ matrix.pack }}
         run: node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "$PACK"
 
+      - name: Upload the pack tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ matrix.pack }}
+          path: ${{ runner.temp }}/rule-packs
+          if-no-files-found: error
+          overwrite: true
+
       # The tarball, loaded by each published core its core range admits with the loader `rerail packs update` runs
       # (packedPackRefusals in core.mjs): the Release pull request raised the range for the commit it was opened on, and
       # this can be a later one whose rules such a core refuses. A floor not on npm yet passes only on the commit that
       # releases that core. Only a release runs it, a push or the Release pull request's dry run: another pull request
-      # holds packs whose range the next Release pull request has yet to raise.
+      # holds packs whose range the next Release pull request has yet to raise. After the upload, so the tarball the tag
+      # and publish jobs read is fixed before any released core's code runs here; a failure still stops them.
       - name: Load ${{ matrix.pack }} with each published core its range admits
         if: github.event_name == 'push' || github.head_ref == 'changeset-release/main'
         env:
@@ -354,14 +363,6 @@ jobs:
             for (const failure of failures) console.log(`::error::${failure}`);
             if (failures.length > 0) process.exit(1);
           ' "$RUNNER_TEMP/rule-packs"
-
-      - name: Upload the pack tarball
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: packed-${{ matrix.pack }}
-          path: ${{ runner.temp }}/rule-packs
-          if-no-files-found: error
-          overwrite: true
 
   # Once every validate job has passed, gathers the tarballs of the packs the plan named into the one artifact the tag
   # and publish jobs read (collectTarballs in packs.mjs), failing unless each is there. It reads only those packs'
