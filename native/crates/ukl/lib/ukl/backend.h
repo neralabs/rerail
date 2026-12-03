@@ -465,7 +465,7 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 #define UKL_INLINE static inline
 #define UKL_FUNC static
 // A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
-// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`), not the lanes' instance.
+// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`; decision 0739), not the lanes' instance.
 #ifndef UKL_COLD
 #define UKL_COLD static __attribute__((noinline, cold))
 #endif
@@ -961,4 +961,10 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 // `UKL_OPENCL_NV_APART` (above) on every backend but NVIDIA's OpenCL: inlined.
 #ifndef UKL_OPENCL_NV_APART
 #define UKL_OPENCL_NV_APART UKL_INLINE
+#endif
+
+// A loop of a constant count unrolled whole (its arrays indexed by constants: registers, not a stack): clang's and
+// nvcc's take the pragma; a compiler that does not know it ignores it (C99 6.10.6), the loop as written.
+#ifndef UKL_UNROLL
+#define UKL_UNROLL _Pragma("unroll")
 #endif

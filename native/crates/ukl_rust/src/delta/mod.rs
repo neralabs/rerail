@@ -26,8 +26,35 @@ mod shared_17;
 mod shared_18;
 mod shared_19;
 mod shared_20;
+mod shared_21;
+mod shared_22;
+mod shared_23;
+mod shared_24;
+mod shared_25;
+mod shared_26;
+mod shared_27;
+mod shared_28;
+mod shared_29;
+mod shared_30;
+mod shared_31;
+mod shared_32;
+mod shared_33;
+mod shared_34;
+mod shared_35;
+mod shared_36;
+mod shared_37;
+mod shared_38;
+mod shared_39;
+mod shared_40;
+mod shared_41;
+mod shared_42;
+mod shared_43;
+mod shared_44;
+mod shared_45;
+mod shared_46;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
+mod cache_delta_guard;
 mod cache_cache_open_open_items;
 mod cache_cache_open_open;
 mod cache_cache_commit_commit_items;
@@ -45,18 +72,33 @@ mod cache_order_seal_items;
 mod cache_order_seal;
 mod drop_delta_batch_in;
 mod drop_delta_batch_out;
+mod drop_delta_guard;
 mod drop_drop_parts_drop_items;
 mod drop_drop_parts_drop;
+mod drop_drop_parts_header_items;
+mod drop_drop_parts_header;
 mod semi_delta_batch_in;
 mod semi_delta_batch_out;
+mod semi_delta_guard;
 mod semi_semi_change_semi_items;
 mod semi_semi_change_semi;
 mod semi_change_rows_change_items;
 mod semi_change_rows_change;
 mod semi_replace_rows_replace_items;
 mod semi_replace_rows_replace;
+mod semi_anti_rows_anti_items;
+mod semi_anti_rows_anti;
+mod semi_semi_change_header_items;
+mod semi_semi_change_header;
+mod semi_change_rows_header_items;
+mod semi_change_rows_header;
+mod semi_replace_rows_header_items;
+mod semi_replace_rows_header;
+mod semi_anti_rows_header_items;
+mod semi_anti_rows_header;
 mod k0_delta_batch_in;
 mod k0_delta_batch_out;
+mod k0_delta_guard;
 mod k0_docs_of_docs_of_items;
 mod k0_docs_of_docs_of;
 mod k0_room_of_room_of_items;
@@ -75,14 +117,18 @@ mod k0_k0_pass_place_items;
 mod k0_k0_pass_place;
 mod k0_k0_pass_keep_items;
 mod k0_k0_pass_keep;
+mod k0_k0_pass_header_items;
+mod k0_k0_pass_header;
 mod intern_delta_batch_in;
 mod intern_delta_batch_out;
+mod intern_delta_guard;
 mod intern_intern_hash_items;
 mod intern_intern_hash;
 mod intern_intern_scan_items;
 mod intern_intern_scan;
 mod trace_delta_batch_in;
 mod trace_delta_batch_out;
+mod trace_delta_guard;
 mod trace_consolidate_sort_items;
 mod trace_consolidate_sort;
 mod trace_consolidate_passes_items;
@@ -109,6 +155,18 @@ mod trace_consolidate_xpasses;
 mod trace_consolidate_xpasses_again;
 mod trace_consolidate_places_items;
 mod trace_consolidate_places;
+mod trace_consolidate_enc_items;
+mod trace_consolidate_enc;
+mod trace_consolidate_encsum_items;
+mod trace_consolidate_encsum;
+mod trace_consolidate_encruns_items;
+mod trace_consolidate_encruns;
+mod trace_consolidate_enckeys_items;
+mod trace_consolidate_enckeys;
+mod trace_consolidate_encplan_items;
+mod trace_consolidate_encplan;
+mod trace_consolidate_encwords_items;
+mod trace_consolidate_encwords;
 mod trace_consolidate_stats_items;
 mod trace_consolidate_stats;
 mod trace_consolidate_ranges_items;
@@ -143,6 +201,18 @@ mod trace_merge_xpasses;
 mod trace_merge_xpasses_again;
 mod trace_merge_places_items;
 mod trace_merge_places;
+mod trace_merge_enc_items;
+mod trace_merge_enc;
+mod trace_merge_encsum_items;
+mod trace_merge_encsum;
+mod trace_merge_encruns_items;
+mod trace_merge_encruns;
+mod trace_merge_enckeys_items;
+mod trace_merge_enckeys;
+mod trace_merge_encplan_items;
+mod trace_merge_encplan;
+mod trace_merge_encwords_items;
+mod trace_merge_encwords;
 mod trace_merge_stats_items;
 mod trace_merge_stats;
 mod trace_merge_ranges_items;
@@ -151,33 +221,134 @@ mod trace_merge_sketch_items;
 mod trace_merge_sketch;
 mod trace_merge_seal_items;
 mod trace_merge_seal;
+mod trace_consolidate_header_items;
+mod trace_consolidate_header;
+mod trace_merge_header_items;
+mod trace_merge_header;
+mod house_delta_batch_in;
+mod house_delta_batch_out;
+mod house_delta_guard;
+mod house_house_hash_items;
+mod house_house_hash;
+mod house_house_probe_items;
+mod house_house_probe;
+mod house_house_header_items;
+mod house_house_header;
+mod chains_delta_batch_in;
+mod chains_delta_batch_out;
+mod chains_delta_guard;
+mod chains_chains_names_items;
+mod chains_chains_names;
+mod chains_chains_count_items;
+mod chains_chains_count;
+mod chains_chains_scan_items;
+mod chains_chains_scan;
+mod chains_chains_place_items;
+mod chains_chains_place;
+mod chains_chains_finish_items;
+mod chains_chains_finish;
+mod wave_delta_batch_in;
+mod wave_delta_batch_out;
+mod wave_delta_guard;
+mod wave_wave_seed_open_items;
+mod wave_wave_seed_open;
+mod wave_wave_seed_seed_items;
+mod wave_wave_seed_seed;
+mod wave_wave_source_count_items;
+mod wave_wave_source_count;
+mod wave_wave_source_scan_items;
+mod wave_wave_source_scan;
+mod wave_wave_source_write_items;
+mod wave_wave_source_write;
+mod wave_wave_join_count_items;
+mod wave_wave_join_count;
+mod wave_wave_join_scan_items;
+mod wave_wave_join_scan;
+mod wave_wave_join_write_items;
+mod wave_wave_join_write;
+mod wave_wave_semi_count_items;
+mod wave_wave_semi_count;
+mod wave_wave_semi_scan_items;
+mod wave_wave_semi_scan;
+mod wave_wave_semi_write_items;
+mod wave_wave_semi_write;
+mod wave_wave_filter_count_items;
+mod wave_wave_filter_count;
+mod wave_wave_filter_scan_items;
+mod wave_wave_filter_scan;
+mod wave_wave_filter_write_items;
+mod wave_wave_filter_write;
+mod wave_wave_head_count_items;
+mod wave_wave_head_count;
+mod wave_wave_head_size_items;
+mod wave_wave_head_size;
+mod wave_wave_head_claim_items;
+mod wave_wave_head_claim;
+mod wave_wave_head_settle_items;
+mod wave_wave_head_settle;
+mod wave_wave_head_scan_items;
+mod wave_wave_head_scan;
+mod wave_wave_head_write_items;
+mod wave_wave_head_write;
+mod wave_wave_retract_scan_items;
+mod wave_wave_retract_scan;
+mod wave_wave_retract_write_items;
+mod wave_wave_retract_write;
+mod wave_wave_gate_lowest_items;
+mod wave_wave_gate_lowest;
+mod wave_wave_gate_gate_items;
+mod wave_wave_gate_gate;
+mod wave_wave_gate_pick_items;
+mod wave_wave_gate_pick;
+mod wave_wave_head_header_items;
+mod wave_wave_head_header;
+mod wave_wave_retract_header_items;
+mod wave_wave_retract_header;
+mod program_delta_batch_in;
+mod program_delta_batch_out;
+mod program_delta_guard;
+mod program_uglycl_gate_run_items;
+mod program_uglycl_gate_run;
+mod refs_delta_batch_in;
+mod refs_delta_batch_out;
+mod refs_delta_guard;
+mod refs_refs_header_items;
+mod refs_refs_header;
 mod square_delta_batch_in;
 mod square_delta_batch_out;
+mod square_delta_guard;
 mod square_square_map_items;
 mod square_square_map;
 mod cube_delta_batch_in;
 mod cube_delta_batch_out;
+mod cube_delta_guard;
 mod cube_square_map_items;
 mod cube_square_map;
 
 /// Each program's digest (`crate::digest` of its text, no defines).
-pub const PROGRAMS: [u64; 8] = [
-    0xe8808b1f326ffde3, // cache
-    0x980a60352a194a02, // drop
-    0x078d5435b6c044b0, // semi
-    0xd3a8d1496ec06007, // k0
-    0xfae09377f7a97ed5, // intern
-    0x767f4eaa00e227f9, // trace
-    0x35d864512ca9fdfb, // square
-    0xd0112fbb505a5b87, // cube
+pub const PROGRAMS: [u64; 13] = [
+    0xf56d27e0e4b195d8, // cache
+    0xd88725b21a7c4d59, // drop
+    0x337cc202451bf4d1, // semi
+    0x835f8a63f4fe4a2b, // k0
+    0x0c8a7203cc19f633, // intern
+    0xac16bcf0a240f053, // trace
+    0xe87a924e06dd8538, // house
+    0x082bab006d16bba6, // chains
+    0x7c663c163871d158, // wave
+    0xb1cbff3e501b83a9, // program
+    0xf571cbb5e98e5818, // refs
+    0x41ada0576a363994, // square
+    0x3b558987297069a0, // cube
 ];
 
 /// The kernels of the program of digest `d`, each its name and Rust; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
     match d {
-        0xe8808b1f326ffde3 => vec![
+        0xf56d27e0e4b195d8 => vec![
             ("delta_batch_in", cache_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", cache_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", cache_delta_guard::delta_guard_w8 as Kernel),
             ("cache_open_open_items", cache_cache_open_open_items::cache_open_open_items_w8 as Kernel),
             ("cache_open_open", cache_cache_open_open::cache_open_open_w8 as Kernel),
             ("cache_commit_commit_items", cache_cache_commit_commit_items::cache_commit_commit_items_w8 as Kernel),
@@ -194,25 +365,40 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("order_seal_items", cache_order_seal_items::order_seal_items_w8 as Kernel),
             ("order_seal", cache_order_seal::order_seal_w8 as Kernel),
         ],
-        0x980a60352a194a02 => vec![
+        0xd88725b21a7c4d59 => vec![
             ("delta_batch_in", drop_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", drop_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", drop_delta_guard::delta_guard_w8 as Kernel),
             ("drop_parts_drop_items", drop_drop_parts_drop_items::drop_parts_drop_items_w8 as Kernel),
             ("drop_parts_drop", drop_drop_parts_drop::drop_parts_drop_w8 as Kernel),
+            ("drop_parts_header_items", drop_drop_parts_header_items::drop_parts_header_items_w8 as Kernel),
+            ("drop_parts_header", drop_drop_parts_header::drop_parts_header_w8 as Kernel),
         ],
-        0x078d5435b6c044b0 => vec![
+        0x337cc202451bf4d1 => vec![
             ("delta_batch_in", semi_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", semi_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", semi_delta_guard::delta_guard_w8 as Kernel),
             ("semi_change_semi_items", semi_semi_change_semi_items::semi_change_semi_items_w8 as Kernel),
             ("semi_change_semi", semi_semi_change_semi::semi_change_semi_w8 as Kernel),
             ("change_rows_change_items", semi_change_rows_change_items::change_rows_change_items_w8 as Kernel),
             ("change_rows_change", semi_change_rows_change::change_rows_change_w8 as Kernel),
             ("replace_rows_replace_items", semi_replace_rows_replace_items::replace_rows_replace_items_w8 as Kernel),
             ("replace_rows_replace", semi_replace_rows_replace::replace_rows_replace_w8 as Kernel),
+            ("anti_rows_anti_items", semi_anti_rows_anti_items::anti_rows_anti_items_w8 as Kernel),
+            ("anti_rows_anti", semi_anti_rows_anti::anti_rows_anti_w8 as Kernel),
+            ("semi_change_header_items", semi_semi_change_header_items::semi_change_header_items_w8 as Kernel),
+            ("semi_change_header", semi_semi_change_header::semi_change_header_w8 as Kernel),
+            ("change_rows_header_items", semi_change_rows_header_items::change_rows_header_items_w8 as Kernel),
+            ("change_rows_header", semi_change_rows_header::change_rows_header_w8 as Kernel),
+            ("replace_rows_header_items", semi_replace_rows_header_items::replace_rows_header_items_w8 as Kernel),
+            ("replace_rows_header", semi_replace_rows_header::replace_rows_header_w8 as Kernel),
+            ("anti_rows_header_items", semi_anti_rows_header_items::anti_rows_header_items_w8 as Kernel),
+            ("anti_rows_header", semi_anti_rows_header::anti_rows_header_w8 as Kernel),
         ],
-        0xd3a8d1496ec06007 => vec![
+        0x835f8a63f4fe4a2b => vec![
             ("delta_batch_in", k0_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", k0_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", k0_delta_guard::delta_guard_w8 as Kernel),
             ("docs_of_docs_of_items", k0_docs_of_docs_of_items::docs_of_docs_of_items_w8 as Kernel),
             ("docs_of_docs_of", k0_docs_of_docs_of::docs_of_docs_of_w8 as Kernel),
             ("room_of_room_of_items", k0_room_of_room_of_items::room_of_room_of_items_w8 as Kernel),
@@ -231,18 +417,22 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("k0_pass_place", k0_k0_pass_place::k0_pass_place_w8 as Kernel),
             ("k0_pass_keep_items", k0_k0_pass_keep_items::k0_pass_keep_items_w8 as Kernel),
             ("k0_pass_keep", k0_k0_pass_keep::k0_pass_keep_w8 as Kernel),
+            ("k0_pass_header_items", k0_k0_pass_header_items::k0_pass_header_items_w8 as Kernel),
+            ("k0_pass_header", k0_k0_pass_header::k0_pass_header_w8 as Kernel),
         ],
-        0xfae09377f7a97ed5 => vec![
+        0x0c8a7203cc19f633 => vec![
             ("delta_batch_in", intern_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", intern_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", intern_delta_guard::delta_guard_w8 as Kernel),
             ("intern_hash_items", intern_intern_hash_items::intern_hash_items_w8 as Kernel),
             ("intern_hash", intern_intern_hash::intern_hash_w8 as Kernel),
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0x767f4eaa00e227f9 => vec![
+        0xac16bcf0a240f053 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", trace_delta_guard::delta_guard_w8 as Kernel),
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w8 as Kernel),
             ("consolidate_sort", trace_consolidate_sort::consolidate_sort_w8 as Kernel),
             ("consolidate_passes_items", trace_consolidate_passes_items::consolidate_passes_items_w8 as Kernel),
@@ -269,6 +459,18 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("consolidate_xpasses_again", trace_consolidate_xpasses_again::consolidate_xpasses_again_w8 as Kernel),
             ("consolidate_places_items", trace_consolidate_places_items::consolidate_places_items_w8 as Kernel),
             ("consolidate_places", trace_consolidate_places::consolidate_places_w8 as Kernel),
+            ("consolidate_enc_items", trace_consolidate_enc_items::consolidate_enc_items_w8 as Kernel),
+            ("consolidate_enc", trace_consolidate_enc::consolidate_enc_w8 as Kernel),
+            ("consolidate_encsum_items", trace_consolidate_encsum_items::consolidate_encsum_items_w8 as Kernel),
+            ("consolidate_encsum", trace_consolidate_encsum::consolidate_encsum_w8 as Kernel),
+            ("consolidate_encruns_items", trace_consolidate_encruns_items::consolidate_encruns_items_w8 as Kernel),
+            ("consolidate_encruns", trace_consolidate_encruns::consolidate_encruns_w8 as Kernel),
+            ("consolidate_enckeys_items", trace_consolidate_enckeys_items::consolidate_enckeys_items_w8 as Kernel),
+            ("consolidate_enckeys", trace_consolidate_enckeys::consolidate_enckeys_w8 as Kernel),
+            ("consolidate_encplan_items", trace_consolidate_encplan_items::consolidate_encplan_items_w8 as Kernel),
+            ("consolidate_encplan", trace_consolidate_encplan::consolidate_encplan_w8 as Kernel),
+            ("consolidate_encwords_items", trace_consolidate_encwords_items::consolidate_encwords_items_w8 as Kernel),
+            ("consolidate_encwords", trace_consolidate_encwords::consolidate_encwords_w8 as Kernel),
             ("consolidate_stats_items", trace_consolidate_stats_items::consolidate_stats_items_w8 as Kernel),
             ("consolidate_stats", trace_consolidate_stats::consolidate_stats_w8 as Kernel),
             ("consolidate_ranges_items", trace_consolidate_ranges_items::consolidate_ranges_items_w8 as Kernel),
@@ -303,6 +505,18 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("merge_xpasses_again", trace_merge_xpasses_again::merge_xpasses_again_w8 as Kernel),
             ("merge_places_items", trace_merge_places_items::merge_places_items_w8 as Kernel),
             ("merge_places", trace_merge_places::merge_places_w8 as Kernel),
+            ("merge_enc_items", trace_merge_enc_items::merge_enc_items_w8 as Kernel),
+            ("merge_enc", trace_merge_enc::merge_enc_w8 as Kernel),
+            ("merge_encsum_items", trace_merge_encsum_items::merge_encsum_items_w8 as Kernel),
+            ("merge_encsum", trace_merge_encsum::merge_encsum_w8 as Kernel),
+            ("merge_encruns_items", trace_merge_encruns_items::merge_encruns_items_w8 as Kernel),
+            ("merge_encruns", trace_merge_encruns::merge_encruns_w8 as Kernel),
+            ("merge_enckeys_items", trace_merge_enckeys_items::merge_enckeys_items_w8 as Kernel),
+            ("merge_enckeys", trace_merge_enckeys::merge_enckeys_w8 as Kernel),
+            ("merge_encplan_items", trace_merge_encplan_items::merge_encplan_items_w8 as Kernel),
+            ("merge_encplan", trace_merge_encplan::merge_encplan_w8 as Kernel),
+            ("merge_encwords_items", trace_merge_encwords_items::merge_encwords_items_w8 as Kernel),
+            ("merge_encwords", trace_merge_encwords::merge_encwords_w8 as Kernel),
             ("merge_stats_items", trace_merge_stats_items::merge_stats_items_w8 as Kernel),
             ("merge_stats", trace_merge_stats::merge_stats_w8 as Kernel),
             ("merge_ranges_items", trace_merge_ranges_items::merge_ranges_items_w8 as Kernel),
@@ -311,16 +525,121 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("merge_sketch", trace_merge_sketch::merge_sketch_w8 as Kernel),
             ("merge_seal_items", trace_merge_seal_items::merge_seal_items_w8 as Kernel),
             ("merge_seal", trace_merge_seal::merge_seal_w8 as Kernel),
+            ("consolidate_header_items", trace_consolidate_header_items::consolidate_header_items_w8 as Kernel),
+            ("consolidate_header", trace_consolidate_header::consolidate_header_w8 as Kernel),
+            ("merge_header_items", trace_merge_header_items::merge_header_items_w8 as Kernel),
+            ("merge_header", trace_merge_header::merge_header_w8 as Kernel),
         ],
-        0x35d864512ca9fdfb => vec![
+        0xe87a924e06dd8538 => vec![
+            ("delta_batch_in", house_delta_batch_in::delta_batch_in_w8 as Kernel),
+            ("delta_batch_out", house_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", house_delta_guard::delta_guard_w8 as Kernel),
+            ("house_hash_items", house_house_hash_items::house_hash_items_w8 as Kernel),
+            ("house_hash", house_house_hash::house_hash_w8 as Kernel),
+            ("house_probe_items", house_house_probe_items::house_probe_items_w8 as Kernel),
+            ("house_probe", house_house_probe::house_probe_w8 as Kernel),
+            ("house_header_items", house_house_header_items::house_header_items_w8 as Kernel),
+            ("house_header", house_house_header::house_header_w8 as Kernel),
+        ],
+        0x082bab006d16bba6 => vec![
+            ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w8 as Kernel),
+            ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", chains_delta_guard::delta_guard_w8 as Kernel),
+            ("chains_names_items", chains_chains_names_items::chains_names_items_w8 as Kernel),
+            ("chains_names", chains_chains_names::chains_names_w8 as Kernel),
+            ("chains_count_items", chains_chains_count_items::chains_count_items_w8 as Kernel),
+            ("chains_count", chains_chains_count::chains_count_w8 as Kernel),
+            ("chains_scan_items", chains_chains_scan_items::chains_scan_items_w8 as Kernel),
+            ("chains_scan", chains_chains_scan::chains_scan_w8 as Kernel),
+            ("chains_place_items", chains_chains_place_items::chains_place_items_w8 as Kernel),
+            ("chains_place", chains_chains_place::chains_place_w8 as Kernel),
+            ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w8 as Kernel),
+            ("chains_finish", chains_chains_finish::chains_finish_w8 as Kernel),
+        ],
+        0x7c663c163871d158 => vec![
+            ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w8 as Kernel),
+            ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", wave_delta_guard::delta_guard_w8 as Kernel),
+            ("wave_seed_open_items", wave_wave_seed_open_items::wave_seed_open_items_w8 as Kernel),
+            ("wave_seed_open", wave_wave_seed_open::wave_seed_open_w8 as Kernel),
+            ("wave_seed_seed_items", wave_wave_seed_seed_items::wave_seed_seed_items_w8 as Kernel),
+            ("wave_seed_seed", wave_wave_seed_seed::wave_seed_seed_w8 as Kernel),
+            ("wave_source_count_items", wave_wave_source_count_items::wave_source_count_items_w8 as Kernel),
+            ("wave_source_count", wave_wave_source_count::wave_source_count_w8 as Kernel),
+            ("wave_source_scan_items", wave_wave_source_scan_items::wave_source_scan_items_w8 as Kernel),
+            ("wave_source_scan", wave_wave_source_scan::wave_source_scan_w8 as Kernel),
+            ("wave_source_write_items", wave_wave_source_write_items::wave_source_write_items_w8 as Kernel),
+            ("wave_source_write", wave_wave_source_write::wave_source_write_w8 as Kernel),
+            ("wave_join_count_items", wave_wave_join_count_items::wave_join_count_items_w8 as Kernel),
+            ("wave_join_count", wave_wave_join_count::wave_join_count_w8 as Kernel),
+            ("wave_join_scan_items", wave_wave_join_scan_items::wave_join_scan_items_w8 as Kernel),
+            ("wave_join_scan", wave_wave_join_scan::wave_join_scan_w8 as Kernel),
+            ("wave_join_write_items", wave_wave_join_write_items::wave_join_write_items_w8 as Kernel),
+            ("wave_join_write", wave_wave_join_write::wave_join_write_w8 as Kernel),
+            ("wave_semi_count_items", wave_wave_semi_count_items::wave_semi_count_items_w8 as Kernel),
+            ("wave_semi_count", wave_wave_semi_count::wave_semi_count_w8 as Kernel),
+            ("wave_semi_scan_items", wave_wave_semi_scan_items::wave_semi_scan_items_w8 as Kernel),
+            ("wave_semi_scan", wave_wave_semi_scan::wave_semi_scan_w8 as Kernel),
+            ("wave_semi_write_items", wave_wave_semi_write_items::wave_semi_write_items_w8 as Kernel),
+            ("wave_semi_write", wave_wave_semi_write::wave_semi_write_w8 as Kernel),
+            ("wave_filter_count_items", wave_wave_filter_count_items::wave_filter_count_items_w8 as Kernel),
+            ("wave_filter_count", wave_wave_filter_count::wave_filter_count_w8 as Kernel),
+            ("wave_filter_scan_items", wave_wave_filter_scan_items::wave_filter_scan_items_w8 as Kernel),
+            ("wave_filter_scan", wave_wave_filter_scan::wave_filter_scan_w8 as Kernel),
+            ("wave_filter_write_items", wave_wave_filter_write_items::wave_filter_write_items_w8 as Kernel),
+            ("wave_filter_write", wave_wave_filter_write::wave_filter_write_w8 as Kernel),
+            ("wave_head_count_items", wave_wave_head_count_items::wave_head_count_items_w8 as Kernel),
+            ("wave_head_count", wave_wave_head_count::wave_head_count_w8 as Kernel),
+            ("wave_head_size_items", wave_wave_head_size_items::wave_head_size_items_w8 as Kernel),
+            ("wave_head_size", wave_wave_head_size::wave_head_size_w8 as Kernel),
+            ("wave_head_claim_items", wave_wave_head_claim_items::wave_head_claim_items_w8 as Kernel),
+            ("wave_head_claim", wave_wave_head_claim::wave_head_claim_w8 as Kernel),
+            ("wave_head_settle_items", wave_wave_head_settle_items::wave_head_settle_items_w8 as Kernel),
+            ("wave_head_settle", wave_wave_head_settle::wave_head_settle_w8 as Kernel),
+            ("wave_head_scan_items", wave_wave_head_scan_items::wave_head_scan_items_w8 as Kernel),
+            ("wave_head_scan", wave_wave_head_scan::wave_head_scan_w8 as Kernel),
+            ("wave_head_write_items", wave_wave_head_write_items::wave_head_write_items_w8 as Kernel),
+            ("wave_head_write", wave_wave_head_write::wave_head_write_w8 as Kernel),
+            ("wave_retract_scan_items", wave_wave_retract_scan_items::wave_retract_scan_items_w8 as Kernel),
+            ("wave_retract_scan", wave_wave_retract_scan::wave_retract_scan_w8 as Kernel),
+            ("wave_retract_write_items", wave_wave_retract_write_items::wave_retract_write_items_w8 as Kernel),
+            ("wave_retract_write", wave_wave_retract_write::wave_retract_write_w8 as Kernel),
+            ("wave_gate_lowest_items", wave_wave_gate_lowest_items::wave_gate_lowest_items_w8 as Kernel),
+            ("wave_gate_lowest", wave_wave_gate_lowest::wave_gate_lowest_w8 as Kernel),
+            ("wave_gate_gate_items", wave_wave_gate_gate_items::wave_gate_gate_items_w8 as Kernel),
+            ("wave_gate_gate", wave_wave_gate_gate::wave_gate_gate_w8 as Kernel),
+            ("wave_gate_pick_items", wave_wave_gate_pick_items::wave_gate_pick_items_w8 as Kernel),
+            ("wave_gate_pick", wave_wave_gate_pick::wave_gate_pick_w8 as Kernel),
+            ("wave_head_header_items", wave_wave_head_header_items::wave_head_header_items_w8 as Kernel),
+            ("wave_head_header", wave_wave_head_header::wave_head_header_w8 as Kernel),
+            ("wave_retract_header_items", wave_wave_retract_header_items::wave_retract_header_items_w8 as Kernel),
+            ("wave_retract_header", wave_wave_retract_header::wave_retract_header_w8 as Kernel),
+        ],
+        0xb1cbff3e501b83a9 => vec![
+            ("delta_batch_in", program_delta_batch_in::delta_batch_in_w8 as Kernel),
+            ("delta_batch_out", program_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", program_delta_guard::delta_guard_w8 as Kernel),
+            ("uglycl_gate_run_items", program_uglycl_gate_run_items::uglycl_gate_run_items_w8 as Kernel),
+            ("uglycl_gate_run", program_uglycl_gate_run::uglycl_gate_run_w8 as Kernel),
+        ],
+        0xf571cbb5e98e5818 => vec![
+            ("delta_batch_in", refs_delta_batch_in::delta_batch_in_w8 as Kernel),
+            ("delta_batch_out", refs_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", refs_delta_guard::delta_guard_w8 as Kernel),
+            ("refs_header_items", refs_refs_header_items::refs_header_items_w8 as Kernel),
+            ("refs_header", refs_refs_header::refs_header_w8 as Kernel),
+        ],
+        0x41ada0576a363994 => vec![
             ("delta_batch_in", square_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", square_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", square_delta_guard::delta_guard_w8 as Kernel),
             ("square_map_items", square_square_map_items::square_map_items_w8 as Kernel),
             ("square_map", square_square_map::square_map_w8 as Kernel),
         ],
-        0xd0112fbb505a5b87 => vec![
+        0x3b558987297069a0 => vec![
             ("delta_batch_in", cube_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", cube_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("delta_guard", cube_delta_guard::delta_guard_w8 as Kernel),
             ("square_map_items", cube_square_map_items::square_map_items_w8 as Kernel),
             ("square_map", cube_square_map::square_map_w8 as Kernel),
         ],

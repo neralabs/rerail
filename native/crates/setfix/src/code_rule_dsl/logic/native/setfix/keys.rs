@@ -151,7 +151,7 @@ impl KeyMap {
         if self.slots[s * SLOT] == EMPTY {
             self.keys += 1;
         }
-        // copy: derived: a key's slot written where it lies.
+        // A key's slot written where it lies.
         self.slots[s * SLOT..s * SLOT + SLOT].copy_from_slice(&[row, changes, round]);
     }
 
@@ -170,7 +170,7 @@ impl KeyMap {
             return;
         }
         let mut grown = KeyMap::new(home, if grows { 2 * self.places() } else { self.places() / 2 });
-        // copy: not block data: one key's values at a time, what the hash reads.
+        // One key's values at a time, what the hash reads.
         let mut key = vec![0i64; cols.len()];
         for s in 0..self.places() {
             let row = self.row(s);
@@ -312,7 +312,7 @@ impl RowSet {
         while self.slots[s * ROW_SLOT] != EMPTY {
             s = (s + 1) & mask;
         }
-        // copy: derived: a row's slot written where it lies.
+        // A row's slot written where it lies.
         self.slots[s * ROW_SLOT..s * ROW_SLOT + ROW_SLOT].copy_from_slice(&[id, tag]);
     }
 
@@ -383,7 +383,7 @@ mod tests {
     fn a_moved_tail_takes_its_tables() {
         let rows = |n: i64| -> super::super::rows::Rows {
             let mut r = super::super::rows::Rows::new(2);
-            // copy: not block data: a test's rows
+            // A test's rows
             r.extend_from_slice(&(0..n).flat_map(|i| [i, i * 7]).collect::<Vec<i64>>());
             r
         };

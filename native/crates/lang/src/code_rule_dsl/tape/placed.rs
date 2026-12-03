@@ -62,14 +62,12 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<crate::code_rule_dsl
 pub fn housed(source: std::sync::Arc<crate::code_rule_dsl::tape::Text>) -> std::sync::Arc<crate::code_rule_dsl::tape::Text> {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if !source.home().placed() && device().is_some() {
-        // copy (0353 step 4a): a source made in memory (a test's literal, an edit's text, a store's read into a
         // vector) written into its room, as a parse's tape is (`place_stored`). It goes when its maker writes it there.
         const INTO_ROOM: rerail_prof::copies::Site = rerail_prof::copies::Site::new(17, "4a", "a source in hand written into its room (placed::housed)");
         let len = source.len();
         let home = INTO_ROOM.time(|| {
             (
                 place(len, |out| {
-                    // copy (0353 step 4a): the source (row 17).
                     out.copy_from_slice(source.as_bytes());
                     Ok(())
                 }),

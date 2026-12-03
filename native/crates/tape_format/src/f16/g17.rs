@@ -24,7 +24,7 @@ pub const HEAD: usize = 128;
 /// Its own fields, u32s (the language tag, mark, newline count, source length and node count where format 16's
 /// header has them): where the groups, the side lists' table and the newline index lie, the newline index's length,
 /// the tape's end, and its presence's blocks.
-pub(crate) const GROUPS_AT: usize = 32;
+pub const GROUPS_AT: usize = 32;
 pub(crate) const SIDE_AT: usize = 36;
 pub(crate) const LINES_AT: usize = 40;
 pub(crate) const LINES_LEN: usize = 44;
@@ -348,7 +348,7 @@ impl Tape17 {
     /// converter's, a test's).
     pub fn aligned(bytes: &[u8]) -> crate::home::Home {
         let mut room = aligned_room(bytes.len());
-        // copy: bytes in hand into lines; the room's bytes, `bytes.len()` of them.
+        // Bytes in hand into lines; the room's bytes, `bytes.len()` of them.
         room.copy_from_slice(bytes);
         crate::home::Home::from(room)
     }

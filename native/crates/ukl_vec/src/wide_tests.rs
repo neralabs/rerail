@@ -1,0 +1,492 @@
+//! Cranelift's 256-bit vectors on x64 (decision 0755): functions of them compiled and run, each against the same
+//! work done a lane at a time. Only where the host has AVX2.
+
+use cranelift_codegen::ir::types::{I32, I32X8, I64, I64X4};
+use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, Signature, UserFuncName};
+use cranelift_codegen::settings::Configurable;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{Linkage, Module};
+
+fn avx2() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+}
+
+/// A module whose vector registers hold 256 bits.
+fn module() -> cranelift_jit::JITModule {
+    let mut flags = cranelift_codegen::settings::builder();
+    for (k, v) in [("opt_level", "speed"), ("enable_verifier", "true"), ("wide_vectors", "true")] {
+        flags.set(k, v).unwrap();
+    }
+    let isa = cranelift_native::builder().unwrap().finish(cranelift_codegen::settings::Flags::new(flags)).unwrap();
+    let mut b = cranelift_jit::JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    b.symbol("clobber", clobber as *const u8);
+    cranelift_jit::JITModule::new(b)
+}
+
+/// The callee the kernel calls while its vectors are live: it clobbers every vector register.
+extern "C" fn clobber(x: i64) -> i64 {
+    // SAFETY: AVX2 is checked before any call; the asm writes only the registers it names as clobbered.
+    unsafe {
+        std::arch::asm!(
+            "vpcmpeqd ymm0, ymm0, ymm0", "vmovdqa ymm1, ymm0", "vmovdqa ymm2, ymm0", "vmovdqa ymm3, ymm0",
+            "vmovdqa ymm4, ymm0", "vmovdqa ymm5, ymm0", "vmovdqa ymm6, ymm0", "vmovdqa ymm7, ymm0",
+            "vmovdqa ymm8, ymm0", "vmovdqa ymm9, ymm0", "vmovdqa ymm10, ymm0", "vmovdqa ymm11, ymm0",
+            "vmovdqa ymm12, ymm0", "vmovdqa ymm13, ymm0", "vmovdqa ymm14, ymm0", "vmovdqa ymm15, ymm0",
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _,
+            out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _,
+            out("ymm13") _, out("ymm14") _, out("ymm15") _,
+        );
+    }
+    x + 1
+}
+
+/// `out[i] = ((a[i] + b[i]) & 0x0f0f_0f0f) ^ k[i] + 7`, `k` a constant vector, with a call between the add and
+/// the rest: its values live across the call, kept whole.
+#[test]
+fn a_function_of_256_bit_vectors_runs_as_its_lanes_do() {
+    if !avx2() {
+        return;
+    }
+    let mut m = module();
+    let ptr = m.target_config().pointer_type();
+    let mut csig = Signature::new(m.isa().default_call_conv());
+    csig.params.push(AbiParam::new(I64));
+    csig.returns.push(AbiParam::new(I64));
+    let callee = m.declare_function("clobber", Linkage::Import, &csig).unwrap();
+    let mut sig = Signature::new(m.isa().default_call_conv());
+    for _ in 0..3 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    let id = m.declare_function("f", Linkage::Local, &sig).unwrap();
+    let mut ctx = m.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, 0);
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let (pa, pb, po) = (b.block_params(e)[0], b.block_params(e)[1], b.block_params(e)[2]);
+        let fl = MemFlags::trusted();
+        let a = b.ins().load(I32X8, fl, pa, 0);
+        let bv = b.ins().load(I32X8, fl, pb, 0);
+        let s = b.ins().iadd(a, bv);
+        let fref = m.declare_func_in_func(callee, b.func);
+        let one = b.ins().iconst(I64, 1);
+        let _ = b.ins().call(fref, &[one]);
+        let mask = b.ins().iconst(I32, 0x0f0f_0f0f);
+        let mask = b.ins().splat(I32X8, mask);
+        let x = b.ins().band(s, mask);
+        let k: Vec<u8> = (0..8u32).flat_map(|i| (i * 0x1111).to_le_bytes()).collect();
+        let kc = b.func.dfg.constants.insert(k.into());
+        let kv = b.ins().vconst(I32X8, kc);
+        let x = b.ins().bxor(x, kv);
+        let seven = b.ins().iconst(I32, 7);
+        let seven = b.ins().splat(I32X8, seven);
+        let x = b.ins().iadd(x, seven);
+        b.ins().store(fl, x, po, 0);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    m.define_function(id, &mut ctx).unwrap_or_else(|e| panic!("{e:?}"));
+    m.finalize_definitions().unwrap();
+    let f = m.get_finalized_function(id);
+    // SAFETY: the function's signature: three pointers to 32 bytes each.
+    let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u32, *const u32, *mut u32)>(f) };
+    let a: [u32; 8] = std::array::from_fn(|i| 0x0102_0304u32.wrapping_mul(i as u32 + 1));
+    let bb: [u32; 8] = std::array::from_fn(|i| 0x1111_1111u32 ^ (i as u32 * 0x0101_0101));
+    let mut out = [0u32; 8];
+    f(a.as_ptr(), bb.as_ptr(), out.as_mut_ptr());
+    let want: [u32; 8] = std::array::from_fn(|i| ((a[i].wrapping_add(bb[i]) & 0x0f0f_0f0f) ^ (i as u32 * 0x1111)).wrapping_add(7));
+    assert_eq!(out, want);
+}
+
+/// A `preserve_all` callee keeps its caller's whole vectors: it saves each vector register it clobbers and restores
+/// it from where it saved it, with a frame (a 16-byte slot) whose clobber area does not start 32-byte aligned. The
+/// caller's 14 vectors, live across the call, each kept in a register the callee saves.
+#[test]
+fn a_preserve_all_callee_restores_whole_vectors_from_where_it_saved_them() {
+    use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+    if !avx2() {
+        return;
+    }
+    let mut m = module();
+    let ptr = m.target_config().pointer_type();
+    let mut csig = Signature::new(m.isa().default_call_conv());
+    csig.params.push(AbiParam::new(I64));
+    csig.returns.push(AbiParam::new(I64));
+    let clobber_id = m.declare_function("clobber", Linkage::Import, &csig).unwrap();
+    let mut gsig = Signature::new(cranelift_codegen::isa::CallConv::PreserveAll);
+    gsig.params.push(AbiParam::new(I64));
+    let g = m.declare_function("g", Linkage::Local, &gsig).unwrap();
+    let mut sig = Signature::new(m.isa().default_call_conv());
+    for _ in 0..2 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    let f = m.declare_function("f", Linkage::Local, &sig).unwrap();
+    let mut fc = FunctionBuilderContext::new();
+    // g: a 16-byte slot written, then a call that clobbers every vector register.
+    let mut ctx = m.make_context();
+    ctx.func.signature = gsig;
+    ctx.func.name = UserFuncName::user(0, 1);
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let x = b.block_params(e)[0];
+        let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 4));
+        b.ins().stack_store(x, ss, 0);
+        let y = b.ins().stack_load(I64, ss, 0);
+        let fref = m.declare_func_in_func(clobber_id, b.func);
+        let _ = b.ins().call(fref, &[y]);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    m.define_function(g, &mut ctx).unwrap_or_else(|e| panic!("{e:?}"));
+    m.clear_context(&mut ctx);
+    // f: 14 vectors made of `a`, g called, then each vector stored.
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, 0);
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let (pa, po) = (b.block_params(e)[0], b.block_params(e)[1]);
+        let fl = MemFlags::trusted();
+        let a = b.ins().load(I32X8, fl, pa, 0);
+        let vs: Vec<_> = (1..=14i64)
+            .map(|k| {
+                let c = b.ins().iconst(I32, k * 0x0101_0101);
+                let c = b.ins().splat(I32X8, c);
+                b.ins().bxor(a, c)
+            })
+            .collect();
+        let gref = m.declare_func_in_func(g, b.func);
+        let one = b.ins().iconst(I64, 1);
+        let _ = b.ins().call(gref, &[one]);
+        for (k, &v) in vs.iter().enumerate() {
+            b.ins().store(fl, v, po, 32 * k as i32);
+        }
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    m.define_function(f, &mut ctx).unwrap_or_else(|e| panic!("{e:?}"));
+    m.finalize_definitions().unwrap();
+    let f = m.get_finalized_function(f);
+    // SAFETY: the function's signature: two pointers, to 32 and 448 bytes.
+    let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u32, *mut u32)>(f) };
+    let a: [u32; 8] = std::array::from_fn(|i| 0x8000_0000u32.wrapping_add(i as u32 * 0x1357_9bdf));
+    let mut out = [0u32; 8 * 14];
+    f(a.as_ptr(), out.as_mut_ptr());
+    let want: Vec<u32> = (1..=14u32).flat_map(|k| a.map(|x| x ^ (k * 0x0101_0101))).collect();
+    assert_eq!(out[..], want[..]);
+}
+
+/// Function `f(a, b, out)` built by `body` (its block's three pointer parameters), compiled with 256-bit vector
+/// registers and run: `out`, 4 vectors of 8 lanes.
+fn run(a: &[u32; 8], bb: &[u32; 8], body: &dyn Fn(&mut FunctionBuilder, [cranelift_codegen::ir::Value; 3])) -> [u32; 32] {
+    let mut m = module();
+    let ptr = m.target_config().pointer_type();
+    let mut sig = Signature::new(m.isa().default_call_conv());
+    for _ in 0..3 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    let id = m.declare_function("f", Linkage::Local, &sig).unwrap();
+    let mut ctx = m.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, 0);
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let p = [b.block_params(e)[0], b.block_params(e)[1], b.block_params(e)[2]];
+        body(&mut b, p);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    m.define_function(id, &mut ctx).unwrap_or_else(|e| panic!("{e:?}"));
+    m.finalize_definitions().unwrap();
+    let f = m.get_finalized_function(id);
+    // SAFETY: the function's signature: three pointers, to 32, 32 and 128 bytes.
+    let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u32, *const u32, *mut u32)>(f) };
+    let mut out = [0u32; 32];
+    f(a.as_ptr(), bb.as_ptr(), out.as_mut_ptr());
+    out
+}
+
+fn inputs() -> ([u32; 8], [u32; 8]) {
+    (std::array::from_fn(|i| 0x8000_0000u32.wrapping_add(i as u32 * 0x1357_9bdf)), std::array::from_fn(|i| 0x9000_0000u32 ^ (i as u32 * 0x0f0f_0f0f)))
+}
+
+/// Lanes of each half read and written one at a time: `extractlane`, `insertlane`, at 2 and 6.
+#[test]
+fn single_lanes_of_either_half_are_read_and_written() {
+    if !avx2() {
+        return;
+    }
+    let (a, bb) = inputs();
+    let out = run(&a, &bb, &|b, [pa, _, po]| {
+        let fl = MemFlags::trusted();
+        let v = b.ins().load(I32X8, fl, pa, 0);
+        let x6 = b.ins().extractlane(v, 6);
+        let x2 = b.ins().extractlane(v, 2);
+        let v = b.ins().insertlane(v, x2, 6);
+        let v = b.ins().insertlane(v, x6, 2);
+        b.ins().store(fl, v, po, 0);
+    });
+    let mut want = a;
+    want.swap(2, 6);
+    assert_eq!(out[..8], want);
+}
+
+/// A gather of lanes from memory into either half (`load_lane`, decision 0756), as the JIT's: its first lane a
+/// splat of its load, then each lane loaded into it; of 32-bit lanes, `a` reversed, and of 64-bit lanes, its pairs
+/// reversed.
+#[test]
+fn lanes_loaded_into_either_half_are_each_its_own() {
+    if !avx2() {
+        return;
+    }
+    let (a, bb) = inputs();
+    let out = run(&a, &bb, &|b, [pa, _, po]| {
+        let fl = MemFlags::trusted();
+        let x = b.ins().load(I32, fl, pa, 28);
+        let mut v = b.ins().splat(I32X8, x);
+        for l in 1..8u8 {
+            let at = b.ins().iadd_imm(pa, 28 - 4 * i64::from(l));
+            v = b.ins().load_lane(v, at, l);
+        }
+        b.ins().store(fl, v, po, 0);
+        let x = b.ins().load(I64, fl, pa, 24);
+        let mut v = b.ins().splat(I64X4, x);
+        for l in 1..4u8 {
+            let at = b.ins().iadd_imm(pa, 24 - 8 * i64::from(l));
+            v = b.ins().load_lane(v, at, l);
+        }
+        b.ins().store(fl, v, po, 32);
+    });
+    let mut want = a;
+    want.reverse();
+    assert_eq!(out[..8], want, "32-bit lanes");
+    let pairs: Vec<u32> = (0..4).rev().flat_map(|k| [a[2 * k], a[2 * k + 1]]).collect();
+    assert_eq!(out[8..16], pairs[..], "64-bit lanes");
+    // As the JIT gathers: each lane's address its base plus its index out of a vector, extended and scaled.
+    let idx: [u32; 8] = [5, 0, 7, 2, 2, 6, 1, 3];
+    let out = run(&a, &idx, &|b, [pa, pi, po]| {
+        let fl = MemFlags::trusted();
+        let iv = b.ins().load(I32X8, fl, pi, 0);
+        let at = |b: &mut FunctionBuilder, l: u8| {
+            let i = b.ins().extractlane(iv, l);
+            let i = b.ins().uextend(I64, i);
+            let i = b.ins().ishl_imm(i, 2);
+            b.ins().iadd(pa, i)
+        };
+        let a0 = at(b, 0);
+        let x = b.ins().load(I32, fl, a0, 0);
+        let mut v = b.ins().splat(I32X8, x);
+        for l in 1..8u8 {
+            let p = at(b, l);
+            v = b.ins().load_lane(v, p, l);
+        }
+        b.ins().store(fl, v, po, 0);
+    });
+    assert_eq!(out[..8], idx.map(|i| a[i as usize]), "32-bit lanes at indexes");
+}
+
+/// Shifts of each lane by its own lane's count at 256 bits (AVX2's `vpsllv*`, `vpsrlv*`, `vpsravd`, decision 0757),
+/// each lane against its own shift.
+#[test]
+fn lane_shifts_of_256_bits_shift_each_lane_by_its_own_count() {
+    if !avx2() {
+        return;
+    }
+    let (a, _) = inputs();
+    let n: [u32; 8] = [5, 0, 63, 0, 17, 0, 1, 0];
+    let out = run(&a, &n, &|b, [pa, pb, po]| {
+        let fl = MemFlags::trusted();
+        let (x, k) = (b.ins().load(I32X8, fl, pa, 0), b.ins().load(I32X8, fl, pb, 0));
+        let c = b.ins().iconst(I32, 31);
+        let c = b.ins().splat(I32X8, c);
+        let k = b.ins().band(k, c);
+        let r = [b.ins().ishl_lanes(x, k), b.ins().ushr_lanes(x, k), b.ins().sshr_lanes(x, k)];
+        for (i, v) in r.into_iter().enumerate() {
+            b.ins().store(fl, v, po, 32 * i as i32);
+        }
+        let (x, k) = (b.ins().load(I64X4, fl, pa, 0), b.ins().load(I64X4, fl, pb, 0));
+        let v = b.ins().ushr_lanes(x, k);
+        b.ins().store(fl, v, po, 96);
+    });
+    let k32 = n.map(|k| k & 31);
+    let want: Vec<u32> = (0..8)
+        .map(|i| a[i] << k32[i])
+        .chain((0..8).map(|i| a[i] >> k32[i]))
+        .chain((0..8).map(|i| ((a[i] as i32) >> k32[i]) as u32))
+        .collect();
+    assert_eq!(out[..24], want[..], "32-bit lanes: shl, ushr, sshr");
+    let x: Vec<u64> = (0..4).map(|i| u64::from(a[2 * i]) | u64::from(a[2 * i + 1]) << 32).collect();
+    let k: Vec<u64> = (0..4).map(|i| u64::from(n[2 * i]) | u64::from(n[2 * i + 1]) << 32).collect();
+    let got: Vec<u64> = (0..4).map(|i| u64::from(out[24 + 2 * i]) | u64::from(out[25 + 2 * i]) << 32).collect();
+    let want64: Vec<u64> = (0..4).map(|i| x[i] >> k[i]).collect();
+    assert_eq!(got, want64, "64-bit lanes: ushr");
+}
+
+/// Unsigned comparisons and a select by their mask; each lane's high bit (`vhigh_bits`); a widening of the high
+/// half (`swiden_high`, `uwiden_high`).
+#[test]
+fn compares_selects_and_widenings_are_each_lanes() {
+    if !avx2() {
+        return;
+    }
+    let (a, bb) = inputs();
+    let out = run(&a, &bb, &|b, [pa, pb, po]| {
+        let fl = MemFlags::trusted();
+        let x = b.ins().load(I32X8, fl, pa, 0);
+        let y = b.ins().load(I32X8, fl, pb, 0);
+        let gt = b.ins().icmp(cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThan, x, y);
+        let s = b.ins().bitselect(gt, x, y);
+        b.ins().store(fl, s, po, 0);
+        let bits = b.ins().vhigh_bits(I32, gt);
+        let bv = b.ins().splat(I32X8, bits);
+        b.ins().store(fl, bv, po, 32);
+        let hi = b.ins().swiden_high(x);
+        b.ins().store(fl, hi, po, 64);
+        let hu = b.ins().uwiden_high(y);
+        b.ins().store(fl, hu, po, 96);
+    });
+    let gt: [bool; 8] = std::array::from_fn(|i| a[i] > bb[i]);
+    let sel: [u32; 8] = std::array::from_fn(|i| if gt[i] { a[i] } else { bb[i] });
+    assert_eq!(out[..8], sel, "select by the unsigned compare");
+    let bits = (0..8).filter(|&i| gt[i]).fold(0u32, |k, i| k | 1 << i);
+    assert_eq!(out[8..16], [bits; 8], "the compare's high bits");
+    let hi: Vec<u32> = (4..8).flat_map(|i| { let v = i64::from(a[i] as i32) as u64; [v as u32, (v >> 32) as u32] }).collect();
+    assert_eq!(out[16..24], hi[..], "the high half widened, signed");
+    let hu: Vec<u32> = (4..8).flat_map(|i| [bb[i], 0]).collect();
+    assert_eq!(out[24..32], hu[..], "the high half widened, unsigned");
+}
+
+/// A branch on whether any lane is on (`vany_true`, extended, fused into the branch), the lane on in the high half
+/// alone: taken.
+#[test]
+fn a_branch_on_a_lane_of_the_high_half_is_taken() {
+    if !avx2() {
+        return;
+    }
+    let (a, bb) = inputs();
+    let out = run(&a, &bb, &|b, [pa, _, po]| {
+        let fl = MemFlags::trusted();
+        let x = b.ins().load(I32X8, fl, pa, 0);
+        let six = b.ins().extractlane(x, 6);
+        let s = b.ins().splat(I32X8, six);
+        let on = b.ins().icmp(cranelift_codegen::ir::condcodes::IntCC::Equal, x, s);
+        let any = b.ins().vany_true(on);
+        let any = b.ins().uextend(I64, any);
+        let (yes, no, end) = (b.create_block(), b.create_block(), b.create_block());
+        b.append_block_param(end, I32);
+        b.ins().brif(any, yes, &[], no, &[]);
+        b.switch_to_block(yes);
+        let one = b.ins().iconst(I32, 1);
+        b.ins().jump(end, &[one.into()]);
+        b.switch_to_block(no);
+        let zero = b.ins().iconst(I32, 0);
+        b.ins().jump(end, &[zero.into()]);
+        b.switch_to_block(end);
+        let r = b.block_params(end)[0];
+        b.ins().store(fl, r, po, 0);
+    });
+    assert_eq!(out[0], 1, "the branch on lane 6's test");
+}
+
+/// Each comparison of 32-bit lanes, and of 64-bit ones, under each condition; the logic of two comparisons' masks;
+/// minima and maxima: each lane as the lane alone gives, over values with and without the high bit.
+#[test]
+fn comparisons_and_their_logic_are_each_lanes() {
+    use cranelift_codegen::ir::condcodes::IntCC;
+    use cranelift_codegen::ir::types::I64X4;
+    if !avx2() {
+        return;
+    }
+    let conds = [
+        IntCC::Equal,
+        IntCC::NotEqual,
+        IntCC::SignedLessThan,
+        IntCC::SignedGreaterThanOrEqual,
+        IntCC::SignedGreaterThan,
+        IntCC::SignedLessThanOrEqual,
+        IntCC::UnsignedLessThan,
+        IntCC::UnsignedGreaterThanOrEqual,
+        IntCC::UnsignedGreaterThan,
+        IntCC::UnsignedLessThanOrEqual,
+    ];
+    let vals = [0u32, 1, 2, 0x7fff_ffff, 0x8000_0000, 0x8000_0ffe, 0xffff_fffe, 0xffff_ffff];
+    let a: [u32; 8] = vals;
+    let bb: [u32; 8] = [1, 1, 0x8000_0000, 0x7fff_ffff, 0x7fff_ffff, 0x8000_0ffe, 0xffff_ffff, 0];
+    let f32 = |c: IntCC, x: u32, y: u32| -> bool {
+        let (sx, sy) = (x as i32, y as i32);
+        match c {
+            IntCC::Equal => x == y,
+            IntCC::NotEqual => x != y,
+            IntCC::SignedLessThan => sx < sy,
+            IntCC::SignedGreaterThanOrEqual => sx >= sy,
+            IntCC::SignedGreaterThan => sx > sy,
+            IntCC::SignedLessThanOrEqual => sx <= sy,
+            IntCC::UnsignedLessThan => x < y,
+            IntCC::UnsignedGreaterThanOrEqual => x >= y,
+            IntCC::UnsignedGreaterThan => x > y,
+            _ => x <= y,
+        }
+    };
+    for &c in &conds {
+        for &c2 in &[IntCC::UnsignedLessThan, IntCC::Equal] {
+            let out = run(&a, &bb, &|b, [pa, pb, po]| {
+                let fl = MemFlags::trusted();
+                let x = b.ins().load(I32X8, fl, pa, 0);
+                let y = b.ins().load(I32X8, fl, pb, 0);
+                let k = b.ins().icmp(c, x, y);
+                b.ins().store(fl, k, po, 0);
+                let k2 = b.ins().icmp(c2, y, x);
+                let and = b.ins().band(k, k2);
+                b.ins().store(fl, and, po, 32);
+                let or = b.ins().bor(k, k2);
+                b.ins().store(fl, or, po, 64);
+                let x64 = b.ins().load(I64X4, fl, pa, 0);
+                let y64 = b.ins().load(I64X4, fl, pb, 0);
+                let k64 = b.ins().icmp(c, x64, y64);
+                b.ins().store(fl, k64, po, 96);
+            });
+            let m = |t: bool| if t { u32::MAX } else { 0 };
+            let want: [u32; 8] = std::array::from_fn(|i| m(f32(c, a[i], bb[i])));
+            assert_eq!(out[..8], want, "{c:?} of 32-bit lanes");
+            let want2: [u32; 8] = std::array::from_fn(|i| m(f32(c, a[i], bb[i]) && f32(c2, bb[i], a[i])));
+            assert_eq!(out[8..16], want2, "{c:?} and {c2:?}");
+            let want3: [u32; 8] = std::array::from_fn(|i| m(f32(c, a[i], bb[i]) || f32(c2, bb[i], a[i])));
+            assert_eq!(out[16..24], want3, "{c:?} or {c2:?}");
+            let q = |v: &[u32; 8], i: usize| u64::from(v[2 * i]) | u64::from(v[2 * i + 1]) << 32;
+            let f64c = |x: u64, y: u64| -> bool {
+                let (sx, sy) = (x as i64, y as i64);
+                match c {
+                    IntCC::Equal => x == y,
+                    IntCC::NotEqual => x != y,
+                    IntCC::SignedLessThan => sx < sy,
+                    IntCC::SignedGreaterThanOrEqual => sx >= sy,
+                    IntCC::SignedGreaterThan => sx > sy,
+                    IntCC::SignedLessThanOrEqual => sx <= sy,
+                    IntCC::UnsignedLessThan => x < y,
+                    IntCC::UnsignedGreaterThanOrEqual => x >= y,
+                    IntCC::UnsignedGreaterThan => x > y,
+                    _ => x <= y,
+                }
+            };
+            let want4: Vec<u32> = (0..4).flat_map(|i| { let t = m(f64c(q(&a, i), q(&bb, i))); [t, t] }).collect();
+            assert_eq!(out[24..32], want4[..], "{c:?} of 64-bit lanes");
+        }
+    }
+}

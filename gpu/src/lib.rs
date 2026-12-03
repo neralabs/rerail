@@ -28,6 +28,8 @@ mod device_tests;
 #[cfg(test)]
 mod library_tests;
 #[cfg(test)]
+mod tree_sort_tests;
+#[cfg(test)]
 mod bitlex_tests;
 #[cfg(test)]
 mod matrix_tests;

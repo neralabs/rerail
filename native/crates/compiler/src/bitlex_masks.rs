@@ -409,8 +409,9 @@ pub struct Lowering {
     /// The streams the solves found, refuting the questions of later batches (decision 0654).
     pub streams: bitlex_prove::Streams,
     pub keywords: Vec<(String, Vec<(Vec<u8>, Option<String>)>, bool)>,
-    /// Each row's soft keywords: a word's kind where the grammar takes it, the row's elsewhere.
-    pub soft: Vec<(String, Vec<Vec<u8>>)>,
+    /// Each row's soft keywords: a word's kind (its alias, else the word) where the grammar takes it, the row's
+    /// elsewhere.
+    pub soft: Vec<(String, Vec<(Vec<u8>, Option<String>)>)>,
     pub skip: Option<Val>,
     /// The prefix (`Stmt::Prefix`, decision 0335): its bytes, and its value, the bytes it covers
     /// where the file starts with it (a value of the file's first bytes, `first_bits`). The
@@ -4730,7 +4731,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
         let is_token = |name: &str| {
             token_rows.iter().any(|t| t.0 == name && !required.contains(&t.0))
                 || is_keyword_kind(&low.keywords, name)
-                || low.soft.iter().any(|s| s.1.iter().any(|w| w.as_slice() == name.as_bytes()))
+                || low.soft.iter().any(|s| s.1.iter().any(|(w, alias)| alias.as_deref().map_or(w.as_slice() == name.as_bytes(), |a| a == name)))
                 || low.marks.iter().any(|m| m.0 == name)
         };
         let kind = |name: &str| id(name);
@@ -4816,8 +4817,8 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
         }
         let mut soft = Vec::new();
         for (_, words) in low.soft.iter().filter(|s| &s.0 == kind) {
-            for word in words {
-                soft.push((word.clone(), id(&String::from_utf8_lossy(word))?));
+            for (word, alias) in words {
+                soft.push((word.clone(), id(&alias.clone().unwrap_or_else(|| String::from_utf8_lossy(word).into_owned()))?));
             }
         }
         rows.push(bitlex_tier2::Row {

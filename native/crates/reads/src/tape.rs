@@ -626,7 +626,7 @@ pub mod f16z {
 /// its starts (u32 a block of 1,024 nodes, and one more) and its entries (node, value: two u32s) in node order.
 pub mod f17 {
     use super::{NONE, TapeView};
-    use crate::lanes::B16;
+    use crate::bytes::B16;
 
     /// Nodes a group holds: 12 where the tape holds places (five fields), 15 where not (four); the view's `stride`
     /// (AD-008). A group's bytes.

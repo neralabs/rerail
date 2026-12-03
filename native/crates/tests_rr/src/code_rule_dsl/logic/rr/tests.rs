@@ -2605,7 +2605,12 @@ UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(
     // Every chunk's batch (its facts) is released when the run returns: no binding keeps one.
     let mut files: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.ends_with(".py")).collect();
     files.sort();
-    let keys: std::collections::BTreeSet<u32> = crate::code_rule_dsl::logic::plan::corpus::memo::doc_keys(&files).into_iter().map(|k| k as u32).collect();
+    // The runs' keys are their store's (AD-017): asked of its registry again, they are the ones the runs took.
+    let registry = match crate::code_rule_dsl::logic::plan::corpus::tape_cache().unwrap() {
+        Some(store) => store.guest_keys().unwrap(),
+        None => crate::content_store::guest_keys::GuestKeys::in_memory(),
+    };
+    let keys: std::collections::BTreeSet<u32> = crate::code_rule_dsl::logic::plan::corpus::memo::doc_keys(&registry, &files).into_iter().map(|k| k as u32).collect();
     let batches = crate::code_rule_dsl::facts::vtab::syntax::BATCHES.lock();
     let ours: Vec<_> = batches.iter().filter(|(k, _)| k.iter().any(|k| keys.contains(k))).collect();
     assert!(ours.len() >= 6, "the runs' batches were recorded: {}", ours.len());

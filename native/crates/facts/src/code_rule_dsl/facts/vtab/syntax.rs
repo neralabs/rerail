@@ -3256,7 +3256,6 @@ fn single_by_grammar(f: i64) -> bool {
 /// `items`, written once into `block`: an index made where it is computed (decision 0353: an index in its block).
 fn in_block<T: cells::Cell>(block: &Arc<Block>, items: &[T]) -> Cells<T> {
     Cells::build(block, items.len(), |cells| {
-        // copy: derived (an index, sorted in scratch where it is computed, written once into its block)
         cells[..items.len()].copy_from_slice(items);
         items.len()
     })
@@ -5206,7 +5205,7 @@ impl Batch {
             if d.facts.has_syntax_error() {
                 errors.push(key);
             }
-// copy (0353 step 3): core.rerail's per-node rows. Tape answers become tape views, and derived values become
+// Core.rerail's per-node rows. Tape answers become tape views, and derived values become
 // rules computed on demand, written once (decision 0353).
             let nodes_span = crate::code_rule_dsl::logic::profile::span(|| "node rows".into());
             const NODE_ROWS: rerail_prof::copies::Site = rerail_prof::copies::Site::new(7, "3", "core.rerail's and the vtab's per-node rows (node rows)");
@@ -5323,7 +5322,6 @@ impl Batch {
         let mut sorted = met;
         sorted.sort_unstable();
         if keeps {
-            // copy: derived (the atoms the group's rows used, which a renewed batch's vocabulary is: decision 0616)
             used.extend_from_slice(&sorted);
         }
         for a in sorted {
@@ -5725,7 +5723,6 @@ impl Batch {
         let (pk, pv, ps, pt) = (block.alloc_t::<i64>(kinds.len().max(1)), block.alloc_t::<u32>(vstart.len()), block.alloc_t::<KindSeg>(segs.len().max(1)), block.alloc_t::<KindTable>(1));
         // SAFETY: each just allocated in the block, as many as written.
         unsafe {
-            // copy: derived (the table of where each kind's runs of the batches' lists lie, written once)
             std::ptr::copy_nonoverlapping(kinds.as_ptr(), pk, kinds.len());
             std::ptr::copy_nonoverlapping(vstart.as_ptr(), pv, vstart.len());
             std::ptr::copy_nonoverlapping(segs.as_ptr(), ps, segs.len());
@@ -5961,9 +5958,10 @@ impl Viewed {
         let walk = |laid: &mut rerail_blocks::order::Laid, lo: u32, hi: u32| {
             let p = &self.batch.docs[doc];
             let mut last: Option<i64> = None;
+            let lead = on(0, &[]);
             for i in lo..hi {
                 let v = self.value_at(p, i as usize, 0);
-                laid.push_joined(1, on(0, &[]), last.is_some_and(|l| l <= v));
+                laid.push_joined(1, &lead, last.is_some_and(|l| l <= v));
                 last = Some(v);
             }
         };

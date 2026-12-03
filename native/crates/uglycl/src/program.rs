@@ -116,7 +116,9 @@ pub enum Cond {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int(i64),
-    /// A name: a parameter, a loop variable, or a word's (`w`, `w.field`) or a queue's (`q.active`, `q.capacity`).
+    /// A name: a parameter, a loop variable, or a word's (`w`, `w.field`) or a queue's (`q.active`, `q.capacity`); or
+    /// `(at w)`, word `w`'s first control word's index, a host value (named `@w`): what a kernel that writes the
+    /// word in a buffer of control words is told.
     Name(String),
     /// `+ - *`, `/` (`quotient`), `m` (`min`) or `M` (`max`), over two operands.
     Bin(char, Box<Expr>, Box<Expr>),
@@ -171,6 +173,11 @@ impl Expr {
     fn subst(&self, m: &HashMap<String, Expr>) -> Result<Expr, String> {
         Ok(match self {
             Expr::Int(i) => Expr::Int(*i),
+            Expr::Name(n) if n.starts_with('@') => match m.get(&n[1..]) {
+                Some(Expr::Name(b)) => Expr::Name(format!("@{b}")),
+                Some(e) => return Err(format!("(at {}): {} is bound to {e}, no word", &n[1..], &n[1..])),
+                None => Expr::Name(n.clone()),
+            },
             Expr::Name(n) => match (m.get(n), n.split_once('.')) {
                 (Some(e), _) => e.clone(),
                 (None, Some((base, field))) => match m.get(base) {
@@ -189,6 +196,7 @@ impl std::fmt::Display for Expr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Expr::Int(i) => write!(f, "{i}"),
+            Expr::Name(n) if n.starts_with('@') => write!(f, "(at {})", &n[1..]),
             Expr::Name(n) => write!(f, "{n}"),
             Expr::Bin('/', a, b) => write!(f, "(quotient {a} {b})"),
             Expr::Bin('m', a, b) => write!(f, "(min {a} {b})"),
@@ -600,6 +608,10 @@ impl Parser {
             Atom::Int(i) => Ok(Expr::Int(i)),
             Atom::Sym(s) => Ok(Expr::Name(s.to_owned())),
             Atom::Kw(k) => err(n, format!("#:{k} where a value goes")),
+            Atom::List if n.head() == Some("at") => match &n.items()[1..] {
+                [w] if w.sym().is_some() => Ok(Expr::Name(format!("@{}", w.sym().expect("a symbol")))),
+                _ => err(n, "`(at w)` takes a word's name"),
+            },
             Atom::List => {
                 let op = match n.head() {
                     Some("+") => '+',

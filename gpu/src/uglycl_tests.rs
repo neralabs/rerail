@@ -114,7 +114,8 @@ fn a_condition_and_a_grid_on_a_word() {
     assert_eq!(out[1], [7; 16], "the host's most");
 }
 
-/// A loop until a word holds runs on the device until it does, and a break the device decides ends its loop there.
+/// A loop until a word holds runs on the device until it does, launched in batches that double, and a break the device
+/// decides ends its loop there.
 #[test]
 fn a_loop_until_a_word_and_a_break() {
     let text = "
@@ -123,8 +124,11 @@ fn a_loop_until_a_word_and_a_break() {
   (loop #:most most #:until (= c 0)
     (countDown #:c c)
     (bump #:b b)))";
-    let Some((c, r, out)) = on_device(text, vec![vec![], vec![0]], &[("most", 10)]) else { return };
-    assert_eq!((out[1][0], r.word(&c, "c"), r.launches), (3, Some(&[0][..]), 20));
+    // Its 3 turns launched in batches of 1, 1 and 2, a park after each: never its most.
+    for most in [10, 100_000] {
+        let Some((c, r, out)) = on_device(text, vec![vec![], vec![0]], &[("most", most)]) else { return };
+        assert_eq!((out[1][0], r.word(&c, "c"), r.launches, r.polls), (3, Some(&[0][..]), 8, 3));
+    }
     let (c, _, out) = on_device(text, vec![vec![], vec![0]], &[("most", 2)]).unwrap();
     let _ = c;
     assert_eq!(out[1], [2]);

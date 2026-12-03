@@ -331,6 +331,9 @@ impl MetalComputeFunction {
             let arg = args.object_at(i).ok_or("argument")?;
             arguments.push(GridComputeFunctionArgument { name: arg.name().to_string(), disposition: get_disposition(arg.type_())?, ty: get_kernel_type(arg)?, compute_function_arg_index: arg.index() });
         }
+        if std::env::var_os("RERAIL_METAL_ENCODER_EACH").is_some() {
+            eprintln!("RERAIL_METAL_PIPELINE {}: max threads a group {}, SIMD width {}", function.name(), state.max_total_threads_per_threadgroup(), state.thread_execution_width());
+        }
         Ok(MetalComputeFunction { function, compute_pipeline_state: state, arguments })
     }
 
@@ -627,6 +630,14 @@ impl MetalComputeQueue {
 
     /// `newBindContext`: one launch of `function`, on the command buffer's open compute encoder.
     pub fn new_bind_context(&self, function: &MetalComputeFunction) -> MetalBindContext {
+        // RERAIL_METAL_ENCODER_EACH (measuring only): each launch in an encoder of its own, labelled with its
+        // function's name, so a Metal System Trace gives every kernel's GPU time and the compiler's spills.
+        static EACH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *EACH.get_or_init(|| std::env::var_os("RERAIL_METAL_ENCODER_EACH").is_some()) {
+            Self::end(&mut self.open.borrow_mut());
+            let e = self.compute_encoder();
+            e.set_label(&function.function.name());
+        }
         let encoder = self.compute_encoder();
         encoder.set_compute_pipeline_state(&function.compute_pipeline_state);
         MetalBindContext { encoder }
@@ -739,7 +750,7 @@ pub fn copy_to_host_sync(queue: &metal::CommandQueueRef, buffer: &metal::BufferR
         unsafe { std::ptr::copy_nonoverlapping(buffer.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
         return Ok(());
     }
-    let staging = buffer.device().new_buffer(n, metal::MTLResourceOptions::StorageModeShared); // copy: memory hierarchy (a device's range on its way to the host's bytes, 0440 §7.2)
+    let staging = buffer.device().new_buffer(n, metal::MTLResourceOptions::StorageModeShared); // A device's range on its way to the host's bytes, 0440 §7.2
     let cb = queue.new_command_buffer();
     let blit = cb.new_blit_command_encoder();
     blit.copy_from_buffer(buffer, offset, &staging, 0, n);

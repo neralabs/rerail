@@ -325,6 +325,40 @@ fn a_chunk_pushed_is_its_values_pushed() {
     }
 }
 
+/// A `GROUPS` column whose groups take every width from 0 to 64 bits, whole groups packed by `pack_group` and the
+/// last, short one a value at a time, across pieces: each value read back as written.
+#[test]
+fn groups_of_every_width_read_back() {
+    use super::encode::{Serial, choose, write};
+    use crate::col::{Dec, Fields, GROUP, GROUPS};
+    let n = super::encode::PIECE + 3 * GROUP + 77;
+    let mut z = 0x0bad_5eed_1234_5678u64;
+    let mut next = || {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        z
+    };
+    // Group g's values: a base far from the others' (so no one encoding fits them all), plus `g % 65` bits.
+    let xs: Vec<i64> = (0..n)
+        .map(|i| {
+            let g = i / GROUP;
+            let w = (g % 65) as u32;
+            let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+            if w == 64 { next() as i64 } else { ((g as i64 * 7919) << 40) + (next() & mask) as i64 }
+        })
+        .collect();
+    let c = choose(&xs[..], usize::MAX, &Serial, None);
+    assert_eq!(c.tag, GROUPS, "the column is one of groups");
+    let (mut data, mut runs) = (std::vec![0u64; c.data_words], std::vec![0u64; c.runs_words]);
+    write(&c, &xs[..], &mut data, &mut runs, &[], &Serial);
+    let f = Fields { tag: c.tag, bits: c.bits, rbits: c.rbits, n: c.n, nruns: c.nruns as usize, base: c.base, slope: c.slope, rmin: c.rmin };
+    let dec = Dec::of(f, &data, &runs);
+    let mut out = std::vec![0i64; n];
+    dec.fill(0, &mut out);
+    assert_eq!(out, xs);
+}
+
 /// `Dec::fill` reads a range as `get` reads each value, for every encoding (each a range a pass: a group's or
 /// the line's terms once, the residuals unpacked), ranges starting and ending inside groups.
 #[test]

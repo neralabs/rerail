@@ -4,8 +4,9 @@
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
-use crate::x86::avx512::*;
+use rerail_ukl_lanes::x86::avx512::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use rerail_ukl_lanes::x86::avx512_w16::*;
 use super::shared::*;
 
 /// The group `l.group`'s threads, 16 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
@@ -18,24 +19,24 @@ use super::shared::*;
 pub unsafe fn delta_batch_out_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(n == 16 && l.block[0] == 16, "delta_batch_out: a 1-D group of one SIMD group (16 threads)");
-	let x0: *const u8 = *argv.add(0);
-	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
-	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
-	let arg3: *const u8 = (*argv.add(3) as *const *const u8).read_unaligned();
-	let x4: u32 = (*argv.add(4) as *const u32).read_unaligned();
-	let mut t14: bool = !arg3.is_null();
-	if t14 {
-		let mut t15: bool = l.group[0] >= (arg3.wrapping_add((x4 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t15 {
-			t15 = l.group[1] >= (arg3.wrapping_add((x4.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let bp: &BatchP = &(*argv.add(0) as *const BatchP).read_unaligned();
+	let meter: *mut u32 = (*argv.add(1) as *const *mut u32).read_unaligned();
+	let batch: *mut u32 = (*argv.add(2) as *const *mut u32).read_unaligned();
+	let __ukl_groups: *const u32 = (*argv.add(3) as *const *const u32).read_unaligned();
+	let __ukl_groups_at: u32 = (*argv.add(4) as *const u32).read_unaligned();
+	let mut t18: bool = !__ukl_groups.is_null();
+	if t18 {
+		let mut t19: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t19 {
+			t19 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t16: bool = t15;
-		if !t16 {
-			t16 = l.group[2] >= (arg3.wrapping_add((x4.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t20: bool = t19;
+		if !t20 {
+			t20 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t14 = t16;
+		t18 = t20;
 	}
-	if t14 {
+	if t18 {
 		return;
 	}
 	{
@@ -43,7 +44,7 @@ pub unsafe fn delta_batch_out_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i8f02c66717f393a1(l, lid0, x0, arg1, arg2);
+			icda0a42bb35c065b(l, lid0, bp, meter, batch);
 		}
 	}
 }

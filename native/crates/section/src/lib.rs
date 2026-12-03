@@ -158,7 +158,7 @@ impl<T: Decode, const N: usize> Decode for [T; N] {
 #[derive(Default)]
 pub struct Writer {
     bytes: Vector<u8>,
-    // copy: not block data: handles to the objects the section names by number, not their data.
+    // Handles to the objects the section names by number, not their data.
     handles: Handles,
 }
 
@@ -312,7 +312,7 @@ impl<T: Archive> std::ops::Deref for Section<T> {
 
 impl<T: Archive> Clone for Section<T> {
     fn clone(&self) -> Self {
-        // copy: derived: a second holder of one tree's section; a plan held twice is held through an `Arc`.
+        // A second holder of one tree's section; a plan held twice is held through an `Arc`.
         Section { bytes: self.bytes.clone(), handles: self.handles.clone(), _t: PhantomData }
     }
 }
@@ -695,7 +695,7 @@ pub fn write_list<T: Archive>(items: &[T], w: &mut Writer) -> usize {
     if items.is_empty() {
         return 0;
     }
-    // copy: not block data: the encoder's resolvers, gone once the list's records are written.
+    // The encoder's resolvers, gone once the list's records are written.
     let rs: Vec<T::Resolver> = items.iter().map(|x| x.write_out(w)).collect();
     let pos = w.room::<T::Archived>(items.len());
     for (i, (x, r)) in items.iter().zip(rs).enumerate() {

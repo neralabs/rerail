@@ -128,7 +128,6 @@ fn stream_probe<'a>(v: &'a View, cols: &'a [usize], lead: usize, key: &[i64], la
     match &mut last.memo {
         Some((mk, q)) => {
             mk.clear();
-            // copy: not block data (a probe key's values, kept to compare the next probe with)
             mk.extend_from_slice(key);
             Probed::put(q, Probed::Pending, &mut last.spare_ids);
         }
@@ -152,6 +151,10 @@ pub(super) fn exact_cols(j: &JoinRule, src: &Src, membership: bool) -> u64 {
     // A probe by value (`candidates`) gives the key's rows alone.
     if ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
         return 1 << ix.cols[0];
+    }
+    // The bitmap form's candidates hold each bitmapped column's value.
+    if !ix.value_bits.is_empty() {
+        return ix.value_bits.iter().fold(0, |m, &(at, _)| m | 1 << ix.cols[at]);
     }
     if let Some(index) = ix.runs(rel) {
         return index.key_cols()[..index.served(|c| ix.cols.contains(c))].iter().fold(0, |m, &c| m | 1 << c);
@@ -326,6 +329,14 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
             {
                 (Rows::In(rel), Cands::Slice(ids))
             }
+            // The bitmap form: the rows holding each bitmapped column's value, the other key columns checked by the step.
+            else if !ix.value_bits.is_empty() {
+                let mut keyed = [(&*ix.value_bits[0].1, 0i64); MAX_KEY];
+                for (j, (at, b)) in ix.value_bits.iter().enumerate() {
+                    keyed[j] = (&**b, key[*at]);
+                }
+                (Rows::In(rel), Cands::Bits(bitmaps::holding(&keyed[..ix.value_bits.len()])))
+            }
             else if let Some(index) = ix.runs(rel) {
                 // An order answering the key's columns, or leading with some of them (`chain_lead`: every key
                 // is checked): the key's values in the order's column order.
@@ -416,7 +427,6 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                         match &mut last.memo {
                             Some((k, q)) => {
                                 k.clear();
-                                // copy: not block data (a probe key's values, kept to compare the next probe with)
                                 k.extend_from_slice(key);
                                 Probed::put(q, p.clone(), &mut last.spare_ids);
                             }

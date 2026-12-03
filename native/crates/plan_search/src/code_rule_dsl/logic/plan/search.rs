@@ -1551,10 +1551,11 @@ impl ChunkView {
             }
             match layer {
                 Layer::Ahead => Vec::new(),
-                Layer::Ran => strata
-                    .range(((at.0, 0), Layer::Ahead)..(at, Layer::Ahead))
-                    .filter(|(((_, s), l), _)| *l == Layer::Ran && holds(ancestors, *s))
-                    .map(|(_, v)| Arc::clone(v))
+                // Each ancestor's view looked up, in their order: a scan of every stratum before `at` was the 2,730
+                // strata of a 317-program pack's edit each walking every earlier one's entry for its few ancestors.
+                Layer::Ran => set_bits(ancestors)
+                    .take_while(|&s| s < at.1)
+                    .filter_map(|s| strata.get(&((at.0, s), Layer::Ran)).map(Arc::clone))
                     .collect(),
             }
         };
@@ -1581,9 +1582,18 @@ impl ChunkView {
     }
 }
 
-/// Whether bit `s` of `bits` is set.
-fn holds(bits: &[u64], s: u32) -> bool {
-    bits.get(s as usize / 64).is_some_and(|w| w >> (s % 64) & 1 != 0)
+/// The set bits of `bits`, ascending.
+fn set_bits(bits: &[u64]) -> impl Iterator<Item = u32> + '_ {
+    bits.iter().enumerate().flat_map(|(w, &word)| {
+        let mut rest = word;
+        std::iter::from_fn(move || {
+            (rest != 0).then(|| {
+                let b = rest.trailing_zeros();
+                rest &= rest - 1;
+                w as u32 * 64 + b
+            })
+        })
+    })
 }
 
 /// How many strata's views were made (decision 0742 §2), for the profile's counts.

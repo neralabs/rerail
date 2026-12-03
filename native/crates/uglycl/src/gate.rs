@@ -104,36 +104,125 @@ pub fn depth(code: &[u32]) -> Result<usize, String> {
 /// `code` run over `control`, as the gate kernel runs it: the reference.
 pub fn run(code: &[u32], control: &mut [u32]) -> Result<(), String> {
     depth(code)?;
-    let mut st: Vec<u32> = Vec::with_capacity(STACK);
-    let mut i = 0;
-    let slot = |s: u32, n: usize| -> Result<usize, String> { if (s as usize) < n { Ok(s as usize) } else { Err(format!("control word {s} of {n}")) } };
-    while i < code.len() {
-        let op = code[i];
+    run_in(code, control).map_err(|f| f.to_string())
+}
+
+/// The words a gate reads its code from, or reads and writes as its control words: 32-bit words, in a slice of them
+/// or in a block's bytes (little-endian, `LeWords`).
+pub trait Words {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn get(&self, i: usize) -> u32;
+    fn set(&mut self, _i: usize, _v: u32) {
+        unreachable!("code is read only")
+    }
+}
+
+impl Words for [u32] {
+    fn len(&self) -> usize {
+        <[u32]>::len(self)
+    }
+    fn get(&self, i: usize) -> u32 {
+        self[i]
+    }
+    fn set(&mut self, i: usize, v: u32) {
+        self[i] = v;
+    }
+}
+
+/// 32-bit little-endian words in bytes: a block's body, as a delta operation reads the run's control words and a
+/// gate's code (`uglycl_gate`).
+pub struct LeWords<B>(pub B);
+
+impl<B: AsRef<[u8]> + AsMut<[u8]>> Words for LeWords<B> {
+    fn len(&self) -> usize {
+        self.0.as_ref().len() / 4
+    }
+    fn get(&self, i: usize) -> u32 {
+        u32::from_le_bytes(self.0.as_ref()[4 * i..4 * i + 4].try_into().expect("4 bytes"))
+    }
+    fn set(&mut self, i: usize, v: u32) {
+        self.0.as_mut()[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// Code read in place from bytes (`LeWords` of a read-only body).
+pub struct LeCode<'a>(pub &'a [u8]);
+
+impl Words for LeCode<'_> {
+    fn len(&self) -> usize {
+        self.0.len() / 4
+    }
+    fn get(&self, i: usize) -> u32 {
+        u32::from_le_bytes(self.0[4 * i..4 * i + 4].try_into().expect("4 bytes"))
+    }
+}
+
+/// Why a gate stopped: an operation it has none of, one missing its operand, its stack past `STACK` or below none,
+/// or a control word past the run's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    NoOperation(u32, usize),
+    NoOperand(usize),
+    Stack(usize),
+    Control(u32, usize),
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Fault::NoOperation(op, at) => write!(f, "{op} at {at} is no operation of the gate's"),
+            Fault::NoOperand(at) => write!(f, "operation at {at} without its operand"),
+            Fault::Stack(at) => write!(f, "the stack past {STACK} or below none at {at}"),
+            Fault::Control(s, n) => write!(f, "control word {s} of {n}"),
+        }
+    }
+}
+
+/// `code` run over `control` with a stack of its own (`STACK` words, never allocated): what the gate kernel and the
+/// delta operation's twin (`uglycl_gate`) run.
+pub fn run_in<C: Words + ?Sized, W: Words + ?Sized>(code: &C, control: &mut W) -> Result<(), Fault> {
+    let mut st = [0u32; STACK];
+    let (mut d, mut i, n) = (0usize, 0usize, code.len());
+    let slot = |s: u32, n: usize| if (s as usize) < n { Ok(s as usize) } else { Err(Fault::Control(s, n)) };
+    while i < n {
+        let op = code.get(i);
         match op {
-            CONST => {
-                st.push(code[i + 1]);
-                i += 2;
-                continue;
-            }
-            LOAD => {
-                st.push(control[slot(code[i + 1], control.len())?]);
+            CONST | LOAD | STORE if i + 1 >= n => return Err(Fault::NoOperand(i)),
+            CONST | LOAD => {
+                if d == STACK {
+                    return Err(Fault::Stack(i));
+                }
+                st[d] = if op == CONST { code.get(i + 1) } else { control.get(slot(code.get(i + 1), control.len())?) };
+                d += 1;
                 i += 2;
                 continue;
             }
             STORE => {
-                let v = st.pop().expect("depth checked");
-                control[slot(code[i + 1], control.len())?] = v;
+                if d == 0 {
+                    return Err(Fault::Stack(i));
+                }
+                d -= 1;
+                let at = slot(code.get(i + 1), control.len())?;
+                control.set(at, st[d]);
                 i += 2;
                 continue;
             }
             NOT => {
-                let a = st.pop().expect("depth checked");
-                st.push(u32::from(a == 0));
+                if d == 0 {
+                    return Err(Fault::Stack(i));
+                }
+                st[d - 1] = u32::from(st[d - 1] == 0);
             }
-            _ => {
-                let b = st.pop().expect("depth checked");
-                let a = st.pop().expect("depth checked");
-                st.push(match op {
+            ADD..=OR => {
+                if d < 2 {
+                    return Err(Fault::Stack(i));
+                }
+                let (a, b) = (st[d - 2], st[d - 1]);
+                d -= 1;
+                st[d - 1] = match op {
                     ADD => a.wrapping_add(b),
                     SUB => a.wrapping_sub(b),
                     MUL => a.wrapping_mul(b),
@@ -149,9 +238,10 @@ pub fn run(code: &[u32], control: &mut [u32]) -> Result<(), String> {
                     GE => u32::from(a >= b),
                     AND => u32::from(a != 0 && b != 0),
                     OR => u32::from(a != 0 || b != 0),
-                    _ => unreachable!("depth checked"),
-                });
+                    _ => unreachable!("ADD..=OR"),
+                };
             }
+            op => return Err(Fault::NoOperation(op, i)),
         }
         i += 1;
     }

@@ -334,12 +334,33 @@ pub(in crate::code_rule_dsl) fn record_version_resolved(store: &ContentStore, wh
 #[allow(clippy::too_many_arguments)]
 fn record_version_with(store: &ContentStore, what: &'static str, key: &[u8; 32], read: &[LibraryFile], v: &crate::code_rule_dsl::logic::program_image::Version, images: &[HashKey], run: Option<[u8; 32]>, resolutions: &[(PathBuf, PathBuf)]) {
     let Some(encoded) = program_text::encode_version(v) else { return };
-    record_encoded(store, what, key, read, encoded, images, run, resolutions);
+    record_encoded(store, what, key, read, encoded, images, run, resolutions, Facts::new());
+}
+
+/// `record_version` of a program the run made of another (`phases::cut`: the program a stage cut leaves, and each
+/// stage's), which reads no library file: with `rows`, relations of texts the entry holds beside the program's
+/// (`entry_rows` reads them back). Each relation's name is its own, apart from the entry's.
+pub(in crate::code_rule_dsl) fn record_version_rows(store: &ContentStore, what: &'static str, key: &[u8; 32], v: &crate::code_rule_dsl::logic::program_image::Version, rows: Vec<(&str, Vec<Vec<String>>)>) {
+    let Some(encoded) = program_text::encode_version(v) else { return };
+    let mut extra = Facts::new();
+    for (rel, rows) in rows {
+        extra.insert(rel.to_owned(), rows.into_iter().map(|row| row.into_iter().map(|c| Value::Str(c.into())).collect::<Vec<_>>().into()).collect());
+    }
+    record_encoded(store, what, key, &[], encoded, &[], None, &[], extra);
+}
+
+/// The rows of relation `rel` that entry `key` holds beside its program (`record_version_rows`), each cell's text:
+/// `None` where the store keeps no such entry or a cell is not a text.
+pub(in crate::code_rule_dsl) fn entry_rows(store: &ContentStore, key: &[u8; 32], rel: &str) -> Option<Vec<Vec<String>>> {
+    let facts = ENTRIES.get_only(store, Entries::part(key), &|r| r == rel)?;
+    facts.get(rel).map_or(Some(Vec::new()), |rows| {
+        rows.iter().map(|row| row.iter().map(|c| match c { Value::Str(s) => Some(s.to_string()), _ => None }).collect()).collect()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_encoded(store: &ContentStore, what: &'static str, key: &[u8; 32], read: &[LibraryFile], encoded: program_text::Encoded, images: &[HashKey], run: Option<[u8; 32]>, resolutions: &[(PathBuf, PathBuf)]) {
-    let mut facts = Facts::new();
+fn record_encoded(store: &ContentStore, what: &'static str, key: &[u8; 32], read: &[LibraryFile], encoded: program_text::Encoded, images: &[HashKey], run: Option<[u8; 32]>, resolutions: &[(PathBuf, PathBuf)], extra: Facts) {
+    let mut facts = extra;
     facts.insert(PROGRAM.to_owned(), vec![[Value::Str(hex(&encoded.digest).into())].into()]);
     let rows = read.iter().map(|f| [Value::Str(f.path.to_string_lossy().into_owned().into()), Value::Str(f.sha256.map(|d| hex(&d)).unwrap_or_default().into())].into()).collect();
     facts.insert(READ_FILE.to_owned(), rows);

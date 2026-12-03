@@ -49,12 +49,12 @@ fn a_runs_block_written_and_read_in_place() {
 #[test]
 fn a_reference_table_read_in_place() {
     let mut b = Bytes([0; 4096]);
-    assert!(refs(&b.0).is_empty(), "a block without a table refers to nothing");
+    assert!(refs(&b.0).is_none(), "a block its writer wrote no table into has none: nothing is read from zeros");
     set_word::<u32>(&mut b.0, REFS_AT, REFS_MAGIC);
     set_word::<u32>(&mut b.0, REFS_AT + 4, 2);
     set_word(&mut b.0, REFS_AT + 8, Ref { id: 5, at: 320 });
     set_word(&mut b.0, REFS_AT + 16, Ref { id: 9, at: 1024 });
-    assert_eq!(refs(&b.0), &[Ref { id: 5, at: 320 }, Ref { id: 9, at: 1024 }]);
+    assert_eq!(refs(&b.0), Some(&[Ref { id: 5, at: 320 }, Ref { id: 9, at: 1024 }][..]));
     assert_eq!(word::<u32>(&b.0, REFS_AT + 4), 2);
 }
 

@@ -135,5 +135,5 @@ Two causes were fixed:
   (`struct__*`, `types__*`, `sources__source_library` on the data layer) as inputs, so the plan's names include
   them.
 
-Measured with decision 0764 (both needed: with the panics alone, one run in four was refused by
+Measured with decision 0765 (both needed: with the panics alone, one run in four was refused by
 `RERAIL_SQL_STRICT`); see there.

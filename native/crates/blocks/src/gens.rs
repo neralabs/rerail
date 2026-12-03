@@ -31,30 +31,9 @@ use crate::Pod;
 use crate::region::BlockPin;
 
 // The reference table's format and where a body starts: the floor's one definition (`rerail_delta_core::block`).
-pub use rerail_delta_core::block::{BODY_AT, Id, MAX_REFS, REFS_AT, REFS_MAGIC, Ref, refs};
+pub use rerail_delta_core::block::{BODY_AT, Id, MAX_REFS, REFS_AT, REFS_MAGIC, Ref, refs, write_refs};
 // The typed words over a block's bytes: the floor's (`rerail_delta_core::pod`).
 pub use rerail_delta_core::pod::{set_word, word, words, words_mut};
-
-/// Lays an empty reference table out in a new block's bytes.
-pub fn init_refs(bytes: &mut [u8]) {
-    set_word::<u32>(bytes, REFS_AT, REFS_MAGIC);
-    set_word::<u32>(bytes, REFS_AT + 4, 0);
-}
-
-/// Adds a reference to what lies at `at` in block `id`: `Err` past `MAX_REFS`, or in a block without a table.
-pub fn add_ref(bytes: &mut [u8], id: Id, at: usize) -> Result<(), String> {
-    let at = u32::try_from(at).map_err(|_| format!("a reference to block #{id} at {at}, past 32 bits"))?;
-    if word::<u32>(bytes, REFS_AT) != REFS_MAGIC {
-        return Err("a block made without a reference table".into());
-    }
-    let n = word::<u32>(bytes, REFS_AT + 4) as usize;
-    if n == MAX_REFS {
-        return Err(format!("a block refers to at most {MAX_REFS} blocks"));
-    }
-    set_word(bytes, REFS_AT + 8 + size_of::<Ref>() * n, Ref { id, at });
-    set_word::<u32>(bytes, REFS_AT + 4, n as u32 + 1);
-    Ok(())
-}
 
 /// The bytes of a body its writer used (its first word), from `BODY_AT`: at least the word itself.
 pub fn body_len(bytes: &[u8]) -> usize {
@@ -79,7 +58,7 @@ pub fn table_bytes(rows: &[Desc]) -> usize {
 /// Writes a descriptor table at the start of `bytes` (a table block's body): rows sorted by id.
 pub fn write_table(bytes: &mut [u8], rows: &[Desc]) {
     set_word::<u64>(bytes, 0, rows.len() as u64);
-    words_mut::<Desc>(bytes, 8, rows.len()).copy_from_slice(rows); // copy: derived (the launch's descriptors, written once into its table block)
+    words_mut::<Desc>(bytes, 8, rows.len()).copy_from_slice(rows);
     words_mut::<Desc>(bytes, 8, rows.len()).sort_by_key(|d| d.id);
 }
 
@@ -112,8 +91,12 @@ impl DeviceSlots {
         if k == crate::descriptor::BLOCK_SLOTS {
             return Err(format!("a launch reaching more than the {} blocks a kernel binds (decision 0749)", crate::descriptor::BLOCK_SLOTS));
         }
-        (self.row[2 * k], self.row[2 * k + 1]) = (d, r as u32);
-        self.buffers.push(buffer);
+        // A range of a larger buffer (a chunk of a region, decision 0749 3'a) binds that buffer whole, at the offset
+        // its first byte has in the descriptor: every block of the descriptor then resolves within it, whichever was
+        // bound first.
+        let off = (r as u32 as u64).checked_sub(buffer.offset()).ok_or_else(|| format!("a buffer at {} of its whole, past its block's offset {} in descriptor {d}", buffer.offset(), r as u32))?;
+        (self.row[2 * k], self.row[2 * k + 1]) = (d, off as u32);
+        self.buffers.push(buffer.whole());
         Ok(())
     }
 }

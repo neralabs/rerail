@@ -82,6 +82,18 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
             }
             continue;
         }
+        // A keyed read of a derived input (the order planner's record, `serving::note`): its probes and the rows they
+        // found, by the key's columns, whatever form served it.
+        if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
+            && !keys.is_empty()
+            && needs(j, i).is_none()
+        {
+            let (rel, _) = j.src_in(rel, ix);
+            if rel.view.is_none() && !rel.base && let Some(name) = rel.name.get() {
+                let cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                super::serving::note(name, rel.k, &cols, tests, out, rel.len() as u64);
+            }
+        }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a
         // probe makes, an index in the input's block, a kept chain): its probes, the rows its input held, and this
         // plan as a reader. The search prices the probe by it (`orders_of`); a membership test's is E2's.

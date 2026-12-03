@@ -904,9 +904,6 @@ pub struct CudaDevice {
 }
 
 impl CudaDevice {
-    /// What its memory is to the host (`device::MemoryKind`): the host's own pages (a GB10's), managed memory the
-    /// driver migrates (NVIDIA's discrete cards on Linux), or pinned host memory read over the bus, beside the
-    /// card's own (every other discrete card).
     /// The bytes free in the card's memory now: what a device domain's copies may hold at most.
     pub fn free_memory(&self) -> Option<u64> {
         let a = self.current();
@@ -914,15 +911,12 @@ impl CudaDevice {
         ck(unsafe { (a.cu_mem_get_info)(&mut free, &mut total) }, "cuMemGetInfo").ok().map(|()| free as u64)
     }
 
+    /// What its memory is to the host (`device::MemoryKind`): the host's own pages (a GB10's), managed memory the
+    /// driver migrates (NVIDIA's discrete cards on Linux), pinned host memory read over the bus at the host's address
+    /// beside the card's own (every other discrete card), or neither: registered memory the device maps elsewhere
+    /// than the host's address (HIP on Windows, 0440's HIP notes), no coherent host access to read in place.
     pub fn memory(&self) -> crate::device::MemoryKind {
-        use crate::device::MemoryKind::*;
-        if self.pageable {
-            Unified
-        } else if self.managed {
-            Managed
-        } else {
-            Mapped
-        }
+        crate::device::MemoryKind::of_attributes(self.pageable, self.managed, self.host_pointer)
     }
 }
 
@@ -1271,15 +1265,22 @@ fn alloc(device: &CudaDevice, bytes: u64, coherent: bool) -> CudaBuffer {
     let Block { host, dev } = reused.unwrap_or_else(|| {
         // The host's pages where the device reads them through its page tables (decision 0580): a pinned block's
         // atomics and fences take a slow path there. `RERAIL_CUDA_PINNED` keeps pinned blocks, a measurement aid.
-        if device.pageable && std::env::var_os("RERAIL_CUDA_PINNED").is_none() {
+        // `RERAIL_CUDA_MANAGED` gives managed blocks there instead, and `RERAIL_CUDA_HUGE` asks the host's huge pages
+        // for its pages (`MADV_HUGEPAGE`): measurement aids (decision 0726 §44).
+        if device.pageable && std::env::var_os("RERAIL_CUDA_PINNED").is_none() && std::env::var_os("RERAIL_CUDA_MANAGED").is_none() {
             let host = crate::os::map_zeroed(class as usize).expect("the host's pages for a CUDA block");
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("RERAIL_CUDA_HUGE").is_some() {
+                // SAFETY: the whole of the mapping just made.
+                unsafe { libc::madvise(host.cast(), class as usize, libc::MADV_HUGEPAGE) };
+            }
             return Block { host, dev: host as DevPtr };
         }
         let a = device.current();
         // Managed memory on a discrete card (`CudaDevice::managed`): the driver moves its pages into the card's
         // memory where kernels touch them, and back where the host does, against the pinned memory's every access
         // over the bus (a V100's token pass 972 ms pinned, 1.43 ms managed).
-        if device.managed {
+        if device.managed || (device.pageable && std::env::var_os("RERAIL_CUDA_MANAGED").is_some()) {
             let f: unsafe extern "C" fn(*mut DevPtr, usize, u32) -> CUresult = unsafe { std::mem::transmute(a.cu_mem_alloc_managed) };
             let mut dev = 0;
             // CU_MEM_ATTACH_GLOBAL: any stream reads it.
@@ -2055,7 +2056,7 @@ impl CudaComputeQueue {
         for p in &mut params[n..] {
             *p = vec![0];
         }
-        CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops }
+        CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops, concurrent: &self.concurrent }
     }
 
     /// `enqueueCopyFromHost`: the bytes are staged now, and copied into `dst` at `dst_offset` in queue order.
@@ -2299,6 +2300,8 @@ pub struct CudaBindContext<'a> {
     keep: &'a RefCell<Vec<CudaBuffer>>,
     /// The queue's operations, which the launch joins.
     ops: &'a RefCell<Vec<Op>>,
+    /// Whether the queue holds its launches unordered between barriers (`set_concurrent`).
+    concurrent: &'a std::cell::Cell<bool>,
 }
 
 fn words(bytes: &[u8]) -> Vec<u64> {
@@ -2353,6 +2356,10 @@ impl CudaBindContext<'_> {
             params: self.params.clone(),
             name: f.name.clone(),
         });
+        // A serial queue's launches each after the last: a group of its own (`flush` runs a group's launches at once).
+        if !self.concurrent.get() {
+            self.ops.borrow_mut().push(Op::Barrier);
+        }
         Ok(())
     }
 

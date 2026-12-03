@@ -343,3 +343,211 @@ fn a_test_by_two_columns_reads_the_filter_built_ahead() {
     let reads = std::iter::once("hit".to_owned()).collect();
     assert!(super::access::items(&reads, |name| (name == "hit").then(|| other.clone()), |_| None).is_empty(), "nothing offered");
 }
+
+/// The design "The Order Planner", P4: a read of `p` by its columns 1 and 2, which its first order (0, 1, 2) does not
+/// lead with. The run's first chunk has no record of it: its reader's open makes today's shape, a block hash index. Its
+/// read recorded (`serving::note`: half as many probes as rows), the next chunk's producer of `p` writes an order led by
+/// the key's columns with its rows, the read's cheapest form (`serving::written`); readers in two strata read it
+/// (`Csr::chain`), every row of a key found. A read probing more than its rows (by columns 2 and 0) is the reader's,
+/// an order made from the frozen rows (`Form::Order`); the producer writes nothing for it.
+#[test]
+fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000usize;
+    let all: Vector<i64> = (0..n as i64).flat_map(|id| [id % 7, id, id % 5]).collect();
+    let produced = || {
+        let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
+        super::serving::written(&mut rels);
+        let mut rel = rels.pop().expect("p");
+        for r in all.as_chunks::<3>().0 {
+            rel.push(r);
+        }
+        let rel = InRel::moved(rel);
+        let _ = rel.name.set("p".to_owned());
+        std::sync::Arc::new(rel)
+    };
+    // The first chunk: no record, no order of `p` on the key; its reader's open makes today's shape.
+    let first = produced();
+    let ix = first.index(&[1, 2]);
+    assert!(ix.chain.is_none() && ix.block.is_some(), "the first chunk's reader: a block hash index, as before the planner");
+    super::serving::note("p", 3, &[2, 1], n as u64 / 2, n as u64 / 2, n as u64);
+    super::serving::note("p", 3, &[0, 2], 10 * n as u64, 10 * n as u64, n as u64);
+    // The next chunk: its producer writes the order; two readers (two strata) each read it, making none.
+    let next = produced();
+    for _stratum in 0..2 {
+        let ix = next.index(&[1, 2]);
+        let i = ix.chain.expect("the producer's order, kept with its rows");
+        let order = &next.chains[i];
+        assert!(order.answers(&[1, 2]) && !order.is_hashed(), "an order led by the key's columns");
+        assert_eq!(order.rows(), n, "every row in it");
+        for (a, b) in [(0i64, 0i64), (7, 2), (23, 3), (24, 0)] {
+            let mut got: Vec<u32> = order.find(&next.rows, 3, &[a, b], None).ids().collect();
+            got.sort_unstable();
+            let want: Vec<u32> = (0..n as u32).filter(|&id| all[id as usize * 3 + 1] == a && all[id as usize * 3 + 2] == b).collect();
+            assert_eq!(got, want, "the rows of key ({a}, {b})");
+        }
+    }
+    assert_eq!(next.chains.len(), 2, "its first order and the read by (1, 2)'s");
+    assert!(!next.chains.iter().any(|c| c.answers(&[0, 2])), "no order written for the read by (0, 2)");
+    let ix = next.index(&[2, 0]);
+    assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by (0, 2): an order made ahead of its walk");
+}
+
+/// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's
+/// path (`InRel::probe_each_in`), over rows shaped as `rf_bind_rr_dk`'s (a node, a kind of 40, a node near the first,
+/// an id; written in 64 waves, each sorted in the first order), in CPU ns: its make a row, and a probe of keys in its key order and at random (as many keys as find about
+/// 3 M rows). Forms made from the frozen rows (ahead of a reader), and orders its producer writes each wave as
+/// `Rel::set_delta` does (64 waves: each wave's run settled and added, merged at close), then read as its chain.
+/// Run in the profiling profile.
+#[test]
+#[ignore]
+fn every_forms_make_and_probe_costs() {
+    use super::runs::Index;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let (k, n, waves) = (4usize, 1_100_000usize, 64usize);
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let mut rand = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let mut rows: Vec<[i64; 4]> = (0..n as i64).map(|i| {
+        let node = ((i / 2000) << 32) | (rand() % 6000) as i64;
+        [node, (rand() % 40) as i64, node + (rand() % 50) as i64, (rand() % 100_000) as i64]
+    }).collect();
+    // As a derived relation lies: each wave's rows sorted in its first order (every column), so its record of what is
+    // sorted is its waves' runs (`stated_sorted`).
+    for w in 0..waves {
+        rows[n * w / waves..n * (w + 1) / waves].sort_unstable();
+    }
+    let flat: Vector<i64> = rows.iter().flatten().copied().collect();
+    let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+    let fresh = || InRel::from_flat(flat.clone(), n, vec![b'i'; k]);
+    for cols in [vec![0usize, 2, 3], vec![0, 1], vec![1]] {
+        // Rows a key: its distinct keys over the rows.
+        let mut all: Vec<Vector<i64>> = (0..n).map(|r| cols.iter().map(|&c| flat[r * k + c]).collect()).collect();
+        all.sort_unstable();
+        all.dedup();
+        let per_key = n as f64 / all.len() as f64;
+        let probes = ((3e6 / per_key) as usize).clamp(256, n / 7);
+        // Rows' keys spread over the rows, at random, and the same in the key's order.
+        let random: Vec<Vector<i64>> = (0..probes).map(|p| { let r = p * (n / probes); cols.iter().map(|&c| flat[r * k + c]).collect() }).collect();
+        let mut sorted = random.clone();
+        sorted.sort_unstable();
+        let probe = |rel: &InRel, ix: &super::Csr, keys: &[Vector<i64>]| {
+            let (t0, mut found) = (cpu(), 0u64);
+            for key in keys {
+                rel.probe_each_in(ix, &cols, key, &mut |_| found += 1);
+            }
+            ((cpu() - t0) / keys.len() as f64, found)
+        };
+        println!("{cols:?}: {:.1} rows a key, {probes} probes", per_key);
+        // A form whose candidates hold many rows past the key's (the kind column alone): 256 keys, the first's found
+        // rows compared with the others' over the same keys.
+        let few = |keys: &[Vector<i64>]| keys.iter().step_by(keys.len().div_ceil(256)).cloned().collect::<Vec<_>>();
+        let (random_few, sorted_few) = (few(&random), { let mut f = few(&random); f.sort_unstable(); f });
+        let report_on = |name: &str, make_ns: f64, rel: &InRel, ix: &super::Csr, random: &[Vector<i64>], sorted: &[Vector<i64>]| {
+            let (r, fr) = probe(rel, ix, random);
+            let (s, fs) = probe(rel, ix, sorted);
+            assert_eq!(fr, fs, "{name}: one key set found the same rows in either order");
+            println!("{cols:?} {name:<46} make {:>6.1} ns a row   probe in key order {s:>8.0} ns   at random {r:>8.0} ns   ({fr} rows)", make_ns / n as f64);
+            fr
+        };
+        let report = |name: &str, make_ns: f64, rel: &InRel, ix: &super::Csr| report_on(name, make_ns, rel, ix, &random, &sorted);
+        // Made from the frozen rows, each into one relation (each its own form: the bitmaps made before any other).
+        let rel = fresh();
+        let partial = (cols.len() > 1 && cols.contains(&1)).then(|| {
+            let t0 = cpu();
+            let bits = rel.index_by_bitmaps(&cols, &[1]);
+            (cpu() - t0, bits)
+        });
+        let t0 = cpu();
+        let block = rel.block_index(&cols, true).expect("its block's index");
+        let made = cpu() - t0;
+        let want = report("block hash index", made, &rel, &super::Csr { block: Some(block), ..super::Csr::bare(&cols) });
+        let want_few = probe(&rel, &super::Csr { block: Some(rel.block_index(&cols, false).expect("built")), ..super::Csr::bare(&cols) }, &random_few).1;
+        let ordered = super::Csr { ordered: Some(true), ..super::Csr::bare(&cols) };
+        let t0 = cpu();
+        assert!(ordered.runs(&rel).is_some());
+        let made = cpu() - t0;
+        assert_eq!(report("order led by the key's columns", made, &rel, &ordered), want);
+        if let Some((made, bits)) = partial {
+            assert_eq!(report_on("value bitmaps, the kind column alone (256 keys)", made, &rel, &bits, &random_few, &sorted_few), want_few);
+        }
+        let t0 = cpu();
+        let bits = rel.index_by_bitmaps(&cols, &cols);
+        let made = cpu() - t0;
+        assert_eq!(report("value bitmaps, every key column", made, &rel, &bits), want);
+        // Written by the producer, a wave at a time, then read as the frozen relation's chain.
+        let rest: Vec<usize> = (0..k).filter(|c| !cols.contains(c)).collect();
+        for (name, mut ix) in [("order led by the key's columns, each wave", Index::led(cols.iter().copied().chain(rest.iter().copied()).collect())), ("order led by the key's hash, each wave", Index::hashed(&cols, rest.clone()))] {
+            let t0 = cpu();
+            for w in 0..waves {
+                ix.settle(&flat, k, w as u32 + 1);
+                ix.add_run(&flat, k, n * w / waves, n * (w + 1) / waves, w as u32 + 1);
+            }
+            ix.tier(&flat, k, 1);
+            let made = cpu() - t0;
+            let mut rel = std::sync::Arc::try_unwrap(fresh()).ok().expect("a new relation");
+            rel.chains.push(ix);
+            assert_eq!(report(name, made, &rel, &super::Csr { chain: Some(0), ..super::Csr::bare(&cols) }), want);
+        }
+    }
+}
+
+/// Measurement aid: a 27.5 k-row key's probe of `every_forms_make_and_probe_costs` taken apart, by the order (made
+/// ahead) and the bitmaps: the ids walked alone, then each id's row read and its key checked, in ns a row.
+#[test]
+#[ignore]
+fn a_wide_keys_probe_taken_apart() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let (k, n) = (4usize, 1_100_000usize);
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let mut rand = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let mut rows: Vec<[i64; 4]> = (0..n as i64).map(|i| {
+        let node = ((i / 2000) << 32) | (rand() % 6000) as i64;
+        [node, (rand() % 40) as i64, node + (rand() % 50) as i64, (rand() % 100_000) as i64]
+    }).collect();
+    for w in 0..64 {
+        rows[n * w / 64..n * (w + 1) / 64].sort_unstable();
+    }
+    let flat: Vector<i64> = rows.iter().flatten().copied().collect();
+    let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+    let rel = InRel::from_flat(flat, n, vec![b'i'; k]);
+    let ordered = super::Csr { ordered: Some(true), ..super::Csr::bare(&[1]) };
+    let order = ordered.runs(&rel).expect("its order");
+    let bits = rel.bitmaps_of(1);
+    let mut hints = [0u32; super::runs::HINTS];
+    let order_ids = |v: i64, hints: &mut [u32; super::runs::HINTS]| -> Vec<u32> { order.find_at(&rel.rows, k, &[v], None, hints).ids().collect() };
+    let bit_ids = |v: i64| -> Vec<u32> { bits.rows(v).map(|b| b.iter().collect()).unwrap_or_default() };
+    let mut same = 0;
+    for v in 0..40 {
+        let (o, b) = (order_ids(v, &mut hints), bit_ids(v));
+        let mut os = o.clone();
+        os.sort_unstable();
+        assert_eq!(os, b, "{v}: one set of rows");
+        same += usize::from(o == b);
+    }
+    println!("the order's ids ascend for {same} of 40 keys");
+    let read = |ids: &mut dyn Iterator<Item = u32>, v: i64| ids.fold(0u64, |s, id| { let r = rel.at(id as usize); s + u64::from(r.at(1) == v) + r.at(3) as u64 });
+    for pass in 0..2 {
+        let (t0, mut s) = (cpu(), 0u64);
+        for v in 0..40 { s += order.find_at(&rel.rows, k, &[v], None, &mut hints).ids().map(u64::from).sum::<u64>(); }
+        let t1 = cpu();
+        for v in 0..40 { let mut b = 0; super::bitmaps::holding(&[(&*bits, v)]).any(|id| { b += u64::from(id); false }); s += b; }
+        let t2 = cpu();
+        for v in 0..40 { s += read(&mut order.find_at(&rel.rows, k, &[v], None, &mut hints).ids(), v); }
+        let t3 = cpu();
+        for v in 0..40 { s += read(&mut bits.rows(v).expect("a value").iter(), v); }
+        let t4 = cpu();
+        let ids: Vec<Vec<u32>> = (0..40).map(bit_ids).collect();
+        let t5 = cpu();
+        for v in 0..40 { s += read(&mut ids[v as usize].iter().copied(), v); }
+        let t6 = cpu();
+        let bitmapped = rel.index_by_bitmaps(&[1], &[1]);
+        let t7 = cpu();
+        for v in 0..40 { rel.probe_each_in(&bitmapped, &[1], &[v], &mut |row| s += row(3) as u64); }
+        let t8 = cpu();
+        for v in 0..40 { rel.probe_each_in(&ordered, &[1], &[v], &mut |row| s += row(3) as u64); }
+        let t9 = cpu();
+        println!("pass {pass}: the reader's path (`probe_each_in`): bitmaps {:.1}, order {:.1} (by value: {}) ns a row", (t8 - t7) / n as f64, (t9 - t8) / n as f64, ordered.by_value(&rel, 0, &mut 0).is_some());
+        let r = n as f64;
+        println!("pass {pass}: walk alone: order {:.1}, bitmap {:.1}; walk and read: order {:.1}, bitmap {:.1}, bitmap's ids as a list {:.1} ns a row ({s})", (t1 - t0) / r, (t2 - t1) / r, (t3 - t2) / r, (t4 - t3) / r, (t6 - t5) / r);
+    }
+}

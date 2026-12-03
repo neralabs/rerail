@@ -445,6 +445,10 @@
 (decl ty_vec128 (Type) Type)
 (extern extractor ty_vec128 ty_vec128)
 
+;; An extractor that only matches 256-bit vector types (rerail's patch: x64's, with AVX2).
+(decl ty_vec256 (Type) Type)
+(extern extractor ty_vec256 ty_vec256)
+
 ;; An extractor that only matches dynamic vector types with a 64-bit
 ;; base type.
 (decl ty_dyn_vec64 (Type) Type)

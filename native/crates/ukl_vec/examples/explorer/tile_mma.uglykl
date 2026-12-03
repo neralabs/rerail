@@ -1,0 +1,30 @@
+// One 16x16 tile of C = A * B by a SIMD group's matrix fragments. Where the
+// device has a matrix unit (NVIDIA's mma.sync, Apple's simdgroup_matrix) the
+// library uses it; elsewhere the same calls run on shuffles and dot products.
+#include <ukl/matrix.h>
+
+typedef struct TileArgs {
+    uint32_t k;   // A is 16 x k, B is k x 16, both row-major
+} TileArgs;
+UKL_REFLECT_STRUCT(TileArgs, k)
+
+UKL_DEFINE_KERNEL(explorer, tile_mma,
+                  ARGS,     TileArgs, args, ,
+                  ROBUFFER, uint16_t, a,    "[16 * k]",   // f16 bits
+                  ROBUFFER, uint16_t, b,    "[k * 16]",
+                  RWBUFFER, float,    c,    "[256]",
+                  LID0,     uint32_t, lid,  )
+{
+    UklMmaAt at = ukl_mma_at(lid);
+    ukl_mma_c_f32 acc;
+    ukl_mma_fill_c_f32(&acc, 0.0f, at);
+
+    for (uint32_t k0 = 0u; k0 < args.k; k0 += UKL_MMA_K(f16)) {
+        ukl_mma_a_f16 fa;
+        ukl_mma_b_f16 fb;
+        ukl_mma_load_a_f16(&fa, a + k0, args.k, UKL_ROW_MAJOR, at);
+        ukl_mma_load_b_f16(&fb, b + k0 * 16u, 16u, UKL_ROW_MAJOR, at);
+        ukl_mma_f16(&acc, &fa, &fb, at __UKL_ARGS);
+    }
+    ukl_mma_store_c_f32(&acc, c, 16u, UKL_ROW_MAJOR, at);
+}

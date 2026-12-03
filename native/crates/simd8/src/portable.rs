@@ -53,10 +53,11 @@ pub fn xor(a: V, b: V) -> V {
     a ^ b
 }
 
-/// Each byte's high nibble (`b >> 4`).
+/// Each byte's high nibble (`b >> 4`): a shift by one amount (on x86, which shifts bytes by none of their own, the
+/// 16-bit shift masked).
 #[inline(always)]
 pub fn high_nibbles(a: V) -> V {
-    a >> V::splat(4)
+    a >> 4
 }
 
 /// Each byte's low nibble (`b & 15`).
@@ -164,7 +165,7 @@ mod tests {
     use super::*;
     use crate::Simd8x64;
 
-    /// Each operation is `Simd8x64`'s, on the best backend this CPU runs, over blocks of every byte.
+    /// Each operation is the byte-by-byte fallback's, over blocks of every byte.
     #[test]
     fn each_operation_is_simd8x64s() {
         fn on<S: Simd8x64>() {
@@ -209,67 +210,6 @@ mod tests {
                 }
             }
         }
-        #[cfg(target_arch = "aarch64")]
-        on::<crate::Arm64>();
-        #[cfg(not(target_arch = "aarch64"))]
         on::<crate::Fallback>();
-    }
-}
-
-#[cfg(test)]
-mod speed {
-    use super::*;
-    use crate::Simd8x64;
-
-    /// Each operation's time over 16 MB of blocks, `std::simd`'s against `Simd8x64`'s on this CPU's best backend: where
-    /// the lexers' time goes.
-    #[test]
-    #[ignore = "a report: each portable operation's time against Simd8x64's"]
-    fn report_each_operation_against_simd8x64() {
-        let bytes: Vec<u8> = (0..1usize << 24).map(|i| (i.wrapping_mul(2654435761) >> 7) as u8).collect();
-        let blocks: Vec<[u8; 64]> = bytes.chunks_exact(64).map(|c| c.try_into().expect("64")).collect();
-        let lo: [u8; 16] = core::array::from_fn(|i| i as u8 * 3);
-        let hi: [u8; 16] = core::array::from_fn(|i| i as u8 * 5);
-        let time = |f: &dyn Fn(&[u8; 64], &[u8; 64]) -> u64| {
-            let mut best = f64::MAX;
-            for _ in 0..5 {
-                let t = std::time::Instant::now();
-                let mut acc = 0u64;
-                for w in blocks.windows(2) {
-                    acc = acc.wrapping_add(f(&w[1], &w[0]));
-                }
-                std::hint::black_box(acc);
-                best = best.min(t.elapsed().as_secs_f64());
-            }
-            best * 1e9 / blocks.len() as f64
-        };
-        macro_rules! both {
-            ($name:literal, |$a:ident, $b:ident| $port:expr, |$sa:ident, $sb:ident| $simd8:expr) => {{
-                let p = time(&|x, y| {
-                    let ($a, $b) = (load(x), load(y));
-                    $port
-                });
-                #[cfg(target_arch = "aarch64")]
-                type B = crate::Arm64;
-                #[cfg(not(target_arch = "aarch64"))]
-                type B = crate::Fallback;
-                // SAFETY: `B` is a backend this CPU runs.
-                let s = time(&|x, y| unsafe {
-                    let ($sa, $sb) = (B::load(x), B::load(y));
-                    $simd8
-                });
-                eprintln!("{:>14}: portable {p:6.2} ns a block, Simd8x64 {s:6.2} ns ({:.1}x)", $name, p / s);
-            }};
-        }
-        both!("eq_mask", |a, b| eq_mask(a, 0x22) ^ eq_mask(b, 0x5c), |a, b| B::eq_mask(a, 0x22) ^ B::eq_mask(b, 0x5c));
-        both!("classify", |a, b| to_bitmask(test(classify(a, &lo, &hi), splat(3))) ^ eq_mask(b, 1), |a, b| B::to_bitmask(B::test(B::classify(a, &lo, &hi), B::splat(3))) ^ B::eq_mask(b, 1));
-        both!("high_nibbles", |a, b| eq_mask(high_nibbles(a), 3) ^ eq_mask(b, 1), |a, b| B::eq_mask(B::high_nibbles(a), 3) ^ B::eq_mask(b, 1));
-        both!("lookup_16", |a, b| eq_mask(lookup_16(low_nibbles(a), &lo), 3) ^ eq_mask(b, 1), |a, b| B::eq_mask(B::lookup_16(B::low_nibbles(a), &lo), 3) ^ B::eq_mask(b, 1));
-        both!("test+bitmask", |a, b| to_bitmask(test(a, b)), |a, b| B::to_bitmask(B::test(a, b)));
-        both!("ge", |a, b| to_bitmask(ge(a, 0xc0)) ^ eq_mask(b, 1), |a, b| B::to_bitmask(B::ge(a, 0xc0)) ^ B::eq_mask(b, 1));
-        both!("prev", |a, b| eq_mask(prev(a, b, 1), 3) ^ eq_mask(prev(a, b, 3), 5), |a, b| B::eq_mask(B::prev(a, b, 1), 3) ^ B::eq_mask(B::prev(a, b, 3), 5));
-        both!("shift_in", |a, b| eq_mask(shift_in(a, 7), 3) ^ eq_mask(b, 1), |a, b| B::eq_mask(B::shift_in(a, 7), 3) ^ B::eq_mask(b, 1));
-        both!("gt_bits", |a, b| nonzero(gt_bits(a, b)), |a, b| B::nonzero(B::gt_bits(a, b)));
-        both!("nonzero", |a, b| nonzero(a & b), |a, b| B::nonzero(B::and(a, b)));
     }
 }

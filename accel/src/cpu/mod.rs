@@ -58,7 +58,7 @@ pub fn bit_product(a: &Bits, b: &Bits, min: Option<&[u32]>) -> Output {
                     .map(|i| (0..b.rows).filter(|&j| count(i, j) >= min[j]).map(|j| [i as u32, j as u32]).collect())
                     .collect()
             });
-            // copy: growth: each core's pairs, into the one output
+            // Each core's pairs, into the one output
             Output::Pairs(per.iter().flat_map(|p| p.iter().copied()).collect())
         }
     }
@@ -119,7 +119,7 @@ pub fn count_table(loff: &[u32], left: &[u16], roff: &[u32], right: &[u16], emit
             })
             .collect()
     });
-    // copy: growth: each partition's pairs, into the one output
+    // Each partition's pairs, into the one output
     Output::Pairs(per.iter().flat_map(|p| p.iter().copied()).collect())
 }
 

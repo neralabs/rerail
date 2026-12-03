@@ -384,6 +384,13 @@ pub fn columns_by_rows<S: Source + ?Sized>(src: &S, range: Range<usize>, columns
     assert_eq!(seen, len, "each row of the range read");
 }
 
+/// `Source::gather_in` from rows that lie as columns: each column's rows gathered a batch at a time.
+pub fn gather_by_columns(rows: &crate::code_rule_dsl::facts::rows::Rows, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+    for (k, &c) in columns.iter().enumerate() {
+        rows.gather(c, ids, &mut out[k * stride + at..k * stride + at + ids.len()]);
+    }
+}
+
 /// `Source::columns_in` from rows that lie as columns: each column's range read where it lies.
 pub fn columns_by_ranges(rows: &crate::code_rule_dsl::facts::rows::Rows, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
     let len = range.len();
@@ -547,6 +554,12 @@ pub trait Source: Send + Sync {
     /// where it lies (`Rows::read_range`), no row handed on (the kept writer's decode of a granule's rows).
     fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
         columns_by_rows(self, range, columns, out, stride, at);
+    }
+    /// Rows `ids`' values of `columns` laid out as columns (column `k`'s at `out[k * stride + at..][..ids.len()]`),
+    /// read a batch at a time where they lie (`Rows::gather`: a run of ids in one part found once): `false`, nothing
+    /// read, where the source's rows do not lie as columns (a view of documents: read them by ranges instead).
+    fn gather_in(&self, _ids: &[u32], _columns: &[usize], _out: &mut [i64], _stride: usize, _at: usize) -> bool {
+        false
     }
     /// The rows whose `column` holds one of `keys`, each with its values of `columns`, in row order, until `each`
     /// returns false; `false` (nothing given) where the source has no such read. A view of a batch's documents walks
@@ -2591,7 +2604,7 @@ impl Relation {
         // A row below the last in its producer's order starts a run (`laid`).
         let prev_of = |c: usize| last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
         let joins = last.is_some() && self.order.le(&|c| prev_of(c).expect("a last row"), &|c| row[c]);
-        self.laid.push_joined(1, self.order.clone(), joins);
+        self.laid.push_joined(1, &self.order, joins);
         for (c, o) in self.cols.iter_mut().map(|c| &mut c.ordered).enumerate() {
             let prev = prev_of(c);
             *o = match (*o, prev) {
@@ -2818,6 +2831,11 @@ impl Source for Relation {
     /// Each column's range read where it lies (`columns_by_ranges`).
     fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
         columns_by_ranges(self.cells(), range, columns, out, stride, at)
+    }
+    /// Each column's rows gathered where they lie (`gather_by_columns`).
+    fn gather_in(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) -> bool {
+        gather_by_columns(self.cells(), ids, columns, out, stride, at);
+        true
     }
 }
 

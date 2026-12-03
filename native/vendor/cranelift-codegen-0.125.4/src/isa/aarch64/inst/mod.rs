@@ -704,7 +704,7 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
         Inst::FpuMoveFPImm { rd, .. } => {
             collector.reg_def(rd);
         }
-        Inst::MovToVec { rd, ri, rn, .. } => {
+        Inst::MovToVec { rd, ri, rn, .. } | Inst::VecLoadLane { rd, ri, rn, .. } => {
             collector.reg_reuse_def(rd, 1); // `rd` == `ri`.
             collector.reg_use(ri);
             collector.reg_use(rn);
@@ -2032,6 +2032,11 @@ impl Inst {
                 let ri = pretty_print_vreg_element(ri, idx as usize, size.lane_size());
                 let rn = pretty_print_ireg(rn, size.operand_size());
                 format!("mov {rd}, {ri}, {rn}")
+            }
+            &Inst::VecLoadLane { rd, rn, idx, size, .. } => {
+                let rd = pretty_print_vreg_element(rd.to_reg(), idx as usize, size.lane_size());
+                let rn = pretty_print_reg(rn);
+                format!("ld1 {{ {rd} }}, [{rn}]")
             }
             &Inst::MovFromVec { rd, rn, idx, size } => {
                 let op = match size {
