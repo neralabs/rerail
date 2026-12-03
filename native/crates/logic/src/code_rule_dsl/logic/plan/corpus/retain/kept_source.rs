@@ -7,15 +7,30 @@
 use rerail_blocks::vector::Vector;
 use super::kept_read::Bound;
 use crate::code_rule_dsl::facts::vtab::Source;
-use rerail_blocks::packed::Packed;
+use rerail_blocks::packed::{Packed, PackedRows};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+
+/// A kept entry's rows where they lie, in a mapping a `Bound` holds: rows `first..first + n` of a `Packed`
+/// (`PackedRows`: small puts are packed together, `kept::BATCH_ROWS`).
+#[derive(Clone, Copy)]
+pub(super) struct KeptPart {
+    packed: *const Packed,
+    first: u32,
+    n: u32,
+}
+
+impl KeptPart {
+    pub(super) fn of(rows: PackedRows<'_>) -> KeptPart {
+        KeptPart { packed: std::ptr::from_ref(rows.packed), first: rows.first, n: rows.n }
+    }
+}
 
 pub(super) struct KeptSource {
     /// Holds the mapping the parts lie in.
     _bound: Arc<Bound>,
     /// Its entries, in order, each in `_bound`'s mapping.
-    parts: Vec<*const Packed>,
+    parts: Vec<KeptPart>,
     /// Each part's first row, and the rows' count last.
     starts: Vector<usize>,
     names: Vec<String>,
@@ -32,27 +47,27 @@ unsafe impl Sync for KeptSource {}
 
 impl KeptSource {
     /// `parts` (at least one, of one width), in `bound`'s mapping.
-    pub(super) fn new(bound: Arc<Bound>, parts: Vec<*const Packed>) -> KeptSource {
+    pub(super) fn new(bound: Arc<Bound>, parts: Vec<KeptPart>) -> KeptSource {
         // SAFETY: as above.
-        let k = parts.first().map_or(0, |&p| unsafe { &*p }.arity as usize);
+        let k = parts.first().map_or(0, |p| unsafe { &*p.packed }.arity as usize);
         let mut starts = rerail_blocks::vector::Vector::with_capacity(parts.len() + 1);
         let mut n = 0;
-        for &p in &parts {
+        for p in &parts {
             starts.push(n);
-            // SAFETY: as above.
-            n += unsafe { &*p }.len();
+            n += p.n as usize;
         }
         starts.push(n);
         KeptSource { _bound: bound, parts, starts, names: (0..k).map(|c| format!("c{c}")).collect(), by: (0..k).map(|_| OnceLock::new()).collect(), distinct: (0..k).map(|_| OnceLock::new()).collect() }
     }
 
-    fn part(&self, i: usize) -> &Packed {
+    fn part(&self, i: usize) -> PackedRows<'_> {
+        let p = self.parts[i];
         // SAFETY: as above: the mapping lives as long as `_bound`.
-        unsafe { &*self.parts[i] }
+        unsafe { &*p.packed }.rows_in(p.first, p.n)
     }
 
     /// The single entry, when there is one.
-    fn single(&self) -> Option<&Packed> {
+    fn single(&self) -> Option<PackedRows<'_>> {
         (self.parts.len() == 1).then(|| self.part(0))
     }
 
@@ -237,7 +252,7 @@ impl Source for KeptSource {
         let mut l = rerail_blocks::order::Laid::no_rows();
         for i in 0..self.parts.len() {
             let p = self.part(i);
-            let key: Vec<usize> = p.okey[..p.nokey as usize].iter().map(|&c| c as usize).collect();
+            let key: Vec<usize> = p.packed.okey[..p.packed.nokey as usize].iter().map(|&c| c as usize).collect();
             match rerail_blocks::order::Order::of_cols(&key) {
                 Some(o) => l.push(p.len() as u32, o),
                 None => l.extend(&rerail_blocks::order::Laid::stated(p.len() as u32, rerail_blocks::order::Order::every(self.names.len()), &|r, c| p.get(r as usize, c))),

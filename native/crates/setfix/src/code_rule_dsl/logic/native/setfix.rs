@@ -460,6 +460,7 @@ impl Deferred {
     /// Defers `s` (not deferred yet): its place.
     fn add(&mut self, s: &str) -> u32 {
         let at = self.texts.len() as u32;
+        assert!(i64::from(at) < i64::from(u32::MAX) - DEFERRED, "a morsel deferring more than 2^31 texts");
         self.texts.push(s.to_owned());
         let texts = &self.texts;
         self.at.insert_unique(Self::hash(s), at, |&i| Self::hash(&texts[i as usize]));
@@ -468,9 +469,14 @@ impl Deferred {
 }
 
 
-/// The first value of a text a morsel deferred (`Deferred`): past every atom (`Sym` is 32 bits) and below every node
-/// (whose document is in the high 32 bits, from 0x6000… on).
-const DEFERRED: i64 = 1 << 40;
+/// The first value of a text a morsel deferred (`Deferred`): past every atom (`ATOMS_MAX`), within 32 bits, so a head
+/// column of texts is held 4 bytes a row with the morsel's values in it until they are settled (`bounds::written`).
+const DEFERRED: i64 = crate::content_store::atoms::ATOMS_MAX as i64;
+
+/// `v` as an atom: none for a value past them (a text a morsel deferred, `DEFERRED`) or out of 32 bits.
+fn atom_of(v: i64) -> Option<crate::content_store::atoms::Sym> {
+    crate::content_store::atoms::Sym::try_from(v).ok().filter(|_| v < DEFERRED)
+}
 
 /// A database's shared symbols: its interner, behind the lock that `sym_atom`, `sym_cat` and `cat_symbols`
 /// write under, with its atom arena beside the lock. The arena is the interner's own and never changes, so a
@@ -530,9 +536,10 @@ impl Interner {
         }
         match self.atoms.intern(s) {
             Ok(atom) => i64::from(atom),
+            // The run fails (`check`): no row of it is kept. 0, which a 4-byte column of texts holds.
             Err(e) => {
                 self.failed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
-                -1
+                0
             }
         }
     }
@@ -546,7 +553,7 @@ impl Interner {
         if let Some(t) = self.deferred_text(v) {
             return t.to_owned();
         }
-        let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return String::new() };
+        let Some(atom) = atom_of(v) else { return String::new() };
         self.atoms.with_str(atom, str::to_owned).or_else(|| self.atoms.value(atom).ok().flatten()).unwrap_or_default()
     }
     /// `f` of atom `v`'s text, as `name` reads it, borrowed where the arena holds it (no text made). `f` runs under
@@ -555,7 +562,7 @@ impl Interner {
         if let Some(t) = self.deferred_text(v) {
             return f(t);
         }
-        let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return f("") };
+        let Some(atom) = atom_of(v) else { return f("") };
         let mut f = Some(f);
         if let Some(r) = self.atoms.with_str(atom, |s| (f.take().expect("called once"))(s)) {
             return r;
@@ -568,7 +575,7 @@ impl Interner {
         if self.deferred_text(v).is_some() {
             return Ok(true);
         }
-        let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return Ok(false) };
+        let Some(atom) = atom_of(v) else { return Ok(false) };
         Ok(self.atoms.with_str(atom, |_| ()).is_some() || self.atoms.value(atom).map_err(|e| err(e.to_string()))?.is_some())
     }
     /// The first interning that failed since the last check. Taken under a read of the shared symbols: a write
@@ -7202,7 +7209,7 @@ pub fn cat_symbols(conn: impl Scoped, a: i64, b: i64) -> i64 {
 
 /// `cat`'s text if it is an atom (`Interner::held`): none made.
 fn cat_held(syms: &mut Interner, a: i64, b: i64) -> Option<i64> {
-    if let (Ok(x), Ok(y)) = (crate::content_store::atoms::Sym::try_from(a), crate::content_store::atoms::Sym::try_from(b)) {
+    if let (Some(x), Some(y)) = (atom_of(a), atom_of(b)) {
         let mut s = std::mem::take(&mut syms.buf);
         let got = syms.atoms.cat_held(x, y, &mut s);
         let id = match got {
@@ -7225,7 +7232,7 @@ fn push_text(syms: &Interner, s: &mut String, v: i64) {
     if let Some(t) = syms.deferred_text(v) {
         return s.push_str(t);
     }
-    let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return };
+    let Some(atom) = atom_of(v) else { return };
     if syms.atoms.with_str(atom, |t| s.push_str(t)).is_none()
         && let Some(t) = syms.atoms.value(atom).ok().flatten()
     {
@@ -7249,7 +7256,7 @@ fn cat_held_read(syms: &mut Interner, a: i64, b: i64) -> Option<i64> {
 }
 
 fn cat(syms: &mut Interner, a: i64, b: i64) -> i64 {
-    if let (Ok(x), Ok(y)) = (crate::content_store::atoms::Sym::try_from(a), crate::content_store::atoms::Sym::try_from(b)) {
+    if let (Some(x), Some(y)) = (atom_of(a), atom_of(b)) {
         let mut s = std::mem::take(&mut syms.buf);
         let got = syms.atoms.cat_held(x, y, &mut s);
         let id = match got {
@@ -8958,14 +8965,14 @@ impl InRel {
     /// sketch makes its filter for all `n` rows (`Sketch::expecting`) and folds it to its keys after (`fit`): the
     /// columns were read a second time where a filter made small outgrew them (`Sketch::grow`, 57 of this load's 212
     /// samples on a callreal edit).
-    pub fn kept_leveled(packed: &rerail_blocks::packed::Packed, types: Vec<u8>) -> Option<Arc<InRel>> {
+    pub fn kept_leveled(packed: rerail_blocks::packed::PackedRows<'_>, types: Vec<u8>) -> Option<Arc<InRel>> {
         use rerail_blocks::packed::FILL;
         let (k, n) = (types.len(), packed.len());
         let levels = packed.levels()?;
         if packed.arity as usize != k {
             return None;
         }
-        let key = &packed.okey[..packed.nokey as usize];
+        let key = &packed.packed.okey[..packed.packed.nokey as usize];
         // Sorted on every column in turn only where the order recorded is all of them (`Order::Rows`, its first
         // `MAX_KEY`): a relation's rows are kept sorted on one column (`Order::Column`, decision 0678 step 8), which
         // records that column alone, its ties as they came. Taken as every column's order, a find of a row through
@@ -13534,7 +13541,35 @@ pub(super) fn spec_line(j: &JoinRule, store: &Store) -> String {
 /// Whether a planned order is checked against the rows made in a release build too (`RERAIL_ORDER_VERIFY=1`): a
 /// corpus run's check of the plans' orders (AD-012). Debug builds always check.
 pub(super) fn order_verify() -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if ORDER_VERIFY_FORCED.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        return true;
+    }
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_ORDER_VERIFY").as_deref() == Ok("1"))
+}
+
+/// Tests that read a walk's order checks (`ORDER_CHECKED`) in any build: while one holds an `OrderVerified`, every
+/// walk checks its rows' order as a debug build does.
+#[cfg(any(test, feature = "test-hooks"))]
+pub static ORDER_VERIFY_FORCED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The order check on (`ORDER_VERIFY_FORCED`) while it is held.
+#[cfg(any(test, feature = "test-hooks"))]
+pub struct OrderVerified(());
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl OrderVerified {
+    pub fn on() -> OrderVerified {
+        ORDER_VERIFY_FORCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        OrderVerified(())
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Drop for OrderVerified {
+    fn drop(&mut self) {
+        ORDER_VERIFY_FORCED.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// A row made out of the order its plan says (`order_verify`): a debug build stops; a release build counts it by
@@ -14522,7 +14557,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         };
         let (pa, pb) = (a.is_some() && probe & PROBE_A != 0 && probe & UNREAD_A == 0, b.is_some() && probe & PROBE_B != 0 && probe & UNREAD_B == 0);
         let fin = cx.syms.atoms.misses_are_final();
-        let read = crate::content_store::atoms::Sym::try_from(val(slots, *whole)).ok().and_then(|id| cx.syms.atoms.in_memory(|m| {
+        let read = atom_of(val(slots, *whole)).and_then(|id| cx.syms.atoms.in_memory(|m| {
             let w = m.str(id)?;
             let look = |t: &str| -> Part { match m.get(t) { Some(v) => Ok(Some(i64::from(v))), None if fin => Ok(None), None => Err(()) } };
             let part = at(w).map(|p| {
@@ -14587,7 +14622,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         use crate::code_rule_dsl::facts::vtab::NodeRead;
         use rusqlite::types::Value;
         // A text kept for its symbol (decision 0478 step 2e), the CPU's or the device's.
-        let keep = kept.and_then(|f| u32::try_from(val(slots, args[0])).ok().filter(|_| !matches!(args[0], Key::Const(_))).map(|s| (f, s)));
+        let keep = kept.and_then(|f| atom_of(val(slots, args[0])).filter(|_| !matches!(args[0], Key::Const(_))).map(|s| (f, s)));
         let found = keep.and_then(|(f, s)| cx.syms.atoms.kept().text(f, s));
         // A text is read where it lies (a node's, on its tape) and given its value (`text_value`).
         let probe = j.probes[i];
@@ -14617,7 +14652,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let atom = if probe & (TEXT_OUT | UNREAD_OUT) == 0 {
                 let make = probe & PROBE_OUT == 0;
                 let syms = &cx.syms;
-                let existing = |s: &str| syms.held(s).filter(|&v| make || u32::try_from(v).is_ok());
+                let existing = |s: &str| syms.held(s).filter(|&v| make || atom_of(v).is_some());
                 // The run's atom table, which the source's atoms must be (a batch shaped in another store numbers its
                 // atoms apart).
                 let table = (Arc::as_ptr(syms.atoms()).cast(), syms.atoms().database());
@@ -15916,7 +15951,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 };
                 let (pa, pb) = (a.is_some() && probe & PROBE_A != 0 && probe & UNREAD_A == 0, b.is_some() && probe & PROBE_B != 0 && probe & UNREAD_B == 0);
                 let fin = cx.syms.atoms.misses_are_final();
-                let read = crate::content_store::atoms::Sym::try_from(val(slots, *whole)).ok().and_then(|id| cx.syms.atoms.in_memory(|m| {
+                let read = atom_of(val(slots, *whole)).and_then(|id| cx.syms.atoms.in_memory(|m| {
                     let w = m.str(id)?;
                     let look = |t: &str| -> Part { match m.get(t) { Some(v) => Ok(Some(i64::from(v))), None if fin => Ok(None), None => Err(()) } };
                     let parts: Vec<(Option<usize>, Part, Part)> = at(w).into_iter().map(|p| {
@@ -15967,7 +16002,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             Step::Test { op, s, p, matcher, test, want } => {
                 let v = val(slots, *s);
                 note_values(cx.last[i].as_deref_mut(), std::iter::once(v));
-                let hit = match (matcher.as_ref().map(|h| &**j.bound(h)), test, u32::try_from(v)) {
+                let hit = match (matcher.as_ref().map(|h| &**j.bound(h)), test, atom_of(v).ok_or(())) {
                     // The verdict kept for the symbol, else made and kept (decision 0478 step 2d).
                     (Some(m), Some(t), Ok(sym)) => {
                         let verdicts = cx.syms.atoms.kept();
@@ -17048,7 +17083,7 @@ pub mod posted_tests {
             prepare(s, c, 3, 2, &spec, Some(&levels[..]), Order::Column, None, false).place_in(&block).0
         });
         assert_eq!((0..3).map(|i| [packed.get(i, 0), packed.get(i, 1)]).collect::<Vec<_>>(), rows, "ties as they came");
-        let old = InRel::kept_leveled(packed, b"ii".to_vec()).expect("kept with levels");
+        let old = InRel::kept_leveled(packed.rows(), b"ii".to_vec()).expect("kept with levels");
         assert!(old.sorted.within(&[0, 1], 0, 3).is_empty(), "not known sorted on both columns");
         let rel = Rel::based("t", b"ii", &old, None).expect("started from its kept rows");
         for (i, row) in rows.iter().enumerate() {

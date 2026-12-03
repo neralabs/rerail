@@ -842,6 +842,7 @@ pub mod tests {
     /// shape has no join class is (a class folds each distinct key of its chunk once, `AggSetup::folds`).
     #[test]
     fn native_join_shares_summaries_across_rules_and_independent_slots() {
+        // The walk's summaries (`Pool`): a join class folds its aggregates itself (`Part::Agg`).
         with_join_classes(false, || {
             let db = connection();
             db.execute_batch("CREATE TEMP TABLE owners(g INTEGER); INSERT INTO owners VALUES(1),(2),(3);
@@ -978,6 +979,7 @@ pub mod tests {
     /// rule whose shape has no join class is (a class folds each distinct key of its chunk once, `AggSetup::folds`).
     #[test]
     fn repeated_native_consumers_fold_each_demanded_bag_once() {
+        // The walk's summaries (`Pool`): a join class folds its aggregates itself (`Part::Agg`).
         with_join_classes(false, || {
             let db = connection();
             db.execute_batch("CREATE TEMP TABLE events AS WITH RECURSIVE groups(g) AS (VALUES(0) UNION ALL SELECT g+1 FROM groups WHERE g<999), vals(i,v) AS (VALUES(0,7),(1,7),(2,3)) SELECT g*3+i AS id,g,v FROM groups CROSS JOIN vals;

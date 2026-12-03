@@ -271,10 +271,12 @@ fn an_answers_rows_are_recorded_in_the_order_its_answerer_gave_them() {
 /// A walk's head rows arrive in the order its plan derives (`arrives::of_join`) from the order its scan's rows lie in,
 /// and the walk checks each row it makes against it (debug builds, `OrderCheck`): rows read in order on `[0, 1]` and
 /// turned (`head v1 v0`) come in order on the head's `[1, 0]`. A probe after the scan, its bindings put in order by
-/// its key a batch at a time (the keyed batch, E5), makes rows in order on the key, then the scan's order.
+/// its key a batch at a time (the keyed batch, E5), makes rows in order on the key, then the scan's order. The check
+/// on in any build (`OrderVerified`): a release build checks only under `RERAIL_ORDER_VERIFY`.
 #[test]
 fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
     use crate::code_rule_dsl::logic::plan::arrives::{Arrives, of_join};
+    let _verified = super::OrderVerified::on();
     with_join_classes(false, || {
         let db = connection();
         let n = 3000usize;

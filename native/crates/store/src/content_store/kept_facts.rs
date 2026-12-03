@@ -579,6 +579,7 @@ fn stage_space(store: &Path, space: &[u8; 32], puts: &[KeptPut], flush: rerail_b
             put_rows(&mut w, meta, p, None)
         })
     })?;
+    place_small(&mut w)?;
     w.finish(flush).map_err(io)?;
     sync_dir(&dir, flush).map_err(io)?;
     let bytes = super::segments::file_bytes(&path);
@@ -704,7 +705,33 @@ impl RowsIn for PutRows<'_> {
             }
         }
     }
+    /// A relation's rows a block at a time (`DECODE_BLOCK` rows, every column), each said written as it is: its
+    /// chunks are read while in cache (`packed::decode_stated`).
+    fn columns_into_telling(&self, out: &mut [i64], done: &mut dyn FnMut(&[i64], usize)) {
+        match self {
+            PutRows::Picked(rows) => {
+                rows.columns_into(out);
+                done(out, self.n());
+            }
+            PutRows::Rel { .. } => {
+                let n = self.n();
+                let mut i = 0;
+                while i < n {
+                    let e = (i + DECODE_BLOCK).min(n);
+                    for c in 0..self.arity() {
+                        self.read(c, rerail_blocks::packed::At::From(i), &mut out[c * n + i..c * n + e]);
+                    }
+                    done(out, e);
+                    i = e;
+                }
+            }
+        }
+    }
 }
+
+/// The rows of a relation decoded a block at a time where a put reads them as they are written
+/// (`columns_into_telling`): 16 chunks of every column, a range's decoder set up once for each.
+const DECODE_BLOCK: usize = 16 * rerail_blocks::col::CHUNK;
 
 /// `rows` with each atom column's ids mapped (a forked process's to the store's, `map`): each column's distinct ids
 /// mapped once, a value then read through its column's table.
@@ -881,9 +908,28 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     Ok(())
 }
 
+/// `w`'s small puts (`kept::BATCH_ROWS`) packed together, as its finish would, and recorded in the profile as one
+/// write of no rows (`rerail_prof::kept_writes`, "small puts packed together"): their puts recorded their rows, and
+/// their plan and placing are this.
+fn place_small(w: &mut KeptW) -> StoreResult<()> {
+    let recorded = rerail_prof::kept_writes::on();
+    let clock = recorded && rerail_prof::kept_writes::thread_clock();
+    let account = clock.then(|| std::sync::Arc::new(rerail_prof::kept_writes::Account::default()));
+    let span = account.clone().map(rerail_prof::kept_writes::open);
+    let k0 = if recorded { rerail_prof::kept_writes::ticks() } else { 0 };
+    let bytes = w.place_small().map_err(StoreError::Io)?;
+    if recorded && bytes > 0 {
+        let whole = rerail_prof::kept_writes::ticks() - k0;
+        drop(span);
+        let (counts, pool) = account.map_or(([0; 2], [0; 2]), |a| (a.counts(), a.jobs()));
+        rerail_prof::kept_writes::add(rerail_prof::kept_writes::Write { rel: "small puts packed together".into(), arity: 0, rows_in: 0, rows: 0, bytes: bytes as u64, ticks: [0, 0, 0, 0, whole, whole], counts, pool, digest: 0 });
+    }
+    Ok(())
+}
+
 thread_local! {
     /// SPIKE: `reuse_spike`'s narrow-width bytes of the put being recorded.
-    static NARROW: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static NARROW: std::cell::Cell<(usize, usize, usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0, 0, 0)) };
 }
 
 /// SPIKE (`RERAIL_KEPT_REUSE_SPIKE=file`, read once): a put's source as chunk re-use would see it: its kind (a
@@ -912,11 +958,15 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
             }
             // Bytes at the narrowest byte width a 4,096-row block of a column takes: its values as they are, and
             // less the block's least.
-            let (mut plain, mut based) = (0usize, 0usize);
+            // And the bytes its columns hold as they are (each at its width), and at 4 bytes for an 8-byte column
+            // whose values all fit 32 bits (unsigned, or signed), with the count of such columns.
+            let (mut plain, mut based, mut held, mut fit4, mut cols4) = (0usize, 0usize, 0usize, 0usize, 0usize);
             let n = r.len();
             let mut buf = vec![0i64; 4096];
             let width = |span: u64| if span < 1 << 8 { 1 } else if span < 1 << 16 { 2 } else if span < 1 << 32 { 4 } else { 8 };
             for c in 0..r.ncols as usize {
+                let w = r.col(c).width as usize;
+                let (mut cmin, mut cmax) = (i64::MAX, i64::MIN);
                 let mut lo = 0u32;
                 while lo < n {
                     let m = (n - lo).min(4096) as usize;
@@ -925,10 +975,16 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
                     let mag = buf[..m].iter().map(|v| v.unsigned_abs() << 1).max().unwrap_or(0);
                     plain += m * width(mag);
                     based += m * width(b.wrapping_sub(a) as u64);
+                    (cmin, cmax) = (cmin.min(a), cmax.max(b));
                     lo += m as u32;
                 }
+                let fits = (cmin >= 0 && cmax <= i64::from(u32::MAX)) || (cmin >= i64::from(i32::MIN) && cmax <= i64::from(i32::MAX));
+                held += n as usize * w;
+                let narrow = w == 8 && n > 0 && fits;
+                fit4 += n as usize * if narrow { 4 } else { w };
+                cols4 += usize::from(narrow);
             }
-            NARROW.with(|x| x.set((plain, based)));
+            NARROW.with(|x| x.set((plain, based, held, fit4, cols4)));
             (if ids.is_some() { "rel_ids" } else { "rel_whole" }, sealed, bytes, nchunks * r.ncols as usize)
         }
     };
@@ -945,8 +1001,8 @@ fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'s
         let hashed = orders.iter().filter(|o| !o.by_values()).count();
         let longest = l.runs().map(|(a, b, _)| b - a).max().unwrap_or(0);
         let first = orders.first().map_or(String::new(), |o| o.value_cols().map(|c| c.to_string()).collect::<Vec<_>>().join(","));
-        let (plain, based) = NARROW.with(std::cell::Cell::take);
-        format!("\t{}\t{}\t{first}\t{hashed}\t{longest}\t{plain}\t{based}", orders.len(), distinct.len())
+        let (plain, based, held, fit4, cols4) = NARROW.with(std::cell::Cell::take);
+        format!("\t{}\t{}\t{first}\t{hashed}\t{longest}\t{plain}\t{based}\t{held}\t{fit4}\t{cols4}", orders.len(), distinct.len())
     });
     Some((path, if mapped { "mapped" } else { kind }, sealed, bytes, chunks, shape))
 }
@@ -1181,6 +1237,7 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     }
     Ok(())
     })?;
+    place_small(&mut w)?;
     drop(putting);
     let finishing = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the block finished and synced".into());
     // Written back as the store's flush mode says (decision 0481): by default the OS writes it at its own pace.
@@ -1823,7 +1880,8 @@ pub fn by_relation(path: &std::path::Path) -> StoreResult<Vec<KeptOf>> {
         let space: [u8; 32] = s.as_slice().try_into().map_err(|_| StoreError::Invalid("a space of another length".into()))?;
         let Some(kept) = KeptSpace::read(path, &c, &space)? else { continue };
         for k in kept.view().all() {
-            let bytes = (0..k.rows.arity as usize).map(|col| k.rows.col(col).bytes()).sum::<usize>() + k.rows.levels().map_or(0, |l| l.bytes());
+            // Its share of a packed relation it lies in with others' (`kept::BATCH_ROWS`), by rows.
+            let bytes = k.bytes();
             let what = match k.key.part { 0 => "rows", p if p > 0 => "granule", _ => "beside" };
             let e = by.entry((k.key.rel.to_owned(), what)).or_default();
             (e.0, e.1, e.2) = (e.0 + 1, e.1 + k.rows.len(), e.2 + bytes);

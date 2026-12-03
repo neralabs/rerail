@@ -48,6 +48,11 @@ pub use map::{ProcessIds, StoreIds, map_columns, mapped};
 
 pub use rerail_store_base::content_store::Sym;
 
+/// The ids an arena gives out: every atom is below 2^31, so a value of 32 bits from it on is no atom (a join walk's
+/// morsel defers its new texts there, `setfix`'s `DEFERRED`), and a column of atoms is held 4 bytes a row whatever
+/// else it holds of them.
+pub const ATOMS_MAX: Sym = 1 << 31;
+
 /// The values `Atoms::intern_all` looks up under one read lock (decision 0315): a writer waits at most this many
 /// lookups for it.
 const READ_RUN: usize = 256;
@@ -1156,6 +1161,7 @@ impl Atoms {
         for &i in &missing {
             given.push(state.atoms.intern_h(values[i], hashes[i]));
         }
+        assert!(state.atoms.len() <= ATOMS_MAX as usize, "an arena of more than {ATOMS_MAX} atoms");
         if state.since.is_none() && state.atoms.pending().0 > 0 {
             state.since = Some(Instant::now());
         }

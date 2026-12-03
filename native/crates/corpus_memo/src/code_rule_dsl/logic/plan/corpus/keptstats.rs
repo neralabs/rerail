@@ -802,7 +802,7 @@ struct InPlace {
 }
 
 impl InPlace {
-    fn with<T>(&self, rel: &str, f: impl FnOnce(&rerail_blocks::packed::Packed) -> T) -> Option<T> {
+    fn with<T>(&self, rel: &str, f: impl FnOnce(rerail_blocks::packed::PackedRows<'_>) -> T) -> Option<T> {
         use rerail_blocks::kept::KeptRead as _;
         self.space.view().get(&rerail_blocks::kept::FactKey { rel, ident: &ident(rel), part: self.part }).map(|e| f(e.rows))
     }
