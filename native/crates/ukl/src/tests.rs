@@ -71,7 +71,7 @@ fn every_library_header_stands_alone_on_every_backend() {
     let backends = [Backend::Metal { version: 310 }, Backend::Cuda { sm: 121 }, Backend::Cuda { sm: 70 }, Backend::Hip { wave: 32 }, Backend::Hip { wave: 64 }, Backend::Cpu, Backend::OpenCl, Backend::Vec];
     for backend in backends {
         // A body is included by its header, with its parameters, and refuses to stand alone.
-        for (name, text) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
+        for (name, text) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/") && !TIER2_TEMPLATES.contains(n)) {
             // The shim's tokens, at least, and the header's own; a header that includes nothing (a generated one of
             // constants, `ukl/delta/layout.h`) has its own alone.
             same_as_clang(backend, &format!("{dir}/{name}"), if text.contains("#include") { 300 } else { 0 });
@@ -148,13 +148,18 @@ UKL_INLINE void gate_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b
 /// `the_delta_headers_are_opencl_c_1_2`).
 const ELSEWHERE: &str = "ukl/delta/";
 
+/// The headers a grammar's printed tier 2 includes after its tables and parameters (JSON's, `rerail-json-aot`'s
+/// `tier2.uglykl`: its step table, its walk's functions, its writer's widths), each refusing to be included without
+/// them. Their gate is the tier's, in `rerail-gpu`: `json_tier2_is_opencl_c_1_2`, and each device's compile of the tier.
+const TIER2_TEMPLATES: &[&str] = &["ukl/part1.h", "ukl/part1_run.h", "ukl/part2.h", "ukl/part2_run.h", "ukl/part2_walk.h", "ukl/finish_run.h", "ukl/writer_mid.h"];
+
 /// The OpenCL gate (decision 0440 §3.5): each library header, preprocessed for OpenCL, is OpenCL C 1.2 that clang's
 /// front end accepts: with the SIMD group emulated (width 32), and at width 1.
 #[test]
 fn every_library_header_is_opencl_c_1_2() {
     let dir = format!("{}/lib", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     for width in ["32u", "8u", "1u"] {
-        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/") && !n.starts_with(ELSEWHERE)) {
+        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/") && !n.starts_with(ELSEWHERE) && !TIER2_TEMPLATES.contains(n)) {
             let main = format!("{dir}/{name}");
             // A header with a grammar's parameters (the printer defines them before it is included) takes a grammar's.
             let mut p = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width));

@@ -5,7 +5,7 @@
 
 use super::{Finished, K, Lang, Tape16, Tape16Z, Written, Z, before, bytes_for, mask, stride_of};
 use crate::writer16 as ops;
-use rerail_clif::writer::{self as w, LAID_AT, OPEN, Part, SIDE_AREA, State, TABLE, part};
+use rerail_clif::writer::{self as w, LAID_AT, OPEN, Part, SIDE_AREA, SIDE_HEAD, SIDE_UNIT, State, TABLE, part};
 
 /// An op called in its Rust (`writer16`); in a test, by the JIT's where the writer has it (`Jit`).
 macro_rules! call {
@@ -60,6 +60,12 @@ impl Jit {
 /// The most a block's four side-list parts take, laid (`w_lay`): each a u16 a sub-block, a byte and 8 bytes an
 /// entry, and 8 bytes of room.
 const LAID_MAX: usize = 4 * (2 * (Z / 256) + 9 * Z) + 8;
+
+/// The laid side lists of `count` blocks holding `entries` entries in all, at most: each list's sub-block counts, and
+/// an offset byte and a value (8 bytes at most) an entry (`writer16::State::laid_len`).
+fn laid_most(count: usize, entries: usize) -> usize {
+    count * (4 * 2 * (Z / 256) + 8) + 9 * entries
+}
 /// The most a 16z piece holds raw (a column of 8-byte cells and its part), and the most a final block adds to
 /// the payload while its pieces are stored (each raw at the end, the last one's LZ4 room past it).
 const PIECE_MAX: usize = 8 * Z + (2 * (Z / 256) + 9 * Z);
@@ -531,26 +537,47 @@ impl Writer {
         self.bind();
     }
 
+    /// Part `k` with room for `need` bytes, exactly: a region laid once for the device, which grows nothing (not
+    /// `reserve`'s twice the room before, a host writer's amortized growth).
+    fn reserve_exact(&mut self, k: u32, need: usize) {
+        if need + 8 <= self.parts[k as usize].len() {
+            return;
+        }
+        self.parts[k as usize].resize(need + 8, if k == part::OUT { FRESH } else { 0 });
+        self.bind();
+    }
+
+    /// `reserve_exact` where `exact`, else `reserve`.
+    fn reserve_by(&mut self, exact: bool, k: u32, need: usize) {
+        if exact { self.reserve_exact(k, need) } else { self.reserve(k, need) }
+    }
+
     /// Room for `blocks` blocks made final: their laid parts, their side areas given back, their entries; in 16z
     /// their pieces and their rooms given back.
     fn reserve_final(&mut self, blocks: usize) {
+        self.reserve_final_most(blocks, blocks * LAID_MAX, Z * blocks, false);
+    }
+
+    /// `reserve_final`, its blocks' laid side lists `laid_most` bytes at most, and `faults` faults; `exact` for a
+    /// region laid once for the device (`reserve_exact`).
+    fn reserve_final_most(&mut self, blocks: usize, laid_most: usize, faults: usize, exact: bool) {
         if blocks == 0 {
             return;
         }
         let (laid, free) = (self.len_of(part::LAID), self.len_of(part::FREE));
-        self.reserve(part::LAID, laid + blocks * LAID_MAX);
-        self.reserve(part::FREE, free + 4 * blocks);
+        self.reserve_by(exact, part::LAID, laid + laid_most);
+        self.reserve_by(exact, part::FREE, free + 4 * blocks);
         // Each of a block's nodes may be a fault (`w_finalize` lists them).
         let errors = self.len_of(part::ERRORS);
-        self.reserve(part::ERRORS, errors + 4 * Z * blocks);
+        self.reserve_by(exact, part::ERRORS, errors + 4 * faults);
         // Each block's entry by its number: the blocks made, and the `blocks` more a run (`reserve_run`) may make
         // before it lays them.
         let count = self.state.blocks as usize + blocks;
-        self.reserve(part::LAID_AT, count * LAID_AT as usize);
+        self.reserve_by(exact, part::LAID_AT, count * LAID_AT as usize);
         if self.z {
             let (out, rooms) = (self.len_of(part::OUT), self.len_of(part::ROOM_FREE));
-            self.reserve(part::OUT, out + blocks * ZBLOCK_MAX);
-            self.reserve(part::ROOM_FREE, rooms + 4 * blocks);
+            self.reserve_by(exact, part::OUT, out + blocks * ZBLOCK_MAX);
+            self.reserve_by(exact, part::ROOM_FREE, rooms + 4 * blocks);
         }
     }
 
@@ -614,14 +641,43 @@ impl Writer {
         self.reserve_final(count);
     }
 
+    /// Room for a tape of up to `nodes` nodes written by cursors from the middle (decision 0726), `depth` open at once,
+    /// with at most `entries` side-list entries (the scratch's room: `writer16::kept_bytes`) and `faults` faults:
+    /// `reserve_run`'s, but each block's side area and laid lists sized by the entries (`writer16::State::mid_areas`),
+    /// not `Z` a list, and the faults' list by the faults, not one a node. A run past either room fails, and the next
+    /// is given more.
+    pub fn reserve_middle(&mut self, nodes: usize, depth: usize, entries: usize, faults: usize) {
+        let count = nodes.div_ceil(Z).max(1);
+        let stride = self.state.stride as usize;
+        self.reserve_exact(part::OPEN, (depth + 1) * OPEN as usize);
+        if self.z {
+            let rooms = self.len_of(part::ROOMS);
+            self.reserve_exact(part::ROOMS, rooms + count * stride);
+            self.reserve_exact(part::PIECES, 4 * count * w::PIECE as usize);
+            self.reserve_exact(part::CKPT, count * (Z / K) * self.state.cw as usize);
+        } else {
+            self.reserve_exact(part::OUT, w::HEAD16 as usize + count * stride);
+        }
+        self.reserve_exact(part::TABLE, count * TABLE as usize);
+        let sides = self.len_of(part::SIDES);
+        // A block's area: its head, and 10 bytes (a value, an offset) an entry of each of its four lists' room, the
+        // most of its lists' counts (so at most its entries).
+        self.reserve_exact(part::SIDES, sides + count * (SIDE_HEAD + SIDE_UNIT) as usize + 4 * 10 * entries);
+        if self.keep_blocks {
+            let words = 8 * (self.presence_words.0 + self.presence_words.1);
+            self.reserve_exact(part::PRESENCE, (count + 1) * words);
+        }
+        self.reserve_final_most(count, laid_most(count, entries), faults, true);
+    }
+
     /// Each node final as it is written: no commit is needed, and no node is changed after (`w::FINAL_AS_WRITTEN`).
     /// The blocks settle as they would with a commit after each node, so the tape is the same.
     pub fn final_as_written(&mut self) {
         self.state.flags |= w::FINAL_AS_WRITTEN;
     }
 
-    /// Every block of a tape of `n` nodes made (`reserve_run` first), for cursors from the middle
-    /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `place_kept`, `end_middle`
+    /// Every block of a tape of `n` nodes made (`reserve_middle` first), for cursors from the middle
+    /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `mid_areas`, `place_kept`, `end_middle`
     /// and `finish`.
     pub fn make_blocks(&mut self, n: usize) -> Result<(), String> {
         if self.g17.is_some() {
@@ -635,13 +691,26 @@ impl Writer {
         }
     }
 
-    /// Part 2c (decision 0726): nodes `from..to`'s kept side-list entries (`kept`, the cursors' from the middle) each
-    /// at its rank among its list's rows.
+    /// Part 2c's first half (decision 0726): each block's side area made for its entries, from the cursors from the
+    /// middle's scratch `kept` (`writer16::kept_init`'s); a scratch past its room is a failure, the next run's room
+    /// its count (`writer16::kept_count`).
     ///
     /// # Safety
-    /// The cursors from the middle kept their entries in `kept` (`Cursor::resume`), every chunk written; no other call
-    /// places these nodes'.
-    pub unsafe fn place_kept(&mut self, kept: *const u64, from: usize, to: usize) {
+    /// The cursors from the middle kept their entries in `kept` (`Cursor::resume`), every chunk written.
+    pub unsafe fn mid_areas(&mut self, kept: *const u8) -> Result<(), String> {
+        let desc = self.desc();
+        // SAFETY: the caller's.
+        match unsafe { ops::w_mid_areas(desc, kept) } {
+            0 => Ok(()),
+            c => Err(format!("the side areas from the middle: failure {c}")),
+        }
+    }
+
+    /// Part 2c's second half: the kept entries `from..to` each at its rank among its list's rows.
+    ///
+    /// # Safety
+    /// As `mid_areas`', after it; no other call places these entries.
+    pub unsafe fn place_kept(&mut self, kept: *const u8, from: usize, to: usize) {
         let desc = self.desc();
         // SAFETY: the caller's.
         unsafe { ops::w_mid_place(desc, kept, from as u32, to as u32) };
@@ -730,21 +799,22 @@ impl Writer {
     }
 
     /// Room in the tape for its tail and its presence, laid by the device (decision 0726: a run of up to `nodes` nodes
-    /// finished where it was written, `reserve_run` first): the blocks, every block's side lists laid at most, their
-    /// part starts, the newline index, and the presence (each block's where blocks are kept) and a fault a node.
-    pub fn reserve_device_finish(&mut self, nodes: usize) {
+    /// and `entries` side-list entries and `faults` faults finished where it was written, `reserve_middle` first): the
+    /// blocks, every block's side lists laid at most, their part starts, the newline index, the presence (each block's
+    /// where blocks are kept) and the faults.
+    pub fn reserve_device_finish(&mut self, nodes: usize, entries: usize, faults: usize) {
         let count = nodes.div_ceil(Z).max(1);
         let (kw, fw) = self.presence_words;
         let need = w::HEAD16 as usize
             + count * self.state.stride as usize
-            + count * LAID_MAX
+            + laid_most(count, entries)
             + 16 * (count + 1)
             + self.len_of(part::LINES)
             + 128
             + super::presence::HEAD
             + 8 * (kw + fw) * (count + 1)
-            + 4 * nodes;
-        self.reserve(part::OUT, need);
+            + 4 * faults;
+        self.reserve_exact(part::OUT, need);
     }
 
     /// The tape the device finished in the writer's region (`from_device_region` first): its OUT part to the end of
@@ -1853,7 +1923,8 @@ mod layout {
             (d::OPEN, u64::from(c::OPEN)),
             (d::TABLE, u64::from(c::TABLE)),
             (d::LAID_AT, u64::from(c::LAID_AT)),
-            (d::SIDE_LIST, u64::from(c::SIDE_LIST)),
+            (d::SIDE_HEAD, u64::from(c::SIDE_HEAD)),
+            (d::SIDE_UNIT, u64::from(c::SIDE_UNIT)),
             (d::SIDE_AREA, u64::from(c::SIDE_AREA)),
             (d::PIECE, u64::from(c::PIECE)),
             (u64::from(d::RAW), u64::from(c::RAW)),
@@ -1872,6 +1943,7 @@ mod layout {
             (u64::from(d::fail::UNCLOSED), u64::from(c::fail::UNCLOSED)),
             (u64::from(d::fail::NUMBER), u64::from(c::fail::NUMBER)),
             (u64::from(d::fail::PASSED), u64::from(c::fail::PASSED)),
+            (u64::from(d::fail::WIDTHS), u64::from(c::fail::WIDTHS)),
             (u64::from(d::fail::FULL), u64::from(c::fail::FULL)),
         ];
         for (k, (a, b)) in consts.into_iter().enumerate() {
