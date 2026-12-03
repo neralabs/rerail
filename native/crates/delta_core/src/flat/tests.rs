@@ -278,7 +278,7 @@ fn the_kernels_declarations_are_the_layouts() {
 
 /// `Stats::push_chunk` gathers what `push` a value at a time does: chunks starting inside a group and across group
 /// ends, a piece started past position 0 with the value before it, values whose residuals need 128 bits and values
-/// that fit 64, runs across chunk edges.
+/// that fit 64, runs across chunk edges; a column narrow, then wide (its later chunks not tried narrow) then narrow.
 #[test]
 fn a_chunk_pushed_is_its_values_pushed() {
     use super::encode::Stats;
@@ -302,6 +302,7 @@ fn a_chunk_pushed_is_its_values_pushed() {
         (0..n).map(|i| (1i64 << 50) - (i as i64) * 37 + (next() % 11) as i64).collect(),
         (0..n).map(|i| i as i64 * 350_000 + (next() % 3) as i64).collect(),
         (0..n).map(|i| if i == 0 { -(1i64 << 45) } else { (next() % 5000) as i64 + (1 << 20) }).collect(),
+        (0..n).map(|i| if (1_000..2_000).contains(&i) { next() as i64 } else { (i % 97) as i64 }).collect(),
     ];
     for (k, xs) in cases.iter().enumerate() {
         for start in [0usize, 128, 640] {
@@ -319,7 +320,7 @@ fn a_chunk_pushed_is_its_values_pushed() {
                     many.push_chunk(i, &xs[i..e]);
                     i = e;
                 }
-                assert_eq!(format!("{many:?}"), format!("{one:?}"), "case {k}, start {start}, chunk {chunk}");
+                assert_eq!(format!("{:?}", many.gathered()), format!("{one:?}"), "case {k}, start {start}, chunk {chunk}");
             }
         }
     }

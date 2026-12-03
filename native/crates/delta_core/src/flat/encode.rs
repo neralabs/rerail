@@ -857,6 +857,10 @@ pub struct Stats {
     rhi: i128,
     /// What is gathered besides the range (`Stats::RUNS`, `GROUPS`, `LINE`; `ALL` from `piece`).
     want: u8,
+    /// A chunk of the piece was found not narrow (`push_narrow`): its later chunks are not tried narrow. A column's
+    /// chunks are as wide as each other, nearly always; a wide one's try split every value and folded both halves
+    /// before its 64-bit fold read them again. Either fold gathers the same statistics.
+    wide: bool,
 }
 
 impl Stats {
@@ -893,7 +897,7 @@ impl Stats {
             _ if rise.abs() < 1 << 46 => ((rise as i64) << 16) / (n as i64 - 1),
             _ => ((rise << 16) / (n as i128 - 1)) as i64,
         };
-        Stats { first, slope, lo: i64::MAX, hi: i64::MIN, runs: 0, prev: before, gbits: 0, ghi: i64::MIN, glo: i64::MAX, gmax: i64::MIN, gn: 0, rlo: i128::MAX, rhi: i128::MIN, want: Self::ALL }
+        Stats { first, slope, lo: i64::MAX, hi: i64::MIN, runs: 0, prev: before, gbits: 0, ghi: i64::MIN, glo: i64::MAX, gmax: i64::MIN, gn: 0, rlo: i128::MAX, rhi: i128::MIN, want: Self::ALL, wide: false }
     }
 
     /// Value `x` at position `i`, the next after those pushed (a piece starts at a group's start).
@@ -930,8 +934,11 @@ impl Stats {
             return;
         }
         let Some((&x0, _)) = xs.split_first() else { return };
-        if self.push_narrow(i, xs) {
-            return;
+        if !self.wide {
+            if self.push_narrow(i, xs) {
+                return;
+            }
+            self.wide = true;
         }
         let (lo, hi) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
         (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
@@ -1089,6 +1096,11 @@ impl Stats {
             rhi: self.rhi.max(o.rhi),
             ..self
         }
+    }
+
+    /// Its statistics alone, not whether a chunk was found wide (`wide`, what a push tries): a test's compare.
+    pub fn gathered(self) -> Stats {
+        Stats { wide: false, ..self }
     }
 
     /// The least and greatest value pushed.
