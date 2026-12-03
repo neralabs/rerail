@@ -41,6 +41,10 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 #define UKL_LEX_B 26u
 #define UKL_LEX_B_BAD 27u
 #define UKL_LEX_B_ROOM 28u
+// Part 1's area (`<ukl/part1_run.h>`): words from the pool's. The file's last record's start, plus one (B's COUNT's, a
+// max; 0: none).
+#define UKL_LEX_P1 29u
+#define UKL_LEX_LAST 30u
 
 // The file's newlines (the line index's `m`), said by the sums' root.
 #define UKL_LEX_NEWLINES 31u

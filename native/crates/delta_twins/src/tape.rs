@@ -47,7 +47,7 @@ impl<'t> Str<'t> {
     pub fn write(&self, to: &mut [u8]) {
         let mut at = 0;
         self.each_utf8(|b| {
-            // copy: derived: a text interned: its value written once into the atoms block.
+            // A text interned: its value written once into the atoms block.
             to[at..at + b.len()].copy_from_slice(b);
             at += b.len();
         });

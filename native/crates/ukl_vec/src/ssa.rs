@@ -73,6 +73,8 @@ pub enum O {
     Entry,
     /// No lanes.
     NoLanes,
+    /// Every lane of the chunk running the function (its all-lanes instance's entry: `Ssa::full`).
+    AllLanes,
     /// A value never set (a variable read before its first write): any.
     Undef,
     /// `[k]` (a word): its block's parameter `k`.
@@ -200,7 +202,7 @@ impl Inst {
     pub fn uses(&self) -> impl Iterator<Item = V> {
         let (a, b, c, d) = (self.a, self.b, self.c, self.d);
         let u: [Option<V>; 4] = match self.op {
-            O::Const | O::Arg | O::Entry | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => [None; 4],
+            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => [None; 4],
             O::Bin => [Some(a), Some(b), Some(c), None],
             O::MAnd | O::MOr | O::MAndNot => [Some(a), Some(b), None, None],
             O::Un | O::Cast | O::MaskOf | O::Any | O::AnyGroup | O::Bits | O::Lid | O::Gid | O::GroupInfo => [Some(a), None, None, None],
@@ -218,11 +220,11 @@ impl Inst {
     }
 
     /// Its operands that are values, to change.
-    fn uses_mut(&mut self) -> Vec<&mut u32> {
+    pub(crate) fn uses_mut(&mut self) -> Vec<&mut u32> {
         let op = self.op;
         let Inst { a, b, c, d, .. } = self;
         let v: Vec<&mut u32> = match op {
-            O::Const | O::Arg | O::Entry | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => vec![],
+            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => vec![],
             O::Bin => vec![a, b, c],
             O::MAnd | O::MOr | O::MAndNot | O::First | O::Load | O::Zero | O::Reduce => vec![a, b],
             O::LaneOp => vec![a, b, d],
@@ -268,6 +270,9 @@ pub struct Func {
 #[derive(Clone, Debug)]
 pub struct Ssa {
     pub funcs: Vec<Func>,
+    /// The kernel's function for a chunk whose lanes all run: its entry's lanes `AllLanes`, simplified
+    /// (`simplify::all_lanes`).
+    pub full: Func,
     /// The kernel's parameters' frame offsets and types (as the code tape's: `run` stores its arguments there).
     pub params: Vec<(u32, M)>,
 }
@@ -457,10 +462,14 @@ pub fn build(vt: &Tape, names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> b
         }
         funcs[k] = Some(func);
     }
-    let funcs: Vec<Func> = funcs.into_iter().map(|f| f.expect("each function built")).collect();
+    let mut funcs: Vec<Func> = funcs.into_iter().map(|f| f.expect("each function built")).collect();
+    for f in &mut funcs {
+        crate::simplify::simplify(f);
+    }
     let p = v.p(0);
     let params = (0..p[4] as usize).map(|a| (p[5 + 2 * a], M(p[6 + 2 * a]))).collect();
-    let mut s = Ssa { funcs, params };
+    let full = funcs[0].clone();
+    let mut s = Ssa { funcs, full, params };
     let cross: Vec<bool> = {
         // An atomic once for the SIMD group is the group's too: a chunk of fewer lanes would make it once each.
         let mut c: Vec<bool> = s.funcs.iter().map(|f| f.insts.iter().any(|i| i.op.cross_lane() || (i.op == O::Atomic && i.shape == Shape::Uniform))).collect();
@@ -475,7 +484,8 @@ pub fn build(vt: &Tape, names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> b
     for (f, c) in s.funcs.iter_mut().zip(cross) {
         f.cross = c;
     }
-    for f in &s.funcs {
+    s.full = crate::simplify::all_lanes(&s.funcs[0]);
+    for f in s.funcs.iter().chain(std::iter::once(&s.full)) {
         verify(f).map_err(|e| Error(format!("{}: the SSA: {e}", f.name)))?;
     }
     Ok(s)
@@ -2727,7 +2737,7 @@ pub fn cross_blocks(ssa: &Ssa, f: &Func) -> Vec<bool> {
 pub fn group_decisions(ssa: &Ssa, f: &Func) -> Vec<bool> {
     let nb = f.blocks.len();
     let cross = cross_blocks(ssa, f);
-    let alike = chunk_alike(f, std::ptr::eq(f, &ssa.funcs[0]));
+    let alike = chunk_alike(f, f.body == 0);
     let succs: Vec<Vec<u32>> = (0..nb).map(|b| f.succs(b)).collect();
     let ipdom = post_dominators(&succs);
     (0..nb)
@@ -2872,13 +2882,41 @@ pub fn splits(f: &Func, dec: &[bool], b: usize, x: V) -> u8 {
     let i = f.inst(x);
     match i.op {
         O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::Agree | O::Bar | O::Yield | O::SgBar => 1,
-        O::Atomic if i.shape == Shape::Uniform => 2,
+        O::Atomic if i.shape == Shape::Uniform && atomic_once(f, x) => 2,
         O::Br | O::Switch if dec[b] => match f.inst(i.a).op {
             O::Agree | O::Const | O::AnyGroup => 0,
             _ => 1,
         },
         _ => 0,
     }
+}
+
+/// Whether atomic `x` of value `b` (its operand) leaves its word as it was: an `or`, `add`, `sub` or `xor` of 0, an
+/// `and` of all ones. Its compiled form is a load.
+pub fn leaves_word(f: &Func, bi: Builtin, b: V) -> bool {
+    if b == NONE || f.inst(b).op != O::Const {
+        return false;
+    }
+    let c = f.inst(b);
+    let v = crate::ops::norm(c.m, u64::from(c.a) | u64::from(c.b) << 32);
+    match bi {
+        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicXor => v == 0,
+        Builtin::AtomicAnd => v == crate::ops::norm(c.m, u64::MAX),
+        _ => false,
+    }
+}
+
+/// Whether atomic `x`, uniform, is made once for the SIMD group by its leader's chunk (`cl`'s, two regions): not a
+/// load (an atomic load, or one that leaves its word), nor an exchange or a store whose old value no one reads (a
+/// store). Those are each chunk's own, and end no region; `splits` and the compiled code agree by this one test.
+pub fn atomic_once(f: &Func, x: V) -> bool {
+    let i = f.inst(x);
+    let bi = Builtin::of(u32::from(i.sub));
+    if bi == Builtin::AtomicLoad || leaves_word(f, bi, i.b) {
+        return false;
+    }
+    let read = f.blocks.iter().any(|b| b.insts.iter().any(|&y| reads(f, y).contains(&x)));
+    read || !matches!(bi, Builtin::AtomicXchg | Builtin::AtomicStore)
 }
 
 /// Each block's region at its start (none: not reached), and the blocks that start one: a block that regions of
@@ -2933,7 +2971,7 @@ const OWN_BODY: usize = usize::MAX;
 pub fn remade(f: &Func, x: V) -> bool {
     let i = f.inst(x);
     match i.op {
-        O::Const | O::Global | O::Shared | O::NoLanes | O::Undef | O::Lane | O::FrameAddr | O::Arg => true,
+        O::Const | O::Global | O::Shared | O::NoLanes | O::AllLanes | O::Undef | O::Lane | O::FrameAddr | O::Arg => true,
         O::Lid | O::Gid | O::GroupInfo | O::Cast => reads(f, x).into_iter().all(|u| remade(f, u)),
         _ => false,
     }
@@ -3078,15 +3116,17 @@ fn intersect(idom: &[usize], order: &[usize], mut a: usize, mut b: usize) -> usi
 }
 
 impl Ssa {
-    /// The SSA as a tape (`Kind::Code`'s one node): `[functions, each one's start]`, then each function: `[body,
+    /// The SSA as a tape (`Kind::Code`'s one node): `[functions, each one's start]` (the all-lanes function, `full`,
+    /// after the functions, its start the last), then each function: `[body,
     /// region, arguments, values, blocks, extra words, cross, result type, result shape]`, its arguments' `(type,
     /// shape)`, its blocks' `(parameters, instructions)`, its values (`[op | sub << 8 | shape << 16, m, a, b, c,
     /// d]`, the blocks' parameters then instructions, in order), its extra words.
     pub fn tape(&self) -> Tape {
+        let all: Vec<&Func> = self.funcs.iter().chain(std::iter::once(&self.full)).collect();
         let mut w = vec![self.funcs.len() as u32];
         let starts = w.len();
-        w.extend(std::iter::repeat_n(0, self.funcs.len()));
-        for (k, f) in self.funcs.iter().enumerate() {
+        w.extend(std::iter::repeat_n(0, all.len()));
+        for (k, f) in all.into_iter().enumerate() {
             w[starts + k] = w.len() as u32;
             w.extend_from_slice(&[f.body, f.region, f.args.len() as u32, f.insts.len() as u32, f.blocks.len() as u32, f.extra.len() as u32, u32::from(f.cross), f.ret.0.0, f.ret.1 as u32]);
             for &(m, s) in &f.args {
@@ -3112,7 +3152,8 @@ impl Ssa {
     pub fn listing(&self) -> String {
         use std::fmt::Write;
         let mut s = String::new();
-        for (k, f) in self.funcs.iter().enumerate() {
+        for (k, f) in self.funcs.iter().chain(std::iter::once(&self.full)).enumerate() {
+            let k = if k == self.funcs.len() { "full".to_string() } else { k.to_string() };
             let _ = writeln!(s, "fn {k} {} (region {}, args {:?}, ret {:?}{}):", f.name, f.region, f.args, f.ret, if f.cross { ", cross-lane" } else { "" });
             for (b, blk) in f.blocks.iter().enumerate() {
                 let ps: Vec<String> = blk.params.iter().map(|&p| format!("v{p}:{:?}", f.inst(p).shape)).collect();

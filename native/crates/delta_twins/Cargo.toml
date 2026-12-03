@@ -7,6 +7,8 @@ description = "The Rust twins of the delta executor's operations (decision 0736,
 
 [features]
 default = []
+# A layer's facts by meaning (`trace::facts_of`, AD-003 C2): a check's reading, which allocates its rows.
+facts = []
 test-hooks = ["rerail-blocks/test-hooks", "rerail-rr-syntax/test-hooks"]
 
 [dependencies]

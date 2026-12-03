@@ -27,7 +27,7 @@ fn part(v: &[i64], r: usize, split: u32, p: usize, out: &mut Vec<i64>) {
     let range = &v[r * RANGE..((r + 1) * RANGE).min(v.len())];
     out.clear();
     match (split, p) {
-        // copy: not block data: one range of the column, the encoder's scratch.
+        // One range of the column, the encoder's scratch.
         (0, _) => out.extend_from_slice(range),
         (s, 0) => out.extend(range.iter().map(|&x| x >> s)),
         (s, _) => out.extend(range.iter().map(|&x| x & ((1i64 << s) - 1))),

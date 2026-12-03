@@ -54,6 +54,10 @@ pub struct Places {
     /// and the half its next exchange writes (`u32`; the chunks read the other after it).
     pub xbuf: i32,
     pub xpar: i32,
+    /// Its frame's copy for each chunk (`u64`, the bytes from one chunk's copy to the next): each chunk's lanes'
+    /// variables in a copy of their own, so a chunk's run of a region writes none of another chunk's (variables
+    /// apart in time share the frame's bytes, each lane's at its own stride, and the chunks run a region in turn).
+    pub cframe: i32,
     /// The environment's: the constant memory's address, the threadgroup memory's, the grid's, group's and group
     /// id's sizes (`[u32; 3]` each), a scratch area's address (64 bytes, what a lane that does not run reads and
     /// writes), and the helpers' addresses (`H_*`).
@@ -269,7 +273,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     let mut listing = Vec::new();
     let jobs = (0..ssa.funcs.len()).map(|k| (k, false)).chain(std::iter::once((0, true)));
     for (k, full) in jobs {
-        let f = &ssa.funcs[k];
+        let f = if full { &ssa.full } else { &ssa.funcs[k] };
         let fid = if full { full_id } else { ids[k] };
         ctx.func.signature = sigs[k].clone();
         ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
@@ -783,6 +787,8 @@ struct Cg<'a, 'b> {
     /// The masks known to have every lane of the chunk (`all`): the entry's, where the function is `full`, and the
     /// masks made of them.
     ones: std::collections::HashSet<V>,
+    /// Every lane's mask, made in the function's entry block (`AllLanes`'s, which every region reads).
+    all_k: Vec<Value>,
     /// A chunked kernel's regions (`split`): each block's at its start (`regions`), the blocks a region starts at
     /// (a join of different ones), and the values live at each block's end.
     lab: Vec<Option<crate::ssa::Lab>>,
@@ -819,7 +825,8 @@ struct Cg<'a, 'b> {
 impl<'a, 'b> Cg<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
     fn new(b: FunctionBuilder<'b>, ssa: &'a Ssa, f: &'a Func, kernel: bool, w: u32, pl: &'a Places, cc: cranelift_codegen::isa::CallConv, callees: Vec<ir::FuncRef>) -> Self {
-        let entry_v = (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::Entry).unwrap_or(NONE);
+        // The lanes it runs under: its entry's, or every lane (the kernel's all-lanes function, `Ssa::full`).
+        let entry_v = (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::Entry).or_else(|| (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::AllLanes)).unwrap_or(NONE);
         let dummy = Value::from_u32(0);
         Cg {
             b,
@@ -864,6 +871,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             cur_block: 0,
             full: false,
             ones: std::collections::HashSet::new(),
+            all_k: Vec::new(),
             lab: Vec::new(),
             resume: Vec::new(),
             live_out: Vec::new(),
@@ -921,6 +929,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             // Every lane of the chunk: as `mask_of_bits` of all its lanes' bits.
             self.ones.insert(self.entry_v);
         }
+        self.all_k = self.all_mask();
         let mut dispatch = None;
         let entry_mask: Vec<Value> = if self.chunked {
             let (mask, d) = self.chunk_loop();
@@ -999,7 +1008,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                 // Held stores go before anything that reads or writes memory, or leaves the block.
                 let pure = matches!(
                     i.op,
-                    O::Const | O::Arg | O::Entry | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
+                    O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
                         | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
                         | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp
                 );
@@ -1331,6 +1340,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         let save = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 4));
         (self.st, self.save_slot) = (Some(st), Some(save));
         self.save_base = self.b.ins().stack_addr(I64, save, 0);
+        let fp0 = self.fp;
         let (zero, none, zero64) = (self.b.ins().iconst(I32, 0), self.b.ins().iconst(I32, NEXT_NONE), self.b.ins().iconst(I64, 0));
         self.b.ins().stack_store(zero, st, 0);
         self.b.ins().stack_store(none, st, 4);
@@ -1346,6 +1356,10 @@ impl<'a, 'b> Cg<'a, 'b> {
         let c = self.b.block_params(each)[0];
         self.chunk = c;
         self.lane0 = self.b.ins().ishl_imm(c, i64::from(w.trailing_zeros()));
+        // The chunk's copy of the frame (`Places::cframe`).
+        let cframe = self.b.ins().load(I64, mf(), self.sg, self.pl.cframe);
+        let at = self.b.ins().imul(c, cframe);
+        self.fp = self.b.ins().iadd(fp0, at);
         let bits = if self.full {
             self.b.ins().jump(body, &[]);
             None
@@ -1680,7 +1694,19 @@ impl<'a, 'b> Cg<'a, 'b> {
             self.b.ins().jump(self.blocks[b], &ba);
         } else {
             let lab = self.lab[b].expect("a reached block's region");
-            let k = self.reg_ids[&lab];
+            // A region `ssa::regions` names that the code made no region for: `ssa::splits` and the code disagree
+            // on an instruction's regions (an error, not a panic, naming it).
+            let Some(&k) = self.reg_ids.get(&lab) else {
+                let what = match lab {
+                    crate::ssa::Lab::Split(x, n) => format!("after {:?} {x}'s split {n}", self.f.inst(x).op),
+                    l => format!("{l:?}"),
+                };
+                self.err.get_or_insert(Error(format!("block {b}: its region ({what}) is one the code made none for")));
+                let k = self.reg(lab);
+                self.enter(k);
+                self.b.switch_to_block(self.blocks[b]);
+                return;
+            };
             self.enter(k);
         }
         self.b.switch_to_block(self.blocks[b]);
@@ -2589,7 +2615,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             let pure = matches!(
                 iy.op,
-                O::Const | O::Arg | O::Entry | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
+                O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
                     | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
                     | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp | O::Load
             );
@@ -4070,16 +4096,7 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// Whether atomic `bi` of operand `x` leaves its word as it is (a poll: `atomic_or(p, 0)`, ...).
     fn leaves_word(&self, bi: Builtin, x: V) -> bool {
-        if x == NONE || self.f.inst(x).op != O::Const {
-            return false;
-        }
-        let c = self.f.inst(x);
-        let v = crate::ops::norm(c.m, u64::from(c.a) | u64::from(c.b) << 32);
-        match bi {
-            Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicXor => v == 0,
-            Builtin::AtomicAnd => v == crate::ops::norm(c.m, u64::MAX),
-            _ => false,
-        }
+        crate::ssa::leaves_word(self.f, bi, x)
     }
 
     /// The lanes of `mask` of `x` folded by SIMD-group reduction `bi` (add, minimum, maximum), this chunk's alone.
@@ -4170,6 +4187,10 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             O::Entry => unreachable!("the entry's lanes are the function's"),
             O::NoLanes => Rp::K(self.zero_mask()),
+            O::AllLanes => {
+                self.ones.insert(x);
+                Rp::K(self.all_k.clone())
+            }
             O::Undef => Rp::U(self.konst_u(m, 0)),
             O::Param => unreachable!("a parameter is its block's"),
             O::Bin => {

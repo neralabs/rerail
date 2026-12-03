@@ -19,8 +19,6 @@
 //   in_operation(n)           n is operation code: inside a function that takes an operation's `Ctx` (a twin's or a
 //                             host version's item or count) or reads a signature's facts (`*_facts`), or one such
 //                             functions call by name in their document
-//   mark_line(d, l, re)       a line comment at line l of document d matches re (a whole comment, `//` included)
-//   marked_by(at, re)         a comment matching re is on at's line or the line above it
 //
 // Builds on core and rust/syntax.rerail (attached: an attribute and the item it applies to).
 #include "rust/syntax.rerail"
@@ -66,14 +64,6 @@ callee_name(f, i) :- kind(f, "scoped_identifier"), field(f, "name", i).
 .decl call_arg(c: node, i: number, a: node)
 call_arg(c, i, a) :- kind(c, "call_expression"), field(c, "arguments", as), child(as, a, i), !kind(a, "line_comment"),
     !kind(a, "block_comment").
-
-.decl mark_line(d: number, l: number, re: symbol)
-mark_line(d, l, re) :- engine_mark(re), kind(k, "line_comment"), match(re, k), docof(k, d), node_line_number(k, l).
-.decl marked_by(at: node, re: symbol)
-marked_by(at, re) :- engine_mark(re), docof(at, d), node_line_number(at, l), mark_line(d, l, re).
-marked_by(at, re) :- engine_mark(re), docof(at, d), node_line_number(at, l), mark_line(d, m, re), l = m + 1.
-// The marks a rule asks for: each rule that reads marked_by states its pattern in its own file (decision 0263).
-.decl engine_mark(re: symbol) extensible
 
 .decl method_call(c: node, x: symbol, at: node)
 method_call(c, x, i) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "field_expression"), field(f, "field", i),

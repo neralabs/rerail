@@ -77,7 +77,7 @@ fn a_document_is_its_path_its_module_and_a_tape_from_nothing() {
     let mut w = W::new("cold");
     let d = w.answer("bootstrap-l0.rerail").unwrap();
     assert_eq!((d.path.as_str(), d.module.as_str(), d.before), ("bootstrap-l0.rerail", "bootstrap-l0", None));
-    let (s, t) = (w.blobs.get(&w.dir, &d.after.source).unwrap().unwrap(), w.blobs.get(&w.dir, &d.after.tape).unwrap().unwrap());
+    let (s, t) = (w.blobs.place_now(&w.dir, &d.after.source).unwrap().unwrap(), w.blobs.place_now(&w.dir, &d.after.tape).unwrap().unwrap());
     let l = w.dir.read("t", &[t.block]).unwrap();
     assert_eq!(&l.block(0)[s.at..s.at + s.len], crate::L0.as_bytes());
     assert!(reads(l.block(0), s, l.block(0), t).len() > 100, "l0's tape");
@@ -91,7 +91,7 @@ fn the_source_and_the_tape_are_blobs_in_sealed_rooms_of_a_slab() {
     let mut w = W::new("room");
     let d = w.answer("bootstrap-l0.rerail").unwrap();
     let W { ops: reg, mut blobs, mut dir, .. } = w;
-    let (s, t) = (blobs.get(&dir, &d.after.source).unwrap().unwrap(), blobs.get(&dir, &d.after.tape).unwrap().unwrap());
+    let (s, t) = (blobs.place_now(&dir, &d.after.source).unwrap().unwrap(), blobs.place_now(&dir, &d.after.tape).unwrap().unwrap());
     assert_eq!(s.block, t.block);
     assert!(dir.is_fixed(s.block, s.at + s.len) && dir.is_fixed(t.block, t.at + t.len), "a blob is never versioned");
     assert_eq!(dir.block(t.block).unwrap().header().kind, kind::TAPE);
@@ -117,7 +117,7 @@ fn a_new_source_may_share_an_earlier_tape() {
     let b = doc_of(&reg, &mut dir, &mut blobs, "e(3, 4).\n").unwrap();
     assert_ne!(a.source, b.source);
     assert_eq!(a.tape, b.tape, "the tape holds the shape, not the text");
-    let (s, t) = (blobs.get(&dir, &b.source).unwrap().unwrap(), blobs.get(&dir, &b.tape).unwrap().unwrap());
+    let (s, t) = (blobs.place_now(&dir, &b.source).unwrap().unwrap(), blobs.place_now(&dir, &b.tape).unwrap().unwrap());
     assert!(s.at > t.at, "the second source's room, past the first document's tape");
     assert!(dir.is_fixed(s.block, s.at + s.len));
     let l = dir.read("t", &[s.block, t.block]).unwrap();
@@ -155,7 +155,7 @@ fn an_edited_file_is_read_once_and_placed_once() {
     assert_ne!(edited.after, first.after);
     assert_eq!((w.world.asked.reads, w.world.asked.parses), (asked.reads + 1, asked.parses + 1), "read once, placed once (read_placed places what it reads), parsed once");
     assert_eq!(w.world.counts().since(&c0).hashed, 1);
-    let s = w.blobs.get(&w.dir, &edited.after.source).unwrap().unwrap();
+    let s = w.blobs.place_now(&w.dir, &edited.after.source).unwrap().unwrap();
     let l = w.dir.read("t", &[s.block]).unwrap();
     assert!(std::str::from_utf8(&l.block(0)[s.at..s.at + s.len]).unwrap().contains("b4_added"));
 }
@@ -178,7 +178,7 @@ fn documents_share_a_slab_their_rooms_sealed_as_written() {
     let (reg, mut blobs, mut dir) = fresh();
     let a = doc_of(&reg, &mut dir, &mut blobs, "e(1, 2).\n").unwrap();
     let b = doc_of(&reg, &mut dir, &mut blobs, "p(x) :- e(x, _).\n").unwrap();
-    let place = |dir: &Directory, blobs: &BlobRows, id| blobs.get(dir, id).unwrap().unwrap();
+    let place = |dir: &Directory, blobs: &BlobRows, id| blobs.place_now(dir, id).unwrap().unwrap();
     let (at, bt) = (place(&dir, &blobs, &a.tape), place(&dir, &blobs, &b.tape));
     assert_eq!(at.block, bt.block, "one slab");
     let slab = dir.block(at.block).unwrap();
@@ -290,12 +290,12 @@ fn a_content_answered_before_is_never_parsed_again() {
     w.dir.executed();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(w.dir.residency().1, 1, "dropped");
-    assert!(w.blobs.get(&w.dir, &a.after.tape).unwrap().is_none(), "no longer resident");
+    assert!(w.blobs.place_now(&w.dir, &a.after.tape).unwrap().is_none(), "no longer resident");
     write(&w.root.join("third.rerail"), crate::L0, 30);
     let c = w.answer("third.rerail").unwrap();
     assert_eq!(c.after, a.after);
     assert_eq!((w.world.asked.parses, w.world.asked.loads), (1, 1), "loaded where the store's segments hold it");
-    let (s, t) = (w.blobs.get(&w.dir, &c.after.source).unwrap().unwrap(), w.blobs.get(&w.dir, &c.after.tape).unwrap().unwrap());
+    let (s, t) = (w.blobs.place_now(&w.dir, &c.after.source).unwrap().unwrap(), w.blobs.place_now(&w.dir, &c.after.tape).unwrap().unwrap());
     {
         let l = w.dir.read("t", &[s.block, t.block]).unwrap();
         assert_eq!(&l.block(0)[s.at..s.at + s.len], crate::L0.as_bytes());
@@ -327,7 +327,7 @@ fn the_residency_retires_the_least_recently_used_slab_only_past_its_budget() {
     let held: usize = dir.slabs().iter().map(|&b| dir.block(b).unwrap().reserved()).sum();
     let fourth = dir.slab_room_bytes(room(src(3).len()));
     let mut dir = dir.with_residency(held + fourth - 1, Duration::from_secs(3600));
-    let slab = |dir: &Directory, blobs: &BlobRows, d: &DocIds| blobs.get(dir, &d.tape).unwrap().map(|p| p.block);
+    let slab = |dir: &Directory, blobs: &BlobRows, d: &DocIds| blobs.place_now(dir, &d.tape).unwrap().map(|p| p.block);
     // The first document asked for again: the second is the least recently used.
     dir.touch(slab(&dir, &blobs, &docs[0]).unwrap());
     let d = doc_of(&reg, &mut dir, &mut blobs, &src(3)).unwrap();

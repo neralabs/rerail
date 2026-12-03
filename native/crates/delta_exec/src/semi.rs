@@ -4,6 +4,7 @@
 //! a second runs block. L1's selection is one of them: which documents it retracts, which it reads, and its asks.
 
 use crate::dir::{BlockId, Directory};
+use crate::drop::Parts;
 use crate::op::{Across, Found, Independence, Inside, Output, ParamsLayout, Phase, Registry, Runner, Signature, Tiling, Unit, Version};
 use rerail_blocks::gens::Table;
 use rerail_blocks::layer::Runs;
@@ -36,6 +37,12 @@ pub static CHANGE_ROWS: Signature = Signature::of(
 
 static REPLACE_PHASE: [Phase; 1] = [Phase { name: "replace", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::ByScan, bounds: &[] }];
 
+static ANTI_PHASE: [Phase; 1] = [Phase { name: "anti", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::ByScan, bounds: &[] }];
+
+/// `anti_rows` (AD-003 B4): read facts (the state's head) · read the keys given (a plan section) · write δ runs (the
+/// state's rows no key holds, gone).
+pub static ANTI_ROWS: Signature = Signature::of(&crate::op::interfaces::ANTI_ROWS, ParamsLayout::of::<ReplaceP>(), &ANTI_PHASE, Independence::Along("rows: a row's keep is its own"), replace_facts);
+
 /// `replace_rows`: read facts (the state's head; the layers below by reference) · read the rows given (a runs block)
 /// · write δ runs (the state's change).
 pub static REPLACE_ROWS: Signature = Signature::of(
@@ -46,7 +53,7 @@ pub static REPLACE_ROWS: Signature = Signature::of(
     replace_facts,
 );
 
-pub fn replace_facts(_: &Table<'_>, _: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn replace_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     runs_facts(bytes)
 }
 
@@ -54,19 +61,19 @@ pub fn replace_facts(_: &Table<'_>, _: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
 fn runs_facts(bytes: &[u8]) -> Vec<Vec<i64>> {
     let r = Runs::new(bytes);
     let arity = r.head.shape.arity();
-    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect() // copy: derived (a check's reading of facts)
+    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect()
 }
 
 /// A parts slot's facts: its partitions, in order.
 fn parts_facts(bytes: &[u8]) -> Vec<Vec<i64>> {
-    parts(bytes).map(|p| vec![p]).collect() // copy: derived (a check's reading of facts)
+    parts(bytes).map(|p| vec![p]).collect()
 }
 
-pub fn semi_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn semi_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot == twin::PARTS { parts_facts(bytes) } else { runs_facts(bytes) }
 }
 
-pub fn change_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn change_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot == twin::C_PARTS { parts_facts(bytes) } else { runs_facts(bytes) }
 }
 
@@ -79,6 +86,8 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     reg.register_reference(Version::twin(change, "change_rows twin", twin::CHANGE_ROWS, &CHANGE_PHASE))?;
     let replace = reg.declare(&REPLACE_ROWS)?;
     reg.register_reference(Version::twin(replace, "replace_rows twin", twin::REPLACE_ROWS, &REPLACE_PHASE))?;
+    let anti = reg.declare(&ANTI_ROWS)?;
+    reg.register_reference(Version::twin(anti, "anti_rows twin", twin::ANTI_ROWS, &ANTI_PHASE))?;
     Ok(())
 }
 
@@ -132,19 +141,26 @@ fn params(a: &Side, b: Option<&Side>, how: How) -> [u8; SemiP::SIZE] {
 /// keys of its rows of sign `how.parts_sign` into the open parts block `parts` (`Parts::open`), and `B`'s keys'
 /// change into the open runs block `keys` (with `b`). One launch; nothing when `A` is empty, or `B` is and every row
 /// must match (`parts` then lists none). With `B` empty under `neg`, every row of `A` is unmatched: `A`'s change alone.
+/// Whether it launched: with none, nothing wrote `rows` and `parts`, and neither is read (AD-003 B5).
 #[allow(clippy::too_many_arguments)]
-pub fn select(ops: &Runner, dir: &mut Directory, a: &Side, b: Option<(&Side, BlockId)>, how: How, rows: BlockId, parts: BlockId) -> Result<(), String> {
+pub fn select(ops: &Runner, dir: &mut Directory, a: &Side, b: Option<(&Side, BlockId)>, how: How, rows: BlockId, parts: BlockId) -> Result<bool, String> {
     match (a.after, b) {
         // `B`'s keys' change is written with `A` empty too (the boot's first round asks for l0 of an empty set): an
         // empty `A` binds `B`'s head in its slot, and the launch reads it as `NONE`.
         (ah, Some((b, keys))) if b.after.is_some() => {
             let bh = b.after.expect("a head");
-            ops.run(dir, &SEMI_CHANGE, &[ah.unwrap_or(bh), bh, rows, parts, keys], &params(a, Some(b), how), Tiling::WHOLE)
+            ops.run(dir, &SEMI_CHANGE, &[ah.unwrap_or(bh), bh, rows, parts, keys], &params(a, Some(b), how), Tiling::WHOLE).map(|()| true)
         }
-        (None, _) => Ok(()),
-        (Some(_), Some(_)) if !how.neg => Ok(()),
-        (Some(ah), _) => ops.run(dir, &CHANGE_ROWS, &[ah, rows, parts], &params(a, None, how), Tiling::WHOLE),
+        (None, _) => Ok(false),
+        (Some(_), Some(_)) if !how.neg => Ok(false),
+        (Some(ah), _) => ops.run(dir, &CHANGE_ROWS, &[ah, rows, parts], &params(a, None, how), Tiling::WHOLE).map(|()| true),
     }
+}
+
+/// `select`'s parts block once it is done: as its launch sealed it, at most its room `cap`, read by the next operation
+/// as it lies (AD-003 B1: nothing counted on the host), or none listed where it did not launch.
+pub fn parts_of(launched: bool, parts: BlockId, cap: usize) -> Parts {
+    Parts::bounded(parts, if launched { cap } else { 0 })
 }
 
 /// The change of a trace's state at `head` (`arity` columns, its first `key` the key) by the rows of the runs block
@@ -154,10 +170,35 @@ pub fn select(ops: &Runner, dir: &mut Directory, a: &Side, b: Option<(&Side, Blo
 #[allow(clippy::too_many_arguments)]
 pub fn replace(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: usize, key: usize, given: BlockId, runs: BlockId) -> Result<BlockId, String> {
     let Some(h) = head else { return Ok(given) };
-    let mut p = [0u8; ReplaceP::SIZE];
-    ReplaceP { head: u64::from(h.0), arity: arity as u32, key: key as u32 }.write(&mut p);
-    ops.run(dir, &REPLACE_ROWS, &[h, given, runs], &p, Tiling::WHOLE)?;
+    replace_given(ops, dir, Some(h), arity, key, (given, 0), false, runs)?;
     Ok(runs)
+}
+
+/// `replace_rows` of the state at `head` (none: empty) by the rows given at `given` (a block and where in it their runs
+/// region starts: a runs block's 0, or a plan block's section, AD-003 A5) into the open runs block `runs`; `whole`: the
+/// given rows are the whole state, keyed on their whole row (B6: the want's change, the anti step of each side against
+/// the other). One launch.
+#[allow(clippy::too_many_arguments)]
+pub fn replace_given(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: usize, key: usize, given: (BlockId, usize), whole: bool, runs: BlockId) -> Result<(), String> {
+    let mut p = [0u8; ReplaceP::SIZE];
+    ReplaceP { head: head.map_or(NONE, |h| u64::from(h.0)), given_at: given.1 as u64, arity: arity as u32, key: key as u32, whole: u32::from(whole), anti: 0 }.write(&mut p);
+    // An empty state: its slot a facts block of nothing, which the launch reads as `NONE` and never reads.
+    let empty = head.is_none().then(|| dir.make(rerail_blocks::block::kind::FACTS, 8));
+    let ran = ops.run(dir, &REPLACE_ROWS, &[head.or(empty).expect("a state or an empty one"), given.0, runs], &p, Tiling::WHOLE);
+    if let Some(e) = empty {
+        dir.release(e);
+    }
+    ran
+}
+
+/// The anti step of the state at `head` against the keys given at `given` (one column, ascending; a block and where
+/// in it their runs region starts) on the state's column `col`: each row whose value there no key holds, gone, into the
+/// open runs block `runs` (AD-003 B4's `forget_dead`). One launch; nothing for an empty state.
+pub fn anti_given(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: usize, col: usize, given: (BlockId, usize), runs: BlockId) -> Result<(), String> {
+    let Some(h) = head else { return Ok(()) };
+    let mut p = [0u8; ReplaceP::SIZE];
+    ReplaceP { head: u64::from(h.0), given_at: given.1 as u64, arity: arity as u32, key: 0, whole: 0, anti: col as u32 + 1 }.write(&mut p);
+    ops.run(dir, &ANTI_ROWS, &[h, given.0, runs], &p, Tiling::WHOLE)
 }
 
 #[cfg(test)]

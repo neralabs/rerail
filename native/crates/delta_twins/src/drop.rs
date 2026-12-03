@@ -69,7 +69,12 @@ pub fn parts(bytes: &[u8]) -> impl Iterator<Item = i64> + '_ {
 fn drop_parts(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = <DropP as crate::Params>::read(c.params);
     let table = c.table;
-    let arity = Layer::new(c.read(HEAD)).expect("a committed layer").head.shape.arity();
+    // The head: a layer, or a delta (AD-004).
+    let head = c.read(HEAD);
+    let arity = match rerail_blocks::layer::Runs::of(head) {
+        Some(r) => r.head.shape.arity(),
+        None => Layer::new(head).expect("a committed layer").head.shape.arity(),
+    };
     let state = relation::View::chain(table, Some(p.head as u32), arity).expect("the state's layers, reached by reference");
     let ([ps], [runs]) = c.views([PARTS], [RUNS]);
     let n: usize = parts(ps).map(|q| Read::part(&state, q).count()).sum();

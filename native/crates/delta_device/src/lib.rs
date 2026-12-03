@@ -54,7 +54,7 @@ const CTL_WORDS: usize = 6 * PHASES;
 const TURNS_AT: usize = 5 * PHASES;
 /// The meter's words: each slot's capacity, need and front, the refusal and whether it overflowed; then the control
 /// words, after it in the launch's one state buffer.
-const METER_WORDS: usize = 3 * MAX_SLOTS + 2;
+const METER_WORDS: usize = 4 * MAX_SLOTS + 2;
 /// A fault word's refusal of the launch's data (`ukl/delta/op.h`'s `DELTA_REFUSED`, AD-002).
 const DELTA_REFUSED: u32 = 0x8000_0000;
 const CTL_AT: usize = METER_WORDS.next_multiple_of(16);
@@ -88,6 +88,9 @@ fn group_on(device: &Device) -> u32 {
 pub struct Gpu {
     shared: &'static Shared,
     domain: u32,
+    /// Whether its blocks are made in the device's own memory, which the host addresses too (`memory`): a managed
+    /// device's (the driver moves the pages), or any device's where `RERAIL_DEVICE_MEMORY=device` says so.
+    in_memory: bool,
     /// Its open batch (AD-001): the command a run's launches are queued into, shared with each launch bound on it.
     batch: Rc<RefCell<Option<Batch>>>,
 }
@@ -104,7 +107,11 @@ struct Batch {
 }
 
 /// `<ukl/delta/op.h>`'s batch words.
-const BATCH_SKIPPED_AT: usize = 1;
+/// The run's answer (AD-003 A3): its refusal word, the refusal's reason, the launches run.
+const ANSWER_REFUSAL_AT: usize = 0;
+const ANSWER_REASON_AT: usize = 1;
+const ANSWER_LAUNCHES_AT: usize = 2;
+const BATCH_SKIPPED_AT: usize = 8;
 const BATCH_LAUNCHES: usize = 64;
 const BATCH_FRONTS_AT: usize = BATCH_SKIPPED_AT + BATCH_LAUNCHES;
 const BATCH_FRONTS: usize = 4096;
@@ -127,36 +134,50 @@ unsafe impl rerail_gpu::Pod for BatchP {}
 impl Gpu {
     /// The process's device in the host's memory domain (0): each block read where it lies.
     pub fn host() -> Option<Gpu> {
-        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, batch: Rc::default() })
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, in_memory: false, batch: Rc::default() })
     }
 
     /// The process's device, in the memory domain its memory calls for (AD-003's residency,
     /// `rerail_gpu::device::MemoryKind`): the host's (0) for unified and managed memory, each block read where it lies;
     /// one of its own (1) for a card with memory of its own, each block a replica there, born where its writer runs.
     /// `RERAIL_DEVICE_MEMORY=replicas` takes a domain of its own on any device (0440 step 10's gate: the replicas'
-    /// path checked on a unified device); `=host` the host's on any.
+    /// path checked on a unified device); `=host` the host's memory on any; `=device` the device's own memory, in the
+    /// host's domain, on any (the managed path, checked where there is no managed memory).
     pub fn new() -> Option<Gpu> {
         let shared = rerail_gpu::shared::get()?;
-        let own = match std::env::var("RERAIL_DEVICE_MEMORY").as_deref() {
-            Ok("replicas") => true,
-            Ok("host") => false,
-            _ => shared.device.memory().has_own_domain(),
+        let kind = shared.device.memory();
+        let (own, in_memory) = match std::env::var("RERAIL_DEVICE_MEMORY").as_deref() {
+            Ok("replicas") => (true, false),
+            Ok("host") => (false, false),
+            Ok("device") => (false, true),
+            _ => (kind.has_own_domain(), kind == rerail_gpu::device::MemoryKind::Managed),
         };
-        Some(Gpu { shared, domain: u32::from(own), batch: Rc::default() })
+        Some(Gpu { shared, domain: u32::from(own), in_memory, batch: Rc::default() })
+    }
+
+    /// The process's device in the host's domain, every block made in the device's own memory (`DeviceMemory`): the
+    /// managed path (R5) on any device, as a managed device takes it.
+    pub fn in_device_memory() -> Option<Gpu> {
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain: 0, in_memory: true, batch: Rc::default() })
     }
 
     /// The process's device in memory domain `domain` (1 and up) of its own: each block a kernel reads a replica there
     /// (`replicate`).
     pub fn discrete(domain: u32) -> Option<Gpu> {
         assert_ne!(domain, 0, "a device domain of its own (the host's is `host`)");
-        Some(Gpu { shared: rerail_gpu::shared::get()?, domain, batch: Rc::default() })
+        Some(Gpu { shared: rerail_gpu::shared::get()?, domain, in_memory: false, batch: Rc::default() })
     }
 
-    /// Places block `id` in the device's domain: a copy of it in the device's memory (`region::DeviceCopy`), kept by
-    /// the directory (`Directory::replicate`), brought to its latest version when a launch there reads it.
+    /// Places block `id` in the device's domain: a copy of it in the device's memory (`region::DeviceCopy`; a chunk
+    /// of a region, its range of the region's copy, `Directory::copy_for`), kept by the directory
+    /// (`Directory::replicate`), brought to its latest version when a launch there reads it.
     pub fn replicate(&self, dir: &mut Directory, id: BlockId) -> Result<(), String> {
         let b = dir.block(id).ok_or_else(|| format!("a replica of {id}, which nothing holds"))?;
-        dir.replicate(id, self.domain, Box::new(rerail_blocks::region::DeviceCopy::new(self.shared, b.reserved())))
+        let len = b.reserved();
+        let m = dir
+            .copy_for(id, self.domain, &|n| Some(Box::new(rerail_blocks::region::DeviceCopy::new(self.shared, n.max(len))) as Box<dyn rerail_blocks::region::Mirror>))
+            .ok_or_else(|| format!("a replica of {id}"))?;
+        dir.replicate(id, self.domain, m)
     }
 }
 
@@ -177,7 +198,7 @@ impl Kernels for Gpu {
     fn memory(&self) -> Option<rerail_delta_exec::dir::Slabs> {
         // Managed memory (the driver migrates its pages) in the host's domain; elsewhere a block is the host's own
         // memory (unified) or born in the device's as a replica (`replica`).
-        if self.domain != 0 || self.shared.device.memory() != rerail_gpu::device::MemoryKind::Managed {
+        if self.domain != 0 || !self.in_memory {
             return None;
         }
         let shared = self.shared;
@@ -203,8 +224,8 @@ impl Kernels for Gpu {
         })
     }
 
-    fn flush_batch(&self) -> Result<Vec<bool>, String> {
-        let Some(mut b) = self.batch.borrow_mut().take() else { return Ok(Vec::new()) };
+    fn flush_batch(&self) -> Result<rerail_delta_exec::op::BatchAnswer, String> {
+        let Some(mut b) = self.batch.borrow_mut().take() else { return Ok(Default::default()) };
         let began = std::time::Instant::now();
         b.q.flush().await_().map_err(|e| format!("a batch of {} launches: {e}", b.launches))?;
         if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
@@ -212,7 +233,12 @@ impl Kernels for Gpu {
         }
         let words = transfer_to_host_sync::<u64>(&b.words, (BATCH_SKIPPED_AT + BATCH_LAUNCHES).div_ceil(2));
         let word = |k: usize| (words[k / 2] >> (32 * (k % 2)) & 0xFFFF_FFFF) as u32;
-        Ok((0..b.launches as usize).map(|i| word(BATCH_SKIPPED_AT + i) != 0).collect())
+        let refused = (word(ANSWER_REFUSAL_AT) != 0).then(|| (word(ANSWER_REASON_AT) >> 2, word(ANSWER_REASON_AT) & 3));
+        Ok(rerail_delta_exec::op::BatchAnswer {
+            skipped: (0..b.launches as usize).map(|i| word(BATCH_SKIPPED_AT + i) != 0).collect(),
+            refused,
+            launches: word(ANSWER_LAUNCHES_AT),
+        })
     }
 
     fn bind(&self, launch: &Launch, fence: &Arc<Fence>, wide: &[Instance<'_>], rooms: &[Meter]) -> Result<Box<dyn OnDevice>, String> {
@@ -242,10 +268,10 @@ impl Kernels for Gpu {
         // The kernels' arguments, written by the program's command (not block data): each instance's slots' ids and
         // params, end to end, the params at 8-byte strides.
         let ps = wide[0].params.len().next_multiple_of(8);
-        let slots: Vec<u32> = wide.iter().flat_map(|w| w.slots.iter().copied()).collect(); // copy: not block data (a launch's arguments)
-        let mut params = vec![0u8; ps * wide.len()]; // copy: not block data (a launch's arguments)
+        let slots: Vec<u32> = wide.iter().flat_map(|w| w.slots.iter().copied()).collect();
+        let mut params = vec![0u8; ps * wide.len()];
         for (k, w) in wide.iter().enumerate() {
-            params[ps * k..ps * k + w.params.len()].copy_from_slice(w.params); // copy: not block data (a launch's arguments)
+            params[ps * k..ps * k + w.params.len()].copy_from_slice(w.params);
         }
         let words = |n: usize| alloc_uninitialized_array_sync::<u64>(&self.shared.device, n.max(1));
         let slots_b = words(slots.len().div_ceil(2));
@@ -305,7 +331,7 @@ impl GpuBound {
     /// The launch's state words to start from: each instance's meter (capacities, a block past 4 GiB held to 4 GiB;
     /// no need yet; the fronts; no refusal) and every phase set to run.
     fn start_state(&self, entry: &str, rooms: &[Meter]) -> Result<Vec<u32>, String> {
-        let mut state = vec![0u32; state_words(self.wide.0)]; // copy: not block data (the launch's state words)
+        let mut state = vec![0u32; state_words(self.wide.0)];
         for (j, room) in rooms.iter().enumerate() {
             let st = &mut state[j * STATE_WORDS..(j + 1) * STATE_WORDS];
             for (r, &c) in st.iter_mut().zip(&room.capacity) {
@@ -323,7 +349,8 @@ impl GpuBound {
 
     /// The launch's state and arguments written, then each phase: its count kernel (which sizes its dispatch: every
     /// instance's grid, end to end), then each turn's dispatch, a round phase's each followed by its `again` kernel
-    /// (which sizes the next turn's, or none); in a batch, `delta_batch_in` first and `delta_batch_out` last. With
+    /// (which sizes the next turn's, or none); in a batch,
+    /// `delta_batch_in` first and `delta_batch_out` last. With
     /// `split` (a measurement), each phase its own command, waited for, its time printed (the same work, in order).
     #[allow(clippy::too_many_arguments)]
     fn queue(&self, q: &mut ComputeQueue, program: &'static Program, entry: &str, phases: &[DevicePhase], state: &[u32], batch: Option<(&Buffer, BatchP)>, split: bool) -> Result<(), String> {
@@ -406,7 +433,8 @@ impl OnDevice for GpuBound {
         if open.is_none() {
             let words = alloc_uninitialized_array_sync::<u64>(&self.shared.device, BATCH_WORDS.div_ceil(2));
             let q = ComputeQueue::new(&self.shared.queue);
-            // The stop word and every launch's skipped word, 0.
+            // The answer (its refusal word, reason and counters) and every launch's skipped word, begun at 0: the
+            // batch's own start, written explicitly.
             q.enqueue_copy_from_host(&words, 0, as_bytes(&[0u32; BATCH_FRONTS_AT]));
             *open = Some(Batch { q, words, launches: 0, fronts: HashMap::new(), maps_at: BATCH_MAPS_AT as u32 });
         }
@@ -416,7 +444,7 @@ impl OnDevice for GpuBound {
         }
         // Each instance's written slots' places in the fronts table: a block's first, its top now (no launch of the
         // batch wrote it before), staged in the command in order.
-        let mut map = vec![u32::MAX; w * ns]; // copy: not block data (the launch's map of fronts, an argument)
+        let mut map = vec![u32::MAX; w * ns];
         for (j, room) in rooms.iter().enumerate() {
             for k in (0..ns).filter(|&k| written[k]) {
                 let id = self.args.0[j * ns + k];
@@ -446,9 +474,9 @@ impl OnDevice for GpuBound {
         let word = |k: usize| (words[k / 2] >> (32 * (k % 2)) & 0xFFFF_FFFF) as u32;
         // Each phase's turns run, the most of any instance's (its count kernel's); a round phase still going after its
         // bound ran past it.
-        let mut turns = vec![0u32; phases.len()]; // copy: not block data (the turns each phase ran)
+        let mut turns = vec![0u32; phases.len()];
         // Each phase's items, every instance's (its count word, its last turn's): the validation mode's ledger.
-        let mut items = vec![0u64; phases.len()]; // copy: not block data (the items each phase ran)
+        let mut items = vec![0u64; phases.len()];
         for (j, meter) in rooms.iter_mut().enumerate() {
             let at = j * STATE_WORDS;
             for (k, n) in meter.needs.iter_mut().enumerate() {
@@ -456,6 +484,10 @@ impl OnDevice for GpuBound {
             }
             for (k, f) in meter.fronts.iter_mut().enumerate() {
                 *f = word(at + 2 * MAX_SLOTS + k) as usize;
+            }
+            // Each slot's used body bytes, as its operation said them (`DELTA_SEAL`, AD-003 A4; 0: none).
+            for (k, s) in meter.sealed.iter_mut().enumerate() {
+                *s = word(at + 3 * MAX_SLOTS + 2 + k) as usize;
             }
             let why = word(at + 3 * MAX_SLOTS);
             if why & DELTA_REFUSED != 0 {

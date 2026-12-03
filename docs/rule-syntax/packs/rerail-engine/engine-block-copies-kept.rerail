@@ -1,0 +1,663 @@
+.policy "engine-block-copies-kept" revision 2
+.description "Read a block's data where it lies: the engine keeps no second structure of its own that readers read instead."
+.language rust
+.mode log
+.scope include "native/crates/blocks/src/**/*.rs", "native/crates/delta_core/src/**/*.rs", "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs", "native/crates/delta_twins/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+#include "rust/names.rerail"
+// Decision 0353 and AGENTS.md: "does the engine now keep the data in a second structure of its own that readers read
+// instead?" The rule names the structure, where it is built.
+//
+// A second structure is one with an entry per row of a block or per node of a tape: built by a write into a
+// collection (`push`, `insert`, `extend`, `v[i] = x`, `*o = x` for an element `o` of it) inside a loop that walks
+// rows, by a `collect` or `to_vec` of such a walk, or by a wholesale copy of a block's bytes (`copy_from_slice`,
+// `extend_from_slice`, `to_vec` of a slice of one). Whatever the entries are (a row's cells, a node's interned text,
+// a key's position) the structure is indexed like the block and read instead of it: a column, a per-node array, a
+// staging vector, an index outside its relation's block.
+//
+// A loop walks rows when its variable is the row (or node) of a read in it (`r.get(i, c)`, `r.diff(i)`, `f.start(id)`,
+// `f.children(id)`), or its items are rows or nodes (`live_ids`, `node_ids`, `nodes`, `with_parents`, `gone`, `added`,
+// `Read::scan`, `Read::matching`, a slice of a block). A loop over a row's columns is not one: one row's cells in a
+// buffer the width of the row, written again for each row, are registers (`read_key`).
+//
+// A collection made inside the loop (a row built per iteration) is the loop's own, not a structure that outlives it. A
+// fixed array (`let mut key = [0; 4]`) is registers, and a walk's stack (popped in the loop) is the walk's state.
+//
+// Where the structure lies does not change it: a `Vector` (a growable array in a block) with an entry per row or node
+// is a second structure too. 0353 lists per-node arrays as copies, and its steps 3 and 7 move the vtab's per-node rows
+// to tape views and rules computed on demand. A relation's writer given a rule's head (`w.push(&[cell(b, id, 1), a],
+// -1)`) is 0353's allowed derived fact; given a whole row of another relation again (`journal`), a copy.
+//
+// Findings, each at the write that builds the structure:
+//   KEPT_ROWS      into a field of `self` (also through `&mut self.x` and a `match` choosing one); and a block's
+//                  value added to a field of `self` anywhere (a cache grows across calls: `self.gave.insert(k, row)`).
+//   STAGED_LOCAL   into a local, or a collected one: a staging vector, returned or read in place.
+//   STAGED_BUFFER  into a buffer the caller gives (`out: &mut [T]`, `&mut Vec<T>`, a slice or an element of it); and
+//                  each call of such a function, by its name when the name is the scope's one function of it.
+//   ROOM_COPY      bytes in hand written into a new room (`place`, `place_in_room`): the data then has two homes.
+//   MACRO_UNREAD   a macro whose body names both a collection write and a block read: its body is tokens to the
+//                  parser, so the rule cannot follow it, and the finding asks for it to be written as code.
+// Test code is left out. There is no mark that excuses a finding.
+//
+// The new engine's crates only (the user, 2026-12-01: "you may exclude the old engine from the rules").
+//
+// A read is known by its method's name and arity (`get(row, column)`, `named(node)`), and by its receiver's type where
+// the file writes it (a field of a struct the file declares, a `let` with its type): a type the file does not write (a
+// method's return) is not known, and the code writes it where a false reading needs it.
+//
+// The runner's fault (the old engine's grouped evaluation, 2026-12-01): over the old engine's crates this rule missed
+// a true finding that it reported over that file alone or any part of the scope holding it: run over many files,
+// evaluated about ten at a time, `sees` dropped one row whose atoms each held. A probe: a violation
+// `use_of(u, x), !sees(u, _)` over the file reports the lost use in the whole run only.
+// Findings weighed and kept (2026-12-01; a copy is a cost, weighed against what it buys):
+// - `delta_exec/src/trace.rs`' `gave`, the host's record of rows it gave or looked up: without it an identity run's
+//   launches go from 1 to 6, and an edit's lookups each become a `replace_rows` (the `l1` tests' counts).
+// - `blocks/src/packed.rs`' and `relation.rs`' freeze and pack scratch, each column decoded once: packing 1M rows
+//   from the relation's chunks in place (`Rows::read_range`, `get` by the sort's order) took 61-73 ms against the
+//   scratch's 34-37 ms, the same packed rows, on one thread and many. The scratch is the pass's, freed after.
+// Known misses: a `while` loop over an index is not a row loop; a fill through a function called by a name another
+// function in the scope also has is found at its write, not at its callers.
+
+.violation KEPT_ROWS(at: node) code "KEPT_ROWS" "This field is a second structure with an entry per row of a block (or node of a tape), read instead of the block: read the block where it lies (0353)."
+.violation STAGED_LOCAL(at: node) code "STAGED_LOCAL" "This builds a staging structure with an entry per row of a block (or node of a tape): read the block where it lies (0353)."
+.violation STAGED_BUFFER(at: node) code "STAGED_BUFFER" "This fills a caller's buffer with an entry per row of a block, which the caller then reads instead: read the block where it lies (0353)."
+.violation ROOM_COPY(at: node) code "ROOM_COPY" "Bytes that have a home are written into a new room: the data then has two homes (0353)."
+.violation MACRO_UNREAD(at: node) code "MACRO_UNREAD" "This macro writes a collection and reads a block in a body the rule cannot follow: write it as code (0353)."
+
+.decl at_start(n: node, s: number)
+at_start(n, s) :- node(_, n, _, s, _).
+.decl at_end(n: node, e: number)
+at_end(n, e) :- node(_, n, _, _, e).
+.decl in_fn(n: node, f: node)
+in_fn(n, f) :- kind(f, "function_item"), within(n, f).
+.decl fn_name(f: node, x: symbol)
+fn_name(f, x) :- kind(f, "function_item"), field(f, "name", i), text(i, x).
+// Test code, by the file's name and its own items (per file: `engine_test_doc` reads test modules across files).
+.decl test_node(n: node)
+test_node(n) :- docof(n, d), doc(d, p, _), (contains("/tests/", p) ; suffix("/tests.rs", p) ; suffix("_tests.rs", p)).
+test_node(n) :- in_engine_test(n).
+.decl is_or_in(c: node, e: node)
+is_or_in(c, c) :- kind(c, _).
+is_or_in(c, e) :- within(c, e).
+
+// ---- resolving a use to its binding ----------------------------------------------------------------------------
+.decl local_form(f: symbol)
+local_form("parameter"). local_form("assignment"). local_form("match"). local_form("for").
+.decl use_of(u: node, x: symbol)
+use_of(u, x) :- kind(u, "identifier"), text(u, x), !bind_name(u, _).
+.decl sees(u: node, n: node)
+// Driven from the use: its ancestors (a few dozen), then the bindings of its name in each.
+sees(u, n) :- use_of(u, x), within(u, s), rs_bind(s, x, n, site, "assignment"), at_end(site, e), at_start(u, b), e <= b.
+.shape within bound u
+.shape rs_bind bound s, x
+sees(u, n) :- use_of(u, x), within(u, s), rs_bind(s, x, n, _, f), local_form(f), f != "assignment", f != "for",
+    at_start(n, a), at_start(u, b), a < b.
+.shape within bound u
+.shape rs_bind bound s, x
+// A `for`'s pattern binds in its body only, not in the value it walks (`for (o, v) in o.iter_mut()`).
+sees(u, n) :- use_of(u, x), within(u, s), rs_bind(s, x, n, l, "for"), field(l, "body", b), within(u, b).
+.shape within bound u
+.shape rs_bind bound s, x
+.decl shadowed(u: node, n: node)
+shadowed(u, n) :- sees(u, n), sees(u, m), at_start(m, a), at_start(n, b), a > b.
+.decl resolves(u: node, n: node)
+resolves(u, n) :- sees(u, n), !shadowed(u, n).
+
+// ---- sources -----------------------------------------------------------------------------------------------------
+.decl row_read(c: node)
+row_read(c) :- method_call(c, "get", _), call_arg(c, 1, _), !call_arg(c, 2, _).
+row_read(c) :- method_call(c, "diff", _), call_arg(c, 0, _), !call_arg(c, 1, _).
+row_read(c) :- path_call(c, "Row", "of", _).
+row_read(c) :- path_call(c, "Read", x, _), (x = "matching" ; x = "scan").
+row_read(c) :- method_call(c, "live_ids", _).
+.decl ref_call(c: node)
+ref_call(c) :- method_call(c, "bytes", _), call_arg(c, 1, _), !call_arg(c, 2, _).
+ref_call(c) :- method_call(c, "block", _), call_arg(c, 0, _), !call_arg(c, 1, _).
+ref_call(c) :- method_call(c, x, _), (x = "base_ptr" ; x = "chunk_raw" ; x = "col_chunks_u32").
+ref_call(c) :- method_call(c, "ptr", _), field(c, "function", g), kind(g, "generic_function").
+
+// ---- what an expression carries, by its structure -----------------------------------------------------------------
+// pass(e, c): e's value is c's, passed on whole (c a child of e).
+.decl pass(e: node, c: node)
+pass(e, c) :- (kind(e, "parenthesized_expression") ; kind(e, "reference_expression") ; kind(e, "type_cast_expression")
+    ; kind(e, "tuple_expression") ; kind(e, "array_expression") ; kind(e, "try_expression")), child(e, c, _),
+    !kind(c, "type_identifier"), !kind(c, "primitive_type"), !kind(c, "generic_type").
+pass(e, v) :- kind(e, "struct_expression"), field(e, "body", b), child(b, fi, _), field(fi, "value", v).
+pass(e, v) :- kind(e, "struct_expression"), field(e, "body", b), child(b, v, _), kind(v, "shorthand_field_initializer").
+pass(e, t) :- kind(e, "block"), child(e, t, k), j = k + 1, !child(e, _, j), !kind(t, "expression_statement"),
+    !kind(t, "let_declaration").
+pass(e, b) :- kind(e, "if_expression"), (field(e, "consequence", b) ; field(e, "alternative", b)).
+pass(e, b) :- kind(e, "else_clause"), child(e, b, _).
+pass(e, b) :- kind(e, "unsafe_block"), child(e, b, _), kind(b, "block").
+// A conversion: `i64::from(v)`, `T::from(v)`.
+pass(e, a) :- kind(e, "call_expression"), field(e, "function", f), kind(f, "scoped_identifier"), field(f, "name", n),
+    text(n, "from"), call_arg(e, 0, a).
+// `a.zip(b)`, `a.chain(b)`: b's values too.
+pass(e, a) :- method_call(e, y, _), (y = "zip" ; y = "chain"), call_arg(e, 0, a).
+pass(e, v) :- kind(e, "match_expression"), field(e, "body", mb), child(mb, arm, _), field(arm, "value", v).
+// A constructor: `Some(v)`, `Ok(v)`, `BlockId(v)`, `Box::new(v)`.
+pass(e, a) :- kind(e, "call_expression"), field(e, "function", f), kind(f, "identifier"), match("[A-Z](?s:.*)", f),
+    call_arg(e, _, a).
+pass(e, a) :- kind(e, "call_expression"), field(e, "function", f), kind(f, "scoped_identifier"), field(f, "path", p),
+    match("(?:[a-z_:]*::)?[A-Z][A-Za-z0-9_]*", p), field(f, "name", n), text(n, "new"), call_arg(e, _, a).
+// A method that moves its receiver's values along.
+pass(e, r) :- kind(e, "call_expression"), field(e, "function", fe), kind(fe, "field_expression"), field(fe, "field", m),
+    text(m, y), moves(y), field(fe, "value", r).
+// `map` and its kin, whose closure passes a value on.
+pass(e, t) :- method_call(e, y, _), (y = "map" ; y = "filter_map" ; y = "flat_map" ; y = "map_or" ; y = "map_or_else"),
+    call_arg(e, _, cl), kind(cl, "closure_expression"), field(cl, "body", t).
+.decl moves(y: symbol)
+moves("to_vec"). moves("to_owned"). moves("clone"). moves("cloned"). moves("copied"). moves("collect"). moves("iter").
+moves("into_iter"). moves("unwrap"). moves("expect"). moves("unwrap_or"). moves("unwrap_or_default"). moves("take").
+moves("skip"). moves("rev"). moves("chain"). moves("zip"). moves("enumerate"). moves("into"). moves("filter").
+moves("as_slice"). moves("ok"). moves("flatten").
+
+// A reference made: a slice by a range (`&r[a..z]`, `r[a..]`).
+.decl range_index(e: node)
+range_index(e) :- kind(e, "index_expression"), child(e, i, 1), kind(i, "range_expression").
+// A load: an element of a reference, a deref, a decode of its bytes.
+.decl load_of(k: node, c: node)
+load_of(k, c) :- kind(k, "index_expression"), !range_index(k), child(k, c, 0).
+load_of(k, c) :- kind(k, "unary_expression"), child(k, c, 0), match("\\*(?s:.*)", k).
+load_of(k, c) :- call_name(k, x, _), (x = "from_le_bytes" ; x = "from_ne_bytes" ; x = "read_unaligned" ; x = "word"
+    ; x = "words"), call_arg(k, _, c).
+load_of(k, c) :- method_call(k, "read_unaligned", _), field(k, "function", fe), field(fe, "value", c).
+
+.decl cref(e: node)  // e is a reference to a block's data
+cref(c) :- ref_call(c).
+cref(c) :- call_name(c, x, _), (x = "from_raw_parts" ; x = "from_raw_parts_mut"), call_arg(c, 0, a), cref(a).
+cref(e) :- range_index(e), child(e, b, 0), cref(b).
+cref(u) :- resolves(u, n), ref_bind(n).
+cref(c) :- call_name(c, x, _), docof(c, d), local_ref(d, x).
+cref(e) :- pass(e, c), cref(c).
+cref(e) :- kind(e, "reference_expression"), field(e, "value", c), cref(c).
+.decl cval(e: node)  // e is a block's value, or holds some
+cval(c) :- row_read(c).
+cval(k) :- load_of(k, c), cref(c).
+cval(u) :- resolves(u, n), val_bind(n).
+cval(c) :- call_name(c, x, _), docof(c, d), local_val(d, x).
+cval(e) :- pass(e, c), cval(c).
+// An element or a field of values: `rows[i]`, `row.0`.
+cval(k) :- load_of(k, c), cval(c).
+cval(e) :- range_index(e), child(e, b, 0), cval(b).
+cval(e) :- kind(e, "field_expression"), field(e, "value", c), cval(c).
+// What a method that moves values along gives of a reference: its values (`b.to_vec()`, `s.iter().copied()`).
+cval(e) :- kind(e, "call_expression"), field(e, "function", fe), kind(fe, "field_expression"), field(fe, "field", m),
+    text(m, y), (y = "to_vec" ; y = "to_owned" ; y = "copied" ; y = "cloned" ; y = "collect"), field(fe, "value", r), cref(r).
+
+// ---- bindings ----------------------------------------------------------------------------------------------------
+.decl as_given(site: node, v: node)
+as_given(l, v) :- (kind(l, "let_declaration") ; kind(l, "let_condition")), field(l, "value", v).
+.decl elements(site: node, v: node)
+elements(l, v) :- kind(l, "for_expression"), field(l, "value", v).
+elements(site, r) :- rs_bind(_, _, _, site, "parameter"), kind(cl, "closure_expression"), within(site, cl),
+    call_arg(c, _, cl), field(c, "function", fe), kind(fe, "field_expression"), field(fe, "value", r).
+.decl val_bind(n: node)
+.decl ref_bind(n: node)
+val_bind(n) :- rs_bind(_, _, n, site, _), as_given(site, v), cval(v).
+ref_bind(n) :- rs_bind(_, _, n, site, _), as_given(site, v), cref(v).
+val_bind(n) :- rs_bind(_, _, n, site, _), elements(site, v), cval(v).
+val_bind(n) :- rs_bind(_, _, n, site, _), elements(site, v), cref(v).
+val_bind(n) :- rs_bind(_, _, n, site, _), elements(site, v), passes_to(v, c), row_iter(c).
+// A part of a collection given a value holds one (`*v = r.get(i, c)` into `row`).
+val_bind(m) :- given(q, _), base(q, k), owner(k, m).
+// A match arm's names hold what the scrutinee holds.
+val_bind(n) :- rs_bind(_, _, n, arm, "match"), kind(m, "match_expression"), field(m, "body", b), child(b, arm, _),
+    field(m, "value", v), cval(v).
+// base(e, n): the binding an assigned or added-to place names: `x`, `x[i]`, `*x`, `x.0`.
+.decl base(e: node, n: node)
+base(e, n) :- kind(e, "identifier"), resolves(e, n).
+base(e, n) :- kind(e, "index_expression"), child(e, b, 0), base(b, n).
+base(e, n) :- kind(e, "unary_expression"), child(e, b, 0), base(b, n).
+.decl adds(y: symbol)
+adds("push"). adds("insert"). adds("extend"). adds("push_back"). adds("append"). adds("extend_from_slice").
+adds("copy_from_slice").
+.decl copies(y: symbol)
+copies("extend_from_slice"). copies("copy_from_slice"). copies("extend").
+// given(place, at): place is given a block's values at node at: assigned one, a value added, or a reference's copied.
+.decl given(place: node, at: node)
+given(lft, a) :- kind(a, "assignment_expression"), field(a, "left", lft), field(a, "right", r), cval(r).
+given(recv, c) :- kind(c, "call_expression"), field(c, "function", fe), kind(fe, "field_expression"),
+    field(fe, "field", m), text(m, y), adds(y), field(fe, "value", recv), call_arg(c, _, a), cval(a).
+given(recv, c) :- kind(c, "call_expression"), field(c, "function", fe), kind(fe, "field_expression"),
+    field(fe, "field", m), text(m, y), copies(y), field(fe, "value", recv), call_arg(c, _, a), cref(a).
+val_bind(n) :- given(q, _), base(q, n).
+
+// ---- a function's result, in its own file ------------------------------------------------------------------------
+.decl result(f: node, e: node)
+result(f, t) :- kind(f, "function_item"), field(f, "body", t).
+result(f, v) :- kind(r, "return_expression"), child(r, v, 0), in_fn(r, f).
+.decl dup_local(d: number, x: symbol)
+dup_local(d, x) :- fn_name(f, x), fn_name(g, x), f != g, docof(f, d), docof(g, d).
+.decl local_val(d: number, x: symbol)
+local_val(d, x) :- result(f, e), cval(e), fn_name(f, x), docof(f, d), !test_node(f), !dup_local(d, x).
+.decl local_ref(d: number, x: symbol)
+local_ref(d, x) :- result(f, e), cref(e), fn_name(f, x), docof(f, d), !test_node(f), !dup_local(d, x).
+
+.decl passes_to(e: node, c: node)  // e's value is c's, through passing structure
+passes_to(e, e) :- kind(e, _).
+passes_to(e, c) :- pass(e, m), passes_to(m, c).
+
+// ---- loops that walk rows ----------------------------------------------------------------------------------------
+.decl iter_step(y: symbol)
+iter_step("map"). iter_step("for_each"). iter_step("filter"). iter_step("filter_map"). iter_step("flat_map").
+iter_step("fold"). iter_step("try_fold"). iter_step("any"). iter_step("all"). iter_step("find"). iter_step("find_map").
+iter_step("position"). iter_step("take_while"). iter_step("skip_while"). iter_step("map_while"). iter_step("inspect").
+iter_step("scan"). iter_step("partition"). iter_step("max_by_key"). iter_step("min_by_key"). iter_step("try_for_each").
+.decl closure_kind(k: symbol)
+closure_kind("closure_expression").
+// loop_region(site, g): a binding made at site is a loop's variable, and g is the loop (a `for`, an iterator step's
+// closure).
+.decl loop_region(site: node, g: node)
+loop_region(l, l) :- kind(l, "for_expression").
+loop_region(site, cl) :- rs_bind(_, _, _, site, "parameter"), nearest(site, cl, closure_kind), call_arg(c, _, cl),
+    method_call(c, y, _), iter_step(y).
+// row_arg(c, a): a is the row (or node) that the read c reads.
+.decl node_read(y: symbol)
+node_read("start"). node_read("end"). node_read("named"). node_read("children"). node_read("parent").
+node_read("first_child"). node_read("next_sibling"). node_read("kind_of").
+.decl row_arg(c: node, a: node)
+row_arg(c, a) :- method_call(c, "get", _), call_arg(c, 1, _), !call_arg(c, 2, _), call_arg(c, 0, a), !other_receiver(c).
+row_arg(c, a) :- method_call(c, "diff", _), call_arg(c, 0, a), !call_arg(c, 1, _), !other_receiver(c).
+row_arg(c, a) :- method_call(c, y, _), node_read(y), call_arg(c, 0, a), !call_arg(c, 1, _), !other_receiver(c).
+// A read is known by its name and arity. Where the file says what the receiver is, a field of a struct the file
+// declares (`let Shared { sums, .. } = sh;`, `struct Shared { sums: Summaries }`) or a `let` with its type written
+// (`let index: DocIndex<'_> = f.index();`), and that type reads no block, the call is no read. A type the file does
+// not write (a method's return, another file's struct) is not known.
+.decl reader_type(t: symbol)  // the implementors of `Read` and `Table` (blocks) and the tape's view
+reader_type("View"). reader_type("Kept"). reader_type("Marked"). reader_type("Counted"). reader_type("TapeView").
+.decl field_type(n: node, t: symbol)  // n binds field x of a struct the same file declares, of plain type t
+field_type(n, t) :- kind(fp, "field_pattern"), field(fp, "name", fx), text(fx, x), rs_bind(_, _, n, _, _), is_or_in(n, fp),
+    child(q, fp, _), kind(q, "struct_pattern"), field(q, "type", qt), text(qt, sx), docof(q, d),
+    kind(st, "struct_item"), field(st, "name", sn), text(sn, sx), docof(st, d), field(st, "body", b), child(b, fd, _),
+    kind(fd, "field_declaration"), field(fd, "name", fn), text(fn, x), field(fd, "type", ty), kind(ty, "type_identifier"),
+    text(ty, t), !rs_tparam(st, t, _, _).
+.decl type_name(ty: node, t: symbol)  // a written type's name: its last segment, through `&` and `<…>`
+type_name(ty, t) :- kind(ty, "type_identifier"), text(ty, t).
+type_name(ty, t) :- kind(ty, "scoped_type_identifier"), field(ty, "name", x), text(x, t).
+type_name(ty, t) :- (kind(ty, "generic_type") ; kind(ty, "reference_type")), field(ty, "type", y), type_name(y, t).
+.decl let_type(n: node, t: symbol)  // `let n: T = …`, T no type parameter of the item or function around it
+let_type(n, t) :- kind(l, "let_declaration"), field(l, "pattern", n), kind(n, "identifier"), field(l, "type", ty),
+    type_name(ty, t), !tparam_around(l, t).
+.decl tparam_around(l: node, t: symbol)
+tparam_around(l, t) :- kind(l, "let_declaration"), rs_tparam(s, t, _, _), within(l, s).
+.decl other_receiver(c: node)
+other_receiver(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "field_expression"), field(f, "value", r),
+    kind(r, "identifier"), resolves(r, n), (field_type(n, t) ; let_type(n, t)), !reader_type(t).
+// row_iter(c): c's items are a block's rows or a tape's nodes.
+.decl row_iter(c: node)
+row_iter(c) :- method_call(c, y, _), (y = "live_ids" ; y = "node_ids" ; y = "nodes" ; y = "with_parents" ; y = "gone"
+    ; y = "added").
+row_iter(c) :- path_call(c, "Read", x, _), (x = "matching" ; x = "scan").
+.decl walks_rows(v: node)
+walks_rows(v) :- elements(_, v), passes_to(v, c), row_iter(c).
+walks_rows(v) :- elements(_, v), passes_to(v, c), cref(c).
+.decl row_loop(g: node)
+row_loop(g) :- rs_bind(_, _, n, site, _), loop_region(site, g), resolves(u, n), is_or_in(u, a), row_arg(c, a), within(c, g).
+row_loop(g) :- loop_region(site, g), elements(site, v), walks_rows(v).
+
+// ---- containers --------------------------------------------------------------------------------------------------
+// holds(o, m): the binding o is a part of m's container: a slice of it (`let o = &mut out[a..z]`), or an element of it
+// (`for o in out.iter_mut()`).
+.decl holds(o: node, m: node)
+holds(o, m) :- rs_bind(_, _, o, site, _), as_given(site, v), borrows(v, m).
+holds(o, m) :- rs_bind(_, _, o, site, _), elements(site, v), is_or_in(c, v), method_call(c, y, _),
+    (y = "iter_mut" ; y = "chunks_mut" ; y = "chunks_exact_mut"), field(c, "function", fe), field(fe, "value", r),
+    base(r, m).
+.decl owner(n: node, m: node)
+owner(n, n) :- rs_bind(_, _, n, _, _).
+owner(n, m) :- holds(n, k), owner(k, m).
+.decl borrows(v: node, n: node)  // v is n, or a slice of n
+borrows(v, n) :- kind(v, "identifier"), resolves(v, n).
+borrows(v, n) :- kind(v, "reference_expression"), field(v, "value", c), borrows(c, n).
+borrows(v, n) :- kind(v, "index_expression"), range_index(v), child(v, c, 0), borrows(c, n).
+// coll_write(at, q): at writes into the collection q names.
+.decl coll_write(at: node, q: node)
+coll_write(c, q) :- grow(c, q).
+coll_write(a, b) :- index_write(a, b, _).
+coll_write(a, o) :- deref_write(a, o).
+// grow(at, q): q grows by an entry (`push`, `insert`, `extend`); a writer's `push(row, diff)` writes a block.
+.decl grow(at: node, q: node)
+grow(c, recv) :- kind(c, "call_expression"), field(c, "function", fe), kind(fe, "field_expression"),
+    field(fe, "field", m), text(m, y), adds(y), field(fe, "value", recv).
+.decl index_write(at: node, b: node, i: node)
+index_write(a, b, i) :- kind(a, "assignment_expression"), field(a, "left", l), kind(l, "index_expression"),
+    child(l, b, 0), child(l, i, 1).
+.decl deref_write(at: node, o: node)
+deref_write(a, b) :- kind(a, "assignment_expression"), field(a, "left", l), kind(l, "unary_expression"), child(l, b, 0),
+    match("\\*(?s:.*)", l).
+.decl value_written(at: node, v: node)
+value_written(c, a) :- grow(c, _), call_arg(c, 0, a).
+value_written(a, r) :- (index_write(a, _, _) ; deref_write(a, _)), field(a, "right", r).
+// A row loop's own variables, and a counter it bumps (`changed[n] = id; n += 1`).
+.decl row_var(n: node, g: node)
+row_var(n, g) :- rs_bind(_, _, n, site, _), loop_region(site, g), row_loop(g).
+row_var(n, g) :- row_loop(g), kind(a, "compound_assignment_expr"), within(a, g), field(a, "left", l), resolves(l, n).
+// A walk's stack (popped in the loop) is the walk's state, its depth at most. A collection cleared and refilled in
+// the loop is not: it holds an iteration's rows (`buf.clear(); buf.extend((at..end).map(|id| rel.get(id, c)))`).
+.decl scratch(n: node, g: node)
+scratch(n, g) :- row_loop(g), method_call(c, y, _), (y = "pop" ; y = "pop_back"),
+    within(c, g), field(c, "function", fe), field(fe, "value", r), base(r, k), owner(k, n).
+.decl self_like(q: node)  // q names a field of self
+self_like(q) :- self_place(q).
+self_like(q) :- pass(q, c), self_like(c).
+.decl self_place(e: node)
+self_place(e) :- kind(e, "field_expression"), field(e, "value", s), kind(s, "self").
+self_place(e) :- kind(e, "index_expression"), child(e, b, 0), self_place(b).
+.decl names_binding(q: node, n: node)  // q names a part of binding n's container
+names_binding(q, n) :- base(q, k), owner(k, n).
+.decl fixed_array(n: node)
+fixed_array(n) :- rs_bind(_, _, n, site, _), as_given(site, v), kind(v, "array_expression").
+// row_write(at, q): at builds a structure with an entry per row in q: a write inside a loop that walks rows, into a
+// collection made outside it; or a wholesale copy of a block's bytes.
+.decl row_write(at: node, q: node)
+// An entry per row: a collection grown, or an element written, in a row loop. An element whose position a loop over
+// columns inside it walks (`for (k, &c) in key.iter_mut().zip(cols) { *k = r.get(id, c) }`) is one row's cells,
+// written again for each row; so is a fixed slot (`x[0] = x[0].min(v)`).
+.decl entry(at: node, q: node, g: node)
+entry(at, q, g) :- grow(at, q), row_loop(g), within(at, g).
+entry(at, o, g) :- deref_write(at, o), row_loop(g), within(at, g), !column_walk(at, g).
+entry(at, b, g) :- index_write(at, b, i), row_loop(g), within(at, g), !kind(i, "integer_literal"), !column_walk(at, g).
+// column_walk(at, g): the element or index at writes is a variable of a loop inside g that does not walk rows.
+.decl column_walk(at: node, g: node)
+column_walk(at, g) :- deref_write(at, o), resolves(o, n), rs_bind(_, _, n, site, _), loop_region(site, h), !row_loop(h),
+    within(h, g), row_loop(g).
+column_walk(at, g) :- index_write(at, _, i), is_or_in(u, i), resolves(u, n), rs_bind(_, _, n, site, _),
+    loop_region(site, h), !row_loop(h), within(h, g), row_loop(g), !row_indexed(at).
+.decl row_indexed(at: node)  // the index names a row loop's variable (`cols[c * n + j]`)
+row_indexed(at) :- index_write(at, _, i), is_or_in(u, i), resolves(u, n), row_var(n, _).
+row_write(at, q) :- entry(at, q, _), self_like(q).
+row_write(at, q) :- entry(at, q, g), names_binding(q, n), !fixed_array(n), !scratch(n, g), rs_bind(_, _, n, site, _),
+    !within(site, g).
+row_write(c, recv) :- kind(c, "call_expression"), field(c, "function", fe), kind(fe, "field_expression"),
+    field(fe, "field", m), text(m, y), copies(y), field(fe, "value", recv), call_arg(c, _, a), cref(a).
+// A walk added at once: `self.guest_of.extend(p.node_ids().map(|(_, _, n)| [n, at]))`.
+row_write(c, q) :- grow(c, q), call_arg(c, _, a), chain(a, m), row_iter(m).
+row_write(c, q) :- grow(c, q), call_arg(c, _, a), chain(a, m), call_arg(m, _, g), row_loop(g).
+// A collected walk: `(0..n).map(|i| r.get(i, 0)).collect()`, `r.live_ids().collect()`, `s.to_vec()` of a block's slice.
+.decl chain(r: node, c: node)  // c is r, or in r's receiver chain
+chain(r, r) :- kind(r, "call_expression").
+chain(r, c) :- chain(r, m), kind(m, "call_expression"), field(m, "function", fe), kind(fe, "field_expression"),
+    field(fe, "value", c).
+.decl row_collect(c: node)
+row_collect(c) :- method_call(c, y, _), (y = "collect" ; y = "to_vec" ; y = "to_owned"), field(c, "function", fe),
+    field(fe, "value", r), chain(r, m), call_arg(m, _, g), row_loop(g).
+row_collect(c) :- method_call(c, y, _), (y = "collect" ; y = "to_vec" ; y = "to_owned"), field(c, "function", fe),
+    field(fe, "value", r), chain(r, m), row_iter(m).
+row_collect(c) :- method_call(c, y, _), (y = "collect" ; y = "to_vec" ; y = "to_owned"), field(c, "function", fe),
+    field(fe, "value", r), chain(r, m), values_of(m).
+row_collect(c) :- method_call(c, y, _), (y = "to_vec" ; y = "to_owned"), field(c, "function", fe), field(fe, "value", r),
+    cref(r).
+// values_of(m): a block's bytes read as values (`s.iter().copied()`); a reference collected (a pin, a pointer) is not.
+.decl values_of(m: node)
+values_of(m) :- method_call(m, y, _), (y = "copied" ; y = "cloned" ; y = "to_vec"), field(m, "function", fe),
+    field(fe, "value", r), chain(r, k), cref(k).
+
+// ---- a relation's writer ----------------------------------------------------------------------------------------
+// A writer's `push(row, diff)` writes a relation in a block: a rule's head there is a derived fact (0353). It is a copy
+// when the row is a whole row of another written again.
+.decl writer_push(at: node)
+writer_push(c) :- grow(c, _), call_arg(c, 1, _), method_call(c, "push", _).
+.decl copied_entry(at: node)
+copied_entry(at) :- value_written(at, v), is_or_in(u, v), resolves(u, n), whole_row(n).
+copied_entry(at) :- value_written(at, v), passes_to(v, c), row_of(c).
+copied_entry(at) :- value_written(at, v), passes_to(v, c), row_cells(c).
+.decl whole_row(m: node)  // m holds one row's cells: filled by a walk over the columns, or a collected row
+whole_row(m) :- column_walk(at, _), (deref_write(at, o) ; index_write(at, o, _)), field(at, "right", r), cval(r),
+    base(o, k), owner(k, m).
+whole_row(n) :- rs_bind(_, _, n, site, _), as_given(site, w), passes_to(w, c), row_of(c).
+.decl row_of(c: node)  // `Row::of(…)`, `(0..a).map(|c| r.get(i, c)).collect()`
+row_of(c) :- path_call(c, "Row", "of", _).
+row_of(c) :- method_call(c, "collect", _), field(c, "function", fe), field(fe, "value", r), chain(r, m), row_cells(m).
+.decl row_cells(m: node)  // a walk over a row's columns reading its cells: `(0..k).map(|c| p.get(i, c))`
+row_cells(m) :- call_arg(m, _, cl), kind(cl, "closure_expression"), rs_bind(_, _, n, site, "parameter"),
+    within(site, cl), resolves(u, n), method_call(g, "get", _), call_arg(g, 1, a), is_or_in(u, a), within(g, cl).
+.decl counts(at: node)  // a write that makes a second structure
+counts(at) :- row_write(at, _), !writer_push(at).
+counts(at) :- row_write(at, _), writer_push(at), copied_entry(at).
+
+// ---- buffers -----------------------------------------------------------------------------------------------------
+.decl buffer(n: node, f: node)
+buffer(n, f) :- kind(f, "function_item"), field(f, "parameters", ps), child(ps, par, _), kind(par, "parameter"),
+    field(par, "pattern", n), kind(n, "identifier"), field(par, "type", t), kind(t, "reference_type"),
+    match("&\\s*mut\\s+(?:\\[|Vec\\s*<)(?s:.*)", t).
+.decl fills_here(f: node)
+fills_here(f) :- buffer(n, f), row_write(at, q), counts(at), names_binding(q, n), in_fn(at, f).
+// Bytes copied whole into a buffer (`out[a..z].copy_from_slice(b)`): what a room's fill passes it to.
+.decl copies_into(f: node)
+copies_into(f) :- buffer(n, f), kind(c, "call_expression"), field(c, "function", fe), kind(fe, "field_expression"),
+    field(fe, "field", m), text(m, y), copies(y), field(fe, "value", recv), names_binding(recv, n), in_fn(c, f).
+
+// ---- across files: by name, symbols only (decision 0677) ---------------------------------------------------------
+.decl std_method(y: symbol)
+std_method("get"). std_method("len"). std_method("iter"). std_method("iter_mut"). std_method("into_iter").
+std_method("clone"). std_method("new"). std_method("take"). std_method("map"). std_method("read"). std_method("write").
+std_method("push"). std_method("insert"). std_method("extend"). std_method("chain"). std_method("first").
+std_method("last"). std_method("next"). std_method("find"). std_method("filter"). std_method("collect").
+std_method("fill"). std_method("copy_from_slice"). std_method("as_ptr"). std_method("as_slice"). std_method("to_vec").
+std_method("contains"). std_method("remove"). std_method("sort"). std_method("keys"). std_method("values").
+std_method("entry"). std_method("chunks"). std_method("split_at"). std_method("from"). std_method("default").
+std_method("with_capacity"). std_method("is_empty"). std_method("pop"). std_method("swap"). std_method("bytes").
+std_method("lock"). std_method("load"). std_method("store"). std_method("min"). std_method("max"). std_method("cmp").
+.decl fn_doc(d: number, x: symbol)
+fn_doc(d, x) :- fn_name(f, x), docof(f, d), !test_node(f).
+.decl dup_across(x: symbol) cross_file
+dup_across(x) :- fn_doc(d, x), fn_doc(e, x), d != e.
+.decl unique(x: symbol)
+unique(x) :- fn_doc(_, x), !dup_across(x), !dup_local(_, x), !std_method(x).
+.decl fills_direct(x: symbol)
+fills_direct(x) :- fills_here(f), fn_name(f, x), !test_node(f).
+.decl passes_buffer(x: symbol, y: symbol)
+passes_buffer(x, y) :- buffer(n, f), call_name(c, y, _), in_fn(c, f), call_arg(c, _, a), borrows(a, n), fn_name(f, x),
+    !test_node(f).
+.decl buffer_step(x: symbol, y: symbol) cross_file
+buffer_step(x, y) :- passes_buffer(x, y), unique(y).
+.decl fills(x: symbol)
+fills(x) :- fills_direct(x), unique(x).
+fills(x) :- buffer_step(x, y), fills(y), unique(x).
+
+// ---- findings ----------------------------------------------------------------------------------------------------
+.decl gets(place: node, at: node, e: node)
+gets(lft, a, r) :- kind(a, "assignment_expression"), field(a, "left", lft), field(a, "right", r).
+KEPT_ROWS(at) :- row_write(at, q), counts(at), self_like(q), !test_node(at).
+KEPT_ROWS(c) :- coll_write(c, q), kind(c, "call_expression"), self_like(q), call_arg(c, _, a), cval(a), !writer_push(c),
+    !test_node(c).
+KEPT_ROWS(c) :- coll_write(c, q), kind(c, "call_expression"), self_like(q), writer_push(c), copied_entry(c),
+    !test_node(c).
+KEPT_ROWS(at) :- gets(q, at, e), self_like(q), passes_to(e, c), row_collect(c), !test_node(at).
+STAGED_LOCAL(at) :- row_write(at, q), counts(at), !self_like(q), !in_buffer(q), !test_node(at).
+.decl in_buffer(q: node)  // q names a part of a caller's buffer
+in_buffer(q) :- names_binding(q, n), buffer(n, _).
+STAGED_LOCAL(c) :- row_collect(c), !kept_collect(c), !test_node(c).
+.decl kept_collect(c: node)
+kept_collect(c) :- gets(q, _, e), self_like(q), passes_to(e, c).
+STAGED_BUFFER(at) :- row_write(at, q), counts(at), names_binding(q, n), buffer(n, _), !test_node(at).
+STAGED_BUFFER(at) :- call_name(c, x, at), fills(x), !test_node(c).
+STAGED_BUFFER(at) :- call_name(c, x, at), docof(c, d), fn_doc(d, x), !dup_local(d, x), fills_here(f), fn_name(f, x),
+    docof(f, d), !test_node(c).
+// A room's fill: bytes copied whole into the room, here or by a function of this file the room is passed to.
+.decl room_call(c: node, cl: node)
+room_call(c, cl) :- call_name(c, x, _), (x = "place" ; x = "place_in_room"), call_arg(c, _, cl),
+    kind(cl, "closure_expression").
+ROOM_COPY(at) :- room_call(c, cl), call_name(c, _, at), kind(k, "call_expression"), within(k, cl),
+    field(k, "function", fe), kind(fe, "field_expression"), field(fe, "field", m), text(m, y), copies(y), !test_node(c).
+ROOM_COPY(at) :- room_call(c, cl), call_name(c, _, at), call_name(k, x, _), within(k, cl), docof(k, d), fn_doc(d, x),
+    !dup_local(d, x), copies_into(f), fn_name(f, x), docof(f, d), !test_node(c).
+// A macro's body: tokens.
+.decl macro_tok(m: node, y: symbol)
+macro_tok(m, y) :- kind(m, "macro_definition"), within(i, m), kind(i, "identifier"), text(i, y).
+.decl source_tok(y: symbol)
+source_tok("get"). source_tok("diff"). source_tok("bytes"). source_tok("live_ids"). source_tok("node_ids").
+source_tok("nodes"). source_tok("chunk_raw"). source_tok("base_ptr"). source_tok("from_raw_parts").
+source_tok("matching"). source_tok("scan"). source_tok("read_unaligned"). source_tok("from_le_bytes").
+MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro_tok(m, z), source_tok(z),
+    field(m, "name", at), !test_node(m).
+
+.test copies_kept exactly
+    .fixture "native/crates/delta_exec/src/trace.rs" ```
+        fn lookup(&mut self, r: &Runs, keys: &[&[i64]], miss: &[usize]) {
+            let mut out: Vec<Option<Row>> = vec![None; keys.len()];
+            for j in 0..r.len() {
+                let row: Row = (0..arity).map(|c| r.get(j, c)).collect();
+                out[j] = Some(row);
+            }
+            for &i in miss {
+                self.gave.insert(keys[i].to_vec(), out[i]);
+            }
+            self.count = r.len();
+            let row = 7;
+            self.last = r.get(0, 0);
+            self.cur = (lo + partition_point(n, |i| r.get(i, 0) < lo), 0);
+        }
+        fn held(r: &Runs) -> Vec<i64> { (0..r.len()).map(|i| r.get(i, 0)).collect() }
+        fn per_node(&mut self, p: &Projected) {
+            for (_, id, n) in p.node_ids() {
+                let row = [n, string(&text_of(id)) as i64];
+                match rel { Rel::Text => &mut self.text, _ => &mut self.name }.push(row);
+            }
+        }
+        fn probe(a: &Bistate, ac: &[usize]) {
+            let mut key = vec![0i64; 4];
+            for ia in a.gone() { read_key(a, ia, ac, &mut key); seek(&key); }
+        }
+        #[cfg(test)]
+        fn t(&mut self, r: &Runs) { for i in 0..r.len() { self.x.push(r.get(i, 0)); } }
+        ```
+    .fixture "native/crates/delta_core/src/rows.rs" ```
+        pub fn read_col(&self, c: usize, n: u32, out: &mut [i64]) {
+            while let Some((first, len, p)) = self.chunk_raw(c, 0, n as u64) {
+                let o = &mut out[first as usize..first as usize + len];
+                if w == 4 {
+                    let s = unsafe { core::slice::from_raw_parts(p as *const u32, len) };
+                    for (o, &v) in o.iter_mut().zip(s) {
+                        *o = i64::from(v);
+                    }
+                } else {
+                    o.copy_from_slice(unsafe { core::slice::from_raw_parts(p as *const i64, len) });
+                }
+            }
+        }
+        pub fn read_key(r: &Runs, i: usize, cols: &[usize], key: &mut [i64]) {
+            for (k, &c) in key.iter_mut().zip(cols) { *k = r.get(i, c); }
+        }
+        ```
+    .fixture "native/crates/blocks/src/relation.rs" ```
+        fn freeze(rel: &Relation, n: usize, col: &mut [i64]) { rel.rows.read_col(0, n as u32, col); }
+        macro_rules! gather { ($r:expr, $o:expr) => { $o.push($r.get(0, 0)) }; }
+        ```
+    .fixture "native/crates/delta_exec/src/tape.rs" ```
+        fn housed(source: &Text) -> Home {
+            place(source.len(), |out| { out.copy_from_slice(source.as_bytes()); Ok(()) })
+        }
+        fn into_room(&self) -> Option<Home> { place_in_room(self.len, |out| self.emit_into(out)) }
+        fn emit_into(&self, out: &mut [u8]) { let mut at = 0; self.emit(&mut |b| { out[at..at + b.len()].copy_from_slice(b); at += b.len(); }); }
+        fn fresh(n: usize) -> Home { place(n, |out| { out.fill(0); Ok(()) }) }
+        ```
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/trace.rs":5
+    .expect KEPT_ROWS at "native/crates/delta_exec/src/trace.rs":8
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/trace.rs":15
+    .expect KEPT_ROWS at "native/crates/delta_exec/src/trace.rs":19
+    .expect STAGED_BUFFER at "native/crates/delta_core/src/rows.rs":7
+    .expect STAGED_BUFFER at "native/crates/delta_core/src/rows.rs":10
+    .expect STAGED_BUFFER at "native/crates/blocks/src/relation.rs":1
+    .expect MACRO_UNREAD at "native/crates/blocks/src/relation.rs":2
+    .expect ROOM_COPY at "native/crates/delta_exec/src/tape.rs":2
+    .expect ROOM_COPY at "native/crates/delta_exec/src/tape.rs":4
+.end
+
+.test copies_kept_edges exactly
+    .fixture "native/crates/blocks/src/table.rs" ```
+        fn semi(a: &Runs, ac: &[usize]) {
+            let mut key = vec![0i64; 4];
+            for id in a.live_ids() {
+                for (k, &c) in key.iter_mut().zip(ac) {
+                    *k = a.get(id, c);
+                }
+                seek(&key);
+            }
+        }
+        fn walk(p: &Projected) {
+            let mut open = Vec::new();
+            for (_, id, n) in p.node_ids() {
+                while open.last().is_some_and(|&(_, e)| e <= id) { open.pop(); }
+                open.push((id, n));
+            }
+        }
+        fn held(o: &[Handle], dir: &Dir) { let _h: Vec<_> = o.iter().filter_map(|&h| dir.block(h)).collect(); }
+        fn journal(from: &Runs, ids: &[RowId], b: &Block) {
+            let w = relation::RelW { block: b };
+            let mut row = [0i64; 8];
+            for &id in ids {
+                for (c, v) in row[..a].iter_mut().enumerate() {
+                    *v = from.get(id, c);
+                }
+                w.push(&row[..a]);
+            }
+        }
+        fn found(r: &Runs, miss: &[usize]) {
+            let mut out: Vec<Option<Row>> = vec![None; 8];
+            for j in 0..r.len() {
+                let row: Row = (0..4).map(|c| r.get(j, c)).collect();
+                if let Some(&i) = miss.iter().find(|&&i| out[i].is_none()) { out[i] = Some(row); }
+            }
+        }
+        fn pack(view: &Runs, s: &mut Scratch, n: usize, a: usize) {
+            let cols: &mut [i64] = s.take(n * a);
+            for (j, id) in view.live_ids().enumerate() {
+                for c in 0..a { cols[c * n + j] = view.get(id, c); }
+            }
+        }
+        fn toy(x: &Runs, w: &RelW) { for id in x.live_ids() { w.push(&[cell(x, id, 1), 7], -1); } }
+        fn guests(&mut self, p: &Projected, at: i64) { self.guest_of.extend(p.node_ids().map(|(_, _, n)| [n, at])); }
+        fn parents(p: &Projected, base: u32) {
+            let mut parent: Vector<u32> = Vector::new();
+            for (_, id, up) in p.node_ids() { parent.push(base + p.start(id)); }
+        }
+        ```
+    .expect STAGED_LOCAL at "native/crates/blocks/src/table.rs":25
+    .expect STAGED_LOCAL at "native/crates/blocks/src/table.rs":32
+    .expect STAGED_LOCAL at "native/crates/blocks/src/table.rs":38
+    .expect KEPT_ROWS at "native/crates/blocks/src/table.rs":42
+    .expect STAGED_LOCAL at "native/crates/blocks/src/table.rs":45
+.end
+
+.test copies_kept_receivers exactly
+    .fixture "native/crates/delta_exec/src/world.rs" ```
+        pub struct Shared { pub sums: Summaries, pub rows: View }
+        pub struct Generic<R> { pub r: R }
+        fn other(sh: &Shared, affected: &[u32]) -> Map {
+            let mut out = Map::new();
+            for &p in affected { let Shared { sums, .. } = sh; out.insert(p, sums.get(p, 0)); }
+            out
+        }
+        fn reader(sh: &Shared, affected: &[u32]) -> Map {
+            let mut out = Map::new();
+            for &p in affected { let Shared { rows, .. } = sh; out.insert(p, rows.get(p, 0)); }
+            out
+        }
+        fn generic<R>(g: &Generic<R>, affected: &[u32]) -> Map {
+            let mut out = Map::new();
+            for &p in affected { let Generic { r, .. } = g; out.insert(p, r.get(p, 0)); }
+            out
+        }
+        fn written(f: &Facts) -> Vec<u32> {
+            let index: rerail_tape_format::doc_index::DocIndex<'_> = f.index();
+            index.counts().filter(|&(c, _)| index.named(c)).map(|(c, _)| c).collect()
+        }
+        fn unwritten(f: &Facts) -> Vec<u32> {
+            let index = f.index();
+            index.counts().filter(|&(c, _)| index.named(c)).map(|(c, _)| c).collect()
+        }
+        fn typed_view<R>(v: &View, w: &R, rows: &[u32]) -> Vec<i64> {
+            let a: &View = v;
+            let b: &R = w;
+            let mut out = Vec::new();
+            for &i in rows { out.push(a.get(i, 0)); out.push(b.get(i, 0)); }
+            out
+        }
+        ```
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":10
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":15
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":24
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":30
+.end

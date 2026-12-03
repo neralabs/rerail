@@ -104,7 +104,7 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
     }
     if swapped {
         // The sorted run is in the room: copy it home.
-        dk.copy_from_slice(sk); // copy: not block data (the sort's own room, its run moved back home)
+        dk.copy_from_slice(sk);
         di.copy_from_slice(si);
     }
 }
@@ -229,7 +229,7 @@ pub fn merge_runs<'a>(keys: &'a mut [u64], ids: &mut [u32], ends: &[u32], tk: &'
     }
     if swapped {
         // The ids merged are in the room: copy them home (the keys are returned where they lie).
-        di.copy_from_slice(si); // copy: not block data (the merge's own room, its ids moved back home)
+        di.copy_from_slice(si);
     }
     sk
 }
@@ -265,7 +265,7 @@ fn count_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti:
             *to += 1;
         }
     });
-    // copy: not block data (the sort's own room, its keys and ids moved back home)
+    // The sort's own room: its keys and ids moved back home.
     keys.copy_from_slice(&tk[..n]);
     ids.copy_from_slice(&ti[..n]);
 }
@@ -342,7 +342,7 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
     rerail_context::on_cores(|| {
         parts.into_par_iter().for_each(|(home_k, home_i, sk, si)| {
             radix_pairs(sk, si, low, home_k, home_i, false);
-            home_k.copy_from_slice(sk); // copy: not block data (the sort's own room, its run moved back home)
+            home_k.copy_from_slice(sk);
             home_i.copy_from_slice(si);
         })
     });

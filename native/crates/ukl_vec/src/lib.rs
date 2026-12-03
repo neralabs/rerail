@@ -18,10 +18,13 @@ pub mod ctape;
 pub mod exec;
 pub mod fiber;
 pub mod k;
+pub mod lib_rs;
 pub mod lower;
 pub mod ops;
 pub mod pressure;
 pub mod rs;
+pub mod sig;
+pub mod simplify;
 pub mod run;
 pub mod ssa;
 pub mod ty;
@@ -83,11 +86,11 @@ impl Source {
     }
 }
 
-/// The preprocessing of this path: the `Vec` backend's, its SIMD groups the program's (`UKL_SIMD_WIDTH`, which a
-/// program may define before its includes: a delta program for the CPU's groups of 8, rerail-delta-device's
-/// `program_text`), else the shim's 32 lanes.
+/// The preprocessing of this path (`rerail_ukl::Preprocess::vector`): the `Vec` backend's, its SIMD groups the
+/// program's (`UKL_SIMD_WIDTH`, which a program may define before its includes: a delta program for the CPU's groups of
+/// 8, rerail-delta-device's `program_text`), else the shim's 32 lanes.
 pub fn preprocess() -> rerail_ukl::Preprocess {
-    rerail_ukl::Preprocess::vector_program()
+    rerail_ukl::Preprocess::vector()
 }
 
 /// `preprocess` for SIMD groups of `w` lanes (`UKL_SIMD_WIDTH`): a kernel the CPU runs a group of one SIMD group of
@@ -352,6 +355,8 @@ pub fn c_tape(source: &Source) -> Result<Tape, Error> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod simplify_tests;
 #[cfg(test)]
 mod aux_index_tests;
 #[cfg(test)]
