@@ -9,7 +9,9 @@
  * folder only if none is there fails with those codes too, not EEXIST, while another process deletes one of that name:
  * `nameTaken` reads them as the name being taken.
  *
- * To make text the whole of a file, use `replaceFile` or `replaceFileSync`. `renameWithRetry` is for moving a file or
+ * To make text the whole of a file, use `replaceFile` or `replaceFileSync`. `writeNewFile` and `writeNewFileSync` write
+ * and sync the new file they put in place, for a writer that puts it in place another way, such as a link made only
+ * where no file is there. `renameWithRetry` is for moving a file or
  * folder that already exists, and for a writer that must open its new file itself. `removeWithRetry` removes a file or
  * folder and waits out a held file in it; it retries on every platform, as node:fs's `rm` does, since a folder another
  * process still writes in refuses removal anywhere.
@@ -160,6 +162,35 @@ export function sidecarWriter(name: string): number | undefined {
 }
 
 /**
+ * Writes `text` to a new file at `path`, made only where no file is there, with exactly the permission bits `mode`, and
+ * syncs it to the disk before it returns. A rename or link that then puts the file in place cannot reach the disk
+ * before its text: without the sync a power cut or an operating system crash just after it can leave the file it
+ * replaces or makes empty or cut short. A failed write leaves the file for the caller to remove.
+ */
+export async function writeNewFile(path: string, text: string, mode: number): Promise<void> {
+  const handle = await open(path, "wx", mode);
+  try {
+    await handle.writeFile(text, "utf8");
+    await handle.sync();
+    await handle.chmod(mode);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** {@link writeNewFile} for synchronous code. */
+export function writeNewFileSync(path: string, text: string, mode: number): void {
+  const descriptor = openSync(path, "wx", mode);
+  try {
+    writeFileSync(descriptor, text, "utf8");
+    fsyncSync(descriptor);
+    fchmodSync(descriptor, mode);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/**
  * Makes `text` the whole of the file at `path`: a reader sees the old file or the new one, never part of either, and
  * the old file is never removed first. The text goes to a new file beside `path`, which {@link renameWithRetry} then
  * moves over it, so a file another program holds on Windows is retried and the give-up says what held it. The new file
@@ -171,14 +202,7 @@ export async function replaceFile(path: string, text: string, options: ReplaceFi
   const { mode, ...renameOptions } = options;
   const sidecar = sidecarOf(path);
   try {
-    const handle = await open(sidecar, "wx", mode);
-    try {
-      await handle.writeFile(text, "utf8");
-      await handle.sync();
-      await handle.chmod(mode);
-    } finally {
-      await handle.close();
-    }
+    await writeNewFile(sidecar, text, mode);
     await renameWithRetry(sidecar, path, renameOptions);
   } catch (error) {
     // The failure the caller must see is the write's or the rename's, not a removal's.
@@ -192,14 +216,7 @@ export function replaceFileSync(path: string, text: string, options: ReplaceFile
   const { mode, ...renameOptions } = options;
   const sidecar = sidecarOf(path);
   try {
-    const descriptor = openSync(sidecar, "wx", mode);
-    try {
-      writeFileSync(descriptor, text, "utf8");
-      fsyncSync(descriptor);
-      fchmodSync(descriptor, mode);
-    } finally {
-      closeSync(descriptor);
-    }
+    writeNewFileSync(sidecar, text, mode);
     renameWithRetrySync(sidecar, path, renameOptions);
   } catch (error) {
     removeQuietlySync(sidecar);
