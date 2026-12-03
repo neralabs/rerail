@@ -202,6 +202,19 @@ unplanned path, `Arrives::none`, and `members`.
   order of their columns; statistics and leads read its groups of one column's value (`Index::groups_on`). Findings
   identical, no row out of its plan's order (release single-threaded; a debug build). The inputs' orders built at
   first probe (`Csr`) are not yet the producer's.
+- **Every planned run is checked as its rows are offered** (`Fresh::offer`, debug builds and `RERAIL_ORDER_VERIFY`):
+  each row against the last of its run, on the columns its claim names. The checks had been in the walk's and the
+  class's own head rows; the native CPU path (`rf_def_rr_dk` and its readers) opened planned runs with none, and a
+  wrong claim there changed the findings with no violation reported. With the check, a spike's wrong claim showed 8
+  relations out of order; the tree shows none.
+- **Pass 1 prices a led run's ties as a sort of its rows** (the user's decision of 2026-12-03, from the spikes of
+  "The settle's planned sorts"): the settle's ties pass costs about as much a row of a led run as a whole sort does
+  a row (about 620 instructions each), where pass 1 had priced the ties at one a row against a sort's `log2` rows.
+  A lead alone then saves its writer nothing, and a relation keeps its readers' order unless a writer's rows arrive
+  in the one chosen. Measured on m3 (`idc_tree_new`, `all`, CPU): relations moved off their readers' order 309 →
+  44; the planned sorts don't fall (rows move from ties back to whole sorts), the readers' work does (joins −1.25 G,
+  `set_delta` −0.34 G, close's tiering −0.30 G instructions); the run 407.0 / 406.1 G against 408.0 / 407.5 G.
+  Findings identical, no row out of its plan's order.
 
 ## Tests
 
@@ -214,5 +227,9 @@ unplanned path, `Arrives::none`, and `members`.
 - `block_index_tests::a_probe_skips_the_dead_rows_of_the_blocks_index`: a held relation's index on its first column is
   its recorded order.
 - Every walk and class run in a debug build checks each head row against its planned run's order.
+- `posted_tests::a_planned_runs_rows_are_checked_against_its_claim_as_offered`: a row offered out of its run's claim
+  fails as it is offered.
+- `order_at_close_tests::a_lead_that_leaves_ties_does_not_move_a_relation_off_its_readers_order`: a writer led by
+  column 0 alone leaves its relation in its reader's order `[1, 0]`.
 - `order_at_close_tests::a_made_heads_held_rows_start_their_planned_runs_in_place`: a class making a text over an
   input in five runs writes five planned runs, its rows in order and recorded so.

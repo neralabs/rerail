@@ -13598,12 +13598,13 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
     });
     // A writer's rows as its plan estimates them (at least one).
     let rows = |j: &JoinRule| j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
-    // What a writer of `rows` rows arriving in `arrives` costs to write in `cols`: nothing in it, its ties' sort
-    // where it leads with some of it, a sort where it leads with none.
+    // What a writer of `rows` rows arriving in `arrives` costs to write in `cols`: nothing in it, a sort of its rows
+    // where it is not. A led run's ties are priced as a sort too: the settle's ties pass costs as much a row of a led
+    // run as a whole sort does a row (about 620 instructions each, idc_tree_new), so a lead alone saves nothing,
+    // and a relation keeps its readers' order unless a writer's rows arrive in the one chosen.
     let price = |arrives: Option<&Arrives>, rows: f64, cols: &[usize]| match arrives.and_then(|a| led_by(a, cols)) {
         Some(None) => 0.0,
-        Some(Some(_)) => rows,
-        None => rows * rows.log2().max(1.0),
+        Some(Some(_)) | None => rows * rows.log2().max(1.0),
     };
     let complete = |order: &[usize], k: usize| -> Vector<usize> {
         let mut cols: Vector<usize> = order.iter().copied().filter(|&c| c < k).collect();

@@ -394,6 +394,41 @@ fn a_led_runs_ties_alone_are_put_in_order() {
     }) }
 }
 
+/// Pass 1 (`plan_orders`) prices a led run's ties as a sort of its rows: the settle's ties pass costs as much a row as
+/// a whole sort. A relation whose writer's rows arrive led by column 0 alone (`pos in v0 _ v1`, the head `(v0, v1)`)
+/// and whose reader probes it by column 1 keeps the readers' order `[1, 0]`: leading with column 0 would save its
+/// writer no sort, only turn it into its ties' (before, priced at a row each, it took `[0, 1]`, and every reader
+/// of the corpus's 309 relations so moved read them off the order it asked for). Its rows are the input's, recorded
+/// in that order over every row.
+#[test]
+fn a_lead_that_leaves_ties_does_not_move_a_relation_off_its_readers_order() {
+    let db = connection();
+    let flat: Vec<i64> = (0..2000i64).flat_map(|i| [i / 10, i % 10, (i * 7919) % 500]).collect();
+    adopt(&db, "readers_in", InRel::from_flat_in_order(flat.into_iter().collect(), 2000, b"iii".to_vec(), &[0, 1, 2]));
+    let writer = format!("pos r:{} v0 _ v1\nhead v0 v1", hex("readers_in"));
+    let reader = "pos d0 v0 v1\npos c0 v2 v1\nhead v0 v2";
+    let mut spec = super::spec::ComponentSpec::parse(&format!("name readers_kept\nrel readers_kept ii empty\nrel readers_kept_r ii empty\nnowrite\nseed 0 {}\njoin 1 0 {}", hex(&writer), hex(reader))).unwrap();
+    // The writer's rows as its plan estimates them (the run's planner gives each rule its steps' rows).
+    for line in &mut spec.lines {
+        if let super::spec::Line::Seed { est, .. } = line {
+            *est = super::spec::Est(Vector::from(&[2000.0, 2000.0][..]));
+        }
+    }
+    open_spec(&db, &spec.encode()).unwrap();
+    run(&db, "readers_kept", 0).unwrap();
+    let first = component(&db, "readers_kept").unwrap().lock().unwrap().store.read().unwrap().rels[0].first_order().to_vec();
+    assert_eq!(first, [1, 0], "the readers' order kept");
+    close(&db, "readers_kept").unwrap();
+    let rel = held(&db, "readers_kept").expect("the relation");
+    let mut want: Vec<[i64; 2]> = (0..2000i64).map(|i| [i / 10, (i * 7919) % 500]).collect();
+    want.sort_unstable_by_key(|&[a, b]| (b, a));
+    want.dedup();
+    assert_eq!(live(&rel), want, "its rows, in the readers' order");
+    let n = rel.len() as u32;
+    let known: u32 = rel.sorted.within(&[1, 0], 0, n).iter().map(|(a, b)| b - a).sum();
+    assert_eq!(known, n, "that order recorded over every row");
+}
+
 /// A class whose head makes a text (`str_concat`: its rows held until their texts are interned, `MadeHead`) over an
 /// input recorded in five runs: each run's rows a planned run of the head's, started where its rows start as the held
 /// rows are offered. Before, each run was started before any row was offered (all at the head's first row), and the
