@@ -929,9 +929,10 @@ alone, and a records folder another program made one under which each record is 
 - The content store's folder is created 0700 and its database 0600; SQLite gives `-wal` and `-shm` the same mode.
 - On open, Rerail tightens the home and these files if other users could read them and the person owns them:
   `rerail.sqlite*`, `harness.sqlite*`, `daemon.json*`, `access-token*`, `daemon.log*`, `claude-status-lines/`, `created-rules/`, `*.pre-update`. It
-  never follows a symlink to do so. A folder among them that other users could enter is tightened with all it holds,
-  what is in it first. A folder named with `--database` keeps the mode it has unless Rerail makes it;
-  these files in it are tightened all the same.
+  never follows a symlink to do so. `claude-status-lines/` or `created-rules/`, when other users could enter it, is
+  tightened with all it holds, what is in it first; a folder whose name only starts with one of these names, as a
+  backup folder beside the database, is tightened alone. A folder named with `--database` keeps the mode it has unless
+  Rerail makes it; these files in it are tightened all the same.
 - The rule-pack staging folder is created 0700.
 
 **Mitigated on every system** (`src/daemon/daemon.ts:loadDaemonTls`): a daemon TLS key other accounts can read, by its

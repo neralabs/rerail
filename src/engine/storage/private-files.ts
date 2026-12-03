@@ -303,12 +303,17 @@ function ownStats(path: string): Stats | undefined {
 }
 
 /**
- * Each file in `folder` whose name starts with one of `prefixes`, kept private ({@link keepTreePrivate}): a database and
- * its sidecars. On Windows each inherits its folder's ACL, so this does nothing there.
+ * Each file in `folder` whose name starts with one of `prefixes`, kept private: a database and its sidecars. One named
+ * exactly as a prefix is kept private with all it holds ({@link keepTreePrivate}), as the home's `created-rules/`; one
+ * whose name only starts with one, as a folder of backups beside a database, is kept private itself and nothing in it
+ * changes ({@link keepPrivate}). On Windows each inherits its folder's ACL, so this does nothing there.
  */
 export function keepFilesPrivate(folder: string, prefixes: readonly string[]): void {
   if (process.platform === "win32") return;
-  for (const name of namesIn(folder)) if (prefixes.some(prefix => name.startsWith(prefix))) keepTreePrivate(join(folder, name));
+  for (const name of namesIn(folder)) {
+    if (prefixes.includes(name)) keepTreePrivate(join(folder, name));
+    else if (prefixes.some(prefix => name.startsWith(prefix))) keepPrivate(join(folder, name));
+  }
 }
 
 /** The names in `folder`; none when it is missing, as one removed since its parent was listed. */
