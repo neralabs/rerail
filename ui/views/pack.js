@@ -119,7 +119,9 @@ export function render(root) {
   const { riskFilters, whereFilters } = keptFilters(all);
   const pack = pagePack(), shown = shownRules(all);
   renderHead(all, shown, pack);
-  setContent(page.edits, packEditsKey(pack), () => packEditsNotice(pack));
+  // Custom rules names the checkout's own rules that an edited copy runs in place of, as their pack's page did.
+  const editsOf = pack ?? data.packs.find(isWorktreePack) ?? null;
+  setContent(page.edits, packEditsKey(editsOf), () => packEditsNotice(editsOf));
   renderControls(all, pack, riskFilters, whereFilters);
   renderRuleTable(page.table, shown);
 }

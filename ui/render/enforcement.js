@@ -1,7 +1,7 @@
 /**
  * A rule's enforcement, read-only: what Rerail does with it on a violation, as it runs now. The dashboard cannot change
  * it (a rule's mode is changed through the coding agent), so it is shown, not offered: a tag in the Enforcement column
- * of a rule table (a pack's page, Created by you, Overview) and on the "On a violation" line of the rule's sheet. The
+ * of a rule table (a pack's page, Custom rules, Overview) and on the "On a violation" line of the rule's sheet. The
  * tag takes the mode's own outcome colours and icon, as History shows them.
  */
 import { h, icon, setAttr } from "../dom.js";

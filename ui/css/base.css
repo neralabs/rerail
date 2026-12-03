@@ -243,7 +243,7 @@ body[data-panel="open"] .panel{display:flex}
 /* A link-style button set in running text or beside a button: the brand's colour, no box. */
 .textlink{color:var(--brand-foreground);white-space:nowrap}
 .textlink:hover{text-decoration:underline;text-underline-offset:3px}
-/* A link inside a sentence (a rule's title, Created by you): it wraps with the sentence. */
+/* A link inside a sentence (a rule's title, Custom rules): it wraps with the sentence. */
 .textlink.inline{white-space:normal;cursor:pointer;border-radius:3px}
 .textlink.inline:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .btn.danger{background:var(--danger-subtle);color:var(--danger-foreground);border-color:transparent}
