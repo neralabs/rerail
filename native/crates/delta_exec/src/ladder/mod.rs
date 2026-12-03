@@ -26,6 +26,13 @@ pub fn cols(n: usize) -> Shape {
     Shape::run(vec![ColType::I64; n], (0..n as u16).collect(), None)
 }
 
+/// An input's shape (R12): partitioned by its first column, the document its row is in (a document's id, 32 bits),
+/// the rest `cols`'. The cross-file wave reads it across documents: its columns are values, no id local to a document
+/// (L9).
+pub fn doc_cols(n: usize) -> Shape {
+    Shape::run([vec![ColType::I32], vec![ColType::I64; n - 1]].concat(), (0..n as u16).collect(), Some(0))
+}
+
 /// A recursive relation's shape (0364): `cols(n)`, then its level, 32 bits, its last column.
 pub fn levelled(n: usize) -> Shape {
     let mut s = Shape::run([vec![ColType::I64; n], vec![ColType::I32]].concat(), (0..=n as u16).collect(), None);
@@ -47,7 +54,7 @@ impl PortSet for Schema {
     const OUTS: usize = 2 * OUTPUTS.len();
 
     fn ports() -> Ports {
-        let ins = INPUTS.iter().map(|&(name, n)| Port { name, shape: cols(n) }).collect();
+        let ins = INPUTS.iter().map(|&(name, n)| Port { name, shape: doc_cols(n) }).collect();
         let mut outs: Vec<Port> = OUTPUTS.iter().map(|&(name, n)| Port { name, shape: cols(n) }).collect();
         const COUNTS: [&str; 4] = ["p#counts", "q#counts", "r#counts", "s#counts"];
         outs.extend(OUTPUTS.iter().zip(COUNTS).map(|(&(_, n), name)| Port { name, shape: cols(n + 1) }));
@@ -57,7 +64,7 @@ impl PortSet for Schema {
 
 /// The input shapes, in the schema's order.
 pub fn input_shapes() -> Vec<Shape> {
-    INPUTS.iter().map(|&(_, n)| cols(n)).collect()
+    INPUTS.iter().map(|&(_, n)| doc_cols(n)).collect()
 }
 
 /// A symbol no rule names: a port the run does not read or write (each its own, below this one).
@@ -116,7 +123,7 @@ impl<const LV: bool> PortSet for Layered<LV> {
     const OUTS: usize = Schema::OUTS;
 
     fn ports() -> Ports {
-        let mut ins: Vec<Port> = INPUTS.iter().map(|&(name, n)| Port { name, shape: cols(n) }).collect();
+        let mut ins: Vec<Port> = INPUTS.iter().map(|&(name, n)| Port { name, shape: doc_cols(n) }).collect();
         ins.extend(OUTPUTS.iter().map(|&(name, n)| Port { name, shape: out_shape::<LV>(n) }));
         let mut outs = Schema::ports().outs;
         for (o, &(_, n)) in outs.iter_mut().zip(&OUTPUTS) {

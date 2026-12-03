@@ -221,6 +221,8 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
     // edits that take a row's support while another derivation holds.
     let draw = if f.recursion && !f.neg {
         super::draw::adding
+    } else if f.docs {
+        super::draw::documents
     } else if f.mutual {
         super::draw::supported
     } else {
@@ -396,6 +398,10 @@ pub const R10_PROGRAMS: [&str; 2] = [
 /// R11's program: a recursive part over a negated lower stratum (`p`), a counted head above it (`r`, a projection of
 /// `q`) and a negation above it (`s`).
 pub const R11_PROGRAM: &str = "p(x) :- g(x).\nq(x, y) :- e(x, y), !p(y).\nq(x, z) :- q(x, y), e(y, z), !p(z).\nr(x, x) :- q(x, _).\ns(x, y, y) :- e(x, y), !q(y, x).\n";
+
+/// R12's program: a cross-file join (`e`'s document is its first column, `f`'s its own), a head that projects the
+/// document away (counted), a closure across documents and a negation of another document's rows.
+pub const R12_PROGRAM: &str = "q(x, z) :- e(x, y), f(y, z).\np(y) :- e(_, y).\nr(x, y) :- e(x, y).\nr(x, z) :- r(x, y), e(y, z).\ns(x, y, y) :- f(x, y), !e(y, x).\n";
 
 /// R0's programs: J3's four rules and J4's two negations, in the schema's names.
 pub const R0_PROGRAMS: [&str; 2] = [

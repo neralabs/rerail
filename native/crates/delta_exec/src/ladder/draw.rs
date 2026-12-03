@@ -61,6 +61,8 @@ pub struct Features {
     /// Recursion among strata (R11): a recursive part over a negated lower stratum, and a head above it that reads it
     /// counted (a projection) or negated.
     pub among: bool,
+    /// Documents (R12): edits of one document, a document gone, a row moving document.
+    pub docs: bool,
 }
 
 impl Features {
@@ -77,6 +79,7 @@ impl Features {
             recursion: rung >= 8,
             mutual: rung >= 10,
             among: rung >= 11,
+            docs: rung >= 12,
         }
     }
 }
@@ -248,6 +251,13 @@ pub enum Kind {
     /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
     /// higher level.
     Support,
+    /// One document of many edited (R12): rows of one document, its first column's value, gone and added in every input.
+    Document,
+    /// A document gone (R12): every row of one document, in every input.
+    DocumentGone,
+    /// A row moves document (R12): a live row gone and the same row in another document added, so a head that projects
+    /// the document away keeps its row, its support moved.
+    Moves,
 }
 
 /// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from the rest; each a set
@@ -259,6 +269,12 @@ pub fn chain(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
 /// A chain whose edits add, remove and take a row's support while another derivation holds (R10).
 pub fn supported(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
     chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support])
+}
+
+/// A chain whose edits are R10's and the documents' (R12): one edited, one gone, a row moved from one to another.
+pub fn documents(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    let kinds = [Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support, Kind::Document, Kind::DocumentGone, Kind::Moves];
+    chain_of(rng, steps, &kinds)
 }
 
 /// A chain whose edits only add (R8: Δfix's adds), the first from ∅.
@@ -338,6 +354,38 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                         if n != r && !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
                             step[p].push((n, 1));
                         }
+                    }
+                }
+            }
+            Kind::Document => {
+                let d = rng.value();
+                for p in 0..INPUTS.len() {
+                    remove(rng, &live[p].iter().filter(|r| r[0] == d).cloned().collect(), &mut step[p], 1);
+                    for _ in 0..rng.below(3) {
+                        let mut r = row(rng, p);
+                        r[0] = d;
+                        if !live[p].contains(&r) && !step[p].iter().any(|(x, _)| *x == r) {
+                            step[p].push((r, 1));
+                        }
+                    }
+                }
+            }
+            Kind::DocumentGone => {
+                let docs: BTreeSet<i64> = live.iter().flatten().map(|r| r[0]).collect();
+                if let Some(&d) = docs.iter().nth(rng.below(docs.len().max(1))) {
+                    for p in 0..INPUTS.len() {
+                        step[p] = live[p].iter().filter(|r| r[0] == d).map(|r| (r.clone(), -1)).collect();
+                    }
+                }
+            }
+            Kind::Moves => {
+                let p = rng.below(INPUTS.len());
+                if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    let mut n = r.clone();
+                    n[0] = (r[0] + 1 + rng.below(DOMAIN as usize - 1) as i64) % DOMAIN;
+                    if !live[p].contains(&n) {
+                        step[p].push((r, -1));
+                        step[p].push((n, 1));
                     }
                 }
             }

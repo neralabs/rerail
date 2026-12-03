@@ -483,3 +483,54 @@ fn r11_recursion_through_negation_is_refused() {
 fn r11_grid() {
     grid(11, 16);
 }
+
+/// R12's documents: `n` of them in pairs, document `d` holding `e(d, 10 + d)`, `e(d, d ^ 1)` (an edge to its pair's
+/// document), `f(d, 10 + d)` and `g(d)`: a pair's rows reach each other's, no other pair's.
+fn documents(n: i64) -> Vec<(usize, Vec<i64>, i32)> {
+    (0..n).flat_map(|d| [(0, vec![d, 10 + d], 1), (0, vec![d, d ^ 1], 1), (1, vec![d, 10 + d], 1), (2, vec![d], 1)]).collect()
+}
+
+/// R12, L7 (partition work): one document of many edited. Document 0's rows change (`e(0, 10)` gone, `e(0, 12)`
+/// added); each stage's work for the edit is the same over 4 documents as over 8: the pairs it leaves alone cost
+/// nothing.
+#[test]
+fn r12_one_document_of_many_edited() {
+    let prog = parse(super::check::R12_PROGRAM).unwrap();
+    let edit = vec![(0, vec![0, 10], -1), (0, vec![0, 12], 1)];
+    let work = |n: i64| {
+        let (mut bench, atoms) = bench();
+        let w = super::check::strata_run(&mut bench, atoms, &prog, &edits(&[documents(n), edit.clone()])).unwrap_or_else(|b| panic!("{n} documents: {} broken: {}", b.id, b.what));
+        w[1].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1)).collect::<Vec<_>>()
+    };
+    assert_eq!(work(4), work(8), "L7: an edit of one document costs work with the documents it leaves alone");
+}
+
+/// R12, D5: a document gone. Every row of document 1 leaves every input; each head's rows from it alone go (C1 at every
+/// state: none is left), those another document also derives stay; then it comes back.
+#[test]
+fn r12_a_document_gone() {
+    let prog = parse(super::check::R12_PROGRAM).unwrap();
+    let start = documents(4);
+    let gone: Vec<(usize, Vec<i64>, i32)> = start.iter().filter(|(_, r, _)| r[0] == 1).map(|(k, r, _)| (*k, r.clone(), -1)).collect();
+    let back: Vec<(usize, Vec<i64>, i32)> = gone.iter().map(|(k, r, _)| (*k, r.clone(), 1)).collect();
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &edits(&[start, gone, back])).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R12: a cross-file row whose support moves from one document to another. `p(5)` is derived from `e(1, 5)`; one step
+/// removes it and adds `e(2, 5)`: `p(5)` stays (its change cancels), while `q` and `r` move with the edge.
+#[test]
+fn r12_support_moves_between_documents() {
+    let prog = parse(super::check::R12_PROGRAM).unwrap();
+    let mut start = documents(3);
+    start.push((0, vec![1, 5], 1));
+    let moved = vec![(0, vec![1, 5], -1), (0, vec![2, 5], 1)];
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &edits(&[start, moved.clone(), moved.iter().map(|(k, r, d)| (*k, r.clone(), -d)).collect()])).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R12's grid: every feature to R11, its edits of documents too: one edited, one gone, a row moved between two.
+#[test]
+fn r12_grid() {
+    grid(12, 16);
+}
