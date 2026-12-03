@@ -1873,6 +1873,12 @@ impl Dialect {
     pub fn name(&self, f: FactsIn<'_>, id: u32) -> &'static str {
         self.code_name(self.code(f, id))
     }
+    /// Node `q`'s node path table as a parent (`paths::Codes::parent`): `None` where the tables list none (tests'
+    /// measures of a step's reads).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn path_parent(&self, f: FactsIn<'_>, q: u32) -> Option<&paths::ParentCode> {
+        self.paths.parent(self.code(f, q))
+    }
     /// Kind code `code`'s name; one past the grammar's kinds (ERROR's) is the catalog's.
     fn code_name(&self, code: u16) -> &'static str {
         self.names.get(usize::from(code)).copied().unwrap_or_else(|| self.catalog.kind_name(code).unwrap_or(""))

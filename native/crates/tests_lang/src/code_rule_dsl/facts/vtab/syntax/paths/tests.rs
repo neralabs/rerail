@@ -276,3 +276,205 @@ fn a_path_is_spelled_by_its_units_and_labelled_steps() {
     }
     assert!(!spelled.iter().any(|s| s.contains("::C#") || s.contains("m#")), "one C and one m: no ordinal {spelled:#?}");
 }
+
+/// Measured, not checked (decision 0722 §2, what a step costs; run by hand): over the `.py` files under
+/// `RERAIL_MEASURE_PATHS` (the first `RERAIL_MEASURE_FILES`, 2,000 unless set), every path node's path as `encode`
+/// makes it (E, its steps from its parents' children, nothing kept but its bases), against the reads a step by its
+/// place would take (A: each chain node's field, place and kind); and, a step at a time, where E's ordinal is not the
+/// place the tape holds (what a column of E's ordinals would hold).
+#[test]
+#[ignore]
+fn measure_e_steps() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    let Ok(root) = std::env::var("RERAIL_MEASURE_PATHS") else { return };
+    let limit: usize = std::env::var("RERAIL_MEASURE_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+    let mut files = Vec::new();
+    let mut todo = vec![std::path::PathBuf::from(&root)];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| x == "py") {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    files.truncate(limit);
+    let atoms = Interned::default();
+    #[derive(Default)]
+    struct Tally {
+        files: usize,
+        nodes: u64,
+        steps: u64,
+        ns_doc: u128,
+        ns_e: u128,
+        ns_a: u128,
+        ns_place: u128,
+        ns_field: u128,
+        ns_parent: u128,
+        siblings_e: u64,
+        // Steps: in a kind-grouped slot; whose ordinal E codes (grouped, or a slot holding more than one child); whose
+        // E ordinal is not the held place; by E ordinal 0, under 16, under 256, more.
+        grouped: u64,
+        coded: u64,
+        differ: u64,
+        differ_grouped: u64,
+        ord_buckets: [u64; 4],
+        // A parent of more than 100 path children: steps under one, and the nanoseconds of E's paths below one.
+        wide_steps: u64,
+        // Steps whose parent has a child in a field its table lacks (or no table): all, and those whose own slot the
+        // table lists (their slot's width is the parent's fact, not their own).
+        escaped: u64,
+        escaped_listed: u64,
+        no_table: u64,
+        // "Its slot holds more than one child" read from the node alone (its ordinal in its field is over 0, or its next
+        // path sibling is in its field): wrong against the count of the slot's children.
+        held_wrong: u64,
+    }
+    let mut t = Tally::default();
+    let mut worst: Vec<(u128, String, u64)> = Vec::new();
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else { continue };
+        let rel = path.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+        let file = FileInput::new(rel.clone(), "python".to_owned(), Arc::new(source.into()), None, None, "core").unwrap();
+        let Ok(Built::Facts(facts)) = core::build(&file) else { continue };
+        let facts = Arc::new(facts);
+        let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+        let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
+        let start = Instant::now();
+        let Some(paths) = DocPaths::new(&p, &dialect, &rel) else { continue };
+        let _ = black_box(p.path_table(&dialect));
+        t.ns_doc += start.elapsed().as_nanos();
+        t.files += 1;
+        let f = p.f();
+        let table = p.path_table(&dialect).unwrap();
+        // The path nodes: the root's, and nodes on path children all the way to a granule's start.
+        let nodes: Vec<u32> = (0..f.len() as u32).filter(|&x| table.granule_of(x).is_some() && paths.down(f, &dialect, table.start_up(table.granule_of(x).unwrap()).0, &[]).is_some() && {
+            let st = table.start_up(table.granule_of(x).unwrap()).0;
+            let mut c = x;
+            let mut ok = true;
+            while c != st {
+                if !is_path_child(f, c) { ok = false; break; }
+                match f.parent(c) { Some(q) => c = q, None => { ok = false; break; } }
+            }
+            ok
+        }).collect();
+        // E as built.
+        let start = Instant::now();
+        let mut sink = 0u64;
+        for &x in &nodes {
+            sink = sink.wrapping_add(paths.encode(&p, &dialect, &atoms, x).unwrap_or(0));
+        }
+        let ns_e = start.elapsed().as_nanos();
+        t.ns_e += ns_e;
+        // A's reads, down the same chains.
+        let start = Instant::now();
+        for &x in &nodes {
+            let st = table.start_up(table.granule_of(x).unwrap()).0;
+            let mut c = x;
+            while c != st {
+                let q = f.parent(c).unwrap();
+                let slot = dialect.path_parent(f, q).and_then(|pc| pc.slot(f.field(c)));
+                sink = sink.wrapping_add(u64::from(f.place(c))).wrapping_add(slot.unwrap_or(99) as u64).wrapping_add(dialect.name(f, c).len() as u64);
+                c = q;
+            }
+        }
+        t.ns_a += start.elapsed().as_nanos();
+        // The bare reads, a node each.
+        let start = Instant::now();
+        for &x in &nodes {
+            sink = sink.wrapping_add(u64::from(f.place(x)));
+        }
+        t.ns_place += start.elapsed().as_nanos();
+        let start = Instant::now();
+        for &x in &nodes {
+            sink = sink.wrapping_add(u64::from(f.field(x)));
+        }
+        t.ns_field += start.elapsed().as_nanos();
+        let start = Instant::now();
+        for &x in &nodes {
+            sink = sink.wrapping_add(u64::from(f.parent(x).unwrap_or(0)));
+        }
+        t.ns_parent += start.elapsed().as_nanos();
+        black_box(sink);
+        t.nodes += nodes.len() as u64;
+        worst.push((ns_e, rel.clone(), nodes.len() as u64));
+        // The steps, a node a step (its step from its parent).
+        for &c in &nodes {
+            let Some(q) = f.parent(c) else { continue };
+            if table.granule_of(c).map(|g| table.start_up(g).0) == Some(c) {
+                continue;
+            }
+            t.steps += 1;
+            let (field, kind) = (f.field(c), dialect.name(f, c));
+            let pc = dialect.path_parent(f, q);
+            let grouped = pc.and_then(|pc| pc.slot(field).map(|s| pc.slots[s].grouped)).unwrap_or(false);
+            let (mut kids, mut held, mut ord, mut ord_kind, mut past) = (0u64, 0u32, 0u32, 0u32, false);
+            let mut escaped = pc.is_none();
+            t.no_table += u64::from(pc.is_none());
+            path_children_of(f, q, |x, fd| {
+                kids += 1;
+                escaped |= pc.is_some_and(|pc| pc.slot(fd).is_none());
+                past |= x == c;
+                if fd == field {
+                    held += 1;
+                    if !past {
+                        ord += 1;
+                        ord_kind += u32::from(dialect.name(f, x) == kind);
+                    }
+                }
+            });
+            if escaped {
+                t.escaped += 1;
+                t.escaped_listed += u64::from(pc.is_some_and(|pc| pc.slot(field).is_some()));
+            }
+            // The next path sibling, by subtree ends: one read where it is the next child.
+            let (end, mut n) = (f.subtree_end(q), f.subtree_end(c));
+            while n < end && !is_path_child(f, n) {
+                n = f.subtree_end(n);
+            }
+            let next_same = n < end && f.field(n) == field;
+            t.held_wrong += u64::from((ord > 0 || next_same) != (held > 1));
+            // E reads its parent's children twice for this step, and again for each node below it on a chain.
+            t.siblings_e += 2 * kids;
+            if kids > 100 {
+                t.wide_steps += 1;
+            }
+            let e = if grouped { Some(ord_kind) } else if held > 1 { Some(ord) } else { None };
+            t.grouped += u64::from(grouped);
+            if let Some(e) = e {
+                t.coded += 1;
+                t.ord_buckets[match e { 0 => 0, 1..16 => 1, 16..256 => 2, _ => 3 }] += 1;
+                if e != f.place(c) {
+                    t.differ += 1;
+                    t.differ_grouped += u64::from(grouped);
+                }
+            }
+        }
+    }
+    worst.sort_by(|a, b| b.0.cmp(&a.0));
+    let per = |ns: u128, n: u64| ns as f64 / n.max(1) as f64;
+    eprintln!("files {}  path nodes {}  steps {}", t.files, t.nodes, t.steps);
+    eprintln!("doc setup    {:>8.1} ms total, {:>8.1} us a file", t.ns_doc as f64 / 1e6, per(t.ns_doc, t.files as u64) / 1e3);
+    eprintln!("E encode     {:>8.1} ms total, {:>8.1} ns a node", t.ns_e as f64 / 1e6, per(t.ns_e, t.nodes));
+    eprintln!("A reads      {:>8.1} ms total, {:>8.1} ns a node", t.ns_a as f64 / 1e6, per(t.ns_a, t.nodes));
+    eprintln!("a read alone: place {:.1} ns, field {:.1} ns, parent {:.1} ns", per(t.ns_place, t.nodes), per(t.ns_field, t.nodes), per(t.ns_parent, t.nodes));
+    eprintln!("E siblings read a step (its own step only) {:.1}", t.siblings_e as f64 / t.steps.max(1) as f64);
+    eprintln!("steps under a parent of >100 path children {} ({:.2}%)", t.wide_steps, 100.0 * t.wide_steps as f64 / t.steps.max(1) as f64);
+    eprintln!("steps in a kind-grouped slot {} ({:.1}%); with an E ordinal {} ({:.1}%)", t.grouped, 100.0 * t.grouped as f64 / t.steps.max(1) as f64, t.coded, 100.0 * t.coded as f64 / t.steps.max(1) as f64);
+    eprintln!("E ordinal not the held place {} ({:.1}% of steps; {} of them grouped)", t.differ, 100.0 * t.differ as f64 / t.steps.max(1) as f64, t.differ_grouped);
+    eprintln!("steps under an escaped parent {} ({:.2}%; {} of them in a listed slot; {} under a parent with no table)", t.escaped, 100.0 * t.escaped as f64 / t.steps.max(1) as f64, t.escaped_listed, t.no_table);
+    eprintln!("more than one in its slot, read from the node and its next sibling: wrong for {} steps", t.held_wrong);
+    eprintln!("E ordinals: 0 {}, 1-15 {}, 16-255 {}, 256+ {}", t.ord_buckets[0], t.ord_buckets[1], t.ord_buckets[2], t.ord_buckets[3]);
+    for (ns, file, n) in worst.iter().take(5) {
+        eprintln!("worst E: {:>8.1} ms  {:>7} nodes  {:>8.1} ns a node  {file}", *ns as f64 / 1e6, n, per(*ns, *n));
+    }
+}
+
+/// `paths::path_children`, as the measure reads it.
+fn path_children_of(f: crate::code_rule_dsl::facts::core::FactsIn<'_>, q: u32, each: impl FnMut(u32, u16)) {
+    super::path_children(f, q, each)
+}
