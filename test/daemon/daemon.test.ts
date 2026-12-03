@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -1369,14 +1368,11 @@ describe("Rerail daemon", () => {
     return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
   }
 
-  /** A transport to `daemon`'s `/mcp` as a coding agent's MCP client opens it, sending the capability and `headers`. */
-  const mcpTransport = (daemon: RerailDaemon, headers: Record<string, string> = {}): Parameters<Client["connect"]>[0] =>
-    new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS, ...headers } } }) as Parameters<Client["connect"]>[0];
-
   /** An SDK MCP client on `daemon`'s `/mcp`, sending `headers` too, checking each answer as {@link checksCompiledAtFirstAnswer} says. */
   async function mcpClient(daemon: RerailDaemon, headers: Record<string, string> = {}): Promise<Client> {
     const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
-    await client.connect(mcpTransport(daemon, headers));
+    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS, ...headers } } });
+    await client.connect(transport as Parameters<Client["connect"]>[0]);
     return client;
   }
 
@@ -1464,16 +1460,10 @@ describe("Rerail daemon", () => {
   /** The definitions a rule tool's output schema declares open: the code rule document's recursive parts, by name. */
   const OPEN_RULE_PARTS: readonly string[] = ["PolicyAstRule", "PolicyAstRelation", "PolicyPredicate", "PolicyQuery", "PolicyUtility", "PolicyParse", "PolicyFormatArgs"];
 
-  /** An MCP server of the SDK's own that offers the operations `names` as `registerTool` lists them, each answering nothing. */
-  function sdkOwnServer(names: readonly string[]): McpServer {
-    const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
-    for (const name of names) sdk.registerTool(name, mcpToolRegistration(operations.find(operation => operation.id === name)!), () => ({ content: [] }));
-    return sdk;
-  }
-
   /** The tools the operations `names` list as the SDK itself writes them from the same registrations, by name. */
   async function sdkOwnListing(names: readonly string[]): Promise<Map<string, Tool>> {
-    const sdk = sdkOwnServer(names);
+    const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
+    for (const name of names) sdk.registerTool(name, mcpToolRegistration(operations.find(operation => operation.id === name)!), () => ({ content: [] }));
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     await sdk.connect(transport);
     try {
@@ -1527,48 +1517,33 @@ describe("Rerail daemon", () => {
   });
 
   /**
-   * The CPU time on this thread an SDK client connected by `connect` spends in `listTools()` compiling the rule tools'
-   * answer checks: it compiles one for every listed output schema there, with the SDK's own Ajv provider.
+   * The CPU time on this thread the SDK's own Ajv provider takes to compile a check of each of `schemas` in turn, as
+   * an SDK client compiles one for each listed output schema in `listTools()`.
    */
-  async function ruleChecksCompileMs(connect: (client: Client) => Promise<void>): Promise<number> {
+  function compileMs(schemas: readonly unknown[]): number {
     const compiler = new AjvJsonSchemaValidator();
-    const spent = new Map<unknown, number>();
-    const timed: jsonSchemaValidator = {
-      getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
-        const before = process.threadCpuUsage();
-        const check = compiler.getValidator<T>(schema);
-        const { user, system } = process.threadCpuUsage(before);
-        spent.set(schema, (user + system) / 1_000);
-        return check;
-      },
-    };
-    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: timed });
-    await connect(client);
-    try {
-      const { tools } = await client.listTools();
-      const ruleTools: readonly string[] = RULE_TOOLS;
-      return tools.filter(tool => ruleTools.includes(tool.name)).reduce((sum, tool) => sum + spent.get(tool.outputSchema)!, 0);
-    } finally {
-      await client.close();
-    }
+    const before = process.threadCpuUsage();
+    // As the SDK client, a check of each output schema a tool lists; the SDK types it more loosely.
+    for (const schema of schemas) compiler.getValidator(schema as JsonSchemaType);
+    const { user, system } = process.threadCpuUsage(before);
+    return (user + system) / 1_000;
   }
 
-  // A client's CPU time, not the wall clock, and against the SDK's own listing of the same tools in the same process:
-  // a loaded machine slows both alike. The daemon's listing is compiled first, so a slower first compile counts
-  // against it.
+  // CPU time, not the wall clock, against the SDK's own listing of the same tools in the same process: a loaded machine
+  // slows both alike. Each side is timed as one block, since Windows counts a thread's CPU time in steps of about 16 ms,
+  // and twice in turn, the lower of each kept, so neither side alone pays the first compile's colder start or a
+  // garbage collection.
   it("has an MCP client compile the rule tools' answer checks in less than half the CPU time of the SDK's own listing", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
-    const listed = await ruleChecksCompileMs(async client => await client.connect(mcpTransport(daemon)));
-    const sdk = sdkOwnServer(RULE_TOOLS);
-    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await sdk.connect(serverSide);
-    try {
-      const own = await ruleChecksCompileMs(async client => await client.connect(clientSide));
-      expect(listed / own, `${Math.round(listed)} ms of CPU against the SDK's own ${Math.round(own)} ms`).toBeLessThan(0.5);
-    } finally {
-      await sdk.close();
-    }
+    const ruleTools = new Set<string>(RULE_TOOLS);
+    const outputs = (tools: Iterable<Tool>): unknown[] => [...tools].filter(tool => ruleTools.has(tool.name)).map(tool => tool.outputSchema);
+    const listed = outputs(await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url)))));
+    const own = outputs((await sdkOwnListing(RULE_TOOLS)).values());
+    expect([listed.length, own.length]).toEqual([RULE_TOOLS.length, RULE_TOOLS.length]);
+    const rounds = [0, 1].map(() => ({ listed: compileMs(listed), own: compileMs(own) }));
+    const [listedMs, ownMs] = [Math.min(...rounds.map(round => round.listed)), Math.min(...rounds.map(round => round.own))];
+    expect(listedMs / ownMs, `${Math.round(listedMs)} ms of CPU against the SDK's own ${Math.round(ownMs)} ms`).toBeLessThan(0.5);
   }, 120_000);
 
   /** The code rule documents in an answer: the rule of each record of a code rule. */
