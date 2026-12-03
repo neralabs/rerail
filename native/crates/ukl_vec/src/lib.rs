@@ -361,3 +361,5 @@ mod simplify_tests;
 mod aux_index_tests;
 #[cfg(test)]
 mod tape_reads_tests;
+#[cfg(all(test, target_arch = "x86_64"))]
+mod wide_tests;
