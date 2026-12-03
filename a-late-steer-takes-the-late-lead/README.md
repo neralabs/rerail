@@ -1,6 +1,6 @@
 # A late steer reads as late; every run end waits 15 s
 
-For the pull request of branch `JeanFrancoisGagne/a-late-steer-takes-the-late-lead`, not opened yet, head 72cf6e3d16. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-late-steer-takes-the-late-lead`, not opened yet, head 19b7df494b. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/a-late-steer-takes-the-late-le
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 325 lines in 9 files: 86 ship, 239 are tests and text | Reviewer. No high-risk path: the automated reviewer may approve. | Nothing. No CI run at this head yet. | 5 |
+| 334 lines in 9 files: 86 ship, 248 are tests and text | Reviewer. No high-risk path: the automated reviewer may approve. | Nothing. No CI run at this head yet. | 5 |
 
 ## 2. Intent, and the gap
 
@@ -109,8 +109,8 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | The OMP and Pi next-run cases over `f88e2c08f1`'s `runtime.ts` and at `bcd6eb10f8`, and a mutant without the new line | Over `f88e2c08f1`'s source exactly those two fail, each with the edit's lead; at `bcd6eb10f8` 123 of 123 in the two runtime folders; the mutant fails them and the next-stop case. |
-| Both | 30 rounds of the three changed files at `72cf6e3d16` beside CI's shard neighbours | Linux x64: each of the five files 30 of 30. Windows 11: 30 of 30, 85 passed a round, the hook file's subagent cases included. |
+| Linux x64 | The OMP and Pi next-run cases over `f88e2c08f1`'s `runtime.ts`, and mutants at `19b7df494b` | Over `f88e2c08f1`'s source both fail with the edit's lead; without the new line they fail, also with 1, 2, 3, 4 or 6 awaits or a turn of the event loop added; the case as `72cf6e3d16` had it passed with 2 to 6. |
+| Both | 30 rounds beside CI's shard neighbours: `runtime.test.ts` at `19b7df494b`, the two integration files at `72cf6e3d16` | Each file 30 of 30 on each system, the hook file's subagent cases included; `runtime.test.ts` 69 passed a Windows round. |
 | Both | The 262 importers at `72cf6e3d16` and over `main` 351f610ac8's source | None fails at the head alone on either system. Over main's source 14 more fail on each, all this change's runtime cases. |
 | Both | The two runtime test files over `main` 06690b2c56's source, and at 7c52dbfc8e | Over `main`'s source 6 failed on each system; at 7c52dbfc8e 61 passed on each. |
 | Both | The built hooks and a real daemon, a check held past the stop, over `main`'s source and at 7c52dbfc8e | Over `main`'s source 3 of 3 rounds failed, 24 of 24 cases led as the last edit; at 7c52dbfc8e 3 of 3 rounds passed, 24 of 24 led late; on each system. |
@@ -118,6 +118,6 @@ The description is the record: "How you tested it" holds the reds, the mutants, 
 | Both | The 123 importers at `284ddfae02` and over `main`'s source | Linux x64: 2,795 passed at `284ddfae02`, 2,793 over `main`'s source, none failed. Windows 11: 9 failed at `284ddfae02`, 8 at `main`; the head's one more, a hook timing case, passed 5 of 5 more rounds on each side. |
 | Both | Three mutants at 7c52dbfc8e | The relabel dropped: 6 failed; the relabel whatever the boundary: 12; the generated-edit guard dropped: 8. |
 
-**Sources.** The branch at 72cf6e3d16 and its diff against `main` 351f610ac8, read on 3 December 2026. The description for the runs.
+**Sources.** The branch at 19b7df494b and its diff against `main` 351f610ac8, read on 3 December 2026. The description for the runs.
 
 </details>
