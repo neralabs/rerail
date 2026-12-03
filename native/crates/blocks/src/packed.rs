@@ -240,7 +240,10 @@ impl crate::col::Vals for Part<'_> {
         if self.form == Form::Whole {
             return;
         }
-        let mut b = [0i64; crate::col::CHUNK];
+        // Column 0's chunk's buffer cleared as far as the values reach (`buf_of`: a few rows' put cleared 2 KB a
+        // call).
+        let mut raw = rerail_delta_core::flat::encode::buf();
+        let b = rerail_delta_core::flat::encode::buf_of(&mut raw, out.len().min(crate::col::CHUNK));
         for (k, o) in out.chunks_mut(crate::col::CHUNK).enumerate() {
             let b = &mut b[..o.len()];
             if self.relative() {
@@ -977,7 +980,9 @@ fn repeats(s: &Scratch, src: Src<'_>, ids: &[u32], key: &[usize]) -> Vec<bool> {
 
 /// Column `c`'s least and greatest values over `n` rows (`(i64::MAX, i64::MIN)` for none), read a chunk at a time.
 fn col_range(src: Src<'_>, n: usize, c: usize) -> (i64, i64) {
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer cleared as far as the rows reach (`buf_of`: a few rows' put cleared 2 KB a call).
+    let mut raw = rerail_delta_core::flat::encode::buf();
+    let buf = rerail_delta_core::flat::encode::buf_of(&mut raw, n.min(crate::col::CHUNK));
     let (mut lo, mut hi) = (i64::MAX, i64::MIN);
     let mut i = 0;
     while i < n {
@@ -1227,7 +1232,8 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
     // Runs to merge: as few as `MERGE_RUNS` (a merge's round a pass over every row, slower a pass than a digit's);
     // more are sorted on the column as rows recorded in no order are.
     let merge = lies.filter(|e| e.len() > 1 && e.len() <= MERGE_RUNS);
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(n.min(crate::col::CHUNK));
     // The sort's keys, sorted: the sort column's values less its least, in the rows' new order.
     let mut sorted: Option<&[u64]> = None;
     // Or the rows as words, sorted: each column's least, shift and bits (the levels' last, where given).
@@ -1386,7 +1392,8 @@ fn rows_as_words<'s>(scratch: &'s Scratch, src: Src<'_>, n: usize, a: usize, c: 
         sh += bits;
     }
     let keys: &'s mut [u64] = scratch.take(n);
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(n.min(crate::col::CHUNK));
     for k in std::iter::once(c).chain((0..fields.len()).filter(|&k| k != c)) {
         let (lo, sh, bits) = fields[k];
         if bits == 0 && k != c {
@@ -1502,7 +1509,9 @@ fn dedupe_runs<'s>(scratch: &'s Scratch, a: usize, key: usize, cols: &[i64], n: 
 /// Whether column `c` of `src`'s `n` rows lies in ascending order, read a chunk at a time; stops at the first chunk
 /// out of order.
 fn col_sorted(src: Src<'_>, n: usize, c: usize) -> bool {
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer cleared as far as the rows reach (`buf_of`: a few rows' put cleared 2 KB a call).
+    let mut raw = rerail_delta_core::flat::encode::buf();
+    let buf = rerail_delta_core::flat::encode::buf_of(&mut raw, n.min(crate::col::CHUNK));
     let mut last = i64::MIN;
     let mut i = 0;
     while i < n {
@@ -1534,7 +1543,8 @@ fn distinct_src(scratch: &Scratch, src: Src<'_>, a: usize, want: Option<(usize, 
         None if others => (0..a).filter(|&c| Some(c) != want.map(|w| w.0)).find(|&c| varies(c) && col_sorted(src, m, c)),
         None => None,
     };
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(m.min(crate::col::CHUNK));
     if let Some((c, lo, hi)) = want.filter(|_| on.is_none()) {
         let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
         if m > 1 && bits > 0 {
@@ -1617,7 +1627,8 @@ fn sort_rows<'s>(scratch: &'s Scratch, src: Src<'_>, n: usize, key: &[usize], lo
     runs.push((from, key.len()));
     let keys: &mut [u64] = scratch.take(m);
     let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(m.min(crate::col::CHUNK));
     for &(a, b) in runs.iter().rev() {
         // Each column of the run read a chunk of ids at a time, where its rows lie, and shifted into the keys.
         keys.fill(0);
