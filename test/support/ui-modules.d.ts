@@ -436,6 +436,7 @@ declare module "*/ui/first-open.js" {
   export const TOP_RULES: number;
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
   export function rulesOnSource(packCount: number, mineCount: number): string;
+  export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; repoRules: boolean };
   export const LIVE_MINUTES: number;
   export function liveState(session: { endedAt: number | null; startedAt: number; lastEventAt: number | null }, now: number): "live" | "stale" | null;
 }

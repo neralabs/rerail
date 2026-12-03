@@ -5,7 +5,7 @@
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
-import { isLog, isRunning, worktreeLeftOut } from "../derive.js";
+import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
@@ -15,7 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
-import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules } from "../first-open.js";
+import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
 
@@ -70,9 +70,8 @@ function stoppedBanner(repo) {
     h("p.acts", null, h("button.btn.sm.solid", { "data-act": "repostart", "data-i": data.repository.repositoryKey, title: `Starts Rerail in every checkout and worktree of ${repo}.` }, "Start Rerail"))));
 }
 
-/** The packs added here, by name, as the menu lists them. */
-const addedPacks = () => [...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean)
-  .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+/** The packs added here, by name, as Rule packs in the menu lists them, and whether the repo's own rules are here. */
+const welcomeOf = () => welcomeSources([...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean));
 
 /**
  * The welcome's lines under its title: that the added packs are in the menu, and a button to one of their pages,
@@ -80,12 +79,14 @@ const addedPacks = () => [...data.attachedPacks.keys()].map(id => packById(id)).
  * one of the packs"), so it holds whichever page opens: the first by name, as the Rules on tile opens. With no pack
  * added the button goes to Add rule packs still.
  */
-function welcomeBody(packs) {
+function welcomeBody({ packs, repoRules }) {
   const first = packs[0], one = packs.length === 1;
-  if (first === undefined) return [h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "packs" }, "See your rule packs"))];
+  const custom = repoRules ? [h("p", null, `The rules in the repo’s .rerail/rules folder are in the menu, under ${CUSTOM_RULES}.`)] : [];
+  if (first === undefined) return [...custom, h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "packs" }, "See your rule packs"))];
   return [
     h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
       `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`),
+    ...custom,
     h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": `pack/${first.id}` }, one ? `View the ${first.name} pack` : "View one of the packs")),
   ];
 }
@@ -97,10 +98,11 @@ function welcomeBody(packs) {
  */
 function welcomeBanner(repo) {
   const running = rulesArray().filter(isRunning), log = running.filter(isLog).length, steer = running.length - log;
-  const packs = addedPacks();
+  const welcome = welcomeOf(), n = welcome.packs.length;
+  const packs = n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${fmt(packs.length)} ${plural(packs.length, "rule pack")}, ${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
-    welcomeBody(packs)),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
+    welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
 

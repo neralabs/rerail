@@ -3,7 +3,7 @@
  * first-open state (which banner, which empty block), the tiles' figures and the Most violations logged ranking.
  * Nothing here reads `data` or `ui`; `views/overview.js` passes in what it needs.
  */
-import { CUSTOM_RULES, violationOutcomes } from "./derive.js";
+import { CUSTOM_RULES, isWorktreePack, violationOutcomes } from "./derive.js";
 
 /**
  * @typedef {"no-repo" | "missing" | "not-set-up" | "stopped" | "no-packs" | "packs-no-session" | "mature"} FirstOpenState
@@ -100,6 +100,20 @@ export function topRules(rules, limit = TOP_RULES) {
 export function rulesOnSource(packCount, mineCount) {
   if (packCount > 0) return `in ${packCount} rule ${packCount === 1 ? "pack" : "packs"}${mineCount > 0 ? ` and ${CUSTOM_RULES}` : ""}`;
   return mineCount > 0 ? `all in ${CUSTOM_RULES}` : "no rules added yet";
+}
+
+/**
+ * What the welcome names: the packs added here, by name, as Rule packs in the menu lists them, and whether the
+ * checkout's own rules (`.rerail/rules`) are here too. Those are no pack's: the menu lists them in Custom rules.
+ * @template {{ name: string; publisher: string }} P
+ * @param {readonly P[]} packs
+ * @returns {{ packs: P[]; repoRules: boolean }}
+ */
+export function welcomeSources(packs) {
+  return {
+    packs: packs.filter(pack => !isWorktreePack(pack)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
+    repoRules: packs.some(isWorktreePack),
+  };
 }
 
 /** Minutes an open session may stay silent and still read as in progress. */
