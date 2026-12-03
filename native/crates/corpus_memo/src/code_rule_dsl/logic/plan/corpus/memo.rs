@@ -2,8 +2,8 @@
 //! (its rows of each exported relation and its file-local outputs' rows) under its content, its path and the run's
 //! plan. A later run whose plan is the same reads a file's entry instead of parsing and evaluating it.
 //!
-//! The rows are replayable as they are because their values are stable across runs: a document's key is a function
-//! of its path (`doc_keys`), a node is `key << 32 | index` in its tape (a function of the content and the grammar),
+//! The rows are replayable as they are because their values are stable across runs: a document's key is its path's in
+//! the store (`doc_keys`, AD-017), a node is `key << 32 | index` in its tape (a function of the content and the grammar),
 //! a kind is its grammar code, and a symbol is stored as its string (decision 0240 §4, `image`), and read as the
 //! reading process's atom of it. The plan names everything else the rows depend on: the engine build, the
 //! grammar version and the file-local program (its constants as atoms). It is one per run, so the run's manifest names
@@ -793,37 +793,31 @@ pub struct Entry {
     pub outputs: BTreeMap<String, (Vector<usize>, crate::code_rule_dsl::logic::plan::output::Rows)>,
 }
 
-/// Each path's document key, in `1..2^30` (decision 0729 step 5, "keep probing, sorted"): its path's hash, whatever
-/// other paths the run has or the order it lists them. Of paths sharing a hash, the least keeps it, and the others
-/// take, in path order, the next key free and no path's hash: a key changes only when a path of the same hash comes
-/// or goes. A key is in each entry, so a key a collision moved only misses the memo. Guests (decision 0055) take
-/// `2^30..2^31`, so every key's `key << 32` stays positive.
-pub fn doc_keys(paths: &[String]) -> Vector<i64> {
-    // The key's one definition: `rerail_blocks::blob::doc_key`, which the delta executor's document set takes too.
-    let hashed: Vec<i64> = paths
-        .iter()
-        .map(|path| rerail_blocks::blob::doc_key(path))
-        .collect();
+/// Each path's document key, in `1..2^30` (AD-017): the store's, as its guests' are (`GuestKeys`, decision 0391), one per
+/// path, numbered from 1 in the order the store first saw the paths and never given out again, so a document's key
+/// means the same in every run (decision 0052 §3) and a run's keys take as few bits as the paths the store has seen
+/// (a path's hash took 30, which every key column sorted or packed in the cross part carried). The paths new to the
+/// store are claimed in path order, whatever order the run lists them in. Guests (decision 0055) take `2^30..2^31`, so
+/// every key's `key << 32` stays positive.
+pub fn doc_keys(registry: &crate::content_store::guest_keys::GuestKeys, paths: &[String]) -> Vector<i64> {
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by(|&a, &b| paths[a].cmp(&paths[b]));
-    let hashes: HashSet<i64> = hashed.iter().copied().collect();
-    let mut taken: HashSet<i64> = HashSet::with_capacity(paths.len());
     let mut keys = vec![0i64; paths.len()];
-    let mut moved = Vec::new();
-    for &i in &order {
-        match taken.insert(hashed[i]) {
-            true => keys[i] = hashed[i],
-            false => moved.push(i),
-        }
-    }
-    for i in moved {
-        let mut key = rerail_blocks::blob::next_key(hashed[i]);
-        while hashes.contains(&key) || !taken.insert(key) {
-            key = rerail_blocks::blob::next_key(key);
-        }
-        keys[i] = key;
+    for i in order {
+        keys[i] = i64::from(registry.next(doc_identity(&paths[i]), 1, DOC_KEYS, &paths[i]));
     }
     keys.into_iter().collect()
+}
+
+/// The keys documents take: `1..2^30`, below the guests'.
+const DOC_KEYS: u32 = (1 << 30) - 1;
+
+/// A document's identity among the store's keys (`GuestKeys`): its path's, apart from every guest's.
+fn doc_identity(path: &str) -> crate::content_store::guest_keys::Identity {
+    let mut hash = Sha256::new();
+    hash.update(b"rerail.document-key/v1\0");
+    hash.update(path.as_bytes());
+    hash.finalize().into()
 }
 
 /// The memo's frames' program part (decision 0225 §2): the phase that runs, and the names of the file-local part's
