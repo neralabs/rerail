@@ -296,6 +296,50 @@ fn r1_a_set_head_after_a_constant_is_found_by_its_whole_row() {
     );
 }
 
+/// R2: both sides of a join changed in one step, each tuple counted once: a counted head (`y` projected) and a set head
+/// keeping every variable over the same join. A tuple whose two rows both come in one step is one derivation, not two
+/// (`q(4, 6)`, then `q(1, 3)`'s second); both of a tuple's rows gone in one step take it once; a rewrite of both sides.
+#[test]
+fn r2_both_sides_changed_in_one_step_count_each_tuple_once() {
+    named_case(
+        "q(x, z) :- e(x, y), f(y, z).\ns(x, y, z) :- e(x, y), f(y, z).\n",
+        "+e(1, 2) +f(2, 3); +e(4, 5) +f(5, 6) +e(1, 5) +f(2, 7); -e(4, 5) -f(5, 6) -e(1, 5) +e(1, 9) +f(9, 3); -e(1, 9) +e(4, 9) -f(2, 3) +f(2, 8)",
+        "+e(5, 9) +f(9, 4); -e(5, 9) -f(2, 7); +f(2, 7)",
+        &[
+            &[("q", &[&[1, 3]]), ("q#counts", &[&[1, 3, 1]]), ("s", &[&[1, 2, 3]])],
+            &[
+                ("q", &[&[1, 3], &[1, 6], &[1, 7], &[4, 6]]),
+                ("q#counts", &[&[1, 3, 1], &[1, 6, 1], &[1, 7, 1], &[4, 6, 1]]),
+                ("s", &[&[1, 2, 3], &[1, 2, 7], &[1, 5, 6], &[4, 5, 6]]),
+            ],
+            &[("q", &[&[1, 3], &[1, 7]]), ("q#counts", &[&[1, 3, 2], &[1, 7, 1]]), ("s", &[&[1, 2, 3], &[1, 2, 7], &[1, 9, 3]])],
+            &[
+                ("q", &[&[1, 7], &[1, 8], &[4, 3]]),
+                ("q#counts", &[&[1, 7, 1], &[1, 8, 1], &[4, 3, 1]]),
+                ("s", &[&[1, 2, 7], &[1, 2, 8], &[4, 9, 3]]),
+            ],
+        ],
+    );
+}
+
+/// R2: a cross product's change, a join with no key. A set head over `e` and `g`, and a counted head over `g` and
+/// `f(_, _)`, each of `f`'s rows a derivation of each of its rows: one side changed, the other, both, and one side to ∅.
+#[test]
+fn r2_a_cross_products_change() {
+    named_case(
+        "s(x, y, z) :- e(x, y), g(z).\np(x) :- g(x), f(_, _).\n",
+        "+e(1, 2) +g(5) +f(1, 1); +g(6) +f(2, 3); +e(3, 4) -f(1, 1); -g(5) +e(7, 7) +f(4, 4); -f(2, 3) -f(4, 4)",
+        "+f(9, 9) +g(9); -g(6); +g(6) -e(7, 7)",
+        &[
+            &[("p", &[&[5]]), ("p#counts", &[&[5, 1]]), ("s", &[&[1, 2, 5]])],
+            &[("p", &[&[5], &[6]]), ("p#counts", &[&[5, 2], &[6, 2]]), ("s", &[&[1, 2, 5], &[1, 2, 6]])],
+            &[("p", &[&[5], &[6]]), ("p#counts", &[&[5, 1], &[6, 1]]), ("s", &[&[1, 2, 5], &[1, 2, 6], &[3, 4, 5], &[3, 4, 6]])],
+            &[("p", &[&[6]]), ("p#counts", &[&[6, 2]]), ("s", &[&[1, 2, 6], &[3, 4, 6], &[7, 7, 6]])],
+            &[("s", &[&[1, 2, 6], &[3, 4, 6], &[7, 7, 6]])],
+        ],
+    );
+}
+
 /// R2's grid: two atoms (a key, two keys, none).
 #[test]
 fn r2_grid() {

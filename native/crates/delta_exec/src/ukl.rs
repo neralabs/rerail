@@ -1054,9 +1054,10 @@ fn cols_shape(n: usize) -> Shape {
 
 /// Four cross-file rules over an edit of `edge` and `label` that gains rows and loses some: a self-join, a join with a
 /// filter and a source of `_` (counted heads: `y` or `_` projected away), whose counts change, leave 0 and reach it;
-/// and a join keeping every variable (a set head), whose lost rows a recheck does not derive again.
+/// a join keeping every variable (a set head), whose lost rows a recheck does not derive again; and a cross product
+/// (`label(y, t)` after `edge(x, 2)`: a join with no key, its probe walking every row; a set head).
 fn two_rules(dir: &mut Directory) -> Cross {
-    let p = kform_of(dir, &[("two.rerail", "two(x, z) :- edge(x, y), edge(y, z).\ntagged(x, t) :- edge(x, y), label(y, t), t != 3.\nlink(x, y, t) :- edge(x, y), label(y, t).\nstarts(x) :- edge(x, _).\n")]);
+    let p = kform_of(dir, &[("two.rerail", "two(x, z) :- edge(x, y), edge(y, z).\ntagged(x, t) :- edge(x, y), label(y, t), t != 3.\nlink(x, y, t) :- edge(x, y), label(y, t).\nstarts(x) :- edge(x, _).\npairs(x, y, t) :- edge(x, 2), label(y, t).\n")]);
     let cpu = Runner::new().expect("the CPU's runner");
     let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
     let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
@@ -1069,6 +1070,7 @@ fn two_rules(dir: &mut Directory) -> Cross {
     let link: Vec<Vec<i64>> = edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], a[1], b[1]])).collect();
     let starts_n = counts_of(edge.iter().map(|a| vec![a[0]]));
     let starts = rows(&starts_n);
+    let pairs: Vec<Vec<i64>> = edge.iter().filter(|a| a[1] == 2).flat_map(|a| label.iter().map(move |b| vec![a[0], b[0], b[1]])).collect();
     let e = two_states(dir, &pair_shape(), &edge, &[(vec![1, 2], -1), (vec![3, 2], -1), (vec![1, 4], 1), (vec![4, 2], 1), (vec![0, 3], 1)]);
     let l = two_states(dir, &pair_shape(), &label, &[(vec![2, 5], -1), (vec![1, 6], 1)]);
     let (two_b, _) = two_states(dir, &pair_shape(), &two, &[] as &[(Vec<i64>, i32)]);
@@ -1078,6 +1080,7 @@ fn two_rules(dir: &mut Directory) -> Cross {
     let (two_nb, _) = two_states(dir, &cols_shape(3), &two_n, &[] as &[(Vec<i64>, i32)]);
     let (tagged_nb, _) = two_states(dir, &cols_shape(3), &tagged_n, &[] as &[(Vec<i64>, i32)]);
     let (starts_nb, _) = two_states(dir, &cols_shape(2), &starts_n, &[] as &[(Vec<i64>, i32)]);
+    let (pairs_b, _) = two_states(dir, &cols_shape(3), &pairs, &[] as &[(Vec<i64>, i32)]);
     let out = |sym: u32, arity: usize, before, k: usize, counts: Option<usize>| crate::wave::Bind { sym, arity, before, after: None, out: Some(k), docs: None, counts };
     let binds = vec![
         crate::wave::Bind { sym: sym(dir, "edge"), arity: 2, before: e.0, after: e.1, out: None, docs: None, counts: None },
@@ -1089,8 +1092,9 @@ fn two_rules(dir: &mut Directory) -> Cross {
         out(u32::MAX - 1, 3, two_nb, 4, None),
         out(u32::MAX - 1, 3, tagged_nb, 5, None),
         out(u32::MAX - 1, 2, starts_nb, 6, None),
+        out(sym(dir, "pairs"), 3, pairs_b, 7, None),
     ];
-    let shapes: Vec<Shape> = vec![pair_shape(), pair_shape(), cols_shape(3), cols_shape(1), cols_shape(3), cols_shape(3), cols_shape(2)];
+    let shapes: Vec<Shape> = vec![pair_shape(), pair_shape(), cols_shape(3), cols_shape(1), cols_shape(3), cols_shape(3), cols_shape(2), cols_shape(3)];
     let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
