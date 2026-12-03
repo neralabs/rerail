@@ -87,6 +87,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The other reads written once in CLIF (decision 0310), as `rerail_clif::ukl` writes them: generated, held here
     // so that every kernel finds them as it finds the rest of the library (`rerail-clif`'s tests write them again).
     ("ukl/reads/relation.h", include_str!("../lib/ukl/reads/relation.h")),
+    // A relation read through its chain's far link (decision 0353 step 6), its base resolved among the bound blocks.
+    ("ukl/rel_far.h", include_str!("../lib/ukl/rel_far.h")),
     ("ukl/reads/ids.h", include_str!("../lib/ukl/reads/ids.h")),
     ("ukl/reads/lines.h", include_str!("../lib/ukl/reads/lines.h")),
     ("ukl/reads/codes.h", include_str!("../lib/ukl/reads/codes.h")),

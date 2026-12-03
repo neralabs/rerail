@@ -685,7 +685,8 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     dir.replicate(a, 1, copy()).unwrap();
     let l = dir.launch("k", &[(out, true)]).unwrap();
     let rows = l.table().rows().to_vec();
-    let e = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).err().expect("a replica of no device buffer is bound by none");
+    // A row binds its replica's buffer, never an address (decision 0749): a replica with no device buffer is refused.
+    let e = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).err().expect("a replica with no buffer");
     assert!(e.contains("has no buffer"), "{e}");
     let g = Fence::new();
     assert!(l.to_fence(&g, "k", 1).is_ok());

@@ -2420,6 +2420,20 @@ impl Part {
         }
     }
 
+    /// The offset in its block of its chain's far link (`link`: the relation whose base lies in another block,
+    /// `FAR_BASE`), which a kernel reads the far base through (`<ukl/rel_far.h>`): none when its chain lies in its
+    /// block alone. A chain has one far link at most (`Rows::links`, `far_link`), in its own block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        let mut p = self;
+        loop {
+            if p.rel().far_base() {
+                debug_assert!(Arc::ptr_eq(&p.facts, &self.facts), "a far link in another block than its chain's top");
+                return Some(p.rel_at());
+            }
+            p = p.base.as_ref()?;
+        }
+    }
+
     /// Whether it continues `base`'s rows, all it reads (`continuing`).
     fn continues_of(&self, base: &Part) -> bool {
         self.base.as_ref().is_some_and(|b| Arc::ptr_eq(&b.held, &base.held) && b.len() == base.len()) && self.rel().base_rows == base.reads()
@@ -2631,6 +2645,11 @@ impl InBlock {
     /// `facts`' (the kernels' `far`): none when it reads only its block.
     pub fn far(&self) -> Option<Arc<Facts>> {
         self.part.as_ref().and_then(Part::far_facts)
+    }
+
+    /// Its chain's far link's offset in its block (`Part::far_link_at`): none when it reads only its block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        self.part.as_ref().and_then(Part::far_link_at)
     }
 
     /// The relation it binds, where it lies.
@@ -3456,6 +3475,38 @@ impl Rows {
         }
     }
 
+    /// Rows `ids`' columns `columns` into `out` (column `k`'s values at `k * stride + at`), as `gather` reads each: a
+    /// run of the ids in one part and one chunk found once, its places found once, for every column; the columns'
+    /// loads then. A gather a column found every id's part and chunk again for each.
+    pub fn gather_cols(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        let mut places = [0u32; 256];
+        let mut in_chunk = [0u32; 256];
+        let mut i = 0;
+        while i < ids.len() {
+            let (p, pat) = self.part_of(ids[i]);
+            let first = ids[i] - pat;
+            let len = if ids[i] >= self.from { u32::MAX - first } else { p.len().min(u32::MAX - first) };
+            // The part's rows found by a compare each (`places_in`), their places in its relation by a subtract.
+            let n = rerail_blocks::rows::places_in(&ids[i..], first, len, p.skip, &mut places);
+            let Some(c0) = columns.first() else { return };
+            let min_log = p.cols[*c0].min_log();
+            let mut j = 0;
+            while j < n {
+                let (chunk, place) = rerail_blocks::rows::chunk_of(places[j], min_log);
+                let cfirst = places[j] - place as u32;
+                let clen = rerail_blocks::rows::chunk_rows(chunk, min_log).min(u64::from(u32::MAX)) as u32;
+                let m = rerail_blocks::rows::places_in(&places[j..n], cfirst, clen, 0, &mut in_chunk);
+                for (k, &c) in columns.iter().enumerate() {
+                    let o = &mut out[k * stride + at + i + j..][..m];
+                    // SAFETY: the rows are the part's, so reserved: their chunk is made, and holds the places found.
+                    unsafe { p.cols[c].gather_in_chunk(chunk, cfirst, &in_chunk[..m], o) };
+                }
+                j += m;
+            }
+            i += n;
+        }
+    }
+
     /// Column `c` of rows `from..to`, resolved once where they lie in one part (a made group's rows, decision 0494):
     /// a reader of many of them pays one load a row, not the part's search and the column's resolution each time.
     /// `None` when the rows span parts, or are none.
@@ -3880,6 +3931,34 @@ mod tests {
             let mut got = [0i64; 10];
             rows.gather(c, &ids, &mut got);
             assert_eq!(got.to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered");
+        }
+        // Every column at once (`gather_cols`), the places found once for both, into a stride with an offset.
+        let mut all = [-1i64; 2 * 12];
+        rows.gather_cols(&ids, &[1, 0], &mut all, 12, 1);
+        for (k, c) in [1usize, 0].into_iter().enumerate() {
+            assert_eq!(all[k * 12 + 1..k * 12 + 11].to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered with the other");
+            assert_eq!((all[k * 12], all[k * 12 + 11]), (-1, -1), "nothing written past column {c}'s values");
+        }
+    }
+
+    /// Many rows gathered every column at once (`gather_cols`) across a frozen part and a tail, its chunks of more than
+    /// one size, ids scattered and in runs: as `get` reads each.
+    #[test]
+    fn rows_gathered_every_column_at_once_are_the_rows_got() {
+        let k = 3;
+        let kept = Rows::frozen(k, (0..(5_000 * k) as i64).map(|v| v * 7 - 900).collect(), 5_000);
+        let mut rows = kept.shared(5_000);
+        let tail: Vec<i64> = (0..(3_000 * k) as i64).map(|v| v ^ 0x5555).collect();
+        rows.extend_from_slice(&tail);
+        let n = 8_000u32;
+        let scattered: Vec<u32> = (0..2_000u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
+        let runs: Vec<u32> = (0..n).filter(|i| i % 13 < 9).collect();
+        for ids in [scattered, runs] {
+            let mut out = vec![0i64; k * ids.len()];
+            rows.gather_cols(&ids, &[0, 1, 2], &mut out, ids.len(), 0);
+            for c in 0..k {
+                assert_eq!(out[c * ids.len()..(c + 1) * ids.len()].to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}");
+            }
         }
     }
 

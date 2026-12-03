@@ -687,6 +687,11 @@ impl Version {
     }
     /// Every declaration, by atom.
     pub fn decls(&self) -> Vec<DeclRef<'_>> {
+        // One image (a base): its declarations as it holds them, by atom.
+        let mut down = self.down();
+        if let (Some(im), None) = (down.next(), down.next()) {
+            return (0..im.decl_count()).map(|k| DeclRef { im, k }).collect();
+        }
         let mut out: BTreeMap<u32, DeclRef<'_>> = BTreeMap::new();
         let mut hidden: HashSet<u32> = HashSet::new();
         for im in self.down() {

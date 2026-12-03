@@ -121,6 +121,7 @@ mod forms;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use forms::executor_names;
 mod cands;
+mod answers;
 mod class_site;
 mod keysort;
 mod walked;
@@ -461,6 +462,7 @@ impl Deferred {
     /// Defers `s` (not deferred yet): its place.
     fn add(&mut self, s: &str) -> u32 {
         let at = self.texts.len() as u32;
+        assert!(i64::from(at) < i64::from(u32::MAX) - DEFERRED, "a morsel deferring more than 2^31 texts");
         self.texts.push(s.to_owned());
         let texts = &self.texts;
         self.at.insert_unique(Self::hash(s), at, |&i| Self::hash(&texts[i as usize]));
@@ -469,9 +471,14 @@ impl Deferred {
 }
 
 
-/// The first value of a text a morsel deferred (`Deferred`): past every atom (`Sym` is 32 bits) and below every node
-/// (whose document is in the high 32 bits, from 0x6000… on).
-const DEFERRED: i64 = 1 << 40;
+/// The first value of a text a morsel deferred (`Deferred`): past every atom (`ATOMS_MAX`), within 32 bits, so a head
+/// column of texts is held 4 bytes a row with the morsel's values in it until they are settled (`bounds::written`).
+const DEFERRED: i64 = crate::content_store::atoms::ATOMS_MAX as i64;
+
+/// `v` as an atom: none for a value past them (a text a morsel deferred, `DEFERRED`) or out of 32 bits.
+fn atom_of(v: i64) -> Option<crate::content_store::atoms::Sym> {
+    crate::content_store::atoms::Sym::try_from(v).ok().filter(|_| v < DEFERRED)
+}
 
 /// A database's shared symbols: its interner, behind the lock that `sym_atom`, `sym_cat` and `cat_symbols`
 /// write under, with its atom arena beside the lock. The arena is the interner's own and never changes, so a
@@ -531,9 +538,10 @@ impl Interner {
         }
         match self.atoms.intern(s) {
             Ok(atom) => i64::from(atom),
+            // The run fails (`check`): no row of it is kept. 0, which a 4-byte column of texts holds.
             Err(e) => {
                 self.failed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
-                -1
+                0
             }
         }
     }
@@ -547,7 +555,7 @@ impl Interner {
         if let Some(t) = self.deferred_text(v) {
             return t.to_owned();
         }
-        let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return String::new() };
+        let Some(atom) = atom_of(v) else { return String::new() };
         self.atoms.with_str(atom, str::to_owned).or_else(|| self.atoms.value(atom).ok().flatten()).unwrap_or_default()
     }
     /// `f` of atom `v`'s text, as `name` reads it, borrowed where the arena holds it (no text made). `f` runs under
@@ -556,7 +564,7 @@ impl Interner {
         if let Some(t) = self.deferred_text(v) {
             return f(t);
         }
-        let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return f("") };
+        let Some(atom) = atom_of(v) else { return f("") };
         let mut f = Some(f);
         if let Some(r) = self.atoms.with_str(atom, |s| (f.take().expect("called once"))(s)) {
             return r;
@@ -569,7 +577,7 @@ impl Interner {
         if self.deferred_text(v).is_some() {
             return Ok(true);
         }
-        let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return Ok(false) };
+        let Some(atom) = atom_of(v) else { return Ok(false) };
         Ok(self.atoms.with_str(atom, |_| ()).is_some() || self.atoms.value(atom).map_err(|e| err(e.to_string()))?.is_some())
     }
     /// The first interning that failed since the last check. Taken under a read of the shared symbols: a write
@@ -2483,6 +2491,8 @@ struct LastProbe {
     hits: u64,
     /// Measured (`RERAIL_REPEATS=on`): this step's probe keys in its run, against its earlier ones (`KeysSeen`).
     pub(super) keys_seen: Option<Box<KeysSeen>>,
+    /// SPIKE (`RERAIL_ANSWERS`): the step's answers by key, kept across its probes (`answers::Table`).
+    answers: answers::Table<answers::Ids>,
 }
 
 /// Measured with `RERAIL_REPEATS=on` (profiled runs only): how often a join step's work is asked again by the same
@@ -2532,22 +2542,40 @@ pub(super) fn step_repeats(conn: impl Scoped, name: &str) -> Result<Vec<Vec<[u64
 /// order: new, adjacent, spread, earlier run) the asks and then the candidates they read.
 #[derive(Default)]
 pub struct StepRepeats {
-    ever: rustc_hash::FxHashSet<u64>,
+    /// Each key an ended run asked, by the walk (`walk`) it was first asked in.
+    ever: rustc_hash::FxHashMap<u64, u64>,
+    /// The walk being run: one more at each walk's start (`walk_starts`); its morsels' runs share it.
+    walk: u64,
     /// The rows a scan of the step (no key) read in its earlier runs: a run that reads a part of the source (a cut's
     /// rows left, a morsel's) asks the same empty key of other rows; a row read again is the repeat.
     rows_ever: rustc_hash::FxHashSet<u32>,
     counts: [u64; REPEAT_COUNTS],
 }
 /// `StepRepeats::counts`: asks by class, then candidates by class.
-pub const REPEAT_COUNTS: usize = 9;
-/// `StepRepeats::counts`'s last: asks a join class answered by a key another row of their chunk asked (`shared`),
+pub const REPEAT_COUNTS: usize = 11;
+/// `StepRepeats::counts`' ninth: asks a join class answered by a key another row of their chunk asked (`shared`),
 /// looked up once: the repeats it saves already.
 const SHARED: usize = 8;
+/// `StepRepeats::counts`' last: asks by a key asked before within their chunk, whatever their class: the searches sharing
+/// within a chunk would save. A step asked a chunk at once (`ask_chunk`) counts against its chunk's earlier rows
+/// (`chunk`); a step the walk asks a row at a time, against its last `rowcode::CHUNK` asks, the rows a chunk would hold.
+const SAME_CHUNK: usize = 9;
+/// `StepRepeats::counts`' eleventh: asks of the earlier-run class whose key only a run of the same walk asked (another
+/// of its morsels), none of an earlier walk: a table frozen while a walk runs would not hold it.
+const SIBLING: usize = 10;
+
+/// A walk of join `j` starts (measured, `repeats_on`): its runs' keys are of a walk after the ones before.
+pub(super) fn walk_starts(j: &JoinRule) {
+    if !repeats_on() { return }
+    for r in &j.repeats { r.lock().unwrap().walk += 1 }
+}
 
 /// A step's keys in one run (`repeats_on`): merged into its join's `StepRepeats` when the run lets it go.
 pub(super) struct KeysSeen {
     to: Arc<Mutex<StepRepeats>>,
-    run: rustc_hash::FxHashSet<u64>,
+    /// Each key this run asked, by the number of its last ask (`asks`).
+    run: rustc_hash::FxHashMap<u64, u64>,
+    asks: u64,
     last: Option<u64>,
     /// The class of the ask being read, for its candidates.
     now: usize,
@@ -2556,6 +2584,10 @@ pub(super) struct KeysSeen {
     scan: bool,
     /// The rows this run's scans read.
     rows: rustc_hash::FxHashSet<u32>,
+    /// The keys the chunk being asked at once (`chunk`) has asked so far; `None` where asks come a row at a time.
+    in_chunk: Option<rustc_hash::FxHashSet<u64>>,
+    /// The walk this run is part of (`StepRepeats::walk`).
+    walk: u64,
 }
 
 impl KeysSeen {
@@ -2566,7 +2598,8 @@ impl KeysSeen {
     }
     /// A run's, counted into `to`.
     fn new(to: Arc<Mutex<StepRepeats>>) -> KeysSeen {
-        KeysSeen { to, run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default() }
+        let walk = to.lock().unwrap().walk;
+        KeysSeen { to, run: Default::default(), asks: 0, last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default(), in_chunk: None, walk }
     }
     /// An ask by `key`.
     pub(super) fn key(&mut self, key: &[i64]) {
@@ -2584,11 +2617,14 @@ impl KeysSeen {
     }
     /// An ask by a key hashed `h`.
     pub(super) fn hashed(&mut self, h: u64) {
+        let (at, before) = (self.asks, self.run.insert(h, self.asks));
+        self.asks += 1;
         let class = if self.last == Some(h) {
             1
-        } else if !self.run.insert(h) {
+        } else if before.is_some() {
             2
-        } else if self.to.lock().unwrap().ever.contains(&h) {
+        } else if let Some(&g) = self.to.lock().unwrap().ever.get(&h) {
+            if g == self.walk { self.counts[SIBLING] += 1 }
             3
         } else {
             0
@@ -2596,6 +2632,17 @@ impl KeysSeen {
         self.last = Some(h);
         self.now = class;
         self.counts[class] += 1;
+        let same = match &mut self.in_chunk {
+            Some(c) => !c.insert(h),
+            None => before.is_some_and(|b| at - b < rowcode::CHUNK as u64),
+        };
+        if same {
+            self.counts[SAME_CHUNK] += 1;
+        }
+    }
+    /// A chunk asked at once (`ask_chunk`) starts: its asks are counted against each other (`SAME_CHUNK`).
+    pub(super) fn chunk(&mut self) {
+        self.in_chunk.get_or_insert_default().clear();
     }
     /// The candidates the ask being read read.
     pub(super) fn cands(&mut self, n: u64) {
@@ -2617,8 +2664,8 @@ impl Drop for KeysSeen {
     fn drop(&mut self) {
         let mut to = self.to.lock().unwrap();
         for (a, b) in to.counts.iter_mut().zip(self.counts) { *a += b; }
-        let run = std::mem::take(&mut self.run);
-        to.ever.extend(run);
+        let (run, walk) = (std::mem::take(&mut self.run), self.walk);
+        for h in run.into_keys() { to.ever.entry(h).or_insert(walk); }
         let rows = std::mem::take(&mut self.rows);
         to.rows_ever.extend(rows);
     }
@@ -2641,7 +2688,7 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0, 0], "new, adjacent, spread, earlier run; their candidates");
+        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0, 0, 2, 0], "new, adjacent, spread, earlier run; their candidates; two asks within a chunk's span");
         {
             let mut ks = KeysSeen::new(to.clone());
             for (k, cands) in [(2, 20), (2, 20), (4, 40)] {
@@ -2649,7 +2696,7 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0, 3, 1], "the earlier run's key from the same walk: a sibling's");
         // A scan (no key) is classed by the rows it reads: a run over the rows a cut left reads new rows; a run that
         // reads rows an earlier run read reads them again.
         let rows: Arc<Mutex<StepRepeats>> = Default::default();
@@ -2659,19 +2706,50 @@ mod repeats_tests {
             for &id in ids { ks.row(id) }
             ks.cands(ids.len() as u64);
         }
-        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2, 0], "a scan's rows: new, read twice in a run, read in an earlier run");
+        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2, 0, 0, 0], "a scan's rows: new, read twice in a run, read in an earlier run");
+        // Asks a chunk at a time: an ask by a key an earlier row of its chunk asked is counted again, beside its class
+        // (same chunk, last); a key asked in an earlier chunk is not. `5 6 5 | 6` is one such ask, of the four.
+        let chunks: Arc<Mutex<StepRepeats>> = Default::default();
+        {
+            let mut ks = KeysSeen::new(chunks.clone());
+            ks.chunk();
+            for k in [5, 6, 5] { ks.key(&[k]) }
+            ks.chunk();
+            ks.key(&[6]);
+        }
+        assert_eq!(chunks.lock().unwrap().counts, [2, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0], "new, spread; one ask its chunk asked before");
+        // Asked a row at a time, a chunk's span is `rowcode::CHUNK` asks of the step: after keys `0..CHUNK`, key 1
+        // is asked within one span of its first ask, key 0 past it.
+        let rows_at_a_time: Arc<Mutex<StepRepeats>> = Default::default();
+        {
+            let mut ks = KeysSeen::new(rows_at_a_time.clone());
+            for k in 0..rowcode::CHUNK as i64 { ks.key(&[k]) }
+            ks.key(&[1]);
+            ks.key(&[0]);
+        }
+        let c = rows_at_a_time.lock().unwrap().counts;
+        assert_eq!((c[0], c[2], c[SAME_CHUNK]), (rowcode::CHUNK as u64, 2, 1), "key 1 within the span, key 0 past it");
+        // A key an earlier walk asked is of an earlier run; one only a run of the same walk asked (another morsel's)
+        // is too, and counted again as a sibling's.
+        let walks: Arc<Mutex<StepRepeats>> = Default::default();
+        drop({ let mut ks = KeysSeen::new(walks.clone()); ks.key(&[1]); ks });
+        walks.lock().unwrap().walk += 1;
+        drop({ let mut ks = KeysSeen::new(walks.clone()); ks.key(&[2]); ks });
+        drop({ let mut ks = KeysSeen::new(walks.clone()); ks.key(&[1]); ks.key(&[2]); ks });
+        let c = walks.lock().unwrap().counts;
+        assert_eq!((c[0], c[3], c[SIBLING]), (2, 2, 1), "key 1 from the walk before, key 2 from a sibling");
         // A copy counts as a run of its own, never twice.
         let ks = KeysSeen::new(to.clone());
         drop(ks.clone());
         drop(ks);
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0, 3, 1]);
     }
 }
 
 /// A copy of a step's state starts a run of its own: its counts are not counted twice.
 impl Clone for KeysSeen {
     fn clone(&self) -> Self {
-        KeysSeen { to: self.to.clone(), run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default() }
+        KeysSeen { to: self.to.clone(), run: Default::default(), asks: 0, last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default(), in_chunk: None, walk: self.walk }
     }
 }
 
@@ -2697,6 +2775,15 @@ struct ProbeSettings {
     noted: bool,
     within_test: bool,
 }
+/// SPIKE: whether step `i` of `j` keeps a table (`answers::chosen_steps`; every step without a list).
+pub(super) fn table_step(j: &JoinRule, i: usize) -> bool {
+    let Some(set) = answers::chosen_steps() else { return true };
+    j.table_steps.get_or_init(|| {
+        let key = shape_key(j);
+        (0..j.steps.len()).map(|i| set.contains(&(i, key.clone()))).collect()
+    }).get(i).copied().unwrap_or(false)
+}
+
 impl LastProbe {
     /// An empty list of ids for a probe to fill: the memo's own, where no candidates hold it now, or the one it let go
     /// (`spare_ids`); else a new one.
@@ -2724,6 +2811,11 @@ impl LastProbe {
     /// `for_steps` for join `j`, each step's repeats measured where they are (`repeats_on`).
     fn for_join(j: &JoinRule) -> Vec<Option<Box<LastProbe>>> {
         let mut v = Self::for_steps(j.steps.len());
+        if answers::mode() != answers::Mode::Off {
+            for (i, (l, a)) in v.iter_mut().zip(&j.answers).enumerate() {
+                if let Some(l) = l && table_step(j, i) { l.answers = answers::Table::of(a); }
+            }
+        }
         if repeats_on() {
             for (i, l) in v.iter_mut().enumerate() {
                 if let Some(l) = l { l.keys_seen = KeysSeen::of(j, i); }
@@ -6542,6 +6634,20 @@ pub fn step_cpu(conn: impl Scoped, name: &str) -> Result<Vec<Vector<f64>>> {
         Body::Join(j) => {
             let c: Vector<f64> = j.step_ns.iter().map(|c| c.replace(0) as f64 / 1e9).collect();
             let mut shapes: Vec<Vec<u64>> = j.shapes.iter().map(|s| s.iter().map(|c| c.replace(0)).collect()).collect();
+            // SPIKE (`RERAIL_ANSWERS`): each step's answer table's counts, to the run's log.
+            if answers::mode() != answers::Mode::Off {
+                for (i, a) in j.answers.iter().enumerate() { let _ = a.label.set(format!("ids {name} step {i} | {}", shape_key(j))); }
+                for (i, a) in j.looks.iter().enumerate() { let _ = a.label.set(format!("looks {name} step {i} | {}", shape_key(j))); }
+                for (i, a) in j.places.iter().enumerate() { let _ = a.label.set(format!("places {name} step {i} | {}", shape_key(j))); }
+                for (i, a) in j.witness.iter().enumerate() { let _ = a.label.set(format!("witness {name} step {i} | {}", shape_key(j))); }
+                let tallies = j.answers.iter().map(|a| ("ids", &a.tally)).enumerate().chain(j.looks.iter().map(|a| ("looks", &a.tally)).enumerate());
+                for (i, (what, a)) in tallies {
+                    let t = *a.lock().unwrap();
+                    if t.hits + t.misses > 0 {
+                        eprintln!("ANSWERS {:?} {what} {name} step {i}: hits {} frozen {} misses {} too_many {} merges {} merge_ms {:.2} lock_ms {:.2} | {}", answers::mode(), t.hits, t.frozen_hits, t.misses, t.too_many, t.merges, t.merge_ns as f64 / 1e6, t.lock_ns as f64 / 1e6, shape_key(j));
+                    }
+                }
+            }
             // Measured, each step's repeats (`StepRepeats`), the rows it passed over as factored (`step_lookups`'
             // fourth), and its CPU (ns): the profile's `native_shapes.tsv` columns past the shapes.
             if repeats_on() {
@@ -7455,7 +7561,7 @@ pub fn cat_symbols(conn: impl Scoped, a: i64, b: i64) -> i64 {
 
 /// `cat`'s text if it is an atom (`Interner::held`): none made.
 fn cat_held(syms: &mut Interner, a: i64, b: i64) -> Option<i64> {
-    if let (Ok(x), Ok(y)) = (crate::content_store::atoms::Sym::try_from(a), crate::content_store::atoms::Sym::try_from(b)) {
+    if let (Some(x), Some(y)) = (atom_of(a), atom_of(b)) {
         let mut s = std::mem::take(&mut syms.buf);
         let got = syms.atoms.cat_held(x, y, &mut s);
         let id = match got {
@@ -7478,7 +7584,7 @@ fn push_text(syms: &Interner, s: &mut String, v: i64) {
     if let Some(t) = syms.deferred_text(v) {
         return s.push_str(t);
     }
-    let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return };
+    let Some(atom) = atom_of(v) else { return };
     if syms.atoms.with_str(atom, |t| s.push_str(t)).is_none()
         && let Some(t) = syms.atoms.value(atom).ok().flatten()
     {
@@ -7502,7 +7608,7 @@ fn cat_held_read(syms: &mut Interner, a: i64, b: i64) -> Option<i64> {
 }
 
 fn cat(syms: &mut Interner, a: i64, b: i64) -> i64 {
-    if let (Ok(x), Ok(y)) = (crate::content_store::atoms::Sym::try_from(a), crate::content_store::atoms::Sym::try_from(b)) {
+    if let (Some(x), Some(y)) = (atom_of(a), atom_of(b)) {
         let mut s = std::mem::take(&mut syms.buf);
         let got = syms.atoms.cat_held(x, y, &mut s);
         let id = match got {
@@ -9146,14 +9252,14 @@ impl InRel {
     /// sketch makes its filter for all `n` rows (`Sketch::expecting`) and folds it to its keys after (`fit`): the
     /// columns were read a second time where a filter made small outgrew them (`Sketch::grow`, 57 of this load's 212
     /// samples on a callreal edit).
-    pub fn kept_leveled(packed: &rerail_blocks::packed::Packed, types: Vec<u8>) -> Option<Arc<InRel>> {
+    pub fn kept_leveled(packed: rerail_blocks::packed::PackedRows<'_>, types: Vec<u8>) -> Option<Arc<InRel>> {
         use rerail_blocks::packed::FILL;
         let (k, n) = (types.len(), packed.len());
         let levels = packed.levels()?;
         if packed.arity as usize != k {
             return None;
         }
-        let key = &packed.okey[..packed.nokey as usize];
+        let key = &packed.packed.okey[..packed.packed.nokey as usize];
         // Sorted on every column in turn only where the order recorded is all of them (`Order::Rows`, its first
         // `MAX_KEY`): a relation's rows are kept sorted on one column (`Order::Column`, decision 0678 step 8), which
         // records that column alone, its ties as they came. Taken as every column's order, a find of a row through
@@ -11879,6 +11985,16 @@ pub struct JoinRule {
     pub step_ns: Vector<Count>,
     /// Measured (`repeats_on`): per step, how often it was asked again by a key it had (`StepRepeats`).
     pub repeats: Vec<Arc<Mutex<StepRepeats>>>,
+    /// SPIKE (`RERAIL_ANSWERS`): per step, its answers kept across runs and what they cost (`answers::Share`).
+    pub answers: Vec<Arc<answers::Share<answers::Ids>>>,
+    /// SPIKE (`RERAIL_LOOKS=on`): per step, its lookups' answers kept across runs (`cands::look`).
+    pub looks: Vec<Arc<answers::Share<answers::Look>>>,
+    /// SPIKE (`RERAIL_ANSWERS`): per step, its class probe's held places across chunks (`answers::Places`).
+    pub places: Vec<answers::Places>,
+    /// SPIKE (`RERAIL_ANSWERS`): per step, a witness's first atom's holding rows across chunks.
+    pub witness: Vec<answers::Places<Arc<[i64]>>>,
+    /// SPIKE: the steps that keep tables (`answers::chosen_steps`), found at the first ask.
+    pub table_steps: std::sync::OnceLock<Vec<bool>>,
     /// Profiled: per step, its `Rows::each` calls' shapes (`SHAPES`), taken with `step_ns` (`step_cpu`).
     pub shapes: Vector<[Count; SHAPES]>,
     /// Profiled: per step, its lookups (`LOOKUPS`), taken with `step_ns` (`step_profile`).
@@ -11953,6 +12069,11 @@ impl JoinRule {
             class_repeats: Default::default(),
             step_ns: (0..=n).map(|_| Default::default()).collect(),
             repeats: (0..n).map(|_| Default::default()).collect(),
+            answers: (0..n).map(|_| Default::default()).collect(),
+            looks: (0..n).map(|_| Default::default()).collect(),
+            places: (0..n).map(|_| Default::default()).collect(),
+            witness: (0..n).map(|_| Default::default()).collect(),
+            table_steps: Default::default(),
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             step_lookups: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             class_parts: Default::default(),
@@ -13757,7 +13878,35 @@ pub(super) fn spec_line(j: &JoinRule, store: &Store) -> String {
 /// Whether a planned order is checked against the rows made in a release build too (`RERAIL_ORDER_VERIFY=1`): a
 /// corpus run's check of the plans' orders (AD-012). Debug builds always check.
 pub(super) fn order_verify() -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if ORDER_VERIFY_FORCED.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        return true;
+    }
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_ORDER_VERIFY").as_deref() == Ok("1"))
+}
+
+/// Tests that read a walk's order checks (`ORDER_CHECKED`) in any build: while one holds an `OrderVerified`, every
+/// walk checks its rows' order as a debug build does.
+#[cfg(any(test, feature = "test-hooks"))]
+pub static ORDER_VERIFY_FORCED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The order check on (`ORDER_VERIFY_FORCED`) while it is held.
+#[cfg(any(test, feature = "test-hooks"))]
+pub struct OrderVerified(());
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl OrderVerified {
+    pub fn on() -> OrderVerified {
+        ORDER_VERIFY_FORCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        OrderVerified(())
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Drop for OrderVerified {
+    fn drop(&mut self) {
+        ORDER_VERIFY_FORCED.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// A row made out of the order its plan says (`order_verify`): a debug build stops; a release build counts it by
@@ -13800,12 +13949,15 @@ pub(super) fn why_unplanned(why: &'static str) {
 /// scans the range `lo..hi` of rows recorded (`ranges`, `Sorted::ranges`) in runs of orders back to back: for each run,
 /// its first row and the head's order from it, each later atom's rows for a key in its probe's order (`probe_order`,
 /// the walk's or the class's, `class`), each step's bindings put in order by `regroups`' slot (a keyed batch's). Each
-/// run's head rows are a run of their own (a document's, a write's); where several runs feed one keyed batch, its
-/// bindings come from several, so the order after its key is not carried. `unknown`: a step whose rows for a key come
-/// in no order known (a level's pairs' right rows, in row order). `Err`, why not: a step before `i` may read rows (the
-/// scan is not the first's), the range lies in no recorded order, or the plan derives no order.
-pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>], unknown: Option<usize>) -> std::result::Result<Vec<(u32, crate::code_rule_dsl::logic::plan::arrives::Arrives)>, &'static str> {
-    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
+/// run's head rows are a run of their own (a write's); where several runs feed one keyed batch, its bindings come from
+/// several, so the order after its key is not carried. A run is cut where its leading column's node passes to a
+/// document of a lower key (`arrives::of_join_documents`, `document_starts`) where its rows then hold the head's first
+/// order whole (`first`, `led_by`) and do not as it lies: a lead alone saves its writer no sort (a led run's ties cost
+/// as much a row, short stretches more). `unknown`: a step whose rows for a key come in no
+/// order known (a level's pairs' right rows, in row order). `Err`, why not: a step before `i` may read rows (the scan
+/// is not the first's), the range lies in no recorded order, or the plan derives no order.
+pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>], unknown: Option<usize>, first: &[usize]) -> std::result::Result<Vec<(u32, crate::code_rule_dsl::logic::plan::arrives::Arrives)>, &'static str> {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join, of_join_documents};
     let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
     if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
         return Err("a step before its scan reads rows");
@@ -13824,30 +13976,83 @@ pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize
     if at != hi {
         return Err("its scan's range partly in a recorded order");
     }
-    let first = spec.items.iter().enumerate().position(|(at, item)| Some(at) != *skip && matches!(item, spec::JoinItem::Atom { neg: false, .. })).ok_or("no first atom")?;
+    let first_atom = spec.items.iter().enumerate().position(|(at, item)| Some(at) != *skip && matches!(item, spec::JoinItem::Atom { neg: false, .. })).ok_or("no first atom")?;
     let regroup = |at: usize| items.iter().position(|&x| x == at).and_then(|step| regroups.get(step).copied().flatten());
     let runs = if ranges.len() == 1 { Runs::One } else { Runs::Many };
+    // The scan's value of row `id`, column `c`.
+    let value = |id: u32, c: usize| match &j.steps[i] {
+        Step::Atom { src: Src::In(r, _), .. } => Some(j.bound(r).value(id as usize, c)),
+        Step::Atom { src: Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _), .. } => Some(store.rels[*r].data.value(id, store.rels[*r].k, c)),
+        _ => None,
+    };
+    // Each order's head orders, found once: as its runs lie, and cut by its leading node's document where that leads more.
+    let mut found: Vec<(&[usize], Arrives, Option<Arrives>)> = Vec::new();
     let mut out: Vec<(u32, Arrives)> = Vec::with_capacity(ranges.len());
-    for (a, _, cols) in ranges {
-        // Runs of one order give one head order: found once.
-        if let Some(k) = ranges[..out.len()].iter().position(|r| r.2 == *cols) {
-            let prev = out[k].1.clone();
-            out.push((*a, prev));
-            continue;
+    for (a, b, cols) in ranges {
+        let k = match found.iter().position(|f| f.0 == cols.as_slice()) {
+            Some(k) => k,
+            None => {
+                let mut input = |at: usize, _: &spec::Source, _: &[usize]| -> Option<Arrives> {
+                    if at == first_atom {
+                        return Arrives::on(cols).map(|a| Arrives { runs, ..a });
+                    }
+                    let step = items.iter().position(|&x| x == at)?;
+                    if Some(step) == unknown {
+                        return None;
+                    }
+                    probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
+                };
+                let arrives = of_join(spec, pre, *skip, &mut input, &mut |at| regroup(at)).ok_or("its plan derives no order of its head")?;
+                let documents = value(*a, cols[0]).and(of_join_documents(spec, pre, *skip, &mut input, &mut |at| regroup(at)))
+                    .filter(|d| led_by(d, first) == Some(None) && led_by(&arrives, first) != Some(None));
+                found.push((cols, arrives, documents));
+                found.len() - 1
+            }
+        };
+        match &found[k].2 {
+            Some(d) => {
+                let starts = document_starts(j.cells.as_deref(), *a, *b, &|id| value(id, cols[0]).expect("a scan's value"));
+                out.extend(starts.into_iter().map(|s| (s, d.clone())));
+            }
+            None => out.push((*a, found[k].1.clone())),
         }
-        let arrives = of_join(spec, pre, *skip, &mut |at, _, _| {
-            if at == first {
-                return Arrives::on(cols).map(|a| Arrives { runs, ..a });
-            }
-            let step = items.iter().position(|&x| x == at)?;
-            if Some(step) == unknown {
-                return None;
-            }
-            probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
-        }, &mut |at| regroup(at)).ok_or("its plan derives no order of its head")?;
-        out.push((*a, arrives));
     }
     Ok(out)
+}
+
+/// Where rows `lo..hi`, which lie in order on a column (`value`, ascending) whose values are nodes, are cut into runs
+/// in each of which the node's document (`docof`, `document_in`) does not fall: a document's nodes are one range of
+/// cells (`Cells::range`, decision 0724 §9; a located node's, those its key leads), so its rows lie back to back, and
+/// a run is cut where the next document's key is below the last's. In each run the document is then one value or
+/// rises with the node: in order wherever it stands (`arrives::of_join_documents`). Each run's first row; found a
+/// document at a time, its rows' end by a binary search. A value of no document of the chunk's is a run's alone.
+fn document_starts(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, lo: u32, hi: u32, value: &dyn Fn(u32) -> i64) -> Vec<u32> {
+    use rerail_blocks::located::{Located, is_based_cell};
+    let mut out = Vec::new();
+    let mut at = lo;
+    let mut last: Option<i64> = None;
+    while at < hi {
+        let v = value(at);
+        let doc = document_in(cells, v);
+        // The cells past the document of `v`'s: the first of the next one's.
+        let past = match cells {
+            Some(c) if is_based_cell(v) => c.document(v).and_then(|d| c.range(d)).filter(|r| r[0] <= v && v < r[1]).map(|r| r[1]),
+            _ => Some(Located::of(Located::key_wide(v) + 1, 0).0),
+        };
+        if past.is_none() || last.is_none_or(|l| doc < l) {
+            out.push(at);
+        }
+        last = if past.is_some() { Some(doc) } else { None };
+        let (mut a, mut b) = (at + 1, hi);
+        if let Some(past) = past {
+            while a < b {
+                let m = a + (b - a) / 2;
+                if value(m) < past { a = m + 1 } else { b = m }
+            }
+        }
+        at = a;
+    }
+    out
 }
 
 /// The order a join's head rows arrive in by its plan (`arrives::of_join`), where its first atom (step `i`) is probed
@@ -13890,7 +14095,7 @@ pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Optio
 /// `natural_arrives`, `Err` saying why its rows carry no order, with the item its plan reads first (the profile's
 /// decision on writers that write their rows sorted).
 pub(super) fn natural_arrives_why(j: &JoinRule, store: &Store, class: bool) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, String> {
-    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join, of_join_documents};
     let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
     let i = j.steps.iter().position(|s| matches!(s, Step::Atom { neg: false, .. })).ok_or("no atom it reads")?;
     if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
@@ -13922,13 +14127,19 @@ pub(super) fn natural_arrives_why(j: &JoinRule, store: &Store, class: bool) -> s
     };
     let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", &first.cols);
     let at_first = items[i];
-    of_join(spec, pre, *skip, &mut |at, _, _| {
+    let input = || |at: usize, _: &spec::Source, _: &[usize]| {
         if at == at_first {
             return Some(first.clone());
         }
         let step = items.iter().position(|&x| x == at)?;
         probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
-    }, &mut |_| None).ok_or(why)
+    };
+    // A scan's runs cut by its leading node's document where that fixes a column of the head (`of_join_documents`):
+    // the writer cuts them so where that leads more of its relation's first order (`planned_arrives`).
+    if keys.is_empty() && let Some(d) = of_join_documents(spec, pre, *skip, &mut input(), &mut |_| None) {
+        return Ok(d);
+    }
+    of_join(spec, pre, *skip, &mut input(), &mut |_| None).ok_or(why)
 }
 
 /// Pass 1 of the design "Planned Row Orders", step 4: each relation of a component not yet holding rows stores them
@@ -13948,12 +14159,13 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
     });
     // A writer's rows as its plan estimates them (at least one).
     let rows = |j: &JoinRule| j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
-    // What a writer of `rows` rows arriving in `arrives` costs to write in `cols`: nothing in it, its ties' sort
-    // where it leads with some of it, a sort where it leads with none.
+    // What a writer of `rows` rows arriving in `arrives` costs to write in `cols`: nothing in it, a sort of its rows
+    // where it is not. A led run's ties are priced as a sort too: the settle's ties pass costs as much a row of a led
+    // run as a whole sort does a row (about 620 instructions each, idc_tree_new), so a lead alone saves nothing,
+    // and a relation keeps its readers' order unless a writer's rows arrive in the one chosen.
     let price = |arrives: Option<&Arrives>, rows: f64, cols: &[usize]| match arrives.and_then(|a| led_by(a, cols)) {
         Some(None) => 0.0,
-        Some(Some(_)) => rows,
-        None => rows * rows.log2().max(1.0),
+        Some(Some(_)) | None => rows * rows.log2().max(1.0),
     };
     let complete = |order: &[usize], k: usize| -> Vector<usize> {
         let mut cols: Vector<usize> = order.iter().copied().filter(|&c| c < k).collect();
@@ -13979,6 +14191,10 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
             let all = known.split_first().and_then(|(first, rest)| together(first, rest));
             for a in all.iter().chain(known.iter()) {
                 candidates.push(complete(&a.cols, rel.k));
+                // Its columns one value in a run first (a document's, `of_join_documents`), its order after them.
+                if !a.fixed.is_empty() {
+                    candidates.push(complete(&a.fixed.iter().chain(&a.cols).copied().collect::<Vec<usize>>(), rel.k));
+                }
             }
             let cost = |cols: &[usize]| writers.iter().map(|(a, n)| price(a.as_ref(), *n, cols)).sum::<f64>();
             // The cheapest; of equal ones, the first (the readers' choice, then the order every writer holds).
@@ -14428,7 +14644,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             Rows::Comp(r) => r.sorted.ranges(lo, hi),
             Rows::Source(_) => { why_unplanned("its scan a source's rows"); return None; }
         };
-        let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups, unknown) {
+        let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups, unknown, first_order) {
             Ok(a) => a,
             Err(why) => {
                 let what = match (rows, &j.steps[i]) {
@@ -14683,7 +14899,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         };
         let (pa, pb) = (a.is_some() && probe & PROBE_A != 0 && probe & UNREAD_A == 0, b.is_some() && probe & PROBE_B != 0 && probe & UNREAD_B == 0);
         let fin = cx.syms.atoms.misses_are_final();
-        let read = crate::content_store::atoms::Sym::try_from(val(slots, *whole)).ok().and_then(|id| cx.syms.atoms.in_memory(|m| {
+        let read = atom_of(val(slots, *whole)).and_then(|id| cx.syms.atoms.in_memory(|m| {
             let w = m.str(id)?;
             let look = |t: &str| -> Part { match m.get(t) { Some(v) => Ok(Some(i64::from(v))), None if fin => Ok(None), None => Err(()) } };
             let part = at(w).map(|p| {
@@ -14748,7 +14964,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         use crate::code_rule_dsl::facts::vtab::NodeRead;
         use rusqlite::types::Value;
         // A text kept for its symbol (decision 0478 step 2e), the CPU's or the device's.
-        let keep = kept.and_then(|f| u32::try_from(val(slots, args[0])).ok().filter(|_| !matches!(args[0], Key::Const(_))).map(|s| (f, s)));
+        let keep = kept.and_then(|f| atom_of(val(slots, args[0])).filter(|_| !matches!(args[0], Key::Const(_))).map(|s| (f, s)));
         let found = keep.and_then(|(f, s)| cx.syms.atoms.kept().text(f, s));
         // A text is read where it lies (a node's, on its tape) and given its value (`text_value`).
         let probe = j.probes[i];
@@ -14778,7 +14994,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let atom = if probe & (TEXT_OUT | UNREAD_OUT) == 0 {
                 let make = probe & PROBE_OUT == 0;
                 let syms = &cx.syms;
-                let existing = |s: &str| syms.held(s).filter(|&v| make || u32::try_from(v).is_ok());
+                let existing = |s: &str| syms.held(s).filter(|&v| make || atom_of(v).is_some());
                 // The run's atom table, which the source's atoms must be (a batch shaped in another store numbers its
                 // atoms apart).
                 let table = (Arc::as_ptr(syms.atoms()).cast(), syms.atoms().database());
@@ -16087,7 +16303,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             Step::Test { op, s, p, matcher, test, want } => {
                 let v = val(slots, *s);
                 note_values(cx.last[i].as_deref_mut(), std::iter::once(v));
-                let hit = match (matcher.as_ref().map(|h| &**j.bound(h)), test, u32::try_from(v)) {
+                let hit = match (matcher.as_ref().map(|h| &**j.bound(h)), test, atom_of(v).ok_or(())) {
                     // The verdict kept for the symbol, else made and kept (decision 0478 step 2d).
                     (Some(m), Some(t), Ok(sym)) => {
                         let verdicts = cx.syms.atoms.kept();
@@ -16440,6 +16656,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         join_filter::JoinFilter::choose(j, store)
     } else { None };
     let no_collect = collect.is_none();
+    walk_starts(j);
     let mut cx = Ctx { j, head, store, syms, fresh, n: 0, key: rerail_blocks::vector::Vector::new(), row: rerail_blocks::vector::Vector::new(), error: None, cap: super::width::Limits::here().cap, pending: Vec::new(), scratch, texts: Vec::new(), collect, at0: 0, seen0: false, hints: vec![[0; runs::HINTS]; j.steps.len()], vbits: vec![None; j.steps.len()], last: LastProbe::for_join(j),
                        factor, screen: screen.as_ref(), batch: kinds::batches(j, limit.is_none() || no_collect, screen.as_ref().map(|f| f.step), limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| o.0)), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0,
                        work: 0, budget: limit.as_ref().map_or(u64::MAX, |l| l.budget), stop: false,
@@ -17253,7 +17470,7 @@ pub mod posted_tests {
             prepare(s, c, 3, 2, &spec, Some(&levels[..]), Order::Column, None, false).place_in(&block).0
         });
         assert_eq!((0..3).map(|i| [packed.get(i, 0), packed.get(i, 1)]).collect::<Vec<_>>(), rows, "ties as they came");
-        let old = InRel::kept_leveled(packed, b"ii".to_vec()).expect("kept with levels");
+        let old = InRel::kept_leveled(packed.rows(), b"ii".to_vec()).expect("kept with levels");
         assert!(old.sorted.within(&[0, 1], 0, 3).is_empty(), "not known sorted on both columns");
         let rel = Rel::based("t", b"ii", &old, None).expect("started from its kept rows");
         for (i, row) in rows.iter().enumerate() {

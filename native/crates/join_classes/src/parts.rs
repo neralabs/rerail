@@ -46,6 +46,48 @@ pub(crate) mod over {
     }
 }
 
+/// SPIKE (searches shared across chunks, "Pricing a Join's Searches" step 6): a probe's held places by key, kept
+/// across its chunks (`ProbeSetup::remembering`), so a key a later chunk asks again is not searched again. Only for a
+/// relation fixed while the probe's runs last (the site's to say). Where the table lives is its coordination cost:
+/// - `Run`: the probe's own, for its run's chunks: no coordination;
+/// - `Walk`: its own, read after a table its step's earlier runs left (`frozen`), read without a lock; its keys merged
+///   in once, as its run ends (one lock, a copy);
+/// - `Shared`: the step's one table, each ask and each new key under its lock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Remember { Run, Walk, Shared }
+
+type KeptPlaces<V> = std::collections::HashMap<Box<[i64]>, V, foldhash::fast::FixedState>;
+
+/// A step's tables across its runs (`Remember::Walk`, `Shared`), and their counts.
+pub struct Remembered<V = std::sync::Arc<[u32]>> {
+    pub mode: Remember,
+    frozen: std::sync::Mutex<Option<std::sync::Arc<KeptPlaces<V>>>>,
+    shared: std::sync::Mutex<KeptPlaces<V>>,
+    /// Keys answered by the table, by a frozen table of earlier runs, searched; merges, and ns in merges and locks.
+    pub tally: std::sync::Mutex<RememberTally>,
+    /// Off for the rest of the run: its first `TRIAL` asks hit less than a quarter of the time (`Remembering::get`).
+    pub off: std::sync::atomic::AtomicBool,
+    /// Whether it is let go where its first asks rarely hit (`off`): not where its step was chosen for it.
+    pub trial: bool,
+}
+
+/// The asks a table is tried for before it is kept or let go (`Remembered::off`).
+pub const TRIAL: u64 = 4096;
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct RememberTally { pub hits: u64, pub frozen_hits: u64, pub misses: u64, pub merges: u64, pub merge_ns: u64, pub lock_ns: u64 }
+
+impl<V> Remembered<V> {
+    pub fn new(mode: Remember, trial: bool) -> Self {
+        Remembered { mode, frozen: Default::default(), shared: std::sync::Mutex::new(KeptPlaces::default()), tally: Default::default(), off: Default::default(), trial }
+    }
+    /// Its tables emptied: the relation they answer changed.
+    pub fn forget(&self) {
+        *self.frozen.lock().unwrap() = None;
+        self.shared.lock().unwrap().clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

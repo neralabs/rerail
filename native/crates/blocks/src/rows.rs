@@ -320,6 +320,45 @@ mod tests {
         }
     }
 
+    /// Rows `ids` of `rows`' column `c`, gathered (`ColRead::gather`), are `want`'s: ids scattered, in order with
+    /// repeats, in turn across chunks' ends, and in turn but for one, over `n` rows.
+    fn gathers_as(rows: &Rows, c: usize, n: u32, want: impl Fn(u32) -> i64) {
+        let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
+        let ordered: Vec<u32> = (0..700u32).map(|i| (i / 2) * 71 % n).collect();
+        let across: Vec<u32> = (n.min(60)..n).take(3_000).collect();
+        let mut but_one = across.clone();
+        but_one[17] = n - 1;
+        let r = rows.reader(c);
+        for ids in [scattered, ordered, vec![n - 1, 0, n - 1], across, but_one] {
+            let mut got = vec![0i64; ids.len()];
+            r.gather(&ids, &mut got);
+            for (&id, &g) in ids.iter().zip(&got) {
+                assert_eq!(g, want(id), "row {id} of column {c}, gathered");
+            }
+        }
+    }
+
+    /// Chunks not sealed gathered a run of ids a chunk (`ColDir::gather_raw`) read as their rows, 8 and 4 bytes wide.
+    #[test]
+    fn raw_chunks_gather_as_their_rows() {
+        let block = Block::anon(kind::FACTS, 64 << 20);
+        let lock = Mutex::new(());
+        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[8, 4], MIN_LOG) };
+        let n = 50_000u32;
+        let col = |c: usize, i: u32| if c == 0 { (i64::from(i) * 2_654_435_761) ^ (i64::from(i) << 40) } else { i64::from(i.wrapping_mul(2_654_435_761)) };
+        let s = rows.claim(&block, &lock, n);
+        for i in 0..n {
+            for c in 0..2 {
+                unsafe { rows.put(s + i, c, col(c, i)) };
+            }
+        }
+        assert!((0..rows.nchunks.load(Relaxed) as usize).all(|k| rows.col(0).sealed(k).is_none()), "every chunk raw");
+        for c in 0..2 {
+            gathers_as(rows, c, n, |i| col(c, i));
+        }
+    }
+
     /// Decision 0622: a relation's full chunks sealed in the frozen encodings read as they were through every host
     /// read (`get`, the reader, `read_col`, `lower_bound`, `upper_from`), the chunk past `len` stays raw and is still
     /// written, and the raw chunks' bytes go back to the block's free list.
@@ -475,6 +514,9 @@ mod tests {
         let mut back = vec![0i64; vals.len()];
         rows.read_col(0, n, &mut back);
         assert_eq!(back, vals);
+        // A gather sign-extends as the row reads do, the unsigned column beside it does not.
+        gathers_as(rows, 0, n, |i| vals[i as usize]);
+        gathers_as(rows, 1, n, |_| i64::from(u32::MAX));
         // A range read sign-extends as the row reads do, the unsigned column beside it does not.
         for (from, len) in [(0u32, 1usize), (1_000, 3_000), (4_999, 1)] {
             let mut got = vec![0i64; len];
@@ -568,6 +610,9 @@ mod tests {
         let mut back = vec![0i64; vals.len()];
         rows.read_col(0, n, &mut back);
         assert_eq!(back, vals);
+        // Gathered raw: each value its run's high bits over its low bits; the column beside it its low bits alone.
+        gathers_as(rows, 0, n, |i| vals[i as usize]);
+        gathers_as(rows, 1, n, |i| vals[i as usize] & 0xffff_ffff);
         // A range from inside a run, across runs and chunks, and one of the single-row run's.
         for (from, len) in [(0u32, 1usize), (1, 1), (2_899, 3), (2_000, 9_000), (19_998, 2), (7_000, 13_000)] {
             let mut got = vec![0i64; len];

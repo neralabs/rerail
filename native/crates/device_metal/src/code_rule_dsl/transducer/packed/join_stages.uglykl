@@ -12,6 +12,7 @@
 #define CLIF_VIEW_SPACE UKL_GLOBAL
 #include <ukl/join_common.h>
 #include <ukl/reads/relation.h>
+#include <ukl/rel_far.h>
 #include <ukl/reads/tape_z.h>
 #include <ukl/reads/ids.h>
 #include <ukl/reads/view.h>
@@ -108,17 +109,23 @@ UKL_STATIC_ASSERT(UKL_OFFSETOF(Stage, v_dir) == 2304, "Stage.v_dir");
 typedef JSPACE const Stage* StageP;
 typedef JSPACE const int64_t* Longs;
 
-// A relation the device reads in its block, and the block its chain's far base lies in (decision 0353 step 6: a
-// kept relation in its block, this run's rows continuing it in another): `far` is that block's offset from this one,
-// made here from the two bindings (`rel_b`), never stored; the reads take it (`clif_rel_get`'s last argument). A
-// relation with no far base binds its own block there too (0).
-typedef struct RelB { Longs p; uint64_t far; } RelB;
-UKL_INLINE RelB rel_b(Longs r, JSPACE const uint8_t* far) {
-    if (far == 0) far = (JSPACE const uint8_t*)r;
+// A relation the device reads in its block, and its chain's far base (decision 0353 step 6: a kept relation, or an
+// export's first batch's rows, in another block; the rows after it in this one), found through the chain's far link
+// (`link`, the job's `RF`/`WF`: a reference into the relation's block; 0 none): its base's reference (block
+// descriptor and offset, `<ukl/rel_far.h>`) resolved among the program's bound blocks, and the ids it holds (`frows`,
+// 0: none). Never an address's difference.
+typedef struct RelB { Longs p; JSPACE const uint8_t* far; uint32_t far_at; uint32_t frows; } RelB;
+UKL_INLINE RelB rel_b(Bases JB, Longs r, JSPACE const uint8_t* link) {
     RelB b;
     b.p = r;
-    b.far = (uint64_t)(far - (JSPACE const uint8_t*)r);
+    b.far = link != 0 ? REF(JSPACE const uint8_t*, ukl_far_block(link)) : (JSPACE const uint8_t*)r;
+    b.far_at = link != 0 ? ukl_far_off(link) : 0u;
+    b.frows = link != 0 ? ukl_far_rows(link) : 0u;
     return b;
+}
+// Row `r`'s column `col` of the relation at `at` of `R`'s block, its far base's where `r` lies there.
+UKL_INLINE int64_t rel_read(RelB R, uint64_t at, uint32_t r, uint32_t col) {
+    return (int64_t)ukl_rel_get_far((JSPACE const uint8_t*)R.p, (uint32_t)at, R.far, R.far_at, R.frows, r, col);
 }
 
 // `def_unit`'s slot (`views::UNIT_VIEW`, the last; held to it by `metal_join::UNIT_VIEW`): the views' reads' own,
@@ -149,7 +156,7 @@ UKL_SHARED int64_t rget(Bases JB, StageP s, RelB R, uint32_t r, uint32_t col) {
     // A `has` walk's candidate is the node of the column not probed (`by_has`): either column reads its id.
     if (s->v_has != 0u) return vread(JB, 1u, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, 1u, &memo);
     if (s->r_view != 0u) return vread(JB, s->r_view, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, col, &memo);
-    return (int64_t)clif_rel_get((JSPACE const uint8_t*)R.p, s->r_at, r, col, R.far);
+    return rel_read(R, s->r_at, r, col);
 }
 
 // A stage's lookups (`Stage::nlooks`, `rowcode::Test::reads`): each step after its atom whose keys name at most one
@@ -159,12 +166,12 @@ UKL_SHARED int64_t rget(Bases JB, StageP s, RelB R, uint32_t r, uint32_t col) {
 // one (`LOOKED`), as the CPU's fused program reads a lookup's (`Word::Look`, `Word::Held`).
 typedef struct Looks { StageP b; RelB R0, R1, R2; uint32_t r0, r1, r2, n; } Looks;
 
-UKL_INLINE Looks looks_of(StageP s, StageP bs, Longs R0, Longs R1, Longs R2, JSPACE const uint8_t* F0, JSPACE const uint8_t* F1, JSPACE const uint8_t* F2) {
+UKL_INLINE Looks looks_of(Bases JB, StageP s, StageP bs, Longs R0, Longs R1, Longs R2, JSPACE const uint8_t* F0, JSPACE const uint8_t* F1, JSPACE const uint8_t* F2) {
     Looks lk;
     lk.b = bs;
-    lk.R0 = rel_b(R0, F0);
-    lk.R1 = rel_b(R1, F1);
-    lk.R2 = rel_b(R2, F2);
+    lk.R0 = rel_b(JB, R0, F0);
+    lk.R1 = rel_b(JB, R1, F1);
+    lk.R2 = rel_b(JB, R2, F2);
     lk.r0 = NONE;
     lk.r1 = NONE;
     lk.r2 = NONE;
@@ -178,6 +185,8 @@ UKL_INLINE RelB look_rel(UKL_PRIVATE const Looks* lk, uint32_t k) {
     RelB b;
     b.p = k == 0u ? lk->R0.p : (k == 1u ? lk->R1.p : lk->R2.p);
     b.far = k == 0u ? lk->R0.far : (k == 1u ? lk->R1.far : lk->R2.far);
+    b.far_at = k == 0u ? lk->R0.far_at : (k == 1u ? lk->R1.far_at : lk->R2.far_at);
+    b.frows = k == 0u ? lk->R0.frows : (k == 1u ? lk->R1.frows : lk->R2.frows);
     return b;
 }
 
@@ -1633,7 +1642,7 @@ UKL_LARGE void row_strjoin(Bases JB, Longs L, Longs R_rows, JSPACE const uint8_t
                             JSPACE uint32_t* counts, JSPACE int64_t* V, JSPACE const uint32_t* P, JSPACE const uint8_t* D, JSPACE uint32_t* T,
                             UKL_GLOBAL uint32_t* ctl, StageP s, uint32_t sg, uint32_t lane __UKL_PARAMS)
 {
-    RelB R = rel_b(R_rows, R_far);
+    RelB R = rel_b(JB, R_rows, R_far);
     uint32_t n = ukl_min(totals[s->in_slot], s->cap_in);
     uint32_t groups = P[0];
     bool canon = P[6] != 0u;
@@ -2256,12 +2265,13 @@ UKL_LARGE void rows_copy_one(Bases JB, JSPACE const uint8_t* S, JSPACE uint8_t* 
     if (t >= n) return;
     uint32_t at = c->dst_off + ((c->flags & 1u) != 0u ? JCOUNT(c->off) : 0u) + ((c->flags & 2u) != 0u ? clif_rows_len((JSPACE const uint8_t*)D, c->dst_rows_at) : 0u) + t;
     uint32_t memo = NONE;
+    RelB R = rel_b(JB, (Longs)S, S_far);
     for (uint32_t k = 0; k < c->ncols && k < 16; k++) {
         uint32_t from = c->src[k];
         int64_t v = from == NONE ? c->konst[k]
                   : c->r_view != 0u ? vread(JB, c->r_view, REF(UKL_GLOBAL const ViewDir*, c->v_dir), t, from, &memo)
                   : c->src_at == 0ul ? ((JSPACE const int64_t*)S)[(uint64_t)from * c->src_stride + t]
-                  : (int64_t)clif_rel_get(S, c->src_at, c->src_from + t, from, (uint64_t)(S_far - S));
+                  : rel_read(R, c->src_at, c->src_from + t, from);
         if (c->dst_rows_at == 0ul) ((JSPACE int64_t*)D)[(uint64_t)k * c->dst_stride + at] = v;
         else clif_rows_put((JSPACE const uint8_t*)D, c->dst_rows_at, at, k, (uint64_t)v);
     }
@@ -2297,7 +2307,7 @@ UKL_INLINE void scan_keys(StageP s, Longs L, UKL_PRIVATE int64_t* kv) {
 // node's own row (`by_own`), the `node` view by its kind (`by_kind`), or the relation's rows from `r_from`.
 UKL_LARGE void scan_prep_one(Bases JB, Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE const uint32_t* totals, JSPACE uint32_t* V, StageP s, uint32_t t) {
     if (t != 0u) return;
-    RelB R = rel_b(R_rows, R_far);
+    RelB R = rel_b(JB, R_rows, R_far);
     int64_t kv[8];
     scan_keys(s, L, kv);
     uint32_t rows = totals[s->in_slot] == 0 ? 0u : stage_rows(s, R);
@@ -2383,7 +2393,7 @@ UKL_LARGE void stage_one(Bases JB, bool scan, bool scatter, bool witness, Longs 
                           JSPACE uint32_t* c, JSPACE int64_t* O, JSPACE int64_t* V, JSPACE uint32_t* A, JSPACE const uint8_t* D,
                           JSPACE const uint8_t* F, StageP s, Looks lk, UKL_GLOBAL uint32_t* ctl, bool folded, AggPart fold, uint32_t t)
 {
-    RelB R = rel_b(R_rows, R_far);
+    RelB R = rel_b(JB, R_rows, R_far);
     // The binding its candidates are walked for: a scan's one (row 0 of L: its threads are its candidates, `t` a
     // candidate's), else its item's. The one walk (decision 0672) read a scan's binding at its candidate's index, past
     // its one row (`Table::one`'s room): rows of other buffers, or an unmapped page (CUDA's illegal address).
@@ -3047,8 +3057,9 @@ typedef struct Job {
     uint64_t cnt;
     // Its words, some its level's size script writes (a word record).
     JobWords at;
-    // The blocks the far bases of the relations it reads through `clif_rel_get` lie in (decision 0353 step 6, `RelB`):
-    // `RF` the stage's `R`'s (a copy's or an index's, `L`'s), `WF` the witness probes'. 0: the relation's own block.
+    // The far links of the relations it reads (decision 0353 step 6, `RelB`, `<ukl/rel_far.h>`): each a reference to
+    // the link in its relation's block, its far base's block bound beside. `RF` the stage's `R`'s (a copy's or an
+    // index's, `L`'s), `WF` the witness probes'. 0: a chain in its own block alone.
     uint64_t RF;
     uint64_t WF[3];
 } Job;
@@ -3085,16 +3096,17 @@ UKL_INLINE uint32_t ix_rows(JSPACE const uint8_t* B, JSPACE const IxP* p) {
     return len > p->from ? ukl_min(len - p->from, p->n) : 0u;
 }
 
-// Key column `i` of the index's row `t` (from its first, `from`); a relation's read at `B_far`, its block's.
-UKL_INLINE int64_t ix_value(Bases JB, JSPACE const uint8_t* B, JSPACE const uint8_t* B_far, JSPACE const IxP* p, uint32_t t, uint32_t i, UKL_PRIVATE uint32_t* memo) {
-    return p->kind != 0ul ? vread(JB, (uint32_t)p->kind, REF(UKL_GLOBAL const ViewDir*, p->dir), t, p->cols[i], memo) : (int64_t)clif_rel_get(B, p->at, p->from + t, p->cols[i], (uint64_t)(B_far - B));
+// Key column `i` of the index's row `t` (from its first, `from`); a relation's read in its block `R`, its far base's
+// where the row lies there (`rel_b`).
+UKL_INLINE int64_t ix_value(Bases JB, RelB R, JSPACE const IxP* p, uint32_t t, uint32_t i, UKL_PRIVATE uint32_t* memo) {
+    return p->kind != 0ul ? vread(JB, (uint32_t)p->kind, REF(UKL_GLOBAL const ViewDir*, p->dir), t, p->cols[i], memo) : rel_read(R, p->at, p->from + t, p->cols[i]);
 }
 
 // The key hash of the index's row `t` (`key_hash`).
-UKL_INLINE uint64_t ix_hash(Bases JB, JSPACE const uint8_t* B, JSPACE const uint8_t* B_far, JSPACE const IxP* p, uint32_t t) {
+UKL_INLINE uint64_t ix_hash(Bases JB, RelB R, JSPACE const IxP* p, uint32_t t) {
     uint64_t h = KEY_SEED;
     uint32_t memo = NONE;
-    for (uint32_t i = 0; i < (p->ncols & ~IX_LIVE) && i < 8; i++) h = key_mix(h, ix_value(JB, B, B_far, p, t, i, &memo));
+    for (uint32_t i = 0; i < (p->ncols & ~IX_LIVE) && i < 8; i++) h = key_mix(h, ix_value(JB, R, p, t, i, &memo));
     return h;
 }
 
@@ -3104,7 +3116,7 @@ UKL_LARGE void ix_key_one(Bases JB, JSPACE const uint8_t* B, JSPACE uint32_t* ou
 {
     // A live index's keys are its rows as claimed (decision 0603 step 5e): the level's sort holds them only.
     if (t >= ix_rows(B, p)) return;
-    uint64_t h = ix_hash(JB, B, B_far, p, t);
+    uint64_t h = ix_hash(JB, rel_b(JB, (Longs)B, B_far), p, t);
     places[eb + t] = eb + t;
     out[eb + t] = kb + (uint32_t)(h & p->mask);
     rows[t] = (uint32_t)(h >> 32) & ~MARK_SAME;
@@ -3149,6 +3161,7 @@ UKL_LARGE void ix_mark_one(Bases JB, JSPACE const uint8_t* B, JSPACE const uint3
     if (t >= ix_rows(B, p)) return;
     uint32_t lo = offs[keys[eb + t] - kb], rt = places[eb + t] - eb, tag = rows[rt];
     uint32_t same = 0u;
+    RelB R = rel_b(JB, (Longs)B, B_far);
     for (uint32_t u = t; p->kind == 0ul && u > lo && t - u < MARK_REACH;) {
         u--;
         uint32_t ru = places[eb + u] - eb;
@@ -3156,7 +3169,7 @@ UKL_LARGE void ix_mark_one(Bases JB, JSPACE const uint8_t* B, JSPACE const uint3
         same = 1u;
         uint32_t mu = NONE, mt = NONE;
         for (uint32_t i = 0; i < (p->ncols & ~IX_LIVE) && i < 8; i++)
-            if (ix_value(JB, B, B_far, p, ru, i, &mu) != ix_value(JB, B, B_far, p, rt, i, &mt)) { same = 0u; break; }
+            if (ix_value(JB, R, p, ru, i, &mu) != ix_value(JB, R, p, rt, i, &mt)) { same = 0u; break; }
         break;
     }
     rows[p->n + t] = tag | same;
@@ -3878,7 +3891,7 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
     bool folded = false;
     if (kind == PK_STAGE_COUNT || kind == PK_STAGE_SCATTER) {
         StageP as = kind == PK_STAGE_COUNT ? jr_s : jr_ws;
-        if (agg_row_free(as)) folded = agg_group(JB, as, L, rel_b(jr_R, jr_RF), jr_F, l, m.counts __UKL_ARGS);
+        if (agg_row_free(as)) folded = agg_group(JB, as, L, rel_b(JB, jr_R, jr_RF), jr_F, l, m.counts __UKL_ARGS);
     }
     for (uint32_t pass = 0u; pass < JOIN_TURNS; pass++) {
     // A segment's thread past its limit is past the room its size script placed (its counts' `count + plus`): the
@@ -3886,11 +3899,11 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
     // A row text's SIMD groups keep their lanes together.
     if (step != 0u && t >= lim && kind != PK_ROW_TEXT) break;
     switch (kind) {
-        case PK_COPY: rows_copy_one(JB, (JSPACE const uint8_t*)L, (JSPACE uint8_t*)O, jr_totals, (JSPACE const Copy*)jr_P, jr_RF != 0 ? jr_RF : (JSPACE const uint8_t*)L, t); break;
-        case PK_IX_KEY: ix_key_one(JB, (JSPACE const uint8_t*)L, H, (JSPACE uint32_t*)jr_S, jr_counters, (JSPACE const IxP*)jr_P, jr_RF != 0 ? jr_RF : (JSPACE const uint8_t*)L, JOB_WORD(jw, kb), JOB_WORD(jw, eb), t); break;
+        case PK_COPY: rows_copy_one(JB, (JSPACE const uint8_t*)L, (JSPACE uint8_t*)O, jr_totals, (JSPACE const Copy*)jr_P, jr_RF, t); break;
+        case PK_IX_KEY: ix_key_one(JB, (JSPACE const uint8_t*)L, H, (JSPACE uint32_t*)jr_S, jr_counters, (JSPACE const IxP*)jr_P, jr_RF, JOB_WORD(jw, kb), JOB_WORD(jw, eb), t); break;
         case PK_IX_PLACE: ix_place_one((JSPACE const uint8_t*)L, (JSPACE const uint32_t*)jr_VC, jr_counters, (JSPACE const IxP*)jr_P, JOB_WORD(jw, eb), t); break;
         case PK_IX_OFFS: ix_offs_one((JSPACE const uint8_t*)L, (JSPACE const uint32_t*)V, jr_A, (JSPACE const IxP*)jr_P, JOB_WORD(jw, kb), JOB_WORD(jw, eb), t); break;
-        case PK_IX_MARK: ix_mark_one(JB, (JSPACE const uint8_t*)L, (JSPACE const uint32_t*)V, (JSPACE const uint32_t*)jr_VC, jr_A, jr_counters, (JSPACE const IxP*)jr_P, jr_RF != 0 ? jr_RF : (JSPACE const uint8_t*)L, JOB_WORD(jw, kb), JOB_WORD(jw, eb), t); break;
+        case PK_IX_MARK: ix_mark_one(JB, (JSPACE const uint8_t*)L, (JSPACE const uint32_t*)V, (JSPACE const uint32_t*)jr_VC, jr_A, jr_counters, (JSPACE const IxP*)jr_P, jr_RF, JOB_WORD(jw, kb), JOB_WORD(jw, eb), t); break;
         case PK_DEDUP_CLEAR: dedup_clear_one(H, jr_totals, jr_counters, jr_dd, t); break;
         case PK_DEDUP_CLAIM: dedup_claim_one(L, jr_totals, H, jr_counters, (JSPACE const HeadKeyP*)jr_P, jr_dd, t); break;
         // A sorted dedup's (t58 increment A): `H` its keys in, `W[0]` its places in; `W[1]`, `W[2]` its keys and places
@@ -3921,7 +3934,7 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
         case PK_SCAN_SCATTER: {
             StageP st = kind == PK_STAGE_SCATTER ? jr_ws : jr_s;
             stage_one(JB, kind == PK_SCAN_COUNT || kind == PK_SCAN_SCATTER, kind == PK_STAGE_SCATTER || kind == PK_SCAN_SCATTER, kind == PK_WITNESS_COUNT, L, jr_R, jr_RF, jr_totals, jr_counters, c, O, V, jr_A, jr_D, jr_F, st,
-                      looks_of(st, jr_bs, jr_W0, jr_W1, jr_W2, jr_WF0, jr_WF1, jr_WF2), ctl, folded, agg_get(m.counts), t);
+                      looks_of(JB, st, jr_bs, jr_W0, jr_W1, jr_W2, jr_WF0, jr_WF1, jr_WF2), ctl, folded, agg_get(m.counts), t);
             break;
         }
         case PK_ROW_SCATTER: row_scatter_one(L, V, jr_totals, c, O, jr_s, t); break;

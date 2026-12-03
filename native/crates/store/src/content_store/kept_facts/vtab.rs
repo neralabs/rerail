@@ -19,7 +19,7 @@
 //! entry to a range where its first column leads its canonical order. SQLite rechecks every constraint.
 use super::KeptSpace;
 use rerail_blocks::kept::KeptRead as _;
-use rerail_blocks::packed::Packed;
+use rerail_blocks::packed::{Packed, PackedRows};
 use rusqlite::{
     Connection, Result, ffi,
     types::Value,
@@ -123,7 +123,8 @@ unsafe impl<'a> VTab<'a> for Table {
     }
 }
 
-/// An entry the cursor reads: its rows `positions` of its `Packed`, which lies in `chain`'s mapped files.
+/// An entry the cursor reads: its rows `positions` of its rows (`first..first + n` of a `Packed`, `PackedRows`),
+/// which lie in `chain`'s mapped files.
 struct Entry {
     chain: Arc<KeptSpace>,
     space: [u8; 32],
@@ -131,14 +132,16 @@ struct Entry {
     ident: [u8; 32],
     part: i64,
     rows: *const Packed,
+    first: u32,
+    n: u32,
     positions: Range<usize>,
 }
 
 impl Entry {
-    fn rows(&self) -> &Packed {
+    fn rows(&self) -> PackedRows<'_> {
         // SAFETY: the `Packed` lies in a file `chain` holds mapped, which lives as long as the entry.
         let _held = &self.chain;
-        unsafe { &*self.rows }
+        unsafe { &*self.rows }.rows_in(self.first, self.n)
     }
 }
 
@@ -225,7 +228,7 @@ unsafe impl VTabCursor for Cursor {
                 if positions.is_empty() {
                     continue;
                 }
-                entries.push(Entry { chain: Arc::clone(&chain), space, rel: k.key.rel.to_owned(), ident: *k.key.ident, part: k.key.part, rows: k.rows as *const Packed, positions });
+                entries.push(Entry { chain: Arc::clone(&chain), space, rel: k.key.rel.to_owned(), ident: *k.key.ident, part: k.key.part, rows: std::ptr::from_ref(k.rows.packed), first: k.rows.first, n: k.rows.n, positions });
             }
         }
         self.entries = entries;

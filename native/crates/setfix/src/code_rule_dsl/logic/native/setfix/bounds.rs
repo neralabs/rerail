@@ -3,9 +3,11 @@
 //!
 //! A head column's values come from what binds its slot in the rule: a column of an input relation (its bounds,
 //! `InRel::col_range`, a view's from its source), a column of the component's own relation (that relation's bounds,
-//! to a fixed point, as a recursive head's rows come from its own), or a constant (its value). A value computed (a
-//! `cat`, a split, a function's, a scalar's, a document's) is unbounded. The device packs its heads' sort keys by the
-//! same bounds (`device::head_bounds`).
+//! to a fixed point, as a recursive head's rows come from its own), or a constant (its value). A value computed is
+//! bounded by its kind: a text made (a `cat`, a split's part, a joined text, a text function's result) is an atom, or
+//! a text a morsel deferred (`DEFERRED`), each below 2^32 (`ATOMS_MAX`); a count is below 2^32 (a relation's rows
+//! are), and so is a text's length or count (`functions::result_range`); a min or max is one of its column's values.
+//! Another (a sum, another number function's, a document's) is unbounded.
 
 use super::{Key, Src, Step};
 use super::{Body, Gate, JoinRule, ProbeRule, Rel, Term};
@@ -19,15 +21,28 @@ fn join(a: [i64; 2], b: [i64; 2]) -> [i64; 2] {
     [a[0].min(b[0]), a[1].max(b[1])]
 }
 
-/// What a slot's value is, where the rule says: a column of an input relation or of the component's own, or a constant.
+/// A text made, or a count: within 32 bits unsigned.
+const U32: [i64; 2] = [0, u32::MAX as i64];
+
+/// What a slot's value is, where the rule says: a column of an input relation or of the component's own, a constant,
+/// or a value computed of a kind whose values lie in a range.
 #[derive(Clone, Copy)]
 enum From<'a> {
     In(&'a super::InRel, usize),
     Own(usize, usize),
     Const(i64),
+    Made(&'static str, [i64; 2]),
 }
 
-/// Each slot of `j`: what bound it (`None`: a value computed, or no step of the rule's binds it as an atom or a `let`).
+/// A column of `src`, as a slot an atom of it binds is.
+fn of_src<'a>(j: &'a JoinRule, src: &'a Src, c: usize) -> From<'a> {
+    match src {
+        Src::In(rel, _) => From::In(j.bound(rel), c),
+        Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => From::Own(*r, c),
+    }
+}
+
+/// Each slot of `j`: what bound it (`None`: a value computed of no bounded kind, or no step of the rule's binds it).
 fn slots<'a>(j: &'a JoinRule) -> Vec<Option<From<'a>>> {
     let mut from: Vec<Option<From<'a>>> = (0..j.nslots).map(|_| None).collect();
     let set = |s: usize, f: Option<From<'a>>, from: &mut Vec<Option<From<'a>>>| {
@@ -41,12 +56,32 @@ fn slots<'a>(j: &'a JoinRule) -> Vec<Option<From<'a>>> {
             // An atom's binds are the slots first bound there (a slot bound before is one of its keys).
             Step::Atom { src, neg: false, binds, .. } => {
                 for &(c, s) in binds {
-                    let f = match src {
-                        Src::In(rel, _) => From::In(j.bound(rel), c),
-                        Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => From::Own(*r, c),
-                    };
-                    set(s, Some(f), &mut from);
+                    set(s, Some(of_src(j, src, c)), &mut from);
                 }
+            }
+            Step::Cat { out, bind: true, .. } => set(*out, Some(From::Made("a text made", U32)), &mut from),
+            Step::StrJoin { out, bind: true, .. } => set(*out, Some(From::Made("a text made", U32)), &mut from),
+            Step::Split { a, b, .. } => {
+                for s in a.iter().chain(b) {
+                    set(*s, Some(From::Made("a text made", U32)), &mut from);
+                }
+            }
+            Step::Func { name, out, bind: true, .. } => {
+                use crate::code_rule_dsl::logic::strings::functions::{result_range, signature, Kind};
+                let f = match signature(name) {
+                    Some((_, _, Kind::Text)) => Some(From::Made("a text made", U32)),
+                    _ => result_range(name).map(|r| From::Made("a count of a text", r)),
+                };
+                set(*out, f, &mut from);
+            }
+            Step::Scalar { src, col, kind, out, bind: true, .. } => {
+                use crate::code_rule_dsl::logic::analysis::scalars::Kind;
+                let f = match (kind, col) {
+                    (Kind::Count, _) => Some(From::Made("a count", U32)),
+                    (Kind::Min | Kind::Max, Some(c)) => Some(of_src(j, src, *c)),
+                    _ => None,
+                };
+                set(*out, f, &mut from);
             }
             Step::Let { a, b } => {
                 let f = match *b {
@@ -66,21 +101,36 @@ fn slots<'a>(j: &'a JoinRule) -> Vec<Option<From<'a>>> {
 /// already (its tail continues them).
 pub(super) fn written(rels: &[Rel], probes: &[ProbeRule], adds: &[(usize, JoinRule)], edges: &[usize], gates: &[Gate], others: &[usize]) -> Vec<Option<Vec<[i64; 2]>>> {
     let mut b: Vec<Option<Vec<[i64; 2]>>> = rels.iter().map(|r| (r.n == 0 && r.lat.is_none() && r.from.is_none()).then(|| vec![NONE; r.k])).collect();
-    let no = |r: usize, b: &mut Vec<Option<Vec<[i64; 2]>>>| {
+    // Why each relation has no bounds, for a profile's record.
+    let mut why: Vec<&'static str> = rels.iter().map(|r| if r.n != 0 { "rows at open" } else if r.lat.is_some() { "a lattice" } else if r.from.is_some() { "from" } else { "" }).collect();
+    let mut no = |r: usize, b: &mut Vec<Option<Vec<[i64; 2]>>>, w: &'static str| {
         if let Some(x) = b.get_mut(r) {
+            if x.is_some() {
+                why[r] = w;
+            }
             *x = None;
         }
     };
     for p in probes {
         if !matches!(p.body, Body::Join(_)) {
-            no(p.head, &mut b);
+            no(p.head, &mut b, "a probe rule not a join");
         }
     }
-    for &r in edges.iter().chain(others) {
-        no(r, &mut b);
+    for &r in edges {
+        no(r, &mut b, "an edge rule");
+    }
+    for &r in others {
+        no(r, &mut b, "a request or produced");
     }
     for g in gates {
-        no(g.done, &mut b);
+        no(g.done, &mut b, "a gate");
+    }
+    if crate::code_rule_dsl::logic::profile::on() {
+        for (r, w) in rels.iter().zip(&why) {
+            if !w.is_empty() {
+                crate::code_rule_dsl::logic::profile::decision("relations whose columns have no bounds, by why", || format!("{} ({w})", r.table));
+            }
+        }
     }
     // Each join rule: its head, and per head column what bounds it.
     let joins: Vec<(usize, &JoinRule)> = probes.iter().filter_map(|p| match &p.body { Body::Join(j) => Some((p.head, &**j)), _ => None })
@@ -92,7 +142,7 @@ pub(super) fn written(rels: &[Rel], probes: &[ProbeRule], adds: &[(usize, JoinRu
         let cols = j.out.iter().map(|t| match *t {
             Term::Slot(s) => from.get(s).copied().flatten(),
             Term::Const(v) => Some(From::Const(v)),
-            Term::Cat(..) => None,
+            Term::Cat(..) => Some(From::Made("a text made", U32)),
         }).collect();
         (h, cols)
     }).collect();
@@ -105,6 +155,7 @@ pub(super) fn written(rels: &[Rel], probes: &[ProbeRule], adds: &[(usize, JoinRu
             for (c, f) in cols.iter().enumerate() {
                 let v = match f {
                     Some(From::Const(v)) => [*v, *v],
+                    Some(From::Made(_, x)) => *x,
                     Some(From::In(r, col)) => r.col_range(*col).unwrap_or(ALL),
                     Some(From::Own(r, col)) => b.get(*r).and_then(|x| x.as_ref()).and_then(|x| x.get(*col).copied()).unwrap_or(ALL),
                     None => ALL,
@@ -128,7 +179,8 @@ pub(super) fn written(rels: &[Rel], probes: &[ProbeRule], adds: &[(usize, JoinRu
             for f in cols {
                 let why = match (b[*h].as_ref(), f) {
                     (None, _) => "its relation: rows at open, a lattice, or a writer that is no join rule",
-                    (_, None) => "a value computed",
+                    (_, None) => "a value computed of no bounded kind",
+                    (_, Some(From::Made(what, _))) => what,
                     (_, Some(From::Const(v))) if (0..=i64::from(u32::MAX)).contains(v) => "a constant within 32 bits",
                     (_, Some(From::Const(_))) => "a constant past 32 bits",
                     (_, Some(From::Own(..))) => "a column of the component's own",

@@ -321,7 +321,11 @@ structure! {
         /// launch's descriptor table, `base_off` being the base's descriptor's offset in it (a reference by block id
         /// and offset, decision 0736 B1); `NO_BLOCK` for none.
         pub base_block: u32,
-        pub pad_far: u32,
+        /// A far base's block's first byte's offset from its descriptor's (`try_link`): a block may begin inside the
+        /// memory its descriptor names (a lease of a region), and a kernel resolves a reference from the descriptor's
+        /// first byte (decision 0749), so the base's reference is `base_block` and this plus `base_off`
+        /// (`<ukl/rel_far.h>`). 0 for none.
+        pub base_block_at: u32,
         /// A trace's layer's statistics (P§11.2, O§10 "stats: each layer's sketch"): a directory of a `RelSpan<u8>` a
         /// column, each that column's sketch in its kept form (what its `SketchW` settles), of the state the layer
         /// ends (the state below's sketch with the layer's rows added and its kills taken), each settled by an item of
