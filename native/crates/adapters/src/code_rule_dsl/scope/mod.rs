@@ -679,13 +679,14 @@ impl ScopeTable {
         php_names: Option<NameTable>,
     ) -> Result<Self, BuildError> {
         let family = Family::of(language);
+        let source_len = root.range().len();
         let mut builder = Builder {
             module: module.cloned(),
             table: ScopeTable {
                 language,
                 family,
                 scopes: Vec::new(),
-                bindings: flat::Bindings::default(),
+                bindings: flat::Bindings::with_source_len(source_len),
                 references: Vec::new(),
                 directives: Directives::default(),
                 cost: 0,
@@ -776,18 +777,23 @@ impl ScopeTable {
     pub fn sort_references(&mut self) {
         let n = self.references.len() as u64;
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ScopeSortReferences, n * u64::from(64 - n.leading_zeros()), n);
-        self.references.sort_by_key(|reference| reference.start);
-        let mut references: Vec<Reference> = Vec::with_capacity(self.references.len());
-        for reference in std::mem::take(&mut self.references) {
-            match references.last_mut() {
-                Some(last) if last.start == reference.start => {
-                    last.write |= reference.write;
-                    last.mutates |= reference.mutates;
-                }
-                _ => references.push(reference),
-            }
+        // Mostly already in order (a sort after each round of string type definitions): left in place. Else the keys
+        // sorted, (start, position), so a start's first reference leads, and the references moved once.
+        if !self.references.is_sorted_by_key(|reference| reference.start) {
+            let mut order: Vec<(usize, u32)> =
+                self.references.iter().enumerate().map(|(i, reference)| (reference.start, i as u32)).collect();
+            order.sort_unstable();
+            let mut taken: Vec<Option<Reference>> = std::mem::take(&mut self.references).into_iter().map(Some).collect();
+            self.references = order.iter().map(|&(_, i)| taken[i as usize].take().expect("each once")).collect();
         }
-        self.references = references;
+        self.references.dedup_by(|later, kept| {
+            let same = later.start == kept.start;
+            if same {
+                kept.write |= later.write;
+                kept.mutates |= later.mutates;
+            }
+            same
+        });
     }
 
     /// The string type definition whose literal spans exactly `range`.
