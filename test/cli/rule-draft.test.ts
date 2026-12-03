@@ -1017,7 +1017,7 @@ describe("rerail rules add", () => {
     expect(shown.exit).toBe(0);
     expect(JSON.parse(shown.stdout)).toEqual({ kind: "code", rule });
     expect(shown.stderr).toBe(
-      "● acme:no-console-worktree is this worktree's own rule, in .rerail/rules (pack worktree), and runs here only: change it by editing its file there.\n",
+      "● acme:no-console-worktree is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.\n",
     );
     expect((await run("show", ["acme:no-console-elsewhere", "--repo", repo])).stderr).toMatch(/^● there is no rule acme:no-console-elsewhere:/u);
   });

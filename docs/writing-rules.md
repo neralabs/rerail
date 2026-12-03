@@ -244,40 +244,43 @@ A rule's mode decides whether the agent hears about a violation.
 - **Steer (`steer`)** tells the agent in the session. Use it when you are sure of the rule.
 - **Log (`log`)** records it and tells no one. Use it on trial, or when existing code breaks it too often.
 
-A rule from `/rerail-create` is never `block`. It belongs to the repository it was made in, unless you keep it to one
-worktree.
+A rule from `/rerail-create` is never `block`. It belongs to the repository it was made in: kept on this computer, or
+in the repository's own `.rerail/rules/`.
 
-## A rule for one worktree only
+## A repository's own rules
 
-A JSON or `.rerail` file in the worktree's `.rerail/rules/` folder is a rule that runs in that worktree only.
+<a id="a-rule-for-one-worktree-only"></a>
 
-Use it for a branch experiment, a migration in progress, or a convention on trial. Each JSON file holds one rule
-document (the draft's `rule`, without the cases). A `.rerail` file is the rule, with the limits a pack's `.rerail` rule
+A JSON or `.rerail` file in the repository's `.rerail/rules/` folder is a rule of the repository's own. It runs as soon
+as the file is there, and for everyone using Rerail in the repository once it is committed.
+
+Use it for a convention the team shares, or, kept out of Git, for a branch experiment, a migration in progress or a
+convention on trial. Each JSON file holds one rule document (the draft's `rule`, without the cases). A `.rerail` file is the rule, with the limits a pack's `.rerail` rule
 has; the files it includes from beside it go in a folder below, such as `.rerail/rules/lib/`.
 
 ```text
-feature/                  a linked worktree of the repository
+acme-web/                 the repository
 └── .rerail/
     └── rules/
         ├── no-legacy-client.json
         └── use-new-logger.json
 ```
 
-**Keep the folder out of Git** unless you mean to share it: add `.rerail/rules/` to `.git/info/exclude`.
+**Keep the folder out of Git** while a rule is an experiment: add `.rerail/rules/` to `.git/info/exclude`.
 
 <details>
-<summary>How worktree rules run</summary>
+<summary>How a repository's own rules run</summary>
 
-- **Scope.** Each rule is on, in its own mode, for every folder in the worktree. The main checkout and other worktrees
-  never see it.
+- **Scope.** Each rule is on, in its own mode, for every folder in the repository. Until its file is committed, it runs
+  only in the checkout that holds the file.
 - **Edits.** A changed file applies at the agent's next edit, with nothing else to do. So does a changed file a
   `.rerail` rule includes.
-- **Setup.** Nothing to install or add, but the worktree must be started and its repository set up, as for any rule.
+- **Setup.** Nothing to install or add, but Rerail must be started and the repository set up, as for any rule.
 - **Git.** A committed `.rerail/rules/` runs in every checkout of that branch with Rerail started, and its messages reach
   the coding agent there.
 
-`/rerail-create` writes a rule here when you ask for it in the repo, or for this worktree only, or pick In the repo under
-**Change something** in the read-back. Otherwise it keeps the rule on this computer.
+`/rerail-create` writes a rule here when you ask for it in the repo, or pick In the repo under **Change something** in
+the read-back. Otherwise it keeps the rule on this computer.
 
 </details>
 
@@ -289,24 +292,24 @@ draft. It has no cases to run, so a draft with cases is still how you prove a ru
 .rerail/rules/<name>.rerail` runs a `.rerail` file's own tests and counts its repo matches the same way, and `rerail
 rules show <id>` prints the file.
 
-`rerail packs list` in the worktree shows what Rerail loaded, whether it runs, and why a file was left out (invalid, an id
+`rerail packs list` in the repository shows what Rerail loaded, whether it runs, and why a file was left out (invalid, an id
 another rule already has, a rule the engine cannot run):
 
 ```text
-This worktree's own rules, in /src/acme-web-feature/.rerail/rules (pack worktree, here only): 2
+This repository's own rules, in /src/acme-web/.rerail/rules (pack worktree): 2
   Not running: this repo is not set up yet, so no rule runs here. `rerail start` sets it up.
   local:no-legacy-client (code, steer)
   local:use-new-logger (code, log)
   left out: draft.json: clauses Too small: expected array to have >=1 items
 ```
 
-The `Not running` line shows only while Rerail is off in the worktree or the repo is not set up.
+The `Not running` line shows only while Rerail is off here or the repo is not set up.
 
-In the dashboard for the worktree (`rerail manage`), these rules are in **Custom rules**, and a rule's details say where
-it lives: In the repo, in `.rerail/rules`. The rules kept on this computer are listed beside them, tagged On this
-computer. Turning one of the folder's rules on or off there changes this worktree only. Its Overview lists each
+In the dashboard (`rerail manage`), these rules are in **Custom rules**, and a rule's details say where it lives: In the
+repo, in `.rerail/rules`. The rules kept on this computer are listed beside them, tagged On this computer. Turning one
+of the repository's own rules on or off there changes it only here, not for anyone else. Its Overview lists each
 left-out file and why, until it is fixed or removed.
 
 </details>
 
-[A worktree's own rules](rule-packs.md#a-worktrees-own-rules) has every check Rerail makes.
+[A repository's own rules](rule-packs.md#a-repositorys-own-rules) has every check Rerail makes.

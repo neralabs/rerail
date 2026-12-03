@@ -14,7 +14,7 @@ developer's laptop, a CI runner and a cloud runner all disagree as soon as one o
 
 The decision this design follows: everything about a repository's rules is configured through `.rerail` in the
 repository, which packs are enabled included, so any machine runs the same rules for the same commit. The repository's
-own rules are already there (`.rerail/rules/`, [a worktree's own rules](rule-packs.md#a-worktrees-own-rules)); this adds
+own rules are already there (`.rerail/rules/`, [a repository's own rules](rule-packs.md#a-repositorys-own-rules)); this adds
 the packs.
 
 ## The file

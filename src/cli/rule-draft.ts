@@ -1426,11 +1426,11 @@ function worktreeRuleShown(installed: RuleCatalog, repo: string, id: string): Sh
   const document = catalog.packOf.get(id) === WORKTREE_PACK_ID ? catalog.documents.get(id) : undefined;
   if (document === undefined) return undefined;
   if (document.kind === "rerail") {
-    return { source: document.rule.source, notes: [`${id} is this worktree's own rule, ${document.rule.path}: edit that file, and Rerail reads it again.`] };
+    return { source: document.rule.source, notes: [`${id} is this repository's own rule, ${document.rule.path}: edit that file, and Rerail reads it again.`] };
   }
   return {
     draft: document,
-    notes: [`${id} is this worktree's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}), and runs here only: change it by editing its file there.`],
+    notes: [`${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
   };
 }
 
@@ -1469,7 +1469,7 @@ export function showRule(id: string, repo: string, databasePath = defaultRerailD
     if (worktree !== undefined) return worktree;
     const bundled = ruleCatalog.documents.get(id);
     if (bundled !== undefined) return byRerailShown(database, ruleCatalog, bundled, repo, id);
-    throw new RuleDraftError(`there is no rule ${id}: it is neither yours, nor in an installed pack, nor in this worktree's ${WORKTREE_RULES_FOLDER}`);
+    throw new RuleDraftError(`there is no rule ${id}: it is neither yours, nor in an installed pack, nor in this repository's ${WORKTREE_RULES_FOLDER}`);
   } finally {
     database.$client.close();
   }
@@ -1652,10 +1652,10 @@ function ruleDraftHelp(): string {
     "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
     "",
     "rules show prints a rule as a draft: one of yours, or a By Rerail rule from an installed pack. A rule written in",
-    ".rerail, yours, a pack's or this worktree's own, is printed as its file.",
+    ".rerail, yours, a pack's or this repository's own, is printed as its file.",
     "rules test checks a draft without storing it: it validates the rule, runs its cases, and for a code rule lists the",
     "places it matches in the repository, in the folders rules add would add it at, and says where rules add would",
-    "refuse the draft. It also takes a rule document on its own (a worktree's .rerail/rules/<name>.json), which has no",
+    "refuse the draft. It also takes a rule document on its own (a repository's .rerail/rules/<name>.json), which has no",
     "cases, and a .rerail rule file: it runs the file's own tests (.test ... .end), then lists the rule's places in the",
     "repository as for a draft, through the .rerail runner. What that run could not check is named for the rule as a",
     "whole, not per file, and a run stopped past its deadline or memory budget lists nothing and is not a pass; nor is",

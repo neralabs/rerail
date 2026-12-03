@@ -509,6 +509,6 @@ describe("rerail rules show of a worktree's own .rerail rule", { timeout: CHILD_
 
     expect(shown.exit).toBe(0);
     expect(shown.stdout).toBe(printRule("worktree-no-print"));
-    expect(shown.stderr).toContain(`worktree-no-print is this worktree's own rule, ${join(repo, ".rerail", "rules", "no-print.rerail")}: edit that file`);
+    expect(shown.stderr).toContain(`worktree-no-print is this repository's own rule, ${join(repo, ".rerail", "rules", "no-print.rerail")}: edit that file`);
   });
 });

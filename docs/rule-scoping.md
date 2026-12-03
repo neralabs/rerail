@@ -99,7 +99,7 @@ A repository is **Not set up** until its first configuration. Starting Rerail th
 
 </details>
 
-A set-up repository runs only what is attached to it, plus each checkout's own rule documents in `.rerail/rules/` ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)). Installed packs' rules run only in repositories that add them; no other rule file in the working tree is read.
+A set-up repository runs only what is attached to it, plus each checkout's own rule documents in `.rerail/rules/` ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Installed packs' rules run only in repositories that add them; no other rule file in the working tree is read.
 
 ### The repository's own lint config
 
@@ -168,7 +168,7 @@ Rules come from three sources; attachments make them present in a folder, and se
 
 - **By Rerail**: rules of the rule packs installed from npm (`$RERAIL_HOME/packs`). The dashboard labels a third party's pack's rules **By** its publisher instead (`By @acme`; [third parties' packs](rule-packs.md#third-parties-packs)).
 - **Custom rules, on this computer**: the library, rules people wrote, stored once per machine.
-- **Custom rules, in the repo**: rule documents in one checkout's `.rerail/rules/`, present in that checkout only ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)).
+- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`; a file runs in the checkout that holds it, and once committed, in every checkout of the branch ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 
 <details>
 <summary>Source details</summary>
@@ -180,7 +180,7 @@ Rules come from three sources; attachments make them present in a folder, and se
 </details>
 
 - A **rule attachment** adds a rule pack, a By Rerail rule or a library rule to a repository, in a folder (`""` is the whole repository).
-- A **rule setting** changes `on`, `mode`, `suppressions` or `config` for one rule or one whole pack in a folder. It belongs to the repository (the default for every checkout) or to one checkout (this worktree only).
+- A **rule setting** changes `on`, `mode`, `suppressions` or `config` for one rule or one whole pack in a folder. It belongs to the repository (the default for every checkout) or to one checkout (that checkout only).
 
 <details>
 <summary>Attachment and setting fields</summary>

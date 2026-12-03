@@ -89,13 +89,13 @@ describe("the packs the welcome names", () => {
   const pack = (name: string, publisher = "rerail") => ({ name, publisher });
 
   it("names the added packs by name, and the repo's own rules apart, since the menu lists them in Custom rules", () => {
-    const sources = welcomeSources([pack("TypeScript"), pack("This worktree", "worktree"), pack("complexity")]);
+    const sources = welcomeSources([pack("TypeScript"), pack("This repository's own rules", "worktree"), pack("complexity")]);
     expect(sources.packs.map(p => p.name)).toEqual(["complexity", "TypeScript"]);
     expect(sources.repoRules).toBe(true);
   });
 
   it("names no pack when the repo's own rules are all there is", () => {
-    expect(welcomeSources([pack("This worktree", "worktree")])).toEqual({ packs: [], repoRules: true });
+    expect(welcomeSources([pack("This repository's own rules", "worktree")])).toEqual({ packs: [], repoRules: true });
     expect(welcomeSources([pack("TypeScript")]).repoRules).toBe(false);
   });
 });

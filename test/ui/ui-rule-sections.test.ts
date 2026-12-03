@@ -108,7 +108,7 @@ describe("Rules sections", () => {
 
 describe("Custom rules", () => {
   /** The checkout's own rules (`.rerail/rules`), as `GET /api/rule-packs?checkout=` lists them: the pack `worktree`. */
-  const ownRules = (...ruleIds: string[]) => pack("worktree", "This worktree", ruleIds.map(id => [id, "Other"]), "worktree");
+  const ownRules = (...ruleIds: string[]) => pack("worktree", "This repository's own rules", ruleIds.map(id => [id, "Other"]), "worktree");
   const custom = () => ruleSections()[0]!.groups[0]!;
 
   it("lists the checkout's own rules beside the ones kept on this computer, in one section and not as a pack", () => {

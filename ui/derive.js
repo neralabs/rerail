@@ -24,13 +24,13 @@ export const CUSTOM_RULES = "Custom rules";
 export const IN_REPO = "In the repo";
 export const ON_COMPUTER = "On this computer";
 /**
- * Who publishes a pack, as the page names it: "By Rerail", "In this worktree", "By @acme · not reviewed", and for one
+ * Who publishes a pack, as the page names it: "By Rerail", "In this repository", "By @acme · not reviewed", and for one
  * installed from a folder or tarball "From a folder · not reviewed" (a third party's: "By @acme · From a folder · not
  * reviewed"). A third party is always marked as one, so a scope that reads like Rerail's (`@rerail`) is never mistaken
  * for it, and a folder never passes for Rerail's published pack whatever its package.json says.
  */
 export const publisherLabel = pack => {
-  if (isWorktreePack(pack)) return "In this worktree";
+  if (isWorktreePack(pack)) return "In this repository";
   if (isRerailPack(pack)) return "By Rerail";
   const by = pack.publisher === "rerail" ? "" : `By ${pack.publisher} · `;
   return pack.installedFrom === undefined ? `${by}not reviewed` : `${by}From a ${pack.installedFrom} · not reviewed`;

@@ -208,8 +208,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
      they will find in the dashboard.
-     Where it lives is "On this computer" unless the person asked for the rule in the repo, or for this worktree,
-     branch or experiment only; repo is the name `rules test` and `rules add` use (the checkout's folder name). These
+     Where it lives is "On this computer" unless the person asked for the rule in the repo, or for this branch or
+     experiment only; repo is the name `rules test` and `rules add` use (the checkout's folder name). These
      are the words the dashboard uses: it lists both in Custom rules, and a rule's details say where it lives. Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not
      under .venv/)", and both sides of a rule across
@@ -235,8 +235,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      part of Rerail's latest release, and runs only while RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1 is set for the daemon, or
      for Pi itself when Pi runs Rerail in process.`
    - **"Change something".** Offer Steer and Log, each with what it means; On this computer (for every checkout of this
-     repo here) or In the repo (a file in this worktree's `.rerail/rules/`: it runs nowhere else, not in the main checkout
-     nor other worktrees, until it is committed, then in every checkout of the branch); the title; and any other row the person names.
+     repo here) or In the repo (a file in the repo's `.rerail/rules/`: it runs here at once, and for everyone in the repo
+     once it is committed); the title; and any other row the person names.
    - **"Show me the rule".** Print the rule file (the draft's JSON for a JSON rule), then ask again.
 7. **Add it, only after the person says yes.** On this computer:
 
@@ -249,11 +249,11 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    link the command printed>.` (the command prints the link when the Rerail daemon is running; without one, say `rerail
    manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it printed one.
 
-   In the repo, write the rule into the worktree's own rules folder instead; there is nothing to add:
-   - Copy the rule file, tests and all, to `<worktree top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
+   In the repo, write the rule into the repository's own rules folder instead; there is nothing to add:
+   - Copy the rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
      --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
      the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
-   - Run `rerail packs list` there. The rule must be listed under "This worktree's own rules". A `left out:` line naming the
+   - Run `rerail packs list` there. The rule must be listed under "This repository's own rules". A `left out:` line naming the
      file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
      here or the repo is not set up; pass it on as written.
    - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` fails, the file is not ignored: say that committing it puts
@@ -281,7 +281,7 @@ around it.
    it fired on, or reproduce it: a probe draft with the rule and the suspect code as cases. If what the person describes does
    not reproduce, show what does fire and ask before changing anything.
 2. **Find out whose rule it is.**
-   - A rule in this worktree's `.rerail/rules/` (`rerail packs list` lists them under "This worktree's own rules", and
+   - A rule in this repository's `.rerail/rules/` (`rerail packs list` lists them under "This repository's own rules", and
      `rules show` says so) is the person's, whatever its id. Copy its file to `<tmp>`, change and test the copy, and after
      the read-back write it over the file; Rerail reads it again at the next edit.
    - Any other `local:` rule, or any rule in `rerail rules export`, is the person's. `rerail rules show <id>` prints it: a rule
@@ -312,7 +312,7 @@ around it.
    for a rule that ships with Rerail, whose copy is new. For such a copy, add a line above the card: `Saved as your copy
    <id>-copy; adding it turns <id> off here.` A JSON rule from before titles has none: add one, as Write
    step 2 says, and show it in the read-back.
-4. **Test, read back and add** as in Write, steps 4 to 7; a worktree rule's file is written over in place. The edit
+4. **Test, read back and add** as in Write, steps 4 to 7; a repository's own rule's file is written over in place. The edit
    changes the person's rule in place and runs at once, in every repository the rule is added to. In the read-back, add
    one line above the card, at most two sentences:
    `Changed: inline type imports (import { type User }) now pass; a mixed import is still caught.`
@@ -330,7 +330,7 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    - "is yours, added to <repo>": saving changes the person's rule where it is. If the line says it is also added to
      other repositories, saving changes it there too: the card's Saved as row names them.
    - "ships with Rerail": saved as the person's copy, added where it is; saving the copy turns the original off there.
-   - "is this worktree's own rule": change the file it names, as Tune does for such a rule.
+   - "is this repository's own rule": change the file it names, as Tune does for such a rule.
    - "already has your copy … Change that one": run `rules show` on the copy's id and start again with that one.
    - "is your copy of <original> for another repository": run `rules show <original>` and start again with that one.
    - "is not added to <repo>": the rule does not run here, so there is no scope to change here.

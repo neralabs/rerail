@@ -284,10 +284,10 @@ export interface FolderPackIdentity {
 /** The checkout's own rules, as a pack. */
 const WORKTREE_IDENTITY: FolderPackIdentity = {
   id: WORKTREE_PACK_ID,
-  name: "This worktree",
+  name: "This repository's own rules",
   publisher: WORKTREE_PUBLISHER,
-  group: "This worktree",
-  covers: `The rules in ${WORKTREE_RULES_FOLDER} of this worktree, which run here only.`,
+  group: "This repository's own rules",
+  covers: `The rules in this repository's ${WORKTREE_RULES_FOLDER}.`,
   reason: `has rules in ${WORKTREE_RULES_FOLDER}`,
   folder: WORKTREE_RULES_FOLDER,
 };

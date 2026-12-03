@@ -187,7 +187,7 @@ describe("the writes the whole-pack switch sends", () => {
   });
 
   it("owns a change to the worktree's own rules by this worktree, and any other pack's by the repository", async () => {
-    data.packs = [{ ...pack("worktree", "This worktree", "repository", ["wt:a"]), publisher: "worktree" }, { ...pack("typescript", "TypeScript", "language"), publisher: "rerail" }];
+    data.packs = [{ ...pack("worktree", "This repository's own rules", "repository", ["wt:a"]), publisher: "worktree" }, { ...pack("typescript", "TypeScript", "language"), publisher: "rerail" }];
     data.checkout = { checkoutPath: "/work/a", folder: "", state: "started" };
     data.rules = toStoredRules([entry("wt:a", "", { source: { kind: "pack", id: "worktree" } }), entry("ts:a", "")]);
     data.attachedPacks = new Map([["worktree", [""]], ["typescript", [""]]]);

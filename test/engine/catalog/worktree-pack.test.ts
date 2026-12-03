@@ -129,7 +129,7 @@ describe("a worktree's own rules", () => {
     const added = worktreeRuleCatalog(installed, root);
     expect(added.packs.get(WORKTREE_PACK_ID)?.rules).toEqual([
       expect.objectContaining({ id: "worktree-needle" }),
-      { id: "worktree-no-print", kind: "code", title: "Use logging, not print.", group: "This worktree", mode: "steer", on: true },
+      { id: "worktree-no-print", kind: "code", title: "Use logging, not print.", group: "This repository's own rules", mode: "steer", on: true },
     ]);
     const local = added.documents.get("worktree-no-print");
     expect(local?.kind).toBe("rerail");
