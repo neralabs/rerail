@@ -13396,7 +13396,35 @@ pub(super) fn spec_line(j: &JoinRule, store: &Store) -> String {
 /// Whether a planned order is checked against the rows made in a release build too (`RERAIL_ORDER_VERIFY=1`): a
 /// corpus run's check of the plans' orders (AD-012). Debug builds always check.
 pub(super) fn order_verify() -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if ORDER_VERIFY_FORCED.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        return true;
+    }
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_ORDER_VERIFY").as_deref() == Ok("1"))
+}
+
+/// Tests that read a walk's order checks (`ORDER_CHECKED`) in any build: while one holds an `OrderVerified`, every
+/// walk checks its rows' order as a debug build does.
+#[cfg(any(test, feature = "test-hooks"))]
+pub static ORDER_VERIFY_FORCED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The order check on (`ORDER_VERIFY_FORCED`) while it is held.
+#[cfg(any(test, feature = "test-hooks"))]
+pub struct OrderVerified(());
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl OrderVerified {
+    pub fn on() -> OrderVerified {
+        ORDER_VERIFY_FORCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        OrderVerified(())
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Drop for OrderVerified {
+    fn drop(&mut self) {
+        ORDER_VERIFY_FORCED.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// A row made out of the order its plan says (`order_verify`): a debug build stops; a release build counts it by
