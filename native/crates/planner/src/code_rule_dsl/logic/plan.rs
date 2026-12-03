@@ -4150,8 +4150,15 @@ impl<'a> Run<'a, '_> {
         let plan = rerail_exec::CompPlan { rules: &[], recursive: &[], orders: &orders, lattice: &[], gates: &[], requests: &[] };
         let mut out = Ok(Native::Declined);
         for x in executors {
-            // An executor that does not prepare it: the next asked (setfix prepares every stratum).
-            let Ok(p) = x.prepare(&plan) else { continue };
+            // An executor that does not prepare it: counted with the rule and what it met (`class unfit`, `class
+            // unbuilt`, the run's executor counts), and the next asked. Setfix prepares every stratum.
+            let p = match x.prepare(&plan) {
+                Ok(p) => p,
+                Err(why) => {
+                    crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>().unfit(&why);
+                    continue;
+                }
+            };
             out = self.run_prepared(p);
             if !matches!(out, Ok(Native::Declined)) {
                 break;
