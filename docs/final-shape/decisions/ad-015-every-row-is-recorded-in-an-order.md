@@ -286,6 +286,13 @@ unplanned path, `Arrives::none`, and `members`.
 - `block_index_tests::a_probe_skips_the_dead_rows_of_the_blocks_index`: a held relation's index on its first column is
   its recorded order.
 - Every walk and class run in a debug build checks each head row against its planned run's order.
+- `block_index_tests::a_readers_key_is_written_by_the_next_chunks_producer_and_read_by_both_strata`: the first chunk's
+  reader builds an order and notes its key; the next chunk's producer writes it, and two readers read it, building none.
+- `arrives::tests::a_binding_given_again_ends_the_order_at_its_atom`: a scan skipping a column ends the head's order
+  at its own; an atom binding nothing does not.
+- `runs::tests::a_hash_led_order_finds_each_keys_rows_by_its_hash`.
+- `posted_tests::indexes_are_orders_shared_by_a_maintained_relation`: a frozen hash-led order holds under 9.5 bytes a
+  row (its hashes 4).
 - `posted_tests::a_planned_runs_rows_are_checked_against_its_claim_as_offered`: a row offered out of its run's claim
   fails as it is offered.
 - `order_at_close_tests::a_lead_that_leaves_ties_does_not_move_a_relation_off_its_readers_order`: a writer led by
@@ -298,10 +305,3 @@ unplanned path, `Arrives::none`, and `members`.
 - `runs::tests::pieces_in_order_are_joined_not_merged`: pieces that come in order compare once a piece and move nothing.
 - `order_at_close_tests::a_made_heads_held_rows_start_their_planned_runs_in_place`: a class making a text over an
   input in five runs writes five planned runs, its rows in order and recorded so.
-- `block_index_tests::a_readers_key_is_written_by_the_next_chunks_producer_and_read_by_both_strata`: the first chunk's
-  reader builds an order and notes its key; the next chunk's producer writes it, and two readers read it, building none.
-- `arrives::tests::a_binding_given_again_ends_the_order_at_its_atom`: a scan skipping a column ends the head's order
-  at its own; an atom binding nothing does not.
-- `runs::tests::a_hash_led_order_finds_each_keys_rows_by_its_hash`.
-- `posted_tests::indexes_are_orders_shared_by_a_maintained_relation`: a frozen hash-led order holds under 9.5 bytes a
-  row (its hashes 4).

@@ -20,23 +20,32 @@ other, so the run could be slower than before it: it was (join rows 57.6 s to 61
   an order the producer writes each wave (led by the key's columns, or by its hash), and value bitmaps. Today's
   shape (in place, else a block hash index) is one of them, so the chosen form never costs more than it
   (`the_chosen_form_costs_no_more_than_todays`).
-- **A read's price is its make and its probes over a chunk**: the make a row (and a distinct value for bitmaps), a
-  probe, and each row found past a probe's first. The prices are measured, not guessed
-  (`block_index_tests::every_forms_make_and_probe_costs`, the profiling profile on a Linux farm host, 1.1 M rows of 4
-  columns shaped as `rf_bind_rr_dk`'s, keys of 1 to 3 columns):
+- **A read's price is its make and its probes over a chunk, by its reader**: the make a row (and a distinct value
+  for bitmaps), a probe, and each row found past a probe's first; the walk's probes (`cands::candidates`) at the
+  walk's prices, a join class's (`class_site::Ordered::spans`) at the class's, each read's share of its probes a
+  class made recorded with it (`JoinRule::classed`). Whole-key tests are priced apart: an order's need a sorted hash
+  made (40 ns a row, 190 a test), a block hash index's are its groups. The prices are the run's, timed in it
+  (`RERAIL_SPIKE_INDEX`: `O125 walk probes`, `O125 class probes`, `O125 order made`, `O125 index path=10`;
+  unprofiled, the all corpus, a Linux farm host pinned to its big cores):
 
-  | form | make, a row | probe of a one-row key | a row found |
-  |---|---|---|---|
-  | in place | 0 | 120 to 140 ns | 10 to 18 ns |
-  | block hash index | 32 ns a column (32, 61, 95) | 165 to 230 ns | 31 ns |
-  | order made ahead | 32 ns (one column), 134 (more) | 120 to 140 ns | 10 to 18 ns |
-  | order written each wave, led by the key | 35 to 60 ns | 170 to 210 ns | 10 to 18 ns |
-  | order written each wave, led by its hash | 66 to 98 ns | 245 to 330 ns | 10 to 18 ns |
-  | value bitmaps | 31 ns a column, 330 a distinct value | 220 to 450 ns | 26 to 44 ns |
+  | form | make, a row | the walk's probe | a class's probe, a key | a row found |
+  |---|---|---|---|---|
+  | in place | 0 | 270 ns | 215 ns | 14 ns (class 15) |
+  | block hash index | 49 ns, and 30 a column past the first | 60 ns | 45 ns | 31 ns (class 15) |
+  | order made ahead | 33 ns (one column), 42 (more) | 270 ns | 215 ns | 14 ns (class 15) |
+  | order written each wave, led by the key | 125 ns | 470 ns | 215 ns | 14 ns |
+  | order written each wave, led by its hash | 210 ns | 1,010 ns | 456 ns | 14 ns |
+  | value bitmaps | 31 ns a column, 330 a distinct value | 80, and 120 a column | 110, 205, 430 by columns | 35 ns |
 
-  Probes in key order and at random are within 10% of each other in every form, so a read is not priced by its
-  probes' order. An order led by the key's columns costs less to write and to probe than one led by its hash in
-  every case measured, so the planner does not choose the hash-led one; it stays an option.
+  The walk's probe in the run: an order a reader made 213 to 273 ns, a block hash index 56 to 66 (its candidates
+  checked after), a kept chain 450 to 486; the 1 M probes first planned to orders cost 296 ns each as orders, 50 as
+  blocks. A class's call holds 2 to 6 keys, so its own cost is most of a key's: an order's 351 to 397 ns a key, a
+  block's groups 41 to 53; the 2.5 M keys first planned to orders cost 214 more as orders and 21 less as groups.
+  The lab (`block_index_tests::every_forms_make_and_probe_costs`, 1.1 M rows, keys at random; `class_site::form_lab`,
+  64 keys a call) priced the walk's order probe at 130 and a block's at 200, and a class's at 92 and 60: a full
+  call over a cold relation, not the run's. The lab's figures stand for the bitmaps and the hash-led order, which no
+  read in the run chooses.
+
 - **The run's reads are a filed record** (`serving::Reads`, decision 0742): each keyed read of a derived input, by
   relation and key set, its probes, the rows found, the rows it held, a chunk at a time (`access::observe`). A chunk
   plans by the chunks filed when it began, averaged a chunk.
@@ -60,16 +69,123 @@ reorders its first order for a later reader.
 
 ## Tests
 
-- `logic_core::access::tests`: a reader of the order its rows lie in reads in place; a reader probing fewer keys
-  than its rows has the producer write an order by its key, never a hash-led one; one probing more has an order made
-  for it, as has a one-column key; a relation no producer writes is read by a block hash index, or by bitmaps where
-  its key's columns have few values and it is probed rarely; the chosen form costs no more than today's, over a grid
-  of reads.
+- `logic_core::access::tests`: a reader of the order its rows lie in reads in place while its probes are few, and a
+  block hash index past them; an order made ahead costs less than one a producer writes, led by the key or its hash;
+  the walk's read probing few of its rows has an order made, one probing many a block hash index; a class's read
+  probing more keys than its rows, or testing as many, is a block hash index's; a relation no producer writes is read
+  by an order, or by bitmaps where its key's columns have few values and it is probed rarely; the chosen form costs
+  no more than today's, over a grid of reads, the walk's and a class's.
 - `block_index_tests::a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer`: the first chunk's
   read is today's shape; the next chunk's producer writes the order the recorded read chose, read by two strata,
-  every key's rows found; a read probing ten times its rows gets an order made ahead, and the producer writes none.
+  every key's rows found; a read probing 1% of its rows gets an order made ahead, one probing ten times its rows a
+  block hash index, and the producer writes none.
+- `runs::tests::an_orders_groups_by_its_prints_are_its_groups_by_its_rows`: an order's groups found by its prints
+  are its groups by its rows, and a walk of them stops where its caller says (`at_most_one`, at the first key of two
+  live rows).
+- `class_site::form_lab::a_classs_probe_by_value_bitmaps_finds_what_a_groups_finds`.
 - `bitmaps::tests::a_columns_bitmaps_find_each_values_rows_and_two_intersect`.
 
 ## Measured on the all corpus
+
+Against today's shape (`RERAIL_FORMS=today`), the same tree, unprofiled, pinned to a Linux farm host's big cores
+(user CPU, a run; instructions and cycles by the host's counters):
+
+| prices | today | planned |
+|---|---|---|
+| the lab's, one reader | 111.1 to 111.4 s | 112.3 to 114.2 s (1.62 to 1.64 T instructions against 1.60) |
+| a class's from the lab | 111.6 to 112.1 s | 113.0 to 115.2 s |
+| a class's from the run | 111.2 to 111.7 s | 111.8 to 112.2 s |
+| the walk's and a class's from the run, four pairs | 111.6 to 113.7 s (mean 112.31) | 112.1 to 112.8 s (mean 112.31); instructions +0.14% |
+
+Findings identical in every run. What each step found, by deterministic accounts of the run (`RERAIL_SPIKE_INDEX`):
+
+- **The planner first moved reads to orders the run probes dearly.** Splitting the reads planned as orders by
+  reader (`RERAIL_FORMS=class-orders`, `walk-orders`): the class's cost about 2 G cycles more than today, the walk's
+  about even; with the lab's prices for both readers, the walk's too.
+- **Builds are priced right.** Today's opens make block hash indexes over 30.75 M rows in 1.86 s and orders over
+  9.2 M in 0.24 s; the first planned run's, blocks over 9.6 M rows in 0.55 s and orders over 31.4 M in 1.37 s: 0.18 s
+  saved. An order's make in the run is 44 ns a row (39 where the rows lie in runs of its order, 50 where they lie in
+  none).
+- **`at_most_one`'s walk of an order's groups** read every group's rows at each chunk's open (0.19 s today, 0.44 s
+  planned): it now stops at the first key of two live rows and compares prints first (0.19 s and 0.20 s).
+- At the run's prices: builds 2.00 s against today's 2.10, 0.6 M more class keys and 0.2 M more walk probes by an
+  order, about +0.1 s in all, within the runs' spread.
+
+## P4: freeze builds the planned forms (in progress)
+
+- **Freeze builds them.** At its producer's close (`setfix::close`), and at the load of a relation the SQL derived
+  (`input_of`, which now names it so its reads are recorded), each read the earlier chunks recorded is opened as its
+  reader's open would and kept, and an order's runs made (`serving::build_at_freeze`, in parallel). The readers' opens
+  find them made. A first attempt built them as the reader level's items (`ahead_items`); 10,846 of those reads found
+  their relation not yet frozen when the level made its items, so freeze is where they are built.
+- **A membership step's read is recorded too** (`access::observe`): its open opened the read's index like any step,
+  and 363 opens (2.2 M rows) built a block hash index each chunk for a key never recorded.
+- **An unplanned read builds nothing at its open.** With no record, its block hash index is made at its first probe
+  (`Csr::block_of`, path 10 `lazy`), in its rows' block or, where that block has no room, in a home of its own
+  (`InRel::home_index`, as a view's).
+- **Every open that builds is counted and named** (`access::built_at_open`: the profile's count, `O125 built at open`
+  under `RERAIL_SPIKE_INDEX`), as is each form built ahead and its first read (`access::forms_ahead`).
+- Test: `block_index_tests::a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open`.
+
+- **Only reads made in every chunk that froze their relation are built at freeze** (`serving::Frozen`, the chunks
+  that froze each relation, filed as the reads are). A read some chunks made keeps its planned form, made at its first
+  probe where a chunk reads it: built at freeze, 844 forms of 3.5 M rows were built and never read; now 45 of 0.2 M.
+  The count is a record of its own, a `u32` a relation: every stratum's close writes it, and a stratum's records are
+  copies of those its layers wrote (`filed::Snapshot::with`). Kept in `Reads`, keyed by name, its copies cost 11 G
+  cycles in the allocator, 4.6 s of CPU.
+- **The probe prices are the run's whole probe** (access.rs, `ORDER_PROBE_NS` 475, `IN_PLACE_PROBE_NS` 690,
+  `BLOCK_PROBE_NS` 85, `CLASS_ORDER_PROBE_NS` 508, `CLASS_BLOCK_PROBE_NS` 60). The earlier prices took an order's
+  search alone (212 ns): the planner moved 1.2 M class keys and 0.45 M walk probes from blocks to orders that cost
+  about 510 ns each in the run, 2.2 G cycles more in order searches and prints than the blocks they replaced saved.
+
+On the all corpus, findings identical to today's: forms built at freeze 1,986, read 1,939. User CPU, pinned, three
+runs each: on one Linux farm host today 119.46 to 121.02 s, planned 118.18 to 119.28; on another, profiled, planned
++2.0 G cycles of 441 G (+0.45%): the order work the planner still chooses (`first_print`, `Run::of`, its searches,
+about +1 G) against the block hash indexes it no longer builds (-1.5 G). Before the two fixes above planned was 1.2 s
+slower.
+
+- **What a reader still makes, by reason** (`serving::why_unbuilt`, in each `O125 built at open` line and the
+  profile's count). On the all corpus: read in some of the chunks that froze the relation, so the plan makes it at its
+  first probe: 586 block hash indexes (4.2 M rows), 975 orders, 56 value bitmaps (0.24 M rows, at their open); no
+  record, the chunk having begun before any chunk that read it was filed (about 16 of 65 chunks begin at once): 1,364
+  block hash indexes (7.1 M rows) and 255 orders.
+- **A read with no record takes today's shape, made at its first probe.** The design's first chunk "plans from
+  estimates, as the join search does now"; the search prices every probe of a derived relation alike (`lookup_cost`
+  1), and the executed plan carries no estimate a step's read could be priced by. So a read with no record has no
+  price to choose by, and takes the form the search's own assumption describes: today's, which costs what today's
+  run pays. P5, the search pricing each probe by its form, gives these reads their estimates.
+
+## Integration with the sync-integration-hub-tape branch
+
+A trial merge of that branch (9ea18a8cde) into this one (53ff93c8cc) builds, and setfix's 243 tests pass (this
+branch's 194 and that one's); the merge audit's findings are all resolved below. Each contested resolution and the
+invariant it keeps:
+
+- `InRel`, `Rel`: both sides' fields (that branch's `syms`, this one's `bitmaps` and `later`).
+- `class_site::Form`: that branch's `Hashed(Hashing)`, `HashedRows`, `Read` and `Places`, and this one's `Bits`
+  (`form_name` names it). `Ordered`'s probe is that branch's (`spans` = `found`, then `pass_repeats`); the class
+  probe spike (`spike_probe`) times the whole of it and names every form. The form's choice: that branch's `Hashed`
+  first, then `Bits` where the planner made the read value bitmaps, then that branch's `HashedRows` and `ByValue`.
+- `context::filed`: that branch's records are layers (aaaafd46a0). This branch's readers must not see their own
+  chunk's writes (a chunk's plan is the chunks' before it), so the merge adds `filed::read_parts` (the layers it began
+  from, and its own writes apart); `serving::recorded` and `written` absorb the layers in order (`filed_reads`), and
+  `unread` reads its own writes alone.
+- The ranged probe's `index_then` edit: one, where this branch moved it (before the key is measured), with that
+  branch's `Step::Scalar` arm.
+- `arrives`: both (this branch's binding given again ends the order; that branch's `docof` fixes the lead's
+  document). `Rel::index_rest`: this branch's (profiled order writes, `RERAIL_HASH_ORDERS`), that branch's span name.
+- Decision numbers used twice (0724, 0736, 0741, 0742, 0747) are each side's own, from before the merge base.
+
+**Merged** (the merge after c47eb305f2): the trial's resolutions, with this branch's later commits applied over them
+(a three-way merge of 53ff93c8cc, c47eb305f2 and the trial). That branch's records are layers, so the planner's
+readers sum a read over the layers where it lies (`serving::layered_read`, `layered_reads_of`) and copy none: the
+trial's `filed_reads` absorbed every layer into a copy of `Reads` at each read's open. setfix's 244 tests pass. All
+corpus, pinned, three runs each, findings identical to this branch's before the merge in both arms: user CPU today
+85.88 to 86.39 s (117 to 121 before the merge), planned 92.08 to 92.46: the planned arm is 6 s slower than today's.
+
+After the merge, the prices must be measured again with the labs and the run's spikes: that branch's class probe
+(Group asked a chunk's hashes at once, `HashedRows`, repeats passed over) changes what a class's read costs by form.
+That branch's first-order planning (`plan_orders`, priced in rows · log2 rows) and this record's prices (ns) meet at
+P4's first-order choice, which is to be priced in this record's units.
 
 Pending: P6, against f72c9f8328 (before AD-015's producer rule).
