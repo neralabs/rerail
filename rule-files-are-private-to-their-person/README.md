@@ -1,6 +1,6 @@
 # Commands keep the Rerail home and its rule files private
 
-For [pull request #1359](https://github.com/neralabs/rerail/pull/1359), head 2ab37b1fb5. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1359](https://github.com/neralabs/rerail/pull/1359), head 04283616bc. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1359](https://github.com/neralabs/rerail/pull/1359), head 2ab
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 445 lines in 14 files: 167 ship, 278 are tests and text | Careful. A code owner approves: `src/engine/storage/` is high-risk. | Nothing. No CI run at this head yet: not pushed. | 3 |
+| 482 lines in 14 files: 180 ship, 302 are tests and text | Careful. A code owner approves: `src/engine/storage/` is high-risk. | Nothing. No CI run at this head yet: not pushed. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -35,7 +35,7 @@ Found on 1 December 2026 through the built CLI and a real daemon on Linux x64, u
 1. **Read first**, 4 min: `database.ts`: `openRerailDatabase`, `checkBeforeWriting`. Can a writable open change the mode of a file it then refuses?
 2. 3 min: `private-files.ts`, `created-rerail-rule.ts` and `rerail-home.ts`.
 
-**Then skim**, 4 min: Seventeen cases: writable opens on a home made with `mkdir` and on a `--database` folder, five commands on such a home, rule files' modes, Windows' access list.
+**Then skim**, 4 min: Nineteen cases: writable opens on a home made with `mkdir` and on a `--database` folder, five commands on such a home, rule files' modes, Windows' access list.
 
 ## 4. Risk against verification
 
@@ -88,13 +88,13 @@ One change on a high-risk path. Start at `openRerailDatabase`, which every comma
 
 <details><summary><b>7. How it fits</b></summary>
 
-It stands alone on `main` 70d59354f9, which it holds. #1298 and #1362 met a Git merge conflict in a test file: both sides' cases stay. #1295, #1385, #1323, #1275, #1335, #1337 and #1366 changed its files on other lines; #1327, open, shares `database.ts` and merges there with no conflict.
+It stands alone on `main` 351f610ac8, which it holds. #1298 and #1362 met a Git merge conflict in a test file: both sides' cases stay. #1295, #1385, #1323, #1275, #1335, #1337 and #1366 changed its files on other lines; #1327, open, shares `database.ts` and merges there with no conflict.
 
 **Work on the same files.** #1362 adds two cases where this change adds one, at the end of `describe("rerail scrub")`: the merge keeps all three. #1385 adds a mock and a `describe` there. Their cases read no mode. #1298 removed approval cases beside this change's mode cases in two test files: the merge keeps the mode cases. #1295, #1323, #1275, #1335, #1337 and #1366 changed its files on other lines. Open: #1327 adds a function to `database.ts` that this change does not edit; a trial merge at this head merges that file cleanly.
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 3 not verified, 4 limits that stay</summary>
+<details><summary><b>8. What is not covered</b>: 3 not verified, 5 limits that stay</summary>
 
 1. **macOS** never ran; the modes and `makeRerailHome` are the same code as on Linux.
 2. **Linux x64 30 rounds on GitHub's runner** not run yet; they ran 30 of 30 on a lab machine at this head.
@@ -103,6 +103,7 @@ It stands alone on `main` 70d59354f9, which it holds. #1298 and #1362 met a Git 
 **Limits that stay**
 
 - A folder already 0700 is not listed, since nobody else can enter it: a rule folder an older Rerail writes later inside a `created-rules/` already 0700 keeps its mode, out of others' reach.
+- No case reaches a folder swapped for a file as the walk below `created-rules/` reads it: the walk takes it as a folder with nothing in it, as it takes one its owner may not list.
 - A read-only open of a file in this build's shape changes no mode: a command that only reads the database leaves the home as it finds it until a command writes it or a daemon starts.
 - On Windows an existing home gets its access list at the next daemon launch, as at `main`. The database's folder a writable open makes outside the profile gets it at once; a missing folder above it inherits its parent's.
 - A folder named with `--database` that Rerail makes other than through the open, as `rerail start --cursor-cloud` writes its marker there first, is found by the open later and keeps its mode, as at `main`.
@@ -117,6 +118,6 @@ We ask no ruling.
 
 The description on GitHub is the record: "How you tested it" holds the runs over `main`'s source and at the head, and the issue's runs.
 
-**Sources.** The branch at 4ce1786c4a, on `main` eee5f43630, and its diff, read on 2 December 2026; runs on Linux x64 and Windows 11 machines at that head, at 6364532991 and at c43b941efc, the branch before its merge of `main` 496f702a12.
+**Sources.** The branch at 04283616bc, on `main` 351f610ac8, and its diff, read on 3 December 2026; runs on Linux x64 and Windows 11 machines at that head, at 4ce1786c4a, at 6364532991 and at c43b941efc, the branch before its merge of `main` 496f702a12.
 
 </details>
