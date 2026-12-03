@@ -2184,7 +2184,9 @@ fn run_observed_within(
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
     // The keys its phases declare are bound first (decision 0705): the stage then probes no export read as a setting.
-    let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(phases::reader_keys(&v, options));
+    let reader_keys = phases::reader_keys(&v, options);
+    let reader_keys_digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(format!("{reader_keys:?}").as_bytes()).into();
+    let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(reader_keys);
     // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), read from the run's files
     // (`declaration_files`), and the program combined again with them, before it is cut into its stages: a stage reads
     // them (workload.rerail's `gives`, below the staged `gives_at`). Combined again after the cut, the run read the
@@ -2201,7 +2203,7 @@ fn run_observed_within(
         declared = d;
     }
     // A stage's layers and the relations they share with the program (`cut_stages`).
-    let (_stages, _shared) = cut_stages(&mut v, options)?;
+    let (_stages, _shared) = cut_stages(&mut v, options, &texts, &reader_keys_digest)?;
     shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
@@ -13803,19 +13805,16 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
 /// reverse: a binding of the run's context drops after those bound inside it (decision 0442).
 struct Layers(Vec<phases::Staged>);
 
-/// `v`'s stage layers (decision 0729 rule 4), `v` left as the program they leave: a staged relation over a per-file
+/// `v`'s stage layers (decision 0729 rule 4, `phases::cut`: kept in the store under the combined program's texts
+/// `texts` and the reader keys' digest `keys`), `v` left as the program they leave: a staged relation over a per-file
 /// relation that reads another staged one is the next stage's, cut from the program the first left, which reads the
 /// first's exports as inputs. With the per-file relations a stage and the program it left both derive and read,
 /// derived in the stage's run alone (decision 0734): the stage's run holds them in its entries, and the chunks of each
 /// run reading its exports (the program, a later layer's stage) read them there. Every layer's: an earlier layer's, the
 /// program derived again (the data layer's `mf_def`, `pt_nameref`, `mf_up`, made in the first stage and again in the
 /// program).
-fn cut_stages(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, options: &serde_json::Value) -> Result<(Layers, Option<crate::code_rule_dsl::logic::profile::Bound>)> {
-    let mut stages = Layers(Vec::new());
-    while let Some((left, held)) = phases::stage(v, options, !stages.0.is_empty())? {
-        *v = left;
-        stages.0.push(held);
-    }
+fn cut_stages(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, options: &serde_json::Value, texts: &[u8; 32], keys: &[u8; 32]) -> Result<(Layers, Option<crate::code_rule_dsl::logic::profile::Bound>)> {
+    let stages = Layers(phases::cut(v, options, texts, keys)?);
     let shared = crate::code_rule_dsl::logic::profile::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off").then(|| {
         let all: Vec<Arc<calls::Shared>> = stages.0.iter().filter(|st| !st.shared.is_empty() && !st.exports.is_empty())
             .map(|st| Arc::new(calls::Shared { stage: st.name.clone(), rels: st.shared.clone(), inner: calls::SharedInners::of(&st.name) })).collect();

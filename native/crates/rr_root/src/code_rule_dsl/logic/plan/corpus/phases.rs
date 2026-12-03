@@ -1575,12 +1575,134 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         }
         st => st,
     };
+    Ok(Some((left, bind_staged(name, stage, exports, probes, whole, shared))))
+}
+
+/// The stage `name` held for the run under way, after those it holds (`Stages`): its program (none where it stages
+/// nothing), the exports the program reads, its probes and its exports read whole, and the relations it shares.
+fn bind_staged(name: String, program: Option<std::sync::Arc<Version>>, exports: Vec<String>, probes: Vec<(String, String, Vec<usize>)>, whole: BTreeSet<String>, shared: BTreeSet<String>) -> Staged {
     let mut held: Vec<HeldStage> = crate::code_rule_dsl::logic::profile::with_bound(|s: &Stages| {
         s.0.iter().map(|h| HeldStage { name: h.name.clone(), program: h.program.clone(), probes: h.probes.clone(), whole: h.whole.clone() }).collect()
     });
-    held.push(HeldStage { name: name.clone(), program: stage, probes: probes.clone(), whole: whole.clone() });
+    held.push(HeldStage { name: name.clone(), program, probes: probes.clone(), whole: whole.clone() });
     let bound = crate::code_rule_dsl::logic::profile::bind(Stages(std::sync::Arc::new(held)));
-    Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole, shared })))
+    Staged { _bound: bound, name, exports, probes, whole, shared }
+}
+
+/// The relation of a stage cut's layers, in a cut's entry (`cut`): its place, its name, whether it holds a program
+/// ("1"), and its exports, its exports read whole and the relations it shares, each a line apiece.
+const CUT_LAYER: &str = "rr_stage_cut_layer";
+
+/// The relation of a stage cut's probes (`Staged::probes`): the layer's place, the probe, the export it reads, and
+/// the export's columns it holds, by commas.
+const CUT_PROBE: &str = "rr_stage_cut_probe";
+
+/// The switches that change what a cut makes of one program, besides those that change combining it
+/// (`corpus::COMBINING`, in its key): `stage`'s, and the split's (`file_local::push_equal_columns`).
+const CUT_SWITCHES: [&str; 2] = ["RERAIL_STAGE", "RERAIL_PUSH_EQUAL_COLUMNS"];
+
+/// `v`'s stage layers (decision 0729 rule 4), each `stage` of the program the last left, `v` left as the program they
+/// leave. A function of the program combined of texts `texts` (`base::combine_version`'s key), of the phases' reader
+/// keys bound for it (`reader_keys`, digest `keys`) and of the switches `CUT_SWITCHES`: kept in the store under them,
+/// beside the combined program (`combined`), and read back on the next run. Cut again, the program's split was made
+/// twice a run, for the stage and for the program it leaves (0.3 s of the main thread on a 317-file pack's edit).
+/// Kept only for a run's own program, outside a phase and under no other stage.
+pub fn cut(v: &mut std::sync::Arc<Version>, options: &serde_json::Value, texts: &[u8; 32], keys: &[u8; 32]) -> Result<Vec<Staged>> {
+    use super::combined;
+    use sha2::Digest as _;
+    let store = (super::keeps_store() && !in_phase() && !super::phase0::active() && options.get(super::constants::OWN).is_none())
+        .then(reading_store)
+        .flatten()
+        .filter(|_| crate::code_rule_dsl::logic::profile::with_bound(|s: &Stages| s.0.is_empty()));
+    let key: [u8; 32] = {
+        let mut hash = sha2::Sha256::new();
+        hash.update(b"rerail/stage-cut/v1\0");
+        hash.update(texts);
+        hash.update(keys);
+        for switch in CUT_SWITCHES {
+            hash.update(format!("\0{switch}={}", std::env::var(switch).unwrap_or_default()).as_bytes());
+        }
+        hash.finalize().into()
+    };
+    let layer_key = |i: usize| -> [u8; 32] { sha2::Sha256::new().chain_update(b"rerail/stage-cut/v1/layer\0").chain_update(key).chain_update((i as u64).to_le_bytes()).finalize().into() };
+    if let Some(store) = &store
+        && let Some((left, layers)) = cut_kept(store, &key, &layer_key)
+    {
+        crate::code_rule_dsl::logic::profile::decision("the program's stages (decision 0729 rule 4)", || format!("{} layers, read from the store", layers.len()));
+        let mut staged = Vec::with_capacity(layers.len());
+        for (i, (name, program, exports, probes, whole, shared)) in layers.into_iter().enumerate() {
+            combined::read_before_the_run(layer_key(i));
+            staged.push(bind_staged(name, program, exports, probes, whole, shared));
+        }
+        combined::read_before_the_run(key);
+        *v = left;
+        return Ok(staged);
+    }
+    let mut staged: Vec<Staged> = Vec::new();
+    while let Some((left, held)) = stage(v, options, !staged.is_empty())? {
+        *v = left;
+        staged.push(held);
+    }
+    if let Some(store) = &store {
+        let programs: Vec<Option<std::sync::Arc<Version>>> = crate::code_rule_dsl::logic::profile::with_bound(|s: &Stages| s.0.iter().map(|h| h.program.clone()).collect());
+        let lines = |set: &mut dyn Iterator<Item = &String>| set.map(String::as_str).collect::<Vec<_>>().join("\n");
+        let mut layer_rows = Vec::new();
+        let mut probe_rows = Vec::new();
+        for (i, (st, program)) in staged.iter().zip(&programs).enumerate() {
+            layer_rows.push(vec![i.to_string(), st.name.clone(), if program.is_some() { "1" } else { "0" }.to_owned(), lines(&mut st.exports.iter()), lines(&mut st.whole.iter()), lines(&mut st.shared.iter())]);
+            for (probe, export, cols) in &st.probes {
+                probe_rows.push(vec![i.to_string(), probe.clone(), export.clone(), cols.iter().map(usize::to_string).collect::<Vec<_>>().join(",")]);
+            }
+            if let Some(program) = program {
+                combined::record_version_rows(store, "a stage of the program", &layer_key(i), program, Vec::new());
+                combined::read_before_the_run(layer_key(i));
+            }
+        }
+        combined::record_version_rows(store, "the program its stages leave", &key, v, vec![(CUT_LAYER, layer_rows), (CUT_PROBE, probe_rows)]);
+        combined::read_before_the_run(key);
+    }
+    Ok(staged)
+}
+
+/// A stage layer as `cut` keeps it: its name, its program, its exports, its probes, its exports read whole and the
+/// relations it shares.
+type CutLayer = (String, Option<std::sync::Arc<Version>>, Vec<String>, Vec<(String, String, Vec<usize>)>, BTreeSet<String>, BTreeSet<String>);
+
+/// The cut kept under `key` (`cut`): the program it leaves and its layers, in order; `None` where the store keeps it
+/// not whole.
+fn cut_kept(store: &crate::content_store::ContentStore, key: &[u8; 32], layer_key: &dyn Fn(usize) -> [u8; 32]) -> Option<(std::sync::Arc<Version>, Vec<CutLayer>)> {
+    use super::combined;
+    let _held = store.hold_collection().ok()?;
+    let _reading = crate::code_rule_dsl::logic::profile::span(|| "the program's stages, from the store".into());
+    store.settle(&combined::queued(key));
+    let left = combined::lookup_version(store, key).ok().flatten()?;
+    let lines = |text: &str| -> Vec<String> { if text.is_empty() { Vec::new() } else { text.split('\n').map(str::to_owned).collect() } };
+    let mut probes: BTreeMap<usize, Vec<(String, String, Vec<usize>)>> = BTreeMap::new();
+    for row in combined::entry_rows(store, key, CUT_PROBE)? {
+        let [i, probe, export, cols] = <[String; 4]>::try_from(row).ok()?;
+        let cols = if cols.is_empty() { Vec::new() } else { cols.split(',').map(|c| c.parse::<usize>().ok()).collect::<Option<Vec<_>>>()? };
+        probes.entry(i.parse().ok()?).or_default().push((probe, export, cols));
+    }
+    let mut rows: Vec<(usize, CutLayer)> = Vec::new();
+    for row in combined::entry_rows(store, key, CUT_LAYER)? {
+        let [i, name, held, exports, whole, shared] = <[String; 6]>::try_from(row).ok()?;
+        let i: usize = i.parse().ok()?;
+        let program = match held.as_str() {
+            "1" => {
+                store.settle(&combined::queued(&layer_key(i)));
+                Some(combined::lookup_version(store, &layer_key(i)).ok().flatten()?)
+            }
+            _ => None,
+        };
+        let layer = (name, program, lines(&exports), probes.remove(&i).unwrap_or_default(), lines(&whole).into_iter().collect(), lines(&shared).into_iter().collect());
+        rows.push((i, layer));
+    }
+    rows.sort_by_key(|(i, _)| *i);
+    // Every layer, in order: a row lost leaves the cut not whole.
+    if rows.iter().enumerate().any(|(k, (i, _))| k != *i) {
+        return None;
+    }
+    Some((left, rows.into_iter().map(|(_, l)| l).collect()))
 }
 
 /// The prefix of an existence read's relation (`existence_reads`; one definition, `front::ANY_READ`).
