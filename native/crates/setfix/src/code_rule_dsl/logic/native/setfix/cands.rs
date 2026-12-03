@@ -153,6 +153,10 @@ pub(super) fn exact_cols(j: &JoinRule, src: &Src, membership: bool) -> u64 {
     if ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
         return 1 << ix.cols[0];
     }
+    // The bitmap form's candidates hold each bitmapped column's value.
+    if !ix.value_bits.is_empty() {
+        return ix.value_bits.iter().fold(0, |m, &(at, _)| m | 1 << ix.cols[at]);
+    }
     if let Some(index) = ix.runs(rel) {
         return index.key_cols()[..index.served(|c| ix.cols.contains(c))].iter().fold(0, |m, &c| m | 1 << c);
     }
@@ -325,6 +329,14 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                 && let Some(ids) = ix.by_value(rel, key[0], &mut hints[0])
             {
                 (Rows::In(rel), Cands::Slice(ids))
+            }
+            // The bitmap form: the rows holding each bitmapped column's value, the other key columns checked by the step.
+            else if !ix.value_bits.is_empty() {
+                let mut keyed = [(&*ix.value_bits[0].1, 0i64); MAX_KEY];
+                for (j, (at, b)) in ix.value_bits.iter().enumerate() {
+                    keyed[j] = (&**b, key[*at]);
+                }
+                (Rows::In(rel), Cands::Bits(bitmaps::holding(&keyed[..ix.value_bits.len()])))
             }
             else if let Some(index) = ix.runs(rel) {
                 // An order answering the key's columns, or leading with some of them (`chain_lead`: every key
