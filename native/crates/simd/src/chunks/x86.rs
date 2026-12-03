@@ -84,6 +84,31 @@ mod w8 {
     pub fn zeros(a: __m128i) -> u32 {
         unsafe { _mm_movemask_epi8(_mm_cmpeq_epi8(a, zero())) as u32 }
     }
+    /// `a` shifted by `b` (modulo 8) where every lane of `b` is one amount (x86 has no shift of each byte by its own):
+    /// the 16-bit shift and the bits that crossed from the next byte masked off; an arithmetic shift is the logical
+    /// one with the sign bit's place subtracted back (`(u ^ m) - m`). None where the amounts differ.
+    #[inline(always)]
+    pub fn shift(a: __m128i, b: __m128i, left: bool, signed: bool) -> Option<__m128i> {
+        unsafe {
+            let b = _mm_and_si128(b, _mm_set1_epi8(7));
+            let k = (_mm_cvtsi128_si32(b) & 7) as u32;
+            if _mm_movemask_epi8(_mm_cmpeq_epi8(b, _mm_set1_epi8(k as i8))) != 0xffff {
+                return None;
+            }
+            let c = _mm_cvtsi32_si128(k as i32);
+            Some(if left {
+                _mm_and_si128(_mm_sll_epi16(a, c), _mm_set1_epi8((0xffu8 << k) as i8))
+            } else {
+                let u = _mm_and_si128(_mm_srl_epi16(a, c), _mm_set1_epi8((0xffu8 >> k) as i8));
+                if signed {
+                    let m = _mm_set1_epi8((0x80u8 >> k) as i8);
+                    _mm_sub_epi8(_mm_xor_si128(u, m), m)
+                } else {
+                    u
+                }
+            })
+        }
+    }
 }
 
 // ---- 32-bit lanes. ----
@@ -289,10 +314,28 @@ mod y {
                 _mm256_or_si256(_mm256_and_si256(even, _mm256_set1_epi16(0xff)), _mm256_slli_epi16::<8>(odd))
             }
         }
-        /// No shift of 8-bit lanes by each lane's amount: none.
+        /// `a` shifted by `b` (modulo 8) where every lane of `b` is one amount, as the chunk's (`super::super::w8`).
         #[inline(always)]
-        pub fn shift(_: __m256i, _: __m256i, _: bool, _: bool) -> Option<__m256i> {
-            None
+        pub fn shift(a: __m256i, b: __m256i, left: bool, signed: bool) -> Option<__m256i> {
+            unsafe {
+                let b = _mm256_and_si256(b, _mm256_set1_epi8(7));
+                let k = (_mm256_cvtsi256_si32(b) & 7) as u32;
+                if _mm256_movemask_epi8(_mm256_cmpeq_epi8(b, _mm256_set1_epi8(k as i8))) != -1 {
+                    return None;
+                }
+                let c = _mm_cvtsi32_si128(k as i32);
+                Some(if left {
+                    _mm256_and_si256(_mm256_sll_epi16(a, c), _mm256_set1_epi8((0xffu8 << k) as i8))
+                } else {
+                    let u = _mm256_and_si256(_mm256_srl_epi16(a, c), _mm256_set1_epi8((0xffu8 >> k) as i8));
+                    if signed {
+                        let m = _mm256_set1_epi8((0x80u8 >> k) as i8);
+                        _mm256_sub_epi8(_mm256_xor_si256(u, m), m)
+                    } else {
+                        u
+                    }
+                })
+            }
         }
         #[inline(always)]
         pub fn eq(a: __m256i, b: __m256i) -> __m256i {
@@ -434,7 +477,6 @@ mod y {
 
 /// A lane type's chunk: its width's module `$w`, `$l` lanes.
 macro_rules! x86 {
-    (@shift w8, $a:expr, $b:expr, $left:expr, $signed:expr) => { None::<__m128i> };
     (@shift $w:ident, $a:expr, $b:expr, $left:expr, $signed:expr) => { $w::shift($a, $b, $left, $signed) };
     (@lt w64, $a:expr, $b:expr, $signed:expr) => { w64::lt($a, $b, $signed) };
     (@lt $w:ident, $a:expr, $b:expr, $signed:expr) => { Some($w::lt($a, $b, $signed)) };

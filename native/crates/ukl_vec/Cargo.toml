@@ -10,6 +10,8 @@ description = "UKL on the CPU as vector code between sync points (decision 0567)
 test-hooks = ["rerail-ukl/test-hooks", "rerail-c-lean/test-hooks", "rerail-tape-format/test-hooks"]
 
 [dependencies]
+# `std::simd`'s interface on stable: the vector runner's lane masks (`run::tomask`).
+rerail-simd = { path = "../simd" }
 # The kernel's source: UKL preprocessed as OpenCL C (its shim and library, carried).
 rerail-ukl = { path = "../ukl" }
 # Its C tape (tree-sitter-c's).

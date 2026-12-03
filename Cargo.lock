@@ -4660,6 +4660,7 @@ dependencies = [
  "rerail-compiler",
  "rerail-context",
  "rerail-error",
+ "rerail-simd",
  "rerail-tape-format",
  "rustc-hash",
 ]
@@ -7039,6 +7040,7 @@ name = "rerail-reads"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "rerail-simd",
 ]
 
 [[package]]
@@ -10142,6 +10144,7 @@ dependencies = [
  "cranelift-native",
  "rerail-c-lean",
  "rerail-clif",
+ "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl",
  "rerail-ukl-rust",
