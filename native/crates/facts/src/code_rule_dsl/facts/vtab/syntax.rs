@@ -1868,7 +1868,11 @@ impl Dialect {
         kind_code(f.kind(id))
     }
     fn class(&self, f: FactsIn<'_>, id: u32) -> Class {
-        self.classes.get(usize::from(self.code(f, id))).copied().unwrap_or(Class::Other)
+        self.code_class(self.code(f, id))
+    }
+    /// Kind code `code`'s class.
+    fn code_class(&self, code: u16) -> Class {
+        self.classes.get(usize::from(code)).copied().unwrap_or(Class::Other)
     }
     pub fn name(&self, f: FactsIn<'_>, id: u32) -> &'static str {
         self.code_name(self.code(f, id))
@@ -2228,7 +2232,10 @@ impl Projected {
             // subtree's end read: a node above it on the path is closed.
             let mut open: Vec<(u32, bool, u16, u16)> = Vec::new();
             for (id, above) in ranges.iter().flat_map(|&(a, b)| f.with_parents(a, b)) {
-                if !f.named(id) {
+                // The node's tape code, decoded once: its flags, kind and field are its code's (`code_flags`,
+                // `code_entry`), not each read off the tape again.
+                let tape_code = f.code(id);
+                if f.code_flags(tape_code) & 1 == 0 {
                     // A token (`Facts::tokens`) of an included node: its span is made on first read (`Projected::span`).
                     // Any anonymous child of one, zero-width too, is one of `op`'s rows.
                     if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
@@ -2239,7 +2246,9 @@ impl Projected {
                     }
                     continue;
                 }
-                if dialect.is_none_or(|dialect| shape == Shape::T && dialect.class(f, id) == Class::Comment) {
+                let (atom, field) = f.code_entry(tape_code);
+                let kind = kind_code(atom);
+                if dialect.is_none_or(|dialect| shape == Shape::T && dialect.code_class(kind) == Class::Comment) {
                     continue;
                 }
                 // T walks named children from the root: a node under one left out is not reached.
@@ -2259,7 +2268,6 @@ impl Projected {
                 if ranges.len() > 1 && id != first && ranges.binary_search_by_key(&id, |r| r.0).is_ok() {
                     marks.mark(Item::Anchor, id);
                 }
-                let field = f.field(id);
                 if n != 0 && field != 0 {
                     marks.mark(Item::Field, id);
                 }
@@ -2285,7 +2293,7 @@ impl Projected {
                 // Its kind's code, read once for the marks below.
                 let mut code = 0;
                 if let Some(d) = dialect {
-                    code = d.code(f, id);
+                    code = kind;
                     if d.granule_kind(code) & granules::SPREAD != 0 {
                         marks.mark(Item::Spread, id);
                     }
