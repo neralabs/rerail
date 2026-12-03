@@ -9,9 +9,9 @@
  * folder only if none is there fails with those codes too, not EEXIST, while another process deletes one of that name:
  * `nameTaken` reads them as the name being taken.
  *
- * To make text the whole of a file, use `replaceFile` or `replaceFileSync`. `writeNewFile` and `writeNewFileSync` write
- * and sync the new file they put in place, for a writer that puts it in place another way, such as a link made only
- * where no file is there. `renameWithRetry` is for moving a file or
+ * To make text the whole of a file, use `replaceFile` or `replaceFileSync`. `writeNewFileSync` writes and syncs a new
+ * file, as `replaceFileSync` does before its rename, for a writer that puts the file in place another way, such as a
+ * link made only where no file is there. `renameWithRetry` is for moving a file or
  * folder that already exists, and for a writer that must open its new file itself. `removeWithRetry` removes a file or
  * folder and waits out a held file in it; it retries on every platform, as node:fs's `rm` does, since a folder another
  * process still writes in refuses removal anywhere.
@@ -167,18 +167,6 @@ export function sidecarWriter(name: string): number | undefined {
  * before its text: without the sync a power cut or an operating system crash just after it can leave the file it
  * replaces or makes empty or cut short. A failed write leaves the file for the caller to remove.
  */
-export async function writeNewFile(path: string, text: string, mode: number): Promise<void> {
-  const handle = await open(path, "wx", mode);
-  try {
-    await handle.writeFile(text, "utf8");
-    await handle.sync();
-    await handle.chmod(mode);
-  } finally {
-    await handle.close();
-  }
-}
-
-/** {@link writeNewFile} for synchronous code. */
 export function writeNewFileSync(path: string, text: string, mode: number): void {
   const descriptor = openSync(path, "wx", mode);
   try {
@@ -202,7 +190,14 @@ export async function replaceFile(path: string, text: string, options: ReplaceFi
   const { mode, ...renameOptions } = options;
   const sidecar = sidecarOf(path);
   try {
-    await writeNewFile(sidecar, text, mode);
+    const handle = await open(sidecar, "wx", mode);
+    try {
+      await handle.writeFile(text, "utf8");
+      await handle.sync();
+      await handle.chmod(mode);
+    } finally {
+      await handle.close();
+    }
     await renameWithRetry(sidecar, path, renameOptions);
   } catch (error) {
     // The failure the caller must see is the write's or the rename's, not a removal's.
