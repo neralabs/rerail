@@ -277,7 +277,10 @@ impl Lexer {
         run(q, &base, 1, r);
         scan_exclusive_u32(q, &rec[2], &rec[3], r as u32).unwrap();
         done(q);
-        let sorted = radix_sort_pairs::<u32>(q, &rec[3], &rec[4], &tk, &tv, r as u32, 16).unwrap();
+        run(q, &base, 11, r);
+        // The keys' bits: an 8-bit pass a byte of the deepest level's.
+        let bits = |v: u32| (32 - v.leading_zeros()).max(1).next_multiple_of(8);
+        let sorted = radix_sort_pairs::<u32>(q, &rec[3], &rec[4], &tk, &tv, r as u32, bits(words_of(&rec[15], 4)[1])).unwrap();
         done(q);
         let (sk, sv) = match sorted {
             Sorted::InPlace => (&rec[3], &rec[4]),
@@ -304,9 +307,9 @@ impl Lexer {
         let ev: Vec<crate::device::Buffer> = ["s2 ekey", "s2 eval", "s2 erec", "s2 einfo", "s2 enode", "s2 nstart", "s2 gflag", "s2 nr", "s2 gpar", "s2 ghead", "s2 inv"].iter().map(|n| kept.get(*n, w(e.max(nodes)))).collect();
         let (etk, etv) = (kept.get("s2 tmp ekeys", w(e)), kept.get("s2 tmp evalues", w(e)));
         let mut a = base;
-        (a[2], a[3], a[4], a[5], a[6], a[7], a[14], a[15]) = (&ev[0], &ev[1], &ev[2], &ev[3], &ev[4], &ev[5], &rec[11], &rec[12]);
+        (a[2], a[3], a[4], a[5], a[6], a[7]) = (&ev[0], &ev[1], &ev[2], &ev[3], &ev[4], &ev[5]);
         run(q, &a, 7, r);
-        let sorted = radix_sort_pairs::<u32>(q, &ev[0], &ev[1], &etk, &etv, e as u32, 16).unwrap();
+        let sorted = radix_sort_pairs::<u32>(q, &ev[0], &ev[1], &etk, &etv, e as u32, bits(words_of(&rec[15], 4)[2])).unwrap();
         done(q);
         let (ek, evs) = match sorted {
             Sorted::InPlace => (&ev[0], &ev[1]),

@@ -18,7 +18,8 @@
 //   EMIT    a record each: its events (their depth, number, record, op, node) and its nodes' starts.
 //   EHEADS  a sorted event each: whether it is the first child of a node (`flag`, scanned), whether a node (scanned).
 //   EGRP    a first child each: its parent, its place in the sorted order.
-//   CELLS   a sorted event each: its node's cells.
+//   CELLS   an event each: its node's cells.
+//   LMAX    a record each (after the levels' scan): the deepest level.
 #pragma once
 #include <ukl/part2_walk.h>
 
@@ -33,6 +34,7 @@
 #define UKL_S2_PH_EHEADS 8u
 #define UKL_S2_PH_EGRP 9u
 #define UKL_S2_PH_CELLS 10u
+#define UKL_S2_PH_LMAX 11u
 
 // The arrays' slots. Records: their starts, tokens' words, levels (scanned), the sort's keys and numbers, the heads'
 // flags (scanned), each run's kind and first place, places; nodes, events, frames, last-end setters (each scanned),
@@ -69,6 +71,9 @@
 #define UKL_S2_INV 14u
 // The header's words: the records the places refused (a count), the rare tokens' entries past the room.
 #define UKL_S2_HD_BAD 0u
+// The deepest level and frame (the sorts' keys' bits).
+#define UKL_S2_HD_LV 1u
+#define UKL_S2_HD_FD 2u
 
 // An event's kind (`EINFO`'s bits 2 and up; its op's index in its record's step the low 2).
 #define UKL_S2_EV_OPEN 0u
@@ -321,13 +326,12 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
         return;
     }
     if (ph == UKL_S2_PH_EMIT) {
-        // Records' arrays at their slots (rpos, rtok, rx, the scans of nodes, events, frames, last ends), the events'
-        // at theirs' (`UKL_S2_E*`): the events' slots 2 to 7 are bound past the records' (`a14`: the frames' scan,
-        // `a15`: the last ends' ranks, `a13` the ends).
+        // Records' arrays at their slots (rpos, rtok, rx, the scans of nodes, events, frames, last ends, the ends),
+        // the events' at theirs (`UKL_S2_E*`); the events' deepest frame into the header.
         uint32_t i = j;
         UklS2R r = ukl_s2_rec(&s, rpos, rtok, i);
         UklP2Step st = ukl_s2_step(&s, &r, i, rx[i]);
-        uint32_t x = a9[i], e = a10[i], d = a14[i], ein = a15[i] == 0u ? 0u : a13[a15[i] - 1u];
+        uint32_t x = a9[i], e = a10[i], d = a11[i], ein = a12[i] == 0u ? 0u : a13[a12[i] - 1u], dm = d;
         uint32_t bp = i > 0u ? rpos[i - 1u] : 0u;
         for (uint32_t o = 0u; o < 4u; o++) {
             uint32_t op = ukl_p2_op(&st, o);
@@ -349,6 +353,7 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
             a3[e] = e;
             a4[e] = i;
             a6[e] = x;
+            dm = d > dm ? d : dm;
             a7[x] = sp;
             if (op == UKL_P1_T_OP_OPEN) {
                 kind = UKL_S2_EV_OPEN;
@@ -377,6 +382,13 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
             a5[e] = o | (kind << 2);
             e++;
         }
+        if (dm > a15[UKL_S2_HD_FD])
+            ukl_atomic_max(a15 + UKL_S2_HD_FD, dm);
+        return;
+    }
+    if (ph == UKL_S2_PH_LMAX) {
+        if (a3[j] > a15[UKL_S2_HD_LV])
+            ukl_atomic_max(a15 + UKL_S2_HD_LV, a3[j]);
         return;
     }
     // The events, sorted by depth: `a2` their depths, `a3` their numbers.
