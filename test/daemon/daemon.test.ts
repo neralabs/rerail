@@ -1550,10 +1550,11 @@ describe("Rerail daemon", () => {
     return (user + system) / 1_000;
   }
 
-  // CPU time, not the wall clock, against the SDK's own listing of the same tools in the same process: a loaded machine
-  // slows both alike. Each side is timed as one block, since Windows counts a thread's CPU time in steps of about 16 ms,
-  // and twice in turn, the lower of each kept, so neither side alone pays the first compile's colder start or a
-  // garbage collection.
+  // CPU time, not the wall clock, against the SDK's own listing of the same tools in the same process. Each side is timed
+  // as one block, since Windows counts a thread's CPU time in steps of about 16 ms. A ratio is taken of two blocks timed
+  // back to back, so a stretch of contention on a loaded machine that slows one block slows the other with it; there are
+  // two such rounds, the daemon's listing first in one and the SDK's own first in the other, and the lower ratio is kept,
+  // so neither side alone pays the first compile's colder start or a garbage collection.
   it("has an MCP client compile the rule tools' answer checks in less than half the CPU time of the SDK's own listing", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
@@ -1562,8 +1563,10 @@ describe("Rerail daemon", () => {
     const listed = outputs(await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url)))));
     const own = outputs((await sdkOwnListing(RULE_TOOLS)).values());
     expect([listed.length, own.length]).toEqual([RULE_TOOLS.length, RULE_TOOLS.length]);
-    const rounds = [0, 1].map(() => ({ listed: compileMs(listed), own: compileMs(own) }));
-    const [listedMs, ownMs] = [Math.min(...rounds.map(round => round.listed)), Math.min(...rounds.map(round => round.own))];
+    const listedFirst = { listed: compileMs(listed), own: compileMs(own) };
+    const ownFirstMs = compileMs(own);
+    const ownFirst = { listed: compileMs(listed), own: ownFirstMs };
+    const { listed: listedMs, own: ownMs } = listedFirst.listed / listedFirst.own <= ownFirst.listed / ownFirst.own ? listedFirst : ownFirst;
     expect(listedMs / ownMs, `${Math.round(listedMs)} ms of CPU against the SDK's own ${Math.round(ownMs)} ms`).toBeLessThan(0.5);
   }, 120_000);
 
