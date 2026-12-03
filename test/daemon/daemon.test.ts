@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -36,12 +37,13 @@ import {
 } from "../../src/runtime/index.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import {
-  type AdapterEvent, leaveUntaken, openRerailDatabase, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore, SqliteAuditControlStore,
+  type AdapterEvent, CALLER_CWD_HEADER, leaveUntaken, openRerailDatabase, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore, SqliteAuditControlStore,
   UNTAKEN_EVENTS_DIR, untakenFolderId, type UntakenPass,
 } from "../../src/engine/index.js";
 import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
+import { installJsonPack } from "../support/installed-packs.js";
 import { linkFolder } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -1367,11 +1369,14 @@ describe("Rerail daemon", () => {
     return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
   }
 
-  /** An SDK MCP client on `daemon`'s `/mcp`, checking each answer as {@link checksCompiledAtFirstAnswer} says. */
-  async function mcpClient(daemon: RerailDaemon): Promise<Client> {
+  /** A transport to `daemon`'s `/mcp` as a coding agent's MCP client opens it, sending the capability and `headers`. */
+  const mcpTransport = (daemon: RerailDaemon, headers: Record<string, string> = {}): Parameters<Client["connect"]>[0] =>
+    new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS, ...headers } } }) as Parameters<Client["connect"]>[0];
+
+  /** An SDK MCP client on `daemon`'s `/mcp`, sending `headers` too, checking each answer as {@link checksCompiledAtFirstAnswer} says. */
+  async function mcpClient(daemon: RerailDaemon, headers: Record<string, string> = {}): Promise<Client> {
     const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
-    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS } } });
-    await client.connect(transport as Parameters<Client["connect"]>[0]);
+    await client.connect(mcpTransport(daemon, headers));
     return client;
   }
 
@@ -1453,22 +1458,161 @@ describe("Rerail daemon", () => {
     }
   });
 
-  it("lists each MCP tool as the SDK itself writes it from the operation's schemas", async () => {
-    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const daemon = await start();
-    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+  /** The tools whose answers hold code rule documents, whole. */
+  const RULE_TOOLS = ["library_rules_get", "library_rules_list", "library_rules_upsert", "repository_rules_get", "rerail_rules_list"] as const;
+
+  /** The definitions a rule tool's output schema declares open: the code rule document's recursive parts, by name. */
+  const OPEN_RULE_PARTS: readonly string[] = ["PolicyAstRule", "PolicyAstRelation", "PolicyPredicate", "PolicyQuery", "PolicyUtility", "PolicyParse", "PolicyFormatArgs"];
+
+  /** An MCP server of the SDK's own that offers the operations `names` as `registerTool` lists them, each answering nothing. */
+  function sdkOwnServer(names: readonly string[]): McpServer {
     const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
-    for (const tool of tools) {
-      sdk.registerTool(tool.name, mcpToolRegistration(operations.find(operation => operation.id === tool.name)!), () => ({ content: [] }));
-    }
+    for (const name of names) sdk.registerTool(name, mcpToolRegistration(operations.find(operation => operation.id === name)!), () => ({ content: [] }));
+    return sdk;
+  }
+
+  /** The tools the operations `names` list as the SDK itself writes them from the same registrations, by name. */
+  async function sdkOwnListing(names: readonly string[]): Promise<Map<string, Tool>> {
+    const sdk = sdkOwnServer(names);
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     await sdk.connect(transport);
     try {
-      expect(tools).toEqual(await listedTools(await transport.handleRequest(toolsListRequest("http://127.0.0.1/mcp"))));
+      const tools = await listedTools(await transport.handleRequest(toolsListRequest("http://127.0.0.1/mcp")));
+      return new Map(tools.map(tool => [tool.name, tool]));
     } finally {
       await sdk.close();
     }
+  }
+
+  /** A tool's listing with no output schema, to compare the rest of it. */
+  const withoutOutput = (tool: Tool): Tool => ({ ...tool, outputSchema: undefined });
+
+  /** The definitions of a tool's output schema, by name; the SDK types the schema's other keywords as unknown. */
+  const outputDefinitions = (tool: Tool): Record<string, unknown> => (tool.outputSchema?.["definitions"] ?? {}) as Record<string, unknown>;
+
+  it("lists each MCP tool as the SDK itself writes it, but for the code rule document's recursive parts, declared open", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    const own = await sdkOwnListing(tools.map(tool => tool.name));
+    expect(tools.map(withoutOutput)).toEqual(tools.map(tool => withoutOutput(own.get(tool.name)!)));
+    const opened = tools.filter(tool => OPEN_RULE_PARTS.some(name => name in outputDefinitions(tool)));
+    expect(opened.map(tool => tool.name).sort()).toEqual([...RULE_TOOLS]);
+    for (const tool of tools.filter(listed => !opened.includes(listed))) expect(tool.outputSchema, tool.name).toEqual(own.get(tool.name)!.outputSchema);
+    for (const tool of opened) {
+      const parts = Object.entries(outputDefinitions(tool)).filter(([name]) => OPEN_RULE_PARTS.includes(name));
+      expect(parts.map(([, part]) => part), tool.name).toEqual(parts.map(() => ({ description: expect.any(String) })));
+      // Above the open parts the answer's shape is the SDK's own: the same fields, the same of them required.
+      const ownOutput = own.get(tool.name)!.outputSchema!;
+      expect(Object.keys(tool.outputSchema!.properties ?? {}), tool.name).toEqual(Object.keys(ownOutput.properties ?? {}));
+      expect(tool.outputSchema!.required, tool.name).toEqual(ownOutput.required);
+    }
   });
+
+  /**
+   * The CPU time on this thread an SDK client connected by `connect` spends in `listTools()` compiling the rule tools'
+   * answer checks: it compiles one for every listed output schema there, with the SDK's own Ajv provider.
+   */
+  async function ruleChecksCompileMs(connect: (client: Client) => Promise<void>): Promise<number> {
+    const compiler = new AjvJsonSchemaValidator();
+    const spent = new Map<unknown, number>();
+    const timed: jsonSchemaValidator = {
+      getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+        const before = process.threadCpuUsage();
+        const check = compiler.getValidator<T>(schema);
+        const { user, system } = process.threadCpuUsage(before);
+        spent.set(schema, (user + system) / 1_000);
+        return check;
+      },
+    };
+    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: timed });
+    await connect(client);
+    try {
+      const { tools } = await client.listTools();
+      const ruleTools: readonly string[] = RULE_TOOLS;
+      return tools.filter(tool => ruleTools.includes(tool.name)).reduce((sum, tool) => sum + spent.get(tool.outputSchema)!, 0);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // A client's CPU time, not the wall clock, and against the SDK's own listing of the same tools in the same process:
+  // a loaded machine slows both alike.
+  it("has an MCP client compile the rule tools' answer checks in less than half the CPU time of the SDK's own listing", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const listed = await ruleChecksCompileMs(async client => await client.connect(mcpTransport(daemon)));
+    const sdk = sdkOwnServer(RULE_TOOLS);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await sdk.connect(serverSide);
+    try {
+      const own = await ruleChecksCompileMs(async client => await client.connect(clientSide));
+      expect(listed / own, `${Math.round(listed)} ms of CPU against the SDK's own ${Math.round(own)} ms`).toBeLessThan(0.5);
+    } finally {
+      await sdk.close();
+    }
+  }, 120_000);
+
+  /** The code rule documents in an answer: the rule of each record of a code rule. */
+  function codeRulesIn(node: unknown): Array<Record<string, unknown>> {
+    if (Array.isArray(node)) return node.flatMap(codeRulesIn);
+    if (typeof node !== "object" || node === null) return [];
+    const record = node as Record<string, unknown>;
+    const own = record["kind"] === "code" && typeof record["rule"] === "object" ? [record["rule"] as Record<string, unknown>] : [];
+    return [...own, ...Object.values(record).flatMap(codeRulesIn)];
+  }
+
+  /** Copies of `answer`, each with one field of one of its code rule documents removed or set to a number, and which. */
+  function brokenCopies(answer: unknown): Array<{ broken: string; copy: unknown }> {
+    const changes = codeRulesIn(answer).flatMap((rule, index) => Object.keys(rule).flatMap(field => [
+      { broken: `rule ${index} without ${field}`, index, change: (document: Record<string, unknown>) => Reflect.deleteProperty(document, field) },
+      { broken: `rule ${index} with ${field} 42`, index, change: (document: Record<string, unknown>) => Reflect.set(document, field, 42) },
+    ]));
+    return changes.map(({ broken, index, change }) => {
+      const copy = structuredClone(answer);
+      change(codeRulesIn(copy)[index]!);
+      return { broken, copy };
+    });
+  }
+
+  it("refuses each code rule field broken in a rule tool's answer that the SDK's own listing refuses", async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), "rerail-daemon-")));
+    installJsonPack("complexity", ["complexity-cyclomatic-python"], join(root, "home"));
+    startTestRepository(root, join(root, "rerail.sqlite"));
+    const daemon = await start();
+    const client = await mcpClient(daemon, { [CALLER_CWD_HEADER]: encodeURIComponent(root) });
+    const [attached, other] = MOCK_CODE_RULES;
+    try {
+      const answers = new Map<string, unknown>();
+      const call = async (name: string, args: Record<string, unknown>): Promise<void> => {
+        const answer = await client.callTool({ name, arguments: args });
+        expect(answer.isError, `${name}: ${JSON.stringify(answer.content)}`).toBeFalsy();
+        answers.set(name, answer.structuredContent);
+      };
+      await call("library_rules_upsert", { id: other!.id, kind: "code", rule: other });
+      await call("library_rules_upsert", { id: attached!.id, kind: "code", rule: attached, attach: true });
+      await call("library_rules_list", {});
+      await call("library_rules_get", { id: attached!.id });
+      await call("repository_rules_get", {});
+      await call("rerail_rules_list", {});
+      const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool]));
+      const own = await sdkOwnListing(RULE_TOOLS);
+      const ownCompiler = new AjvJsonSchemaValidator();
+      for (const name of RULE_TOOLS) {
+        // As the SDK client, a check of the output schema each tool lists; the SDK types it more loosely.
+        const listedCheck = answerCheck(listed.get(name)!.outputSchema as JsonSchemaType);
+        const ownCheck = ownCompiler.getValidator(own.get(name)!.outputSchema as JsonSchemaType);
+        const answer = answers.get(name);
+        expect(codeRulesIn(answer).length, name).toBeGreaterThan(0);
+        expect([listedCheck(answer).valid, ownCheck(answer).valid], name).toEqual([true, true]);
+        const copies = brokenCopies(answer).map(({ broken, copy }) => ({ broken, listed: listedCheck(copy).valid, own: ownCheck(copy).valid }));
+        expect(copies.filter(copy => !copy.own).length, name).toBeGreaterThan(0);
+        expect(copies.filter(copy => copy.listed !== copy.own), name).toEqual([]);
+      }
+    } finally {
+      await client.close();
+    }
+  }, 120_000);
 
   it("answers page routes with a plain 404 when it was started without a UI root", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
