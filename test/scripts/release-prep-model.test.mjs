@@ -841,6 +841,15 @@ describe("release-prep subagents", () => {
     }
   });
 
+  it("has a local run pass the agents as run-task.sh does, and off Bedrock swap the per-item agents' profile for `sonnet` in that file", () => {
+    const docs = readFileSync(join(agents, "..", "..", "docs", "release.md"), "utf8").replace(/\s+/gu, " ");
+    expect(docs).toContain('`node "$REVIEWER/poster/src/cli.ts" task-agents "$TRUSTED/.claude/agents" "$AGENTS"`');
+    expect(docs).toContain('`--agents "$AGENTS"`');
+    expect(docs).toContain(`\`jq '(.[] | select(.model == "${frontmatter("release-prep-entry").model}") | .model) = "sonnet"'\``);
+    expect(docs).toContain("Change `$AGENTS`, never the clone's agent files");
+    expect(docs).not.toContain("the per-item agents name a Bedrock profile, which no other provider serves");
+  });
+
   it("has the skill start each agent with no model, which on the Agent call would override the agent's pinned one with an alias", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
     expect(skill).toContain("Never give the Agent tool a `model`");
@@ -852,6 +861,23 @@ describe("release-prep subagents", () => {
     expect(docs).toContain("say in its lead that this one was never published");
     expect(lead).toContain("the lead of the next version says so in one plain clause");
     expect(lead).not.toContain("a release that never reached npm");
+  });
+
+  it("has the lead call a claim about packs false only on each pack its entries name, read from the stable tree", () => {
+    const lead = readFileSync(join(agents, "release-prep-lead.md"), "utf8").replace(/\s+/gu, " ");
+    expect(lead).toContain("take the pack ids from the entries behind it, never from a folder whose name looks like its words");
+    expect(lead).toContain("A pack is new since `stable` when the stable tree has no `packs/<id>/pack.json`");
+    expect(lead).toContain("Call such a claim false only with that evidence for every pack it covers");
+  });
+
+  it("starts the lead from the newest release candidate's lead when the first section has none, and always writes it", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8").replace(/\s+/gu, " ");
+    const lead = readFileSync(join(agents, "release-prep-lead.md"), "utf8").replace(/\s+/gu, " ");
+    expect(skill).toContain("The **candidate lead**, when there is no current lead: the lead of the first release candidate rolled in");
+    expect(skill).toContain("the current lead verbatim (with none, the candidate lead verbatim, named as `<version>`'s lead, or `none`)");
+    expect(lead).toContain("With no current lead but a candidate lead, start from it: it is the current lead under this rule");
+    expect(lead).toContain("Write it as an edit even when only the version changes: the first section has no lead until you do.");
+    expect(lead).not.toContain("With no current lead, write one.");
   });
 
   it("gives an entry agent a batch of up to six entries, the skill and the agent alike", () => {

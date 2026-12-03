@@ -18,7 +18,8 @@ The prompt names the run's baseline file (`stable`, `watermark`, the version rel
 - the mode: `release` (the lead of `CHANGELOG.md`'s first section, `## <version> (<date>)`, the version the Release
   pull request releases) or `promote <version>` (the lead of that version's dated section, before it is promoted to
   `latest`);
-- the current lead, verbatim, or `none`;
+- the current lead, verbatim; or, when the first section has none, the candidate lead: the lead of the newest release
+  candidate above `stable`, verbatim, named as that version's; or `none`;
 - the `upgrader:` lines the run's other agents returned, which say what an upgrader newly needs to know.
 
 `stable` is the version npm's `latest` points at (tag `v<stable>`); the release candidates above it never reached
@@ -67,11 +68,22 @@ upgrader from `stable` needs to know something it does not say or says wrongly:
 - it names another version than the one it is for, or covers more or less than everything since `stable`.
 
 Better wording is never a reason, and an `upgrader:` line is one only when it shows one of the cases in this list. With
-a reason, rewrite only what the reason needs, keeping the rest of the paragraph as it is. With no current lead, write
-one. A full pass or an entries run follows the same rule.
+a reason, rewrite only what the reason needs, keeping the rest of the paragraph as it is. A full pass or an entries run
+follows the same rule.
+
+With no current lead but a candidate lead, start from it: it is the current lead under this rule, and you change only
+what the reasons above need. It names its own version, so at least that changes; the entries above it may add a change
+at the level of its theme. Write it as an edit even when only the version changes: the first section has no lead until
+you do. Your evidence names the version whose lead you started from and exactly what you changed. With neither, write
+a lead.
 
 Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark` (the
-work tree, outside the changelogs).
+work tree, outside the changelogs). A claim about packs covers the packs it means: take the pack ids from the entries
+behind it, never from a folder whose name looks like its words. A pack is new since `stable` when the stable tree has no
+`packs/<id>/pack.json`; one Glob of the stable tree's `packs/*/pack.json` lists every pack it had. Call such a claim
+false only with that evidence for every pack it covers: one pack's folder says nothing about another's
+(`packs/python` in the stable tree does not make `packs/fastapi` old). With no stable tree, or when unsure, keep the
+claim.
 
 ## What you can use
 

@@ -251,18 +251,26 @@ real paths), none inside another but the stable tree, inside `$OUT`.
    workflow no such variable, and the plan step refuses it on Actions when a Release pull request is open.
 5. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
 6. Set, for the model step only, `TASK_WORK="$CLONE"`, `TASK_OUT="$OUT"`, `TASK_TRUSTED="$TRUSTED"` and
-   `TASK_CONFIG="$TRUSTED/.github/release-prep.md"`: the guard and the model's scripts read them. In `$CLONE`, run
-   `claude -p "/release-prep $OUT"` on Bedrock, as `run-task.sh` runs it (`CLAUDE_CODE_USE_BEDROCK=1` and `AWS_REGION`,
-   with credentials that may invoke both profiles above: the per-item agents name a Bedrock profile, which no other
-   provider serves), and with the flags `scripts/run-task.sh` in `$REVIEWER` passes: `--model` (the Opus profile),
+   `TASK_CONFIG="$TRUSTED/.github/release-prep.md"`: the guard and the model's scripts read them. Write the agents as
+   `run-task.sh` passes them to a file outside those folders, `$AGENTS`:
+   `node "$REVIEWER/poster/src/cli.ts" task-agents "$TRUSTED/.claude/agents" "$AGENTS"`. In `$CLONE`, run
+   `claude -p "/release-prep $OUT"` with the flags `scripts/run-task.sh` in `$REVIEWER` passes: `--model`,
    `--max-turns` set to `$OUT/task.json`'s `maxTurns` (200 for an incremental run, 800 for an entries run or a
    full pass), `--permission-mode dontAsk`, `--tools`, `--disallowedTools`, `--add-dir "$OUT"`,
-   `--add-dir "$TRUSTED"`, and `--allowedTools` set to what `node "$REVIEWER/poster/src/cli.ts" task-allowed` prints
-   with those variables set. Add `--settings <file>`, a file outside those folders holding `run-task.sh`'s settings:
-   its deny rules and the PreToolUse hook `node "$REVIEWER/poster/src/cli.ts" task-guard || exit 2` with
-   `onFailure: "block"`. Pass `--setting-sources project`, not the workflow's `user`: it loads the skill and agents
-   from `$CLONE/.claude/` and leaves out your own user settings, which the runner does not have, while `--settings`
-   still loads.
+   `--add-dir "$TRUSTED"`, `--agents "$AGENTS"`, and `--allowedTools` set to what
+   `node "$REVIEWER/poster/src/cli.ts" task-allowed` prints with those variables set. Add `--settings <file>`, a file
+   outside those folders holding `run-task.sh`'s settings: its deny rules and the PreToolUse hook
+   `node "$REVIEWER/poster/src/cli.ts" task-guard || exit 2` with `onFailure: "block"`. Pass
+   `--setting-sources project`, not the workflow's `user`: it loads the skill from `$CLONE/.claude/` and leaves out
+   your own user settings, which the runner does not have, while `--settings` still loads. `--agents` takes precedence
+   over the clone's agents of the same name.
+   - On Bedrock, as `run-task.sh` runs it: `CLAUDE_CODE_USE_BEDROCK=1` and `AWS_REGION`, with credentials that may
+     invoke both profiles above, and `--model` set to the Opus profile.
+   - Off Bedrock, no provider serves the per-item agents' Sonnet profile: pass `--model opus`, and first set their
+     `model` to `sonnet` in `$AGENTS`, with
+     `jq '(.[] | select(.model == "us.anthropic.claude-sonnet-5-5") | .model) = "sonnet"'`. Change `$AGENTS`, never
+     the clone's agent files: once release prep has merged they are tracked, and a change there counts as the run's
+     edits.
 7. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/export.mjs" "$OUT"` with the step 4 variables, to see the
    push set, `$OUT/export/push.json`, and the status the comment would show.
 

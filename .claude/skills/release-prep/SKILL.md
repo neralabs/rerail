@@ -88,6 +88,9 @@ Also note, for yourself:
 
 - The **current lead**: the paragraph between the first heading of `CHANGELOG.md` and its first `### ` heading or
   bullet; none when there is none.
+- The **candidate lead**, when there is no current lead: the lead of the first release candidate rolled in (the
+  paragraph between its `## <version> (` heading and its first `### ` heading or bullet), with its version; none when
+  it has none.
 - The **checklist**: the items of `checklist.md`; each label is its opening bold text. With no item about skills and
   slash commands, add "Skills and slash commands: `skills/`, `plugins/*/skills/` and the `/rerail-*` commands in
   `src/harness/rerail-commands.ts` name only commands, flags and output the CLI has, and describe the engine as it is."
@@ -179,8 +182,8 @@ same item, evidence "not applied: <why>", to `<out>/findings/<name>-not-applied.
 Start one `release-prep-lead`, `lead-release` (mode `release`, for the version released), when there is no current lead,
 when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:` (a PR agent writes one only when
 the lead must change), when `stale` holds a `{ lead }`, when `stableMoved` is true, or on a full pass or an entries run.
-Give it the baseline path, its two answer files, the current lead verbatim, and every `upgrader:` line (Grep `upgrader:`
-in `<out>/findings/`). It writes the new lead (a high-level summary: the release's one main idea and what it means for a
+Give it the baseline path, its two answer files, the current lead verbatim (with none, the candidate lead verbatim,
+named as `<version>`'s lead, or `none`), and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the new lead (a high-level summary: the release's one main idea and what it means for a
 user, never a list of its changes) to its edits file when it rewrites it, and no edit when it keeps it: apply that file
 as in step 4. Step 6's notes check counts its words.
 
