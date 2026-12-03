@@ -666,8 +666,9 @@ export function packedPackRefusals(folder, { commit, coreVersion, published = pu
 function packedRefusals(folder, entry, context) {
   const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${entry.id}-`));
   try {
-    // The archive relative to its folder: GNU tar reads a drive letter's colon as a remote host.
-    execFileSync("tar", ["-xzf", entry.file, "-C", unpacked], { cwd: folder });
+    // The archive on standard input, unpacked in the working folder: GNU tar on Windows reads a drive letter's colon
+    // as a remote host, and fails on an absolute path given to -C.
+    execFileSync("tar", ["-xzf", "-"], { cwd: unpacked, input: readFileSync(join(folder, entry.file)) });
     return unpackedRefusals(join(unpacked, "package"), entry, context);
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
