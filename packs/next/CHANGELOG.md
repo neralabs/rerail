@@ -2,7 +2,21 @@
 
 Every notable change to this rule pack, latest first. Each release says how many rules the pack ships, then lists its changes, rule by rule, under Added, Changed, Deprecated, Removed, Fixed and Security, as in [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/); releases from before the pack's notes took that format list them without those headings. There are two differences: a heading reads `## <version> (<date>)` rather than `## [<version>] - <date>`, and changes waiting for the next release are [changesets](../../.changeset/README.md), so there is no `## Unreleased`.
 
-Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 every release is a patch, and a patch can add, change or remove rules, so read the notes before you update.
+Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
+
+## 0.2.0 (2026-12-02)
+
+23 rules, all on by default.
+
+### Added
+
+- `next-practice-redirect-in-try` (starts in Steer): Call redirect(), notFound() and the other throwing next/navigation functions outside a try whose catch swallows errors, or rethrow them from the catch with unstable_rethrow(err).
+- `next-practice-revalidate-unknown-target` (starts in Steer): Revalidate a route the app has; a misspelt, renamed or untyped revalidatePath target refreshes nothing, and readers keep serving stale data.
+
+### Changed
+
+- Needs Rerail 0.2.3 or newer: its App Router rules written in .rerail give dimensions, and redirect-in-try resolves imports through the tsconfig's `paths`, which older Rerail does not read.
+- Requires Rerail 0.2.3 or newer: the rules are now written in `.rerail`, Rerail's rule language, in place of JSON rule documents. Each is checked against its JSON rule, with the same findings apart from the differences the pack records with evidence, and its options and linter suppression comments.
 
 ## 0.1.8 (2026-11-17)
 

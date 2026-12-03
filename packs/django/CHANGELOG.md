@@ -4,6 +4,29 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.2.2 (2026-12-02)
+
+22 rules, all on by default.
+
+### Added
+
+- `django-practice-bulk-ignore-conflicts-used` (starts in Steer): Re-fetch the rows after bulk_create with ignore_conflicts before reading their keys, linking, mailing or counting them; the objects it returns are not the stored rows.
+- `django-practice-runpython-live-model` (starts in Steer): Keep RunPython migrations from calling helpers in other modules that use the app's live model classes; pass them historical models from apps.get_model.
+
+### Changed
+
+- Requires Rerail 0.2.3 or newer. The rules read models, managers, hooks and call targets by name, doing less work across files, and resolve model and task-base names through re-exports.
+
+### Removed
+
+- `django-practice-async-request-user`: no longer shipped. On apps it was not built on it reported FastAPI and Starlette handlers, whose `request.user` is already loaded, as Django views.
+- `django-practice-bulk-write-skips-hooks`: no longer shipped. On apps it was not built on, 21 of 30 matches were real: it also reported writes that already do the hook's work and models whose hooks only act on creation.
+- `django-practice-enqueue-on-commit`: no longer shipped. On apps it was not built on, it reported tasks queued inside a transaction on purpose, so a failure to queue rolls the write back.
+- `django-practice-get-handler-writes`: no longer shipped. It was off by default because about a quarter of its reports were not real, and it has too few reports on other apps to show that changed.
+- `django-practice-get-or-create-needs-unique`: no longer shipped. On apps it was not built on, it advised a unique constraint on tables that hold several rows per lookup on purpose.
+- `django-practice-host-header-without-get-host`: no longer shipped. It was off by default, and on apps it was not built on it reported a Starlette request as a Django one.
+- `django-practice-read-modify-write`: no longer shipped. On apps it was not built on, it reported counters that only one worker ever writes, where no update can be lost.
+
 ## 0.2.1 (2026-11-25)
 
 27 rules, 25 of them on by default.

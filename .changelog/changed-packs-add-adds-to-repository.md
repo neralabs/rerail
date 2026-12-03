@@ -1,1 +1,0 @@
-`rerail packs add` now adds the pack to the repository it runs in when Rerail knows it, setting it up if needed, with no dashboard step. Run outside one, a pack from a folder inside a known repository is added there; running it again adds a pack installed earlier, and elsewhere it only installs, and says so.

@@ -1,1 +1,0 @@
-A change no agent made in a checkout a session works in, like a person's edit, is checked once and listed in History as unattributed, apart from the rule's figures; it steers no one. An agent that wrote the file hears of it in a note once the file stops changing, never at its turn's end.
