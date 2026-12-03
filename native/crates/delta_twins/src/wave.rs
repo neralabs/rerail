@@ -573,6 +573,12 @@ impl<'c> Fix<'c> {
     }
 }
 
+/// A probe's narrowing of the component's relation `e` (its rounds' output `own`) in a removal round's check: its level
+/// column (its last) below the level decided (`State::matching_below`; the device's `probe_below`). None elsewhere.
+fn below(env: &Env<'_>, e: usize, own: Option<u32>) -> Option<(ColumnIndex, i64)> {
+    own.filter(|_| env.fix.capped()).map(|_| (ColumnIndex::new(rel(env.rels, e, RL_ARITY) as u16 - 1), i64::from(env.fix.level)))
+}
+
 impl<'c> Env<'c> {
     pub fn new(chb: &'c [u8], table: &'c Table<'c>, docs: &'c [u8], rels: &'c [u8], fix: Fix<'c>) -> Env<'c> {
         Env { chb, table, docs, rels, fix }
@@ -889,7 +895,7 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
             Some(None) => false,
             Some(Some(b)) => id < Read::end(b) && Read::live(b, id),
         };
-        for id in Read::matching(&s, &pc[..n], &pv[..n]) {
+        for id in s.state().matching_below(&pc[..n], &pv[..n], below(env, e, own)) {
             if kept(id) && fits(&s, id) && own.is_none_or(|k| env.present(e, k, &s, id, gone)) && !f(id.get(), 1) {
                 return;
             }
@@ -1055,7 +1061,7 @@ fn xmatch_bound(env: &Env<'_>, t: &[u32], st: &Step, side: u32) -> u32 {
         if side == ch::SIDE_KEPT && env.state(e, rel(env.rels, e, RL_BEFORE)).is_none() {
             return 0;
         }
-        return s.matching_bound(&pc[..n], &pv[..n]) + run(own);
+        return s.state().matching_bound_below(&pc[..n], &pv[..n], below(env, e, own)) + run(own);
     }
     let (bh, ah) = (rel(env.rels, e, RL_BEFORE), rel(env.rels, e, RL_AFTER));
     let (before, after) = (env.state(e, bh), env.state(e, ah));

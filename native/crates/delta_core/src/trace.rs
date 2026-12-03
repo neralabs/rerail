@@ -678,10 +678,19 @@ impl<'a> State<'a> {
 
     /// Its rows whose `cols` equal `key`, by each layer's indexes (`ProbeIter`).
     pub fn matching(&self, cols: &[ColumnIndex], key: &[i64]) -> ProbeIter<'a> {
+        self.matching_below(cols, key, None)
+    }
+
+    /// `matching`, where `below` (a column and a bound: a removal check's level cap, 0364) narrows each layer whose
+    /// canonical order or an order sorts the key's rows by that column next to those below the bound
+    /// (`Layer::below_prefix_range`, `Layer::below_order_range`; the joins design pass's §4.8). Its other members' rows
+    /// at or past the bound are still given: the reader's test drops them.
+    pub fn matching_below(&self, cols: &[ColumnIndex], key: &[i64], below: Option<(ColumnIndex, i64)>) -> ProbeIter<'a> {
         assert!(cols.len() <= MAX_COLS && cols.len() == key.len(), "a key of at most MAX_COLS columns");
         let cs: [u16; MAX_COLS] = core::array::from_fn(|i| cols.get(i).map_or(0, |c| c.get() as u16));
         let k: [i64; MAX_COLS] = core::array::from_fn(|i| key.get(i).copied().unwrap_or(0));
-        ProbeIter { chain: *self, cs, k, n: cols.len(), inner: None, layer: self.head }
+        let below = below.map(|(c, v)| (c.get() as u16, v));
+        ProbeIter { chain: *self, cs, k, n: cols.len(), below, inner: None, layer: self.head }
     }
 
     /// An upper bound on the rows `matching(cols, key)` gives, from its indexes alone (the joins design pass's F6: a
@@ -691,7 +700,13 @@ impl<'a> State<'a> {
     /// a read, as a hash index's lookup) or all its pairs. Candidates not live, or not of the key past what the index
     /// keys on, are the bound's slack.
     pub fn matching_bound(&self, cols: &[ColumnIndex], key: &[i64]) -> u32 {
+        self.matching_bound_below(cols, key, None)
+    }
+
+    /// `matching_bound` of `matching_below`: a layer it narrows, its narrowed run's length.
+    pub fn matching_bound_below(&self, cols: &[ColumnIndex], key: &[i64], below: Option<(ColumnIndex, i64)>) -> u32 {
         assert!(cols.len() <= MAX_COLS && cols.len() == key.len(), "a key of at most MAX_COLS columns");
+        let below = below.map(|(c, v)| (c.get() as u16, v));
         let cs: [u16; MAX_COLS] = core::array::from_fn(|i| cols.get(i).map_or(0, |c| c.get() as u16));
         let (cs, ks) = (&cs[..cols.len()], key);
         let mut total = 0usize;
@@ -715,7 +730,11 @@ impl<'a> State<'a> {
                 },
                 Member::Layer(l) if !l.may_hold(cs, ks) => 0,
                 Member::Layer(l) => {
-                    if let Some(r) = l.prefix_range_counted(cs, ks, self.span(&m), &|| self.touch(1)) {
+                    if let Some(r) = below.and_then(|(c, v)| l.below_prefix_range(cs, ks, c, v, self.span(&m), &|| self.touch(1))) {
+                        r.len()
+                    } else if let Some(p) = below.and_then(|(c, v)| l.below_order_range(cs, ks, c, v)) {
+                        p.len()
+                    } else if let Some(r) = l.prefix_range_counted(cs, ks, self.span(&m), &|| self.touch(1)) {
                         r.len()
                     } else if let Some(p) = l.order_range(cs, ks) {
                         p.len()
@@ -935,6 +954,8 @@ pub struct ProbeIter<'a> {
     cs: [u16; MAX_COLS],
     k: [i64; MAX_COLS],
     n: usize,
+    /// A column and a bound a layer's run is narrowed below (`State::matching_below`).
+    below: Option<(u16, i64)>,
     inner: Option<(Member<'a>, Candidates<'a>)>,
     layer: Option<Id>,
 }
@@ -1016,7 +1037,12 @@ impl Iterator for ProbeIter<'_> {
                 continue;
             }
             let chain = self.chain;
-            let ids = if let Some(r) = l.prefix_range_counted(cs, ks, chain.span(&m), &|| chain.touch(1)) {
+            let below = self.below;
+            let ids = if let Some(r) = below.and_then(|(c, v)| l.below_prefix_range(cs, ks, c, v, chain.span(&m), &|| chain.touch(1))) {
+                Candidates::Range(r)
+            } else if let Some(p) = below.and_then(|(c, v)| l.below_order_range(cs, ks, c, v)) {
+                Candidates::Listed(p.iter())
+            } else if let Some(r) = l.prefix_range_counted(cs, ks, chain.span(&m), &|| chain.touch(1)) {
                 Candidates::Range(r)
             } else if let Some(p) = l.order_range(cs, ks) {
                 Candidates::Listed(p.iter())

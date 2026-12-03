@@ -703,6 +703,12 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
     return n;
 }
 
+// A probe of the component's relation `e` (its rounds' output `own`) narrowed, in a removal round's check, to its level
+// column (its last) below the level decided (`probe_below`; the twin's `below`).
+UKL_INLINE void wv_below(Xt x, UKL_PRIVATE Probe* p, uint32_t e, uint32_t own) {
+    if (own != NONE && fx_capped(x.f)) probe_below(p, rl(x.rels, e, RL_ARITY) - 1u, (int64_t)x.f.level);
+}
+
 // Trace step `s`'s matches for the tuple (`first`: the first alone), each counted or written: on its side, a probe of
 // the state by its known columns (a component's kept rows where present); on its change, each row added (+1: the
 // after state's ids past the before state's) then each gone (−1: each id a member above the before state kills, at the
@@ -723,6 +729,7 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         // A step past a gone row's source joins the before state: a component's rows this round's source holds gone too.
         bool gone = st_side(x.ch, s) == CH_SIDE_SIGNED && (int32_t)FT(x.fin, x.i, T_SIGN) < 0;
         Probe p = wv_xprobe(x, s, e, h);
+        wv_below(x, &p, e, mine);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
             if (kept && (id >= bend || !state_live(x.t, b, id))) continue;
             if (!wv_xfits(x, s, e, h, id)) continue;
@@ -818,6 +825,7 @@ UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
         if (h == NONE) return run;
         if (side == CH_SIDE_KEPT && rl(x.rels, e, RL_BEFORE) == NONE) return 0u;
         Probe p = wv_xprobe(x, s, e, h);
+        wv_below(x, &p, e, own);
         return probe_bound(&p) + run;
     }
     uint32_t b = rl(x.rels, e, RL_BEFORE), a = rl(x.rels, e, RL_AFTER), bend = state_end(x.t, b);

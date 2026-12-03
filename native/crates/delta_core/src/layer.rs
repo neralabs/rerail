@@ -363,6 +363,44 @@ impl<'a> Layer<'a> {
         Some(s + lo as u32..s + hi as u32)
     }
 
+    /// The own rows among `within` whose `cols` equal `key` and whose column `lc` is below `cap`, where the canonical
+    /// order begins with `cols` then `lc` (a recursive relation's level, last in it: 0364): the key's range
+    /// (`prefix_range_counted`), cut where `lc` reaches `cap` by a bisection (the joins design pass's §4.8: a comparison
+    /// on an indexed column narrows the run). `None` when the order does not begin so.
+    pub fn below_prefix_range(&self, cols: &[u16], key: &[i64], lc: u16, cap: i64, within: core::ops::Range<u32>, read: &dyn Fn()) -> Option<core::ops::Range<u32>> {
+        let order = self.head.shape.order();
+        let n = cols.len();
+        if n >= order.len() || order[..n].iter().zip(cols).any(|(&o, &c)| u16::from(o) != c) || u16::from(order[n]) != lc {
+            return None;
+        }
+        let r = if n == 0 { within } else { self.prefix_range_counted(cols, key, within, read)? };
+        let cut = partition_point(r.len(), |i| self.get(r.start + i as u32, lc as usize) < cap);
+        Some(r.start..r.start + cut as u32)
+    }
+
+    /// The own rows whose `cols` equal `key` and whose column `lc` is below `cap`, by the first sorted order whose key
+    /// starts with `cols` then `lc`: the key's run (`order::find`; all of it, of no key), cut where `lc` reaches `cap` by
+    /// a bisection (as `below_prefix_range`). `None` without such an order.
+    pub fn below_order_range(&self, cols: &[u16], key: &[i64], lc: u16, cap: i64) -> Option<&'a [u32]> {
+        let rows = self.rows;
+        let n = cols.len();
+        let x = rows.orders().find(|&x| {
+            let ix = rows.index_at(x);
+            let k = &ix.key[..ix.ncols as usize];
+            n < k.len() && k[..n] == *cols && k[n] == lc
+        })?;
+        let ix = rows.index_at(x);
+        let ids = ix.rows.as_slice();
+        let run = if n == 0 {
+            ids
+        } else {
+            let cmp = |p: usize, m: usize| self.cmp_key(ids[p], &cols[..m], &key[..m]);
+            let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice(), ix.prints.as_slice(), ix.ncols as usize, key, cmp);
+            &ids[lo..hi]
+        };
+        Some(&run[..partition_point(run.len(), |i| self.get(run[i], lc as usize) < cap)])
+    }
+
     /// The own rows whose `cols` equal `key` by a sorted order whose key starts with `cols` (`Relation::add_order`):
     /// its ids, found by `order::find` (fences, prints, then bisection). `None` without such an order.
     pub fn order_range(&self, cols: &[u16], key: &[i64]) -> Option<&'a [u32]> {

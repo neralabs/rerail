@@ -555,10 +555,18 @@ pub struct Cross<P> {
 /// `shape` with an index for each pattern of `patterns` (a chain block's: relation, arity, bound columns) that probes
 /// relation `sym` by columns its canonical order does not begin with: an `Order` on the pattern's columns (the *Join
 /// Phase Build* page, §7: every pattern a chain probes on a trace is an index of that trace's shape). So each probe of
-/// a pattern reads its key's rows through an index, never a scan of its layers.
+/// a pattern reads its key's rows through an index, never a scan of its layers. A recursive relation's (`levels`) key is
+/// the pattern's columns then its level column (0364; the joins design pass's §4.6 and §4.8): a removal check's probe,
+/// capped below a level, reads the run's rows below it alone (`State::matching_below`), and the others the key's run.
 pub fn indexed(mut shape: rerail_blocks::layer::Shape, sym: u32, patterns: &[(u32, u32, u32)]) -> rerail_blocks::layer::Shape {
     for &(r, _, mask) in patterns {
-        let key: Vec<u16> = (0..shape.columns.len() as u16).filter(|&c| r == sym && mask >> c & 1 != 0).collect();
+        if r != sym {
+            continue;
+        }
+        let mut key: Vec<u16> = (0..shape.columns.len() as u16).filter(|&c| mask >> c & 1 != 0).collect();
+        if shape.levels {
+            key.push(shape.columns.len() as u16 - 1);
+        }
         let led = shape.order.get(..key.len()).is_some_and(|o| o == key.as_slice());
         let has = shape.indexes.iter().any(|ix| matches!(ix, rerail_blocks::layer::IndexSpec::Order { key: k, .. } if *k == key));
         if !key.is_empty() && !led && !has {
