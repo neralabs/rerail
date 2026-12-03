@@ -4622,8 +4622,10 @@ fn run_observed_within(
                 }));
             }
             // A file the index knew, read again because its entry was missing, is not looked up a second time. In
-            // the waves every content is looked up by its digest, in the frames held in memory (decision 0104).
-            if memoised {
+            // the waves every content is looked up by its digest, in the frames held in memory (decision 0104). A run
+            // that reads no entry (`memo_reads`: W's reference graph, which needs every file built) finds none here
+            // either: found by its digest, a file was a hit, never built, and the graph had no file of it.
+            if memoised && memo_reads {
                 let asked: Vector<usize> = (0..rest.len()).filter(|r| contents[*r].is_some() && !(known[rest[*r]].is_some() && known[rest[*r]] == contents[*r].and_then(memo::Content::stored))).collect();
                 // A file read because its stat could not be trusted (git's racy rule, `RACY_NS`: written just before
                 // the last run recorded it) whose content is the one the keeper counted: its outputs alone, as a file

@@ -386,6 +386,30 @@ fn the_rules_and_ws_rust_make_one_graph_by_symbol() {
     }
 }
 
+/// W's Rust graph (`python/references_w.rerail`) made twice in one process, on one directory: the second run's is the
+/// first's. On 2026-12-03 the corpus measurement's third run (W's again, after a warm run and the rules') made no
+/// edges and no open definitions.
+#[test]
+fn ws_rust_graph_made_again_in_one_process_is_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/a.py", "def helper():\n    return 1\n\n\nclass Base:\n    def run(self):\n        return helper()\n"),
+        ("pkg/b.py", "from pkg.a import Base, helper\n\n\ndef main():\n    return helper() + Base().run()\n"),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let head = ".language python\n.scope include \"**/*.py\"";
+    let outs = tempfile::tempdir().unwrap();
+    let first = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("first"));
+    let second = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("second"));
+    assert!(first.0.len() >= 3, "too few edges: {:?}", first.0);
+    assert_eq!(first, second);
+}
+
 /// The reference graph made by the rules (`python/references.rerail`) against the same graph from W's Rust
 /// (`python/references_w.rerail`: `calls::summarize` per file, `Graph::link_references` once), on the corpus at
 /// `RERAIL_REFERENCE_CORPUS` under `internal_dead_code`'s policy scope: the two graphs are equal by symbol, and each run's CPU is
