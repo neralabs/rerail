@@ -2700,7 +2700,10 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    led: Vec<(u32, usize)>,
                    /// Its writer's plan writes its rows sorted (`JoinRule::write_sorted`): where a planned run of its
                    /// own ends, its rows after are a run it sorts, not rows in no planned run.
-                   sorting: bool }
+                   sorting: bool,
+                   /// Checked (`order_verify`, debug builds): each row written in a planned run against the last before it
+                   /// in that run, on the columns its claim names (`run_led`); the run's last row written so far.
+                   verify: bool, verify_last: Option<Vector<i64>> }
 
 /// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
 /// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
@@ -3264,6 +3267,7 @@ impl Fresh {
         }
         self.run_led = m;
         self.planning = true;
+        self.verify_last = None;
     }
     /// A writer starts: its rows a run it sorts (`plan_run_led(Some(0))`) until its plan starts a run of an order it
     /// derives.
@@ -3273,6 +3277,21 @@ impl Fresh {
     /// A writer ends: no run is open; the next writer opens its own.
     pub(super) fn plan_close(&mut self) {
         self.planning = false;
+    }
+    /// `order_verify`: a row written in a planned run, after the run's last, out of the order the run claims (its
+    /// first order's leading `run_led` columns) is a violation (`order_violated`).
+    #[cold]
+    fn verify_row(&mut self, row: &[i64], rel: &Rel) {
+        let on = &rel.idx[0].cols[..self.run_led.min(rel.k)];
+        if let Some(last) = &self.verify_last
+            && runs::cmp_vals(on, last, row).is_gt()
+        {
+            order_violated(&rel.table, on, last, row, "a planned run as offered (`Fresh::offer`)");
+        }
+        match &mut self.verify_last {
+            Some(l) => l.copy_from_slice(row),
+            None => self.verify_last = Some(row.iter().copied().collect()),
+        }
     }
     /// The planned run ends within its writer: the rows it offers after are a run it sorts.
     pub(super) fn plan_end(&mut self) {
@@ -3295,6 +3314,7 @@ impl Fresh {
         if self.n == 0 {
             self.order.clone_from(&rel.idx[0].cols);
             self.seen.presize(rel.seen_rows);
+            self.verify = cfg!(debug_assertions) || order_verify();
         }
         // A row written already this wave is not written again (`Seen`).
         if self.seen.stale {
@@ -3339,6 +3359,11 @@ impl Fresh {
         }
         // Every row in a run (AD-015): its writer's plan's order, or one it sorts.
         assert!(self.planning, "a row of {} offered in no run: its writer opens one (`plan_open`, `plan_run_led`)", rel.table);
+        // The run's claim checked where the settle takes it (AD-010, AD-013): every writer's rows, whatever path made
+        // them (a walk's or a class's own check sees only its head rows as it makes them).
+        if self.verify && self.run_led > 0 {
+            self.verify_row(row, rel);
+        }
         if !self.untagged && self.tags.len() == q as usize {
             self.tags.push(keys::RowSet::tag(h));
         } else {
@@ -16560,6 +16585,30 @@ pub mod posted_tests {
                 assert_eq!(ids(&known, &[a, b]), ids(&plain, &[a, b]), "key {a} {b}");
             }
         }
+    }
+
+    /// Every planned run is checked as its rows are offered (`Fresh::verify_row`, debug builds and `order_verify`),
+    /// whatever writer offers them: the native CPU path's runs had no check (a run of `rf_def_rr_dk` whose document
+    /// fell within it, from a plan that took any node's `docof` as one value a run, changed the findings unseen). A
+    /// led run is checked on its leading columns alone, and each run from its own first row.
+    #[test]
+    fn a_planned_runs_rows_are_checked_against_its_claim_as_offered() {
+        let rel = Rel::new("t", b"iii", &[0, 1, 2]);
+        let mut f = Fresh::default();
+        f.plan_run_led(Some(1));
+        for row in [[1, 9, 0], [1, 2, 0], [2, 0, 0]] {
+            f.offer(&row, &rel);
+        }
+        // A new run starts from its own first row; a run its writer sorts claims nothing.
+        f.plan_run();
+        f.offer(&[0, 0, 1], &rel);
+        f.plan_open();
+        f.offer(&[0, 0, 0], &rel);
+        f.plan_run();
+        f.offer(&[5, 5, 5], &rel);
+        let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.offer(&[5, 4, 9], &rel)));
+        let said = late.expect_err("a row before the last in its planned run").downcast::<String>().map(|s| *s).unwrap_or_default();
+        assert!(said.contains("out of the order its plan derives"), "{said}");
     }
 
     /// A settle's reader of its slots (`SlotRuns`) reads and writes each slot's value where `Slots` does: over a
