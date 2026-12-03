@@ -1988,6 +1988,10 @@ fn run_label(given: &Texts<'_>) -> String {
 
 /// `run_observed`, within the run's own state (`run::scope`).
 #[allow(clippy::too_many_arguments)]
+/// A corpus run under way in this run's context (`run_observed_within`): a run started inside it is nested.
+#[derive(Clone, Copy, Default)]
+struct RunUnderWay(bool);
+
 fn run_observed_within(
     given: &Texts<'_>,
     root: &Path,
@@ -2005,6 +2009,10 @@ fn run_observed_within(
     // The run's writes are waves of its own (decision 0259): each sealed at a boundary of the run (`end_wave`), the
     // last as the run ends, and the store takes each in one transaction.
     let _waves = crate::content_store::write_back::run_waves();
+    // A run inside another (phase 0's answers, the constants' run): its writes left queued, as a phase's are, for the
+    // outer run's end to wait for (its waves are sealed as it ends, `run_waves`).
+    let nested = crate::code_rule_dsl::logic::profile::bound::<RunUnderWay>().0;
+    let _under_way = crate::code_rule_dsl::logic::profile::bind(RunUnderWay(true));
     let programs = given.programs;
     let process_cpu = || { let u = usage(); u.0 + u.1 };
     let process_started = process_cpu();
@@ -11298,7 +11306,7 @@ fn run_observed_within(
         }
     }
     // The run ends with its writes in the store: what the writer did beside the run, and the first write that failed
-    // (decision 0102). A phase's run (phase 1's, inside the run) leaves its writes queued: the store's one writer
+    // (decision 0102). A phase's run (phase 1's, inside the run), and any run nested in another, leaves its writes queued: the store's one writer
     // writes them behind the outer run, whose end waits for them and reports the first that failed (decision 0240).
     // Nothing the outer run reads waits for them: a queued write is read from memory until it is written.
     if durable.is_some() {
@@ -11309,7 +11317,7 @@ fn run_observed_within(
             store.queue_atoms_flush();
         }
         let drain = std::time::Instant::now();
-        let outcome = if phases::in_phase() { Ok(()) } else { store.written() };
+        let outcome = if phases::in_phase() || nested { Ok(()) } else { store.written() };
         if std::env::var_os("RERAIL_WRITES").is_some() {
             eprintln!("RERAIL_WRITES drain {:.3} s ({})", drain.elapsed().as_secs_f64(), phases::current().unwrap_or_else(|| "main".to_owned()));
         }
