@@ -1647,7 +1647,8 @@ pub fn cut(v: &mut std::sync::Arc<Version>, options: &serde_json::Value, texts: 
         hash.finalize().into()
     };
     let layer_key = |i: usize| -> [u8; 32] { sha2::Sha256::new().chain_update(b"rerail/stage-cut/v1/layer\0").chain_update(key).chain_update((i as u64).to_le_bytes()).finalize().into() };
-    if let Some(store) = &store
+    // Checked (`RERAIL_CUT_CHECK`), the cut is made, never read: a kept one would check nothing.
+    if let Some(store) = store.as_ref().filter(|_| !cut_check())
         && let Some((left, layers)) = cut_kept(store, &key, &layer_key)
     {
         crate::code_rule_dsl::logic::profile::decision("the program's stages (decision 0729 rule 4)", || format!("{} layers, read from the store", layers.len()));
@@ -1727,7 +1728,7 @@ pub struct Layers {
 
 /// Whether the cut checks its one pass against the loop of whole stages (`RERAIL_CUT_CHECK`).
 fn cut_check() -> bool {
-    std::env::var_os("RERAIL_CUT_CHECK").is_some()
+    crate::code_rule_dsl::logic::profile::var_os("RERAIL_CUT_CHECK").is_some()
 }
 
 /// A cut as lines to compare (`RERAIL_CUT_CHECK`): each layer's name, exports, probes, exports read whole, shared

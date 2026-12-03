@@ -598,7 +598,7 @@ fn refuse(split: FileLocal) -> Result<FileLocal, String> {
 impl Program<'_> {
     /// Under `RERAIL_SPLIT_CHECK`, a carried split against a whole one, field by field: the fields that differ, named.
     fn check_whole(&self, carried: &FileLocal) {
-        if std::env::var_os("RERAIL_SPLIT_CHECK").is_none() {
+        if crate::code_rule_dsl::logic::profile::var_os("RERAIL_SPLIT_CHECK").is_none() {
             return;
         }
         let whole = match self.given_split() {
@@ -725,7 +725,7 @@ impl<'v> Program<'v> {
             let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations below a stage's", scope.len(), self.rels.derived_count));
             self.split(Some(&scope), Some(whole))
         };
-        if cfg!(debug_assertions) || std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+        if cfg!(debug_assertions) || crate::code_rule_dsl::logic::profile::var_os("RERAIL_SPLIT_CHECK").is_some() {
             let made = self.split(None, None);
             if made != split {
                 let (a, b) = (split.rows(self.v).unwrap_or_default(), made.rows(self.v).unwrap_or_default());
