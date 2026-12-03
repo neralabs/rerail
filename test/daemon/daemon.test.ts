@@ -1388,7 +1388,7 @@ describe("Rerail daemon", () => {
 
   // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
   // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
-  // answer against its tool's output schema, over 3 s more there for the two tools the MCP case checks, whose answers
+  // answer against its tool's output schema, the largest of them for the two tools the MCP case checks, whose answers
   // hold the rule document. The file lists the tools once before its cases, through an SDK client that compiles those
   // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
   // checks by their schema's text, and a case's limit holds only what that case checks.
@@ -1554,7 +1554,8 @@ describe("Rerail daemon", () => {
   }
 
   // A client's CPU time, not the wall clock, and against the SDK's own listing of the same tools in the same process:
-  // a loaded machine slows both alike.
+  // a loaded machine slows both alike. The daemon's listing is compiled first, so a slower first compile counts
+  // against it.
   it("has an MCP client compile the rule tools' answer checks in less than half the CPU time of the SDK's own listing", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
