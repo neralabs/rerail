@@ -519,46 +519,29 @@ export function packIds(args, packs = listPacks()) {
 }
 
 /**
- * The one manifest of the packs `ids` names, in that order, from `parts`: each `{ folder, manifest }`, the folder and
- * packs-pack.ts manifest of one of the release workflow's validate jobs. Throws unless the parts hold each id exactly
- * once and no other, so nothing is published that the plan left out and no planned pack is silently missing.
- */
-export function collectPacked(parts, ids) {
-  const { found, failures } = indexPacked(parts);
-  failures.push(...ids.filter((id) => !found.has(id)).map((id) => `${id} was planned but not packed`));
-  failures.push(...[...found.keys()].filter((id) => !ids.includes(id)).map((id) => `${id} was packed but not planned`));
-  if (failures.length > 0) throw new Error(failures.join("\n"));
-  return ids.map((id) => found.get(id));
-}
-
-/** Each packed id's `{ folder, entry }`, and a failure for each id packed twice. */
-function indexPacked(parts) {
-  const found = new Map();
-  const failures = [];
-  for (const { folder, manifest } of parts) {
-    for (const entry of manifest) {
-      if (found.has(entry.id)) failures.push(`${entry.id} was packed twice, in ${found.get(entry.id).folder} and ${folder}`);
-      else found.set(entry.id, { folder, entry });
-    }
-  }
-  return { found, failures };
-}
-
-/**
- * Gathers the validate jobs' tarballs, downloaded into `parts` one folder each, into the one folder `out` the tag and
- * publish jobs read: every tarball, and one manifest.json in the order of `ids`, the plan's (collectPacked).
+ * Gathers the tarballs of the release workflow's validate jobs, downloaded into `parts` as one `packed-<id>` folder each
+ * (packs-pack.ts's tarball and one-entry manifest.json), into the one folder `out` the tag and publish jobs read: the
+ * tarball of each pack `ids` names, the plan's, and one manifest.json in that order. Reads only the planned packs'
+ * folders, since a run's artifacts outlive its attempts: re-running every job after a partial publish plans fewer
+ * packs, and the earlier attempt's folders of the others are downloaded too. Throws unless each planned pack's folder
+ * holds its own manifest and tarball.
  */
 export function collectTarballs(parts, out, ...ids) {
-  const read = readdirSync(parts, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => ({ folder: join(parts, entry.name), manifest: JSON.parse(readFileSync(join(parts, entry.name, "manifest.json"), "utf8")) }));
-  const collected = collectPacked(read, ids);
+  const collected = ids.map((id) => packedEntry(join(parts, `packed-${id}`), id));
   mkdirSync(out, { recursive: true });
   for (const { folder, entry } of collected) {
-    const tarball = join(folder, entry.file);
-    if (!existsSync(tarball)) throw new Error(`${entry.id}: its manifest names ${entry.file}, which ${folder} does not hold`);
-    copyFileSync(tarball, join(out, entry.file));
+    copyFileSync(join(folder, entry.file), join(out, entry.file));
     console.log(`collected ${entry.name}@${entry.version}`);
   }
   writeFileSync(join(out, "manifest.json"), `${JSON.stringify(collected.map(({ entry }) => entry), null, 2)}\n`);
+}
+
+/** The manifest entry of pack `id` in its validate job's `folder`; throws unless the folder holds that pack alone. */
+function packedEntry(folder, id) {
+  const manifestPath = join(folder, "manifest.json");
+  if (!existsSync(manifestPath)) throw new Error(`${id} was planned but not packed: no ${manifestPath}`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (manifest.length !== 1 || manifest[0].id !== id) throw new Error(`${folder} holds ${manifest.map((entry) => entry.id).join(", ") || "no pack"}, not ${id} alone`);
+  if (!existsSync(join(folder, manifest[0].file))) throw new Error(`${id}: its manifest names ${manifest[0].file}, which ${folder} does not hold`);
+  return { folder, entry: manifest[0] };
 }

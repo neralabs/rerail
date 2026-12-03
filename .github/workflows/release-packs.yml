@@ -343,9 +343,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Once every validate job has passed, gathers their tarballs into the one artifact the tag and publish jobs read
-  # (collectTarballs in packs.mjs), and fails unless it holds exactly the packs the plan named. A failed validate job
-  # skips it, and with it the tags and the publish.
+  # Once every validate job has passed, gathers the tarballs of the packs the plan named into the one artifact the tag
+  # and publish jobs read (collectTarballs in packs.mjs), failing unless each is there. It reads only those packs'
+  # folders: re-running every job plans fewer packs after a partial publish, and the run still holds the earlier
+  # attempt's artifacts of the others. A failed validate job skips it, and with it the tags and the publish.
   pack:
     name: Collect the pack tarballs
     needs: [plan, validate]
@@ -366,7 +367,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # One folder per validate job, each with its own manifest.json.
+      # One packed-<id> folder per validate job, each with its own manifest.json: no merge-multiple.
       - name: Download each pack's tarball
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
