@@ -1568,15 +1568,17 @@ impl Rel {
         }
         let chain = |sets: &[Vector<usize>]| sets.iter().all(|t| t.iter().all(|c| set.contains(c)) || set.iter().all(|c| t.contains(c)));
         let (data, k) = (&self.data, self.k);
-        if let Some(i) = (first..self.idx.len()).find(|&i| chain(&self.serves[i])) {
-            self.serves[i].push(set);
-            let cols = chained(&self.serves[i], k);
-            charge(Unit::IndexEntry, self.idx[i].rows() as u64);
-            self.idx[i].reorder(data, k, cols, &self.sorted);
+        // The first order, holding no row yet (pass 1, `want_planning`), may lead with a reader's key: the rows are
+        // then written in it. No order holding rows is reordered.
+        if first == 0 && self.n == 0 && self.indexed == 0 && chain(&self.serves[0]) {
+            self.serves[0].push(set);
+            let cols = chained(&self.serves[0], k);
+            self.idx[0].reorder(data, k, cols, &self.sorted);
         } else {
-            let lying = self.sorted.lying(0, self.indexed as u32).unwrap_or_default();
-            let cols = chained_as(std::slice::from_ref(&set), k, &lying);
-            let mut ix = Index::led(cols);
+            // A reader's key no order answers: an order of its own led by the key's hash, then the key, then the first
+            // order's other columns (`Index::hashed`), written with every wave's rows (`set_delta`).
+            let rest: Vec<usize> = self.idx[0].cols.iter().copied().filter(|c| !set.contains(c)).collect();
+            let mut ix = Index::hashed(&set, rest);
             charge(Unit::IndexEntry, self.indexed as u64);
             // The rows already in runs: those before the delta as of wave 0, the delta's as of its wave; the rest are
             // indexed with the others' at the next `set_delta`.
@@ -2027,7 +2029,7 @@ impl Rel {
                 if lo == 0 {
                     ix.restamp(w);
                 } else {
-                    let mut fresh = Index::led(ix.cols.clone());
+                    let mut fresh = ix.emptied();
                     fresh.add_run_known(&self.data, k, 0, lo, 0, &self.sorted);
                     fresh.add_run_known(&self.data, k, lo, from, w, &self.sorted);
                     *ix = fresh;
@@ -2086,10 +2088,10 @@ impl Rel {
         let Some((ix, m)) = best_order(&self.idx, keys) else { return self.probe(keys, key, delta) };
         let mut buf = [0i64; MAX_KEY];
         let at = |c: usize| key[keys.iter().position(|&x| x == c).expect("a key column")];
-        let mut found = ix.find_at(&self.data, self.k, permuted(&ix.cols[..m], at, &mut buf), delta.then_some(self.wave), hints);
+        let mut found = ix.find_at(&self.data, self.k, permuted(&ix.key_cols()[..m], at, &mut buf), delta.then_some(self.wave), hints);
         if let Some((c, lo, hi)) = within
             && m == keys.len()
-            && ix.cols.get(m) == Some(&c)
+            && ix.key_cols().get(m) == Some(&c)
         {
             found = found.within(&self.data, self.k, c, lo, hi);
             if probed::on() { probed::note(&format!("{} range", self.table), std::iter::once(c)); }
@@ -2120,7 +2122,7 @@ impl Rel {
         };
         let mut buf = [0i64; MAX_KEY];
         let at = |c: usize| key[keys.iter().position(|&x| x == c).expect("a key column")];
-        let found = ix.find(&self.data, self.k, permuted(&ix.cols[..m], at, &mut buf), delta.then_some(self.wave));
+        let found = ix.find(&self.data, self.k, permuted(&ix.key_cols()[..m], at, &mut buf), delta.then_some(self.wave));
         let n = found.len();
         if !delta && self.indexed < self.n {
             return (Cands::Pending(found, self.indexed as u32, self.n as u32), n + self.n - self.indexed);
@@ -2134,7 +2136,8 @@ impl Rel {
 /// The order of `orders` whose leading columns hold the most of the columns `keys` (all of them leading), with how
 /// many: `None` when none leads with one of them.
 fn best_order<'a>(orders: &'a [Index], keys: &[usize]) -> Option<(&'a Index, usize)> {
-    orders.iter().map(|ix| (ix, ix.cols.iter().take_while(|c| keys.contains(c)).count())).filter(|&(_, m)| m > 0).max_by_key(|&(_, m)| m)
+    // A hash-led order answers a key holding every column it hashes (`Index::hashed`), its key columns counted.
+    orders.iter().map(|ix| (ix, ix.key_cols().iter().take_while(|c| keys.contains(c)).count())).filter(|&(ix, m)| m > 0 && m >= ix.hash_key().len()).max_by_key(|&(_, m)| m)
 }
 
 /// A frozen relation's runs an index at most (`Rel::index_rest`): one, as its probes cannot merge it later, and
@@ -7374,7 +7377,7 @@ impl Csr {
             let Some(index) = self.runs(rel) else {
                 return !self.keyed && rel.block_index(&self.cols, true).is_some_and(|(ib, i)| kept(&ib, i));
             };
-            let m = index.cols.iter().take_while(|c| self.cols.contains(c)).count();
+            let m = index.served(|c| self.cols.contains(c));
             if m == 0 {
                 return false;
             }
@@ -7532,7 +7535,8 @@ fn in_block_orders(idx: Vec<Index>, rows: &Rows, k: usize, n: usize) -> Vec<Inde
     let part = ib.part.as_ref().expect("a part's relation");
     let mut out = Vec::with_capacity(idx.len());
     for ix in idx {
-        if ix.rows() != n || ix.cols.is_empty() || ix.cols.len() > rerail_blocks::relation::MAX_KEY {
+        // A hash-led order (`Index::hashed`) stays the relation's own: a block's orders are on its columns.
+        if ix.rows() != n || ix.cols.is_empty() || ix.cols.len() > rerail_blocks::relation::MAX_KEY || ix.is_hashed() {
             run_counts().orders_kept[2].fetch_add(1, AtomicOrdering::Relaxed);
             out.push(ix);
             continue;
@@ -8348,7 +8352,7 @@ impl InRel {
         let mut now = Rel::new(name, &self.types, &(0..self.types.len()).collect::<Vec<_>>());
         now.leveled = false;
         for ix in &self.chains {
-            now.want(&ix.cols);
+            now.want(if ix.is_hashed() { ix.hash_key() } else { &ix.cols });
         }
         let mut held_now = 0usize;
         let (mut now_delta, mut now_copy) = (0.0f64, 0.0f64);
@@ -9196,11 +9200,11 @@ impl InRel {
             // as the walker's probe reads them (`cands::candidates`).
             for &id in ids { if !is_dead(&self.dead, id) { give(self.at(id as usize).read()) } }
         } else if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut buf = [0i64; MAX_KEY];
             let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
-            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut buf), None, &mut hints))
+            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut buf), None, &mut hints))
                 .any(|id| { if !is_dead(&self.dead, id) { give(self.at(id as usize).read()) } false });
         } else if ix.keyed {
             for id in self.keyed_rows(key[ix.lead]) { if !is_dead(&self.dead, id) { give(self.at(id as usize).read()) } }
@@ -9238,12 +9242,12 @@ impl InRel {
             return Some((0..self.len() as u32).all(f));
         }
         if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut kb = [0i64; MAX_KEY];
             let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
             let mut go = true;
-            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut kb), None, &mut hints)).any(|id| {
+            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut kb), None, &mut hints)).any(|id| {
                 go = f(id);
                 !go
             });
@@ -9279,11 +9283,11 @@ impl InRel {
         if icols.is_empty() {
             run(self.len(), &|i| live(i as u32))
         } else if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut pbuf = [0i64; MAX_KEY];
             let at = |c: usize| ikey[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
-            let found = index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut pbuf), None, &mut hints);
+            let found = index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut pbuf), None, &mut hints);
             run(found.len(), &|i| live(found.nth(i)))
         } else if ix.keyed {
             let rows = self.keyed_rows(ikey[ix.lead]);
@@ -9324,11 +9328,11 @@ impl InRel {
         if icols.is_empty() {
             self.len() as f64
         } else if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut pbuf = [0i64; MAX_KEY];
             let at = |c: usize| ikey[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
-            index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut pbuf), None, &mut hints).len() as f64
+            index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut pbuf), None, &mut hints).len() as f64
         } else if ix.keyed {
             self.keyed_rows(ikey[ix.lead]).len() as f64
         } else if !ix.composite && ix.sorted && let Some(v) = &self.view {
@@ -9518,7 +9522,7 @@ impl InRel {
             return false;
         }
         if probed::on() { probed::note(&format!("{} [postings]", self.name.get().map_or("?", String::as_str)), std::iter::once(c)); }
-        let Some(ix) = self.chains.iter().find(|ix| ix.cols.first() == Some(&c)).filter(|ix| ix.rows() >= self.n) else { return false };
+        let Some(ix) = self.chains.iter().find(|ix| ix.groups_on(c)).filter(|ix| ix.rows() >= self.n) else { return false };
         let (k, data) = (self.k, &self.rows);
         let mut firsts: Vector<i64> = rerail_blocks::vector::Vector::new();
         ix.each_group(data, k, 1, |ids| {
@@ -9534,7 +9538,7 @@ impl InRel {
     /// Whether every column has its postings (`each_posting`): what its statistics are counted from without reading
     /// its rows (decision 0123: else they are counted from its rows, not begun from postings and then dropped).
     pub fn posts_all(&self) -> bool {
-        self.view.is_none() && (0..self.k).all(|c| self.chains.iter().any(|ix| ix.cols.first() == Some(&c) && ix.rows() >= self.n))
+        self.view.is_none() && (0..self.k).all(|c| self.chains.iter().any(|ix| ix.groups_on(c) && ix.rows() >= self.n))
     }
     /// Its live rows of ids `lo..hi`, row-major, read where they lie a batch at a time into one scratch of at most
     /// `LIVE_BATCH` rows (`f` per batch): a frame's digest and bytes are made from these, with no copy of the relation
@@ -9825,7 +9829,7 @@ impl InRel {
         cols.iter()
             .enumerate()
             .filter_map(|(j, &c)| {
-                let i = self.chains.iter().position(|ix| ix.cols.first() == Some(&c))?;
+                let i = self.chains.iter().position(|ix| ix.groups_on(c))?;
                 let ix = &self.chains[i];
                 let sketch = self.sketches.get(c)?;
                 let ndv = sketch.ndv();
@@ -9869,7 +9873,7 @@ impl InRel {
         let mut out = rerail_blocks::vector::Vector::with_capacity(k);
         let mut docs: Vector<i64> = rerail_blocks::vector::Vector::new();
         for c in 0..k {
-            let ix = self.chains.iter().find(|ix| ix.cols.first() == Some(&c))?;
+            let ix = self.chains.iter().find(|ix| ix.groups_on(c))?;
             if ix.rows() < self.n {
                 return None;
             }
@@ -12330,10 +12334,14 @@ pub(super) fn scan_by(j: &JoinRule, store: &Store, i: usize, binds: &[(usize, us
     let (index, m) = match src {
         Src::Delta(r) | Src::Full(r) => best_order(&store.rels[*r].idx, &cols)?,
         Src::FullMulti(r, mc) => best_order(&store.rels[*r].idx, mc)?,
-        Src::In(rel, ix) => { let (rel, ix) = j.src_in(rel, ix); let index = ix.runs(rel)?; let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count(); (index, m) }
+        Src::In(rel, ix) => { let (rel, ix) = j.src_in(rel, ix); let index = ix.runs(rel)?; let m = index.served(|c| ix.cols.contains(c)); (index, m) }
     };
+    // A hash-led order's keys in no order of their columns: no scan's order serves its probes.
+    if index.is_hashed() {
+        return None;
+    }
     let mut by: Vector<usize> = rerail_blocks::vector::Vector::new();
-    for c in &index.cols[..m] {
+    for c in &index.key_cols()[..m] {
         let &(_, key) = keys.iter().find(|(kc, _)| kc == c)?;
         if let Key::Slot(s) = key {
             let col = binds.iter().find(|&&(_, b)| b == s)?.0;
@@ -12368,15 +12376,16 @@ pub(super) fn scan_order(j: &JoinRule, store: &Store, i: usize, rows: cands::Row
     let (index, m) = match src {
         Src::Delta(r) | Src::Full(r) => best_order(&store.rels[*r].idx, &cols)?,
         Src::FullMulti(r, mc) => best_order(&store.rels[*r].idx, mc)?,
-        Src::In(rel, ix) => { let (rel, ix) = j.src_in(rel, ix); let index = ix.runs(rel)?; let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count(); (index, m) }
+        Src::In(rel, ix) => { let (rel, ix) = j.src_in(rel, ix); let index = ix.runs(rel)?; let m = index.served(|c| ix.cols.contains(c)); (index, m) }
     };
-    if m == 0 {
+    // A hash-led order's keys in no order of their columns: the scan's rows are not sorted for its probes.
+    if m == 0 || index.is_hashed() {
         return None;
     }
     // Each of the order's key columns, from this step's row: a column it binds, or a constant.
     enum From { Col(usize), Const(i64) }
     let mut from = Vec::with_capacity(m);
-    for c in &index.cols[..m] {
+    for c in &index.key_cols()[..m] {
         let &(_, key) = keys.iter().find(|(kc, _)| kc == c)?;
         from.push(match key {
             Key::Const(v) => From::Const(v),
@@ -12776,8 +12785,8 @@ pub(super) fn probe_order(j: &JoinRule, store: &Store, class: bool, step: &Step)
                 if index.runs_held() != 1 {
                     return None;
                 }
-                let m = index.cols.iter().take_while(|c| kcols.contains(c)).count();
-                let mut cols: Vec<usize> = index.cols[m..].to_vec();
+                let m = index.served(|c| kcols.contains(c));
+                let mut cols: Vec<usize> = index.key_cols()[m..].to_vec();
                 let rest: Vec<usize> = lying()?.into_iter().filter(|c| !cols.contains(c)).collect();
                 cols.extend(rest);
                 return Some(cols);
@@ -12801,7 +12810,7 @@ pub(super) fn probe_order(j: &JoinRule, store: &Store, class: bool, step: &Step)
             if index.runs_of(delta.then_some(rel.wave)) != 1 {
                 return None;
             }
-            Some(index.cols[m..].to_vec())
+            Some(index.key_cols()[m..].to_vec())
         }
     }
 }
@@ -15391,12 +15400,12 @@ pub mod posted_tests {
                 rel.set_delta(lo, hi);
             }
         }
-        // An order re-sorted on other columns (a chain of key sets), its runs over ranges known sorted or not.
+        // An order of a reader's key (led by its hash), its runs over ranges known sorted or not.
         for rel in [&mut known, &mut plain] {
             rel.want(&[2, 1]);
         }
         let ids = |rel: &Rel, key: &[i64]| {
-            let ix = rel.idx.iter().find(|ix| ix.cols[..2] == [2, 1]).expect("an order on (2, 1)");
+            let ix = rel.idx.iter().find(|ix| ix.key_cols()[..2] == [2, 1] || ix.key_cols()[..2] == [1, 2]).expect("an order on (2, 1)");
             let mut v: Vector<u32> = ix.find(&rel.data, 3, key, None).ids().collect();
             v.sort_unstable();
             v
@@ -16565,14 +16574,15 @@ pub mod fresh_tests {
             }
             let (none, _) = rel.probe(&[0, 1, 2], &[5, 5, 5000], false);
             assert!(!none.any(|id| rel.row(id as usize).iter().eq([5i64, 5, 5000].iter())), "no row of values not held");
-            // A probe of columns 1 and 2: another order leads with them; the first, its rows' order, never changes
-            // (AD-015).
+            // A probe of columns 1 and 2: another order led by their hash, then them; the first, its rows' order,
+            // never changes (AD-015).
             let first = rel.idx[0].cols.clone();
             rel.want(&[1, 2]);
             assert_eq!(rel.idx[0].cols, first, "the first order is the one its rows are stored in");
-            let mut lead = rel.idx[1].cols[..2].to_vec();
+            assert!(rel.idx[1].is_hashed(), "another order, led by the key's hash");
+            let mut lead = rel.idx[1].hash_key().to_vec();
             lead.sort_unstable();
-            assert_eq!(lead, [1, 2], "another order leads with the probe's columns");
+            assert_eq!(lead, [1, 2], "another order hashes the probe's columns");
             rel.want(&[0]);
             assert_eq!(rel.idx.iter().map(|ix| ix.rows()).max(), Some(rel.n), "every row in its runs");
             for i in 0..1000 {
@@ -16608,7 +16618,7 @@ pub mod fresh_tests {
             rel.want(&[1]);
             let cols = rel.idx[0].cols.clone();
             assert_eq!(cols, old, "the first order never changes");
-            assert_eq!(rel.idx[1].cols.first(), Some(&1), "the reader's key another order");
+            assert_eq!(rel.idx[1].hash_key(), [1], "the reader's key another order, led by its hash");
             assert!(rel.push_fresh(f, false));
             assert_eq!(rel.n, 500);
             for id in 1..rel.n as u32 {

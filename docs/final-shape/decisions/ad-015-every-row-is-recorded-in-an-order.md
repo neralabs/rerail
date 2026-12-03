@@ -185,6 +185,17 @@ unplanned path, `Arrives::none`, and `members`.
   its plan, its scan's recorded runs, and its cut's or range's rows where they are out of order. Measured on the
   corpus (release single- and multi-threaded, and a debug build): findings identical, no row out of its plan's
   order.
+- **A reader's key that no order answers is an order led by the key's hash** (`Index::hashed`, the user's
+  direction of 2026-12-02: "why would we resort rather than make it output a hash on the correct column?"): its
+  lead is the key's 64-bit hash (`sorted_hash::hash_key`, the one key hash every index and kernel uses), then the
+  key's columns, then the first order's others. Each wave's rows are written into it as into any order
+  (`set_delta`); a probe gives its key, the order puts the hash in front (`Index::find`). No order holding rows is
+  reordered for a reader (`want`; `Index::reorder` refuses a hash-led order): only the first order, before any row
+  (pass 1, `want_planning`), may lead with a reader's key. A hash-led order is the relation's own, never its block's
+  directory's (`in_block_orders`); a scan is not sorted for its probes (`scan_by`, `scan_order`), its keys in no
+  order of their columns; statistics and leads read its groups of one column's value (`Index::groups_on`). Findings
+  identical, no row out of its plan's order (release single-threaded; a debug build). The inputs' orders built at
+  first probe (`Csr`) are not yet the producer's.
 
 ## Tests
 

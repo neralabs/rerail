@@ -1981,7 +1981,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         None => rows_of(j, store, src),
     };
     let some_dead = dead.any();
-    let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
+    let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.key_cols()[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
     let form = match (src, comp) {
         _ if kcols.is_empty() && range.is_some() => Form::Ranged(j, store, src),
         _ if kcols.is_empty() => Form::All(lo, hi),
@@ -2000,7 +2000,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
                 Form::Hashed(ix.hashed(rel), at, &ix.cols)
             } else if let Some(index) = ix.runs(rel) {
-                let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+                let m = index.served(|c| ix.cols.contains(c));
                 Form::Runs { order: index, perm: perm(index, m), wave: None, pending: None }
             } else if ix.keyed {
                 Form::Keyed(rel, ix.lead)
@@ -2032,7 +2032,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
     }
     // The range narrows a key's rows where the order holds its column after the key's: the walk's (`probe_at`).
     let range = range.filter(|r| match &form {
-        Form::Runs { order, perm, .. } => perm.len() == kcols.len() && order.cols.get(perm.len()) == Some(&r.col),
+        Form::Runs { order, perm, .. } => perm.len() == kcols.len() && order.key_cols().get(perm.len()) == Some(&r.col),
         Form::Ranged(..) => true,
         _ => false,
     });

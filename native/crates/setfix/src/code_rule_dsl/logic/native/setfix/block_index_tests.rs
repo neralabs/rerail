@@ -91,7 +91,8 @@ fn a_relations_index_holds_no_table_of_its_own() {
 /// A relation `Rel` derived of `n` rows `(id % 7, id)`, asked for an order on column 1 too, frozen into an input.
 fn frozen(n: usize) -> std::sync::Arc<InRel> {
     let mut rel = super::Rel::new("edge", b"ii", &[0, 1]);
-    rel.want(&[1]);
+    // Its reader's key planned before its rows (pass 1): the first order leads with it.
+    rel.want_planning(&[1]);
     for r in rows(n).as_chunks::<2>().0 {
         rel.push(r);
     }
