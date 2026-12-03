@@ -693,7 +693,8 @@ it puts it in place, so a crash leaves the old file or the new one, whole.
 
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
-its own behind it at once without asking the daemon. A session's start still waits. As soon as the daemon reads again
+its own behind it at once without asking the daemon. A session's start still waits, unless the daemon is upgrading the
+database in its start: then every hook, a session's start too, leaves its event at once. As soon as the daemon reads again
 it checks those events as it checks any event, in the order their hooks met them and before any later event; what a
 check finds reaches the agent with the session's next answer, not with the hook that left the event. Rerail never saw
 such a tool call's files before it ran, so it tells the call its own lines only where the file before the call is
@@ -855,6 +856,21 @@ rerail: Rerail daemon exited with code 1 before it was ready:
 
 The following lines are what this start wrote to `~/.rerail/daemon.log`, and say why. A taken `--port` reads
 `listen EADDRINUSE: address already in use 127.0.0.1:<n>`: pick another port, or leave `--port` out.
+
+### `Rerail is upgrading … in another process`
+
+```text
+rerail: Rerail is upgrading ~/.rerail/rerail.sqlite in another process (pid 65883) with this Rerail's schema steps (…), for 2 min 5 s so far. On a large database this takes minutes; run the command again once it is done.
+```
+
+A new version upgrades the database the first time it opens it, usually in the daemon's start after
+`rerail update`, and on a long history that takes minutes ([how migrations run](how-setup-works.md#database-compatibility)).
+A command that needs the upgrade itself, such as `rerail stop`, waits for nothing and says so; run it again once the
+upgrade is done. `rerail status` still prints what it can, says it cannot tell yet whether Rerail is on in the
+repository, and that the daemon is still starting and upgrading the database. Hook events are not lost meanwhile:
+they wait in `untaken-events` for the daemon, which checks them once it answers. When no process records an upgrade,
+the line reads `… needs this Rerail's schema steps (…), and another process has held its write lock for more than 5 s`:
+another program held the file, as `rerail scrub` does for seconds on a large one.
 
 ### `Engine: unavailable: no code rule can run: …`
 

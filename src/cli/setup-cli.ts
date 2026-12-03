@@ -39,6 +39,7 @@ import {
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
   daemonServesPackage,
+  DaemonStillStartingError,
   daemonUsesPackageRoot,
   foundRunning,
   lookupDaemon,
@@ -46,6 +47,7 @@ import {
   mainInstanceHolderRuns,
   openDashboard,
   OtherDaemonKeptError,
+  processAlive,
   START_LOCK_DIR,
   startDaemon,
   startDaemonForPackage,
@@ -1204,23 +1206,32 @@ async function restartOnActivePackage(home: string, packageRoot: string, old: Da
     const now = started ? `Restarted the Rerail daemon on Rerail ${daemon.state.version} (it ran ${old.version})` : `The Rerail daemon already runs Rerail ${daemon.state.version}`;
     return `${now}; reload an open dashboard to see it.`;
   } catch (error) {
-    process.stderr.write(`rerail: ${await failedRestartLine(home, packageRoot, error)}\n`);
+    process.stderr.write(`rerail: ${await failedRestartLine(home, packageRoot, old, error)}\n`);
     return undefined;
   }
 }
 
 /**
- * What a failed replacement left, by a second look: the stop may have ended the old daemon before the start failed, and
- * then none runs, which a coding agent's hook does not start again; the start may have left the daemon it launched from
- * `packageRoot` running, still coming up; the old daemon may still run; or the look failed too.
+ * What a failed replacement of the daemon `old` left. A start that left the daemon it launched running, not answering
+ * yet (`DaemonStillStartingError`), says so itself, naming it and, when it is upgrading the database in its start, that
+ * too: while that pid runs, the replacement is under way, and a look at daemon.json, which such a daemon has not
+ * written yet, would find none running. Otherwise, by a second look: the stop may have ended the old daemon before the
+ * start failed, and then none runs, which a coding agent's hook does not start again; the start may have left the
+ * daemon it launched from `packageRoot` running, still coming up; the old daemon may still run; or the look failed too.
  */
-async function failedRestartLine(home: string, packageRoot: string, error: unknown): Promise<string> {
+async function failedRestartLine(home: string, packageRoot: string, old: DaemonState, error: unknown): Promise<string> {
+  if (leftStarting(error)) return `Rerail is replacing the daemon of Rerail ${old.version}. ${error.message}`;
   const failed = `Rerail could not replace the daemon (${errorText(error)})`;
   const after = await lookupDaemon(home).catch(() => undefined);
   if (after === undefined) return `${failed}; ${RESTART_DAEMON}.`;
   if (after.status === "absent") return `${failed}, and none is running now; run rerail daemon start.`;
   if (after.status !== "older" && await daemonUsesPackageRoot(after.state, packageRoot)) return `${failed}, but one of Rerail ${after.state.version} is coming up or running now; rerail status shows which.`;
   return `${failed}, which still runs Rerail ${after.state.version}; ${RESTART_DAEMON}.`;
+}
+
+/** Whether `error` is a start's that left the daemon it launched running, still in its start, and that daemon still runs. */
+function leftStarting(error: unknown): error is DaemonStillStartingError {
+  return error instanceof DaemonStillStartingError && error.pid !== undefined && processAlive(error.pid);
 }
 
 /**

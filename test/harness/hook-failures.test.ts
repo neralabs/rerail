@@ -538,6 +538,87 @@ describe("a hook that cannot record its event", () => {
   });
 });
 
+describe("a hook beside the daemon upgrading the database in its start (#1391)", () => {
+  // The upgrade runs before the daemon listens or writes daemon.json, for minutes on a large database. The daemon in
+  // its start is the parent of the test's process, which runs: this process holds the home's lock for it.
+  const upgrader = process.ppid;
+
+  /** `rerailHome` held by the daemon `upgrader` in its start, which records an upgrade of the home's database. */
+  function upgradingDaemon(rerailHome: string): () => void {
+    vi.stubEnv("RERAIL_HOME", rerailHome);
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    const releaseHome = holdHomeAsDaemon(rerailHome);
+    writeFileSync(join(rerailHome, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: upgrader, starting: true }));
+    writeFileSync(join(rerailHome, "rerail.sqlite.upgrading"), JSON.stringify({ pid: upgrader, since: Date.now(), what: "this Rerail's schema steps (audit-attribution)" }));
+    return releaseHome;
+  }
+
+  const prompt = (eventId: string) => ({ kind: "user-prompt" as const, eventId, sessionId: "s", text: eventId });
+
+  /** The events left in `rerailHome` for the daemon `pid`, by their names. */
+  function leftFor(rerailHome: string, pid: number): string[] {
+    return readdirSync(join(rerailHome, UNTAKEN_EVENTS_DIR)).filter(name => name.endsWith(".json") && name.split("-")[1] === String(pid));
+  }
+
+  // Before, each hook found no daemon.json and lost its event ("no Rerail daemon answered"), and a session's start
+  // waited out a start's 15 s for the daemon in its start, then failed.
+  it.each([["a tool call's", false, "UserPromptSubmit"], ["a session's start", true, "SessionStart"]] as const)(
+    "leaves %s event for it at once, to check once it answers, and logs nothing lost",
+    async (_hook, startsSession, event) => {
+      const rerailHome = await home();
+      const release = upgradingDaemon(rerailHome);
+      try {
+        const handle = vi.fn(async (runtime: { ingest: (event: ReturnType<typeof prompt>) => Promise<unknown>; untaken?: true }) => ({
+          answered: await runtime.ingest(prompt("during the upgrade")), untaken: runtime.untaken,
+        }));
+        const options = { storageRoot: join(rerailHome, "sessions"), daemonDeadline: Date.now() + 60_000, arrivedAt: 1_000 };
+        const began = Date.now();
+        expect(await runHostHook("claude-code", rerailHome, "s", startsSession, options, handle, event)).toEqual({ answered: [], untaken: true });
+        expect(Date.now() - began).toBeLessThan(5_000);
+        expect(leftFor(rerailHome, upgrader)).toHaveLength(1);
+        expect(readHookFailures(rerailHome, 0).failures).toEqual([]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("says the daemon is upgrading when it loses an event the folder has no room for", async () => {
+    const rerailHome = await home();
+    const release = upgradingDaemon(rerailHome);
+    try {
+      mkdirSync(join(rerailHome, UNTAKEN_EVENTS_DIR));
+      for (let count = 0; count < UNTAKEN_MOST_EVENTS; count += 1) {
+        writeFileSync(join(rerailHome, UNTAKEN_EVENTS_DIR, `${String(1_000 + count).padStart(13, "0")}-${upgrader}-1-${count}-2.json`), "{}");
+      }
+      const handle = async (runtime: { ingest: (event: ReturnType<typeof prompt>) => Promise<unknown> }) => ({ answered: await runtime.ingest(prompt("past the bound")) });
+      const options = { storageRoot: join(rerailHome, "sessions"), daemonDeadline: Date.now() + 60_000, arrivedAt: 9_000 };
+      expect(await runHostHook("claude-code", rerailHome, "s", false, options, handle, "UserPromptSubmit")).toEqual({ answered: [] });
+      expect(readHookFailures(rerailHome, 0).failures).toEqual([expect.objectContaining({
+        event: "UserPromptSubmit",
+        reason: `the Rerail daemon (pid ${upgrader}) is upgrading the Rerail database, and ${UNTAKEN_MOST_EVENTS} events already wait for it, the most Rerail keeps, so this event was not recorded`,
+      })]);
+    } finally {
+      release();
+    }
+  });
+
+  it("loses its event as before once the upgrade is over and no daemon answers: the record no longer names a daemon in its start", async () => {
+    const rerailHome = await home();
+    const release = upgradingDaemon(rerailHome);
+    try {
+      writeFileSync(join(rerailHome, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: upgrader }));
+      vi.stubEnv("RERAIL_AUTOSTART", "0");
+      const handle = vi.fn(async () => ({}));
+      const options = { storageRoot: join(rerailHome, "sessions"), daemonDeadline: Date.now() };
+      expect(await runHostHook("claude-code", rerailHome, "s", false, options, handle, "UserPromptSubmit")).toEqual({});
+      expect(existsSync(join(rerailHome, UNTAKEN_EVENTS_DIR))).toBe(false);
+    } finally {
+      release();
+    }
+  });
+});
+
 describe("a hook beside a daemon that runs but does not read", () => {
   /** A port nothing listens on: a probe there is refused at once, as a daemon whose pid lives but which does not answer. */
   async function closedPort(): Promise<number> {

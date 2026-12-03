@@ -4,6 +4,11 @@
  * minutes otherwise, and a person cannot tell a slow download from a hung one.
  */
 
+import { formatDuration } from "../engine/storage/duration.js";
+
+/** Re-exported: the storage layer words how long a database upgrade has run with it too. */
+export { formatDuration };
+
 export interface ProgressStream {
   write(text: string): unknown;
   readonly isTTY?: boolean;
@@ -26,14 +31,6 @@ export interface Progress {
 /** Reports nothing: for callers with no one to tell, such as tests. */
 export const NO_PROGRESS: Progress = { step: async (_label, run) => await run() };
 
-/** `ms` as a person reads it: `12 s`, `2 min`, `2 min 5 s`. */
-export function formatDuration(ms: number): string {
-  const seconds = Math.round(ms / 1_000);
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  return rest === 0 ? `${minutes} min` : `${minutes} min ${rest} s`;
-}
 
 export interface StreamProgressOptions {
   /** Off a terminal, how often a step that is still running says so. */

@@ -7,7 +7,9 @@ import * as schema from "./schema.js";
 import { RERAIL_BASELINE_SCHEMA_VERSION, RERAIL_MIGRATIONS, migrate, pendingMigrations, schemaVersionOf, type Migration } from "./migrations.js";
 import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "./baseline-schema.js";
 import { RERAIL_SCHEMA_STATEMENTS } from "./schema-sql.generated.js";
-import { enableWal } from "./sqlite-wal.js";
+import { enableWal, isBusy } from "./sqlite-wal.js";
+import { recordSchemaUpgrade, schemaUpgradeUnderway, type SchemaUpgrade } from "./schema-upgrade.js";
+import { formatDuration } from "./duration.js";
 import { defaultRerailHome, RERAIL_DATABASE_FILE } from "./rerail-home.js";
 import { keepFilesPrivate } from "./private-files.js";
 import { apartFromLockWaits } from "./write-lock-wait.js";
@@ -418,14 +420,97 @@ function applySchema(database: RerailDatabase, path: string, migrations: readonl
     return migrations === undefined ? undefined : shapeChange(database, version, migrations);
   })();
   if (migrations === undefined || (change === undefined && UNNAMED_SCHEMA_STATEMENTS.length === 0)) return;
-  database.run(sql.raw("BEGIN IMMEDIATE"));
-  const stamp = checkedStamp(database, path, supported);
-  const said: string[] = [];
-  const floor = migrate(database, { fresh: stamp.version === 0, floor: stamp.version, say: line => said.push(line) }, RERAIL_SCHEMA_STATEMENTS, migrations);
-  if (floor !== stamp.version) database.run(sql.raw(`PRAGMA user_version = ${floor}`));
-  database.run(sql.raw("COMMIT"));
+  beginUpgrade(database, path, change);
+  const said = runSteps(database, path, migrations, checkedStamp(database, path, supported).version);
   // Only now is each step that said a line recorded as run: an open that failed before this rolled it back and said nothing.
   for (const line of said) process.stderr.write(line);
+}
+
+/**
+ * Runs this build's steps and DDL on the file at `path`, stamped `version`, in the transaction its open began, and
+ * commits; gives the lines the steps said. The change is read again under the lock, since another opener may have made
+ * it while this one waited, and one still needed on a file Rerail already stamped is said and recorded while it runs
+ * ({@link announceUpgrade}). A new file (stamp 0) holds nothing yet, so making it takes no time and is no upgrade.
+ */
+function runSteps(database: RerailDatabase, path: string, migrations: readonly Migration[], version: number): string[] {
+  const upgrading = version === 0 ? undefined : shapeChange(database, version, migrations);
+  const ended = upgrading === undefined ? () => undefined : announceUpgrade(path, upgrading);
+  const said: string[] = [];
+  try {
+    const floor = migrate(database, { fresh: version === 0, floor: version, say: line => said.push(line) }, RERAIL_SCHEMA_STATEMENTS, migrations);
+    if (floor !== version) database.run(sql.raw(`PRAGMA user_version = ${floor}`));
+    database.run(sql.raw("COMMIT"));
+  } finally {
+    ended();
+  }
+  return said;
+}
+
+/**
+ * Takes the write lock to change the file at `path`, which needs `change` (undefined while only a statement the shape
+ * check cannot name is left). A lock another process holds past `busy_timeout` fails the open with what that process is
+ * doing ({@link DatabaseUpgradeWaitError}), not SQLite's bare busy error. While a recorded upgrade runs
+ * ({@link schemaUpgradeUnderway}), the lock is asked once, without the wait: the upgrade holds it for as long as its
+ * steps take, which on a large file is minutes, and every command that opens the file would wait out its whole
+ * `busy_timeout` for nothing. A lock that is free then says the record was left by a process killed in its upgrade,
+ * whose pid another process took since: the open goes on.
+ */
+function beginUpgrade(database: RerailDatabase, path: string, change: ShapeChange | undefined): void {
+  const underway = change === undefined ? undefined : schemaUpgradeUnderway(path);
+  try {
+    withBusyWait(database, underway === undefined, () => database.run(sql.raw("BEGIN IMMEDIATE")));
+  } catch (error) {
+    if (change === undefined || !isBusy(error)) throw error;
+    throw new DatabaseUpgradeWaitError(path, change.what, underway, { cause: error });
+  }
+}
+
+/** Runs `run` on `database` with its `busy_timeout` wait, or, unless `waits`, with none, and gives the wait back after. */
+function withBusyWait(database: RerailDatabase, waits: boolean, run: () => void): void {
+  if (waits) return run();
+  database.$client.pragma("busy_timeout = 0");
+  try {
+    run();
+  } finally {
+    database.$client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
+  }
+}
+
+/**
+ * Says on stderr (the daemon's is daemon.log) that this process upgrades the file at `path`, and records it
+ * ({@link recordSchemaUpgrade}) until the returned call: the steps run before anything else this process does, and on a
+ * large file they take minutes.
+ */
+function announceUpgrade(path: string, change: ShapeChange): () => void {
+  process.stderr.write(`rerail: upgrading ${path} with ${change.what}; on a large database this takes minutes.\n`);
+  return recordSchemaUpgrade(path, change.what);
+}
+
+/**
+ * An open of a file that needs this build's schema change, refused because another process held the file's write lock
+ * past the open's wait: `underway` when that process recorded an upgrade of its own, which then names it and how long it
+ * has run. The command can run again once that process lets go of the lock.
+ */
+export class DatabaseUpgradeWaitError extends Error {
+  override readonly name = "DatabaseUpgradeWaitError";
+  readonly path: string;
+  readonly underway: SchemaUpgrade | undefined;
+
+  constructor(path: string, what: string, underway: SchemaUpgrade | undefined, options?: ErrorOptions) {
+    super(upgradeWaitMessage(path, what, underway), options);
+    this.path = path;
+    this.underway = underway;
+  }
+}
+
+/** What {@link DatabaseUpgradeWaitError} says. */
+function upgradeWaitMessage(path: string, what: string, underway: SchemaUpgrade | undefined): string {
+  if (underway === undefined) {
+    return `${path} needs ${what}, and another process has held its write lock for more than ${BUSY_TIMEOUT_MS / 1_000} s. `
+      + "Run the command again once that process is done.";
+  }
+  return `Rerail is upgrading ${path} in another process (pid ${underway.pid}) with ${underway.what}, for `
+    + `${formatDuration(Math.max(0, Date.now() - underway.since))} so far. On a large database this takes minutes; run the command again once it is done.`;
 }
 
 function rollbackQuietly(database: RerailDatabase): void {

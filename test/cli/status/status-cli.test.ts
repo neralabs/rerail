@@ -5,8 +5,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
 import { afterAll, describe, expect, it, type TestContext } from "vitest";
-import { PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
+import { LOCKS_DIR, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
+import { holdHomeAsDaemon } from "../../support/processes/home-lock.js";
 import { registerHarnesses } from "../../../src/setup/index.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
@@ -94,6 +96,51 @@ describe("rerail status", () => {
         ]);
     } finally {
       if (lstatSync(identityPath, { throwIfNoEntry: false })?.isFile() === true) chmodSync(identityPath, 0o600);
+      for (const directory of [own, clone]) removeFolderSync(directory);
+    }
+  });
+
+  // #1393: the daemon upgrades the database in its start, holding its write lock for minutes on a large one, and status
+  // escalated its read to a writable open that waited 5 s for the lock and failed with SQLite's bare busy error. Here
+  // the test's process stands in for that daemon: it holds the home and the write lock, with the last step unrecorded.
+  it("while the daemon upgrades the database in its start, says so, and that it cannot tell yet whether Rerail is on", { timeout: 60_000 }, () => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-upgrade-home-"));
+    const clone = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-upgrade-clone-")));
+    const databasePath = join(own, RERAIL_DATABASE_FILE);
+    let releaseHome = (): void => undefined;
+    let holder: Database.Database | undefined;
+    try {
+      const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: clone });
+      git("init", "-q", "-b", "main");
+      startTestRepository(clone, databasePath);
+      holder = new Database(databasePath);
+      // The last step this build ran, unrecorded again: the file needs it, as one an older Rerail wrote does.
+      const step = holder.prepare("SELECT id FROM schema_migrations ORDER BY rowid DESC LIMIT 1").pluck().get() as string;
+      holder.prepare("DELETE FROM schema_migrations WHERE id = ?").run(step);
+      holder.exec("BEGIN IMMEDIATE");
+      releaseHome = holdHomeAsDaemon(own);
+      writeFileSync(join(own, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: process.pid, starting: true }));
+      writeFileSync(`${databasePath}.upgrading`, JSON.stringify({ pid: process.pid, since: Date.now() - 125_000, what: `this Rerail's schema steps (${step})` }));
+
+      const run = status(clone, { RERAIL_HOME: own, HOME: own });
+      // The child takes a few seconds to start, so the time so far is past the 2 min 5 s recorded.
+      const stdout = run.stdout.replaceAll(/for 2 min \d+ s so far/gu, "for 2 min N s so far");
+
+      expect(stdout, run.stderr).toContain(
+        `Rerail cannot tell yet whether it is on in ${basename(clone)}: Rerail is upgrading ${databasePath} in another process `
+          + `(pid ${process.pid}) with this Rerail's schema steps (${step}), for 2 min N s so far. On a large database this takes minutes; `
+          + "run the command again once it is done.\n",
+      );
+      expect(stdout).toContain(
+        `Rerail daemon (pid ${process.pid}) is still starting: it is upgrading the Rerail database with this Rerail's schema steps (${step}), `
+          + "for 2 min N s so far, which on a large database takes minutes. Hooks leave their events for it to check once it answers. See ",
+      );
+      expect(run.stderr).not.toContain("BEGIN IMMEDIATE");
+      expect(run.status).toBe(4);
+    } finally {
+      holder?.exec("ROLLBACK");
+      holder?.close();
+      releaseHome();
       for (const directory of [own, clone]) removeFolderSync(directory);
     }
   });

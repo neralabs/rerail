@@ -71,6 +71,7 @@ import {
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  DaemonStillStartingError,
   START_LOCK_DIR,
   WAITED_START_FAILED_FILE,
   type DaemonHealth,
@@ -1255,6 +1256,40 @@ describe("rerail install --refresh", () => {
       expect(await runInstallCommand(["--refresh"], context)).toBe(0);
 
       expect(output.stderr()).toContain(said);
+    });
+
+    // #1392: the new daemon runs, upgrading the database in its start for minutes, and has written no daemon.json yet,
+    // so a look at that file finds none. While the pid the start names runs, the replacement is under way.
+    it("says the replacement is under way while the daemon the start left running still runs, never to start one", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      const starting = "Rerail daemon (pid 4343) has not answered within 15s and may still be starting; this start leaves it running. "
+        + "Once it answers, rerail status shows it running. See ~/.rerail/daemon.log";
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError(starting, process.pid);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain(`rerail: Rerail is replacing the daemon of Rerail 0.9.0. ${starting}\n`);
+      expect(output.stderr()).not.toContain("run rerail daemon start");
+    });
+
+    it("says none runs once the daemon the start left running has exited too", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        // No process holds a pid this high.
+        throw new DaemonStillStartingError("Rerail daemon (pid 2147483646) has not answered within 15s", 2_147_483_646);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain("rerail: Rerail could not replace the daemon (Rerail daemon (pid 2147483646) has not answered within 15s), and none is running now; run rerail daemon start.\n");
     });
   });
 });
