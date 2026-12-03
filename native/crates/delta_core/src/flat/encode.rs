@@ -66,6 +66,25 @@ pub trait Vals: Sync {
             *o = self.at(from + j);
         }
     }
+    /// The values `from..from + k` where they lie, a slice a pass reads there with nothing copied first (`view`);
+    /// `None` where they are made as they are read (`read` then).
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        let _ = (from, k);
+        None
+    }
+}
+
+/// `v`'s values from `from` on, `buf.len()` of them: where they lie (`Vals::lies`), else read into `buf`.
+#[inline]
+pub fn view<'a, V: Vals + ?Sized>(v: &'a V, from: usize, buf: &'a mut [i64]) -> &'a [i64] {
+    match v.lies(from, buf.len()) {
+        Some(x) => x,
+        None => {
+            v.read(from, buf);
+            buf
+        }
+    }
 }
 
 /// Values a pass reads at a time (`each_in`).
@@ -78,8 +97,7 @@ pub fn each_in<V: Vals + ?Sized>(v: &V, r: Range<usize>, mut f: impl FnMut(usize
     const FEW: usize = 32;
     if r.len() <= FEW {
         let mut buf = [0i64; FEW];
-        let b = &mut buf[..r.len()];
-        v.read(r.start, b);
+        let b = view(v, r.start, &mut buf[..r.len()]);
         for (j, &x) in b.iter().enumerate() {
             f(r.start + j, x);
         }
@@ -89,8 +107,7 @@ pub fn each_in<V: Vals + ?Sized>(v: &V, r: Range<usize>, mut f: impl FnMut(usize
     let mut i = r.start;
     while i < r.end {
         let k = (r.end - i).min(CHUNK);
-        v.read(i, &mut buf[..k]);
-        for (j, &x) in buf[..k].iter().enumerate() {
+        for (j, &x) in view(v, i, &mut buf[..k]).iter().enumerate() {
             f(i + j, x);
         }
         i += k;
@@ -111,6 +128,10 @@ impl Vals for [i64] {
         // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
         out.copy_from_slice(&self[from..from + out.len()]);
     }
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        Some(&self[from..from + k])
+    }
 }
 
 /// Anything that is a slice of values: a reference to one, a vector, a box.
@@ -127,6 +148,10 @@ impl<T: core::ops::Deref<Target = [i64]> + Sync> Vals for T {
     fn read(&self, from: usize, out: &mut [i64]) {
         // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
         out.copy_from_slice(&(**self)[from..from + out.len()]);
+    }
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        Some(&(**self)[from..from + k])
     }
 }
 
@@ -276,22 +301,21 @@ fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], 
     let mut rs = [0u64; 64];
     for g in 0..groups {
         let at = from + g * 64;
-        v.read(at, &mut buf);
+        let xs = view(v, at, &mut buf);
         // The group's residuals in one pass (vectorized where the line is 64-bit), then its `B` words built in
         // registers and stored once: a group of 64 values fills its words exactly, none shared.
         if narrow {
-            for (j, (o, &x)) in rs.iter_mut().zip(buf.iter()).enumerate() {
+            for (j, (o, &x)) in rs.iter_mut().zip(xs.iter()).enumerate() {
                 *o = if L { x.wrapping_sub(line.base).wrapping_sub(((at + j) as i64 * line.slope) >> 16).wrapping_sub(line.rmin) as u64 } else { x.wrapping_sub(line.base) as u64 };
             }
         } else {
-            for (j, (o, &x)) in rs.iter_mut().zip(buf.iter()).enumerate() {
+            for (j, (o, &x)) in rs.iter_mut().zip(xs.iter()).enumerate() {
                 *o = res(at + j, x);
             }
         }
         pack_group::<B>((&mut out[g * B..g * B + B]).try_into().expect("a group's words"), &rs);
     }
-    let tail = &mut buf[..n - groups * 64];
-    v.read(from + groups * 64, tail);
+    let tail = view(v, from + groups * 64, &mut buf[..n - groups * 64]);
     for (i, &x) in (groups * 64..n).zip(tail.iter()) {
         let x = res(from + i, x);
         let bit = i * B;
@@ -708,8 +732,7 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
                 let mut rs = [[0u64; 64]; 2];
                 let mut words = [0u64; 2 * 64];
                 for g in groups_of(r) {
-                    let xs = &mut buf[..g.len()];
-                    v.read(g.start, xs);
+                    let xs = view(v, g.start, &mut buf[..g.len()]);
                     let (gmin, gmax) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
                     let w = bits_for((gmax as i128 - gmin as i128) as u64);
                     if c.bits > 0 {

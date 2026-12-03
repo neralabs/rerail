@@ -251,6 +251,11 @@ impl crate::col::Vals for Part<'_> {
             }
         }
     }
+    /// A whole form's values where they lie, columns read in their order (`Src::lies`).
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        if self.form == Form::Whole { self.src.lies(self.c, self.order, from, k) } else { None }
+    }
 }
 
 impl Part<'_> {
@@ -291,6 +296,13 @@ impl crate::col::Vals for JobVals<'_> {
                 // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
                 out.copy_from_slice(&v[from..from + out.len()])
             }
+        }
+    }
+    #[inline]
+    fn lies(&self, from: usize, k: usize) -> Option<&[i64]> {
+        match self {
+            JobVals::Part(p) => crate::col::Vals::lies(p, from, k),
+            JobVals::Made(v) => Some(&v[from..from + k]),
         }
     }
 }
@@ -537,32 +549,64 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         }
         want
     };
-    // The whole form's statistics first: they hold the column's range, and one under `2^ID_SPLIT` is kept whole.
     plan_count(0, 1);
     plan_count(1, n);
-    plan_count(2, n);
-    let stats = whole.unwrap_or_else(|| {
-        if n <= SAMPLE {
-            return fold(0..1, [Stats::ALL; 6]).0[0];
+    let s = ID_SPLIT;
+    let nf = if rel { 6 } else { 3 };
+    let past = |st: &Stats| {
+        let (lo, hi) = st.range();
+        (hi as i128 - lo as i128) >= 1 << s
+    };
+    // The whole form's statistics first: they hold the column's range, and one under `2^ID_SPLIT` is kept whole.
+    // Given (`sorted_columns`); every row's where the column is its own sample; else the sample's first. A sample
+    // whose range passes `2^ID_SPLIT` says the column's does: the whole form's exact pass then waits on the other
+    // forms' sample, and where one of them wins, that form's pass gathers the whole form's range beside it.
+    let mut by_sample = None;
+    let exact_whole = match whole {
+        Some(st) => Some(st),
+        None if n <= SAMPLE => {
+            plan_count(2, n);
+            Some(fold(0..1, [Stats::ALL; 6]).0[0])
         }
-        fold(0..1, wants_of(&sample_of(0..1), 0..1)).0[0]
-    });
-    let (lo, hi) = stats.range();
-    let max = Some(hi);
-    let whole = ColPlan { split: 0, rel: false, parts: Parts::one((x, stats.choice(n))), max };
-    if n < 2 || (hi as i128 - lo as i128) < 1 << ID_SPLIT {
+        None => {
+            let sw = sample_of(0..1);
+            if past(&sw.0.0[0]) {
+                by_sample = Some(sw.0.0[0]);
+                None
+            } else {
+                plan_count(2, n);
+                Some(fold(0..1, wants_of(&sw, 0..1)).0[0])
+            }
+        }
+    };
+    let whole_plan = |st: Stats| ColPlan { split: 0, rel: false, parts: Parts::one((x, st.choice(n))), max: Some(st.range().1) };
+    if let Some(st) = exact_whole
+        && (n < 2 || !past(&st))
+    {
         plan_count(3, n);
-        return whole;
+        return whole_plan(st);
     }
     // Past it, the other forms (split; and, where `rel`, less column 0's, whole and split) are judged on a sample
     // of the rows (`SAMPLE`), and only the one judged smallest, if smaller than whole there, is gathered whole
     // (the statistics its sample's encodings take) and taken if smaller still: a value's pass of one or two forms,
-    // not five.
-    let s = ID_SPLIT;
-    let nf = if rel { 6 } else { 3 };
-    let sampled = sample_of(0..nf);
+    // not five. The whole form's sample, taken already where its pass waited, is not taken again.
+    let sampled = match by_sample {
+        Some(w) => {
+            let ((mut st, wraps), m) = sample_of(1..nf);
+            st[0] = w;
+            ((st, wraps), m)
+        }
+        None => sample_of(0..nf),
+    };
     let ((sample, swraps), m) = sampled;
     plan_count(4, m * nf);
+    // The whole form's exact statistics, where its pass waited: made when the column is kept whole.
+    let gather_whole = || {
+        exact_whole.unwrap_or_else(|| {
+            plan_count(2, n);
+            fold(0..1, wants_of(&sampled, 0..1)).0[0]
+        })
+    };
     // Each candidate: its forms, its split, whether less column 0's.
     let cands = [(1..3, s, false), (3..4, 0, true), (4..6, s, true)];
     // A searched column keeps its order less a constant only where no difference wraps; the split parts' never do
@@ -582,21 +626,41 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
     }
     let Some(j) = pick else {
         plan_count(9, 1);
-        return whole;
+        return whole_plan(gather_whole());
     };
     let (fs, split, r) = cands[j].clone();
     if m != n {
         plan_count(5, n * fs.len());
     }
     plan_count(6 + j, 1);
-    let (exact, wraps) = if m == n { (sample, swraps) } else { fold(fs.clone(), wants_of(&sampled, fs.clone())) };
+    // The candidate's exact pass; where the whole form's waited, the forms before it in the same pass, their range
+    // alone (`Stats::wanting` nothing): the whole form's range is the column's greatest value.
+    let (exact, wraps) = if m == n {
+        (sample, swraps)
+    } else if exact_whole.is_none() {
+        let mut want = wants_of(&sampled, fs.clone());
+        for w in &mut want[..fs.start] {
+            *w = 0;
+        }
+        fold(0..fs.end, want)
+    } else {
+        fold(fs.clone(), wants_of(&sampled, fs.clone()))
+    };
     if j == 1 && wrapped(wraps) {
-        return whole;
+        return whole_plan(gather_whole());
     }
+    let max = Some(exact_whole.map_or(exact[0].range().1, |st| st.range().1));
     let part = |k: usize| -> (Part<'s>, Choice) { (Part { src, order, n, c, form: FORMS[k] }, exact[k].choice(n)) };
     let parts = if split > 0 { Parts::two(part(fs.start), part(fs.start + 1)) } else { Parts::one(part(fs.start)) };
     let cand = ColPlan { split, rel: r, parts, max };
-    if ColPlan::cost(&cand.parts) < ColPlan::cost(&whole.parts) {
+    let cost = ColPlan::cost(&cand.parts);
+    // Where the whole form's pass waited, a candidate under its sample's size, scaled to the column, is taken
+    // without it; else against its exact size.
+    if exact_whole.is_none() && cost < (sample[0].choice(m).bytes() + 2 * 64) * n / m {
+        return cand;
+    }
+    let whole = whole_plan(gather_whole());
+    if cost < ColPlan::cost(&whole.parts) {
         cand
     } else {
         plan_count(10, 1);
