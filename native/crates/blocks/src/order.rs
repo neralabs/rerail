@@ -104,7 +104,7 @@ impl Order {
 
 /// How rows `0..len` lie: runs back to back from row 0, each in its `Order`, together every row. A source's rows (each
 /// document's a run of a view of the tape), a relation's (a run a writer's write). Only no rows have no run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Laid {
     /// Each run's end and order: run `i` is rows `ends[i - 1]..ends[i]` (from 0).
     runs: Vec<(u32, Order)>,

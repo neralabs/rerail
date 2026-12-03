@@ -11,10 +11,12 @@ pub mod spec;
 /// The order a relation's rows arrive in, carried from what its writer reads (AD-005; moved from setfix's
 /// `plan::arrives`).
 pub mod arrives;
+/// The order planner: the component's orders planned from data (§4, S3).
+pub mod orders;
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use rerail_blocks::order::{Laid, Order};
+use rerail_blocks::order::Laid;
 use rerail_blocks::relation::{RelW, Relation};
 use rerail_blocks::vector::Vector;
 use rerail_join_forms::Emit;
@@ -62,41 +64,59 @@ pub struct Request {
     pub rel: usize,
 }
 
-/// The order plan (§4): one value, computed before an executor is chosen, read by both. Empty until the planner
-/// fills it (plan step S3).
-#[derive(Default)]
+/// The order plan (§4): one value, computed by the order planner (`orders`) before the component runs, read by both
+/// executors.
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct OrderPlan {
-    /// Each input's runs and orders, as recorded (`Source::laid`).
-    pub laid: Vec<Laid>,
-    /// Per rule, its keyed steps' reads.
-    pub reads: Vec<Vec<ReadPlan>>,
-    /// Per rule, per step: the order its bindings arrive in.
-    pub arrives: Vec<Vec<arrives::Arrives>>,
-    /// Per head relation, its write.
-    pub heads: Vec<HeadWrite>,
-    /// The orders a producer writes at its open for later readers (`serving::written`).
+    /// Each input the component's joins read, by name: its runs and orders, as recorded (`Source::laid`).
+    pub laid: Vec<(String, Laid)>,
+    /// Each component relation's first order (`orders::heads`).
+    pub heads: Vec<Vec<usize>>,
+    /// Each writer of a component relation (a rule's join as its executor plans it, per delta, and its whole).
+    pub writers: Vec<WriterPlan>,
+    /// Each keyed read of a derived input the component's joins make, and its form.
+    pub reads: Vec<ReadPlan>,
+    /// The orders a producer writes at its open for later readers (`orders::writes`).
     pub writes: Vec<ProducerWrite>,
 }
 
-/// A keyed step's read: its key's columns, the form the planner priced cheapest (AD-018, `access::cheapest`), and how
-/// a class reads it (a merge or a search of an order, by `arrives` against the order).
-pub struct ReadPlan {
-    pub step: usize,
-    pub cols: Vec<usize>,
-    pub form: access::Form,
-    pub read: rerail_join_forms::Form,
+impl OrderPlan {
+    /// Its digest: every field hashed in order (stable run to run, as the plan is).
+    pub fn digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut h);
+        h.finish()
+    }
 }
 
-/// A head relation's write: its first order, the run its writer opens (`Emit`), and how its runs are cut (`docof` of
-/// the leading node fixed in each, `arrives::Runs::Documents`).
-pub struct HeadWrite {
-    pub order: Order,
+/// A writer's plan: its head relation, each step that reads rows and its read's listing (`orders::Listing`), its
+/// head rows' order (`None`: they carry no head column, `why`), and its write (the planner's: `Planned`, `Led(m)` or
+/// `WriterSorted`).
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct WriterPlan {
+    pub head: usize,
+    pub steps: Vec<(usize, orders::Listing)>,
+    pub arrives: Option<arrives::Arrives>,
+    pub why: Option<String>,
     pub emit: Emit,
-    pub runs: arrives::Runs,
+}
+
+/// A keyed read of a derived input: the input (its name and width), its key set, and the form it is made by: the one
+/// the planner priced cheapest over the run's record (AD-018, `orders::read_form`), or today's shape where the record
+/// holds no read of it (`planned` false).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ReadPlan {
+    pub input: String,
+    pub k: usize,
+    pub cols: Vec<usize>,
+    pub form: Option<access::Form>,
+    pub planned: bool,
 }
 
 /// An order a relation's producer writes with its rows for its later readers (`access::Form::WaveOrder` or
 /// `WaveHashOrder`), on its columns `cols`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProducerWrite {
     pub rel: usize,
     pub cols: Vec<usize>,

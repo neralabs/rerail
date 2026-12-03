@@ -5,7 +5,7 @@
 use crate::spec::{Arg, HeadTok, JoinItem, JoinSpec, Source, Tok};
 
 /// How many runs a relation's rows arrive in, each in the order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Runs {
     /// One run: every row in the order.
     One,
@@ -23,7 +23,7 @@ pub enum Runs {
 /// every row (a head's constant, a slot bound before the walk), in order wherever they stand in an order. `deps`:
 /// columns each a function of others (an aggregate's value of its group, a call's of its arguments, a column
 /// repeating another), one value among rows equal on those, so in order wherever they stand after them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Arrives {
     pub cols: Vec<usize>,
     pub runs: Runs,

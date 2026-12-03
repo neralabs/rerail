@@ -5379,6 +5379,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-join-forms",
  "rerail-logic-core",
+ "rerail-prof",
  "rerail-section",
 ]
 
