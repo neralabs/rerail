@@ -343,4 +343,18 @@ describe("Custom rules' All switch", () => {
     // The daemon's words are the toast: the change was made.
     expect(toast.mock.calls).toEqual([["The change was made, but Rerail could not confirm it is on the disk (EIO)."]]);
   });
+
+  // Review finding N2 on pull request 1346: a row switches only when a write is sent for it.
+  it("leaves the repo's rules as they are while their pack's folder is still loading, and writes the others", async () => {
+    // A folder still loading is its promise (attachments.js), not yet a string.
+    data.attachedPacks = new Map([["worktree", [new Promise<string>(() => {}) as unknown as string]]]);
+    const saving = switchAllOff();
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([true, false, false]);
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.body).toMatchObject({ owner: "repository", targets: [{ kind: "rule", id: "local:a" }, { kind: "rule", id: "local:b" }] });
+    writes()[0]!.answer(200, {});
+    await saving;
+    expect(writes()).toHaveLength(1);
+  });
 });

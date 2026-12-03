@@ -156,14 +156,13 @@ export function settingWrites({ toast, invalidate, owner }) {
    * own rules (`packId`, the pack of `.rerail/rules`; none when undefined) follow their pack's setting, written for
    * whoever owns that pack (`owner(packId)`, this worktree); the rules kept on this computer (`ids`) are written one
    * by one for the repository. The writes go in that order, and as for any change, a write that fails stops the rest.
+   * The checkout's own rows switch only when there is a write for them: none while their pack's folder is unknown.
    */
   function setCustomEnabled(packId, ids, enabled, label, failed) {
-    const own = packId === undefined ? [] : [...data.rules.values()].filter(r => inPack(r, packId));
+    const packPuts = packId === undefined ? [] : packSwitchWrites(packId, enabled).map(p => ({ ...p, owner: owner(packId) }));
+    const own = packPuts.length === 0 ? [] : [...data.rules.values()].filter(r => inPack(r, packId));
     const kept = storedRules(ids);
-    const puts = [
-      ...(packId === undefined ? [] : packSwitchWrites(packId, enabled).map(p => ({ ...p, owner: owner(packId) }))),
-      ...writesOf(ruleTargets(kept), { on: enabled }).map(p => ({ ...p, owner: owner() })),
-    ];
+    const puts = [...packPuts, ...writesOf(ruleTargets(kept), { on: enabled }).map(p => ({ ...p, owner: owner() }))];
     return save(puts, [...own, ...kept], r => { r.enabled = enabled; }, label, failed);
   }
 
