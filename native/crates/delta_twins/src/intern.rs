@@ -70,7 +70,9 @@ const LANG_LEN_AT: usize = BODY_AT;
 
 /// The language block's words, at `BODY_AT`: its body's length, its codes' and its names' counts; then each code's
 /// entry by its number in the table (its kind, its field at `LANG_FIELD`, and `LANG_EXTRA`: a comment); each name's
-/// end in the names' bytes; the names' bytes, back to back.
+/// end in the names' bytes; the names' bytes, back to back; then, at the next word (`lang_fns_at`), each function
+/// name's words (`functions::name_words`: its function, arity and swap, and its function's inverse readings), the
+/// function names being the `functions::NAMES` names just before `chains::CHAIN_NAMES`.
 pub const LANG_CODES_N_AT: usize = BODY_AT + 8;
 pub const LANG_NAMES_N_AT: usize = BODY_AT + 12;
 pub const LANG_CODES_AT: usize = BODY_AT + 16;
@@ -78,10 +80,11 @@ pub const LANG_CODES_AT: usize = BODY_AT + 16;
 pub const LANG_FIELD: u32 = 16;
 pub const LANG_EXTRA: u32 = 1 << 31;
 
-/// The names the scan interns once, in order: the language's kinds and fields, the names `chains` compares (the views
-/// and the comparisons' operators: `chains::CHAIN_NAMES`), and K-form's step kinds, last.
+/// The names the scan interns once, in order: the language's kinds and fields, the names a call of a function may use
+/// (`functions::names`), the names `chains` compares (the views and the comparisons' operators: `chains::CHAIN_NAMES`),
+/// and K-form's step kinds, last.
 pub fn language_names() -> impl DoubleEndedIterator<Item = &'static str> + Clone {
-    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).copied().filter(|n| !n.is_empty()).chain(crate::chains::CHAIN_NAMES).chain(STEP_KINDS)
+    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).copied().filter(|n| !n.is_empty()).chain(crate::functions::names().map(|n| n.0)).chain(crate::chains::CHAIN_NAMES).chain(STEP_KINDS)
 }
 
 /// The `.rerail` language's table, by code number: each code's kind and field (`entry_kind_field`'s) and whether it
@@ -99,7 +102,7 @@ fn language_codes() -> impl Iterator<Item = u32> {
 /// The language block's body bytes.
 pub fn language_bytes() -> usize {
     let names: usize = language_names().map(str::len).sum();
-    (LANG_CODES_AT - BODY_AT + 4 * (language_codes().count() + language_names().count()) + names).next_multiple_of(8)
+    ((LANG_CODES_AT - BODY_AT + 4 * (language_codes().count() + language_names().count()) + names).next_multiple_of(4) + 4 * crate::functions::NAME_WORDS * crate::functions::NAMES).next_multiple_of(8)
 }
 
 /// The language block written (its room `language_bytes`): once, for every document's `intern`.
@@ -118,6 +121,19 @@ pub fn write_language(bytes: &mut [u8]) {
         at += n.len();
         set_word::<u32>(bytes, ends + 4 * k, (at - first) as u32);
     }
+    let fns = lang_fns_at(bytes);
+    for (k, (_, arity, f, swap)) in crate::functions::names().enumerate() {
+        for (x, v) in crate::functions::name_words(arity, f, swap).into_iter().enumerate() {
+            set_word::<u32>(bytes, fns + 4 * (crate::functions::NAME_WORDS * k + x), v);
+        }
+    }
+}
+
+/// Where the language block's function names' words lie (`write_language`'s): the word past its names' bytes.
+pub fn lang_fns_at(lang: &[u8]) -> usize {
+    let (nc, nn) = (word::<u32>(lang, LANG_CODES_N_AT) as usize, word::<u32>(lang, LANG_NAMES_N_AT) as usize);
+    let ends = LANG_CODES_AT + 4 * nc;
+    (ends + 4 * nn + word::<u32>(lang, ends + 4 * (nn - 1)) as usize).next_multiple_of(4)
 }
 
 crate::params! {

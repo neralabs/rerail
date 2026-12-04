@@ -125,3 +125,9 @@ UKL_INLINE Text rr_lang_name(CBlk lang, uint32_t k) {
     return x;
 }
 UKL_INLINE uint32_t rr_lang_names(CBlk lang) { return U32(lang, LANG_NAMES_N_AT); }
+// Where the language's function names' words lie (`intern::lang_fns_at`): the word past its names' bytes.
+UKL_INLINE uint32_t rr_lang_fns_at(CBlk lang) {
+    uint32_t nc = U32(lang, LANG_CODES_N_AT), nn = U32(lang, LANG_NAMES_N_AT);
+    uint32_t ends = LANG_CODES_AT + 4u * nc;
+    return (ends + 4u * nn + U32(lang, ends + 4u * (nn - 1u)) + 3u) & ~3u;
+}

@@ -3029,6 +3029,16 @@ pub(super) unsafe fn i70452d9e111f4238(l: &Launch, lid0: u32, k: R<2>, x0: u32) 
 	return res;
 }
 
+/// `ch_item_head`.
+#[inline]
+pub(super) unsafe fn i705d4b506e78b1d1(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: u32, x2: u32) -> u32 {
+	let mut live = k;
+	let mut res: u32 = 0;
+	if !any(&live) { return res; }
+	res = (x0.wrapping_add(((x0.wrapping_add((x1.wrapping_add(4u32.wrapping_mul((x0.wrapping_add((2528u32.wrapping_add(16u32.wrapping_mul(x2)) as u64) as usize) as *const u32).read_unaligned())) as u64) as usize) as *const u32).read_unaligned().wrapping_add(8u32) as u64) as usize) as *const u32).read_unaligned();
+	return res;
+}
+
 /// `enc_for_reads`.
 pub(super) unsafe fn i708b60f102502794(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: R<2>) -> [[u8; 64]; 8] {
 	let mut x2: u32 = 0;

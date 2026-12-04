@@ -314,7 +314,7 @@
 #define CH_PTABLE_AT 484u
 #define CH_DIR_AT 488u
 #define CH_END_AT 492u
-#define CH_ITEMS_AT 1200u
+#define CH_ITEMS_AT 2528u
 #define CH_ITEM_BYTES 16u
 #define CH_CHAIN_WORDS 12u
 #define CH_STEP_WORDS 8u
@@ -340,6 +340,7 @@
 #define CH_OP_HEAD 6u
 #define CH_OP_GIVEN 7u
 #define CH_OP_CHECK 8u
+#define CH_OP_MAP 9u
 #define CH_WAVE_SINGLE 0u
 #define CH_WAVE_CROSS 1u
 #define CH_WAVE_RECHECK 2u
@@ -349,6 +350,8 @@
 #define CH_TAG_SYM 4u
 #define CH_TAG_NUM 5u
 #define CH_TAG_WILD 6u
+#define CH_TAG_EMPTY 7u
+#define CH_SRC_VALUE 253u
 #define CH_SRC_TRACE 254u
 #define CH_SRC_DOC 255u
 #define CH_FCOL_NONE 255u
@@ -372,7 +375,8 @@
 #define CH_WHY_BAD_OP 7u
 #define CH_WHY_BAD_TERM 8u
 #define CH_WHY_NEG_RECURSIVE 9u
-#define CH_WHY_FN 10u
+#define CH_WHY_FN_UNKNOWN 10u
+#define CH_WHY_FN_UNBOUND 11u
 #define CH_WIDEST_AT 496u
 #define CH_SINGLE_AT 500u
 #define CH_SLIST_AT 504u
@@ -385,6 +389,10 @@
 #define CH_RLIST_AT 532u
 #define CH_ROUNDS_AT 536u
 #define CH_LSYMS_AT 576u
+#define CH_FNS_AT 1200u
+#define CH_FN_BYTES 16u
+#define CH_FN_NAMES 83u
+#define CH_FN_WORDS 3u
 #define CH_KINDS 111u
 #define CH_FIELDS 45u
 #define CH_N_KFORM 13u

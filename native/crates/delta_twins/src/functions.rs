@@ -128,40 +128,132 @@ impl F {
     }
 }
 
-/// The function a rule's call `name` with `arity` arguments is, and whether its first two arguments swap: an
-/// operator (`+`, `-`, `*`, `/`, `%`), `.rerail`'s names (`@add`, `@strlen`, `@substr`, …), the data layer's SQL
-/// names (`@instr`, `@like`, …; `like(x, pattern)` is SQL's `like(pattern, x)`), or the table's own.
+/// The names a rule calls a function by beside the table's own (`FUNCTIONS`' names): an operator (`+`, `-`, `*`, `/`,
+/// `%`), `.rerail`'s names (`@add`, `@strlen`, `@substr`, …) and the data layer's SQL names (`@instr`, `@like`, …).
+/// Each with its arity, its function, and whether its first two arguments swap (`@like(pattern, x)` is SQL's order).
+pub const ALIASES: &[(&str, u8, F, bool)] = &[
+    ("+", 2, F::Add, false),
+    ("-", 2, F::Sub, false),
+    ("*", 2, F::Mul, false),
+    ("/", 2, F::Div, false),
+    ("%", 2, F::Mod, false),
+    ("add", 2, F::Add, false),
+    ("sub", 2, F::Sub, false),
+    ("mul", 2, F::Mul, false),
+    ("div", 2, F::Div, false),
+    ("rr_max", 2, F::Max, false),
+    ("rr_min", 2, F::Min, false),
+    ("strlen", 1, F::Strlen, false),
+    ("length", 1, F::Strlen, false),
+    ("sql_length", 1, F::Strlen, false),
+    ("to_string", 1, F::ToString, false),
+    ("substr", 3, F::Substr, false),
+    ("place", 2, F::Place, false),
+    ("place_path", 1, F::PlacePath, false),
+    ("place_line", 1, F::PlaceLine, false),
+    ("instr", 2, F::SqlInstr, false),
+    ("trim", 1, F::SqlTrim, false),
+    ("trim", 2, F::SqlTrim2, false),
+    ("ltrim", 1, F::SqlLtrim, false),
+    ("ltrim", 2, F::SqlLtrim2, false),
+    ("rtrim", 2, F::SqlRtrim2, false),
+    ("upper", 1, F::SqlUpper, false),
+    ("replace", 3, F::SqlReplace, false),
+    ("like", 2, F::SqlLike, true),
+    ("cast_int", 1, F::SqlCastInt, false),
+    ("char", 1, F::SqlChar, false),
+    ("substr_bytes", 3, F::SqlSubstrBytes, false),
+    ("sql_lower", 1, F::AsciiLower, false),
+];
+
+/// Every name a call may use: the aliases, then each function's own. The language's names carry them, in this order
+/// (`intern::language_names`), and its table each one's `name_word`.
+pub fn names() -> impl DoubleEndedIterator<Item = (&'static str, u8, F, bool)> + Clone {
+    ALIASES.iter().copied().chain(F::ALL.iter().map(|&f| (f.sig().name, f.sig().args.len() as u8, f, false)))
+}
+
+/// How many names `names` gives.
+pub const NAMES: usize = ALIASES.len() + FUNCTIONS.len();
+
+/// A name's word: its function, its arity a byte up, and its swap two bytes up.
+pub const fn name_word(arity: u8, f: F, swap: bool) -> u32 {
+    f as u32 | (arity as u32) << 8 | (swap as u32) << 16
+}
+
+/// The most inverse readings a function has (`inverses`).
+pub const INVERSES: usize = 2;
+/// A name's words (the language block's and the chain block's, `name_words`): its word, then each inverse reading's of
+/// its function (0: none).
+pub const NAME_WORDS: usize = 1 + INVERSES;
+
+/// A name's words: `name_word`, then `inverse_word` of each of its function's inverse readings (0 past them).
+pub fn name_words(arity: u8, f: F, swap: bool) -> [u32; NAME_WORDS] {
+    let mut out = [0; NAME_WORDS];
+    out[0] = name_word(arity, f, swap);
+    for (x, i) in inverses(f).iter().enumerate() {
+        out[1 + x] = inverse_word(i);
+    }
+    out
+}
+
+/// An inverse reading's word: the arguments it needs bound (bits 0-3), the one it binds (4-7), the function it reads
+/// by (8-15) and that one's arguments' count (16-19), then each of those arguments' source, four bits each from bit 20
+/// (`src_code`). Never 0: `via` reads one argument at least.
+pub fn inverse_word(i: &Inverse) -> u32 {
+    let mut w = u32::from(i.bound) | u32::from(i.binds) << 4 | (i.via as u32) << 8 | (i.via.sig().args.len() as u32) << 16;
+    for (x, a) in i.args.iter().enumerate() {
+        w |= src_code(*a) << (20 + 4 * x);
+    }
+    w
+}
+
+/// A source's code in an inverse's word: an argument its number, the result 14, the empty text 15.
+pub const fn src_code(a: Src) -> u32 {
+    match a {
+        Src::Arg(i) => i as u32,
+        Src::Result => 14,
+        Src::Empty => 15,
+    }
+}
+
+/// A name's word's parts (`name_word`'s).
+pub fn of_word(w: u32) -> Option<(u8, F, bool)> {
+    Some(((w >> 8) as u8, F::of(w & 0xFF)?, w >> 16 & 1 != 0))
+}
+
+/// The function a rule's call `name` with `arity` arguments is, and whether its first two arguments swap (`names`'
+/// first that matches).
 pub fn by_name(name: &[u8], arity: usize) -> Option<(F, bool)> {
-    let f = match (name, arity) {
-        (b"+" | b"add", 2) => F::Add,
-        (b"-" | b"sub", 2) => F::Sub,
-        (b"*" | b"mul", 2) => F::Mul,
-        (b"/" | b"div", 2) => F::Div,
-        (b"%", 2) => F::Mod,
-        (b"max" | b"rr_max", 2) => F::Max,
-        (b"min" | b"rr_min", 2) => F::Min,
-        (b"strlen" | b"length" | b"sql_length", 1) => F::Strlen,
-        (b"to_string", 1) => F::ToString,
-        (b"substr", 3) => F::Substr,
-        (b"place", 2) => F::Place,
-        (b"place_path", 1) => F::PlacePath,
-        (b"place_line", 1) => F::PlaceLine,
-        (b"instr", 2) => F::SqlInstr,
-        (b"trim", 1) => F::SqlTrim,
-        (b"trim", 2) => F::SqlTrim2,
-        (b"ltrim", 1) => F::SqlLtrim,
-        (b"ltrim", 2) => F::SqlLtrim2,
-        (b"rtrim", 2) => F::SqlRtrim2,
-        (b"upper", 1) => F::SqlUpper,
-        (b"replace", 3) => F::SqlReplace,
-        (b"like", 2) => return Some((F::SqlLike, true)),
-        (b"cast_int", 1) => F::SqlCastInt,
-        (b"char", 1) => F::SqlChar,
-        (b"substr_bytes", 3) => F::SqlSubstrBytes,
-        (b"sql_lower", 1) => F::AsciiLower,
-        _ => *F::ALL.iter().find(|f| f.sig().name.as_bytes() == name && f.sig().args.len() == arity)?,
-    };
-    Some((f, false))
+    names().find(|&(n, a, _, _)| n.as_bytes() == name && a as usize == arity).map(|(_, _, f, swap)| (f, swap))
+}
+
+/// A step's entries for function `f`: the most arguments it or one of its inverses reads, and its result.
+pub fn entries(f: F) -> usize {
+    1 + inverses(f).iter().map(|i| i.via.sig().args.len()).fold(f.sig().args.len(), usize::max)
+}
+
+/// How a call of `f` runs once some of its places are bound: forward, every argument bound (its result then bound by
+/// it, or tested); or by an inverse, its result and the inverse's arguments bound, binding the one argument left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pattern {
+    Forward,
+    Inverse(Inverse),
+}
+
+/// `f`'s pattern once the arguments in `bound` (a bit an argument, in `f`'s order) and, with `result`, its result are
+/// bound; `None`: not yet (or never, where an argument is `_`: `wild`).
+pub fn pattern(f: F, bound: u8, wild: bool, result: bool) -> Option<Pattern> {
+    let full = ((1u16 << f.sig().args.len()) - 1) as u8;
+    if wild {
+        return None;
+    }
+    if bound & full == full {
+        return Some(Pattern::Forward);
+    }
+    if !result || (full & !bound).count_ones() != 1 {
+        return None;
+    }
+    inverses(f).iter().find(|i| i.bound == bound & full && full & !bound == 1 << i.binds).map(|&i| Pattern::Inverse(i))
 }
 
 /// Where an inverse reading takes an argument from: the call's result, one of its arguments, or the empty text.

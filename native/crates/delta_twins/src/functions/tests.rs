@@ -184,7 +184,7 @@ fn floats_are_keys_that_order_as_floats_do() {
         other => panic!("{s}: {other:?}"),
     };
     let ks = [k("-1e9"), k("-2.5"), k("-0.0"), k("0"), k(" 1.5 "), k("3"), k("inf")];
-    assert!(ks.windows(2).all(|w| w[0] < w[1] || (w[0] == w[1])), "{ks:?}");
+    assert!(ks.windows(2).all(|w| w[0] <= w[1]), "{ks:?}");
     assert_eq!(k("-0.0"), k("0"), "-0.0 is 0.0");
     assert_eq!(ev(F::ToFloat, &[t("x")]), None);
     assert_eq!(ev(F::ToFloat, &[t("NaN")]), None);
@@ -238,4 +238,41 @@ fn an_inverse_reading_gives_the_forward_rows() {
             assert_eq!(got, want, "{f:?}{args:?} read by {inv:?}");
         }
     }
+}
+
+/// A name's words give back its function, arity and swap, and its function's inverse readings, each a word of its own.
+#[test]
+fn a_names_words_carry_its_function_and_inverses() {
+    assert_eq!(names().count(), NAMES);
+    for (name, arity, f, swap) in names() {
+        let w = name_words(arity, f, swap);
+        assert_eq!(of_word(w[0]), Some((arity, f, swap)), "{name}");
+        assert!(inverses(f).len() <= INVERSES, "{name}: more inverse readings than a name has words for");
+        for (x, i) in inverses(f).iter().enumerate() {
+            let iw = w[1 + x];
+            assert_ne!(iw, 0);
+            assert_eq!((iw & 0xF, iw >> 4 & 0xF, iw >> 8 & 0xFF, iw >> 16 & 0xF), (u32::from(i.bound), u32::from(i.binds), i.via as u32, i.via.sig().args.len() as u32));
+            for (a, s) in i.args.iter().enumerate() {
+                assert_eq!(iw >> (20 + 4 * a) & 0xF, src_code(*s));
+            }
+        }
+        assert!(w[1 + inverses(f).len()..].iter().all(|&v| v == 0));
+    }
+}
+
+/// A call runs forwards once its arguments are bound, by an inverse once its result and the inverse's arguments are,
+/// and not at all with an argument `_`.
+#[test]
+fn a_call_runs_by_the_pattern_its_bound_places_give() {
+    assert_eq!(pattern(F::Add, 0b11, false, false), Some(Pattern::Forward));
+    assert_eq!(pattern(F::Add, 0b11, false, true), Some(Pattern::Forward));
+    assert_eq!(pattern(F::Add, 0b01, false, false), None, "the result unbound: no inverse");
+    assert_eq!(pattern(F::Add, 0b01, false, true), Some(Pattern::Inverse(inverses(F::Add)[0])));
+    assert_eq!(pattern(F::Add, 0b10, false, true), Some(Pattern::Inverse(inverses(F::Add)[1])));
+    assert_eq!(pattern(F::Add, 0b00, false, true), None, "two arguments free");
+    assert_eq!(pattern(F::Add, 0b01, true, true), None, "an argument `_`");
+    assert_eq!(pattern(F::Mul, 0b01, false, true), None, "`@mul` has no inverse");
+    assert_eq!(pattern(F::StrConcat, 0b10, false, true), Some(Pattern::Inverse(inverses(F::StrConcat)[1])));
+    assert_eq!(entries(F::Add), 3);
+    assert_eq!(entries(F::StrConcat), 4, "`str_between` reads three");
 }

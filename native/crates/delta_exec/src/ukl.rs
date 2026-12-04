@@ -87,8 +87,8 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_cross_case, plan_wider_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case], shape: None },
     Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
@@ -911,6 +911,24 @@ fn chains_refused_case(dir: &mut Directory) -> Case {
     ])
 }
 
+/// Functions' calls (R13): a map forwards, a test of a bound or constant result, two inverse readings (`+` and
+/// `@str_concat`), `@like`'s swapped arguments, a single-file call on a view's text, and the refusals of an unknown
+/// function and of a call bound too late.
+fn chains_calls_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[
+        ("a.rerail", "h(x, v) :- e(x), v = x + 1.
+t(x) :- e(x), 3 = x * 2.
+i(y) :- e(x), x = y + 1, f(y).
+s(a) :- g(t, b), t = @str_concat(a, b).
+l(x) :- g(x, p), _ = @like(p, x).
+"),
+        ("b.rerail", "n(d, x, w) :- kind(d, x, \"atom\"), text(d, x, t), w = @strlen(t).
+u(v) :- e(x), v = @nothing(x).
+b(v) :- v = x + 1, e(x).
+"),
+    ])
+}
+
 /// Recursive parts: a linear closure (`s`), and a mutual recursion (`q` and `r`) whose terms over each other are its
 /// round chains, listed first among the terms.
 fn chains_recursive_case(dir: &mut Directory) -> Case {
@@ -1160,6 +1178,16 @@ fn plan_wider_case(dir: &mut Directory) -> Case {
     let a: Vec<Vec<i64>> = (1..=4).flat_map(|x| (1..=4).map(move |y| vec![x, y])).collect();
     let e: Vec<Vec<i64>> = (1..=4).map(|y| vec![y, y + 10]).collect();
     let x = rule_over(dir, "p(x, z) :- a(x, y), e(y, z), !g(z).\n", &[("a", a, vec![(vec![5, 1], 1)]), ("e", e, vec![(vec![5, 15], 1)]), ("g", vec![vec![99]], vec![(vec![11], 1)])], 2);
+    plan_launch(dir, x, 0)
+}
+
+/// A rule with a function's call, priced (R13: a call reads no relation, and is placed as soon as its pattern's places
+/// are bound): `a`'s term maps `y` from `x` before it probes `b` by it; `b`'s term reads `x` back by the inverse
+/// (`y - 1`) before it tests `a`.
+fn plan_call_case(dir: &mut Directory) -> Case {
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=20).flat_map(|y| (0..3).map(move |z| vec![y, z])).collect();
+    let x = rule_over(dir, "p(x, z) :- a(x), b(y, z), y = x + 1.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![5, 7], 1)])], 2);
     plan_launch(dir, x, 0)
 }
 
@@ -2679,6 +2707,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_OP_HEAD", ch_twin::OP_HEAD as usize),
         ("CH_OP_GIVEN", ch_twin::OP_GIVEN as usize),
         ("CH_OP_CHECK", ch_twin::OP_CHECK as usize),
+        ("CH_OP_MAP", ch_twin::OP_MAP as usize),
         ("CH_WAVE_SINGLE", ch_twin::WAVE_SINGLE as usize),
         ("CH_WAVE_CROSS", ch_twin::WAVE_CROSS as usize),
         ("CH_WAVE_RECHECK", ch_twin::WAVE_RECHECK as usize),
@@ -2688,6 +2717,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_TAG_SYM", ch_twin::TAG_SYM as usize),
         ("CH_TAG_NUM", ch_twin::TAG_NUM as usize),
         ("CH_TAG_WILD", ch_twin::TAG_WILD as usize),
+        ("CH_TAG_EMPTY", ch_twin::TAG_EMPTY as usize),
+        ("CH_SRC_VALUE", ch_twin::SRC_VALUE as usize),
         ("CH_SRC_TRACE", ch_twin::SRC_TRACE as usize),
         ("CH_SRC_DOC", ch_twin::SRC_DOC as usize),
         ("CH_FCOL_NONE", ch_twin::FCOL_NONE as usize),
@@ -2711,7 +2742,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
         ("CH_WHY_NEG_RECURSIVE", ch_twin::WHY_NEG_RECURSIVE as usize),
-        ("CH_WHY_FN", ch_twin::WHY_FN as usize),
+        ("CH_WHY_FN_UNKNOWN", ch_twin::WHY_FN_UNKNOWN as usize),
+        ("CH_WHY_FN_UNBOUND", ch_twin::WHY_FN_UNBOUND as usize),
         ("CH_WIDEST_AT", ch_twin::CH_WIDEST_AT),
         ("CH_SINGLE_AT", ch_twin::CH_SINGLE_AT),
         ("CH_SLIST_AT", ch_twin::CH_SLIST_AT),
@@ -2724,6 +2756,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_RLIST_AT", ch_twin::CH_RLIST_AT),
         ("CH_ROUNDS_AT", ch_twin::CH_ROUNDS_AT),
         ("CH_LSYMS_AT", ch_twin::CH_LSYMS_AT),
+        ("CH_FNS_AT", ch_twin::CH_FNS_AT),
+        ("CH_FN_BYTES", ch_twin::CH_FN_BYTES),
+        ("CH_FN_NAMES", rerail_delta_twins::functions::NAMES),
+        ("CH_FN_WORDS", rerail_delta_twins::functions::NAME_WORDS),
         ("CH_KINDS", ch_twin::KINDS),
         ("CH_FIELDS", ch_twin::FIELDS),
         ("CH_N_KFORM", ch_twin::N_KFORM),

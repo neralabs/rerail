@@ -45,7 +45,9 @@ fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()])
 
 /// A chain as text: `head wave[ term t]: step; step -> head(..)`, each step its operator, its relation and its columns
 /// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
-/// own row `=v`; a constant; `_`), its side in the cross-file wave and the frame column it adds (`+f`).
+/// own row `=v`; a constant; `_`; the empty text `""`; a function's value bound `v@f.value`), its side in the
+/// cross-file wave and the frame column it adds (`+f`). A function's step is `map`, its call's name and the function
+/// it runs by (`+/sub`: `+` read backwards).
 fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
     let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
     let name = |s: u32| fx.atoms.name(&fx.dir, i64::from(s));
@@ -65,6 +67,8 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 let l = w[e + 1];
                 match w[e] {
                     TAG_BIND if loc_src(l) == SRC_DOC => format!("{}@doc", name(val as u32)),
+                    TAG_BIND if loc_src(l) == SRC_VALUE => format!("{}@{}.value", name(val as u32), loc_fcol(l)),
+                    TAG_EMPTY => "\"\"".into(),
                     TAG_BIND => format!("{}@{}.{}", name(val as u32), loc_fcol(l), loc_col(l)),
                     TAG_READ => name(val as u32),
                     TAG_SAME => format!("={}", name(val as u32)),
@@ -75,7 +79,7 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 }
             })
             .collect();
-        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check"];
+        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check", "map"];
         if p == w[6] as usize && op == OP_CHECK {
             out += " -> check";
             break;
@@ -84,8 +88,9 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
             out += &format!(" -> {}({}){}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
             break;
         }
-        out += &format!("{} {} {}({})", if p == 0 { "" } else { ";" }, opn[op as usize], name(rel), cols.join(", "));
-        if cross && op != OP_FILTER {
+        let via = if op == OP_MAP { format!("/{}", rerail_delta_twins::functions::F::of(wh & 0xFF).map_or("?", |f| f.sig().name)) } else { String::new() };
+        out += &format!("{} {} {}{via}({})", if p == 0 { "" } else { ";" }, opn[op as usize], name(rel), cols.join(", "));
+        if cross && op != OP_FILTER && op != OP_MAP {
             out += [" after", " before", " change", " signed", " kept"][(wh >> 8 & 0xFF) as usize];
         }
         if adds != NONE32 {
@@ -177,7 +182,9 @@ fn each_refusal_names_its_rule() {
         "p(n) :- kind(d, n, \"atom\"), e(n).".into(),
         format!("p(x) :- {}.", long.join(", ")),
         format!("p(y0) :- w({}).", wide.join(", ")),
-        "p(v) :- e(x), v = x + 1.".into(),
+        "p(v) :- e(x), v = @nothing(x).".into(),
+        "p(v) :- e(x), v = y + 1.".into(),
+        "ok(v) :- e(x), v = x + 1.".into(),
     ]
     .join("\n");
     let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
@@ -185,13 +192,53 @@ fn each_refusal_names_its_rule() {
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
     let whys: Vec<u32> = (0..word::<u32>(b, CH_RULES_AT) as usize).map(|i| item(b, i).2).collect();
-    assert_eq!(whys, vec![0, WHY_NOT_UNBOUND, WHY_CMP_UNBOUND, WHY_CMP_UNBOUND, WHY_HEAD_UNBOUND, WHY_CROSS_VIEW, WHY_TOO_LONG, WHY_TOO_WIDE, WHY_FN], "a rule an item, in node order");
+    assert_eq!(whys, vec![0, WHY_NOT_UNBOUND, WHY_CMP_UNBOUND, WHY_CMP_UNBOUND, WHY_HEAD_UNBOUND, WHY_CROSS_VIEW, WHY_TOO_LONG, WHY_TOO_WIDE, WHY_FN_UNKNOWN, WHY_FN_UNBOUND, 0], "a rule an item, in node order");
     let a = answer(b);
-    assert_eq!((a.refused, a.first.map(|f| f.2)), (8, Some(WHY[WHY_NOT_UNBOUND as usize])));
+    assert_eq!((a.refused, a.first.map(|f| f.2)), (9, Some(WHY[WHY_NOT_UNBOUND as usize])));
     // Through the host's call: refused, the first named, and nothing kept.
     drop(l);
     let e = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).err().expect("refused");
-    assert!(e.contains("a negation of a variable no earlier step binds") && e.contains("8 rules refused"), "{e}");
+    assert!(e.contains("a negation of a variable no earlier step binds") && e.contains("9 rules refused"), "{e}");
+}
+
+/// A function's call lowered (R13): a map step once its arguments are bound, binding its result a frame column of its
+/// own; a test where its result is bound already or a constant; by an inverse where its result and the other
+/// arguments are bound (`x = y + 1` binds `y` as `x - 1`, `@str_concat` read by `str_between`); `@like` with its
+/// arguments in SQL's order; never before its arguments are bound.
+#[test]
+fn calls_lower_to_map_steps() {
+    let mut fx = Fx::new();
+    let src = [
+        "h(x, v) :- e(x), v = x + 1.",
+        "t(x) :- e(x), 3 = x * 2.",
+        "i(y) :- e(x), x = y + 1, f(y).",
+        "s(a) :- g(t, b), t = @str_concat(a, b).",
+        "l(x) :- g(x, p), _ = @like(p, x).",
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let want = [
+        r#"h cross term 0: source e(x@0.0) change +0; map +/rr_add(x, 1, v@1.value) +1 -> h(x, v)"#,
+        r#"h cross: source e(x@0.0) after +0; map +/rr_add(x, 1, v@1.value) +1 -> h(x, v)"#,
+        r#"h recheck: given h(x@0.0, v@0.1) before +0; semi e(x) after; map +/rr_add(x, 1, v) -> check"#,
+        r#"i cross term 0: source e(x@0.0) change +0; map +/rr_sub(x, 1, y@1.value) +1; semi f(y) signed -> i(y) counted"#,
+        r#"i cross term 2: source f(y@0.0) change +0; map +/rr_add(y, 1, x@1.value) +1; semi e(x) kept -> i(y) counted"#,
+        r#"i cross: source e(x@0.0) after +0; map +/rr_sub(x, 1, y@1.value) +1; semi f(y) after -> i(y) counted"#,
+        r#"i recheck: given i(y@0.0) before +0; map +/rr_add(y, 1, x@1.value) +1; semi e(x) after; semi f(y) after -> check"#,
+        r#"l cross term 0: source g(x@0.0, p@0.1) change +0; map like/sql_like(x, p, _) -> l(x) counted"#,
+        r#"l cross: source g(x@0.0, p@0.1) after +0; map like/sql_like(x, p, _) -> l(x) counted"#,
+        r#"l recheck: given l(x@0.0) before +0; join g(x, p@1.1) after +1; map like/sql_like(x, p, _) -> check"#,
+        r#"s cross term 0: source g(t@0.0, b@0.1) change +0; map str_concat/str_between(t, "", b, a@1.value) +1 -> s(a) counted"#,
+        r#"s cross: source g(t@0.0, b@0.1) after +0; map str_concat/str_between(t, "", b, a@1.value) +1 -> s(a) counted"#,
+        r#"s recheck: given s(a@0.0) before +0; join g(t@1.0, b@1.1) after +1; map str_concat/str_concat(a, b, t) -> check"#,
+        r#"t cross term 0: source e(x@0.0) change +0; map */rr_mul(x, 2, 3) -> t(x)"#,
+        r#"t cross: source e(x@0.0) after +0; map */rr_mul(x, 2, 3) -> t(x)"#,
+        r#"t recheck: given t(x@0.0) before +0; semi e(x) after; map */rr_mul(x, 2, 3) -> check"#,
+    ];
+    assert_eq!(rendered(&fx, ch), want);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    assert_eq!(answer(l.block(0)).refused, 0);
 }
 
 /// Real programs: the data layer's lint programs, lowered to Datalog by the engine that runs them today, that are K0

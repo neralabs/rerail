@@ -347,7 +347,7 @@ pub const PROGRAMS: [u64; 13] = [
     0x876e7abc060a307d, // intern
     0x55faf891d96dd643, // trace
     0xa3848c164fed91e9, // house
-    0x25f9bca4b9696970, // chains
+    0x4b683c85a83d6a64, // chains
     0xc16fa41bd9788ccc, // wave
     0xbf70d5b9f39be92f, // program
     0x9bb81bfc476f15ea, // refs
@@ -554,7 +554,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_header_items", house_house_header_items::house_header_items_w8 as Kernel),
             ("house_header", house_house_header::house_header_w8 as Kernel),
         ],
-        0x25f9bca4b9696970 => vec![
+        0x4b683c85a83d6a64 => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w8 as Kernel),
