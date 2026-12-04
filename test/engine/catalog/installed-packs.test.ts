@@ -117,6 +117,17 @@ describe("the installed-pack catalog", () => {
     expect(catalog.skipped).toEqual([]);
   });
 
+  it("holds a pack whose package.json names no licence, as a team's own pack that is never published", async () => {
+    const directory = await copyPack(VALID);
+    editJson(directory, "package.json", ({ license: _license, ...manifest }) => manifest);
+    installPackDirectory(directory, "valid");
+
+    const catalog = loadRuleCatalog();
+
+    expect(catalog.packs.get("valid")).toMatchObject({ id: "valid", version: "0.1.0" });
+    expect(catalog.skipped).toEqual([]);
+  });
+
   describe("skips a broken pack with its reason and loads the others", () => {
     /**
      * Installs `valid` and a copy of `complexity` broken by `breakPack` in a Rerail home of the case's own; returns the
@@ -176,6 +187,11 @@ describe("the installed-pack catalog", () => {
         name: "a package.json named for another pack",
         breakPack: directory => editJson(directory, "package.json", manifest => ({ ...manifest, name: "@neralabs/rerail-pack-other" })),
         reason: /^Rule pack complexity must be the package rerail-pack-complexity or @<scope>\/rerail-pack-complexity, not @neralabs\/rerail-pack-other$/u,
+      },
+      {
+        name: "a package.json without the core range, named as missing",
+        breakPack: directory => editJson(directory, "package.json", ({ peerDependencies: _range, ...manifest }) => manifest),
+        reason: /^Rule pack complexity: package\.json peerDependencies is missing$/u,
       },
       {
         name: "a listed document that does not exist",

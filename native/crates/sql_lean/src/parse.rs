@@ -23,6 +23,7 @@ use crate::block::Blocks;
 use crate::kinds::{self, K, f};
 use crate::{Refusal, Tape, key};
 use rerail_simd8::swar::{first_of2, load8};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Widths, Writer};
 
 mod expr;
@@ -33,13 +34,14 @@ pub(crate) type R<T> = Result<T, Refusal>;
 /// The deepest nesting the parser follows (the stack's bound).
 const MAX_DEPTH: u32 = 160;
 
-/// `src` parsed.
+/// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
-    parse_into(src, &mut Writer::<Widths>::finish_columns)
+    parse_into(src, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
 }
 
-/// [`parse`], the writer finished by `finish`: format 15's columns, or format 16 (decision 0293).
-pub fn parse_into<Out>(src: &[u8], finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
+/// (decision 0293).
+pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
     // Stage 1 once, for every width tried.
     let mut blocks = Blocks::of(src);
     if let Some(at) = blocks.first_nul() {
@@ -69,8 +71,9 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn FnMut(Writer) -> Result<Out,
             keep: Vec::with_capacity(64),
             depth: 0,
             memo: (usize::MAX, Tok { t: T::Eof, s: 0, e: 0, w: 0 }),
+            guard,
         };
-        p.program()?;
+        guard::run(|| p.program()).map_err(Refusal::Stopped)??;
         match finish(p.w) {
             Ok(done) => return Ok(done),
             // A value past the guessed widths: read again at the wider ones.
@@ -422,6 +425,8 @@ pub(crate) struct P<'s> {
     /// The last token read (`lex`), and where its read started: read again from there, it is the
     /// same token. `restore` clears it (the extras it read may be gone).
     memo: (usize, Tok),
+    /// The parse's budget, read as tokens are read (`lex`).
+    guard: Guard<'s>,
 }
 
 impl<'s> P<'s> {
@@ -889,9 +894,11 @@ impl<'s> P<'s> {
         }
     }
 
-    /// The next token, read from the text (`peek` when none is read ahead).
+    /// The next token, read from the text (`peek` when none is read ahead). Every token read
+    /// passes here, so it is the guard's step.
     #[inline(never)]
     fn lex(&mut self) -> R<Tok> {
+        self.guard.step();
         // A token read ahead and given back (a two-token look) is not read again.
         if self.memo.0 == self.at {
             self.look = Some(self.memo.1);
@@ -1256,6 +1263,31 @@ impl<'s> P<'s> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_into(src, guard, &mut Writer::<Widths>::finish_columns).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent: before the parse, or as it
+    /// goes.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"SELECT a FROM b;\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
+    }
+
     /// `operator_at` a byte at a time, as it was before it read 8 bytes a step.
     fn operator_by_bytes(src: &[u8], s: usize) -> (bool, usize) {
         const A: &[u8] = b"+-*/<>=";

@@ -1,0 +1,1 @@
+﻿class A { void f(int i, A this) {} void g(A A.this) {} }

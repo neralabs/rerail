@@ -411,6 +411,52 @@ describe("headless rerail scan", () => {
     expect(report.violations).toHaveLength(1);
   });
 
+  describe("run by a coding agent", () => {
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    /** A started checkout set up in a home of its own: the checkout, and the home's database. */
+    function startedInHome(): { root: string; databasePath: string } {
+      const root = checkout();
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
+      roots.push(home);
+      const databasePath = join(home, "rerail.sqlite");
+      setUpTestRepository(root, {}, databasePath);
+      return { root, databasePath };
+    }
+
+    it("runs the home's rules in a checkout the home accepted, and in a worktree of it the home's records list", async () => {
+      const { root, databasePath } = startedInHome();
+      const worktree = `${root}-worktree`;
+      roots.push(worktree);
+      git(root, "worktree", "add", "--quiet", "--detach", worktree, "main");
+      vi.stubEnv("CLAUDECODE", "1");
+      for (const folder of [root, realpathSync(worktree)]) {
+        const report = await scan(folder, { databasePath });
+        expect({ status: report.status, rulesSource: report.rulesSource, failures: report.failures }, folder).toEqual({ status: "completed", rulesSource: { kind: "home" }, failures: [] });
+        expect(report.violations, folder).toHaveLength(1);
+      }
+    });
+
+    it("runs no rules in a copy of a started checkout no person accepted, and says a person runs rerail start there", async () => {
+      const { root, databasePath } = startedInHome();
+      const copy = `${root}-copy`;
+      roots.push(copy);
+      cpSync(root, copy, { recursive: true });
+      vi.stubEnv("CLAUDECODE", "1");
+      const report = await scan(copy, { databasePath });
+      expect({ status: report.status, violations: report.violations, failures: report.failures }).toEqual({
+        status: "failed",
+        violations: [],
+        failures: [{
+          code: "checkout-not-audited",
+          message: expect.stringMatching(/-copy was not audited, so no rules ran: no person accepted .+-copy into the repository it is recorded under, so Rerail checks nothing there until a person runs rerail start there, in a terminal of their own$/u),
+          path: null, ruleId: null,
+        }],
+      });
+      expect(report.failures[0]?.message).not.toContain("has no record of");
+    });
+  });
+
   it.each(["worktree", "home"] as const)(
     "names the submodule, not the checkout around it, when the only paths asked for are in a submodule Rerail has no record of (%s configuration)",
     async configuration => {

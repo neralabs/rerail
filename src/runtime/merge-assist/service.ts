@@ -7,7 +7,7 @@ import { z } from "zod";
 import { ADAPTER_CAPABILITIES, type ConflictNotice, type RerailHost } from "../../engine/adapter-contract.js";
 import type { CheckoutContext } from "../../engine/catalog/repository-model.js";
 import { repositoryIdentityLocationAsync } from "../../engine/catalog/repository-identity.js";
-import { lookupCheckoutAt, mergeAssistEnabled, recordCheckout } from "../../engine/catalog/repository-registry.js";
+import { AutomaticRecordingRefused, lookupCheckoutAt, mergeAssistEnabled, recordCheckout, type RecordedBy } from "../../engine/catalog/repository-registry.js";
 import { baseBranchAsync, currentBranchAsync, githubRepositoryOf } from "../../engine/merge-assist/branch-git.js";
 import { orderConflicts } from "../../engine/merge-assist/conflicts.js";
 import {
@@ -56,15 +56,15 @@ export interface MergeAssistService {
    * Turn Merge Assist on or off for the checkout's repository. Off fires `closed` for every open conflict, then clears
    * every checkout's conflicts and scans, which sessions were handed their notes, and the repository's `gh` readiness.
    */
-  setEnabled(checkoutPath: string, enabled: boolean): Promise<MergeAssistStatus>;
+  setEnabled(checkoutPath: string, enabled: boolean, by?: RecordedBy): Promise<MergeAssistStatus>;
   /** Find the checkout's in-flight conflicts now, with the open pull requests listed afresh. */
-  scan(checkoutPath: string): Promise<MergeAssistStatus>;
+  scan(checkoutPath: string, by?: RecordedBy): Promise<MergeAssistStatus>;
   /** Dismiss an open in-flight conflict as not a conflict: a person's change, which callers check is a person's. */
-  dismissConflict(checkoutPath: string, conflictId: string): Promise<MergeAssistStatus>;
+  dismissConflict(checkoutPath: string, conflictId: string, by?: RecordedBy): Promise<MergeAssistStatus>;
   /** The person's settings for the checkout's repository: the conflict hook command. Reads only. */
   settings(checkoutPath: string): Promise<MergeAssistSettings>;
   /** Change the person's settings for the checkout's repository; a field left out stays, `hook: null` removes the command. */
-  updateSettings(checkoutPath: string, change: MergeAssistSettingsChange): Promise<MergeAssistStatus>;
+  updateSettings(checkoutPath: string, change: MergeAssistSettingsChange, by?: RecordedBy): Promise<MergeAssistStatus>;
   /**
    * What a status of the checkout compares to tell that `gh`'s sign-in changed: this process's `gh` environment and its
    * hosts file's stamp, read with one stat and no process, so a login, logout, switch or refresh made with `gh` moves
@@ -258,16 +258,17 @@ class DatabaseMergeAssist implements MergeAssistRuntime {
   }
 
   /**
-   * The Git checkout at `checkoutPath`. A read locates it with one Git process off the thread, so the daemon answers
-   * hooks while it runs, and looks up the checkout recorded at that location. A change records it with
-   * `recordCheckout`, as a session start does, so its settings and conflicts have a recorded owner: that record locates
-   * the checkout again with a Git process on the thread.
+   * The Git checkout at `checkoutPath`. A read (`by` undefined) locates it with one Git process off the thread, so the
+   * daemon answers hooks while it runs, and looks up the checkout recorded at that location. A change records it with
+   * `recordCheckout` as whoever asks for it (`by`): a person's change records it as `rerail start` does, a coding agent's
+   * as a session start does, so its settings and conflicts have a recorded owner. That record locates the checkout again
+   * with a Git process on the thread.
    */
-  async #checkout(checkoutPath: string, write: boolean): Promise<CheckoutContext> {
+  async #checkout(checkoutPath: string, by: RecordedBy | undefined): Promise<CheckoutContext> {
     // A folder that is gone is no checkout.
     const location = await repositoryIdentityLocationAsync(checkoutPath).catch(() => undefined);
     if (location?.git !== true) throw new MergeAssistError("not-a-checkout", `Merge Assist works in a Git checkout, and ${checkoutPath} is not one.`);
-    const checkout = write ? recordCheckout(this.#db, checkoutPath, this.#now()) : lookupCheckoutAt(this.#db, location);
+    const checkout = by !== undefined ? this.#recorded(checkoutPath, by) : lookupCheckoutAt(this.#db, location);
     if (checkout === undefined) {
       throw new MergeAssistError(
         "not-a-checkout",
@@ -277,8 +278,22 @@ class DatabaseMergeAssist implements MergeAssistRuntime {
     return checkout;
   }
 
-  async #enabledCheckout(checkoutPath: string): Promise<CheckoutContext> {
-    const checkout = await this.#checkout(checkoutPath, true);
+  /**
+   * The checkout at `checkoutPath` recorded `by` whoever asks; one a coding agent's recording leaves as it is, whose
+   * recorded row its clone id file no longer names ({@link AutomaticRecordingRefused}), is a refusal Merge Assist
+   * answers with that reason, not a failure.
+   */
+  #recorded(checkoutPath: string, by: RecordedBy): CheckoutContext {
+    try {
+      return recordCheckout(this.#db, checkoutPath, by, this.#now());
+    } catch (error) {
+      if (error instanceof AutomaticRecordingRefused) throw new MergeAssistError("invalid-state", error.message);
+      throw error;
+    }
+  }
+
+  async #enabledCheckout(checkoutPath: string, by: RecordedBy): Promise<CheckoutContext> {
+    const checkout = await this.#checkout(checkoutPath, by);
     if (!mergeAssistEnabled(this.#db, checkout.repositoryKey)) {
       throw new MergeAssistError("disabled", "Merge Assist is off for this repository; a person turns it on on the Merge Assist page or with rerail merge-assist on.");
     }
@@ -474,7 +489,7 @@ class DatabaseMergeAssist implements MergeAssistRuntime {
   }
 
   async status(checkoutPath: string): Promise<MergeAssistStatus> {
-    const checkout = await this.#checkout(checkoutPath, false);
+    const checkout = await this.#checkout(checkoutPath, undefined);
     const db = this.#db;
     const root = checkout.checkoutPath;
     const enabled = mergeAssistEnabled(db, checkout.repositoryKey);
@@ -522,8 +537,8 @@ class DatabaseMergeAssist implements MergeAssistRuntime {
     }));
   }
 
-  async setEnabled(checkoutPath: string, enabled: boolean): Promise<MergeAssistStatus> {
-    const checkout = await this.#checkout(checkoutPath, true);
+  async setEnabled(checkoutPath: string, enabled: boolean, by: RecordedBy = "person"): Promise<MergeAssistStatus> {
+    const checkout = await this.#checkout(checkoutPath, by);
     const { repositoryKey } = checkout;
     const cleared = this.#db.transaction(tx => {
       tx.update(repositories).set({ mergeAssist: enabled, updatedAt: this.#now() })
@@ -544,14 +559,14 @@ class DatabaseMergeAssist implements MergeAssistRuntime {
     return await this.status(checkout.checkoutPath);
   }
 
-  async scan(checkoutPath: string): Promise<MergeAssistStatus> {
-    const checkout = await this.#enabledCheckout(checkoutPath);
+  async scan(checkoutPath: string, by: RecordedBy = "person"): Promise<MergeAssistStatus> {
+    const checkout = await this.#enabledCheckout(checkoutPath, by);
     await this.#scanOnce(checkout);
     return await this.status(checkout.checkoutPath);
   }
 
-  async dismissConflict(checkoutPath: string, conflictId: string): Promise<MergeAssistStatus> {
-    const checkout = await this.#enabledCheckout(checkoutPath);
+  async dismissConflict(checkoutPath: string, conflictId: string, by: RecordedBy = "person"): Promise<MergeAssistStatus> {
+    const checkout = await this.#enabledCheckout(checkoutPath, by);
     const root = checkout.checkoutPath;
     const [name, branches] = await Promise.all([personName(root), this.#branches(root)]);
     // Found, checked and replaced in one transaction: of two dismissals at once, one changes the conflict and fires
@@ -570,11 +585,11 @@ class DatabaseMergeAssist implements MergeAssistRuntime {
   }
 
   async settings(checkoutPath: string): Promise<MergeAssistSettings> {
-    return readSettings(this.#db, (await this.#checkout(checkoutPath, false)).repositoryKey);
+    return readSettings(this.#db, (await this.#checkout(checkoutPath, undefined)).repositoryKey);
   }
 
-  async updateSettings(checkoutPath: string, change: MergeAssistSettingsChange): Promise<MergeAssistStatus> {
-    const checkout = await this.#checkout(checkoutPath, true);
+  async updateSettings(checkoutPath: string, change: MergeAssistSettingsChange, by: RecordedBy = "person"): Promise<MergeAssistStatus> {
+    const checkout = await this.#checkout(checkoutPath, by);
     this.#db.transaction(tx => {
       const settings = readSettings(tx, checkout.repositoryKey);
       writeSettings(tx, checkout.repositoryKey, { hook: change.hook === undefined ? settings.hook : change.hook }, this.#now());

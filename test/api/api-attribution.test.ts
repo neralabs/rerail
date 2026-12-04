@@ -51,7 +51,7 @@ describe("attribution over the API", () => {
     sessionStore.openSession(OTHER);
     // An audit no session owns is its checkout's repository's.
     database.insert(repositories).values({ repositoryKey: "repo", displayName: "repo", configuredAt: null, started: null, createdAt: 1, updatedAt: 1 }).run();
-    database.insert(checkouts).values({ checkoutPath: root, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 1, lastSeenAt: 1 }).run();
+    database.insert(checkouts).values({ checkoutPath: root, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
   });
 
   afterEach(async () => {

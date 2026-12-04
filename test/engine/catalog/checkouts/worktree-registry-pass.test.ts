@@ -176,7 +176,7 @@ describe("a read of the recorded checkouts that records many worktrees", () => {
       expect(clone.catalogs.refresh(clone.main)).toBe("ok");
       const elsewhere = openRerailDatabase(clone.databasePath);
       try {
-        recordCheckout(elsewhere, worktree);
+        recordCheckout(elsewhere, worktree, "person");
       } finally {
         elsewhere.$client.close();
       }

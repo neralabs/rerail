@@ -62,7 +62,7 @@ describe("/rerail-show-me in a running session", () => {
       expect(showMe(["--repo", root, "--json"])).toBe(0);
       const broken = [...await write(SHOW_ME_VIOLATING), ...await endTurn()];
       expect(demoSteers(broken)).toEqual([
-        expect.objectContaining({ content: expect.stringMatching(new RegExp(`^- ${escapeRegExp(SHOW_ME_FILE)}:2:\\d+ — ${escapeRegExp(SHOW_ME_MESSAGE)} \\[${escapeRegExp(SHOW_ME_RULE_ID)}\\]$`, "mu")) }),
+        expect.objectContaining({ content: expect.stringMatching(new RegExp(`^- \`${escapeRegExp(SHOW_ME_FILE)}:2:\\d+\` — ${escapeRegExp(SHOW_ME_MESSAGE)} \\[${escapeRegExp(SHOW_ME_RULE_ID)}\\]$`, "mu")) }),
       ]);
 
       expect(demoSteers([...await write(SHOW_ME_FIXED), ...await endTurn()])).toEqual([]);

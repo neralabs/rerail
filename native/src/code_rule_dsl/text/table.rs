@@ -22,6 +22,20 @@ use std::sync::{Arc, LazyLock, Mutex};
 /// The most states a table holds (a state is a byte in the device's scratch).
 pub const MAX_STATES: usize = 255;
 
+/// The most heap a table's DFA (and its determinization) may take: well above what `MAX_STATES` states need, so a
+/// pattern whose DFA blows up is refused while it is built, not after.
+const DFA_LIMIT: usize = 4 << 20;
+
+/// The Thompson compiler's configuration, within the text layer's `NFA_SIZE_LIMIT`.
+fn nfa_config() -> thompson::Config {
+    thompson::Config::new().nfa_size_limit(Some(super::scan::NFA_SIZE_LIMIT))
+}
+
+/// A dense DFA's configuration, within `DFA_LIMIT`.
+fn dfa_config() -> dense::Config {
+    dense::Config::new().dfa_size_limit(Some(DFA_LIMIT)).determinize_size_limit(Some(DFA_LIMIT))
+}
+
 /// A dense automaton: `bytes` is the byte classes (256), then `next` (`states` rows of `classes`), then the
 /// end-of-text transition per state, then whether each state accepts (all bytes).
 #[derive(Debug)]
@@ -78,11 +92,11 @@ fn build(plans: &[Arc<Lowered>]) -> Result<Table, String> {
     let hirs = plans.iter().map(|p| hir(&p.plan).ok_or_else(|| "a backtracking pattern".to_owned())).collect::<Result<Vec<_>, _>>()?;
     let hirs = if hirs.is_empty() { vec![Hir::fail()] } else { hirs };
     let nfa = thompson::Compiler::new()
-        .configure(thompson::Config::new().utf8(false))
+        .configure(nfa_config().utf8(false))
         .build_many_from_hir(&hirs)
         .map_err(|e| format!("its automaton: {e}"))?;
     let dfa = dense::Builder::new()
-        .configure(dense::Config::new().match_kind(MatchKind::All).start_kind(StartKind::Unanchored))
+        .configure(dfa_config().match_kind(MatchKind::All).start_kind(StartKind::Unanchored))
         .build_from_nfa(&nfa)
         .map_err(|e| format!("its automaton: {e}"))?;
     let first = dfa.start_state(&start::Config::new().anchored(Anchored::No)).map_err(|e| format!("its start: {e}"))?;
@@ -248,17 +262,17 @@ fn build_replacer(pattern: &str) -> Result<Replacer, String> {
     if !props.look_set().subtract(ends).is_empty() {
         return Err("a regex with a look other than the text's start and end".into());
     }
-    let forward = thompson::Compiler::new().build_from_hir(&hir).map_err(|e| format!("its automaton: {e}"))?;
+    let forward = thompson::Compiler::new().configure(nfa_config()).build_from_hir(&hir).map_err(|e| format!("its automaton: {e}"))?;
     let fdfa = dense::Builder::new()
-        .configure(dense::Config::new().match_kind(MatchKind::LeftmostFirst).start_kind(StartKind::Unanchored))
+        .configure(dfa_config().match_kind(MatchKind::LeftmostFirst).start_kind(StartKind::Unanchored))
         .build_from_nfa(&forward)
         .map_err(|e| format!("its automaton: {e}"))?;
     let reverse = thompson::Compiler::new()
-        .configure(thompson::Config::new().reverse(true).which_captures(thompson::WhichCaptures::None))
+        .configure(nfa_config().reverse(true).which_captures(thompson::WhichCaptures::None))
         .build_from_hir(&hir)
         .map_err(|e| format!("its reverse automaton: {e}"))?;
     let rdfa = dense::Builder::new()
-        .configure(dense::Config::new().match_kind(MatchKind::All).start_kind(StartKind::Anchored))
+        .configure(dfa_config().match_kind(MatchKind::All).start_kind(StartKind::Anchored))
         .build_from_nfa(&reverse)
         .map_err(|e| format!("its reverse automaton: {e}"))?;
     let (fs, fc, f0, f1, fd, ft) = dense_table(&fdfa, Anchored::No)?;

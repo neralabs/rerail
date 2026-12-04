@@ -1,0 +1,7 @@
+x = -a + b
+y = !f(x)
+z = a + b!
+w = a == b && c == d
+v = c ? a : b ? d : e
+u = try f(x) { y }
+t = try a + b

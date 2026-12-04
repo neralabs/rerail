@@ -1,0 +1,6 @@
+for (i, x) in xs.enumerated() where i > 0 {
+  continue
+}
+while x < 3 { x += 1 }
+repeat { x -= 1 } while x > 0
+do { try f() } catch let e as E { } catch { }

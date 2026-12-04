@@ -1,0 +1,17 @@
+object A:
+  def a =
+    for
+      x <- xs
+      y <- ys
+    yield x + y
+  def b = for x <- xs yield x
+  def c =
+    for _ <- d
+    yield ()
+  def e = for x <- xs do f(x)
+  def g =
+    for
+      x <- xs
+      if x > 1
+    do
+      h(x)

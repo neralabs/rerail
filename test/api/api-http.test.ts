@@ -128,7 +128,7 @@ describe("Rerail API over HTTP", () => {
   }
 
   function addCheckout(checkoutPath: string, repositoryKey: string, cloneId: string, started: boolean | null = null): void {
-    database.insert(checkouts).values({ checkoutPath, repositoryKey, cloneId, started, createdAt: 1, lastSeenAt: 1 }).run();
+    database.insert(checkouts).values({ checkoutPath, repositoryKey, cloneId, started, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
   }
 
   async function getJson<T>(path: string): Promise<T> {
@@ -141,6 +141,23 @@ describe("Rerail API over HTTP", () => {
   async function putJson(path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
     return await app.request(path, { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   }
+
+  // The framework reads a body as JSON whatever the case of its `Content-Type`, so the repeated-key check must too.
+  it.each([
+    ["application/json"],
+    ["application/JSON"],
+    ["Application/Json; charset=utf-8"],
+    ["text/plain"],
+  ])("refuses a write whose body repeats a key, sent as %s", async (contentType) => {
+    const codeRule = MOCK_CODE_RULES[0]!;
+    const repeated = JSON.stringify({ kind: "code", rule: codeRule }).replace('"id":"console-call"', '"id":"first","id":"console-call"');
+    expect(repeated).not.toBe(JSON.stringify({ kind: "code", rule: codeRule }));
+
+    const response = await app.request(`/api/library-rules/${codeRule.id}`, { method: "PUT", headers: { "content-type": contentType }, body: repeated });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "duplicate-key", message: "request body: duplicate key `id` at /rule/clauses/0" });
+  });
 
   // #1426: a violation is one audit's record of the rule broken at a place. The same place recorded again is the rule
   // broken again, as the session's row, its steers and the rule's list count it.

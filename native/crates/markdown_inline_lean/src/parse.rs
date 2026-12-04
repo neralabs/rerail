@@ -24,6 +24,7 @@ use crate::kinds::{self, K};
 use crate::scan::{D, Ext, Sc, scan, x};
 use crate::{Refusal, Tape, key};
 use rerail_simd8::swar::{Class, class_end, class_of, run_end};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Widths, Writer};
 
 type R<T> = Result<T, Refusal>;
@@ -372,14 +373,18 @@ struct P<'a> {
     /// The last such image's start (its readings merge more than once, and a merge may find an
     /// image counted before).
     merged_at: u32,
+    /// The parse's budget, read as tokens are lexed (`run`).
+    guard: Guard<'a>,
 }
 
+/// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
-    parse_into(src, &mut Writer::<Widths>::finish_columns)
+    parse_into(src, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
 }
 
-/// [`parse`], the writer finished by `finish`: format 15's columns, or format 16 (decision 0293).
-pub fn parse_into<Out>(src: &[u8], finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
+/// (decision 0293).
+pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
     if src.is_empty() {
         return Err(Refusal::Parse(0));
     }
@@ -390,8 +395,8 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn FnMut(Writer) -> Result<Out,
     if let Err(e) = std::str::from_utf8(src) {
         return Err(Refusal::Lex(e.valid_up_to() as u32));
     }
-    let mut p = P { src, b, evs: Vec::new(), groups: 0, done: Vec::new(), merges: 0, merged_at: 0 };
-    let best = p.run()?;
+    let mut p = P { src, b, evs: Vec::new(), groups: 0, done: Vec::new(), merges: 0, merged_at: 0, guard };
+    let best = guard::run(|| p.run()).map_err(Refusal::Stopped)??;
     p.write_into(&best, finish)
 }
 
@@ -430,6 +435,8 @@ impl<'a> P<'a> {
                     lex |= lx;
                     ext |= ex;
                 }
+                // Every token lexed passes here, so it is the guard's step.
+                self.guard.step();
                 let tok = self.lex(pos as usize, lex, ext, now[a].sc)?;
                 if matches!(self.src.get(pos as usize), Some(b'*' | b'_' | b'~')) {
                     delims |= match tok.map(|t| t.t) {
@@ -1531,6 +1538,32 @@ fn walk(a: usize, kids: &[(u32, bool)], out: &mut [bool]) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_into(src, guard, &mut Writer::<Widths>::finish_columns).err()
+    }
+
+    /// A text the parser reads is refused where its budget is spent: before the parse, or as it
+    /// goes.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"a b c";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        let mut many = b"a b ".repeat(4000);
+        many.push(b'c');
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
+    }
+
     /// With `RERAIL_MDI_TEXT`, the versions that finish on it: their scores and tapes.
     #[test]
     #[ignore = "a probe: set RERAIL_MDI_TEXT and RERAIL_MDI_DUMP"]

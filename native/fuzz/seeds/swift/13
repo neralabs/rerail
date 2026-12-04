@@ -1,0 +1,12 @@
+x = a
+  .b()
+  .c
+y = a
++ b
+z = a
+  - b
+w = a
+  != b
+foo()
+// c
+.bar()
