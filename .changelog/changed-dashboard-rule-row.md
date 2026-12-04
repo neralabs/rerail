@@ -1,0 +1,1 @@
+A rule's row in the dashboard leads with its risk as a label, then its id on one line. When it last logged a violation is in the hover on its name and on its count. The day-one welcome counts custom packs apart from rule packs and names no pack.
