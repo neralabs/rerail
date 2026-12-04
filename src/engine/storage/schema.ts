@@ -187,7 +187,13 @@ export const repositories = sqliteTable(
 /**
  * One working copy of a repository: a clone's main checkout or a linked worktree, keyed by its physical
  * git top-level. `clone_id` is the id in the clone's git common dir, so worktrees of one clone stay together.
- * `started` null follows the nearest containing checkout of the repository, then the repository.
+ * `started` null follows the nearest containing checkout of the repository, then the repository. `accepted` false: a
+ * recording no person asked for filed it under a repository Rerail already knew by what is in the folder alone (its
+ * remote, or a clone id no recorded checkout's Git lists it under), which a coding agent there can set; it places no
+ * coding agent in that repository until a person accepts it (`rerail start` there, or `checkouts_accept`). A row
+ * written without it, as an older build sharing the file writes one, is not accepted. `accepted_by_person`: a person
+ * recorded or accepted it; an accepted row without it was accepted by a recording no person asked for, which a person's
+ * recording of another clone that joins its repository by remote takes back.
  */
 export const checkouts = sqliteTable(
   "checkouts",
@@ -200,6 +206,8 @@ export const checkouts = sqliteTable(
     started: integer("started", { mode: "boolean" }),
     createdAt: integer("created_at").notNull(),
     lastSeenAt: integer("last_seen_at").notNull(),
+    accepted: integer("accepted", { mode: "boolean" }).notNull().default(false),
+    acceptedByPerson: integer("accepted_by_person", { mode: "boolean" }).notNull().default(false),
   },
   table => [index("checkouts_clone").on(table.cloneId), index("checkouts_repository").on(table.repositoryKey)],
 );
@@ -283,6 +291,12 @@ export const libraryRules = sqliteTable(
     copiedFromRuleId: text("copied_from_rule_id"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    /**
+     * Whether a coding agent wrote the rule as it is now (`library_rules_upsert` called by an agent); a person's write
+     * clears it. Such a JSON code rule runs on no file named like one holding secrets (`rule-configuration.ts`): an
+     * agent that writes the rule chooses what its findings there tell it.
+     */
+    changedByAgent: integer("changed_by_agent", { mode: "boolean" }).notNull().default(false),
   },
   table => [
     check("library_rules_kind", sql`${table.kind} IN (${sql.raw(inList(RULE_KINDS))})`),

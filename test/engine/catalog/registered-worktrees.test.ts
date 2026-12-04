@@ -38,7 +38,7 @@ async function startedRepository() {
   git(main, "commit", "--quiet", "--allow-empty", "-m", "seed");
   const database = openRerailDatabase(join(root, "rerail.sqlite"));
   cleanups.push(async () => { database.$client.close(); });
-  setRepositoryStarted(database, recordCheckout(database, main).repositoryKey, true);
+  setRepositoryStarted(database, recordCheckout(database, main, "person").repositoryKey, true);
   const forged = join(main, "forged");
   await mkdir(forged);
   await writeFile(join(forged, ".git"), `gitdir: ${join(main, ".git")}\n`);
@@ -120,20 +120,25 @@ describe("recordStartedWorktree", () => {
     expect(recordStartedWorktree(database, join(root, "real"), repositoryIdentityLocation(join(root, "real")))).toBe(true);
   });
 
-  it("records a worktree when a copy of its checkout made with its .git was recorded first", async () => {
+  it("records a worktree when a copy of its checkout made with its .git was recorded first, once a person accepted the checkout", async () => {
     const { root, main, database } = await startedRepository();
     const copy = join(root, "copy");
     execFileSync("cp", ["-a", main, copy]);
-    // The copy keeps the clone id; recorded again after it, the main checkout's row comes second.
-    expect(recordCheckout(database, copy).cloneId).toBe(recordCheckout(database, main).cloneId);
+    // The copy keeps the clone id; recorded again after it, the main checkout's row comes second. Sessions record both.
+    expect(recordCheckout(database, copy, "automatic").cloneId).toBe(recordCheckout(database, main, "automatic").cloneId);
     database.delete(checkouts).where(eq(checkouts.checkoutPath, main)).run();
-    const { cloneId } = recordCheckout(database, main);
+    // Recorded again by a session, the main checkout joins its repository by its clone id alone, as the copy did: no
+    // recording tells the two apart, so neither is accepted, and neither's registry vouches for a worktree.
+    const { cloneId } = recordCheckout(database, main, "automatic");
     // The select recordStartedWorktree makes has no order: this test covers the refusal only while the copy comes first.
     expect(database.select({ path: checkouts.checkoutPath }).from(checkouts).where(eq(checkouts.cloneId, cloneId)).all().map(row => row.path))
       .toEqual([copy, main]);
     const worktree = join(root, "w");
     git(main, "worktree", "add", "--quiet", "-b", "linked", worktree);
+    expect(recordStartedWorktree(database, worktree, repositoryIdentityLocation(worktree))).toBe(false);
 
+    // A person's recording there (`rerail start`) accepts it, and its registry vouches though the copy's row comes first.
+    recordCheckout(database, main, "person");
     expect(recordStartedWorktree(database, worktree, repositoryIdentityLocation(worktree))).toBe(true);
   });
 

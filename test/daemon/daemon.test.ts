@@ -7,10 +7,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { mcpToolRegistration, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
 import {
   assertHostBindable,
   DEFAULT_DAEMON_PORT,
@@ -24,6 +28,9 @@ import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import {
   type DaemonHealth,
   type DaemonState,
+  type LinkOpening,
+  dashboardLink,
+  openDashboardThroughDaemon,
   engineRequestBody,
   ingestEngineEvent,
   SqliteSessionReader,
@@ -38,6 +45,7 @@ import {
 import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
+import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { linkFolder } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -71,18 +79,33 @@ const ACCESS = "test-access-capability";
 const ACCESS_HEADER = "x-rerail-access";
 
 /**
- * The SDK client's own check of each tool's answer against the output schema `tools/list` declared, compiled at the
- * tool's first answer. The SDK's client compiles one for every listed tool as it lists them, and those of the tools a
- * case never calls were most of the case's time.
+ * The SDK client's own check of each tool's answer against the output schema `tools/list` declared, taken at the
+ * tool's first answer from {@link answerCheck}. The SDK's client compiles one for every listed tool as it lists them,
+ * and those of the tools a case never calls were most of the case's time.
  */
 function checksCompiledAtFirstAnswer(): jsonSchemaValidator {
-  const ajv = new AjvJsonSchemaValidator();
   return {
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
       let check: JsonSchemaValidator<T> | undefined;
-      return input => (check ??= ajv.getValidator<T>(schema))(input);
+      return input => (check ??= answerCheck<T>(schema))(input);
     },
   };
+}
+
+/** The answer checks compiled in this file, by their schema's JSON text: each client parses its own copy of a schema. */
+const answerChecks = new Map<string, JsonSchemaValidator<unknown>>();
+const answerCheckCompiler = new AjvJsonSchemaValidator();
+
+/** The check of an answer against `schema`, compiled at the first call for that schema's text in this file. */
+function answerCheck<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+  const text = JSON.stringify(schema);
+  let check = answerChecks.get(text);
+  if (check === undefined) {
+    check = answerCheckCompiler.getValidator<unknown>(schema);
+    answerChecks.set(text, check);
+  }
+  // A check gives back the input it was given; T is its caller's claim, as in the SDK's own provider.
+  return check as JsonSchemaValidator<T>;
 }
 
 describe("Rerail daemon", () => {
@@ -139,12 +162,15 @@ describe("Rerail daemon", () => {
     return { status: response.status, body: parsed };
   }
 
-  afterEach(async () => {
+  /** Closes the daemons started since the last call, puts `RERAIL_HOME` back, and removes `root`. */
+  async function stopDaemons(): Promise<void> {
     await Promise.all(daemons.splice(0).map(daemon => daemon.close()));
     if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
     else process.env.RERAIL_HOME = originalRerailHome;
     await removeFolder(root);
-  });
+  }
+
+  afterEach(stopDaemons);
 
   /** `fetch` refuses a caller-supplied `Host`; only a raw request can imitate a rebinding page or a port mapping. */
   function rawRequest(
@@ -1022,6 +1048,7 @@ describe("Rerail daemon", () => {
     const second = await RerailDaemon.start(options);
     daemons.push(second);
     expect(second.port).toBe(port);
+    expect(second.state().portTaken).toBeUndefined();
     await second.close();
 
     const blocker = createServer();
@@ -1030,6 +1057,8 @@ describe("Rerail daemon", () => {
       const third = await RerailDaemon.start(options);
       daemons.push(third);
       expect(third.port).not.toBe(port);
+      // Open tabs and links point at the port another process now holds: the record says so, for `rerail status`.
+      expect(third.state().portTaken).toBe(port);
       expect(JSON.parse(await readFile(portFile, "utf8"))).toEqual({ port: third.port });
     } finally {
       await new Promise<void>((resolveClosed) => blocker.close(() => resolveClosed()));
@@ -1331,25 +1360,96 @@ describe("Rerail daemon", () => {
     }
   });
 
-  it("exposes the same operations as MCP tools over Streamable HTTP", async () => {
-    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const daemon = await start();
+  /** A `tools/list` request to `url` as a coding agent's MCP client sends it. */
+  const toolsListRequest = (url: string | URL): Request =>
+    new Request(url, {
+      method: "POST",
+      headers: { accept: "application/json, text/event-stream", "content-type": "application/json", [ACCESS_HEADER]: ACCESS },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+  /** The tools an answer to a {@link toolsListRequest} lists. */
+  async function listedTools(answer: Response): Promise<Tool[]> {
+    expect(answer.status).toBe(200);
+    return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
+  }
+
+  /** An SDK MCP client on `daemon`'s `/mcp`, checking each answer as {@link checksCompiledAtFirstAnswer} says. */
+  async function mcpClient(daemon: RerailDaemon): Promise<Client> {
     const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
     const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS } } });
     await client.connect(transport as Parameters<Client["connect"]>[0]);
+    return client;
+  }
+
+  /**
+   * The tools whose answers the MCP case's client checks against their output schemas. Its call of `library_rules_get`
+   * answers an error, which the client checks against no schema.
+   */
+  const MCP_CASE_CHECKED_TOOLS = { upsert: "library_rules_upsert", list: "library_rules_list" } as const;
+
+  // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
+  // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
+  // answer against its tool's output schema, over 3 s more there for the two tools the MCP case checks, whose answers
+  // hold the rule document. The file lists the tools once before its cases, through an SDK client that compiles those
+  // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
+  // checks by their schema's text, and a case's limit holds only what that case checks.
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    try {
+      const client = await mcpClient(await start());
+      try {
+        const checked = new Set<string>(Object.values(MCP_CASE_CHECKED_TOOLS));
+        for (const tool of (await client.listTools()).tools) {
+          // As the SDK client, a check only for a tool that lists an output schema; the SDK types it more loosely.
+          if (checked.has(tool.name) && tool.outputSchema !== undefined) answerCheck(tool.outputSchema as JsonSchemaType);
+        }
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await stopDaemons();
+    }
+  }, 60_000);
+
+  it("writes each MCP tool's schemas as JSON Schema once, not again for each agent that lists the tools", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const mcp = new URL("/mcp", daemon.url);
+    // zod looks a schema up in its metadata registry each time it writes that schema as JSON Schema.
+    const lookups = vi.spyOn(z.globalRegistry, "get");
+    const outputs = new Set<unknown>(operations.map(operation => operation.output));
+    const written = (): number => lookups.mock.calls.filter(([schema]) => outputs.has(schema)).length;
+    try {
+      const first = await listedTools(await globalThis.fetch(toolsListRequest(mcp)));
+      const afterFirst = written();
+      expect(await listedTools(await globalThis.fetch(toolsListRequest(mcp)))).toEqual(first);
+      expect(written()).toBe(afterFirst);
+      // The count moves when one of those schemas is written.
+      z.toJSONSchema(operations[0]!.output);
+      expect(written()).toBeGreaterThan(afterFirst);
+    } finally {
+      lookups.mockRestore();
+    }
+  });
+
+  it("exposes the same operations as MCP tools over Streamable HTTP", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const client = await mcpClient(daemon);
     try {
       const tools = await client.listTools();
       expect(tools.tools.map(tool => tool.name).sort()).toEqual(operations.map(operation => operation.id).sort());
-      const upsert = tools.tools.find(tool => tool.name === "library_rules_upsert")!;
+      const upsert = tools.tools.find(tool => tool.name === MCP_CASE_CHECKED_TOOLS.upsert)!;
       expect(Object.keys(upsert.inputSchema.properties ?? {}).sort())
         .toEqual(["attach", "checkout", "folder", "id", "kind", "repository", "revision", "rule"]);
       expect(upsert.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
 
       const conversationRule = MOCK_CONVERSATION_RULES[1]!;
-      const created = await client.callTool({ name: "library_rules_upsert", arguments: { id: conversationRule.id, kind: "conversation", rule: conversationRule } });
+      const created = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.upsert, arguments: { id: conversationRule.id, kind: "conversation", rule: conversationRule } });
       expect(created.isError).toBeFalsy();
       expect(created.structuredContent).toMatchObject({ rule: { kind: "conversation", revision: 1, rule: conversationRule }, attached: null });
-      const listed = await client.callTool({ name: "library_rules_list", arguments: {} });
+      const listed = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.list, arguments: {} });
       expect(listed.structuredContent).toMatchObject({ rules: [{ rule: { id: conversationRule.id } }] });
       const missing = await client.callTool({ name: "library_rules_get", arguments: { id: "nope" } });
       expect(missing.isError).toBe(true);
@@ -1357,6 +1457,23 @@ describe("Rerail daemon", () => {
       expect(await getJson(daemon, `/api/library-rules/${conversationRule.id}`)).toMatchObject({ status: 200 });
     } finally {
       await client.close();
+    }
+  });
+
+  it("lists each MCP tool as the SDK itself writes it from the operation's schemas", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
+    for (const tool of tools) {
+      sdk.registerTool(tool.name, mcpToolRegistration(operations.find(operation => operation.id === tool.name)!), () => ({ content: [] }));
+    }
+    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+    await sdk.connect(transport);
+    try {
+      expect(tools).toEqual(await listedTools(await transport.handleRequest(toolsListRequest("http://127.0.0.1/mcp"))));
+    } finally {
+      await sdk.close();
     }
   });
 
@@ -1630,23 +1747,108 @@ describe("Rerail daemon", () => {
     expect((await rawRequest(daemon, "/app.js", { method: "POST", headers: without, body: "{}" })).status).toBe(401);
   }, 30_000);
 
-  it("keeps a loopback daemon's capability in its home across restarts, and mints one per start off loopback", async () => {
+  // An open dashboard tab sends the capability to whatever listens on the daemon's port once the daemon stops; what it
+  // captured must not admit it to the daemon that comes back.
+  it("mints a new capability on every start, so one captured before a restart is refused after it", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     await mkdir(join(root, "home"), { recursive: true });
     const accessTokenFile = join(root, "home", "access-token");
     const first = await start({ accessTokenFile }, true);
-    const token = first.state().accessToken!;
-    expect(token).toMatch(/^[\w-]{43}$/u);
-    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(token);
+    const captured = first.state().accessToken!;
+    expect(captured).toMatch(/^[\w-]{43}$/u);
+    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(captured);
     if (process.platform !== "win32") expect((await stat(accessTokenFile)).mode & 0o777).toBe(0o600);
+    expect((await rawRequest(first, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } })).status).toBe(200);
     await first.close();
+
     const second = await start({ accessTokenFile }, true);
-    expect(second.state().accessToken).toBe(token);
-    expect((await rawRequest(second, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: token } })).status).toBe(200);
+    const current = second.state().accessToken!;
+    expect(current).not.toBe(captured);
+    // The home's file names the daemon that now runs.
+    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(current);
+    expect(await rawRequest(second, "/api/repositories", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } }))
+      .toMatchObject({ status: 401, body: { error: "access-required" } });
+    expect((await rawRequest(second, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: current } })).status).toBe(200);
     await second.close();
-    // Reachable from other machines, the capability is per launch and the kept one is left alone.
+
+    // Reachable from other machines, the capability is per launch too, and the home's file is left alone.
     const remote = await start({ accessTokenFile, host: "0.0.0.0" }, true);
-    expect(remote.state().accessToken).not.toBe(token);
-    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(token);
+    expect(remote.state().accessToken).not.toBe(current);
+    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(current);
+  });
+
+  it("exchanges a dashboard link's one-time code for the capability once, and only a code it issued", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const host = "127.0.0.1";
+    const exchange = async (code: string) => await rawRequest(daemon, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
+
+    // Only a holder of the capability is issued a code.
+    expect((await rawRequest(daemon, "/access/code", { method: "POST", headers: { host, [ACCESS_HEADER]: "" } })).status).toBe(401);
+    const issued = await rawRequest(daemon, "/access/code", { method: "POST", headers: { host } });
+    expect(issued.status).toBe(200);
+    const { code } = issued.body as { code: string };
+    expect(code).toMatch(/^[\w-]{43}$/u);
+    expect(code).not.toBe(ACCESS);
+
+    expect(await exchange(code)).toEqual({ status: 200, body: { accessToken: ACCESS } });
+    // The link's second use, from a browser's history or anywhere else, gets nothing.
+    expect(await exchange(code)).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
+    expect(await exchange("never-issued")).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
+    expect(await exchange("")).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
+    // The code never stands in for the capability.
+    const other = (await rawRequest(daemon, "/access/code", { method: "POST", headers: { host } })).body as { code: string };
+    expect((await rawRequest(daemon, "/api/repositories", { headers: { host, [ACCESS_HEADER]: other.code } })).status).toBe(401);
+    // The daemon's own links carry a code of their own, never the capability.
+    const link = new URL(dashboardLink(daemon.state(), daemon.dashboardCode()));
+    expect([...link.searchParams.values()]).not.toContain(ACCESS);
+    expect((await exchange(link.searchParams.get("rerail-access")!)).status).toBe(200);
+  });
+
+  // `/rerail-manage` runs `rerail manage` with its output piped to the coding agent: the daemon opens the page.
+  it("opens a page of its dashboard for a command that asks, with a code minted here that the command never sees", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const home = join(root, "home");
+    await mkdir(home, { recursive: true });
+    const opened: Array<{ link: string; orcaTabId: string | undefined }> = [];
+    let answer: LinkOpening = { opening: "system-browser" };
+    const daemon = await start({
+      stateFile: join(home, "daemon.json"),
+      openPage: async (link, orcaTabId) => {
+        opened.push({ link, orcaTabId });
+        return answer;
+      },
+    });
+    const host = "127.0.0.1";
+    const page = new URL("/?repository=r#rules", daemon.url).href;
+
+    // What piped `rerail manage` does: it gets where the page opened, and nothing of the link.
+    expect(await openDashboardThroughDaemon(page, home, fakeMachine(process.platform, { env: { ORCA_TAB_ID: "tab-1" } }))).toEqual({ opening: "system-browser" });
+    expect(opened).toHaveLength(1);
+    const [{ link, orcaTabId }] = opened as [{ link: string; orcaTabId: string | undefined }];
+    expect(orcaTabId).toBe("tab-1");
+    const opening = new URL(link);
+    expect(opening.origin).toBe(new URL(daemon.url).origin);
+    expect(opening.searchParams.get("repository")).toBe("r");
+    expect(opening.hash).toBe("#rules");
+    const code = opening.searchParams.get("rerail-access")!;
+    expect(code).toMatch(/^[\w-]{43}$/u);
+    const exchange = async () => await rawRequest(daemon, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
+    expect(await exchange()).toEqual({ status: 200, body: { accessToken: ACCESS } });
+    expect((await exchange()).status).toBe(401);
+
+    // The daemon's answer names where the page opened, never the link or its code.
+    const answered = await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) });
+    expect(answered).toEqual({ status: 200, body: { opening: "system-browser" } });
+    // Only a holder of the capability, and only a page of this dashboard.
+    expect((await rawRequest(daemon, "/access/open", { method: "POST", headers: { host, [ACCESS_HEADER]: "" }, body: JSON.stringify({ page }) })).status).toBe(401);
+    expect(await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page: "https://example.test/" }) }))
+      .toMatchObject({ status: 400, body: { error: "invalid-request" } });
+    expect(opened).toHaveLength(2);
+
+    // No browser could start where the daemon runs: the command is told so, and why, and still gets no link.
+    answer = { opening: "none", reason: "xdg-open is not on a PATH entry Rerail may run a program from" };
+    expect(await openDashboardThroughDaemon(page, home, fakeMachine(process.platform, { env: {} }))).toEqual(answer);
+    expect(await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) })).toEqual({ status: 200, body: answer });
   });
 });

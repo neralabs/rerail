@@ -17,6 +17,7 @@ import {
   encodeRerailEventResult,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_FACTS,
+  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
   RERAIL_EVENT_MAX_FRAME_BYTES,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
@@ -245,6 +246,12 @@ type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {
    */
   accessToken?: string;
   /**
+   * The capabilities this home's earlier daemon starts recorded (each start mints its own): a daemon of this home still
+   * holding the engine pipe proves itself with its own, so a start never runs beside it (`listenBesideHeldPipe`). Used
+   * only to check a proof; never sent, nor accepted from any request.
+   */
+  earlierAccessTokens?: readonly string[];
+  /**
    * A pipe name to listen on instead when `socketPath`, a Windows named pipe, is held by a process that cannot prove it
    * is this home's engine service (`engineHoldsCapability`). Any local user can create a pipe of any name, and
    * `socketPath` is derived from the database path, which anyone can work out, so without one a pipe made first stops
@@ -289,7 +296,12 @@ function answerFactsReader(incoming: IncomingMessage, event: AdapterEvent, optio
   const version = Number(incoming.headers[EVENT_ANSWER_HEADER]);
   const { answerFacts } = options;
   if (!Number.isInteger(version) || version < EVENT_ANSWER_WITH_FACTS || answerFacts === undefined) return undefined;
-  return (runtime, deliveries) => answerFacts(event, deliveries, () => runtime.heldSession(event));
+  return (runtime, deliveries) => {
+    const facts = answerFacts(event, deliveries, () => runtime.heldSession(event));
+    // A hook older than the note of a checkout no person accepted refuses it: it gets the note of one not set up.
+    if (version >= EVENT_ANSWER_WITH_UNACCEPTED_NOTE || facts?.sessionNote?.setUp !== false) return facts;
+    return { ...facts, sessionNote: { setUp: false } };
+  };
 }
 
 /**
@@ -511,7 +523,7 @@ function routedRuntimeOptions(
 ): RerailRuntimeOptions {
   const serviceDatabasePath = resolvePath(options.databasePath ?? defaultRerailDatabasePath());
   if (configuration === undefined) {
-    const { accessToken: _accessToken, ...serviceDefaults } = options;
+    const { accessToken: _accessToken, earlierAccessTokens: _earlierAccessTokens, ...serviceDefaults } = options;
     return { ...serviceDefaults, storageRoot: resolvePath(options.storageRoot), databasePath: serviceDatabasePath, workspaceRoot: resolvePath(workspaceRoot) };
   }
   const databasePath = resolvePath(configuration.databasePath ?? serviceDatabasePath);
@@ -1185,13 +1197,16 @@ async function socketAnswers(socketPath: string): Promise<boolean> {
 }
 
 /**
- * Whether this home's engine service answers on the pipe `socketPath`: it proves it holds `accessToken` by answering a
- * challenge (`engineHoldsCapability`), which never shows the holder the capability. Any local user can create the pipe
- * name first, and a probe that presented the capability would hand it to them. Without a capability to check, any
- * holder counts as this home's.
+ * Whether this home's engine service answers on the pipe `socketPath`: it proves it holds `accessToken`, or one of
+ * `earlierTokens`, by answering a challenge (`engineHoldsCapability`), which never shows the holder a capability. Every
+ * daemon start mints its own capability, so a daemon of this home still running answers with an earlier start's. Any
+ * local user can create the pipe name first, and a probe that presented a capability would hand it to them. Without a
+ * capability to check, any holder counts as this home's.
  */
-async function ownEngineAnswers(socketPath: string, accessToken: string | undefined): Promise<boolean> {
-  return accessToken === undefined || await engineHoldsCapability(socketPath, accessToken);
+async function ownEngineAnswers(socketPath: string, accessToken: string | undefined, earlierTokens: readonly string[] = []): Promise<boolean> {
+  if (accessToken === undefined) return true;
+  for (const token of [accessToken, ...earlierTokens]) if (await engineHoldsCapability(socketPath, token)) return true;
+  return false;
 }
 
 /** Answers a challenge sent to {@link ENGINE_PROOF_PATH} with the proof that this engine holds `accessToken`. */
@@ -1401,7 +1416,7 @@ export async function listenBesideHeldPipe(pipe: string, cause: unknown, listeni
 async function listenOnSocket(
   server: Server,
   socketPath: string,
-  options: Pick<EngineServiceOptions, "accessToken" | "pipeFallback">,
+  options: Pick<EngineServiceOptions, "accessToken" | "earlierAccessTokens" | "pipeFallback">,
 ): Promise<string> {
   try {
     await listen(server, socketPath);
@@ -1411,7 +1426,7 @@ async function listenOnSocket(
     if (isNamedPipe(socketPath)) {
       return await listenBesideHeldPipe(socketPath, error, {
         listen: async path => await listen(server, path),
-        ownEngineAnswers: async path => await ownEngineAnswers(path, options.accessToken),
+        ownEngineAnswers: async path => await ownEngineAnswers(path, options.accessToken, options.earlierAccessTokens),
         fallback: options.pipeFallback,
       });
     }
@@ -1680,7 +1695,7 @@ export async function ingestEngineEventAnswer(
   agent: Agent | false = false,
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
-  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_FACTS) } }, written);
+  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } }, written);
 }
 
 async function postEngineEvent(

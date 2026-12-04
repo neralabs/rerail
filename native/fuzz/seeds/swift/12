@@ -1,0 +1,7 @@
+let a = b as? C
+let d = e as! F
+if g is H { }
+let t = (1, x: 2)
+let arr = [1, 2,]
+let dict = ["a": 1]
+let empty: [String: Int] = [:]

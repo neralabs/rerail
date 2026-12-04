@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OpenAPIHono } from "@hono/zod-openapi";
+import type Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRerailApi } from "../../src/api/http.js";
@@ -127,7 +128,7 @@ describe("Rerail API over HTTP", () => {
   }
 
   function addCheckout(checkoutPath: string, repositoryKey: string, cloneId: string, started: boolean | null = null): void {
-    database.insert(checkouts).values({ checkoutPath, repositoryKey, cloneId, started, createdAt: 1, lastSeenAt: 1 }).run();
+    database.insert(checkouts).values({ checkoutPath, repositoryKey, cloneId, started, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
   }
 
   async function getJson<T>(path: string): Promise<T> {
@@ -140,6 +141,23 @@ describe("Rerail API over HTTP", () => {
   async function putJson(path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
     return await app.request(path, { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   }
+
+  // The framework reads a body as JSON whatever the case of its `Content-Type`, so the repeated-key check must too.
+  it.each([
+    ["application/json"],
+    ["application/JSON"],
+    ["Application/Json; charset=utf-8"],
+    ["text/plain"],
+  ])("refuses a write whose body repeats a key, sent as %s", async (contentType) => {
+    const codeRule = MOCK_CODE_RULES[0]!;
+    const repeated = JSON.stringify({ kind: "code", rule: codeRule }).replace('"id":"console-call"', '"id":"first","id":"console-call"');
+    expect(repeated).not.toBe(JSON.stringify({ kind: "code", rule: codeRule }));
+
+    const response = await app.request(`/api/library-rules/${codeRule.id}`, { method: "PUT", headers: { "content-type": contentType }, body: repeated });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "duplicate-key", message: "request body: duplicate key `id` at /rule/clauses/0" });
+  });
 
   it("counts one unfixed violation once however many audits report it", async () => {
     addLibraryRules();
@@ -261,8 +279,10 @@ describe("Rerail API over HTTP", () => {
     // reached the agent.
     seedAudit({ sessionId: "session-unnamed", at: 1_100, finishedAt: 1_200, violations: [at("four")] });
     sessionStore.append({ sessionId: "session-unnamed", kind: "steering-delivered", observedAt: 1_250, payload: {} });
+    // A second note on the same steer declines the same violations: each is counted once.
     database.insert(steerFeedback).values([
-      note("apart", "session-apart", 1_350), note("same", "session-same", 1_260), note("unnamed", "session-unnamed", 1_260),
+      note("apart", "session-apart", 1_350), note("same", "session-same", 1_260), note("same-again", "session-same", 1_270),
+      note("unnamed", "session-unnamed", 1_260),
     ]).run();
 
     const { rules } = await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0");
@@ -272,6 +292,36 @@ describe("Rerail API over HTTP", () => {
     expect(counts("session-apart")).toMatchObject({ steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 });
     expect(counts("session-same")).toMatchObject({ steeredViolations: 1, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 });
     expect(counts("session-unnamed")).toMatchObject({ steeredViolations: 1, deliveredViolations: 0, declinedViolations: 1, declinedDeliveredViolations: 0 });
+  });
+
+  // #1394: the declined steers and the delivered steers of a page row's session are each read once for the row. Read
+  // as two IN lists of one count, one list finds the violations through `audit_violations_audit_key` and the other
+  // tests each violation found; that one reads the row's session, so SQLite read it again for every violation, and a
+  // session with 8,201 delivered violations held the page, and the daemon, for 11 s. A step with a second list under
+  // it is that test.
+  it("reads a page row's declined and delivered steers once each, not once for each violation they find", async () => {
+    addLibraryRules();
+    seedAudit({ at: 1_100, finishedAt: 1_200, violations: [{ ...flagged, mode: "steer" }] });
+    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_250, payload: { ruleIds: [flagged.ruleId] } });
+    database.insert(steerFeedback).values({
+      id: "note", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo", reason: "reason", rerailVersion: "0", recordedAt: 1_260,
+    }).run();
+    const reads = vi.spyOn(Object.getPrototypeOf(database.$client.prepare("SELECT 1")) as Database.Statement, "all");
+    let pages: Array<{ source: string; params: unknown[] }> = [];
+    try {
+      const { sessions } = await getJson<{ sessions: object[] }>("/api/sessions");
+      expect(sessions).toEqual([expect.objectContaining({ deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 })]);
+      pages = reads.mock.contexts.map((statement, index) => ({ source: (statement as Database.Statement).source, params: reads.mock.calls[index]! }))
+        .filter(({ source }) => source.includes("steer_feedback") && source.includes("steering-delivered"));
+    } finally {
+      reads.mockRestore();
+    }
+    expect(pages).toHaveLength(1);
+    const { source, params } = pages[0]!;
+    const plan = database.$client.prepare(`EXPLAIN QUERY PLAN ${source}`).all(...params) as Array<{ parent: number; detail: string }>;
+    const lists = plan.filter(step => step.detail.includes("LIST SUBQUERY")).map(step => step.parent);
+    expect(lists.length).toBeGreaterThan(0);
+    expect(lists.filter((parent, index) => lists.indexOf(parent) !== index)).toEqual([]);
   });
 
   it("lists a rule taken out of the rules it reports while it has violations in range, marked removed", async () => {

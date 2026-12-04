@@ -119,7 +119,7 @@ describe("SQLite audit persistence", () => {
     const client = new Database(path);
     try {
       client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 1, 1)").run();
-      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/workspace', 'repo', 'clone', 1, 1)").run();
+      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/workspace', 'repo', 'clone', 1, 1, 1)").run();
       const owned = store.start({ ...input, owner: "repository", mode: "log" });
       const other = store.start({ ...input, sessionId: "session-b", owner: "repository", mode: "log" });
       expect(store.get(owned)).toMatchObject({ sessionId: null, repositoryId: "repo", recordedBy: "session-a" });

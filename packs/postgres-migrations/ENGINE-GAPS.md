@@ -20,9 +20,9 @@ R(s) :- kind(s, "alter_table"), !a(s).
 ```
 
 gives "no findings". Affects the nine SQL rules (the library's `pgm_applied`/`pgm_pending` negate `git_rev`). Workaround:
-the one-commit repository `cases/_git/` (`HEAD`, `config`, `refs/heads/main` and the two loose objects of an empty
-commit) written as `.git/…` fixtures by each rule's `.fixtures repo`. A `.git` test directive, or treating a fixture
-root as a repository with no base, would remove it.
+the one-commit repository `upstream/postgres-migrations-practice/authored/_git/` (`HEAD`, `config`, `refs/heads/main`
+and the two loose objects of an empty commit) written as `.git/…` fixtures by each rule's `.fixtures repo`. A `.git`
+test directive, or treating a fixture root as a repository with no base, would remove it.
 
 ## 2. test-rr cannot give a Git base
 

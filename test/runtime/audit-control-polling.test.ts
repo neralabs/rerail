@@ -740,7 +740,7 @@ describe.runIf(process.platform === "win32")("A session in a Windows folder outs
     const databasePath = join(root, "rerail.sqlite");
     const database = openRerailDatabase(databasePath);
     try {
-      const recorded = recordCheckout(database, spelled);
+      const recorded = recordCheckout(database, spelled, "person");
       database.insert(auditSettings).values({ workspaceRoot: earlierKey, settings: { scope: "ai-output", mode: "log" }, updatedAt: 1 }).run();
       if (repositoryKey !== undefined) database.$client.prepare("INSERT INTO repositories (repository_key, display_name, started, configured_at, created_at, updated_at) VALUES (?, 'Another', 1, 1, 1, 1)").run(repositoryKey);
       database.$client.prepare("UPDATE checkouts SET checkout_path = ?, repository_key = ?, clone_id = ? WHERE checkout_path = ?")

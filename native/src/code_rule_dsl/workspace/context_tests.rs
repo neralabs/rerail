@@ -1688,7 +1688,7 @@ fn repository_index_skips_unlisted_files_named_like_secrets() {
         .as_mut()
         .unwrap()
         .secret_names = StdArc::new(
-        super::secret_names::SecretNames::compile(&super::secret_names::SecretNamePatterns {
+        super::secret_names::SecretNamePatterns {
             files: [
                 ".env",
                 ".npmrc",
@@ -1700,7 +1700,8 @@ fn repository_index_skips_unlisted_files_named_like_secrets() {
             .map(str::to_owned)
             .to_vec(),
             folders: vec![".ssh".to_owned()],
-        })
+        }
+        .compiled()
         .unwrap(),
     );
     let todo = compile(

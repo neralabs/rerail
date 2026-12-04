@@ -1631,9 +1631,11 @@ describe("Claude Code commands", () => {
     expect(start).not.toContain("recommended rule packs");
     const manage = await read("rerail-manage");
     expect(manage).toContain(`allowed-tools: Bash(${command} manage --print), Bash(${command} manage)\n`);
-    expect(manage).toContain(`Under Orca (\`ORCA_TAB_ID\` set): run \`${command} manage\`.`);
-    // The URL the agent reads carries no access capability: it is never handed on as the link to the dashboard.
-    expect(manage).toContain("Say where it opened, without the URL");
+    // One `manage` for every case: the daemon opens the page, as an Orca tab under Orca, else in the desktop browser.
+    expect(manage).toContain(`\n${command} manage\n`);
+    expect(manage).toContain("Under Orca (`ORCA_TAB_ID` set) the page opens as a tab in the Orca window, else in the desktop browser.");
+    // The command's own words, whether the page opened or not; the URL it prints carries no access code.
+    expect(manage).toContain("Relay exactly what that command printed, word for word");
     expect(manage).toContain("For another browser, run `rerail manage` in a terminal.");
     const create = await read("rerail-create");
     expect(create).toContain(
@@ -1748,7 +1750,7 @@ describe("Claude Code commands", () => {
     const cursorStart = await readFile(join(home, ".cursor", "commands", "rerail-start.md"), "utf8");
     const claudeStart = await readFile(join(home, ".claude", "commands", "rerail-start.md"), "utf8");
     expect(codexManage).toContain(`${powershell} manage`);
-    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser already connected to Rerail.");
+    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser connected to Rerail since its daemon last started.");
     expect(cursorStart).toContain(`${powershell} start --relay --powershell`);
     expect(claudeStart).toContain(`'${nodePath}' '${cli}' start --relay\n`);
     expect(claudeStart).not.toContain("--powershell");
@@ -2338,7 +2340,9 @@ describe("Cursor hooks.json", () => {
     }
     expect(await readFile(join(directory, "rerail.md"), "utf8")).toContain(`\n${command} session cursor\n`);
     const manage = await readFile(join(directory, "rerail-manage.md"), "utf8");
-    expect(manage).toContain("Cursor with a built-in browser tool");
+    // The daemon opens the page with the code a browser needs; a built-in browser given the URL alone gets the access page.
+    expect(manage).toContain(`\n${command} manage\n`);
+    expect(manage).toContain("Do not open the URL in a built-in browser");
     expect(manage).not.toContain("Orca");
 
     await unregisterHarnesses({ root, home, nodePath, harnesses: ["cursor"] });

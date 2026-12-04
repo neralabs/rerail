@@ -264,7 +264,7 @@ async function project(host: Host): Promise<Workspace> {
   try {
     const ruleCatalog = loadRuleCatalog();
     upsertLibraryRule(database, ruleCatalog, CODE_RULE, "code");
-    const { repositoryKey } = recordCheckout(database, root);
+    const { repositoryKey } = recordCheckout(database, root, "person");
     setUpRepository(database, repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: CODE_RULE.id, folder: "" }] });
     setRepositoryStarted(database, repositoryKey, true);
   } finally {

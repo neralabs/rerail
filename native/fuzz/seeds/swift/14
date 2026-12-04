@@ -1,0 +1,6 @@
+let x = a ?? b ?? c
+let r = 0..<n
+let q = a...b
+let o = a...
+let bits = a & b | c << 2
+let cmp = a < b == c

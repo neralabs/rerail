@@ -166,6 +166,17 @@ describe("/rerail", () => {
     ]);
   });
 
+  it("says /rerail-start accepts a checkout no person accepted, since it runs as the person here", async () => {
+    const read = withSession({ status: "not-set-up", repositoryState: "not-set-up" });
+    mocks.summary.mockResolvedValueOnce({ ...read, presentation: { ...read.presentation, accepted: false } });
+    const { run, notices } = commandHarness();
+    await run("rerail");
+    expect(notices[0]?.message.split("\n").slice(0, 2)).toEqual([
+      "○ Rerail is on in acme-web, but no rules are checked: a coding agent's session recorded this checkout, and no person accepted it.",
+      "  Accept it with /rerail-start, or `rerail start` here in a terminal of your own.",
+    ]);
+  });
+
   it("says a daemon that did not answer in time is running, and asks it nothing more", async () => {
     mocks.summary.mockResolvedValueOnce(withSession({ status: "not-answering", repositoryState: null }));
     const session = commandHarness();
@@ -407,6 +418,18 @@ describe("/rerail-start", () => {
     expect(selections).toEqual([["Yes, read acme-web"]]);
     expect(notices.at(-1)).toEqual({ message: SETUP_CANCELLED, level: "info" });
     expect(reattach).not.toHaveBeenCalled();
+  });
+
+  it("runs the person's start without the marks of the agent's shell, which the host's own process carries", async () => {
+    // OMP's extension marks OMP's environment for its agent's shell; the person's `/rerail-start` is still the person's.
+    vi.stubEnv("OMP_CODING_AGENT", "1");
+    vi.stubEnv("PI_CODING_AGENT", "1");
+    const root = await launcherPackage(
+      `printf '{"step":"done","screen":"omp=%s pi=%s","question":null}\\n' "\${OMP_CODING_AGENT:-none}" "\${PI_CODING_AGENT:-none}"`,
+    );
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root });
+    await run("rerail-start");
+    expect(notices).toEqual([{ message: "omp=none pi=none", level: "info" }]);
   });
 
   it("hands over to the launcher's text without a UI (print mode)", async () => {

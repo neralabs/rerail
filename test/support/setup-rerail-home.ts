@@ -1,4 +1,4 @@
-import { afterAll } from "vitest";
+import { afterAll, beforeEach } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -24,6 +24,10 @@ process.env.RERAIL_HOME = rerailHome;
 // its session, which would refuse `rules import` and `packs add` to a set-up repository. A test of that passes the
 // session itself.
 for (const variable of CLEARED_AGENT_SESSION_VARIABLES) delete process.env[variable];
+// Before each test too: loading the OMP or Pi extension marks this process's environment as its agent's shell would.
+beforeEach(() => {
+  for (const variable of CLEARED_AGENT_SESSION_VARIABLES) delete process.env[variable];
+});
 // Every test file gets a user home of its own, so code that falls back to os.homedir() (harness registration, the
 // Claude status store, git's global config) never reaches the person's profile. os.homedir() reads HOME on POSIX and
 // USERPROFILE on Windows, so both are set; a test that moves the home uses stubUserHome, which moves both.

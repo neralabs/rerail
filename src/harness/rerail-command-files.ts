@@ -56,10 +56,11 @@ const CODEX_APPROVAL = [
 
 /**
  * The dashboard URL a coding agent reads carries no access capability (only the browser `rerail manage` opens gets
- * it), so it shows the dashboard only in a browser already connected to Rerail. Said wherever an agent relays it, so
- * nobody copies it into another browser expecting the same page.
+ * it), so it shows the dashboard only in a browser connected to Rerail since the daemon last started, which makes a new
+ * capability at every start. Said wherever an agent relays it, so nobody copies it into another browser, or keeps it
+ * across a restart, expecting the same page.
  */
-const OTHER_BROWSER = "The URL shows the dashboard only in a browser already connected to Rerail. For another browser, run `rerail manage` in a terminal.";
+const OTHER_BROWSER = "The URL shows the dashboard only in a browser connected to Rerail since its daemon last started. For another browser, run `rerail manage` in a terminal.";
 
 function runOne(command: string, lead: string, shell: Shell): string {
   return [lead, "", "Run exactly this and report its output verbatim:", "", commandFence(shell), command, "```", "", REPORT_VERBATIM].join("\n");
@@ -145,15 +146,17 @@ function dashboardBody(agent: CommandFileAgent, cli: string, shell: Shell): Comm
       "",
       "If the command fails, show the error and stop.",
       "",
-      "Open the URL as a tab in this window before reaching for the desktop browser, in this order:",
+      "Then open it with the launcher, which has Rerail's daemon open the page with the one-time access code a browser needs; that code never appears in this output. Run exactly this:",
       "",
-      ...(agent === "claude-code"
-        ? [`- Under Orca (\`ORCA_TAB_ID\` set): run \`${cli} manage\`. It opens the page as a tab in the Orca window and falls back to the desktop browser on its own.`]
-        : []),
-      "- In Cursor with a built-in browser tool: navigate that browser to the URL; it opens as a tab in the Cursor window.",
-      `- Otherwise let the launcher open the desktop browser: \`${cli} manage\`.`,
+      commandFence(shell),
+      `${cli} manage`,
+      "```",
       "",
-      "Say where it opened, without the URL; if no browser opened, show the command's output instead. Then add:",
+      agent === "claude-code"
+        ? "Under Orca (`ORCA_TAB_ID` set) the page opens as a tab in the Orca window, else in the desktop browser."
+        : "The page opens in the desktop browser. Do not open the URL in a built-in browser: without the code it shows only Rerail's access page.",
+      "",
+      "Relay exactly what that command printed, word for word: where the page opened, or why no browser opened and how to open it. Then add:",
       "",
       OTHER_BROWSER,
       "",

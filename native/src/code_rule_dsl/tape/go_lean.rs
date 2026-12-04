@@ -44,7 +44,7 @@ fn ids() -> &'static Ids {
 /// `source`'s tape from the lean parser: `Err` where it refuses the file; `Ok(Err)` where the tape
 /// cannot be made.
 pub fn encode(grammar: &Grammar, source: &str, budget: &dyn Fn() -> bool) -> Result<Result<TapeImage, String>, rerail_go_lean::Refusal> {
-    let tape = rerail_go_lean::tape(source.as_bytes())?;
+    let tape = rerail_go_lean::tape_within(source.as_bytes(), budget)?;
     let ids = ids();
     let lacks = |what: &str, i: usize| format!("tree-sitter-go lacks the lean parser's {what} {i}");
     let codes: Result<Vec<Code>, String> = tape

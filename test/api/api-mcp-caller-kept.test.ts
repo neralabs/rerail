@@ -73,7 +73,7 @@ async function recordedCheckout(): Promise<string> {
   const app = repositoryAt(join(root, "app"), "git@github.com:acme/app.git");
   const database = openRerailDatabase(join(root, "rerail.sqlite"));
   try {
-    recordCheckout(database, app);
+    recordCheckout(database, app, "person");
   } finally {
     database.$client.close();
   }
@@ -223,6 +223,9 @@ describe("the checkout kept for an MCP bridge's folder", () => {
 
     // The kept entry, with no Git; a fresh read gives the same answer with one Git.
     expect(counted(web, stores.checkouts())).toMatchObject({ answer: { checkout: web, folder: "" }, starts: 0 });
+    // Its remote alone places no agent: the second clone is a checkout of the repository once a person records it.
+    expect(await call("repository_context_get", {}, web)).toMatch(/^agent-not-permitted: a coding agent works only in a checkout Rerail recorded/u);
+    recordCheckout(stores.database(), web, "person");
     expect(await call("repository_context_get", {}, web)).toMatchObject({ checkout: { checkoutPath: web, folder: "" } });
   });
 

@@ -65,7 +65,7 @@ describe("rule settings: suppressions and config", () => {
       health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
       origin: () => "http://127.0.0.1:4737",
     });
-    repositoryKey = recordCheckout(stores.database(), checkout).repositoryKey;
+    repositoryKey = recordCheckout(stores.database(), checkout, "person").repositoryKey;
     setUpRepository(stores.database(), repositoryKey, { packs: [{ packId: "typescript", folder: "" }] });
     app = createRerailApi(stores, operations, { version: "0.0.0-test" });
   });

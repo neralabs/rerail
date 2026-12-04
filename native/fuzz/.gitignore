@@ -1,0 +1,4 @@
+# What a fuzz run writes: the inputs it found (run.sh's scratch corpus), crash inputs, coverage.
+/corpus/
+/artifacts/
+/coverage/

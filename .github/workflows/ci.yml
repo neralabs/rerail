@@ -147,6 +147,20 @@ jobs:
           BASE: origin/${{ github.event.pull_request.base.ref }}
         run: node scripts/release/core-changelog-check.mjs "$BASE"
 
+      # The Release pull request also needs the release-prep agent's commit on top (docs/release.md, "Release pull
+      # request"); this fails `CI result` until it is, so the pull request cannot merge without the agent's notes.
+      # Only while the repository variable RELEASE_PREP_GUARD is `on`: it is turned on after the first green
+      # release-prep run, and off again when the agent cannot run (Bedrock down), since the ruleset has no bypass.
+      - name: Check the Release pull request carries the release-prep commit
+        if: vars.RELEASE_PREP_GUARD == 'on' && github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Depth 3: the commit under the Release commit must be in the history, or git prints no parents for the Release
+          # commit (the boundary of a shallow fetch has none) and the guard cannot tell it from a foreign one.
+          git fetch --depth=3 origin "$HEAD_SHA"
+          node scripts/release/prep/guard.mjs "$HEAD_SHA"
+
       # `npm run check` type-checks and runs the structure gate (docs/repository-structure.md); then the UI
       # token reference check and the policy DSL reference grammar check.
       - name: Type-check, structure gate, and generated references
@@ -181,7 +195,7 @@ jobs:
         run: npm audit --omit=dev --audit-level=moderate
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-audit
 
@@ -215,6 +229,7 @@ jobs:
     outputs:
       release-pr: ${{ github.head_ref == 'changeset-release/main' }}
       rust: ${{ github.event_name == 'pull_request' && steps.filter.outputs.rust || 'true' }}
+      fuzz: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.fuzz || 'true' }}
       conformance: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.conformance || 'true' }}
       e2e: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.e2e || 'true' }}
       integration: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.integration || 'true' }}
@@ -303,6 +318,16 @@ jobs:
               - 'scripts/samples/**'
               - '.github/actions/rust-compile-cache/**'
               - 'scripts/check/ci/rust-selection.mjs'
+            # The lean parsers' fuzzing (rust-fuzz): the parsers, the crates they build on (native/fuzz/Cargo.lock's
+            # path dependencies), the targets and their seeds, and the action that installs cargo-fuzz.
+            fuzz:
+              - 'native/crates/*_lean/**'
+              - 'native/crates/tape_format/**'
+              - 'native/crates/simd8/**'
+              - 'native/crates/clif/**'
+              - 'native/fuzz/**'
+              - '.github/actions/cargo-fuzz/**'
+              - '.github/workflows/ci.yml'
             # What every job installs, builds or runs with: this workflow and its actions, the dependencies, the Rust
             # toolchain and the engine's crates, the LFS attributes.
             common: &common
@@ -495,7 +520,7 @@ jobs:
 
   # Uploads, as this run's artifacts, every set of archives the jobs below download (.github/actions/pack-test-data,
   # `fetch: "true"`): every tool-pack's archives for the unit jobs (Linux and Windows) and the conformance jobs, and the
-  # four tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
+  # five tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
   # (scripts/s3/pack-fixtures.mjs, this commit's code), and never downloads an artifact; the jobs that read the data
   # download it holding no token. Artifacts rather than the Actions cache: the cache's 10 GB evicted the entry between
   # this job and its readers. The Release pull request reads none.
@@ -552,6 +577,12 @@ jobs:
           tool: lint
           fetch: "true"
 
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: next
+          tool: next-practice
+          fetch: "true"
+
   # S3 holds every archive each test-data.lock names and every samples archive each samples.lock names
   # (scripts/s3/pack-fixtures.mjs `check`, head-object only, downloading nothing). A pull request that changes a lock
   # fails here until the publish workflow (pack-data-publish.yml) has put what it names, so it cannot merge with data
@@ -591,7 +622,7 @@ jobs:
       # As in .github/actions/pack-test-data: the credentials are this step's outputs, not exported.
       - id: credentials
         name: Assume the test data read role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::696860996542:role/github-actions-test-fixtures-read
           aws-region: us-east-2
@@ -814,14 +845,15 @@ jobs:
           dir: ${{ steps.compile-cache.outputs.dir }}
 
   # The engine's tests, in the legs scripts/check/ci/native-test-legs.mjs names, each running the binaries the
-  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Four read pack
+  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Five read pack
   # test data (native/src/code_rule_dsl/test_support.rs's callers): Ruff's fixtures, SQLFluff's expected findings and
-  # fixtures, eslint-plugin-vue's fixtures, and the data-layer port's recordings and rule corpus (the converter, census,
-  # replay and text tests), restored from what the test-data job saved, so the job runs where that job does (the note
-  # at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4 minutes in 44383070532, so
-  # the artifact holds only binaries with tests, packed with a long window (1.46 to 0.79 GB). The slowest leg, the
-  # waves', is bounded by its two 8-minute tests. The test watchdog stops a hung test at 10 minutes (native/src/test_watchdog.rs):
-  # the timeout leaves room for that.
+  # fixtures, eslint-plugin-vue's fixtures, the data-layer port's recordings and rule corpus (the converter, census,
+  # replay and text tests), and the Next.js pack's practice rule cases, which the rule files' own tests read (a
+  # translated pack's rules, so `rr_files` takes them), restored from what the test-data job saved, so the job runs where
+  # that job does (the note at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4
+  # minutes in 44383070532, so the artifact holds only binaries with tests, packed with a long window (1.46 to 0.79 GB).
+  # The slowest leg, the waves', is bounded by its two 8-minute tests. The test watchdog stops a hung test at 10 minutes
+  # (native/src/test_watchdog.rs): the timeout leaves room for that.
   rust:
     name: Rust engine (${{ matrix.name }})
     needs: [changes, test-data, rust-tests-build]
@@ -873,6 +905,12 @@ jobs:
         with:
           pack: data-layer
           tool: lint
+          fetch: "false"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: next
+          tool: next-practice
           fetch: "false"
 
       # The canonical Python AST facts (`value::python_ast`) run CPython 3.13 as `python3.13`; the runner has 3.12.
@@ -998,7 +1036,7 @@ jobs:
 
       - name: Preserve SQL execution budget evidence
         if: always() && env.RERAIL_RELATIONAL_TESTS == '1'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sql-execution-budget
           if-no-files-found: ignore
@@ -1021,6 +1059,55 @@ jobs:
           cargo fmt --manifest-path scripts/profiling/preparation/Cargo.toml -- --check
           cargo clippy --manifest-path scripts/profiling/preparation/Cargo.toml --locked --all-targets --target-dir target/sql-preparation-lab -- -D warnings
           cargo test --manifest-path scripts/profiling/preparation/Cargo.toml --locked --target-dir target/sql-preparation-lab
+
+  # The lean parsers' fuzz targets (native/fuzz/run.sh): each for a minute, under AddressSanitizer with debug
+  # assertions and overflow checks on, every input capped at 2 GB of memory and 10 s, starting from the seed corpora.
+  # Only on a pull request that changes what the targets build (the `fuzz` filter), and on a manual run; never on a
+  # push to main, where fuzz.yml runs them for longer every night. A fork's pull request runs it too: the job reads no
+  # secret and holds a read-only token. Dependabot's does not, as for the other Rust jobs. cargo-fuzz needs a nightly
+  # toolchain (native/fuzz/rust-toolchain.toml), installed in this job alone; the fuzz crate is a workspace of its own,
+  # so the engine's builds never see it. No cache, as the profiling labs keep none: the build takes a few minutes, the
+  # runs about 20. The inputs that failed are kept as the run's artifact.
+  rust-fuzz:
+    name: Rust engine (lean parser fuzzing)
+    needs: changes
+    if: >-
+      ${{
+        needs.changes.outputs.fuzz != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        (
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]')
+        )
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/cargo-fuzz
+
+      # The targets' shared check (native/fuzz/src/lib.rs): a runaway refusal fails, every seed passes it, every target
+      # has its file. Run from native/fuzz/, so rustup takes the nightly its rust-toolchain.toml names.
+      - name: Test the fuzz targets' check and seeds
+        working-directory: native/fuzz
+        run: cargo test --lib
+
+      - name: Fuzz each lean parser for a minute
+        run: native/fuzz/run.sh 60
+
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          if-no-files-found: ignore
+          path: native/fuzz/artifacts/
 
   # The tree watch's FSEvents adapter (native/src/tree_watch/fsevents.rs) is compiled out everywhere but macOS, so its
   # tests and the tree watch's shared tests run here, when the change reaches its crate (rerail-tree-watch, which builds
@@ -2248,6 +2335,7 @@ jobs:
       - rust-tests-build
       - rust
       - rust-profiling
+      - rust-fuzz
       - rust-macos
       - rust-tray
       - build

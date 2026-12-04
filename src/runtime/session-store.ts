@@ -26,7 +26,7 @@ import { SteerReceiptSchema, type SteerReceipt } from "./event-protocol.js";
 import { conflictFooter, type ConflictFooter } from "./merge-assist/notes.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
-import { lookupCheckout } from "../engine/catalog/repository-registry.js";
+import { checkoutAccepted, lookupCheckout } from "../engine/catalog/repository-registry.js";
 
 /** The events that wait for the session's code-rule evaluator: a tool call, its result and a turn's end. */
 export type CodeRulesPendingBoundary = "call" | "result" | "turn-end";
@@ -203,8 +203,8 @@ const DECLINED_AUDIT = sql`(
     AND audit.audit_id = steered.audit_id AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
   ORDER BY steered.started_at DESC, steered.rowid DESC LIMIT 1)`;
 
-/** Each audit and rule of `session` whose steer a note declined (`DECLINED_AUDIT`). */
-const declinedSteersOf = (session: SQL) => sql`SELECT ${DECLINED_AUDIT}, note.rule_id FROM ${steerFeedback} note WHERE note.session_id = ${session}`;
+/** Each audit and rule (`auditId`, `ruleId`) of `session` whose steer a note declined (`DECLINED_AUDIT`). */
+const declinedSteersOf = (session: SQL) => sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE note.session_id = ${session}`;
 
 /**
  * How many steered violations of `session` a note declined: those its audit reported for its rule. An audit belongs to
@@ -290,11 +290,15 @@ const deliveredViolationCount = (session: SQL) => sql`(
 /**
  * How many steered violations of `session` both counts above hold: a note declined their steer and a receipt delivered
  * it. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one.
+ * The steers both sets hold come first, each set read once, and then their violations, an `audit_violations_audit_key`
+ * probe per steer. Two IN lists on the violations would read one set again for each violation the other finds: a set
+ * that reads `session` from the page's row is correlated, and SQLite builds a correlated IN list afresh each time it
+ * tests a row with it (#1394).
  */
 const declinedDeliveredViolationCount = (session: SQL) => sql`(
-  SELECT count(*) FROM ${auditViolations} overlap
-  WHERE overlap.logged = 0 AND (overlap.audit_id, overlap.rule_id) IN (${declinedSteersOf(session)})
-    AND (overlap.audit_id, overlap.rule_id) IN (${deliveredSteersOf(session)}))`;
+  SELECT count(*) FROM (${declinedSteersOf(session)} INTERSECT ${deliveredSteersOf(session)}) steer
+  CROSS JOIN ${auditViolations} overlap ON overlap.audit_id = steer.auditId AND overlap.rule_id = steer.ruleId
+  WHERE overlap.logged = 0)`;
 
 export interface SessionPageQuery {
   /** Only sessions started at or after this instant. */
@@ -1482,10 +1486,14 @@ export function steerReceiptWrite(databasePath: string, { session, receiptId, ru
   return target => insertEvent(target, row, restore);
 }
 
-/** The repository key of the checkout `cwd` is in; null when none is known or the lookup fails. */
+/**
+ * The repository key of the checkout `cwd` is in; null when none is known, the lookup fails, or no person accepted the
+ * checkout into that repository (`checkoutAccepted`), whose sessions the runtime files under none.
+ */
 function checkoutRepository(database: RerailDatabase, cwd: string): string | null {
   try {
-    return lookupCheckout(database, cwd)?.repositoryKey ?? null;
+    const checkout = lookupCheckout(database, cwd);
+    return checkout === undefined || !checkoutAccepted(database, checkout) ? null : checkout.repositoryKey;
   } catch {
     return null;
   }

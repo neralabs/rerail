@@ -590,8 +590,12 @@ export function resultWithSteers<Block>(
   return { content: [{ type: "text", text: rewound.join("\n\n") }, ...following], isError: true };
 }
 
-/** What the session-start note says about the repository's rules: how many are on, or that it is not set up yet. */
-export type SessionNoteRules = { setUp: true; ruleCount: number | null } | { setUp: false };
+/**
+ * What the session-start note says about the repository's rules: how many are on, or that it is not set up yet;
+ * `accepted: false` where the checkout is one a coding agent's session recorded by its remote alone, which runs none of
+ * that repository's rules until a person runs `rerail start` there in a terminal of their own.
+ */
+export type SessionNoteRules = { setUp: true; ruleCount: number | null } | { setUp: false; accepted?: false };
 
 /**
  * What the daemon's answer to an event says beside its deliveries, so a hook builds the session-start note and links a
