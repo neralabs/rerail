@@ -331,7 +331,7 @@ pub fn number_keyed(p: &Projected, dialect: &Dialect) -> (Table, Vec<String>) {
 fn number_in(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: Option<&mut Reference>, mut keys: Option<&mut Vec<String>>) -> Table {
     for fold in [Fold::None, Fold::Statements, Fold::All] {
         let table = frame::op(|fr| {
-            let mut cut = cut(fr, p, dialect, fold, true);
+            let mut cut = cut(fr, p, dialect, fold);
             let g = cut.starts.len();
             let nodes = fr.zeroed::<u32>(g);
             for &o in cut.of.iter() {
@@ -402,24 +402,17 @@ impl PathCut {
     }
 }
 
-/// Language `tag`'s `GPlan` (spike): each kind code's granule flags, for format 17's writer (`g17::set_g_planner`).
+/// Language `tag`'s `GPlan`: each kind code's granule flags, for format 17's writer's granule list (AD-028,
+/// `g17::set_g_planner`).
 pub fn g_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::GPlan> {
     let d = Dialect::new(tag).ok()?;
     Some(rerail_tape_format::f16::g17::GPlan { flags: (0..d.names.len()).map(|k| d.granule_kind(k as u16) & (DEF | WRAPPER | BODY | OWNER)).collect() })
 }
 
-/// Spike switches (off unless set): `RERAIL_G_CUT=1` cuts node paths' granules alone (`path_keyed`), no node's id
-/// table; `RERAIL_G_TAPE=1` also reads their starts from format 17's granule list (`g17::e_list`), where it has one.
-pub fn path_cut_switch() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("RERAIL_G_CUT").is_ok_and(|v| v == "1") || std::env::var("RERAIL_G_TAPE").is_ok_and(|v| v == "1"))
-}
-
-/// The granules node paths are read by and their keys (`Table::keys`): as `number_keyed`'s, made a granule at a time.
-/// The starts and their parents are the tape's granule list where it has one, else the cut's walk (`cut`, unfolded);
-/// a document whose granules would fold (more than the slots) is `number_keyed`'s.
+/// The granules node paths are read by and their keys (`Table::keys`, AD-028): the tape's granule list and keys made
+/// a granule at a time (`granule_cut`) where it holds one, else `number_keyed`'s.
 pub fn path_keyed(p: &Projected, dialect: &Dialect) -> (PathCut, Vec<String>) {
-    path_cut_switch().then(|| granule_cut(p, dialect, true)).flatten().unwrap_or_else(|| table_cut(p, dialect))
+    granule_cut(p, dialect).unwrap_or_else(|| table_cut(p, dialect))
 }
 
 /// `number_keyed`'s cut, as node paths read it.
@@ -428,33 +421,28 @@ pub fn table_cut(p: &Projected, dialect: &Dialect) -> (PathCut, Vec<String>) {
     (PathCut::of_table(&t), k)
 }
 
-/// `path_keyed`'s cut a granule at a time, its starts from the tape's list where `tape` and it has one; `None` for a
-/// document with no node or whose granules would fold.
-pub fn granule_cut(p: &Projected, dialect: &Dialect, tape: bool) -> Option<(PathCut, Vec<String>)> {
+/// `path_keyed`'s cut from the tape's granule list (format 17's writer's, `g17::e_list`): the starts and parents read,
+/// each end its start's subtree's, the keys made a granule at a time, each granule's nested ones from the parent links.
+/// No node of the document is walked. `None` for a tape without the list, a document with no node, or one whose
+/// granules would fold (more than the slots).
+pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Vec<String>)> {
     if p.len() == 0 {
         return None;
     }
     let f = p.f();
-    let (starts, parents): (Vec<u32>, Vec<u32>) = match f.held_g_len().filter(|_| tape) {
-        Some(n) => {
-            let _span = crate::code_rule_dsl::logic::profile::span(|| "granule starts, tape".into());
-            let mut st = Vec::with_capacity(n + 1);
-            let mut up = Vec::with_capacity(n + 1);
-            st.push(p.node(0));
-            up.push(u32::MAX);
-            for k in 0..n {
-                let (x, q) = f.held_g(k);
-                st.push(x);
-                up.push(q);
-            }
-            (st, up)
+    let n = f.held_g_len()?;
+    let (starts, parents): (Vec<u32>, Vec<u32>) = {
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "granule starts, tape".into());
+        let mut st = Vec::with_capacity(n + 1);
+        let mut up = Vec::with_capacity(n + 1);
+        st.push(p.node(0));
+        up.push(u32::MAX);
+        for k in 0..n {
+            let (x, q) = f.held_g(k);
+            st.push(x);
+            up.push(q);
         }
-        None => frame::op(|fr| {
-            let c = cut(fr, p, dialect, Fold::None, false);
-            let st: Vec<u32> = c.starts.iter().map(|&l| p.node(l)).collect();
-            let up: Vec<u32> = c.starts.iter().enumerate().map(|(i, &l)| if i == 0 { u32::MAX } else { c.of[c.up[l as usize] as usize] }).collect();
-            (st, up)
-        }),
+        (st, up)
     };
     let g = starts.len();
     let ends: Vec<u32> = starts.iter().map(|&x| f.subtree_end(x)).collect();
@@ -556,12 +544,11 @@ fn order(fr: &Frame, of: &[u32]) -> Vector<u32> {
 /// Each node's granule, unfolded (`tests::node_order_keys_census`): an index in preorder of the granules' starts.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn granule_of(p: &Projected, dialect: &Dialect) -> Vector<u32> {
-    frame::op(|fr| cut(fr, p, dialect, Fold::None, true).of.iter().copied().collect())
+    frame::op(|fr| cut(fr, p, dialect, Fold::None).of.iter().copied().collect())
 }
 
-/// The granules of `p`, folded as `fold` says, in the frame `fr`; their keys where `with_keys` (else none: `path_keyed`
-/// makes its own).
-fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold, with_keys: bool) -> Cut<'f> {
+/// The granules of `p`, folded as `fold` says, in the frame `fr`.
+fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold) -> Cut<'f> {
     let f = p.f();
     let n = p.len() as usize;
     let kind = |l: usize| dialect.name(f, p.node(l as u32));
@@ -615,9 +602,6 @@ fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold, with_key
         };
     }
     drop(starts_span);
-    if !with_keys {
-        return Cut { keys: Keys::new(fr, 0, 0), of, starts, up, at: fr.vec(), slots: fr.vec() };
-    }
     let _keys_span = crate::code_rule_dsl::logic::profile::span(|| "granule keys".into());
     // Keys, parents first (preorder), each its parent's key, kind and name (its base) and an ordinal among the
     // granules of the same base before it. `seen` is an open table of the bases: (the base's first byte + 1, its
@@ -901,7 +885,7 @@ pub fn span_of(low: u32) -> Option<u32> {
 pub fn census(p: &Projected, dialect: &Dialect, tokens: &[u32]) -> (usize, usize, u32, u8) {
     for (i, fold) in [Fold::None, Fold::Statements, Fold::All].into_iter().enumerate() {
         let done = frame::op(|fr| {
-            let cut = cut(fr, p, dialect, fold, true);
+            let cut = cut(fr, p, dialect, fold);
             let size = fr.zeroed::<u32>(cut.starts.len());
             for &o in cut.of.iter().chain(tokens.iter().map(|&t| &cut.of[t as usize])) {
                 size[o as usize] += 1;

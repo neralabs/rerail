@@ -1062,12 +1062,12 @@ impl<'a> FactsIn<'a> {
     pub fn held_e_escaped(&self, id: u32) -> Option<bool> {
         on_tape!(self, |t| t.held_e_escaped(id as usize))
     }
-    /// `Tape::held_g_len` (spike).
+    /// `Tape::held_g_len` (AD-028).
     #[inline]
     pub fn held_g_len(&self) -> Option<usize> {
         on_tape!(self, |t| t.held_g_len())
     }
-    /// `Tape::held_g` (spike).
+    /// `Tape::held_g` (AD-028).
     #[inline]
     pub fn held_g(&self, k: usize) -> (u32, u32) {
         on_tape!(self, |t| t.held_g(k))

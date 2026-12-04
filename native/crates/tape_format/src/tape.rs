@@ -540,7 +540,7 @@ pub trait Tape {
     fn held_e_escaped(&self, _i: usize) -> Option<bool> {
         None
     }
-    /// The granules its writer listed after its E list (spike, `g17::g_list`): their count, past the root's.
+    /// The granules its writer listed after its E list (AD-028, `g17::e_list`): their count, past the root's.
     #[inline(always)]
     fn held_g_len(&self) -> Option<usize> {
         None

@@ -33,7 +33,7 @@ pub(crate) const BLOCKS: usize = 52;
 pub(crate) const CODES_AT: usize = 56;
 pub(crate) const PLACES_HELD: usize = 60;
 pub(crate) const LINE_GROUPS_AT: usize = 64;
-/// Where its E list lies in its home, past its presence and index (`e_list`, AD-024); 0 for none.
+/// Where its E list (AD-024) and granule list (AD-028) lie in its home, past its presence and index (`e_list`); 0 for none.
 pub const E_AT: usize = 68;
 /// The view's format number.
 pub const FORMAT: u32 = rerail_reads::view::F17_FORMAT;
@@ -631,8 +631,7 @@ impl Tape for F17<'_> {
     }
     #[inline(always)]
     fn held_g_len(&self) -> Option<usize> {
-        // A granule list's header is 24 bytes: the first list's starts lie past it.
-        (self.t.e != 0 && u32_at(self.b, self.t.e) as usize == self.t.e + 24).then(|| u32_at(self.b, self.t.e + 20) as usize)
+        (self.t.e != 0 && u32_at(self.b, self.t.e + 16) != 0).then(|| u32_at(self.b, self.t.e + 20) as usize)
     }
     #[inline(always)]
     fn held_g(&self, k: usize) -> (u32, u32) {
@@ -740,14 +739,15 @@ static E_PLANNER: std::sync::OnceLock<fn(u8) -> Option<EPlan>> = std::sync::Once
 
 /// What each kind is to a document's granules (decision 0083 §3; facts' `granules::kind_flags`: 1 a definition, 2 a
 /// wrapper, 4 a body, 8 a container's owner), by kind code. Made by the engine (`set_g_planner`), read by the writer's
-/// granule list (spike, `RERAIL_G_TAPE=1`).
+/// granule list (`lists`, AD-028).
 pub struct GPlan {
     pub flags: Vec<u8>,
 }
 
 static G_PLANNER: std::sync::OnceLock<fn(u8) -> Option<GPlan>> = std::sync::OnceLock::new();
 
-/// The engine's maker of a language's `GPlan`, by tape tag.
+/// The engine's maker of a language's `GPlan`, by tape tag: a tape of a language without one holds no granule list,
+/// and its node paths cut their granules themselves (facts' `granules::table_cut`).
 pub fn set_g_planner(f: fn(u8) -> Option<GPlan>) {
     let _ = G_PLANNER.set(f);
 }
@@ -757,87 +757,35 @@ fn g_plan(tag: u8) -> Option<&'static GPlan> {
     PLANS[usize::from(tag)].get_or_init(|| G_PLANNER.get().and_then(|f| f(tag))).as_ref()
 }
 
-/// Spike switch: the writer lays the granule list (`g_list`) after its E list.
-fn g_tape() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("RERAIL_G_TAPE").is_ok_and(|v| v == "1"))
+/// What the writer's lists read of a node's code, one entry a code (`codes`): so a node is one load, no entry decoded.
+#[derive(Clone, Copy, Default)]
+struct Code {
+    named: bool,
+    extra: bool,
+    /// Its kind, `u16::MAX` for an error.
+    kind: u16,
+    field: u16,
+    /// Its granule flags (`GPlan`), 0 for an error.
+    g: u8,
 }
 
-/// The granules of tape `t` (decision 0083 §3, unfolded, as facts' `granules::cut` makes them over a whole document's
-/// named nodes): each start past the root, with its parent granule (0 the root's), in preorder. One walk.
-fn g_list<T: Tape>(t: &T, table: &CodeTable, is_named: &dyn Fn(u32) -> bool, plan: &GPlan) -> Vec<(u32, u32)> {
-    const DEF: u8 = 1;
-    const WRAPPER: u8 = 2;
-    const BODY: u8 = 4;
-    const OWNER: u8 = 8;
-    let n = t.len();
-    let flags = |x: usize| {
-        let e = table.entry(t.code(x));
-        if e.flags & crate::CODE_ERROR != 0 { 0 } else { plan.flags.get(usize::from(e.kind)).copied().unwrap_or(0) }
-    };
-    // Each named node's parent among the named, and whether it starts a granule or a wrapper claimed it; its granule.
-    let mut up = vec![u32::MAX; n];
-    let mut start = vec![false; n];
-    let mut claimed = vec![false; n];
-    let mut gran = vec![0u32; n];
-    let mut fl = vec![0u8; n];
-    let mut open: Vec<(u32, u32)> = Vec::new();
-    let mut out = Vec::new();
-    let mut root = u32::MAX;
-    for x in 0..n {
-        if !is_named(t.code(x)) {
-            continue;
-        }
-        while open.last().is_some_and(|&(_, end)| end as usize <= x) {
-            open.pop();
-        }
-        let q = open.last().map_or(u32::MAX, |o| o.0);
-        open.push((x as u32, t.subtree_end(x) as u32));
-        fl[x] = flags(x);
-        up[x] = q;
-        if q == u32::MAX {
-            if root == u32::MAX {
-                root = x as u32;
+/// Language `tag`'s codes as the lists read them, made once from its table, its named codes and its `GPlan`.
+fn codes(tag: u8, lang: &Lang) -> &'static [Code] {
+    static CODES: [std::sync::OnceLock<Vec<Code>>; 256] = [const { std::sync::OnceLock::new() }; 256];
+    CODES[usize::from(tag)].get_or_init(|| {
+        let (table, named, gp) = (lang.table(), lang.named_codes(), g_plan(tag));
+        (0..table.len() as u32).map(|c| {
+            let e = table.entry(c);
+            let error = e.flags & crate::CODE_ERROR != 0;
+            Code {
+                named: named.get(c as usize / 64).is_some_and(|w| w >> (c % 64) & 1 != 0),
+                extra: e.flags & crate::CODE_EXTRA != 0,
+                kind: if error { u16::MAX } else { e.kind },
+                field: e.field,
+                g: if error { 0 } else { gp.and_then(|p| p.flags.get(usize::from(e.kind)).copied()).unwrap_or(0) },
             }
-            continue;
-        }
-        let qu = q as usize;
-        let is = |y: usize, f: u8| fl[y] & f != 0;
-        let owner = |q: usize| {
-            let o = up[q];
-            o != u32::MAX && is(o as usize, OWNER) && (start[o as usize] || claimed[o as usize])
-        };
-        let in_container = q == root || (is(qu, BODY) && up[qu] != u32::MAX && owner(qu));
-        if (is(x, DEF) && !claimed[x]) || in_container {
-            start[x] = true;
-        }
-        if is(x, WRAPPER) {
-            // Its first named child that is a definition: named descendants with no named node between.
-            let (end, mut c) = (t.subtree_end(x), x + 1);
-            while c < end {
-                if is_named(t.code(c)) {
-                    if flags(c) & DEF != 0 {
-                        claimed[c] = true;
-                        start[x] = true;
-                        break;
-                    }
-                    c = t.subtree_end(c);
-                } else {
-                    c += 1;
-                }
-            }
-        }
-        if claimed[x] {
-            start[x] = false;
-        }
-        gran[x] = if start[x] {
-            out.push((x as u32, gran[qu]));
-            out.len() as u32
-        } else {
-            gran[qu]
-        };
-    }
-    out
+        }).collect()
+    })
 }
 
 /// The engine's maker of a language's `EPlan`, by tape tag (`boot`): a tape of a language without one holds no E
@@ -865,77 +813,198 @@ fn e_find(b: &[u8], e: usize, k: usize, i: u32) -> Option<u32> {
     (lo < u32_at(b, starts + 4 * blk + 4) as usize && u32_at(b, entries + 8 * lo) == i).then(|| u32_at(b, entries + 8 * lo + 4))
 }
 
-/// The E list (AD-024) of the format 17 home `home` (its tape, presence and index, as written), laid at `at` (a
-/// multiple of 8 past its end), or `None` for a language without an `EPlan`: its two lists' (starts, entries), then
-/// each list's starts a block of `SIDE_BLOCK` nodes and its entries, as the side lists are laid. One pass over its
-/// parents: each path child's E ordinal (decision 0722 §2: among its slot's children of its kind where the slot is
-/// kind-grouped, else among its slot's), listed where its step codes one and it is not its held place, or its path
-/// siblings either side do not show that its slot holds more than one (its field's others past another's); each listed
-/// parent with a path child in a field its table lacks. A node path's step is then a few reads (`paths::step_at`):
-/// no sibling is counted, and nothing of a node is kept.
+/// The lists format 17's writer lays after a home's presence and index (laid at `at`, a multiple of 8 past its end),
+/// or `None` for a language without an `EPlan`. Its header: the E list's two (starts, entries) pairs, then the granule
+/// list's (entries, count), entries 0 for none.
+///
+/// - The E list (AD-024): each path child's E ordinal (decision 0722 §2: among its slot's children of its kind where
+///   the slot is kind-grouped, else among its slot's), listed where its step codes one and it is not its held place,
+///   or its path siblings either side do not show that its slot holds more than one (its field's others past
+///   another's); each listed parent with a path child in a field its table lacks. Each list's starts a block of
+///   `SIDE_BLOCK` nodes, then its entries, as the side lists are laid. A node path's step is then a few reads
+///   (`paths::step_at`).
+/// - The granule list (AD-028): each granule's start past the root's and its parent granule (0 the root's), in
+///   preorder: the granules of decision 0083 §3, unfolded, as facts' `granules::cut` makes them over the document's
+///   named nodes. A document's node paths read them (`granules::granule_cut`), no walk of its nodes.
+///
+/// One preorder walk of the tape, a frame for each open node: its children's counts for the E list, the granule rule's
+/// state (its granule, and whether it and its named parent start one). Memory as deep as the tree, a node one load of
+/// its code (`codes`).
 pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, String> {
-    let Some(plan) = e_plan(home[head::LANGUAGE]) else { return Ok(None) };
+    lists(home, lang, at, true)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `e_list` without its granule list: what the granules cost the writer, measured (`measure_e_steps`).
+pub fn e_list_alone(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, String> {
+    lists(home, lang, at, false)
+}
+
+/// An open node of the lists' walk.
+struct Frame {
+    node: u32,
+    end: u32,
+    /// Its kind for its children's slots (`u16::MAX` for an error), and whether one is in a field its table lacks.
+    kind: u16,
+    esc: bool,
+    /// Where its children's entries start in the walk's `kids`, `in_field` and `in_kind`.
+    kids: u32,
+    fields: u32,
+    kinds: u32,
+    /// Named: the granule rule reads it (an anonymous node's frame is the E list's only).
+    named: bool,
+    root: bool,
+    /// Its granule flags, whether it starts a granule or a wrapper claimed it, its granule, the child its wrapper
+    /// claims (`u32::MAX` for none).
+    g: u8,
+    started: bool,
+    gran: u32,
+    claim: u32,
+    /// Its named parent's flags and whether that starts or was claimed (`up` for whether it has one).
+    up: bool,
+    up_g: u8,
+    up_started: bool,
+}
+
+fn lists(home: &[u8], lang: &Lang, at: usize, granules: bool) -> Result<Option<Vec<u8>>, String> {
+    const DEF: u8 = 1;
+    const WRAPPER: u8 = 2;
+    const BODY: u8 = 4;
+    const OWNER: u8 = 8;
+    let tag = home[head::LANGUAGE];
+    let Some(plan) = e_plan(tag) else { return Ok(None) };
+    let granules = granules && g_plan(tag).is_some();
     let t = read_in_place(home, lang)?;
-    let (n, table, named) = (t.len(), t.table(), lang.named_codes());
-    let is_named = |c: u32| named.get(c as usize / 64).is_some_and(|w| w >> (c % 64) & 1 != 0);
+    let n = t.len();
+    let codes = codes(tag, lang);
+    let code = |x: usize| codes.get(t.code(x) as usize).copied().unwrap_or_default();
     let mut differ: Vec<(u32, u32)> = Vec::new();
     let mut escaped: Vec<(u32, u32)> = Vec::new();
+    let mut gs: Vec<(u32, u32)> = Vec::new();
     let mut in_field: Vec<(u16, u32)> = Vec::new();
     let mut in_kind: Vec<((u16, u16), u32)> = Vec::new();
     let mut kids: Vec<(u32, u32, u16, bool)> = Vec::new();
-    for q in 0..n {
-        let end = t.subtree_end(q);
-        if end == q + 1 {
-            continue;
-        }
-        let pe = table.entry(t.code(q));
-        let pkind = if pe.flags & crate::CODE_ERROR != 0 { u16::MAX } else { pe.kind };
-        in_field.clear();
-        in_kind.clear();
-        kids.clear();
-        let mut esc = false;
-        let mut c = q + 1;
-        while c < end {
-            let code = t.code(c);
-            let e = table.entry(code);
-            if is_named(code) && e.flags & crate::CODE_EXTRA == 0 {
-                let field = e.field;
-                let slot = plan.slot(pkind, field);
-                esc |= slot == Some(0);
-                let grouped = slot == Some(2);
-                let k = match in_field.iter_mut().find(|x| x.0 == field) {
-                    Some(x) => { x.1 += 1; x.1 - 1 }
-                    None => { in_field.push((field, 1)); 0 }
-                };
-                let ord = if grouped {
-                    let kind = if e.flags & crate::CODE_ERROR != 0 { u16::MAX } else { e.kind };
-                    match in_kind.iter_mut().find(|x| x.0 == (field, kind)) {
-                        Some(x) => { x.1 += 1; x.1 - 1 }
-                        None => { in_kind.push(((field, kind), 1)); 0 }
-                    }
-                } else { k };
-                kids.push((c as u32, ord, field, grouped));
-            }
-            c = t.subtree_end(c);
-        }
-        if esc {
-            escaped.push((q as u32, 0));
-        }
-        for (i, &(c, ord, field, grouped)) in kids.iter().enumerate() {
-            let coded = grouped || in_field.iter().any(|x| x.0 == field && x.1 > 1);
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut root = u32::MAX;
+    // A closed node's children, settled: each one's entry where its step needs one; its escape.
+    let mut close = |f: Frame, kids: &mut Vec<(u32, u32, u16, bool)>, in_field: &mut Vec<(u16, u32)>, in_kind: &mut Vec<((u16, u16), u32)>| {
+        let (ks, fs) = (&kids[f.kids as usize..], &in_field[f.fields as usize..]);
+        for (i, &(c, ord, field, grouped)) in ks.iter().enumerate() {
+            let coded = grouped || fs.iter().any(|x| x.0 == field && x.1 > 1);
             // A reader sees a slot of more than one by the node's path siblings either side (`shown`); where they do
             // not show it (its field's others past another field's child), the entry does.
-            let shown = grouped || kids.get(i + 1).is_some_and(|x| x.2 == field) || ord > 0 && i > 0 && kids[i - 1].2 == field;
+            let shown = grouped || ks.get(i + 1).is_some_and(|x| x.2 == field) || ord > 0 && i > 0 && ks[i - 1].2 == field;
             if coded && (Some(ord) != t.held_place(c as usize) || !shown) {
                 differ.push((c, ord));
             }
         }
+        if f.esc {
+            escaped.push((f.node, 0));
+        }
+        kids.truncate(f.kids as usize);
+        in_field.truncate(f.fields as usize);
+        in_kind.truncate(f.kinds as usize);
+    };
+    for x in 0..n {
+        while stack.last().is_some_and(|f| f.end as usize <= x) {
+            let f = stack.pop().expect("an open node");
+            close(f, &mut kids, &mut in_field, &mut in_kind);
+        }
+        let cx = code(x);
+        // The E list: a path child of its parent (the open node above it).
+        if cx.named && !cx.extra
+            && let Some(p) = stack.last_mut() {
+                let slot = plan.slot(p.kind, cx.field);
+                p.esc |= slot == Some(0);
+                let grouped = slot == Some(2);
+                let field = cx.field;
+                let k = match in_field[p.fields as usize..].iter_mut().find(|e| e.0 == field) {
+                    Some(e) => { e.1 += 1; e.1 - 1 }
+                    None => { in_field.push((field, 1)); 0 }
+                };
+                let ord = if grouped {
+                    match in_kind[p.kinds as usize..].iter_mut().find(|e| e.0 == (field, cx.kind)) {
+                        Some(e) => { e.1 += 1; e.1 - 1 }
+                        None => { in_kind.push(((field, cx.kind), 1)); 0 }
+                    }
+                } else { k };
+                kids.push((x as u32, ord, field, grouped));
+            }
+        // The granules: a named node, by its named parent's frame.
+        let (mut started, mut gran, mut claim, mut up) = (false, 0u32, u32::MAX, None::<(u8, bool)>);
+        if cx.named && granules {
+            match stack.iter().rev().find(|f| f.named) {
+                None => {
+                    if root == u32::MAX {
+                        root = x as u32;
+                    }
+                }
+                Some(q) => {
+                    up = Some((q.g, q.started));
+                    let owner = q.up && q.up_g & OWNER != 0 && q.up_started;
+                    let in_container = q.root || (q.g & BODY != 0 && q.up && owner);
+                    let claimed = q.claim == x as u32;
+                    let mut start = (cx.g & DEF != 0 && !claimed) || in_container;
+                    if cx.g & WRAPPER != 0 {
+                        // Its first named child that is a definition: named descendants with no named node between.
+                        let (end, mut c) = (t.subtree_end(x), x + 1);
+                        while c < end {
+                            let cc = code(c);
+                            if cc.named {
+                                if cc.g & DEF != 0 {
+                                    claim = c as u32;
+                                    start = true;
+                                    break;
+                                }
+                                c = t.subtree_end(c);
+                            } else {
+                                c += 1;
+                            }
+                        }
+                    }
+                    if claimed {
+                        start = false;
+                    }
+                    started = start || claimed;
+                    gran = if start {
+                        gs.push((x as u32, q.gran));
+                        gs.len() as u32
+                    } else {
+                        q.gran
+                    };
+                }
+            }
+        }
+        let end = t.subtree_end(x);
+        if end > x + 1 {
+            stack.push(Frame {
+                node: x as u32,
+                end: end as u32,
+                kind: cx.kind,
+                esc: false,
+                kids: kids.len() as u32,
+                fields: in_field.len() as u32,
+                kinds: in_kind.len() as u32,
+                named: cx.named,
+                root: x as u32 == root,
+                g: cx.g,
+                started,
+                gran,
+                claim,
+                up: up.is_some(),
+                up_g: up.map_or(0, |u| u.0),
+                up_started: up.is_some_and(|u| u.1),
+            });
+        }
     }
-    // By node: a parent's entries are its children's, so a later child's come before an earlier child's children's.
+    while let Some(f) = stack.pop() {
+        close(f, &mut kids, &mut in_field, &mut in_kind);
+    }
+    // By node: entries were settled as their parents closed.
     differ.sort_unstable();
+    escaped.sort_unstable();
     let blocks = n.div_ceil(SIDE_BLOCK as usize);
-    let g = if g_tape() { g_plan(home[head::LANGUAGE]).map(|gp| g_list(&t, table, &is_named, gp)) } else { None };
-    let mut out = vec![0u8; if g.is_some() { 24 } else { 16 }];
+    let mut out = vec![0u8; 24];
     for (k, list) in [&differ, &escaped].into_iter().enumerate() {
         let starts = at + out.len();
         let mut j = 0;
@@ -953,12 +1022,11 @@ pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, St
         out[8 * k..8 * k + 4].copy_from_slice(&(starts as u32).to_le_bytes());
         out[8 * k + 4..8 * k + 8].copy_from_slice(&(entries as u32).to_le_bytes());
     }
-    // The granule list (spike): its entries' start and count in the header's third pair, then (start, parent).
-    if let Some(g) = g {
+    if granules {
         let entries = at + out.len();
         out[16..20].copy_from_slice(&(entries as u32).to_le_bytes());
-        out[20..24].copy_from_slice(&(g.len() as u32).to_le_bytes());
-        for (x, q) in g {
+        out[20..24].copy_from_slice(&(gs.len() as u32).to_le_bytes());
+        for (x, q) in gs {
             out.extend_from_slice(&x.to_le_bytes());
             out.extend_from_slice(&q.to_le_bytes());
         }
