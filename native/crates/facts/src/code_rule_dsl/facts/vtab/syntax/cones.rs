@@ -18,11 +18,17 @@ use std::sync::Arc;
 pub struct ExecCall<'a> {
     pub call: &'a FormCall<'a>,
     names: &'a [&'a str],
+    owner: &'static str,
+    caller: Option<&'static str>,
 }
 
 impl ExecCall<'_> {
     pub fn batch(&self) -> &Batch {
         self.call.batch
+    }
+    /// Name of the executor that invoked this one via `ExecCall::value`, or `None` when invoked directly for an exit.
+    pub fn caller(&self) -> Option<&'static str> {
+        self.caller
     }
     /// Relation `name` of the executor's `reads`.
     pub fn read(&self, name: &str) -> Result<&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, String> {
@@ -38,7 +44,7 @@ impl ExecCall<'_> {
     /// read before: a cone that calls another reads it so, typed. `None` for a value of another type.
     pub fn value<T: Any + Send + Sync>(&self, name: &str) -> Result<Option<Arc<T>>, String> {
         let e = executor(name).ok_or_else(|| format!("no cone executor {name}"))?;
-        Ok(value_in(e, self.call, self.names)?.downcast::<T>().ok())
+        Ok(value_in(e, self.call, self.names, Some(self.owner))?.downcast::<T>().ok())
     }
 }
 
@@ -163,7 +169,7 @@ pub fn all_reads(e: &dyn Executor) -> Result<Vec<&'static str>, String> {
 
 /// `e`'s value over `call`'s batch, `call`'s reads named `names` (the form's `args`: the executor's names of them):
 /// made once a batch, given those of its own reads and its callees' the form reads.
-fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str]) -> Result<Arc<dyn Any + Send + Sync>, String> {
+fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str], caller: Option<&'static str>) -> Result<Arc<dyn Any + Send + Sync>, String> {
     // The reads this program gives it: a stage cut from a program gives some (`ExecCall::read_opt`), and a value made
     // without one is another value. A stage that makes a staged relation the executor reads (`rf_module_alias`) runs it
     // without that read; a later stage reading the staged copy, on the same batch, runs it again with it.
@@ -178,7 +184,7 @@ fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str]) -> Re
     let key = format!("{} {}", e.name(), mine.join(" "));
     call.batch.cone_value(&key, || held(e, call.batch, &mine, &reads, || {
         let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
-        e.run(&ExecCall { call: &sub, names: &mine })
+        e.run(&ExecCall { call: &sub, names: &mine, owner: e.name(), caller })
     }))
 }
 
@@ -280,7 +286,7 @@ impl Form for Exit {
         &[]
     }
     fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
-        let value = value_in(self.e, call, call.args)?;
+        let value = value_in(self.e, call, call.args, None)?;
         self.e.rows(call.batch, &*value, self.exit, out)
     }
     fn cross_rows(&self, call: &mut CrossFormCall<'_>, out: &mut FormRows) -> Option<Result<(), String>> {

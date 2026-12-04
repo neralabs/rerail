@@ -275,12 +275,14 @@ const FORMS: &[&str] = &["def", "class", "assign", "param", "import", "augassign
 pub type Sym = u32;
 
 /// The value of `python.scopes` for a batch: its symbols' texts (`syms`), each document's exits' rows in its local
-/// ids, and the flat `SharedTree` built once off format 17's SIMD sweep for reuse by `python.refs`.
+/// ids, and an optional hand-off slot for the flat `SharedTree`s when `python.refs` invoked `python.scopes`.
+/// `python.refs` takes ownership of `trees` immediately and drops each tree per document so `static HELD` never
+/// retains per-node AST arrays across chunks.
 #[derive(Default)]
 pub struct Value {
     pub syms: Vec<String>,
     pub docs: Vec<DocScopes>,
-    pub trees: Vec<SharedTree>,
+    pub trees: std::sync::Mutex<Option<Vec<SharedTree>>>,
 }
 
 /// One document's rows of `python.scopes`' exits, its nodes by local id (`Projected::node`'s), sorted and each once.
@@ -373,25 +375,29 @@ const MAX_FIELDS: usize = 16;
 struct UnifiedNames {
     s_kinds: Vec<KindSet<'static>>,
     r_kinds: Vec<KindSet<'static>>,
-    masks: FxHashMap<u32, (u64, u64)>,
+    comment: KindSet<'static>,
+    masks: FxHashMap<u32, (u64, u64, bool)>,
     fields: FieldSet<'static>,
     nfields: usize,
     codes: FxHashMap<u32, [u16; MAX_FIELDS]>,
+    with_refs: bool,
 }
 
 impl UnifiedNames {
-    fn new() -> UnifiedNames {
+    fn new(with_refs: bool) -> UnifiedNames {
         assert!(KINDS.len() <= 64 && R_KINDS.len() <= 64 && ALL_FIELDS.len() <= MAX_FIELDS);
         UnifiedNames {
             s_kinds: KINDS.iter().map(std::slice::from_ref).map(KindSet::new).collect(),
-            r_kinds: R_KINDS.iter().map(std::slice::from_ref).map(KindSet::new).collect(),
+            r_kinds: if with_refs { R_KINDS.iter().map(std::slice::from_ref).map(KindSet::new).collect() } else { Vec::new() },
+            comment: KindSet::new(&["comment"]),
             masks: FxHashMap::default(),
             fields: FieldSet::new(ALL_FIELDS),
             nfields: ALL_FIELDS.len(),
             codes: FxHashMap::default(),
+            with_refs,
         }
     }
-    fn masks(&mut self, atom: u32) -> (u64, u64) {
+    fn masks(&mut self, atom: u32) -> (u64, u64, bool) {
         if let Some(&m) = self.masks.get(&atom) {
             return m;
         }
@@ -402,13 +408,16 @@ impl UnifiedNames {
             }
         }
         let mut rm = 0u64;
-        for (i, k) in self.r_kinds.iter_mut().enumerate() {
-            if k.has(atom) {
-                rm |= 1 << i;
+        if self.with_refs {
+            for (i, k) in self.r_kinds.iter_mut().enumerate() {
+                if k.has(atom) {
+                    rm |= 1 << i;
+                }
             }
         }
-        self.masks.insert(atom, (sm, rm));
-        (sm, rm)
+        let is_comment = if self.with_refs { rm & R_COMMENT != 0 } else { self.comment.has(atom) };
+        self.masks.insert(atom, (sm, rm, is_comment));
+        (sm, rm, is_comment)
     }
     fn field_bit(&mut self, atom: u32, fc: u16) -> u16 {
         if fc == 0 {
@@ -461,20 +470,21 @@ impl SharedTree {
         let nc = f.code_count();
         // Precompute (s_mask, r_mask, field_bit, is_named) once per tape code (~100-300 entries): zero hash lookups
         // and zero `each_child_field` rescans during the per-node sweep.
-        let mut code_info: Vec<(u64, u64, u16, bool)> = Vec::with_capacity(nc);
+        let mut code_info: Vec<(u64, u64, u16, bool, bool)> = Vec::with_capacity(nc);
         for c in 0..nc as u32 {
             let (atom, fc) = f.code_entry(c);
-            let (sm, rm) = names.masks(atom);
+            let (sm, rm, is_comment) = names.masks(atom);
             let fb = names.field_bit(atom, fc);
             let named = f.code_flags(c) & 1 != 0;
-            code_info.push((sm, rm, fb, named));
+            code_info.push((sm, rm, fb, named, is_comment));
         }
+        let with_refs = names.with_refs;
         let mut x = Vec::with_capacity(n);
         let mut end = Vec::with_capacity(n);
         let mut start = Vec::with_capacity(n);
         let mut stop = Vec::with_capacity(n);
         let mut s_mask = Vec::with_capacity(n);
-        let mut r_mask = Vec::with_capacity(n);
+        let mut r_mask = if with_refs { Vec::with_capacity(n) } else { Vec::new() };
         let mut par = Vec::with_capacity(n);
         let mut idx = Vec::with_capacity(n);
         let mut field = Vec::with_capacity(n);
@@ -492,9 +502,9 @@ impl SharedTree {
             while open.last().is_some_and(|&(_, oe, _)| oe <= tid) {
                 open.pop();
             }
-            let (sm, rm, fb, named) = code_info[code as usize];
+            let (sm, rm, fb, named, is_comment) = code_info[code as usize];
             let p_id = open.last().map_or(NONE, |o| o.0);
-            let counts_in_place = named && (!skip_comments || (rm & R_COMMENT == 0));
+            let counts_in_place = named && (!skip_comments || !is_comment);
             let child_idx = match open.last_mut() {
                 None => 0,
                 Some(o) => {
@@ -513,7 +523,9 @@ impl SharedTree {
             start.push(tstart);
             stop.push(tstop);
             s_mask.push(sm);
-            r_mask.push(rm);
+            if with_refs {
+                r_mask.push(rm);
+            }
             par.push(p_id);
             idx.push(child_idx);
             field.push(fb);
@@ -719,15 +731,17 @@ impl Executor for Scopes {
         let magic = (syms.sym("__qualname__"), syms.sym("__module__"));
         let mut v = Value::default();
         phase("documents");
+        let for_refs = call.caller() == Some("python.refs");
         let active: Vec<usize> = (0..batch.docs.len()).filter(|&di| !batch.docs.withheld(di) && batch.docs[di].len() > 0).collect();
+        let mut handoff_trees: Option<Vec<SharedTree>> = for_refs.then(|| Vec::with_capacity(active.len()));
         if active.len() >= 4 {
             use rayon::prelude::*;
-            let built: Vec<(DocScopes, SharedTree, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+            let built: Vec<(DocScopes, Option<SharedTree>, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 active
                     .par_iter()
                     .carried()
                     .map_init(
-                        UnifiedNames::new,
+                        || UnifiedNames::new(for_refs),
                         |names, &di| {
                             let p = &batch.docs[di];
                             let st = SharedTree::read(p, names);
@@ -743,23 +757,24 @@ impl Executor for Scopes {
                             }
                             document(&d, &mut local, &with_module, &site_of, local_magic, &mut out);
                             out.finish();
-                            (out, st, local.syms)
+                            drop(d);
+                            (out, for_refs.then_some(st), local.syms)
                         },
                     )
                     .collect()
             });
             v.docs.reserve(built.len());
-            v.trees.reserve(built.len());
             for (mut out, st, local_syms) in built {
                 let map: Vec<Sym> = local_syms.iter().map(|s| syms.sym(s)).collect();
                 out.remap_syms(&map);
                 v.docs.push(out);
-                v.trees.push(st);
+                if let (Some(trees), Some(st)) = (&mut handoff_trees, st) {
+                    trees.push(st);
+                }
             }
         } else {
-            let mut names = UnifiedNames::new();
+            let mut names = UnifiedNames::new(for_refs);
             v.docs.reserve(active.len());
-            v.trees.reserve(active.len());
             for di in active {
                 let p = &batch.docs[di];
                 let st = SharedTree::read(p, &mut names);
@@ -774,11 +789,15 @@ impl Executor for Scopes {
                 }
                 document(&d, &mut syms, &with_module, &site_of, magic, &mut out);
                 out.finish();
+                drop(d);
                 v.docs.push(out);
-                v.trees.push(st);
+                if let Some(trees) = &mut handoff_trees {
+                    trees.push(st);
+                }
             }
         }
         v.syms = syms.syms;
+        *v.trees.lock().unwrap_or_else(|p| p.into_inner()) = handoff_trees;
         drop(span);
         Ok(Arc::new(v))
     }
@@ -787,9 +806,9 @@ impl Executor for Scopes {
         let mut texts: Vec<Option<i64>> = vec![None; v.syms.len()];
         let mut s = |x: Sym, out: &mut FormRows| -> i64 { *texts[x as usize].get_or_insert_with(|| out.text(v.syms[x as usize].clone())) };
         let forms: Vec<i64> = if EXITS.get(exit).is_some_and(|e| e.0 == "binding") { FORMS.iter().map(|f| out.text((*f).to_owned())).collect() } else { Vec::new() };
-        for (d, st) in v.docs.iter().zip(&v.trees) {
+        for d in &v.docs {
             let p = &batch.docs[d.doc];
-            let c = |l: u32| p.global_node(l, st.x[l as usize]);
+            let c = |l: u32| p.global(l);
             match EXITS.get(exit).map(|e| e.0) {
                 Some("nameref") => d.nameref.iter().for_each(|&(n, x)| {
                     let x = s(x, out);
@@ -1796,13 +1815,11 @@ const F_PARAM: u8 = 3;
 const F_IMPORT: u8 = 4;
 const F_DEL: u8 = 12;
 
-/// The value of `python.refs` for a batch: its symbols' texts, each document's exits' rows, and `python.scopes`'
-/// value (for its `SharedTree` tape positions when materializing global node IDs in `rows`).
+/// The value of `python.refs` for a batch: its symbols' texts and each document's exits' rows.
 #[derive(Default)]
 pub struct RefsValue {
     pub syms: Vec<String>,
     pub docs: Vec<DocRefs>,
-    pub scopes: Arc<Value>,
 }
 
 /// Sort and deduplicate a flat array of fixed-width `u32` rows in place, without allocating a pointer table or
@@ -2077,25 +2094,48 @@ impl Executor for Refs {
         phase("documents");
         let mut syms = Interner::default();
         let mut docs: Vec<DocRefs> = Vec::with_capacity(scopes.docs.len());
+        // Take ownership of `SharedTree`s handed off by `python.scopes` so each tree is dropped immediately after
+        // `refs_document` finishes (nothing retained in `static HELD`). If `python.scopes` ran standalone first,
+        // fall back to reading each document once on the fly via the same SIMD sweep and dropping it right away.
+        let taken = scopes.trees.lock().unwrap_or_else(|p| p.into_inner()).take();
         if scopes.docs.len() >= 4 {
             use rayon::prelude::*;
-            let built: Vec<(DocRefs, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-                (0..scopes.docs.len())
+            let built: Vec<(DocRefs, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| match taken {
+                Some(trees) => trees
                     .into_par_iter()
+                    .enumerate()
                     .carried()
-                    .map_init(Regexes::default, |rx, idx| {
+                    .map_init(Regexes::default, |rx, (idx, st)| {
                         let s1 = &scopes.docs[idx];
-                        let st = &scopes.trees[idx];
                         let p = &batch.docs[s1.doc];
                         let key = i64::from(batch.file(s1.doc));
-                        let tree = Tree::for_refs(p, st);
+                        let tree = Tree::for_refs(p, &st);
                         let mut local = Interner::default();
                         let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
                         refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, rx, &mut out);
                         out.finish();
                         (out, local.syms)
                     })
-                    .collect()
+                    .collect(),
+                None => scopes
+                    .docs
+                    .par_iter()
+                    .carried()
+                    .map_init(
+                        || (UnifiedNames::new(true), Regexes::default()),
+                        |(names, rx), s1| {
+                            let p = &batch.docs[s1.doc];
+                            let key = i64::from(batch.file(s1.doc));
+                            let st = SharedTree::read(p, names);
+                            let tree = Tree::for_refs(p, &st);
+                            let mut local = Interner::default();
+                            let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
+                            refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, rx, &mut out);
+                            out.finish();
+                            (out, local.syms)
+                        },
+                    )
+                    .collect(),
             });
             for (mut out, local_syms) in built {
                 let map: Vec<Sym> = local_syms.iter().map(|s| syms.sym(s)).collect();
@@ -2104,17 +2144,34 @@ impl Executor for Refs {
             }
         } else {
             let mut rx = Regexes::default();
-            for (s1, st) in scopes.docs.iter().zip(&scopes.trees) {
-                let p = &batch.docs[s1.doc];
-                let key = i64::from(batch.file(s1.doc));
-                let tree = Tree::for_refs(p, st);
-                let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
-                refs_document(&tree, s1, &scopes.syms, &ctx, &mut syms, &mut rx, &mut out);
-                out.finish();
-                docs.push(out);
+            match taken {
+                Some(trees) => {
+                    for (s1, st) in scopes.docs.iter().zip(trees) {
+                        let p = &batch.docs[s1.doc];
+                        let key = i64::from(batch.file(s1.doc));
+                        let tree = Tree::for_refs(p, &st);
+                        let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
+                        refs_document(&tree, s1, &scopes.syms, &ctx, &mut syms, &mut rx, &mut out);
+                        out.finish();
+                        docs.push(out);
+                    }
+                }
+                None => {
+                    let mut names = UnifiedNames::new(true);
+                    for s1 in &scopes.docs {
+                        let p = &batch.docs[s1.doc];
+                        let key = i64::from(batch.file(s1.doc));
+                        let st = SharedTree::read(p, &mut names);
+                        let tree = Tree::for_refs(p, &st);
+                        let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
+                        refs_document(&tree, s1, &scopes.syms, &ctx, &mut syms, &mut rx, &mut out);
+                        out.finish();
+                        docs.push(out);
+                    }
+                }
             }
         }
-        let v = RefsValue { syms: syms.syms, docs, scopes };
+        let v = RefsValue { syms: syms.syms, docs };
         drop(span);
         Ok(Arc::new(v))
     }
@@ -2128,21 +2185,20 @@ impl Executor for Refs {
             }
             return Ok(());
         }
-        refs_rows(batch, &v.syms, &v.scopes.trees, v.docs.iter().map(|d| (d, d.rows[x].as_slice())), x, out);
+        refs_rows(batch, &v.syms, v.docs.iter().map(|d| (d, d.rows[x].as_slice())), x, out);
         Ok(())
     }
 }
 
 /// Exit `x`'s rows (`REFS_EXITS`' index), each document's given flat as `DocRefs::rows`, into `out`: its key in a keyed
 /// exit's column 0, its nodes in the batch, its symbols as texts (each once).
-fn refs_rows<'a>(batch: &Batch, syms: &[String], trees: &[SharedTree], docs: impl Iterator<Item = (&'a DocRefs, &'a [u32])>, x: usize, out: &mut FormRows) {
+fn refs_rows<'a>(batch: &Batch, syms: &[String], docs: impl Iterator<Item = (&'a DocRefs, &'a [u32])>, x: usize, out: &mut FormRows) {
     let cols = REFS_EXITS[x].1;
     let w = DocRefs::width(x);
     let mut texts: Vec<Option<i64>> = vec![None; syms.len()];
     let mut row: Vec<i64> = vec![0; cols.len()];
-    for (i, (d, rows)) in docs.enumerate() {
+    for (d, rows) in docs {
         let p = &batch.docs[d.doc];
-        let st = &trees[i];
         for r in rows.chunks(w) {
             let mut k = 0;
             for (c, ty) in cols.iter().enumerate() {
@@ -2152,7 +2208,7 @@ fn refs_rows<'a>(batch: &Batch, syms: &[String], trees: &[SharedTree], docs: imp
                     let y = r[k];
                     k += 1;
                     match *ty {
-                        "node" => p.global_node(y, st.x[y as usize]),
+                        "node" => p.global(y),
                         "int" => i64::from(y),
                         _ => *texts[y as usize].get_or_insert_with(|| out.text(syms[y as usize].clone())),
                     }
@@ -2234,7 +2290,7 @@ impl Executor for Aliases {
     fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
         let v = value.downcast_ref::<AliasesValue>().ok_or("python.aliases: a value of another executor")?;
         let x = *ALIAS_X.get(exit).ok_or_else(|| format!("python.aliases: no exit {exit}"))?;
-        refs_rows(batch, &v.refs.syms, &v.refs.scopes.trees, v.refs.docs.iter().zip(&v.rows).map(|(d, r)| (d, r[exit].as_slice())), x, out);
+        refs_rows(batch, &v.refs.syms, v.refs.docs.iter().zip(&v.rows).map(|(d, r)| (d, r[exit].as_slice())), x, out);
         Ok(())
     }
 }
