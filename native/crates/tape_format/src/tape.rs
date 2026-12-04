@@ -529,6 +529,27 @@ pub trait Tape {
     fn held_place(&self, _i: usize) -> Option<u32> {
         None
     }
+    /// `None` where the tape holds no E list (AD-024); else node `i`'s E ordinal where it is not its place and its
+    /// step codes one (`Some(Some)`), `Some(None)` otherwise (`g17::e_list`).
+    #[inline(always)]
+    fn held_e(&self, _i: usize) -> Option<Option<u32>> {
+        None
+    }
+    /// Whether parent `i` has a path child in a field its table lacks, where the tape holds the E list (AD-024).
+    #[inline(always)]
+    fn held_e_escaped(&self, _i: usize) -> Option<bool> {
+        None
+    }
+    /// The granules its writer listed after its E list (spike, `g17::g_list`): their count, past the root's.
+    #[inline(always)]
+    fn held_g_len(&self) -> Option<usize> {
+        None
+    }
+    /// Listed granule `k`'s start and its parent granule (0 the root's).
+    #[inline(always)]
+    fn held_g(&self, _k: usize) -> (u32, u32) {
+        (0, 0)
+    }
     /// `p`'s first child whose code is in `set`, or `None` (`field(p, f, c)`: the set the codes with field `f`):
     /// the children in order, a hop a child. (A search of format 17's code column was slower: AD-008.)
     fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
@@ -879,6 +900,22 @@ impl Tape for AnyTape<'_> {
     #[inline]
     fn held_place(&self, i: usize) -> Option<u32> {
         with_tape!(self, |t| t.held_place(i))
+    }
+    #[inline]
+    fn held_e(&self, i: usize) -> Option<Option<u32>> {
+        with_tape!(self, |t| t.held_e(i))
+    }
+    #[inline]
+    fn held_e_escaped(&self, i: usize) -> Option<bool> {
+        with_tape!(self, |t| t.held_e_escaped(i))
+    }
+    #[inline]
+    fn held_g_len(&self) -> Option<usize> {
+        with_tape!(self, |t| t.held_g_len())
+    }
+    #[inline]
+    fn held_g(&self, k: usize) -> (u32, u32) {
+        with_tape!(self, |t| t.held_g(k))
     }
     #[inline]
     fn held_line(&self, i: usize) -> Option<u32> {

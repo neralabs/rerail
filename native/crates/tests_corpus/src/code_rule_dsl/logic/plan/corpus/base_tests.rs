@@ -832,6 +832,9 @@ fn w_at(rule: Value, files: &[(&str, &str)]) -> Vec<Vec<String>> {
 /// The batches' switches (`kind_batches_forced`, `keyed_batches_forced`, `span_batches_forced`) are the process's, and
 /// tests run on threads of one: a test that forces one holds this for its life, so no other turns its switch off
 /// under it (a keyed batch's switch, off for another test's oracle run, left 71 rows spanned of 43,964).
+/// Taken before the test's switches (`switches::set`): a run waits for switches with this held, so a test holding
+/// switches while it waits for this deadlocked with one (`kind_tests_in_batches_give_each_rows_rows` and
+/// `node_reads_that_bind_in_batches_give_each_rows_rows`, run together).
 static FORCED: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const TREE: (&str, &str) = (
@@ -2028,6 +2031,8 @@ chained_probed(n, k) :- pair(n, p), up(p, g), kinds(g, k).
 /// (`a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program`); here they are the walk's steps.
 #[test]
 fn kind_tests_in_batches_give_each_rows_rows() {
+    // The batches' switches are the process's: held for the test's life (`FORCED`), taken before the run's switches.
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _cpu = on_the_cpu_walk(&[("RERAIL_NO_ROW_PROGRAMS", "1")]);
     use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
     let body: String = (0..400).map(|i| format!("x{i} = f{i}(a{i}, b{i}) + g(c{i})\nprint(x{i})\n")).collect();
@@ -2042,8 +2047,6 @@ callee_ids(p, l) :- kind(c, "call"), child(c, n, _), kind(n, "identifier"), at(n
 not_calls(p, l, k) :- kind(c, "expression_statement"), child(c, n, _), node(_, n, k, _, _), !kind(n, "call"), at(n, p, l).
 .output callee_ids, not_calls
 "#;
-    // The batches' switches are the process's: held for the test's life (`FORCED`).
-    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     kind_batches_forced(Some(true));
     let before = kind_batched_rows();
     let got = run(&dir, program, &["callee_ids", "not_calls"]);
@@ -2674,6 +2677,8 @@ fn on_the_cpu_walk(more: &[(&str, &str)]) -> super::switches::Set {
 #[test]
 fn within_pairs_in_batches_give_each_pairs_rows() {
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
+    // The batches' switches are the process's: held for the test's life (`FORCED`), taken before the run's switches.
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _cpu = on_the_cpu_walk(&[]);
     let body: String = (0..100).map(|i| format!("def f{i}(a, c, e, g):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
@@ -2687,8 +2692,6 @@ held_in(l, k) :- cand(n, f), within(n, f), node_line_number(n, l), node_line_num
 held_out(n) :- cand(n, f), !within(n, f), node_line_number(n, l), node_line_number(f, l).
 .output held_in, held_out
 "#;
-    // The batches' switches are the process's: held for the test's life (`FORCED`).
-    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     keyed_batches_forced(Some(false));
     let off = run(&dir_off, program, &["held_in", "held_out"]);
     keyed_batches_forced(Some(true));
