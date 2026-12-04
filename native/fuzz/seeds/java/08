@@ -1,0 +1,1 @@
+class A { void f() { switch (x) { case 1: case 2: f(); break; default: g(); } try (var r = open()) {} catch (E | F e) {} finally {} } }

@@ -154,19 +154,29 @@ async function daemonGet<T>(path: string): Promise<T> {
  * version:packs`) and `scripts/release/release-version.mjs` writes its first `CHANGELOG.md` (`releasedPackChangelog`),
  * so a pack still at `0.1.0` with no `CHANGELOG.md` was never released. Any other pack set-up cannot use is not
  * tolerated, and a never-released pack whose range admits this build must load like the rest.
+ *
+ * Set-up reads a pack with `npm install` and this reads it with `npm view`, and the registry can answer the two
+ * differently for hours after a pack is published by hand: CI saw set-up name twelve new packs not published while
+ * `npm view` gave each one's manifest (2026-12-01 and 12-02). So a published never-released pack that needs a newer
+ * Rerail may be named for either reason.
  */
 function neverReleasedUnusable(): unknown[] {
   return RULE_PACK_LIST.flatMap(pack => {
     const directory = join(PACKAGE_ROOT, "packs", pack.id);
     const { version } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { version: string };
     if (version !== "0.1.0" || existsSync(join(directory, "CHANGELOG.md"))) return [];
+    const notPublished = `npm cannot read ${pack.packageName}: it is not published`;
     const published = publishedManifest(`${pack.packageName}@${version}`);
-    if (published === undefined) return [expect.stringContaining(`npm cannot read ${pack.packageName}: it is not published`)];
+    if (published === undefined) return [expect.stringContaining(notPublished)];
     const range = published.peerDependencies?.["@neralabs/rerail"];
     if (range === undefined || !semver.ltr(CORE.version, range, { includePrerelease: true })) return [];
-    return [expect.stringContaining(`${pack.packageName}@${version}: it needs a newer Rerail (${range})`)];
+    const needsNewer = `${pack.packageName}@${version}: it needs a newer Rerail (${range})`;
+    return [expect.stringMatching(new RegExp(`${literal(notPublished)}|${literal(needsNewer)}`, "u"))];
   });
 }
+
+/** `text` as a pattern that matches it alone. */
+const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 /** The manifest npm has of `spec` (`<name>@<version>`): undefined only when npm answers E404 for it. */
 function publishedManifest(spec: string): Manifest | undefined {

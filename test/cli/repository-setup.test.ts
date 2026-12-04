@@ -158,7 +158,7 @@ describe("a database from before set-up kept its offer of the review", { timeout
     const setup = await fixture();
     const writer = openRerailDatabase(setup.databasePath);
     try {
-      recordCheckout(writer, setup.repo);
+      recordCheckout(writer, setup.repo, "person");
     } finally {
       writer.$client.close();
     }

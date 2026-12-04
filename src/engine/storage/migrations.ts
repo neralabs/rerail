@@ -280,6 +280,30 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       if (history) for (const statement of UNATTRIBUTED_REPAIR) database.run(sql.raw(statement));
     },
   },
+  {
+    // A library rule's `changed_by_agent`: whether a coding agent wrote it as it is now, so such a JSON code rule runs on
+    // no file named like one holding secrets. Rules the file holds were written before the record, and are taken as a
+    // person's. No floor: an older build never reads the column, and its inserts take the default.
+    id: "library-rules-changed-by-agent",
+    up(database) {
+      addColumn(database, "library_rules", "changed_by_agent", "integer DEFAULT false NOT NULL");
+    },
+  },
+  {
+    // A checkout's `accepted`: false for one a recording no person asked for filed under a repository Rerail already
+    // knew by its remote, or by a clone id no recorded checkout's Git lists it under, which a coding agent in the folder
+    // can set; such a checkout places no coding agent in that repository until a person accepts it. `accepted_by_person`:
+    // a person recorded or accepted it. The checkouts a file holds were recorded before the record, and are taken as a
+    // person's. No floor: an older build never reads the columns, and its inserts take the defaults, not accepted, so a
+    // checkout it records places no coding agent until a person runs this build's rerail start there.
+    id: "checkouts-accepted",
+    up(database) {
+      addColumn(database, "checkouts", "accepted", "integer DEFAULT false NOT NULL");
+      addColumn(database, "checkouts", "accepted_by_person", "integer DEFAULT false NOT NULL");
+      const hasCheckouts = database.all(sql`SELECT 1 FROM pragma_table_info('checkouts')`).length > 0;
+      if (hasCheckouts) database.run(sql`UPDATE checkouts SET accepted = true, accepted_by_person = true`);
+    },
+  },
 ];
 
 /**

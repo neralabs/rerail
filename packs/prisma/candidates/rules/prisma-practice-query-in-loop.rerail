@@ -532,32 +532,32 @@ prq_fix(op, "Write them in one query when every item gets the same change (`upda
     (op = "update" ; op = "updateMany" ; op = "updateManyAndReturn" ; op = "upsert" ; op = "delete" ;
      op = "deleteMany").
 
-// The cases, `cases/prisma-practice-query-in-loop/`, read as one repository: each line ending in `// caught` is
-// reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-query-in-loop/`, read as one repository: each line
+// ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-query-in-loop/package.json"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-query-in-loop/src/lib/db.ts"
-    .fixture "src/app/orders/actions.ts" from "../cases/prisma-practice-query-in-loop/src/app/orders/actions.ts"
-    .fixture "src/server/api/routers/team.ts" from "../cases/prisma-practice-query-in-loop/src/server/api/routers/team.ts"
-    .fixture "src/server/jobs/import-prices.ts" from "../cases/prisma-practice-query-in-loop/src/server/jobs/import-prices.ts"
-    .fixture "src/server/catalog/sync.ts" from "../cases/prisma-practice-query-in-loop/src/server/catalog/sync.ts"
-    .fixture "src/lib/billing/stripe-sync.ts" from "../cases/prisma-practice-query-in-loop/src/lib/billing/stripe-sync.ts"
-    .fixture "prisma/seed.ts" from "../cases/prisma-practice-query-in-loop/prisma/seed.ts"
-    .fixture "src/app/orders/__tests__/actions.test.ts" from "../cases/prisma-practice-query-in-loop/src/app/orders/__tests__/actions.test.ts"
-    .fixture "src/queries/prisma/website.ts" from "../cases/prisma-practice-query-in-loop/src/queries/prisma/website.ts"
-    .fixture "prisma/assign-default-plan.ts" from "../cases/prisma-practice-query-in-loop/prisma/assign-default-plan.ts"
-    .fixture "src/db/code-migrations/3-split-names.ts" from "../cases/prisma-practice-query-in-loop/src/db/code-migrations/3-split-names.ts"
-    .fixture "src/server/jobs/nightly.ts" from "../cases/prisma-practice-query-in-loop/src/server/jobs/nightly.ts"
-    .fixture "src/db/drizzle.ts" from "../cases/prisma-practice-query-in-loop/src/db/drizzle.ts"
-    .fixture "src/db/sequelize.ts" from "../cases/prisma-practice-query-in-loop/src/db/sequelize.ts"
-    .fixture "src/server/reports/drizzle-sync.ts" from "../cases/prisma-practice-query-in-loop/src/server/reports/drizzle-sync.ts"
-    .fixture "src/server/reports/legacy-sync.ts" from "../cases/prisma-practice-query-in-loop/src/server/reports/legacy-sync.ts"
-    .fixture "prisma/backfill.ts" from "../cases/prisma-practice-query-in-loop/prisma/backfill.ts"
-    .fixture "src/server/jobs/recount.ts" from "../cases/prisma-practice-query-in-loop/src/server/jobs/recount.ts"
-    .fixture "src/server/jobs/cron.ts" from "../cases/prisma-practice-query-in-loop/src/server/jobs/cron.ts"
-    .fixture "scripts/rebuild-search.ts" from "../cases/prisma-practice-query-in-loop/scripts/rebuild-search.ts"
-    .fixture "src/server/search/documents.ts" from "../cases/prisma-practice-query-in-loop/src/server/search/documents.ts"
-    .fixture "src/server/attributes.ts" from "../cases/prisma-practice-query-in-loop/src/server/attributes.ts"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/package.json"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/lib/db.ts"
+    .fixture "src/app/orders/actions.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/app/orders/actions.ts"
+    .fixture "src/server/api/routers/team.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/api/routers/team.ts"
+    .fixture "src/server/jobs/import-prices.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/jobs/import-prices.ts"
+    .fixture "src/server/catalog/sync.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/catalog/sync.ts"
+    .fixture "src/lib/billing/stripe-sync.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/lib/billing/stripe-sync.ts"
+    .fixture "prisma/seed.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/prisma/seed.ts"
+    .fixture "src/app/orders/__tests__/actions.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/app/orders/__tests__/actions.test.ts"
+    .fixture "src/queries/prisma/website.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/queries/prisma/website.ts"
+    .fixture "prisma/assign-default-plan.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/prisma/assign-default-plan.ts"
+    .fixture "src/db/code-migrations/3-split-names.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/db/code-migrations/3-split-names.ts"
+    .fixture "src/server/jobs/nightly.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/jobs/nightly.ts"
+    .fixture "src/db/drizzle.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/db/drizzle.ts"
+    .fixture "src/db/sequelize.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/db/sequelize.ts"
+    .fixture "src/server/reports/drizzle-sync.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/reports/drizzle-sync.ts"
+    .fixture "src/server/reports/legacy-sync.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/reports/legacy-sync.ts"
+    .fixture "prisma/backfill.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/prisma/backfill.ts"
+    .fixture "src/server/jobs/recount.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/jobs/recount.ts"
+    .fixture "src/server/jobs/cron.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/jobs/cron.ts"
+    .fixture "scripts/rebuild-search.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/scripts/rebuild-search.ts"
+    .fixture "src/server/search/documents.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/search/documents.ts"
+    .fixture "src/server/attributes.ts" from "../../upstream/prisma-practice/authored/prisma-practice-query-in-loop/src/server/attributes.ts"
     .expect _ at "src/app/orders/actions.ts":7
     .expect _ at "src/app/orders/actions.ts":13
     .expect _ at "src/app/orders/actions.ts":24

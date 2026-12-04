@@ -34,10 +34,10 @@ vi.mock("../../../../src/engine/rr/rr-runner.js", async importOriginal => {
   const actual = await importOriginal<typeof RrRunner>();
   return {
     ...actual,
-    describeRerailPoliciesSync: (paths: string[]) => {
-      const rows = actual.describeRerailPoliciesSync(paths);
+    describeRerailPoliciesOutcomeSync: (paths: string[]) => {
+      const described = actual.describeRerailPoliciesOutcomeSync(paths);
       afterDescribe?.();
-      return rows;
+      return described;
     },
   };
 });

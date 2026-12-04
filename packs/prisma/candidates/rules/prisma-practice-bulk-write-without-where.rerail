@@ -316,25 +316,25 @@ bww_literal(x) :- bww_in_where(x, _), kind(x, "member_expression"), field(x, "ob
 bww_first_maybe(w, c, x) :- bww_in_where(x, c), bww_pair(w, _, x), bww_maybe(x, c),
     x = min y : { bww_pair(w, _, y), bww_maybe(y, c) }.
 
-// The cases, `cases/prisma-practice-bulk-write-without-where/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-bulk-write-without-where/package.json"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-bulk-write-without-where/tsconfig.json"
-    .fixture "prisma/schema.prisma" from "../cases/prisma-practice-bulk-write-without-where/prisma/schema.prisma"
-    .fixture "prisma/seed.ts" from "../cases/prisma-practice-bulk-write-without-where/prisma/seed.ts"
-    .fixture "scripts/reset-db.ts" from "../cases/prisma-practice-bulk-write-without-where/scripts/reset-db.ts"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-bulk-write-without-where/src/lib/db.ts"
-    .fixture "src/lib/mongo.ts" from "../cases/prisma-practice-bulk-write-without-where/src/lib/mongo.ts"
-    .fixture "src/app/settings/actions.ts" from "../cases/prisma-practice-bulk-write-without-where/src/app/settings/actions.ts"
-    .fixture "src/app/api/notifications/route.ts" from "../cases/prisma-practice-bulk-write-without-where/src/app/api/notifications/route.ts"
-    .fixture "src/server/sessions.ts" from "../cases/prisma-practice-bulk-write-without-where/src/server/sessions.ts"
-    .fixture "src/server/sessions.test.ts" from "../cases/prisma-practice-bulk-write-without-where/src/server/sessions.test.ts"
-    .fixture "src/app/admin/page.tsx" from "../cases/prisma-practice-bulk-write-without-where/src/app/admin/page.tsx"
-    .fixture "src/server/admin.ts" from "../cases/prisma-practice-bulk-write-without-where/src/server/admin.ts"
-    .fixture "src/app/api/cart/route.ts" from "../cases/prisma-practice-bulk-write-without-where/src/app/api/cart/route.ts"
-    .fixture "src/db/drizzle.ts" from "../cases/prisma-practice-bulk-write-without-where/src/db/drizzle.ts"
-    .fixture "src/drizzle/sessions.ts" from "../cases/prisma-practice-bulk-write-without-where/src/drizzle/sessions.ts"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/package.json"
+    .fixture "tsconfig.json" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/tsconfig.json"
+    .fixture "prisma/schema.prisma" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/prisma/schema.prisma"
+    .fixture "prisma/seed.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/prisma/seed.ts"
+    .fixture "scripts/reset-db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/scripts/reset-db.ts"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/lib/db.ts"
+    .fixture "src/lib/mongo.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/lib/mongo.ts"
+    .fixture "src/app/settings/actions.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/app/settings/actions.ts"
+    .fixture "src/app/api/notifications/route.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/app/api/notifications/route.ts"
+    .fixture "src/server/sessions.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/server/sessions.ts"
+    .fixture "src/server/sessions.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/server/sessions.test.ts"
+    .fixture "src/app/admin/page.tsx" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/app/admin/page.tsx"
+    .fixture "src/server/admin.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/server/admin.ts"
+    .fixture "src/app/api/cart/route.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/app/api/cart/route.ts"
+    .fixture "src/db/drizzle.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/db/drizzle.ts"
+    .fixture "src/drizzle/sessions.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/src/drizzle/sessions.ts"
     .expect _ at "src/app/settings/actions.ts":7
     .expect _ at "src/app/settings/actions.ts":11
     .expect _ at "src/app/settings/actions.ts":16
@@ -355,7 +355,7 @@ bww_first_maybe(w, c, x) :- bww_in_where(x, c), bww_pair(w, _, x), bww_maybe(x, 
 // A schema that enables strictUndefinedChecks: Prisma throws on an undefined filter value, so only the missing where
 // is reported.
 .test strict_undefined_checks exactly
-    .fixture "prisma/schema.prisma" from "../cases/prisma-practice-bulk-write-without-where/strict/prisma/schema.prisma"
-    .fixture "src/server/sessions.ts" from "../cases/prisma-practice-bulk-write-without-where/strict/src/server/sessions.ts"
+    .fixture "prisma/schema.prisma" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/strict/prisma/schema.prisma"
+    .fixture "src/server/sessions.ts" from "../../upstream/prisma-practice/authored/prisma-practice-bulk-write-without-where/strict/src/server/sessions.ts"
     .expect _ at "src/server/sessions.ts":21
 .end

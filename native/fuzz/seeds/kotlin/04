@@ -1,0 +1,9 @@
+val a = b ?: f<T>()!!
+val c = "x" to g<String>(y)
+val d = -h<T>()
+val e = p < q<T>()
+val f = p + q<T>()
+val g = p == q<T>()
+val h = x in q<T>()
+val i = !q<T>()
+val j = p * q<T>().z

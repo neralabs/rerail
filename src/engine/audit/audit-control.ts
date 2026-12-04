@@ -158,7 +158,7 @@ function readInPartWhy(keys: readonly string[], words: string, left: readonly st
  */
 function storedSettings(text: string): StoredSettings | string {
   const stored = storedValue(text);
-  if (typeof stored === "string") return `is not JSON (${stored})`;
+  if (typeof stored === "string") return `is not a JSON object (${stored})`;
   const parsed = auditSettingsSchema.safeParse(stored.value);
   if (parsed.success) return { settings: parsed.data, unread: {} };
   if (!isStoredItem(stored.value, "object")) return `holds no settings this version reads (${issueWords(parsed.error.issues)})`;

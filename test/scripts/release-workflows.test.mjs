@@ -180,6 +180,36 @@ describe("release.yml", () => {
 describe("release-packs.yml", () => {
   const { jobs } = workflow("release-packs.yml");
 
+  it("validates and packs each planned pack in a job of its own, every one run to the end, against the one engine the engine job builds", () => {
+    const { validate, engine } = jobs;
+    // The same guard as the jobs it needs, so no fork's or Dependabot's pull request reaches the matrix.
+    expect(validate.if).toBe(engine.if);
+    expect(engine.if).toBe(jobs["test-data"].if);
+    expect(validate.strategy).toEqual({ "fail-fast": false, matrix: { pack: "${{ fromJSON(needs.plan.outputs.packs) }}" } });
+    expect(validate.needs).toEqual(["plan", "test-data", "engine"]);
+    expect(validate.steps.find((step) => step.name === "Download the native engine").with).toEqual({ name: "native-engine", path: "native" });
+    expect(engine.steps.find((step) => step.name === "Upload the native engine").with.name).toBe("native-engine");
+    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("build:native"), id).toBe(id === "engine");
+    const run = validate.steps.find((step) => String(step.run ?? "").includes("packs-pack.ts"));
+    expect(run.env.PACK).toBe("${{ matrix.pack }}");
+    expect(validate.steps.find((step) => step.name === "Upload the pack tarball").with.name).toBe("packed-${{ matrix.pack }}");
+  });
+
+  it("publishes only once every pack's job passed, from one artifact holding exactly the packs the plan named", () => {
+    const { pack, tag, publish } = jobs;
+    expect(pack.needs).toEqual(["plan", "validate"]);
+    // No status function: a failed or cancelled validate job skips it, and with it the tags and the publish.
+    expect(pack.if).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/u);
+    // A folder per pack, which collectTarballs reads by the planned ids.
+    expect(pack.steps.find((step) => step.uses?.startsWith("actions/download-artifact@")).with).toEqual({ pattern: "packed-*", path: "${{ runner.temp }}/packed" });
+    expect(pack.steps.find((step) => String(step.run ?? "").includes("collectTarballs(")).env.PACKS).toBe("${{ needs.plan.outputs.publish }}");
+    expect(pack.steps.find((step) => step.name === "Upload the pack tarballs").with.name).toBe("rule-packs");
+    for (const job of [tag, publish]) {
+      expect(job.needs).toContain("pack");
+      expect(job.steps.find((step) => step.uses?.startsWith("actions/download-artifact@")).with.name).toBe("rule-packs");
+    }
+  });
+
   it("starts, after a release run's publish, a promotion of exactly what it published", () => {
     const request = jobs["request-promotion"];
     expect(request.needs).toBe("publish");

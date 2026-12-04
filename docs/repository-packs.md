@@ -45,7 +45,9 @@ the packs.
   each run of other characters than letters and digits a dash (`platform-clients-react/.rerail` is
   `platform-clients-react-rerail`), with `pack-` before one that would start with a digit. It must stay inside the
   repository; a path with `..`, an absolute path or a symbolic link on the way, or among what the pack is read from, is
-  refused.
+  refused. So is a pack with a pipe or device among those files, a file over 1 MiB, or more than 5,000 files and
+  folders in its folder of rules; each file is read without blocking and without following a link, and why the pack
+  is refused names the file without quoting it.
 - **`folders`** (optional, on either kind): the folders the pack judges, each relative to the repository's root, as
   set-up's folder attachments are (the TypeScript pack on `web` only). Each follows the rules of `path`: inside the
   repository, no `..`, no absolute path, no symbolic link on the way, and a folder of the scanned tree. Left out, the
@@ -63,9 +65,10 @@ the packs.
 as a pack: its own `packs.json`, if it has one, is never read. A folder of rules the file lists judges the whole
 repository unless its entry gives `folders`, as any pack does (`{ "path": "web/.rerail", "folders": ["web"] }`).
 
-The file is refused, with the reason, when it is not JSON, has a key it does not define, names a pack twice, gives a
-published pack no exact version, lists a folder that is empty, repeated, outside the repository or not a folder, or
-gives `config` that is not an object of options. Once the packs are loaded, it is refused when an option in `config`
+The file is refused, with the reason, when it is a symbolic link, not a regular file or larger than 1 MiB, is not
+JSON, has a key it does not define, names a pack twice, gives a published pack no exact version, lists a folder that
+is empty, repeated, outside the repository or not a folder, or gives `config` that is not an object of options. Once
+the packs are loaded, it is refused when an option in `config`
 is one no rule of that pack declares, or a value a rule that declares it does not allow (its declaration's type, or
 the rule's own checks with the value in place, such as a count's minimum of 1 for a ceiling of 0); the message names
 the file, the pack and the option, and the value a rule refuses.

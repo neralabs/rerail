@@ -1,6 +1,0 @@
-import { headers } from "next/headers";
-
-export async function getViewer() {
-  const h = await headers();
-  return h.get("x-viewer-id");
-}

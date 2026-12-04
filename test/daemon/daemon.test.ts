@@ -28,6 +28,9 @@ import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import {
   type DaemonHealth,
   type DaemonState,
+  type LinkOpening,
+  dashboardLink,
+  openDashboardThroughDaemon,
   engineRequestBody,
   ingestEngineEvent,
   SqliteSessionReader,
@@ -43,6 +46,7 @@ import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRule
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { installJsonPack } from "../support/installed-packs.js";
+import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { linkFolder } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -1045,6 +1049,7 @@ describe("Rerail daemon", () => {
     const second = await RerailDaemon.start(options);
     daemons.push(second);
     expect(second.port).toBe(port);
+    expect(second.state().portTaken).toBeUndefined();
     await second.close();
 
     const blocker = createServer();
@@ -1053,6 +1058,8 @@ describe("Rerail daemon", () => {
       const third = await RerailDaemon.start(options);
       daemons.push(third);
       expect(third.port).not.toBe(port);
+      // Open tabs and links point at the port another process now holds: the record says so, for `rerail status`.
+      expect(third.state().portTaken).toBe(port);
       expect(JSON.parse(await readFile(portFile, "utf8"))).toEqual({ port: third.port });
     } finally {
       await new Promise<void>((resolveClosed) => blocker.close(() => resolveClosed()));
@@ -1911,23 +1918,108 @@ describe("Rerail daemon", () => {
     expect((await rawRequest(daemon, "/app.js", { method: "POST", headers: without, body: "{}" })).status).toBe(401);
   }, 30_000);
 
-  it("keeps a loopback daemon's capability in its home across restarts, and mints one per start off loopback", async () => {
+  // An open dashboard tab sends the capability to whatever listens on the daemon's port once the daemon stops; what it
+  // captured must not admit it to the daemon that comes back.
+  it("mints a new capability on every start, so one captured before a restart is refused after it", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     await mkdir(join(root, "home"), { recursive: true });
     const accessTokenFile = join(root, "home", "access-token");
     const first = await start({ accessTokenFile }, true);
-    const token = first.state().accessToken!;
-    expect(token).toMatch(/^[\w-]{43}$/u);
-    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(token);
+    const captured = first.state().accessToken!;
+    expect(captured).toMatch(/^[\w-]{43}$/u);
+    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(captured);
     if (process.platform !== "win32") expect((await stat(accessTokenFile)).mode & 0o777).toBe(0o600);
+    expect((await rawRequest(first, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } })).status).toBe(200);
     await first.close();
+
     const second = await start({ accessTokenFile }, true);
-    expect(second.state().accessToken).toBe(token);
-    expect((await rawRequest(second, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: token } })).status).toBe(200);
+    const current = second.state().accessToken!;
+    expect(current).not.toBe(captured);
+    // The home's file names the daemon that now runs.
+    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(current);
+    expect(await rawRequest(second, "/api/repositories", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } }))
+      .toMatchObject({ status: 401, body: { error: "access-required" } });
+    expect((await rawRequest(second, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: current } })).status).toBe(200);
     await second.close();
-    // Reachable from other machines, the capability is per launch and the kept one is left alone.
+
+    // Reachable from other machines, the capability is per launch too, and the home's file is left alone.
     const remote = await start({ accessTokenFile, host: "0.0.0.0" }, true);
-    expect(remote.state().accessToken).not.toBe(token);
-    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(token);
+    expect(remote.state().accessToken).not.toBe(current);
+    expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(current);
+  });
+
+  it("exchanges a dashboard link's one-time code for the capability once, and only a code it issued", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const host = "127.0.0.1";
+    const exchange = async (code: string) => await rawRequest(daemon, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
+
+    // Only a holder of the capability is issued a code.
+    expect((await rawRequest(daemon, "/access/code", { method: "POST", headers: { host, [ACCESS_HEADER]: "" } })).status).toBe(401);
+    const issued = await rawRequest(daemon, "/access/code", { method: "POST", headers: { host } });
+    expect(issued.status).toBe(200);
+    const { code } = issued.body as { code: string };
+    expect(code).toMatch(/^[\w-]{43}$/u);
+    expect(code).not.toBe(ACCESS);
+
+    expect(await exchange(code)).toEqual({ status: 200, body: { accessToken: ACCESS } });
+    // The link's second use, from a browser's history or anywhere else, gets nothing.
+    expect(await exchange(code)).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
+    expect(await exchange("never-issued")).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
+    expect(await exchange("")).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
+    // The code never stands in for the capability.
+    const other = (await rawRequest(daemon, "/access/code", { method: "POST", headers: { host } })).body as { code: string };
+    expect((await rawRequest(daemon, "/api/repositories", { headers: { host, [ACCESS_HEADER]: other.code } })).status).toBe(401);
+    // The daemon's own links carry a code of their own, never the capability.
+    const link = new URL(dashboardLink(daemon.state(), daemon.dashboardCode()));
+    expect([...link.searchParams.values()]).not.toContain(ACCESS);
+    expect((await exchange(link.searchParams.get("rerail-access")!)).status).toBe(200);
+  });
+
+  // `/rerail-manage` runs `rerail manage` with its output piped to the coding agent: the daemon opens the page.
+  it("opens a page of its dashboard for a command that asks, with a code minted here that the command never sees", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const home = join(root, "home");
+    await mkdir(home, { recursive: true });
+    const opened: Array<{ link: string; orcaTabId: string | undefined }> = [];
+    let answer: LinkOpening = { opening: "system-browser" };
+    const daemon = await start({
+      stateFile: join(home, "daemon.json"),
+      openPage: async (link, orcaTabId) => {
+        opened.push({ link, orcaTabId });
+        return answer;
+      },
+    });
+    const host = "127.0.0.1";
+    const page = new URL("/?repository=r#rules", daemon.url).href;
+
+    // What piped `rerail manage` does: it gets where the page opened, and nothing of the link.
+    expect(await openDashboardThroughDaemon(page, home, fakeMachine(process.platform, { env: { ORCA_TAB_ID: "tab-1" } }))).toEqual({ opening: "system-browser" });
+    expect(opened).toHaveLength(1);
+    const [{ link, orcaTabId }] = opened as [{ link: string; orcaTabId: string | undefined }];
+    expect(orcaTabId).toBe("tab-1");
+    const opening = new URL(link);
+    expect(opening.origin).toBe(new URL(daemon.url).origin);
+    expect(opening.searchParams.get("repository")).toBe("r");
+    expect(opening.hash).toBe("#rules");
+    const code = opening.searchParams.get("rerail-access")!;
+    expect(code).toMatch(/^[\w-]{43}$/u);
+    const exchange = async () => await rawRequest(daemon, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
+    expect(await exchange()).toEqual({ status: 200, body: { accessToken: ACCESS } });
+    expect((await exchange()).status).toBe(401);
+
+    // The daemon's answer names where the page opened, never the link or its code.
+    const answered = await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) });
+    expect(answered).toEqual({ status: 200, body: { opening: "system-browser" } });
+    // Only a holder of the capability, and only a page of this dashboard.
+    expect((await rawRequest(daemon, "/access/open", { method: "POST", headers: { host, [ACCESS_HEADER]: "" }, body: JSON.stringify({ page }) })).status).toBe(401);
+    expect(await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page: "https://example.test/" }) }))
+      .toMatchObject({ status: 400, body: { error: "invalid-request" } });
+    expect(opened).toHaveLength(2);
+
+    // No browser could start where the daemon runs: the command is told so, and why, and still gets no link.
+    answer = { opening: "none", reason: "xdg-open is not on a PATH entry Rerail may run a program from" };
+    expect(await openDashboardThroughDaemon(page, home, fakeMachine(process.platform, { env: {} }))).toEqual(answer);
+    expect(await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) })).toEqual({ status: 200, body: answer });
   });
 });
