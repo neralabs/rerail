@@ -81,7 +81,8 @@ pub struct WriterAt<'a> {
 }
 
 impl WriterAt<'_> {
-    fn src(&self, n: usize) -> Option<&Source> {
+    /// Input `n`'s source (`Compiling::srcs`).
+    pub fn src(&self, n: usize) -> Option<&Source> {
         self.srcs.get(n)?.as_ref()
     }
 
@@ -91,7 +92,7 @@ impl WriterAt<'_> {
     }
 
     /// Step `k`'s column read after its key in an order (`analyse::ordered`).
-    fn then(&self, k: usize) -> Option<usize> {
+    pub fn then(&self, k: usize) -> Option<usize> {
         self.analysed.ordered.iter().find(|&&(s, _)| s == k).map(|&(_, c)| c)
     }
 }

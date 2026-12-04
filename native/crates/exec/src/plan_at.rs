@@ -268,6 +268,19 @@ pub fn hash_index(parts: &[Part], cols: &[usize]) -> bool {
     })
 }
 
+/// Whether relation `s`'s rows are one block's own and hold a block hash index on `cols` (`hash_index`): the read
+/// `read_at` makes first (`ReadForm::Block`, found). A fact of the run when the plan is made: another component's
+/// first probe may build it at any time (`made_index`'s path 10).
+pub fn block_hash_found<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize]) -> bool {
+    at.relation(s).is_some_and(|parts| one_block(&parts) && hash_index(&parts, cols))
+}
+
+/// Whether the rows held of a relation are one part, every row of its relation: a block's own.
+fn one_block(parts: &[Part]) -> bool {
+    let held: Vec<&Part> = parts.iter().filter(|p| p.len > 0).collect();
+    matches!(held.as_slice(), [p] if p.skip == 0 && p.len == p.rel.rows.len())
+}
+
 /// How a reader's open reads a keyed read (`read_at`, the Class Executor plan S4d5a), as setfix's `made_index` makes
 /// it, in its order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,9 +369,7 @@ pub fn read_at<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize], then: Opt
     let parts = at.relation(s)?;
     let input = at.input(s)?;
     let facts = at.read_facts(s, cols);
-    let held: Vec<&Part> = parts.iter().filter(|p| p.len > 0).collect();
-    // Its rows one part, every row of its relation: a block's own.
-    let one_block = matches!(held.as_slice(), [p] if p.skip == 0 && p.len == p.rel.rows.len());
+    let one_block = one_block(&parts);
     let lying = at.lying(s).unwrap_or_default();
     let rows = |form| read(form, Listing::Rows, lying.clone());
     // An order the key leads, made over the key's columns (`key`) then `then`: its runs where recorded ones cover
