@@ -11355,8 +11355,15 @@ impl InRel {
     /// or said (`orders::planned_read`).
     pub(super) fn planned_read(&self, cols: &[usize]) -> Option<crate::code_rule_dsl::logic::access::Form> {
         let name = self.name.get()?;
+        let (distinct, lies, produced) = self.read_facts(cols);
+        rerail_exec::orders::planned_read(name, self.k, cols, distinct, lies, produced)
+    }
+    /// The facts the order planner prices its read by `cols` from, beside the run's record (`orders::planned`): the
+    /// key's columns' distinct values (its statistics', else its rows), whether its rows lie in an order the key leads,
+    /// and whether a producer of the run wrote it. Said with the plan (`order-record`): its statistics are the run's.
+    pub(super) fn read_facts(&self, cols: &[usize]) -> (f64, bool, bool) {
         let distinct = cols.iter().map(|&c| self.sketches.get(c).map_or(self.len() as f64, |s| s.ndv() as f64)).sum();
-        rerail_exec::orders::planned_read(name, self.k, cols, distinct, self.lies_on(cols).is_some(), !self.base)
+        (distinct, self.lies_on(cols).is_some(), !self.base)
     }
     fn index(&self, cols: &[usize]) -> Arc<Csr> {
         let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
@@ -11375,8 +11382,8 @@ impl InRel {
     /// whether a producer of the run wrote it.
     fn planned_form(&self, cols: &[usize]) -> Option<(crate::code_rule_dsl::logic::access::Form, f64)> {
         let name = self.name.get()?;
-        let distinct = cols.iter().map(|&c| self.sketches.get(c).map_or(self.len() as f64, |s| s.ndv() as f64)).sum();
-        rerail_exec::orders::read_form(name, self.k, cols, distinct, self.lies_on(cols).is_some(), !self.base)
+        let (distinct, lies, produced) = self.read_facts(cols);
+        rerail_exec::orders::read_form(name, self.k, cols, distinct, lies, produced)
     }
 
     /// The cell of its index of `mask` (`index`, `index_then`), made empty the first time it is asked for. The map is
@@ -13051,6 +13058,78 @@ struct Compiling<'a, 's> {
     index: bool,
     /// Each input step's input and index, by step.
     ins: Vec<Option<(Arc<InRel>, Arc<Csr>)>>,
+    /// Each input step's source, by step, where the compile over the run is reported (`report_compile`).
+    srcs: Option<Vec<(usize, spec::Source)>>,
+}
+
+/// The run as the planner reads it (`PlanAt`), over the inputs setfix's compile bound (the Class Executor plan S4d2's
+/// report): each by its source, its rows' parts where they lie (`Rows::parts`, held while it reads them; none for a
+/// view), whether it is a view; setfix's symbols; the record and the device's forms as the planner reads them.
+struct OverInputs<'s> {
+    syms: &'s mut Interner,
+    rels: Vec<(spec::Source, Vec<crate::code_rule_dsl::facts::rows::Part>, bool)>,
+}
+
+impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
+    fn relation(&self, s: &spec::Source) -> Option<Vec<rerail_exec::plan_at::Part<'_>>> {
+        let (_, parts, _) = self.rels.iter().find(|(x, _, v)| x == s && !*v)?;
+        Some(parts.iter().map(|p| rerail_exec::plan_at::Part { rel: p.rel(), skip: p.skip(), len: p.len() }).collect())
+    }
+    fn view(&self, s: &spec::Source) -> bool {
+        self.rels.iter().any(|(x, _, v)| x == s && *v)
+    }
+    fn atom(&mut self, x: &str) -> i64 {
+        self.syms.id(x)
+    }
+    fn text(&self, c: i64) -> String {
+        self.syms.name(c)
+    }
+    fn recorded(&self, name: &str, k: usize, cols: &[usize]) -> Option<rerail_exec::orders::Seen> {
+        rerail_exec::orders::seen(name, k, cols)
+    }
+    fn device_fn(&self, name: &str) -> Option<rerail_exec::rule::DeviceFn> {
+        class_site::device_form(name)
+    }
+    fn device_text(&self, name: &str) -> bool {
+        device_text(name)
+    }
+}
+
+/// `RERAIL_COMPILE_REPORT` (the Class Executor plan S4d2's report, information, not a gate): spec `spec`'s compile over
+/// the run (`plan_at::Compiling` over `OverInputs`) against setfix's (`ours`, its steps and items dropped), once a
+/// spec: `compile-report <kind> :: <spec>`, the kind `same`, `keys-in-item-order` (the same steps, an atom's keys in
+/// another order: setfix's take its index's column order, the run's the items'), `dropped` (other items left out),
+/// `refused <why>`, or `differs at step <i>`.
+fn report_compile(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], skip: Option<usize>, ours: &rerail_exec::rule::compile::Compiled, rels: Vec<(spec::Source, Vec<crate::code_rule_dsl::facts::rows::Part>, bool)>) {
+    use rerail_exec::rule::{Step as S, compile};
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    let text = spec.to_text().replace('\n', " ; ");
+    if !SEEN.lock().unwrap().get_or_insert_default().insert(text.clone()) {
+        return;
+    }
+    let mut over = OverInputs { syms, rels };
+    let kind = match compile::compile(spec, &mut rerail_exec::plan_at::Compiling { at: &mut over }, pre, skip) {
+        Err(compile::Refused::Spec(m)) => format!("refused {m}"),
+        Err(compile::Refused::Input(m)) => format!("refused {m}"),
+        Ok(theirs) if theirs.dropped != ours.dropped => "dropped".to_owned(),
+        Ok(theirs) => {
+            // An atom's or an aggregate's keys, by column: the same key set in another order.
+            let by_col = |s: &S| {
+                let mut s = s.clone();
+                if let S::Atom { keys, .. } | S::Scalar { keys, .. } | S::StrJoin { keys, .. } = &mut s {
+                    keys.sort_by_key(|&(c, _)| c);
+                }
+                format!("{s:?}")
+            };
+            let at = |f: &dyn Fn(&S) -> String| (0..ours.steps.len().max(theirs.steps.len())).find(|&i| ours.steps.get(i).map(f) != theirs.steps.get(i).map(f));
+            match (at(&|s| format!("{s:?}")), at(&by_col)) {
+                (None, _) => "same".to_owned(),
+                (Some(_), None) => "keys-in-item-order".to_owned(),
+                (_, Some(i)) => format!("differs at step {i}"),
+            }
+        }
+    };
+    eprintln!("compile-report {kind} :: {text}");
 }
 
 impl rerail_exec::rule::compile::SpecFacts for Compiling<'_, '_> {
@@ -13104,6 +13183,9 @@ impl rerail_exec::rule::compile::SpecFacts for Compiling<'_, '_> {
             Source::Input(key) => input_of(self.conn, &key.owned(), self.syms)?,
             Source::Delta(_) | Source::Full(_) => unreachable!("a component relation is read by the component, not bound"),
         };
+        if let Some(srcs) = self.srcs.as_mut() {
+            srcs.push((at, rerail_exec::plan_at::owned_source(src)));
+        }
         let ix = if self.index { rel.index(cols) } else { Arc::new(Csr::bare(cols)) };
         let order = ix.cols.iter().copied().collect();
         if self.ins.len() <= at {
@@ -13177,13 +13259,35 @@ fn bound_steps(conn: crate::code_rule_dsl::facts::vtab::Db<'_>, syms: &Interner,
 fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
     use rerail_exec::rule::compile::{self, Refused};
     let conn = conn.db();
-    let mut facts = Compiling { conn, syms, index, ins: Vec::new() };
-    let compile::Compiled { steps, out, nslots, multi, from, plan_steps, dropped, sets } = match compile::compile(spec, &mut facts, pre, skip) {
+    let report = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_COMPILE_REPORT").is_some());
+    let mut facts = Compiling { conn, syms, index, ins: Vec::new(), srcs: report.then(Vec::new) };
+    let compiled = match compile::compile(spec, &mut facts, pre, skip) {
         Ok(c) => c,
         Err(Refused::Spec(m)) => return Err(err(m)),
         Err(Refused::Input(e)) => return Err(e),
     };
-    let Compiling { syms, ins, .. } = facts;
+    let Compiling { syms, ins, srcs, .. } = facts;
+    if let Some(srcs) = srcs {
+        // Each input as setfix bound it: its rows' parts where they lie, or a view. And each held native relation the
+        // spec names that setfix bound none of (an anti-join of one held with no rows, dropped): the run holds it.
+        let mut rels: Vec<(spec::Source, Vec<crate::code_rule_dsl::facts::rows::Part>, bool)> = srcs.into_iter().filter_map(|(at, s)| {
+            let (rel, _) = ins.get(at)?.as_ref()?;
+            let view = rel.view.is_some();
+            Some((s, if view { Vec::new() } else { rel.rows.parts().cloned().collect() }, view))
+        }).collect();
+        for item in spec.items.iter() {
+            let spec::ArchivedJoinItem::Atom { src: spec::ArchivedSource::Native(t), .. } = item else { continue };
+            let s = spec::Source::Native(t.as_str().to_owned());
+            if rels.iter().any(|(x, _, _)| *x == s) {
+                continue;
+            }
+            if let Some(rel) = on(conn).derived.read().get(t.as_str()).filter(|r| r.view.is_none()) {
+                rels.push((s, rel.rows.parts().cloned().collect(), false));
+            }
+        }
+        report_compile(spec, syms, pre, skip, &compiled, rels);
+    }
+    let compile::Compiled { steps, out, nslots, multi, from, plan_steps, dropped, sets } = compiled;
     let steps = bound_steps(conn, syms, steps, ins, &sets);
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols: cols.into_iter().collect() }).collect();
     let plan = steps::Plan { steps, out, nslots, multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from: from.into_iter().collect(), plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
@@ -14200,6 +14304,13 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
         1 => eprintln!("order-plan {name} {:016x}", plan.digest()),
         2 => {
             eprintln!("order-plan {name} {:016x} {plan:?}", plan.digest());
+            // Its probes as the component's lines made them at the open (a join, a whole join, SQL, unplanned): the
+            // writers are its joins (`writers_of`), and which lines its planner made joins is a fact of the run.
+            let kinds: Vec<String> = probes.iter().map(|p| {
+                let body = match &p.body { Body::Join(_) => "join", Body::Sql(_) => "sql", Body::Unplanned => "unplanned" };
+                format!("h{}d{}:{body}{}", p.head, p.delta, if p.whole.is_some() { "+whole" } else { "" })
+            }).collect();
+            eprintln!("order-probes {name} {}", kinds.join(" "));
             // Each keyed one-column read's by-value facts, as the open left them: what `listing_of` stated it from.
             for (w, &(j, _)) in js.iter().enumerate() {
                 for (at, s) in j.steps.iter().enumerate() {
@@ -14213,7 +14324,8 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
                 }
             }
             // Each keyed read of a derived input, the record of the earlier chunks its planned form is priced from
-            // (`orders::seen`, `layout_of`): a fact of the run, as which chunks were filed before the open is.
+            // (`orders::seen`, `layout_of`), and its own facts the price reads (`InRel::read_facts`): facts of the run,
+            // as which chunks were filed before the open is, and whether its statistics were taken yet.
             for (w, &(j, _)) in js.iter().enumerate() {
                 for (at, s) in j.steps.iter().enumerate() {
                     let (Step::Atom { src: Src::In(r, x), keys, .. } | Step::Scalar { src: Src::In(r, x), keys, .. }) = s else { continue };
@@ -14223,7 +14335,8 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
                     }
                     let Some(input) = rel.name.get() else { continue };
                     let cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-                    eprintln!("order-record {name} w{w} s{at} {input} cols {cols:?} seen {:?}", rerail_exec::orders::seen(input, rel.k, &cols));
+                    let (distinct, lies, produced) = rel.read_facts(&cols);
+                    eprintln!("order-record {name} w{w} s{at} {input} cols {cols:?} seen {:?} distinct {distinct} lies {lies} produced {produced}", rerail_exec::orders::seen(input, rel.k, &cols));
                 }
             }
         }

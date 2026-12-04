@@ -2013,6 +2013,11 @@ impl Part {
         Part { held: self.held.clone(), cap: self.cap, skip: self.skip + lo, end: self.skip + hi }
     }
 
+    /// Its first row's row in its relation: its row `i` is the relation's `skip() + i` (a range's first, else 0).
+    pub fn skip(&self) -> u32 {
+        self.skip
+    }
+
     /// Whether it is a range of its relation (`range`).
     pub fn is_range(&self) -> bool {
         self.end != u32::MAX

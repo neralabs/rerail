@@ -357,7 +357,7 @@ impl<'a> Facts<'a> {
 }
 
 /// Function `name`'s form on the device (`caps::device_fn`), as a chain reads it.
-fn device_form(name: &str) -> Option<rule::DeviceFn> {
+pub(super) fn device_form(name: &str) -> Option<rule::DeviceFn> {
     use crate::code_rule_dsl::logic::device::caps::{self, Arith, DeviceFn, TextFn};
     Some(match caps::device_fn(name)? {
         DeviceFn::Arith(op) => rule::DeviceFn::Arith(match op {

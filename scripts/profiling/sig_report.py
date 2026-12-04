@@ -5,6 +5,9 @@ a gate: read to tell an improvement from a porting bug.
 
     sig_report.py RUN.log [--show N]
 
+Also counts its `compile-report` lines (`RERAIL_COMPILE_REPORT=1`, S4d2's report): each spec's compile over the run
+against setfix's, by kind.
+
 Prints the steps that agree, by form; those that differ, by (today's -> planned); those the plan leaves unfit, by
 why; and with --show, up to N rules of each difference.
 """
@@ -12,6 +15,7 @@ import argparse
 import collections
 import re
 
+COMPILE = re.compile(r"^compile-report (.*?) :: (.*)$")
 LINE = re.compile(r"^sig-report (same|differs) (\S+)(?: -> (unfit \((.*)\)|\S+))? step (\d+) (\S+) :: (.*)$")
 
 
@@ -24,7 +28,13 @@ def main():
     differs = collections.Counter()
     unfit = collections.Counter()
     rules = collections.defaultdict(list)
+    compiled = collections.Counter()
+    compiled_specs = collections.defaultdict(list)
     for line in open(a.log, errors="replace"):
+        if c := COMPILE.match(line.rstrip("\n")):
+            compiled[c.group(1)] += 1
+            compiled_specs[c.group(1)].append(c.group(2))
+            continue
         m = LINE.match(line.rstrip("\n"))
         if not m:
             continue
@@ -50,6 +60,13 @@ def main():
         print(f"  {n:6} {part}<{f}>: {why}")
         for r in rules[(True, part, f, why)][: a.show]:
             print(f"           {r[:200]}")
+
+    if compiled:
+        print(f"\n{sum(compiled.values())} specs compiled over the run, against setfix's:")
+        for kind, n in compiled.most_common():
+            print(f"  {n:6} {kind}")
+            for spec in compiled_specs[kind][: a.show]:
+                print(f"           {spec[:200]}")
 
 
 if __name__ == "__main__":
