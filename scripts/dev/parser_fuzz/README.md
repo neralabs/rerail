@@ -57,7 +57,7 @@ Exit status 0 means the completed checks agreed. Status 1 reports a disagreement
 
 ## Replay the tape corpus on more readers
 
-Pass the tape target's `corpus/` directory to the reader test. Select `rust`, `vector`, or `device`. The device test requires a Metal or CUDA device.
+Pass the tape target's `corpus/` directory to the reader test. The findings archive includes the tape corpus from the recorded run. Select `rust`, `vector`, or `device`. The device test requires a Metal or CUDA device.
 
 ```sh
 nice -n 19 python3 scripts/dev/parser_fuzz/readers.py vector tmp/parser-fuzz/tape/corpus

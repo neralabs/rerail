@@ -691,11 +691,6 @@ type IdNode = (u16, u16, Vector<u16>, usize, usize, usize);
 /// byte changed, dropped or doubled, so that many go to tree-sitter; and long atoms, deep
 /// nesting and the empty file.
 fn tree_inputs(p: &TreeParams, seed: u64) -> Vec<Vec<u8>> {
-    if std::env::var_os("RERAIL_BITLEX_TREE_CORPUS").is_some() {
-        let paths = crate::json::files_in("RERAIL_BITLEX_TREE_CORPUS");
-        assert!(!paths.is_empty(), "empty Bitlex tree corpus");
-        return paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
-    }
     let mut rng = Rng(0x7a3e_0000 ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     fn value(rng: &mut Rng, p: &TreeParams, depth: u32, out: &mut String) {
         let space = |rng: &mut Rng, out: &mut String| {
@@ -772,6 +767,11 @@ fn tree_inputs(p: &TreeParams, seed: u64) -> Vec<Vec<u8>> {
     };
     out.push(format!("[{long}]").into_bytes());
     out.push(format!("{}{long}{}", "[".repeat(40), "]".repeat(40)).into_bytes());
+    if std::env::var_os("RERAIL_BITLEX_TREE_CORPUS").is_some() {
+        let paths = crate::json::files_in("RERAIL_BITLEX_TREE_CORPUS");
+        assert!(!paths.is_empty(), "empty Bitlex tree corpus");
+        out.extend(paths.iter().map(|p| std::fs::read(p).unwrap()));
+    }
     out
 }
 
