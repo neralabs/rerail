@@ -4,9 +4,51 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
-## Unreleased
+## 0.2.4 (2026-12-04)
 
 0.2.4 makes `.rerail`, Rerail's own rule language, the way rules are written. It can express architectural, higher-level rules, more powerful than linter rules, as the new Prisma, Postgres migrations, TanStack Query and Python packs show. Every other pack now ships its rules in `.rerail` too, and `/rerail-create` writes your code rules in it, with no pack needed. Rules and packs now run as set, with no approval step. Security fixes keep each coding agent to its own repository and out of files that hold secrets. Checks after an edit answer sooner and steer only the agent that made the change, subagents included, and `rerail update` brings your packs along.
+
+### Added
+
+- The dashboard says what changed in the rules created by you. Overview counts the rules added and edited since you last dismissed its notice, a pack's page names a rule that was edited and turned off, and a rule's details show when it was last edited and from which rule.
+- A rule's sheet in the dashboard now changes its mode: choose Steer or Log only under "On a violation". A rule from a pack keeps following the pack; only its mode is set, for the whole repository.
+- `rerail status` and `rerail daemon start` now say when another program held the port the daemon tried first, since dashboard tabs open on that port then talk to that program: close them, and open the dashboard again with `rerail manage`.
+
+### Changed
+
+- When Rerail's record of how far it read a Cursor session's transcript is damaged, a session that sends its own text, as the Cursor IDE and cloud agents do, now always has its prompts and replies recorded again until its next prompt, not only when the damage hides that it sends them.
+- The dashboard's first visit points at rule packs more plainly: a repo that is not set up has one button, to Add rule packs, which opens as cards where "Add all" adds the packs Rerail suggests in one click. The day-one welcome says where your added packs are in the menu, and its button opens one.
+- The dashboard link now carries a one-time code instead of the daemon's access token: it opens the dashboard once, within 5 minutes. The daemon also makes a new token at every start, so open dashboard tabs ask for a new link after a restart; `rerail manage` opens one.
+- A coding agent's MCP client that lists Rerail's tools no longer waits for the daemon to write every tool's schemas again: the daemon writes them at the first listing after it starts and answers each later listing from them, about a third of a second sooner on one core.
+- OMP and Pi now wait up to 15 seconds, up from 10, at the end of your agent's run for its rule checks, as Claude Code, Codex and Cursor do at turn end, so a slower check can still steer your agent before it reports done.
+- A coding agent can now add rule packs to the repository it works in, set up or not, through `rerail packs add` and MCP alike, and to no other, nor to a clone no person accepted with `rerail start`. Run in a Git repository Rerail does not know yet, `rerail packs add` records and sets it up with the pack.
+- A new clone of a repository Rerail already knows, or a recorded folder that now holds another known repository's clone, runs none of that repository's rules when a coding agent's session reaches it first, until you run `rerail start` there in your own terminal. `/rerail-start` in the agent's session no longer does it, except in OMP and Pi.
+- Rules written in `.rerail` no longer read files named like ones holding secrets (`.env`, `secrets.yaml`, anything under `.ssh/`), so they report nothing in them. JSON rules a coding agent last wrote, and a checkout's own rules in `.rerail/`, skip those files too.
+
+### Fixed
+
+- The dashboard's History by session shows a `rerail feedback` note on the last steer of its rule that reached the agent before the note. A later check of the same rule that was still running then, or finished after that steer reached the agent, no longer takes the note.
+- A rule pack kept in a folder and never published loads without a `license` in its `package.json`, and a field a pack's `package.json` lacks is named as missing rather than as "expected string, received undefined".
+- A steer whose check outlasts the waits for it, at its edit's answer and at the end of your agent's turn, now reaches your coding agent led `Rerail finished checking your earlier edits after you moved on:`, as the docs say, not `Rerail found 1 problem in your last edit:`, which by then could name another edit or none.
+- An MCP client on a slow or busy machine no longer loses the tool call it sends right after listing the tools (`fetch failed`, `other side closed`): the daemon leaves a kept-alive connection open until its client closes it, so a request sent after a long pause gets its answer.
+- Checks that start at the same moment on a project Rerail has not checked before, such as two sessions beginning together, no longer fail with `a write queued behind the run failed`, which could go on until the daemon restarted.
+- A stored list, scan settings, library rule or rule setting that a damaged file or hand edit left unreadable is named with the fixed reason `it is no JSON`, not the parser's message, which copied stored characters, a secret among them, into `daemon.log` and `rerail support-bundle`. Earlier lines keep them until `daemon.log` is deleted; `rerail scrub` redacts only recognized secrets.
+- A power cut or system crash just after Rerail rewrites one of its files, such as the daemon's state or its record of how far it read a Cursor transcript, no longer leaves that file empty or cut short: Rerail flushes the new file to the disk first.
+- A coding agent session whose held steers file was damaged, by a hand edit or a system crash just after Rerail wrote it, no longer fails every later hook: the hook goes on, holds new steers in a new file, and names the damaged file in `rerail status` without quoting it. The steers that file held are dropped.
+- The dashboard's History by session no longer takes seconds per refresh, holding every other request and hook, when a session on the page has thousands of steered violations: its declined and delivered counts now read each session's steers once, not once per violation.
+- While the daemon upgrades a large database, hooks keep their events instead of losing them. `rerail status` says it is upgrading and for how long, `rerail update` no longer says no daemon runs, and `rerail stop` says to try again instead of showing a bare SQLite error.
+- The status line no longer says "audit unavailable" when a session's latest audit ran outside the session's own folder: in another worktree, a submodule or another repository the session edited, or in a worktree since removed. It shows that audit's result as it does for the session's own folder.
+
+### Security
+
+- The daemon now refuses every API request body that repeats a JSON key, whatever `Content-Type` the request names.
+- A coding agent can no longer reach another repository's history or rules through Rerail's tools by changing its checkout's Git remote or clone id file: its repository is the one Rerail recorded its checkout in. Agents also no longer see another repository's library rules, own rules in `.rerail/rules/` or presentation preferences.
+- Rerail no longer opens the dashboard with a browser opener a repository's `PATH` or environment can pick: macOS runs `/usr/bin/open`, Linux an `xdg-open` from a trusted `PATH` entry, and when the output of `rerail manage` or `rerail daemon start --open` is piped, the daemon opens it. A command now also says when no browser opened, and why.
+- Rerail now redacts more secrets before they reach disk: Slack webhook URLs, PGP private keys, `Authorization` headers under any scheme, long numbers under secret-like keys, `SECRET_KEY_BASE`-style keys, and JSON escaped twice. Rule runs keep private working files in `~/.rerail/rr/`, or a temporary folder when that can't be written, and `rerail scrub` and daemon starts remove any a crash left.
+- A few bytes of malformed source can no longer make Rerail's parsers loop or take the computer's memory: the parsers stop at a token and time budget, rule patterns compile within a size limit, the daemon restarts past a memory ceiling (`RERAIL_DAEMON_MEMORY_MB`), and a check running over a minute is given up so other repositories' checks go on.
+- Rerail now refuses a rule pack, or a folder `.rerail/packs.json` lists, holding a symbolic link, a pipe or a file over 1 MiB, or any rules folder past 5,000 entries, and reads rule files off the daemon's main thread, so one repository can't stall the others. Why a pack is refused no longer quotes its files.
+- A finding in a file named like one holding secrets, such as `.env`, now reaches your coding agent as its rule and file only, without its line, clause or text, so no rule can pass on what the file holds.
+- Steer text now shows each finding's file name as code, drops a message's blank lines, leaves out any line worded as Rerail's own, removes more invisible characters, and cuts the repository text a `.rerail` rule's message quotes to one line of 80 characters, so repository text is harder to pass off as Rerail's instructions.
 
 ## 0.2.3 (2026-12-02)
 

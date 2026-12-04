@@ -1,1 +1,0 @@
-A coding agent can no longer reach another repository's history or rules through Rerail's tools by changing its checkout's Git remote or clone id file: its repository is the one Rerail recorded its checkout in. Agents also no longer see another repository's library rules, own rules in `.rerail/rules/` or presentation preferences.

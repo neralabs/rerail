@@ -1,1 +1,0 @@
-The dashboard link now carries a one-time code instead of the daemon's access token: it opens the dashboard once, within 5 minutes. The daemon also makes a new token at every start, so open dashboard tabs ask for a new link after a restart; `rerail manage` opens one.
