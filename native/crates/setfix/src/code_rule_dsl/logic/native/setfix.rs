@@ -4946,21 +4946,27 @@ pub fn open(conn: &Connection, spec: &str) -> Result<String> {
 
 /// Opens a component from its spec's section (decision 0628 §4): the planner's, in process, or one read from text.
 pub fn open_spec(conn: impl Scoped, section: &Spec) -> Result<String> {
+    open_spec_planned(conn, section, None)
+}
+
+/// Opens a component from its spec's section, taking a pre-ask plan (`PlannedComp`, S4d6b) when the planner already
+/// planned its orders before asking executors.
+pub fn open_spec_planned(conn: impl Scoped, section: &Spec, planned: Option<&rerail_exec::plan_at::PlannedComp>) -> Result<String> {
     // The component lives through its run: its relations, their indexes and the views of its inputs are made in the
     // thread's long-lived room (decision 0342 amended 2026-11-24), each growing where it was made. On the thread's
     // stack they held every region taken after them while the component ran.
-    rerail_blocks::maps::long(|| open_spec_within(conn, section))
+    rerail_blocks::maps::long(|| open_spec_within(conn, section, planned))
 }
 
-fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
+fn open_spec_within(conn: impl Scoped, section: &Spec, planned: Option<&rerail_exec::plan_at::PlannedComp>) -> Result<String> {
     let conn = conn.db();
-    let (name, comp) = build_component(conn, section)?;
+    let (name, comp) = build_component(conn, section, planned)?;
     on(conn).components.lock().insert(name.clone(), Arc::new(Mutex::new(comp)));
     Ok(name)
 }
 
 /// A component's instance: its relations, joins and forms made from its spec, not registered.
-fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Component)> {
+fn build_component(conn: impl Scoped, section: &Spec, planned: Option<&rerail_exec::plan_at::PlannedComp>) -> Result<(String, Component)> {
     let conn = conn.db();
     let spec = section.get();
     // A line's join: the section it names.
@@ -5307,8 +5313,20 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
         if let Some(j) = &p.whole { for m in j.multi.iter() { rels[m.rel].want_planning(&m.cols); } }
     }
     // The orders its later readers' reads chose it to write with its rows (the design "The Order Planner",
-    // `serving::written`), priced over the run's earlier chunks against the forms their opens make.
-    let writes = serving::written(&mut rels);
+    // `serving::written`), priced over the run's earlier chunks against the forms their opens make. When a pre-ask
+    // plan already planned them (`planned`, S4d6b), apply those writes instead of replanning.
+    let use_planned = planned.filter(|p| !device_wanted && p.orders.heads.len() == rels.len() && p.orders.writers.len() == writers_of(&probes).count());
+    let writes = match use_planned {
+        Some(p) => {
+            for w in &p.orders.writes {
+                if let Some(rel) = rels.get_mut(w.rel) {
+                    rel.want_order(&w.cols, w.form == crate::code_rule_dsl::logic::access::Form::WaveHashOrder);
+                }
+            }
+            p.orders.writes.clone()
+        }
+        None => serving::written(&mut rels),
+    };
     // The maintain mode's joins probe the component's relations too (decision 0364): a recheck by its head's
     // values, a level's readers by the row gone. Without their orders, each probe read every row (t43, step 1).
     let mode_joins = maint.removes.iter().chain(&maint.adds).chain(&maint.rechecks).map(|(_, j)| j).chain(maint.drivers.iter().map(|d| &d.2));
@@ -5350,7 +5368,11 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     let mut store = Store { rels, syms: symbols, stratum };
     // Its probes' by-value reads decided, their indexes built, before the plan states them.
     access::by_value_ahead(writers_of(&probes).map(|(j, _)| j));
-    plan_orders(&mut store, &mut probes, writes, &name);
+    if let Some(p) = use_planned {
+        apply_planned_orders(&mut store, &mut probes, &p.orders, &p.priced, &name);
+    } else {
+        plan_orders(&mut store, &mut probes, writes, &name);
+    }
     let store = Arc::new(RwLock::new(store));
     forgotten_on_close();
     let mut comp = Component { store, edges, probes, gates, seeded: false, write, done: false, requests, produced, inner, form: None, waiting: None, device_wait: None,
@@ -14245,6 +14267,80 @@ fn over_the_run<'a, T>(js: &[(&'a JoinRule, usize)], store: &Store, f: impl FnOn
 /// again as the plan names it (`Csr::made_form`, `InRel::index_as`): between a read's open (its compile) and the plan,
 /// the earlier chunks' record can grow, or another component's open build its index. `RERAIL_ORDER_PLAN=digest` says
 /// the plan's digest (`order-plan <name> <digest>`), `RERAIL_ORDER_PLAN=plan` the plan whole after it.
+/// Applies a pre-ask `OrderPlan` (`PlannedComp`, S4d6b) to setfix's store and probes without recomputing `order_plan`:
+/// remakes any derived input read whose open made another form than the plan's, sets each planned head's first order,
+/// and configures each writer's emit (`write_planned`).
+fn apply_planned_orders(store: &mut Store, probes: &mut [ProbeRule], plan: &rerail_exec::OrderPlan, priced: &[Option<f64>], name: &str) {
+    use rerail_exec::rule::{Src as P, Step as S};
+    let saying = rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_ORDER_PLAN").as_deref() { Ok("digest") => 1u8, Ok("plan") => 2, _ => 0 });
+    let (remade, records) = {
+        let store = &*store;
+        let js: Vec<(&JoinRule, usize)> = writers_of(probes).collect();
+        over_the_run(&js, store, |over, _heads, writers| {
+            let records = if saying == 2 { order_records(&js, writers, over, name) } else { Vec::new() };
+            let remade: Vec<Vec<(usize, Arc<Csr>)>> = js.iter().zip(writers).map(|(&(j, _), w)| {
+                j.steps.iter().enumerate().filter_map(|(k, st)| {
+                    let Step::Atom { src: Src::In(r, x), keys, .. } = st else { return None };
+                    let (rel, ix) = j.src_in(r, x);
+                    if keys.is_empty() || rel.base || rel.view.is_some() {
+                        return None;
+                    }
+                    let S::Atom { src: P::In(n), keys: item, .. } = w.analysed.steps.get(k)? else { return None };
+                    let cols: Vec<usize> = item.iter().map(|&(c, _)| c).collect();
+                    let read = rerail_exec::plan_at::read_at(over, w.src(*n)?, &cols, w.then(k))?;
+                    let plain: Vec<usize> = ix.cols.iter().copied().collect();
+                    let made = if ix.then.is_some() { rel.index(&plain).made_form() } else { ix.made_form() };
+                    let wanted = match read.form {
+                        rerail_exec::plan_at::ReadForm::Hash => rerail_exec::plan_at::ReadForm::Block,
+                        f => f,
+                    };
+                    (made != Some(wanted)).then(|| {
+                        crate::code_rule_dsl::prof::count_named_args(format_args!("reads made again as the component's plan names them, {:?} for {:?}", wanted, made), 1);
+                        (k, rel.index_as(&plain, ix.then, &read))
+                    })
+                }).collect()
+            }).collect();
+            (remade, records)
+        })
+    };
+    let mut remade = remade.into_iter();
+    for p in probes.iter_mut() {
+        let body = match &mut p.body { Body::Join(j) => Some(&mut **j), _ => None };
+        for j in body.into_iter().chain(p.whole.as_mut()) {
+            let made = remade.next().expect("a writer's reads, planned");
+            j.edit_indexes(|_| made.into_iter().map(|(k, ix)| Edit::Index(k, ix)).collect());
+        }
+    }
+    for (r, cost) in priced.iter().copied().enumerate() {
+        let Some(cost) = cost else { continue };
+        let rel = &mut store.rels[r];
+        let cols = &plan.heads[r];
+        if rel.idx[0].cols[..] == cols[..] {
+            continue;
+        }
+        if crate::code_rule_dsl::logic::profile::on() {
+            crate::code_rule_dsl::logic::profile::decision("relations stored in their writers' order (Planned Row Orders, step 4, pass 1)", || format!("{}: {:?}, was {:?}, its writers' sorts priced {cost:.0}", rel.table, &cols[..], &rel.idx[0].cols[..]));
+        }
+        let asked = std::mem::take(&mut rel.serves[0]);
+        rel.idx[0] = runs::Index::led(cols.iter().copied().collect());
+        for set in asked {
+            rel.want(&set);
+        }
+    }
+    let js: Vec<(&JoinRule, usize)> = writers_of(probes).collect();
+    for (&(j, h), w) in js.iter().zip(&plan.writers) {
+        write_planned(j, store, h, w);
+    }
+    if saying == 1 {
+        eprintln!("order-plan {name} {:016x}", plan.digest());
+    } else if saying == 2 {
+        eprintln!("order-plan {name} {:016x} {plan:?}", plan.digest());
+        for r in &records {
+            eprintln!("{r}");
+        }
+    }
+}
+
 fn plan_orders(store: &mut Store, probes: &mut [ProbeRule], writes: Vec<rerail_exec::ProducerWrite>, name: &str) -> rerail_exec::OrderPlan {
     use rerail_exec::rule::{Src as P, Step as S};
     // 0: nothing said; 1 (`digest`): the plan's digest; 2 (`plan`): its digest, the plan whole and its facts.

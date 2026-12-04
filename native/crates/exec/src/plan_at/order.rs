@@ -6,7 +6,7 @@ use rerail_blocks::order::{Laid, Order};
 use rerail_logic_core::code_rule_dsl::facts::vtab::RangeListing;
 use rerail_logic_core::code_rule_dsl::logic::access::Form as Planned;
 
-use super::{Analysed, PlanAt, lies_in, read_at};
+use super::{Analysed, ColumnSketch, PlanAt, lies_in, read_at};
 use crate::arrives::{Arrives, Runs};
 use crate::orders::{self, JoinPlan, Listing, Lying, Scan, Step as Read, Writer};
 use crate::rule::{Src, Step};
@@ -33,6 +33,35 @@ impl HeadOrder {
     fn hash_key(&self) -> &[usize] {
         if self.hashed == 0 { &[] } else { &self.cols[1..=self.hashed] }
     }
+
+    /// Whether this order answers key set `set` (every key in `set` leads `key_cols`, and every hashed column is in `set`).
+    pub fn answers(&self, set: &[usize]) -> bool {
+        let kc = self.key_cols();
+        if set.is_empty() || set.len() > kc.len() {
+            return false;
+        }
+        self.hash_key().iter().all(|c| set.contains(c)) && set.iter().all(|c| kc[..set.len()].contains(c))
+    }
+}
+
+/// Orders `k` columns so every key set in `sets` (a chain under inclusion) is a prefix (setfix's `chained`).
+fn chained(sets: &[Vec<usize>], k: usize) -> Vec<usize> {
+    let mut ordered: Vec<&Vec<usize>> = sets.iter().collect();
+    ordered.sort_by_key(|s| s.len());
+    let mut cols: Vec<usize> = Vec::with_capacity(k);
+    for s in ordered {
+        for &c in s {
+            if !cols.contains(&c) {
+                cols.push(c);
+            }
+        }
+    }
+    for c in 0..k {
+        if !cols.contains(&c) {
+            cols.push(c);
+        }
+    }
+    cols
 }
 
 /// A component relation as it opens, stated by its caller (setfix's store, the executor's own): its width; whether it
@@ -67,6 +96,85 @@ impl HeadAt {
         let runs = self.lying.runs.iter().map(|(a, b, c)| ((*a).max(lo), (*b).min(hi), c)).filter(|(a, b, _)| a < b).map(|(a, b, c)| (a - lo, b - lo, c.clone())).collect();
         Lying { runs, len: hi - lo }
     }
+
+    /// Registers a reader's key set `keys` during component planning (setfix's `Rel::want_planning`): if empty and the
+    /// key sets on the first order form a chain, reorders the first order to serve them; otherwise adds a hashed order.
+    pub fn want_planning(&mut self, keys: &[usize], serves: &mut Vec<Vec<Vec<usize>>>) {
+        let first = usize::from(self.n > 0);
+        self.want_shaped(keys, first, true, serves);
+    }
+
+    /// Adds an extra order written with the relation's rows for later readers (setfix's `Rel::want_order`), never
+    /// reordering the first order.
+    pub fn want_order(&mut self, keys: &[usize], hashed: bool, serves: &mut Vec<Vec<Vec<usize>>>) {
+        self.want_shaped(keys, 1, hashed, serves);
+    }
+
+    fn want_shaped(&mut self, keys: &[usize], first: usize, hashed: bool, serves: &mut Vec<Vec<Vec<usize>>>) {
+        let mut set: Vec<usize> = keys.to_vec();
+        set.sort_unstable();
+        set.dedup();
+        if set.is_empty() || set.len() > self.k || self.orders.is_empty() {
+            return;
+        }
+        if serves.len() < self.orders.len() {
+            serves.resize_with(self.orders.len(), Vec::new);
+        }
+        if let Some(i) = self.orders.iter().position(|o| o.answers(&set)) {
+            if !serves[i].contains(&set) {
+                serves[i].push(set);
+            }
+            return;
+        }
+        let is_chain = serves[0].iter().all(|t| t.iter().all(|c| set.contains(c)) || set.iter().all(|c| t.contains(c)));
+        if first == 0 && self.n == 0 && is_chain {
+            serves[0].push(set);
+            self.orders[0].cols = chained(&serves[0], self.k);
+            self.orders[0].hashed = 0;
+        } else {
+            let rest: Vec<usize> = self.orders[0].cols.iter().copied().filter(|c| !set.contains(c)).collect();
+            let (cols, hash_len) = if hashed {
+                let mut v = Vec::with_capacity(1 + set.len() + rest.len());
+                v.push(self.k);
+                v.extend_from_slice(&set);
+                v.extend_from_slice(&rest);
+                (v, set.len())
+            } else {
+                let mut v = Vec::with_capacity(set.len() + rest.len());
+                v.extend_from_slice(&set);
+                v.extend_from_slice(&rest);
+                (v, 0)
+            };
+            let runs = usize::from(self.n > 0);
+            let delta_runs = usize::from(self.delta.1 > self.delta.0);
+            self.orders.push(HeadOrder { cols, hashed: hash_len, runs, delta_runs });
+            serves.push(vec![set]);
+        }
+    }
+}
+
+/// Plans each head relation's producer-written orders for later readers (`orders::writes`, moved from setfix's
+/// `serving::written`) and applies them to `heads`.
+pub fn plan_writes(heads: &mut [HeadAt], serves: &mut [Vec<Vec<Vec<usize>>>], names: &[&str], sketches: &[&[ColumnSketch]]) -> Vec<ProducerWrite> {
+    let writes = {
+        let facts: Vec<orders::Produced<'_>> = heads.iter().enumerate().map(|(i, h)| {
+            let sk = sketches.get(i).copied().unwrap_or(&[]);
+            orders::Produced {
+                name: names.get(i).copied().unwrap_or(""),
+                k: h.k,
+                distinct: (0..h.k).map(|c| sk.get(c).map(|s| s.ndv as u64)).collect(),
+                first: h.orders.first().map_or(&[][..], |o| o.key_cols()),
+                hash: h.orders.first().map_or(&[][..], |o| o.hash_key()),
+            }
+        }).collect();
+        orders::writes(&facts)
+    };
+    for w in &writes {
+        if let Some(h) = heads.get_mut(w.rel) {
+            h.want_order(&w.cols, w.form == Planned::WaveHashOrder, &mut serves[w.rel]);
+        }
+    }
+    writes
 }
 
 /// A writer of a component relation, stated by its caller: its join as its executor planned it, its head, its rows as

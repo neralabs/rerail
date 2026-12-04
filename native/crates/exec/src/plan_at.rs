@@ -139,6 +139,21 @@ pub struct Switches {
     pub by_value: bool,
 }
 
+impl Switches {
+    /// Reads the run's planning switches from the process environment (matching setfix's switches, with no setfix code).
+    pub fn from_env() -> Self {
+        use rerail_prof::code_rule_dsl::logic::profile::setting;
+        Switches {
+            row_programs: !setting(|| std::env::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()),
+            view_tests: setting(|| std::env::var("RERAIL_VIEW_TESTS").map_or(true, |v| v != "off")),
+            keyed: setting(|| std::env::var("RERAIL_KEYED_BATCH").map_or(true, |v| v != "off")),
+            latest: !std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off"),
+            by_value: setting(|| std::env::var("RERAIL_INDEX_AHEAD").map_or(true, |v| v != "off"))
+                && setting(|| std::env::var("RERAIL_BY_VALUE").map_or(true, |v| v != "off")),
+        }
+    }
+}
+
 /// The run, as the planner reads it to plan a component.
 pub trait PlanAt {
     /// A relation the component reads (an input, a held native relation, a version of one), as its rows lie: its
@@ -152,6 +167,9 @@ pub trait PlanAt {
     fn bind(&mut self, s: &Source) -> Result<(), String> {
         if self.view(s).is_some() || self.relation(s).is_some() { Ok(()) } else { Err(format!("no relation of {s:?} in the run")) }
     }
+    /// Ensures column `col`'s by-value node index (`NODE_ROWS`) is built in `s`'s block where eligible (one block,
+    /// no dead rows, `switches().by_value`), so pre-ask planning sees the same by-value reads as setfix's open.
+    fn ensure_by_value(&self, _s: &Source, _col: usize) {}
     /// Input `s`'s view, where it is one (its rows a source's, kept or tested by the view): a class reads none.
     fn view(&self, s: &Source) -> Option<ViewAt>;
     /// How input `s`'s rows lie, as the run records them: each range of rows in the order its writer recorded, in row
@@ -873,8 +891,11 @@ pub mod catalogue {
 
 /// The run's held relations as plain records, and its planning facts over them (S4d6a).
 pub mod held;
+/// Component/cone planning before asking executors (S4d6b).
+pub mod comp;
 mod order;
-pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, writer_at};
+pub use comp::{PlannedComp, plan_component, plan_component_with_roles};
+pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, plan_writes, writer_at};
 
 #[cfg(test)]
 mod tests;

@@ -352,6 +352,18 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
         self.rels.push((s.clone(), rec));
         Ok(())
     }
+    fn ensure_by_value(&self, s: &Source, col: usize) {
+        if !self.ctx.switches().by_value {
+            return;
+        }
+        let Some(r) = self.held(s) else { return };
+        if r.k == 0 || r.ndead != 0 || col >= r.k {
+            return;
+        }
+        if let Some(ib) = r.rows.in_one_block_unlinked().filter(|b| b.rows as usize == r.n) {
+            let _ = ib.own_node_rows(col as u16);
+        }
+    }
     fn view(&self, s: &Source) -> Option<ViewAt> {
         let r = self.record(s)?;
         let v = r.view.as_ref()?;

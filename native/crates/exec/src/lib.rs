@@ -28,11 +28,63 @@ use rerail_logic_core::code_rule_dsl::logic::access;
 use rerail_logic_core::code_rule_dsl::prof;
 use spec::Source;
 
-/// A component's plan as both executors read it: plain data, built by the planner.
+/// How a component/cone head relation is consumed outside its producers (Class Executor S4d6b + cone execution).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeadRole {
+    /// Published to the run (`RunAt::done`): read outside this component/cone, or leaves the program.
+    Exit,
+    /// Cone-local working relation: materialized inside the cone (multi-reader diamond or internal recursion),
+    /// never published to the run or sketched.
+    Local,
+    /// Single-consumer acyclic internal relation: streamed chunk-to-chunk directly into its consumer without
+    /// materializing rows.
+    Streamed,
+}
+
+/// Metadata for one head relation in a planned component or cone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadInfo {
+    pub name: String,
+    pub k: usize,
+    pub types: Vec<u8>,
+    pub role: HeadRole,
+    pub ordered: bool,
+    pub kept: bool,
+    pub lattice: Option<Lattice>,
+}
+
+/// One writer's compiled, analysed and chained plan over the run (plain data, ready for class execution, generic
+/// chunk pipelines, or step/cone JIT).
+pub struct RulePlan {
+    /// Index of the head relation in `CompPlan::heads`.
+    pub head: usize,
+    /// Recursive delta relation index (`None` for a seed / non-recursive rule).
+    pub delta: Option<usize>,
+    /// Whether this writer is the whole-relation plan paired with a recursive delta probe.
+    pub is_whole: bool,
+    /// Index of the join section in `CompPlan::rules`.
+    pub rule: usize,
+    /// Index of this writer in `OrderPlan::writers`.
+    pub writer: usize,
+    /// Compiled plain steps, output terms, slot count, and item map.
+    pub compiled: rule::compile::Compiled,
+    /// Each input's source by its number (`Src::In(n)`).
+    pub srcs: Vec<Option<Source>>,
+    /// Analysed steps, ranges, ordered reads, bags, probes, single-row flags, lookups, and component key sets.
+    pub analysed: plan_at::Analysed,
+    /// Chain of parts for CPU class / pipeline execution (`Err` where a rule cannot be chained, with reason).
+    pub chain: Result<rule::Chain<Box<plan_at::Fused>>, rule::Refused>,
+}
+
+/// A component's (or cone's) plan as both executors read it: plain data, built by the planner before asking.
 pub struct CompPlan<'a> {
     /// Its joins, as its spec holds them (each a join section, read in place, whose digest, `level::digest`, names it):
     /// each seed's, then each probe's and its whole's, in its spec's line order.
     pub rules: &'a [spec::Join],
+    /// Each head relation's schema and role (`Exit`, `Local`, or `Streamed`).
+    pub heads: &'a [HeadInfo],
+    /// Each writer's compiled, analysed and chained plan, in `OrderPlan::writers` order.
+    pub planned: &'a [RulePlan],
     /// Per head relation: whether it reaches itself.
     pub recursive: &'a [bool],
     /// Its orders (§4).

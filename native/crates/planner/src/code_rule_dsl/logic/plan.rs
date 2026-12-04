@@ -163,9 +163,12 @@ impl Fx<'_> {
     /// The planner's spec goes to the engine as values in process. Over text symbols the SQL functions are T's
     /// extension's own engine (`native/extension`, a copy with its own components), which reads the spec's text.
     fn open(&self, spec: &super::native::component::spec::Spec) -> Result<()> {
+        self.open_planned(spec, None)
+    }
+    fn open_planned(&self, spec: &super::native::component::spec::Spec, planned: Option<&rerail_exec::plan_at::PlannedComp>) -> Result<()> {
         let _span = super::profile::span(|| "engine open (load inputs, build indexes)".into());
         if self.direct {
-            super::native::component::open_spec(self.db, spec)?;
+            super::native::component::open_spec_planned(self.db, spec, planned)?;
         } else {
             self.db.query_row("SELECT set_fixpoint_open(?1)", [super::native::component::spec::spec_text(spec)], |_| Ok(()))?;
         }
@@ -293,6 +296,54 @@ enum Driven {
     Asking(Box<Driving>, Vector<u64>),
 }
 
+/// Cached atom arena on `ConnData` for setfix-free pre-ask planning (`PlannerCtx`, S4d6b).
+#[derive(Default)]
+struct RunAtoms(parking_lot::Mutex<Option<Arc<crate::content_store::atoms::Atoms>>>);
+
+/// Planning context (`rerail_exec::plan_at::held::RunCtx`) over the run's atoms and device caps, with no setfix code.
+struct PlannerCtx {
+    atoms: Arc<crate::content_store::atoms::Atoms>,
+    switches: rerail_exec::plan_at::Switches,
+}
+
+impl rerail_exec::plan_at::held::RunCtx for PlannerCtx {
+    fn atom(&mut self, x: &str) -> i64 {
+        self.atoms.intern(x).map(i64::from).unwrap_or(-1)
+    }
+    fn text(&self, c: i64) -> String {
+        u32::try_from(c).ok().and_then(|id| self.atoms.value(id).ok().flatten()).unwrap_or_default()
+    }
+    fn is_text(&self, c: i64, x: &str) -> bool {
+        u32::try_from(c).ok().and_then(|id| self.atoms.with_str(id, |s| s == x)).unwrap_or(false)
+    }
+    fn device_fn(&self, name: &str) -> Option<rerail_exec::rule::DeviceFn> {
+        use crate::code_rule_dsl::logic::device::caps::{self, Arith, DeviceFn, TextFn};
+        Some(match caps::device_fn(name)? {
+            DeviceFn::Arith(op) => rerail_exec::rule::DeviceFn::Arith(match op {
+                Arith::Add => 0,
+                Arith::Sub => 1,
+                Arith::Mul => 2,
+                Arith::Div => 3,
+                Arith::Mod => 4,
+                Arith::Max => 5,
+                Arith::Min => 6,
+            }),
+            DeviceFn::Text { f: TextFn::StrBetween | TextFn::Replace | TextFn::ToString | TextFn::ZeroPad, texts, nums } => {
+                rerail_exec::rule::DeviceFn::Made { texts, nums }
+            }
+            DeviceFn::RegexReplace => rerail_exec::rule::DeviceFn::RegexReplace,
+            _ => rerail_exec::rule::DeviceFn::Other,
+        })
+    }
+    fn device_text(&self, name: &str) -> bool {
+        use crate::code_rule_dsl::logic::device::caps;
+        matches!(caps::device_fn(name), Some(caps::DeviceFn::Text { texts: 1.., .. } | caps::DeviceFn::RegexReplace))
+    }
+    fn switches(&self) -> rerail_exec::plan_at::Switches {
+        self.switches
+    }
+}
+
 /// Setfix behind the executors' interface (the Class Executor plan, S2), asked of one stratum: its components and
 /// rules. It plans the stratum's orders in its run (`native_stratum_`), so it prepares every stratum, and declines
 /// one in its run (`Ran::Declined`).
@@ -386,6 +437,8 @@ struct Specd {
     whole_lines: Wholes,
     due_lines: HashMap<usize, usize>,
     profiling: bool,
+    /// Pre-ask component plan built over `RunFacts` before `ask_executors` (S4d6b).
+    planned: Option<rerail_exec::plan_at::PlannedComp>,
 }
 
 /// A native stratum between its component's open and its close: what its driver (`Run::drive`) needs to run the
@@ -4193,8 +4246,11 @@ impl<'a> Run<'a, '_> {
             Ok(Specced::Ended(false)) => Ok(Native::Declined),
             Ok(Specced::Made(mut s)) => {
                 let joins = std::mem::take(&mut s.joins);
+                let planned = self.plan_before_ask(&s.spec);
+                s.planned = planned;
+                let has_plan = s.planned.is_some();
                 self.specd = Some(s);
-                let out = self.ask_executors(scc, rules, &joins);
+                let out = self.ask_executors(scc, rules, &joins, has_plan);
                 self.specd = None;
                 out
             }
@@ -4237,19 +4293,57 @@ impl<'a> Run<'a, '_> {
         out
     }
 
-    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2, S4a): setfix alone. The
-    /// first that prepares the stratum runs it; one that declines in its run passes it on. The plan holds its joins;
-    /// its orders are setfix's open's still (S3).
-    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin]) -> Result<Native<Self>> {
+    /// Plans component `spec` before asking executors (S4d6b), over `Held` and `Atoms` with no setfix code.
+    fn plan_before_ask(&self, spec: &super::native::component::spec::Spec) -> Option<rerail_exec::plan_at::PlannedComp> {
+        if !self.fx().direct {
+            return None;
+        }
+        let slot = self.db.data().get::<RunAtoms>();
+        let atoms = {
+            let mut g = slot.0.lock();
+            if let Some(a) = g.as_ref() {
+                Arc::clone(a)
+            } else {
+                let sql = self.db.sql().ok()?;
+                let a = crate::content_store::atoms::Atoms::for_connection(sql);
+                let _ = a.read_stored();
+                *g = Some(Arc::clone(&a));
+                a
+            }
+        };
+        let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
+        let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+        let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
+        let limits = rerail_exec::plan_at::Limits { slots: 24, steps: 32, witness_probes: 3, stage_keys: 8, stage_tests: 8 };
+        rerail_exec::plan_at::plan_component(spec, &mut facts, limits).ok()
+    }
+
+    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2, S4a, S4d6b): setfix alone
+    /// until S4d6c adds the class executor ahead of it. The first that prepares the stratum runs it; one that declines
+    /// in its run passes it on.
+    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
         let setfix = Setfix { scc, rules };
         let executors: [&dyn rerail_exec::Executor<Self>; 1] = [&setfix];
-        let orders = rerail_exec::OrderPlan::default();
-        let plan = rerail_exec::CompPlan { rules: joins, recursive: &[], orders: &orders, lattice: &[], gates: &[], requests: &[] };
+        let empty_orders = rerail_exec::OrderPlan::default();
         let mut out = Ok(Native::Declined);
         for x in executors {
             // An executor that does not prepare it: counted with the rule and what it met (`class unfit`, `class
             // unbuilt`, the run's executor counts), and the next asked. Setfix prepares every stratum.
-            let p = match x.prepare(&plan) {
+            let prepared = {
+                let plan = if has_plan {
+                    self.specd.as_ref().and_then(|s| s.planned.as_ref()).map(|p| p.as_comp_plan())
+                } else {
+                    None
+                };
+                match plan {
+                    Some(p) => x.prepare(&p),
+                    None => {
+                        let fallback = rerail_exec::CompPlan { rules: joins, heads: &[], planned: &[], recursive: &[], orders: &empty_orders, lattice: &[], gates: &[], requests: &[] };
+                        x.prepare(&fallback)
+                    }
+                }
+            };
+            let p = match prepared {
                 Ok(p) => p,
                 Err(why) => {
                     crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>().unfit(&why);
@@ -5053,12 +5147,13 @@ impl<'a> Run<'a, '_> {
             whole_lines,
             due_lines,
             profiling,
+            planned: None,
         })))
     }
 
     /// Setfix's open of a stratum whose spec `native_spec` made, and its drive: the rest of T's `native_stratum_`.
     fn setfix_open(&mut self, s: Box<Specd>, native_rels: &BTreeSet<String>) -> Result<Driven> {
-        let Specd { scc, name, spec, joins: _, rels, ri, views, mut sql_probe, orders, mut probes, mut order_rules, nseeds, seeds, ngates, mut explained, counted, timed, keys, started, placed, shape, cpu_at, lab, not_taken, mut unplanned, mut wholes, mut whole_lines, due_lines, profiling } = *s;
+        let Specd { scc, name, spec, joins: _, rels, ri, views, mut sql_probe, orders, mut probes, mut order_rules, nseeds, seeds, ngates, mut explained, counted, timed, keys, started, placed, shape, cpu_at, lab, not_taken, mut unplanned, mut wholes, mut whole_lines, due_lines, profiling, planned } = *s;
         let scc = &scc;
         let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
         let vs = Arc::clone(&self.versions);
@@ -5071,7 +5166,7 @@ impl<'a> Run<'a, '_> {
                 format!("{what} #{no} {}, {} literals", b.rel(b.head()), b.len())
             })
         };
-        self.fx().open(&spec)?;
+        self.fx().open_planned(&spec, planned.as_ref())?;
         whole_lines.due = vec![false; probes.len()];
         if !due_lines.is_empty() {
             let at: Vec<usize> = due_lines.keys().map(|k| nseeds + k).collect();
