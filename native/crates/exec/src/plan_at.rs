@@ -146,6 +146,12 @@ pub trait PlanAt {
     /// its block hash indexes. `None` where the run holds none by that source (a view's rows are its source's); no
     /// parts where it holds it with no rows.
     fn relation(&self, s: &Source) -> Option<Vec<Part<'_>>>;
+    /// Makes input `s` readable (`relation`, `view`) as a spec's compile reads it at its item (`Compiling::input`):
+    /// the run binds it where it binds its inputs as they are read, so no item the compile leaves out is bound. Its
+    /// default: held already, or no relation of it.
+    fn bind(&mut self, s: &Source) -> Result<(), String> {
+        if self.view(s).is_some() || self.relation(s).is_some() { Ok(()) } else { Err(format!("no relation of {s:?} in the run")) }
+    }
     /// Input `s`'s view, where it is one (its rows a source's, kept or tested by the view): a class reads none.
     fn view(&self, s: &Source) -> Option<ViewAt>;
     /// How input `s`'s rows lie, as the run records them: each range of rows in the order its writer recorded, in row
@@ -404,6 +410,12 @@ pub fn read_at<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize], then: Opt
     asked(ordered(ReadForm::Order, cols))
 }
 
+/// The kept order a read of relation `s` by key `cols` may lead with (`lead`, over its kept orders and rows): its place
+/// among them, and the column's in `cols`. Where an order answers the whole key, the read takes that one instead.
+pub fn kept_lead<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize]) -> Option<(usize, usize)> {
+    lead(at, s, &at.kept(s), cols, at.lying(s).map_or(0, |l| l.len as usize))
+}
+
 /// For a key of several columns (`cols`) of relation `s` (`n` rows, orders `kept`), a kept order holding every row
 /// grouped by one key column whose probe gives few candidates, to be checked against the other columns (setfix's
 /// `chain_lead`): its values' mean rows (`n / ndv`) and the mean a probe meets where probes fall as the rows do
@@ -490,9 +502,7 @@ impl<P: PlanAt + ?Sized> crate::rule::compile::SpecFacts for Compiling<'_, P> {
     }
     fn input(&mut self, at: usize, src: &crate::spec::ArchivedSource, cols: &[usize]) -> Result<Vec<usize>, String> {
         let src = owned_source(src);
-        if self.at.view(&src).is_none() && self.at.relation(&src).is_none() {
-            return Err(format!("no relation of {src:?} in the run"));
-        }
+        self.at.bind(&src)?;
         if self.srcs.len() <= at {
             self.srcs.resize(at + 1, None);
         }
