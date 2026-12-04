@@ -1,0 +1,1260 @@
+// ukl/delta/fns.h: the functions a rule calls (R13; the *Incremental Primitives* page, §9), a `map` step's: one
+// evaluator of the whole table, its twin `rerail_delta_twins::functions` step for step, for every device. A function's
+// number and its signature are the twin's (`FN_*`, `FN_SIGS`: `<ukl/delta/layout.h>`).
+//
+// A text argument is an atom's bytes, read where the atoms hold them (always UTF-8: the atoms hold `str`s). A text
+// result is made by `Fo`: counted (a `map` step's `count`: its length), written into the room the count gave (its
+// `write`), or compared as it is made with a bound result's text (a test): the same code all three times.
+//
+// The floats are Soufflé's, as keys that order as the floats do (the twin's `float_key`). Their arithmetic is IEEE
+// binary64's, rounded to nearest, ties to even, in integer operations (a device without doubles runs the same code):
+// `fl_add`, `fl_mul`, `fl_div`. A float's text is Rust's `Display` of it (the shortest digits that read back as it,
+// by Rust's `flt2dec::strategy::dragon::format_shortest`, ported); a text's float is Rust's `str::parse::<f64>` (its
+// value correctly rounded, by exact integer arithmetic over its first 800 digits and a sticky digit past them).
+#pragma once
+#include <ukl/delta/op.h>
+#include <ukl/delta/text.h>
+
+// ---- texts ------------------------------------------------------------------------------------------------------------
+
+// A text: bytes `at..at + len` of `b`.
+typedef struct Ft {
+    CBlk b;
+    uint32_t at, len;
+} Ft;
+UKL_INLINE Ft ft_of(CBlk b, uint32_t at, uint32_t len) {
+    Ft x;
+    x.b = b;
+    x.at = at;
+    x.len = len;
+    return x;
+}
+UKL_INLINE uint32_t ft_byte(Ft x, uint32_t k) { return (uint32_t)x.b[x.at + k]; }
+// Bytes `a..b` of `x`, a text of their own.
+UKL_INLINE Ft ft_cut(Ft x, uint32_t a, uint32_t b) { return ft_of(x.b, x.at + a, b - a); }
+
+// The character at byte `*k` of `x` (its UTF-8 read), `*k` moved past it.
+UKL_INLINE uint32_t ft_char(Ft x, UKL_PRIVATE uint32_t* k) {
+    uint32_t b0 = ft_byte(x, *k);
+    if (b0 < 0x80u) { *k += 1u; return b0; }
+    if (b0 < 0xE0u) { uint32_t c = (b0 & 0x1Fu) << 6 | (ft_byte(x, *k + 1u) & 0x3Fu); *k += 2u; return c; }
+    if (b0 < 0xF0u) {
+        uint32_t c = (b0 & 0x0Fu) << 12 | (ft_byte(x, *k + 1u) & 0x3Fu) << 6 | (ft_byte(x, *k + 2u) & 0x3Fu);
+        *k += 3u;
+        return c;
+    }
+    uint32_t c = (b0 & 0x07u) << 18 | (ft_byte(x, *k + 1u) & 0x3Fu) << 12 | (ft_byte(x, *k + 2u) & 0x3Fu) << 6 | (ft_byte(x, *k + 3u) & 0x3Fu);
+    *k += 4u;
+    return c;
+}
+// The character ending at byte `*k` of `x`, `*k` moved to its start.
+UKL_INLINE uint32_t ft_char_back(Ft x, UKL_PRIVATE uint32_t* k) {
+    uint32_t a = *k - 1u;
+    while (a > 0u && (ft_byte(x, a) & 0xC0u) == 0x80u) a--;
+    *k = a;
+    uint32_t at = a;
+    return ft_char(x, &at);
+}
+// Its characters.
+UKL_INLINE uint32_t ft_chars(Ft x) {
+    uint32_t n = 0u;
+    for (uint32_t k = 0u; k < x.len; k++) n += (ft_byte(x, k) & 0xC0u) != 0x80u ? 1u : 0u;
+    return n;
+}
+// The byte character `c` starts at (its length past its last).
+UKL_INLINE uint32_t ft_char_at(Ft x, uint32_t c) {
+    uint32_t k = 0u;
+    for (uint32_t i = 0u; i < c && k < x.len; i++) ft_char(x, &k);
+    return k;
+}
+// Whether `x` holds character `c`.
+UKL_INLINE bool ft_holds(Ft x, uint32_t c) {
+    for (uint32_t k = 0u; k < x.len;)
+        if (ft_char(x, &k) == c) return true;
+    return false;
+}
+// Whether bytes `at..` of `x` start with `y`.
+UKL_INLINE bool ft_has_at(Ft x, uint32_t at, Ft y) {
+    if (at + y.len > x.len) return false;
+    for (uint32_t k = 0u; k < y.len; k++)
+        if (ft_byte(x, at + k) != ft_byte(y, k)) return false;
+    return true;
+}
+// The first byte from `from` where `y` lies in `x` (NONE: nowhere).
+UKL_INLINE uint32_t ft_find(Ft x, Ft y, uint32_t from) {
+    for (uint32_t at = from; at + y.len <= x.len; at++)
+        if (ft_has_at(x, at, y)) return at;
+    return NONE;
+}
+// The first byte `c` (ASCII) is at in `x` (NONE: nowhere), and its last.
+UKL_INLINE uint32_t ft_first(Ft x, uint32_t c) {
+    for (uint32_t k = 0u; k < x.len; k++)
+        if (ft_byte(x, k) == c) return k;
+    return NONE;
+}
+UKL_INLINE uint32_t ft_last(Ft x, uint32_t c) {
+    for (uint32_t k = x.len; k > 0u; k--)
+        if (ft_byte(x, k - 1u) == c) return k - 1u;
+    return NONE;
+}
+// Whether `c` is Unicode's White_Space (Rust's `char::is_whitespace`).
+UKL_INLINE bool fn_space(uint32_t c) {
+    return (c >= 0x09u && c <= 0x0Du) || c == 0x20u || c == 0x85u || c == 0xA0u || c == 0x1680u || (c >= 0x2000u && c <= 0x200Au) || c == 0x2028u ||
+           c == 0x2029u || c == 0x202Fu || c == 0x205Fu || c == 0x3000u;
+}
+// `x` without its White_Space at either end (Rust's `str::trim`; `start` only: `trim_start`).
+UKL_INLINE Ft ft_trim(Ft x, bool start_only) {
+    uint32_t a = 0u, b = x.len;
+    while (a < b) {
+        uint32_t k = a;
+        if (!fn_space(ft_char(x, &k))) break;
+        a = k;
+    }
+    while (!start_only && b > a) {
+        uint32_t k = b;
+        if (!fn_space(ft_char_back(x, &k))) break;
+        b = k;
+    }
+    return ft_cut(x, a, b);
+}
+
+// ---- a text result ----------------------------------------------------------------------------------------------------
+
+#define FO_COUNT 0u
+#define FO_WRITE 1u
+#define FO_COMPARE 2u
+// A text made: counted; written at byte `base` of `buf` (its room `cap` bytes, the count's); or compared with bytes
+// `base..base + cap` of `want`. `n`: its length so far.
+typedef struct Fo {
+    Blk buf;
+    CBlk want;
+    uint32_t base, cap, mode, n;
+    bool differs;
+} Fo;
+UKL_INLINE Fo fo_make(uint32_t mode, Blk buf, CBlk want, uint32_t base, uint32_t cap) {
+    Fo o;
+    o.buf = buf;
+    o.want = want;
+    o.base = base;
+    o.cap = cap;
+    o.mode = mode;
+    o.n = 0u;
+    o.differs = false;
+    return o;
+}
+// Byte `c` at place `at` of the text (written, or compared where it would be).
+UKL_INLINE void fo_put_at(UKL_PRIVATE Fo* o, uint32_t at, uint32_t c) {
+    if (o->mode == FO_WRITE) {
+        if (at < o->cap) o->buf[o->base + at] = (uint8_t)c;
+    } else if (o->mode == FO_COMPARE) {
+        if (at >= o->cap || (uint32_t)o->want[o->base + at] != (c & 0xFFu)) o->differs = true;
+    }
+}
+UKL_INLINE void fo_byte(UKL_PRIVATE Fo* o, uint32_t c) {
+    fo_put_at(o, o->n, c);
+    o->n++;
+}
+UKL_INLINE void fo_text(UKL_PRIVATE Fo* o, Ft x) {
+    for (uint32_t k = 0u; k < x.len; k++) fo_byte(o, ft_byte(x, k));
+}
+UKL_INLINE void fo_char(UKL_PRIVATE Fo* o, uint32_t c) {
+    uint32_t u = 0u, n = text_utf8(c, &u);
+    for (uint32_t k = 0u; k < n; k++) fo_byte(o, u >> (8u * k) & 0xFFu);
+}
+// Whether the text made is the one compared with: every byte, and its length.
+UKL_INLINE bool fo_matches(Fo o) { return !o.differs && o.n == o.cap; }
+
+// `v` in decimal, `width` wide at least, zeros after its sign (Rust's `{:0width$}`).
+UKL_INLINE void fo_dec(UKL_PRIVATE Fo* o, int64_t v, uint32_t width) {
+    uint64_t m = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v, p = 1u;
+    uint32_t nd = 1u, sign = v < 0 ? 1u : 0u;
+    for (uint64_t t = m; t >= 10u; t /= 10u) {
+        nd++;
+        p *= 10u;
+    }
+    if (sign != 0u) fo_byte(o, '-');
+    for (uint32_t k = sign + nd; k < width; k++) fo_byte(o, '0');
+    for (; p > 0u; p /= 10u) fo_byte(o, (uint32_t)('0' + m / p % 10u));
+}
+// A nibble's lower-case hex digit.
+UKL_INLINE uint32_t fn_hex(uint32_t v) { return v < 10u ? '0' + v : 'a' + v - 10u; }
+
+// ---- the table's signatures ----------------------------------------------------------------------------------------
+
+// Each function's: its arguments' count (bits 0-1), each argument a text (bit 4 + its place), its result a text (8).
+UKL_TABLE uint32_t FN_SIG[FN_COUNT] = FN_SIGS;
+UKL_INLINE uint32_t fn_args(uint32_t f) { return FN_SIG[f] & 3u; }
+UKL_INLINE bool fn_arg_text(uint32_t f, uint32_t i) { return (FN_SIG[f] >> (4u + i) & 1u) != 0u; }
+UKL_INLINE bool fn_ret_text(uint32_t f) { return (FN_SIG[f] >> 8u & 1u) != 0u; }
+
+// An argument: a number, or a text.
+typedef struct Fa {
+    int64_t n;
+    Ft t;
+} Fa;
+
+// A call's answer: no value, a number (`*num`), or a text (its `Fo`'s).
+#define FN_NONE 0u
+#define FN_NUM 1u
+#define FN_TEXT 2u
+
+// ---- integers ----------------------------------------------------------------------------------------------------------
+
+#define FN_I64_MIN ((int64_t)0x8000000000000000ull)
+#define FN_I64_MAX ((int64_t)0x7FFFFFFFFFFFFFFFull)
+
+// `a + b`, `a - b`, `a * b` where they fit (Rust's `checked_*`); `sat`: saturated where they do not.
+UKL_INLINE bool fn_add(int64_t a, int64_t b, UKL_PRIVATE int64_t* r) {
+    *r = (int64_t)((uint64_t)a + (uint64_t)b);
+    return ((a ^ *r) & (b ^ *r)) >= 0;
+}
+UKL_INLINE bool fn_sub(int64_t a, int64_t b, UKL_PRIVATE int64_t* r) {
+    *r = (int64_t)((uint64_t)a - (uint64_t)b);
+    return ((a ^ b) & (a ^ *r)) >= 0;
+}
+UKL_INLINE int64_t fn_sat_add(int64_t a, int64_t b) {
+    int64_t r = 0;
+    if (fn_add(a, b, &r)) return r;
+    return a < 0 ? FN_I64_MIN : FN_I64_MAX;
+}
+// `a * b`'s 128 bits: its high word, its low in `*lo`.
+UKL_INLINE uint64_t fn_mul128(uint64_t a, uint64_t b, UKL_PRIVATE uint64_t* lo) {
+    uint64_t a0 = a & 0xFFFFFFFFu, a1 = a >> 32, b0 = b & 0xFFFFFFFFu, b1 = b >> 32;
+    uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
+    *lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
+    return p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+UKL_INLINE bool fn_mul(int64_t a, int64_t b, UKL_PRIVATE int64_t* r) {
+    uint64_t ua = a < 0 ? (uint64_t)0 - (uint64_t)a : (uint64_t)a, ub = b < 0 ? (uint64_t)0 - (uint64_t)b : (uint64_t)b, lo = 0u;
+    uint64_t hi = fn_mul128(ua, ub, &lo);
+    bool neg = (a < 0) != (b < 0) && lo != 0u;
+    if (hi != 0u || lo > (neg ? 0x8000000000000000ull : 0x7FFFFFFFFFFFFFFFull)) return false;
+    *r = neg ? (int64_t)((uint64_t)0 - lo) : (int64_t)lo;
+    return true;
+}
+
+// `flat_bin(op, x, y)`: a flat lattice's `+`, `-` or `*` (sides below 2^40 for `*`), `top` (2^62) else.
+UKL_INLINE int64_t fn_flat_bin(Ft op, int64_t x, int64_t y) {
+    int64_t top = (int64_t)1 << 62, r = 0;
+    if (x == top || y == top || op.len != 1u) return top;
+    uint32_t c = ft_byte(op, 0u);
+    uint64_t ax = x < 0 ? (uint64_t)0 - (uint64_t)x : (uint64_t)x, ay = y < 0 ? (uint64_t)0 - (uint64_t)y : (uint64_t)y;
+    bool ok = c == '+' ? fn_add(x, y, &r) : c == '-' ? fn_sub(x, y, &r) : c == '*' && ax < (1ull << 40) && ay < (1ull << 40) ? fn_mul(x, y, &r) : false;
+    return ok ? r : top;
+}
+
+// The digit `c` is in `base` (2, 10 or 16), or `base` where it is none.
+UKL_INLINE uint32_t fn_digit(uint32_t c, uint32_t base) {
+    uint32_t d = c - '0' < 10u ? c - '0' : (c | 0x20u) - 'a' < 6u ? (c | 0x20u) - 'a' + 10u : 99u;
+    return d < base ? d : base;
+}
+// C's `strtoll` over bytes `k..` of `s` as C++'s `stoll` uses it (the twin's `strtoll`): false where it has no value.
+UKL_INLINE bool fn_strtoll(Ft s, uint32_t k, uint32_t base, bool signed_, UKL_PRIVATE int64_t* out) {
+    bool neg = signed_;
+    if (!signed_) {
+        while (k < s.len && (ft_byte(s, k) == ' ' || (ft_byte(s, k) >= 0x09u && ft_byte(s, k) <= 0x0Du))) k++;
+        if (k < s.len && ft_byte(s, k) == '-') { neg = true; k++; }
+        else if (k < s.len && ft_byte(s, k) == '+') k++;
+    }
+    if (base == 16u && k + 2u < s.len && ft_byte(s, k) == '0' && (ft_byte(s, k + 1u) | 0x20u) == 'x' && fn_digit(ft_byte(s, k + 2u), 16u) < 16u) k += 2u;
+    uint64_t m = 0u;
+    bool over = false;
+    uint32_t start = k;
+    for (; k < s.len && fn_digit(ft_byte(s, k), base) < base; k++) {
+        uint64_t d = fn_digit(ft_byte(s, k), base);
+        if (m > (0xFFFFFFFFFFFFFFFFull - d) / base) over = true;
+        else m = m * base + d;
+    }
+    if (k == start || over || m > (neg ? 0x8000000000000000ull : 0x7FFFFFFFFFFFFFFFull)) return false;
+    *out = neg ? (int64_t)((uint64_t)0 - m) : (int64_t)m;
+    return true;
+}
+// Soufflé's `to_number`: `0x…` and `0b…` (either after a `-`), else decimal.
+UKL_INLINE bool fn_to_number(Ft s, UKL_PRIVATE int64_t* out) {
+    bool b0 = s.len >= 1u && ft_byte(s, 0u) == '0', m0 = s.len >= 2u && ft_byte(s, 0u) == '-' && ft_byte(s, 1u) == '0';
+    if (m0 && s.len >= 3u && ft_byte(s, 2u) == 'b') return fn_strtoll(s, 3u, 2u, true, out);
+    if (b0 && s.len >= 2u && ft_byte(s, 1u) == 'b') return fn_strtoll(s, 2u, 2u, false, out);
+    bool hex = (b0 && s.len >= 2u && ft_byte(s, 1u) == 'x') || (m0 && s.len >= 3u && ft_byte(s, 2u) == 'x');
+    return fn_strtoll(s, 0u, hex ? 16u : 10u, false, out);
+}
+// SQLite's `CAST(x AS INTEGER)` of text: its leading integer after White_Space, 0 where it has none (or past 64 bits).
+UKL_INLINE int64_t fn_cast_int(Ft x) {
+    Ft t = ft_trim(x, true);
+    uint32_t k = 0u;
+    bool neg = false;
+    if (k < t.len && ft_byte(t, k) == '-') { neg = true; k++; }
+    else if (k < t.len && ft_byte(t, k) == '+') k++;
+    uint64_t m = 0u;
+    uint32_t start = k;
+    for (; k < t.len && ft_byte(t, k) - '0' < 10u; k++) {
+        uint64_t d = ft_byte(t, k) - '0';
+        if (m > (0x7FFFFFFFFFFFFFFFull - d) / 10u) return 0;
+        m = m * 10u + d;
+    }
+    if (k == start) return 0;
+    return neg ? -(int64_t)m : (int64_t)m;
+}
+
+// ---- texts' functions --------------------------------------------------------------------------------------------------
+
+// SQLite's `s LIKE p`: `%` any run, `_` one character, ASCII letters in either case (the twin's recursion, as a walk
+// that goes back to the last `%`).
+UKL_INLINE uint32_t fn_lower(uint32_t c) { return c - 'A' < 26u ? c + 32u : c; }
+UKL_INLINE bool fn_like(Ft p, Ft s) {
+    uint32_t pi = 0u, si = 0u, star = NONE, from = 0u;
+    while (si < s.len) {
+        if (pi < p.len && ft_byte(p, pi) == '%') {
+            star = pi++;
+            from = si;
+            continue;
+        }
+        if (pi < p.len) {
+            uint32_t pk = pi, sk = si, pc = ft_char(p, &pk), sc = ft_char(s, &sk);
+            if (pc == '_' || fn_lower(pc) == fn_lower(sc)) {
+                pi = pk;
+                si = sk;
+                continue;
+            }
+        }
+        if (star == NONE) return false;
+        pi = star + 1u;
+        ft_char(s, &from);
+        si = from;
+    }
+    while (pi < p.len && ft_byte(p, pi) == '%') pi++;
+    return pi == p.len;
+}
+
+// `@pkg_up(q, k)`: `q` without its last `k` dotted parts; "" past the root.
+UKL_INLINE Ft fn_pkg_up(Ft q, int64_t k) {
+    if (q.len == 0u) return q;
+    uint64_t parts = 1u, drop = k > 0 ? (uint64_t)k : 0u;
+    for (uint32_t i = 0u; i < q.len; i++) parts += ft_byte(q, i) == '.' ? 1u : 0u;
+    if (drop >= parts) return ft_cut(q, 0u, 0u);
+    uint64_t keep = parts - drop, seen = 0u;
+    for (uint32_t i = 0u; i < q.len; i++)
+        if (ft_byte(q, i) == '.' && ++seen == keep) return ft_cut(q, 0u, i);
+    return q;
+}
+
+// `@join(dir, rel)`'s kept parts, from the last (the twin's `join`): `rel`'s with `.` and `..` resolved, then `dir`'s as
+// they stand (none where `rel` is absolute). Counted (`*len`, `*count`), or written back to front from `end`.
+UKL_INLINE void fn_join_walk(Ft dir, Ft rel, UKL_PRIVATE Fo* o, uint32_t end, bool write, UKL_PRIVATE uint32_t* len, UKL_PRIVATE uint32_t* count) {
+    uint32_t skip = 0u, i = 0u;
+    bool absolute = rel.len > 0u && ft_byte(rel, 0u) == '/';
+    for (uint32_t side = 0u; side < 2u; side++) {
+        if (side == 1u && absolute) break;
+        Ft x = side == 0u ? rel : dir;
+        bool resolved = side == 0u, more = true;
+        uint32_t pos = x.len;
+        while (more) {
+            uint32_t a = pos;
+            while (a > 0u && ft_byte(x, a - 1u) != '/') a--;
+            uint32_t b = pos, l = b - a;
+            more = a > 0u;
+            pos = a > 0u ? a - 1u : 0u;
+            bool dot = l == 1u && ft_byte(x, a) == '.', dots = l == 2u && ft_byte(x, a) == '.' && ft_byte(x, a + 1u) == '.';
+            if (l == 0u || (resolved && dot)) continue;
+            if (resolved && dots) {
+                skip++;
+                continue;
+            }
+            if (skip > 0u) {
+                skip--;
+                continue;
+            }
+            if (write) {
+                if (i > 0u) fo_put_at(o, --end, '/');
+                end -= l;
+                for (uint32_t k = 0u; k < l; k++) fo_put_at(o, end + k, ft_byte(x, a + k));
+            }
+            *len += l;
+            *count += 1u;
+            i++;
+        }
+    }
+}
+UKL_INLINE void fn_join(Ft dir, Ft rel, UKL_PRIVATE Fo* o) {
+    uint32_t len = 0u, count = 0u, len2 = 0u, count2 = 0u;
+    fn_join_walk(dir, rel, o, 0u, false, &len, &count);
+    uint32_t total = len + (count > 0u ? count : 1u) - 1u, start = o->n;
+    fn_join_walk(dir, rel, o, start + total, true, &len2, &count2);
+    o->n = start + total;
+}
+
+// `@glob_sub(pat, to, s)`: `s` matched against `pat` (one `*`, or none), what the `*` matched put in `to`'s first `*`;
+// "" where it does not match.
+UKL_INLINE void fn_glob_sub(Ft pat, Ft to, Ft s, UKL_PRIVATE Fo* o) {
+    uint32_t star = ft_first(pat, '*');
+    if (star == NONE) {
+        if (s.len == pat.len && ft_has_at(s, 0u, pat)) fo_text(o, to);
+        return;
+    }
+    Ft before = ft_cut(pat, 0u, star), after = ft_cut(pat, star + 1u, pat.len);
+    if (s.len < before.len + after.len || !ft_has_at(s, 0u, before) || !ft_has_at(s, s.len - after.len, after)) return;
+    Ft mid = ft_cut(s, before.len, s.len - after.len);
+    uint32_t ts = ft_first(to, '*');
+    if (ts == NONE) {
+        fo_text(o, to);
+        return;
+    }
+    fo_text(o, ft_cut(to, 0u, ts));
+    fo_text(o, mid);
+    fo_text(o, ft_cut(to, ts + 1u, to.len));
+}
+
+// Characters `a..b` of `s` (`b` past its last: its end).
+UKL_INLINE Ft fn_chars_range(Ft s, uint32_t a, uint32_t b) { return ft_cut(s, ft_char_at(s, a), ft_char_at(s, b)); }
+
+// `@slice(s, start, end)`: characters `start .. end`, a negative place counted from the end.
+UKL_INLINE Ft fn_slice(Ft s, int64_t start, int64_t end) {
+    int64_t n = (int64_t)ft_chars(s);
+    int64_t a = start < 0 ? n + start : start, b = end < 0 ? n + end : end;
+    a = a < 0 ? 0 : a > n ? n : a;
+    b = b < 0 ? 0 : b > n ? n : b;
+    if (a >= b) return ft_cut(s, 0u, 0u);
+    return fn_chars_range(s, (uint32_t)a, (uint32_t)b);
+}
+
+// SQLite's `substrFunc` range of `len` items (the twin's `substr_range`): `y` from 1 or from the end, `z` (`has_z`)
+// its length, a negative `z` the items before `y`.
+UKL_INLINE void fn_substr_range(uint32_t len_, int64_t y, bool has_z, int64_t z, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to) {
+    int64_t len = (int64_t)len_, p1 = y, p2 = has_z ? z : FN_I64_MAX / 2;
+    bool negative = p2 < 0;
+    if (negative) p2 = p2 == FN_I64_MIN ? FN_I64_MAX : -p2;
+    if (p1 < 0) {
+        p1 += len;
+        if (p1 < 0) {
+            p2 = fn_sat_add(p2, p1);
+            if (p2 < 0) p2 = 0;
+            p1 = 0;
+        }
+    } else if (p1 > 0) {
+        p1 -= 1;
+    } else if (p2 > 0) {
+        p2 -= 1;
+    }
+    if (negative) {
+        p1 -= p2;
+        if (p1 < 0) {
+            p2 += p1;
+            p1 = 0;
+        }
+    }
+    int64_t e = fn_sat_add(p1, p2);
+    int64_t s = p1 < 0 ? 0 : p1 > len ? len : p1;
+    e = e < 0 ? 0 : e > len ? len : e;
+    *from = (uint32_t)s;
+    *to = (uint32_t)(e > s ? e : s);
+}
+
+// SQLite's `substr` over bytes `a..b` of `s`, read back as text: each byte cut from its character's start a U+FFFD,
+// and a character cut at the end one (Rust's `utf8_chunks`).
+UKL_INLINE void fn_bytes_text(Ft s, uint32_t a, uint32_t b, UKL_PRIVATE Fo* o) {
+    uint32_t k = a;
+    while (k < b) {
+        uint32_t c = ft_byte(s, k), l = c < 0x80u ? 1u : c < 0xC0u ? 0u : c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u;
+        if (l == 0u) {
+            fo_char(o, 0xFFFDu);
+            k++;
+        } else if (k + l > b) {
+            fo_char(o, 0xFFFDu);
+            break;
+        } else {
+            for (uint32_t j = 0u; j < l; j++) fo_byte(o, ft_byte(s, k + j));
+            k += l;
+        }
+    }
+}
+
+// `s` without the characters of `set` (`space`: a space alone) at its start (`start`) and its end (`end`).
+UKL_INLINE Ft fn_trim_set(Ft s, bool space, Ft set, bool start, bool end) {
+    uint32_t a = 0u, b = s.len;
+    while (start && a < b) {
+        uint32_t k = a, c = ft_char(s, &k);
+        if (space ? c != ' ' : !ft_holds(set, c)) break;
+        a = k;
+    }
+    while (end && b > a) {
+        uint32_t k = b, c = ft_char_back(s, &k);
+        if (space ? c != ' ' : !ft_holds(set, c)) break;
+        b = k;
+    }
+    return ft_cut(s, a, b);
+}
+
+// `s` as a JSON string literal, quotes included: `"`, `\` and controls escaped, non-ASCII kept.
+UKL_INLINE void fn_json_str(Ft s, UKL_PRIVATE Fo* o) {
+    fo_byte(o, '"');
+    for (uint32_t k = 0u; k < s.len;) {
+        uint32_t c = ft_char(s, &k);
+        uint32_t e = c == '"' ? '"' : c == '\\' ? '\\' : c == '\n' ? 'n' : c == '\r' ? 'r' : c == '\t' ? 't' : c == 8u ? 'b' : c == 12u ? 'f' : 0u;
+        if (e != 0u) {
+            fo_byte(o, '\\');
+            fo_byte(o, e);
+        } else if (c < 0x20u) {
+            fo_byte(o, '\\');
+            fo_byte(o, 'u');
+            for (uint32_t d = 0u; d < 4u; d++) fo_byte(o, fn_hex(c >> (12u - 4u * d) & 15u));
+        } else {
+            fo_char(o, c);
+        }
+    }
+    fo_byte(o, '"');
+}
+
+// A POSIX shell word's value (the twin's `shell_unquote`, a byte at a time: its delimiters are ASCII, and a character's
+// other bytes are carried as they stand).
+UKL_INLINE void fn_shell_unquote(Ft w, UKL_PRIVATE Fo* o) {
+    uint32_t k = 0u;
+    while (k < w.len) {
+        uint32_t c = ft_byte(w, k++);
+        if (c == '\'') {
+            while (k < w.len) {
+                uint32_t d = ft_byte(w, k++);
+                if (d == '\'') break;
+                fo_byte(o, d);
+            }
+        } else if (c == '"') {
+            while (k < w.len) {
+                uint32_t d = ft_byte(w, k++);
+                if (d == '"') break;
+                if (d != '\\') {
+                    fo_byte(o, d);
+                    continue;
+                }
+                if (k == w.len) {
+                    fo_byte(o, '\\');
+                    continue;
+                }
+                uint32_t e = ft_byte(w, k++);
+                if (e == '$' || e == '`' || e == '"' || e == '\\') fo_byte(o, e);
+                else if (e != '\n') {
+                    fo_byte(o, '\\');
+                    fo_byte(o, e);
+                }
+            }
+        } else if (c == '\\') {
+            if (k == w.len) fo_byte(o, '\\');
+            else {
+                uint32_t e = ft_byte(w, k++);
+                if (e != '\n') fo_byte(o, e);
+            }
+        } else {
+            fo_byte(o, c);
+        }
+    }
+}
+
+// `s` with each `from` (not empty) replaced by `to`, left to right, none overlapping.
+UKL_INLINE void fn_replace(Ft s, Ft from, Ft to, UKL_PRIVATE Fo* o) {
+    if (from.len == 0u) {
+        fo_text(o, s);
+        return;
+    }
+    uint32_t last = 0u, at;
+    while ((at = ft_find(s, from, last)) != NONE) {
+        fo_text(o, ft_cut(s, last, at));
+        fo_text(o, to);
+        last = at + from.len;
+    }
+    fo_text(o, ft_cut(s, last, s.len));
+}
+
+// ---- SHA-256 -----------------------------------------------------------------------------------------------------------
+
+UKL_TABLE uint32_t FN_SHA_K[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u, 0x243185beu,
+    0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u, 0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau,
+    0x5cb0a9dcu, 0x76f988dau, 0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u, 0x27b70a85u,
+    0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u, 0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+    0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u, 0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu,
+    0x682e6ff3u, 0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+};
+UKL_INLINE uint32_t fn_ror(uint32_t x, uint32_t n) { return x >> n | x << (32u - n); }
+// Byte `at` of `m`'s padded message (FIPS 180-4: `0x80`, zeros, then its length in bits), `blocks` blocks of 64.
+UKL_INLINE uint32_t fn_sha_byte(Ft m, uint32_t at, uint32_t blocks) {
+    if (at < m.len) return ft_byte(m, at);
+    if (at == m.len) return 0x80u;
+    if (at >= blocks * 64u - 8u) return (uint32_t)(((uint64_t)m.len * 8u) >> (8u * (blocks * 64u - 1u - at)) & 0xFFu);
+    return 0u;
+}
+// `m`'s SHA-256, in lower-case hex.
+UKL_RARE void fn_sha256(Ft m, UKL_PRIVATE Fo* o) {
+    uint32_t h[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    uint32_t w[64];
+    uint32_t blocks = (m.len + 9u + 63u) / 64u;
+    for (uint32_t b = 0u; b < blocks; b++) {
+        for (uint32_t i = 0u; i < 64u; i++) {
+            if (i < 16u) {
+                uint32_t at = b * 64u + 4u * i;
+                w[i] = fn_sha_byte(m, at, blocks) << 24 | fn_sha_byte(m, at + 1u, blocks) << 16 | fn_sha_byte(m, at + 2u, blocks) << 8 | fn_sha_byte(m, at + 3u, blocks);
+            } else {
+                uint32_t s0 = fn_ror(w[i - 15u], 7u) ^ fn_ror(w[i - 15u], 18u) ^ (w[i - 15u] >> 3);
+                uint32_t s1 = fn_ror(w[i - 2u], 17u) ^ fn_ror(w[i - 2u], 19u) ^ (w[i - 2u] >> 10);
+                w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;
+            }
+        }
+        uint32_t a = h[0], bb = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (uint32_t i = 0u; i < 64u; i++) {
+            uint32_t s1 = fn_ror(e, 6u) ^ fn_ror(e, 11u) ^ fn_ror(e, 25u);
+            uint32_t ch = (e & f) ^ (~e & g);
+            uint32_t t1 = hh + s1 + ch + FN_SHA_K[i] + w[i];
+            uint32_t s0 = fn_ror(a, 2u) ^ fn_ror(a, 13u) ^ fn_ror(a, 22u);
+            uint32_t maj = (a & bb) ^ (a & c) ^ (bb & c);
+            uint32_t t2 = s0 + maj;
+            hh = g;
+            g = f;
+            f = e;
+            e = d + t1;
+            d = c;
+            c = bb;
+            bb = a;
+            a = t1 + t2;
+        }
+        h[0] += a;
+        h[1] += bb;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+        h[5] += f;
+        h[6] += g;
+        h[7] += hh;
+    }
+    for (uint32_t i = 0u; i < 8u; i++)
+        for (uint32_t k = 0u; k < 8u; k++) fo_byte(o, fn_hex(h[i] >> (28u - 4u * k) & 15u));
+}
+
+// ---- floats ------------------------------------------------------------------------------------------------------------
+
+#define FL_SIGN 0x8000000000000000ull
+#define FL_FRAC 0x000FFFFFFFFFFFFFull
+#define FL_INF 0x7FF0000000000000ull
+
+// A float key's bits (the twin's `float_of`), and a float's key (`float_key`: -0.0 is 0.0's).
+UKL_INLINE uint64_t fl_of(int64_t key) { return (uint64_t)(key < 0 ? key ^ FN_I64_MAX : key); }
+UKL_INLINE int64_t fl_key(uint64_t bits) {
+    if (bits == FL_SIGN) bits = 0u;
+    int64_t b = (int64_t)bits;
+    return b < 0 ? b ^ FN_I64_MAX : b;
+}
+UKL_INLINE bool fl_nan(uint64_t b) { return (b & ~FL_SIGN) > FL_INF; }
+
+// A float taken apart: its class (`FL_ZERO`, `FL_FINITE`, `FL_INFINITE`, `FL_NAN`), its sign, and a finite one's value
+// `m × 2^e`.
+#define FL_ZERO 0u
+#define FL_FINITE 1u
+#define FL_INFINITE 2u
+#define FL_NAN 3u
+typedef struct Fl {
+    uint32_t cls;
+    bool neg;
+    int32_t e;
+    uint64_t m;
+} Fl;
+UKL_INLINE Fl fl_parts(uint64_t b) {
+    Fl x;
+    x.neg = (b & FL_SIGN) != 0u;
+    uint32_t ex = (uint32_t)(b >> 52 & 0x7FFu);
+    uint64_t fr = b & FL_FRAC;
+    x.m = ex == 0u ? fr : fr | (FL_FRAC + 1u);
+    x.e = ex == 0u ? -1074 : (int32_t)ex - 1075;
+    x.cls = ex == 0x7FFu ? (fr != 0u ? FL_NAN : FL_INFINITE) : (ex == 0u && fr == 0u) ? FL_ZERO : FL_FINITE;
+    return x;
+}
+
+// The float nearest `sig × 2^e` (`sig` not 0, its lowest bit a sticky bit below the rounding place), its sign `neg`:
+// rounded to nearest, ties to even, to a subnormal or to infinity where it must.
+UKL_INLINE uint64_t fl_round(bool neg, uint64_t sig, int32_t e) {
+    uint32_t z = ukl_clz64(sig);
+    sig <<= z;
+    e -= (int32_t)z;
+    int32_t e2 = e + 63 - 52;
+    if (e2 < -1074) e2 = -1074;
+    uint32_t sh = (uint32_t)(e2 - e);
+    uint64_t m;
+    if (sh >= 64u) {
+        m = sh == 64u && sig > 0x8000000000000000ull ? 1u : 0u;
+    } else {
+        m = sig >> sh;
+        uint64_t rem = sig & ((1ull << sh) - 1u), halfway = 1ull << (sh - 1u);
+        if (rem > halfway || (rem == halfway && (m & 1u) != 0u)) m++;
+    }
+    if (m == (1ull << 53)) {
+        m = 1ull << 52;
+        e2++;
+    }
+    uint64_t bits;
+    if (m >= (1ull << 52)) {
+        int32_t biased = e2 + 1075;
+        bits = biased >= 2047 ? FL_INF : (uint64_t)biased << 52 | (m & FL_FRAC);
+    } else {
+        bits = m;
+    }
+    return neg ? bits | FL_SIGN : bits;
+}
+
+// `m`'s highest bit moved to bit `top`, `*e` the less.
+UKL_INLINE uint64_t fl_norm(uint64_t m, uint32_t top, UKL_PRIVATE int32_t* e) {
+    uint32_t z = ukl_clz64(m) - (63u - top);
+    *e -= (int32_t)z;
+    return m << z;
+}
+
+// `a + b`, `a × b`, `a / b` (IEEE binary64): false where the answer is NaN.
+UKL_INLINE bool fl_add(uint64_t ab, uint64_t bb, UKL_PRIVATE uint64_t* out) {
+    Fl a = fl_parts(ab), b = fl_parts(bb);
+    if (a.cls == FL_NAN || b.cls == FL_NAN) return false;
+    if (a.cls == FL_INFINITE) {
+        if (b.cls == FL_INFINITE && a.neg != b.neg) return false;
+        *out = ab;
+        return true;
+    }
+    if (b.cls == FL_INFINITE) { *out = bb; return true; }
+    if (a.cls == FL_ZERO && b.cls == FL_ZERO) { *out = a.neg && b.neg ? FL_SIGN : 0u; return true; }
+    if (a.cls == FL_ZERO) { *out = bb; return true; }
+    if (b.cls == FL_ZERO) { *out = ab; return true; }
+    a.m = fl_norm(a.m, 61u, &a.e);
+    b.m = fl_norm(b.m, 61u, &b.e);
+    if (a.e < b.e || (a.e == b.e && a.m < b.m)) {
+        Fl t = a;
+        a = b;
+        b = t;
+    }
+    uint32_t d = (uint32_t)(a.e - b.e);
+    uint64_t mb = d >= 63u ? 1u : (b.m >> d) | ((b.m & ((1ull << d) - 1u)) != 0u ? 1u : 0u);
+    if (a.neg == b.neg) { *out = fl_round(a.neg, a.m + mb, a.e); return true; }
+    uint64_t s = a.m - mb;
+    *out = s == 0u ? 0u : fl_round(a.neg, s, a.e);
+    return true;
+}
+UKL_INLINE bool fl_mul(uint64_t ab, uint64_t bb, UKL_PRIVATE uint64_t* out) {
+    Fl a = fl_parts(ab), b = fl_parts(bb);
+    bool neg = a.neg != b.neg;
+    if (a.cls == FL_NAN || b.cls == FL_NAN) return false;
+    if (a.cls == FL_INFINITE || b.cls == FL_INFINITE) {
+        if (a.cls == FL_ZERO || b.cls == FL_ZERO) return false;
+        *out = neg ? FL_INF | FL_SIGN : FL_INF;
+        return true;
+    }
+    if (a.cls == FL_ZERO || b.cls == FL_ZERO) { *out = neg ? FL_SIGN : 0u; return true; }
+    uint64_t lo = 0u, hi = fn_mul128(a.m, b.m, &lo), sig = lo;
+    int32_t e = a.e + b.e;
+    if (hi != 0u) {
+        uint32_t z = ukl_clz64(hi);
+        sig = hi << z | lo >> (64u - z) | ((lo << z) != 0u ? 1u : 0u);
+        e += (int32_t)(64u - z);
+    }
+    *out = fl_round(neg, sig, e);
+    return true;
+}
+UKL_INLINE bool fl_div(uint64_t ab, uint64_t bb, UKL_PRIVATE uint64_t* out) {
+    Fl a = fl_parts(ab), b = fl_parts(bb);
+    bool neg = a.neg != b.neg;
+    if (a.cls == FL_NAN || b.cls == FL_NAN) return false;
+    if (a.cls == FL_INFINITE) {
+        if (b.cls == FL_INFINITE) return false;
+        *out = neg ? FL_INF | FL_SIGN : FL_INF;
+        return true;
+    }
+    if (b.cls == FL_INFINITE) { *out = neg ? FL_SIGN : 0u; return true; }
+    if (b.cls == FL_ZERO) {
+        if (a.cls == FL_ZERO) return false;
+        *out = neg ? FL_INF | FL_SIGN : FL_INF;
+        return true;
+    }
+    if (a.cls == FL_ZERO) { *out = neg ? FL_SIGN : 0u; return true; }
+    uint64_t r = fl_norm(a.m, 52u, &a.e), mb = fl_norm(b.m, 52u, &b.e), q = 0u;
+    for (uint32_t i = 0u; i < 62u; i++) {
+        q <<= 1;
+        if (r >= mb) {
+            r -= mb;
+            q |= 1u;
+        }
+        r <<= 1;
+    }
+    *out = fl_round(neg, q | (r != 0u ? 1u : 0u), a.e - b.e - 61);
+    return true;
+}
+
+// ---- big integers (a float's text, read and made) ----------------------------------------------------------------------
+
+// A natural number of `n` words, the lowest first, its highest not 0. Room for 4,096 bits: a text's 801 digits over
+// 10^1131 at the most (`fl_parse`), and `format_shortest`'s values (Rust's `Big32x40`'s 1,280 bits).
+#define BIG_WORDS 128u
+typedef struct Big {
+    uint32_t d[BIG_WORDS];
+    uint32_t n;
+} Big;
+UKL_INLINE void big_set(UKL_PRIVATE Big* a, uint64_t v) {
+    a->d[0] = (uint32_t)v;
+    a->d[1] = (uint32_t)(v >> 32);
+    a->n = v == 0u ? 0u : (v >> 32) != 0u ? 2u : 1u;
+}
+UKL_INLINE void big_trim(UKL_PRIVATE Big* a) {
+    while (a->n > 0u && a->d[a->n - 1u] == 0u) a->n--;
+}
+UKL_INLINE uint32_t big_bits(UKL_PRIVATE const Big* a) { return a->n == 0u ? 0u : 32u * a->n - ukl_clz32(a->d[a->n - 1u]); }
+// `a × m + c`.
+UKL_INLINE void big_mul_add(UKL_PRIVATE Big* a, uint32_t m, uint32_t c) {
+    uint64_t carry = c;
+    for (uint32_t i = 0u; i < a->n; i++) {
+        carry += (uint64_t)a->d[i] * m;
+        a->d[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    if (carry != 0u) a->d[a->n++] = (uint32_t)carry;
+}
+// `a × 2^bits`.
+UKL_INLINE void big_shl(UKL_PRIVATE Big* a, uint32_t bits) {
+    uint32_t n = a->n, w = bits >> 5, b = bits & 31u;
+    if (n == 0u) return;
+    if (b == 0u) {
+        for (uint32_t i = n; i > 0u; i--) a->d[i - 1u + w] = a->d[i - 1u];
+    } else {
+        a->d[n + w] = a->d[n - 1u] >> (32u - b);
+        for (uint32_t i = n - 1u; i > 0u; i--) a->d[i + w] = a->d[i] << b | a->d[i - 1u] >> (32u - b);
+        a->d[w] = a->d[0] << b;
+    }
+    for (uint32_t i = 0u; i < w; i++) a->d[i] = 0u;
+    a->n = n + w + (b != 0u ? 1u : 0u);
+    big_trim(a);
+}
+// `a / 2`, rounded down.
+UKL_INLINE void big_shr1(UKL_PRIVATE Big* a) {
+    for (uint32_t i = 0u; i < a->n; i++) a->d[i] = a->d[i] >> 1 | (i + 1u < a->n ? a->d[i + 1u] << 31 : 0u);
+    big_trim(a);
+}
+// `a × 10^k`: by 5^k, then 2^k.
+UKL_INLINE void big_mul_pow10(UKL_PRIVATE Big* a, uint32_t k) {
+    uint32_t r = k;
+    for (; r >= 13u; r -= 13u) big_mul_add(a, 1220703125u, 0u);
+    uint32_t p = 1u;
+    for (uint32_t i = 0u; i < r; i++) p *= 5u;
+    big_mul_add(a, p, 0u);
+    big_shl(a, k);
+}
+// -1, 0 or 1 as `a` is less than, equal to or more than `b`.
+UKL_INLINE int32_t big_cmp(UKL_PRIVATE const Big* a, UKL_PRIVATE const Big* b) {
+    if (a->n != b->n) return a->n < b->n ? -1 : 1;
+    for (uint32_t i = a->n; i > 0u; i--)
+        if (a->d[i - 1u] != b->d[i - 1u]) return a->d[i - 1u] < b->d[i - 1u] ? -1 : 1;
+    return 0;
+}
+// `a + b`, and `a - b` (`a` not less).
+UKL_INLINE void big_add(UKL_PRIVATE Big* a, UKL_PRIVATE const Big* b) {
+    uint64_t carry = 0u;
+    uint32_t n = a->n > b->n ? a->n : b->n;
+    for (uint32_t i = 0u; i < n; i++) {
+        carry += (uint64_t)(i < a->n ? a->d[i] : 0u) + (uint64_t)(i < b->n ? b->d[i] : 0u);
+        a->d[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    a->n = n;
+    if (carry != 0u) a->d[a->n++] = (uint32_t)carry;
+}
+UKL_INLINE void big_sub(UKL_PRIVATE Big* a, UKL_PRIVATE const Big* b) {
+    int64_t borrow = 0;
+    for (uint32_t i = 0u; i < a->n; i++) {
+        int64_t v = (int64_t)a->d[i] - (int64_t)(i < b->n ? b->d[i] : 0u) - borrow;
+        borrow = v < 0 ? 1 : 0;
+        a->d[i] = (uint32_t)(v + (borrow << 32));
+    }
+    big_trim(a);
+}
+
+// ---- a float's text (Rust's `Display` of an `f64`) ---------------------------------------------------------------------
+
+// `format_shortest` (Rust's `flt2dec::strategy::dragon`) of the finite, non-zero float `b` (its sign aside): the
+// shortest digits `buf[0..*len]` that read back as it, the value `0.d₁d₂… × 10^k` (`*k`).
+UKL_RARE void fl_shortest(uint64_t b, UKL_PRIVATE uint32_t* buf, UKL_PRIVATE uint32_t* len, UKL_PRIVATE int32_t* kk) {
+    // `decode`: its mantissa and exponent (`integer_decode`'s), its neighbours' distances, whether they round to it.
+    uint32_t ex = (uint32_t)(b >> 52 & 0x7FFu);
+    uint64_t fr = b & FL_FRAC, im = ex == 0u ? fr << 1 : fr | (FL_FRAC + 1u);
+    int32_t ie = (int32_t)ex - 1075;
+    bool inclusive = (im & 1u) == 0u;
+    uint64_t dm, dminus = 1u, dplus = 1u;
+    int32_t de;
+    if (ex == 0u) {
+        dm = im;
+        de = ie;
+    } else if (im == FL_FRAC + 1u) {
+        dm = im << 2;
+        dplus = 2u;
+        de = ie - 2;
+    } else {
+        dm = im << 1;
+        de = ie - 1;
+    }
+    Big mant, minus, plus, scale, t;
+    big_set(&mant, dm);
+    big_set(&minus, dminus);
+    big_set(&plus, dplus);
+    big_set(&scale, 1u);
+    if (de < 0) big_shl(&scale, (uint32_t)-de);
+    else {
+        big_shl(&mant, (uint32_t)de);
+        big_shl(&minus, (uint32_t)de);
+        big_shl(&plus, (uint32_t)de);
+    }
+    // `estimate_scaling_factor`: ⌊(nbits + exp) × log₁₀ 2⌋ (2^32 × log₁₀ 2 = 1292913986.…).
+    int64_t nbits = 64 - (int64_t)ukl_clz64(dm + dplus - 1u), v = (nbits + de) * 1292913986;
+    int32_t k = (int32_t)(v >= 0 ? v >> 32 : -((-v + 0xFFFFFFFFll) >> 32));
+    if (k >= 0) big_mul_pow10(&scale, (uint32_t)k);
+    else {
+        big_mul_pow10(&mant, (uint32_t)-k);
+        big_mul_pow10(&minus, (uint32_t)-k);
+        big_mul_pow10(&plus, (uint32_t)-k);
+    }
+    // The estimate's fixup: `scale < mant + plus` (inclusive: `<=`) means it was one too low.
+    t = mant;
+    big_add(&t, &plus);
+    int32_t c = big_cmp(&scale, &t);
+    if (inclusive ? c <= 0 : c < 0) k++;
+    else {
+        big_mul_add(&mant, 10u, 0u);
+        big_mul_add(&minus, 10u, 0u);
+        big_mul_add(&plus, 10u, 0u);
+    }
+    uint32_t i = 0u;
+    bool down = false, up = false;
+    for (;;) {
+        uint32_t d = 0u;
+        while (big_cmp(&mant, &scale) >= 0) {
+            big_sub(&mant, &scale);
+            d++;
+        }
+        buf[i++] = '0' + d;
+        int32_t cd = big_cmp(&mant, &minus);
+        down = inclusive ? cd <= 0 : cd < 0;
+        t = mant;
+        big_add(&t, &plus);
+        int32_t cu = big_cmp(&scale, &t);
+        up = inclusive ? cu <= 0 : cu < 0;
+        if (down || up) break;
+        big_mul_add(&mant, 10u, 0u);
+        big_mul_add(&minus, 10u, 0u);
+        big_mul_add(&plus, 10u, 0u);
+    }
+    // Stopped between two digits: rounded up where it is nearer the higher (a tie: up).
+    t = mant;
+    big_shl(&t, 1u);
+    if (up && (!down || big_cmp(&t, &scale) >= 0)) {
+        // `round_up`: the last digit not a 9 up one, the 9s after it zeros; all 9s: a 1, zeros, and one more digit.
+        uint32_t j = i;
+        while (j > 0u && buf[j - 1u] == '9') j--;
+        if (j > 0u) {
+            buf[j - 1u]++;
+            for (uint32_t z = j; z < i; z++) buf[z] = '0';
+        } else {
+            buf[0] = '1';
+            for (uint32_t z = 1u; z < i; z++) buf[z] = '0';
+            buf[i++] = '0';
+            k++;
+        }
+    }
+    *len = i;
+    *kk = k;
+}
+
+// Rust's `Display` of the float of bits `b`: `NaN`, `inf`, its sign, then its shortest digits as a decimal without an
+// exponent (`digits_to_dec_str` with no fraction digits asked).
+UKL_RARE void fl_display(uint64_t b, UKL_PRIVATE Fo* o) {
+    if (fl_nan(b)) {
+        fo_byte(o, 'N');
+        fo_byte(o, 'a');
+        fo_byte(o, 'N');
+        return;
+    }
+    if ((b & FL_SIGN) != 0u) fo_byte(o, '-');
+    b &= ~FL_SIGN;
+    if (b == FL_INF) {
+        fo_byte(o, 'i');
+        fo_byte(o, 'n');
+        fo_byte(o, 'f');
+        return;
+    }
+    if (b == 0u) {
+        fo_byte(o, '0');
+        return;
+    }
+    uint32_t buf[20], len = 0u;
+    int32_t k = 0;
+    fl_shortest(b, buf, &len, &k);
+    if (k <= 0) {
+        fo_byte(o, '0');
+        fo_byte(o, '.');
+        for (int32_t z = 0; z < -k; z++) fo_byte(o, '0');
+        for (uint32_t i = 0u; i < len; i++) fo_byte(o, buf[i]);
+    } else if ((uint32_t)k < len) {
+        for (uint32_t i = 0u; i < (uint32_t)k; i++) fo_byte(o, buf[i]);
+        fo_byte(o, '.');
+        for (uint32_t i = (uint32_t)k; i < len; i++) fo_byte(o, buf[i]);
+    } else {
+        for (uint32_t i = 0u; i < len; i++) fo_byte(o, buf[i]);
+        for (uint32_t z = len; z < (uint32_t)k; z++) fo_byte(o, '0');
+    }
+}
+
+// ---- a text's float (Rust's `str::parse::<f64>`) -----------------------------------------------------------------------
+
+// The digits kept exactly; past them a sticky digit (a midpoint between two floats has 767 significant digits at most,
+// so the rounding is the exact value's).
+#define FL_DIGITS 800u
+// Whether bytes `a..a + 3` (or 8) of `x` spell `inf`, `infinity` or `nan`, in either case.
+UKL_INLINE bool fl_word(Ft x, uint32_t a, uint32_t l, uint32_t w0, uint32_t w1, uint32_t w2) {
+    if (x.len - a != l) return false;
+    uint32_t c[8] = {w0, w1, w2, 'i', 'n', 'i', 't', 'y'};
+    for (uint32_t i = 0u; i < l; i++)
+        if ((ft_byte(x, a + i) | 0x20u) != c[i]) return false;
+    return true;
+}
+// The float `x` spells (Rust's grammar: a sign, then `inf`, `infinity`, `nan`, or digits with a `.` and an exponent):
+// false where it spells none, or NaN.
+UKL_RARE bool fl_parse(Ft x, UKL_PRIVATE uint64_t* out) {
+    uint32_t k = 0u;
+    bool neg = false;
+    if (k < x.len && (ft_byte(x, k) == '+' || ft_byte(x, k) == '-')) neg = ft_byte(x, k++) == '-';
+    uint64_t sign = neg ? FL_SIGN : 0u;
+    if (fl_word(x, k, 3u, 'i', 'n', 'f') || fl_word(x, k, 8u, 'i', 'n', 'f')) {
+        *out = FL_INF | sign;
+        return true;
+    }
+    if (fl_word(x, k, 3u, 'n', 'a', 'n')) return false;
+    // The digits: `D × 10^e10`, `nd` of them kept, the rest a sticky digit.
+    Big n, den, t;
+    big_set(&n, 0u);
+    uint32_t nd = 0u, chunk = 0u, cn = 0u, digits = 0u;
+    int64_t e10 = 0;
+    bool sticky = false, frac = false;
+    for (; k < x.len; k++) {
+        uint32_t c = ft_byte(x, k);
+        if (c == '.' && !frac) {
+            frac = true;
+            continue;
+        }
+        if (c - '0' >= 10u) break;
+        uint32_t d = c - '0';
+        digits++;
+        if (nd == 0u && d == 0u) {
+            if (frac) e10--;
+            continue;
+        }
+        if (nd < FL_DIGITS) {
+            chunk = chunk * 10u + d;
+            if (++cn == 9u) {
+                big_mul_add(&n, 1000000000u, chunk);
+                chunk = 0u;
+                cn = 0u;
+            }
+            nd++;
+            if (frac) e10--;
+        } else {
+            if (!frac) e10++;
+            sticky = sticky || d != 0u;
+        }
+    }
+    if (digits == 0u) return false;
+    if (k < x.len && (ft_byte(x, k) | 0x20u) == 'e') {
+        k++;
+        bool eneg = false;
+        if (k < x.len && (ft_byte(x, k) == '+' || ft_byte(x, k) == '-')) eneg = ft_byte(x, k++) == '-';
+        uint32_t start = k;
+        int64_t ev = 0;
+        for (; k < x.len && ft_byte(x, k) - '0' < 10u; k++)
+            if (ev < 100000000) ev = ev * 10 + (int64_t)(ft_byte(x, k) - '0');
+        if (k == start) return false;
+        e10 += eneg ? -ev : ev;
+    }
+    if (k != x.len) return false;
+    if (cn > 0u) {
+        uint32_t p = 1u;
+        for (uint32_t i = 0u; i < cn; i++) p *= 10u;
+        big_mul_add(&n, p, chunk);
+    }
+    if (nd == 0u) {
+        *out = sign;
+        return true;
+    }
+    if (sticky) {
+        big_mul_add(&n, 10u, 1u);
+        nd++;
+        e10--;
+    }
+    if ((int64_t)nd + e10 > 310) {
+        *out = FL_INF | sign;
+        return true;
+    }
+    if ((int64_t)nd + e10 < -330) {
+        *out = sign;
+        return true;
+    }
+    // `q = ⌊n × 2^s / den⌋` in [2^54, 2^56), by long division; its remainder a sticky bit.
+    big_set(&den, 1u);
+    if (e10 >= 0) big_mul_pow10(&n, (uint32_t)e10);
+    else big_mul_pow10(&den, (uint32_t)-e10);
+    int32_t s = 55 - ((int32_t)big_bits(&n) - (int32_t)big_bits(&den));
+    if (s >= 0) big_shl(&n, (uint32_t)s);
+    else big_shl(&den, (uint32_t)-s);
+    t = den;
+    big_shl(&t, 56u);
+    uint64_t q = 0u;
+    for (int32_t j = 56; j >= 0; j--) {
+        if (big_cmp(&n, &t) >= 0) {
+            big_sub(&n, &t);
+            q |= 1ull << j;
+        }
+        big_shr1(&t);
+    }
+    uint64_t st = n.n != 0u ? 1u : 0u;
+    if (q >= (1ull << 55)) {
+        st |= q & 1u;
+        q >>= 1;
+        s--;
+    }
+    *out = fl_round(neg, q << 1 | st, -s - 1);
+    return true;
+}
+
+// ---- the call --------------------------------------------------------------------------------------------------------
+
+// Function `f` of `a` (its signature's kinds, in order): its answer (`FN_NONE`, `FN_NUM` with `*num`, `FN_TEXT` made
+// into `o`), the twin's `call`.
+UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* o, UKL_PRIVATE int64_t* num) {
+    int64_t n0 = a[0].n, n1 = a[1].n, n2 = a[2].n;
+    Ft t0 = a[0].t, t1 = a[1].t, t2 = a[2].t;
+    uint64_t fb = 0u;
+    uint32_t x = 0u, y = 0u;
+    switch (f) {
+    case FN_ADD: return fn_add(n0, n1, num) ? FN_NUM : FN_NONE;
+    case FN_SUB: return fn_sub(n0, n1, num) ? FN_NUM : FN_NONE;
+    case FN_MUL: return fn_mul(n0, n1, num) ? FN_NUM : FN_NONE;
+    case FN_DIV:
+        if (n1 == 0 || (n0 == FN_I64_MIN && n1 == -1)) return FN_NONE;
+        *num = n0 / n1;
+        return FN_NUM;
+    case FN_MOD:
+        if (n1 == 0 || (n0 == FN_I64_MIN && n1 == -1)) return FN_NONE;
+        *num = n0 % n1;
+        return FN_NUM;
+    case FN_MAX: *num = n0 > n1 ? n0 : n1; return FN_NUM;
+    case FN_MIN: *num = n0 < n1 ? n0 : n1; return FN_NUM;
+    case FN_FLAT_BIN: *num = fn_flat_bin(t0, n1, n2); return FN_NUM;
+    case FN_PLACE: {
+        // `located::place`: -2 - (path × 2^32 + line), -1 (unset) where it has none.
+        int64_t sc = (int64_t)1 << 32, p = 0, r = 0, v = 0;
+        bool ok = n1 >= 0 && n1 < sc && fn_mul(n0, sc, &p) && fn_add(p, n1, &r) && fn_sub(-2, r, &v);
+        *num = ok ? v : -1;
+        return FN_NUM;
+    }
+    case FN_PLACE_PATH:
+    case FN_PLACE_LINE: {
+        int64_t v = 0, sc = (int64_t)1 << 32;
+        if (!fn_sub(-2, n0, &v)) return FN_NONE;
+        *num = f == FN_PLACE_PATH ? v / sc : v - v / sc * sc;
+        return FN_NUM;
+    }
+    case FN_STRLEN: *num = (int64_t)ft_chars(t0); return FN_NUM;
+    case FN_STR_CMP: {
+        uint32_t m = t0.len < t1.len ? t0.len : t1.len;
+        *num = t0.len < t1.len ? -1 : t0.len > t1.len ? 1 : 0;
+        for (uint32_t i = 0u; i < m; i++)
+            if (ft_byte(t0, i) != ft_byte(t1, i)) {
+                *num = ft_byte(t0, i) < ft_byte(t1, i) ? -1 : 1;
+                break;
+            }
+        return FN_NUM;
+    }
+    case FN_TO_NUMBER: return fn_to_number(t0, num) ? FN_NUM : FN_NONE;
+    case FN_SQL_INSTR:
+        x = ft_find(t0, t1, 0u);
+        *num = x == NONE ? 0 : (int64_t)ft_chars(ft_cut(t0, 0u, x)) + 1;
+        return FN_NUM;
+    case FN_SQL_CAST_INT: *num = fn_cast_int(t0); return FN_NUM;
+    case FN_SQL_CHAR: {
+        bool ok = n0 >= 0 && n0 <= 0x10FFFF && !(n0 >= 0xD800 && n0 <= 0xDFFF);
+        fo_char(o, ok ? (uint32_t)n0 : 0xFFFDu);
+        return FN_TEXT;
+    }
+    case FN_SQL_LIKE: *num = fn_like(t1, t0) ? 1 : 0; return FN_NUM;
+    case FN_TO_STRING: fo_dec(o, n0, 0u); return FN_TEXT;
+    case FN_ZERO_PAD: fo_dec(o, n0, n1 < 0 ? 0u : n1 > 64 ? 64u : (uint32_t)n1); return FN_TEXT;
+    case FN_QNAME:
+        fo_text(o, t0);
+        fo_byte(o, '#');
+        fo_text(o, t1);
+        return FN_TEXT;
+    case FN_PKG_UP: fo_text(o, fn_pkg_up(t0, n1)); return FN_TEXT;
+    case FN_HEAD:
+        x = ft_first(t0, '.');
+        fo_text(o, ft_cut(t0, 0u, x == NONE ? t0.len : x));
+        return FN_TEXT;
+    case FN_DIR:
+        x = ft_last(t0, '/');
+        fo_text(o, ft_cut(t0, 0u, x == NONE ? 0u : x));
+        return FN_TEXT;
+    case FN_JOIN: fn_join(t0, t1, o); return FN_TEXT;
+    case FN_GLOB_SUB: fn_glob_sub(t0, t1, t2, o); return FN_TEXT;
+    case FN_PACKAGE_OF: fo_text(o, t0); return FN_TEXT;
+    case FN_SLICE: fo_text(o, fn_slice(t0, n1, n2)); return FN_TEXT;
+    case FN_JSON_STR: fn_json_str(t0, o); return FN_TEXT;
+    case FN_SHELL_UNQUOTE: fn_shell_unquote(t0, o); return FN_TEXT;
+    case FN_ASCII_LOWER:
+        for (uint32_t i = 0u; i < t0.len; i++) fo_byte(o, fn_lower(ft_byte(t0, i)));
+        return FN_TEXT;
+    case FN_SQL_UPPER:
+        for (uint32_t i = 0u; i < t0.len; i++) fo_byte(o, ft_byte(t0, i) - 'a' < 26u ? ft_byte(t0, i) - 32u : ft_byte(t0, i));
+        return FN_TEXT;
+    case FN_STR_CONCAT:
+        fo_text(o, t0);
+        fo_text(o, t1);
+        return FN_TEXT;
+    case FN_STR_BETWEEN:
+        if (t0.len < t1.len + t2.len || !ft_has_at(t0, 0u, t1) || !ft_has_at(t0, t0.len - t2.len, t2)) return FN_NONE;
+        fo_text(o, ft_cut(t0, t1.len, t0.len - t2.len));
+        return FN_TEXT;
+    case FN_SQL_SUBSTR:
+    case FN_SQL_SUBSTR2:
+        fn_substr_range(ft_chars(t0), n1, f == FN_SQL_SUBSTR, n2, &x, &y);
+        fo_text(o, fn_chars_range(t0, x, y));
+        return FN_TEXT;
+    case FN_SQL_SUBSTR_BYTES:
+        if (t0.len == 0u) return FN_NONE;
+        fn_substr_range(t0.len, n1, true, n2, &x, &y);
+        fn_bytes_text(t0, x, y, o);
+        return FN_TEXT;
+    case FN_SQL_TRIM: fo_text(o, fn_trim_set(t0, true, t0, true, true)); return FN_TEXT;
+    case FN_SQL_TRIM2: fo_text(o, fn_trim_set(t0, false, t1, true, true)); return FN_TEXT;
+    case FN_SQL_LTRIM: fo_text(o, fn_trim_set(t0, true, t0, true, false)); return FN_TEXT;
+    case FN_SQL_LTRIM2: fo_text(o, fn_trim_set(t0, false, t1, true, false)); return FN_TEXT;
+    case FN_SQL_RTRIM2: fo_text(o, fn_trim_set(t0, false, t1, false, true)); return FN_TEXT;
+    case FN_SQL_REPLACE: fn_replace(t0, t1, t2, o); return FN_TEXT;
+    case FN_SUBSTR:
+        fn_substr_range(ft_chars(t0), fn_sat_add(n1, 1), true, n2, &x, &y);
+        fo_text(o, fn_chars_range(t0, x, y));
+        return FN_TEXT;
+    case FN_TO_FLOAT:
+        if (!fl_parse(ft_trim(t0, false), &fb)) return FN_NONE;
+        *num = fl_key(fb);
+        return FN_NUM;
+    case FN_FLOAT_ADD:
+    case FN_FLOAT_SUB: {
+        uint64_t b1 = fl_of(n1);
+        if (!fl_add(fl_of(n0), f == FN_FLOAT_SUB ? b1 ^ FL_SIGN : b1, &fb)) return FN_NONE;
+        *num = fl_key(fb);
+        return FN_NUM;
+    }
+    case FN_FLOAT_MUL:
+        if (!fl_mul(fl_of(n0), fl_of(n1), &fb)) return FN_NONE;
+        *num = fl_key(fb);
+        return FN_NUM;
+    case FN_FLOAT_DIV:
+        if (!fl_div(fl_of(n0), fl_of(n1), &fb)) return FN_NONE;
+        *num = fl_key(fb);
+        return FN_NUM;
+    case FN_FLOAT_STR: fl_display(fl_of(n0), o); return FN_TEXT;
+    case FN_SHA256: fn_sha256(t0, o); return FN_TEXT;
+    default: return FN_NONE;
+    }
+}

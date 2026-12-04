@@ -314,3 +314,60 @@ pub const INTERN: &[TwinPhase] = &[
     TwinPhase { name: "hash", items: nodes, run: hash, again: None },
     TwinPhase { name: "scan", items: |_| 1, run: scan, again: None },
 ];
+
+// ---- made texts (R13) -----------------------------------------------------------------------------------------------
+
+/// `intern_made`'s slots (the *Incremental Primitives* page, §9: `intern` extended to made texts): the run's value
+/// room (read-write: `wave::VL_*`), its texts' bytes (read) and the atoms (read-write).
+pub const MADE_VALS: usize = 0;
+pub const MADE_TEXTS: usize = 1;
+pub const MADE_ATOMS: usize = 2;
+
+/// The value room's entries past those done: the hash phase's items.
+fn made_items(c: &Ctx<'_, '_, '_>) -> u32 {
+    let vals = c.read(MADE_VALS);
+    word::<u32>(vals, crate::wave::VL_N_AT) - word::<u32>(vals, crate::wave::VL_DONE_AT)
+}
+
+/// Value room entry `x`'s text (`None`: a number), in the texts block `texts`.
+fn made_text<'t>(vals: &[u8], texts: &'t [u8], x: usize) -> Option<&'t str> {
+    use crate::wave::{VT_AT, vl_at};
+    let (place, len) = (word::<u32>(vals, vl_at(x) + 8), word::<u32>(vals, vl_at(x) + 12) as usize);
+    (place != crate::chains::NONE32).then(|| core::str::from_utf8(&texts[VT_AT + place as usize..VT_AT + place as usize + len]).expect("a function's text is UTF-8"))
+}
+
+/// The hash phase (an item an entry past those done): a text's atom, where the atoms hold it, its value; the rest
+/// left `VL_NEW` for the scan. It writes no atom.
+fn made_hash(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let ([texts, atoms], [vals]) = c.views([MADE_TEXTS, MADE_ATOMS], [MADE_VALS]);
+    let done = word::<u32>(vals, crate::wave::VL_DONE_AT) as usize;
+    for i in tile.items() {
+        if let Some(id) = made_text(vals, texts, done + i).and_then(|s| find_in(atoms, s, hash_bytes(s.as_bytes()))) {
+            set_word::<u64>(vals, crate::wave::vl_at(done + i), u64::from(id));
+        }
+    }
+}
+
+/// The scan (ordered, one item): each text past the entries done that the hash phase did not find, in the room's order,
+/// its atom made (new ids by that order, the same on every device and run); then every entry done.
+fn made_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let ([texts], [vals, atoms]) = c.views([MADE_TEXTS], [MADE_VALS, MADE_ATOMS]);
+    let (done, n) = (word::<u32>(vals, crate::wave::VL_DONE_AT) as usize, word::<u32>(vals, crate::wave::VL_N_AT));
+    for x in done..n as usize {
+        if word::<u64>(vals, crate::wave::vl_at(x)) != crate::wave::VL_NEW {
+            continue;
+        }
+        if let Some(s) = made_text(vals, texts, x) {
+            let id = put(atoms, s);
+            set_word::<u64>(vals, crate::wave::vl_at(x), u64::from(id));
+        }
+    }
+    set_word::<u32>(vals, crate::wave::VL_DONE_AT, n);
+}
+
+/// `intern_made` (`intern`'s phases over the texts a run's functions made): the hash phase an item an entry, then the
+/// ordered scan, one item. A text's value in the room is then its atom, as a document's names' are.
+pub const INTERN_MADE: &[TwinPhase] = &[
+    TwinPhase { name: "hash", items: made_items, run: made_hash, again: None },
+    TwinPhase { name: "scan", items: |_| 1, run: made_scan, again: None },
+];

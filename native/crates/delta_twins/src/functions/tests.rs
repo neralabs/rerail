@@ -37,6 +37,23 @@ fn ev(f: F, args: &[Arg<'_>]) -> Option<V> {
             let mut w = Out::into(&mut buf);
             assert_eq!(call(f, args, &mut w), Some(Value::Text), "{f:?}: written as counted");
             assert_eq!(w.len(), c.len(), "{f:?} {args:?}: the length written is the count");
+            // Compared as it is made: its own text matches, the text one byte longer, or with its last byte changed,
+            // does not.
+            let mut eq = Out::compare(&buf);
+            call(f, args, &mut eq);
+            assert!(eq.matches(), "{f:?} {args:?}: a text compared with itself");
+            let mut longer = buf.clone();
+            longer.push(b'x');
+            let mut ne = Out::compare(&longer);
+            call(f, args, &mut ne);
+            assert!(!ne.matches(), "{f:?} {args:?}: a text compared with a longer one");
+            if let Some(last) = buf.len().checked_sub(1) {
+                let mut other = buf.clone();
+                other[last] ^= 1;
+                let mut ne = Out::compare(&other);
+                call(f, args, &mut ne);
+                assert!(!ne.matches(), "{f:?} {args:?}: a text compared with one its last byte changed");
+            }
             Some(V::T(String::from_utf8(buf).expect("a text is UTF-8")))
         }
     }

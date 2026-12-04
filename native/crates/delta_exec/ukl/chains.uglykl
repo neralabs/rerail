@@ -730,6 +730,7 @@ DELTA_ONE(chains_names)
     U32(ch, CH_TERMS_AT) = 0u;
     U32(ch, CH_RECHECKS_AT) = 0u;
     U32(ch, CH_ROUNDS_AT) = 0u;
+    U32(ch, CH_MAPS_AT) = 0u;
 }
 
 // `count`: a lane a rule. Its chains' words, its chains, its steps and its trace steps, and why it is refused.
@@ -798,6 +799,16 @@ DELTA_LANES(chains_place)
             return;
         }
     }
+}
+
+// The chain at byte `o`'s map steps (the twin's `maps_in`).
+UKL_INLINE uint32_t ch_maps_in(CBlk ch, uint32_t o) {
+    uint32_t s = o + 4u * CH_CHAIN_WORDS, n = 0u;
+    for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) {
+        if (U32(ch, s) == CH_OP_MAP) n++;
+        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
+    }
+    return n;
 }
 
 // Whether the chain at byte `o` (a cold chain) projects a body column away: a variable it binds that its head does not
@@ -1035,7 +1046,7 @@ DELTA_ONE(chains_finish)
     Kf k = ch_kf(t, PARAMS(ChainsP));
     Blk ch = SLOT(CH_SLOT_BLOCK);
     uint32_t rules = ch_rules(t, PARAMS(ChainsP)), dir = U32(ch, CH_DIR_AT);
-    uint32_t slist = U32(ch, CH_SLIST_AT), refused = 0u, fwhy = 0u, frule = 0u, widest = 0u, unported = 0u;
+    uint32_t slist = U32(ch, CH_SLIST_AT), refused = 0u, fwhy = 0u, frule = 0u, widest = 0u, unported = 0u, maps = 0u;
     int32_t fm = 0;
     // Each list's count, then its place and the chains it holds so far (no private array: four words each).
     uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, rounds = 0u;
@@ -1099,6 +1110,7 @@ DELTA_ONE(chains_finish)
             // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
             if (port == NONE && l == 0u) unported++;
             if (U32(ch, o + 28u) > widest) widest = U32(ch, o + 28u);
+            maps += ch_maps_in(ch, o);
             if (l == 0u) U32(ch, p0 + 4u * f0++) = chain + x;
             else if (l == 1u) U32(ch, p1 + 4u * f1++) = chain + x;
             else if (l == 2u && ch_round_chain(ch, rules, dir, o)) U32(ch, p2 + 4u * fr++) = chain + x;
@@ -1122,6 +1134,7 @@ DELTA_ONE(chains_finish)
     U32(ch, CH_RLIST_AT) = p3;
     U32(ch, CH_UNPORTED_AT) = unported;
     U32(ch, CH_ROUNDS_AT) = rounds;
+    U32(ch, CH_MAPS_AT) = maps;
     if (fwhy != 0u) {
         U32(ch, CH_WHY_AT) = fwhy;
         I32(ch, CH_MODULE_AT) = fm;

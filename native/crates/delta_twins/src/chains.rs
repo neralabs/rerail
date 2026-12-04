@@ -145,6 +145,9 @@ pub const CH_RLIST_AT: usize = BODY_AT + 212;
 /// The round chains (the *Δfix by Levels* page's §4): the terms whose source is their head's own relation, first in the
 /// terms' list, their count here. A round past the first that reads no input's change runs these alone.
 pub const CH_ROUNDS_AT: usize = BODY_AT + 216;
+/// The map steps of the chains lowered (R13): a wave's program runs `map` and `intern_made` at each position only when
+/// there are some.
+pub const CH_MAPS_AT: usize = BODY_AT + 220;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
@@ -1005,7 +1008,7 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4 + 4 * x, v);
         }
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT] {
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -1317,7 +1320,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let mut filled = [0u32; 4];
         let mut filled_rounds = 0u32;
         let (mut refused, mut first): (u32, Option<(i32, u32, u32)>) = (0, None);
-        let (mut widest, mut unported) = (0u32, 0u32);
+        let (mut widest, mut unported, mut maps) = (0u32, 0u32, 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -1342,6 +1345,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
                 unported += u32::from(port == NONE32 && l == 0);
                 widest = widest.max(word::<u32>(ch, o + 28));
+                maps += maps_in(ch, o);
                 if l == 2 && round_chain(ch, rules, dir, o) {
                     set_word::<u32>(ch, places[l] + 4 * filled_rounds as usize, (chain + x) as u32);
                     filled_rounds += 1;
@@ -1367,6 +1371,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
         set_word::<u32>(ch, CH_UNPORTED_AT, unported);
         set_word::<u32>(ch, CH_ROUNDS_AT, rounds);
+        set_word::<u32>(ch, CH_MAPS_AT, maps);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -1391,6 +1396,17 @@ fn head_of(ch: &[u8], o: usize) -> usize {
         head += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, head + 8) as usize);
     }
     head
+}
+
+/// The chain at byte `o`'s map steps.
+fn maps_in(ch: &[u8], o: usize) -> u32 {
+    let mut s = o + 4 * CHAIN_WORDS;
+    let mut n = 0;
+    for _ in 0..word::<u32>(ch, o + 24) {
+        n += u32::from(word::<u32>(ch, s) == OP_MAP);
+        s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+    }
+    n
 }
 
 fn projects(ch: &[u8], o: usize) -> bool {
@@ -1555,6 +1571,8 @@ pub struct Answer {
     /// The single-file chains, and the chains whose head is no K-form relation.
     pub single: u32,
     pub unported: u32,
+    /// The map steps (`CH_MAPS_AT`).
+    pub maps: u32,
 }
 
 /// The answer a chain block holds.
@@ -1568,6 +1586,7 @@ pub fn answer(ch: &[u8]) -> Answer {
         first: (why != 0).then(|| (i64::from(word::<i32>(ch, CH_MODULE_AT)), i64::from(word::<u32>(ch, CH_RULE_AT)), WHY[why as usize])),
         single: word::<u32>(ch, CH_SINGLE_AT),
         unported: word::<u32>(ch, CH_UNPORTED_AT),
+        maps: word::<u32>(ch, CH_MAPS_AT),
     }
 }
 

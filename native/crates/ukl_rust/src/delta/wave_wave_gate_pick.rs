@@ -45,7 +45,7 @@ pub unsafe fn wave_gate_pick_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ia9360511130dcad8(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i478876327249b46d(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

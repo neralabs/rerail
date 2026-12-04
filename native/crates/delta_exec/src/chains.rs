@@ -296,7 +296,8 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
     let read = (|| {
         const { assert!(twin::CH_RULES_AT.is_multiple_of(8) && twin::CH_PATTERNS_AT == twin::CH_RULES_AT + 28 && twin::CH_UNPORTED_AT == twin::CH_RULES_AT + 60) };
         const { assert!(twin::CH_PCAP_AT == twin::CH_RULES_AT + 32 && twin::CH_PTABLE_AT == twin::CH_PCAP_AT + 4) };
-        let [rc, lr, wm, rp, pt, _, ws, lu] = dir.words::<8>("chains", ch, twin::CH_RULES_AT)?;
+        const { assert!(twin::CH_MAPS_AT == twin::CH_RULES_AT + 92) };
+        let [rc, lr, wm, rp, pt, _, ws, lu, _, _, _, rm] = dir.words::<12>("chains", ch, twin::CH_RULES_AT)?;
         let lo = |x: u64| x as u32;
         let hi = |x: u64| (x >> 32) as u32;
         let why = lo(wm);
@@ -308,6 +309,7 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
             first: (why != 0).then(|| (i64::from(hi(wm) as i32), i64::from(lo(rp)), twin::WHY[why as usize])),
             single: hi(ws),
             unported: hi(lu),
+            maps: hi(rm),
         };
         match (answer.first, ran) {
             (Some((m, r, why)), _) => Err(format!("chains refused: module {m} rule {r}: {why} ({} rules refused)", answer.refused)),

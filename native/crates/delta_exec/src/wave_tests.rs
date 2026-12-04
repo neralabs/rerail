@@ -464,7 +464,7 @@ fn a_waves_scratch_blocks_are_kept_between_runs() {
         let ports: Vec<crate::contract::InPort<'_>> = ins.iter().enumerate().map(|(p, t)| (t, heads[k][p], heads[k + 1][p])).collect();
         inst.step(&op, &mut bench.cx(), &ports, &[], None).unwrap();
         let s = bench.dir.wave_scratch.expect("the wave's scratch, kept by the directory after a run");
-        let ids: Vec<crate::dir::BlockId> = s.frames.into_iter().chain([s.ends, s.set, s.cands, s.map, s.pick]).collect();
+        let ids: Vec<crate::dir::BlockId> = s.frames.into_iter().chain([s.ends, s.set, s.cands, s.map, s.pick, s.vals, s.texts]).collect();
         let caps: Vec<usize> = ids.iter().map(|&b| bench.dir.capacity(b)).collect();
         if let Some((was, was_caps)) = &kept {
             assert_eq!(&ids, was, "step {k}: the scratch blocks the runs before it used");

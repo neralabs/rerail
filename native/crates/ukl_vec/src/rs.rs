@@ -3001,6 +3001,24 @@ impl Em<'_> {
         M(self.v.w(b, 8 + 2 * k)).is_agg()
     }
 
+    /// Whether call `call`'s callee may write through its argument `a` (a pointer): a store, an update, a zeroing or a
+    /// copy whose address holds its parameter, a builtin given it, or a call that may write through it in turn. Where
+    /// the tape does not say, it may.
+    fn writes_arg(&self, call: usize, a: usize, depth: u32) -> bool {
+        let Some(&b) = self.bodies.get(&self.v.w(call, 3)) else { return true };
+        let Some(k) = self.v.children(call).position(|c| c == a) else { return true };
+        if depth > 32 {
+            return true;
+        }
+        let has = |t: usize| (t..t + self.v.size(t)).any(|j| self.v.kind(j) == Kind::Local && self.vid(j) == k as u32);
+        (b..b + self.v.size(b)).any(|i| match self.v.kind(i) {
+            Kind::Store | Kind::Update | Kind::Zero | Kind::Copy => has(self.v.child(i, 0)),
+            Kind::Builtin => self.v.children(i).any(has),
+            Kind::Call => self.v.children(i).any(|c| has(c) && self.writes_arg(i, c, depth + 1)),
+            _ => false,
+        })
+    }
+
     /// Whether variable `off` of function `f` is copied into whole, from memory or a call's result (not another
     /// variable), and only read after (`Kind::Copy`'s alias).
     fn aliasable(&self, f: usize, off: u32) -> bool {
@@ -5361,8 +5379,9 @@ impl Em<'_> {
                 Some(p) if self.v.kind(p) == Kind::Load => self.v.child(p, 0) == top,
                 Some(p) if self.v.kind(p) == Kind::Copy => p != copy && self.v.child(p, 1) == top,
                 // An argument: an aggregate is passed as its address (a write through it is the source buffer's, which
-                // the pass finds).
-                Some(p) if self.v.kind(p) == Kind::Call => true,
+                // the pass finds); a pointer to it, where the callee writes none of its bytes. A callee that writes
+                // through it writes the variable's own bytes, each lane's: never an alias's (one value's, or a buffer's).
+                Some(p) if self.v.kind(p) == Kind::Call => self.agg_arg(p, top) || !self.writes_arg(p, top, 0),
                 _ => false,
             }
         })
@@ -5718,11 +5737,13 @@ impl Em<'_> {
         for (k, a) in vals.into_iter().enumerate() {
             let pm = M(self.v.w(b, 8 + 2 * k));
             match (shapes[k], a) {
-                (_, V::S(s, _)) if pm.is_agg() => args.push(s),
+                // An aggregate at its address: one lane's of a wide value, an integer's.
+                (_, V::S(s, sm)) if pm.is_agg() => args.push(conv(&s, sm, M::PTR)),
                 (Sh::L, V::L(s, am)) if pm.is_agg() && wide(am) => args.push(s),
                 (sh, a) if pm.is_agg() && !matches!(sh, Sh::At(..)) => return err(format!("an aggregate argument of each lane, not at an address of each: {a:?} as {sh:?}")),
                 (Sh::S, V::S(s, am)) => args.push(conv(&s, am, pm)),
-                (Sh::Arg(_), V::S(s, _)) => args.push(s),
+                // A buffer's parameter that another call passes a pointer: this call's address may be an integer's.
+                (Sh::Arg(_), V::S(s, am)) => args.push(conv(&s, am, pm)),
                 (Sh::In(_), V::S(s, am)) => args.push(conv(&s, am, pm)),
                 (Sh::Gid, _) => {}
                 (Sh::Ref(_), V::Ref(place, _)) | (Sh::Arr(..), V::Arr(place, ..)) => args.push(format!("&mut {place}")),
@@ -5847,10 +5868,10 @@ impl Em<'_> {
         for (k, a) in vals.into_iter().enumerate() {
             let pm = M(self.v.w(b, 8 + 2 * k));
             match (shapes[k], a) {
-                (_, V::S(s, _)) if pm.is_agg() => args.push(A::Same(bind(self, s))),
+                (_, V::S(s, sm)) if pm.is_agg() => args.push(A::Same(bind(self, conv(&s, sm, M::PTR)))),
                 (Sh::L, V::L(s, am)) if pm.is_agg() && wide(am) => args.push(A::N64(bind(self, s))),
                 (Sh::S | Sh::In(_), V::S(s, am)) => args.push(A::Same(bind(self, conv(&s, am, pm)))),
-                (Sh::Arg(_), V::S(s, _)) => args.push(A::Same(s)),
+                (Sh::Arg(_), V::S(s, am)) => args.push(A::Same(conv(&s, am, pm))),
                 (Sh::Gid, _) => {}
                 (Sh::Iota | Sh::Run(_), V::Iota(f, _)) => args.push(A::Iota(bind(self, f))),
                 (Sh::Lin, V::Lin(f, s)) => args.push(A::Lin(bind(self, f), bind(self, s))),
@@ -8662,6 +8683,7 @@ fn conv(s: &str, from: M, to: M) -> String {
     }
     match (from, to) {
         (M::B, t) => format!("(({s}) as {})", scalar(t).unwrap_or("u32")),
+        (_, M::B) => format!("(({s}) != 0)"),
         (f, M::PTR) => format!("(({s}) as {} as usize as *const u8)", scalar(f).unwrap_or("u64")),
         (M::PTR, t) => format!("(({s}) as usize as {})", scalar(t).unwrap_or("u64")),
         (_, t) => format!("(({s}) as {})", scalar(t).unwrap_or("u32")),

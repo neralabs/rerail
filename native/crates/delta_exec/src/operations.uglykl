@@ -56,6 +56,13 @@ DECLARE_KERNEL2(delta_exec, intern,
     ROBUFFER, ukl_control_block, names, "[block]",
     ARGS, InternP, p, )
 
+// The texts a run's functions made (R13), interned: a wave's value room, its texts, the atoms.
+DECLARE_KERNEL2(delta_exec, intern_made,
+    RWBUFFER, ukl_control_block, vals, "[block]",
+    ROBUFFER, ukl_control_block, texts, "[block]",
+    RWBUFFER, ukl_atoms_block, atoms, "[block]",
+    ARGS, NoParams, p, )
+
 // rerail_delta_exec::k0
 DECLARE_KERNEL2(delta_exec, k0_pass,
     ROBUFFER, ukl_control_block, docs, "[block]",
@@ -238,6 +245,8 @@ DECLARE_KERNEL2(delta_exec, wave_seed,
     RWBUFFER, ukl_control_block, cands, "[block]",
     RWBUFFER, ukl_control_block, ends, "[block]",
     ROBUFFER, ukl_control_block, pick, "[block]",
+    RWBUFFER, ukl_control_block, vals, "[block]",
+    RWBUFFER, ukl_control_block, texts, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_source,
@@ -259,6 +268,7 @@ DECLARE_KERNEL2(delta_exec, wave_source,
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
     RWBUFFER, ukl_control_block, memo, "[block]",
+    ROBUFFER, ukl_control_block, vals, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_join,
@@ -280,6 +290,7 @@ DECLARE_KERNEL2(delta_exec, wave_join,
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
     RWBUFFER, ukl_control_block, memo, "[block]",
+    ROBUFFER, ukl_control_block, vals, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_semi,
@@ -301,6 +312,7 @@ DECLARE_KERNEL2(delta_exec, wave_semi,
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
     RWBUFFER, ukl_control_block, memo, "[block]",
+    ROBUFFER, ukl_control_block, vals, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_filter,
@@ -322,6 +334,31 @@ DECLARE_KERNEL2(delta_exec, wave_filter,
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
     RWBUFFER, ukl_control_block, memo, "[block]",
+    ROBUFFER, ukl_control_block, vals, "[block]",
+    ARGS, WaveP, p, )
+// rerail_delta_exec::wave: a function's call (R13)
+DECLARE_KERNEL2(delta_exec, wave_map,
+    ROBUFFER, ukl_control_block, chain, "[block]",
+    RWBUFFER, ukl_control_block, fin, "[block]",
+    ROBUFFER, ukl_control_block, docs, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, fout, "[block]",
+    ROBUFFER, ukl_control_block, rels, "[block]",
+    RWBUFFER, ukl_control_block, cands, "[block]",
+    RWBUFFER, ukl_control_block, ends, "[block]",
+    ROBUFFER, ukl_facts_block, run0, "[block]",
+    ROBUFFER, ukl_facts_block, run1, "[block]",
+    ROBUFFER, ukl_facts_block, run2, "[block]",
+    ROBUFFER, ukl_facts_block, run3, "[block]",
+    ROBUFFER, ukl_facts_block, run4, "[block]",
+    ROBUFFER, ukl_facts_block, run5, "[block]",
+    ROBUFFER, ukl_facts_block, run6, "[block]",
+    ROBUFFER, ukl_facts_block, run7, "[block]",
+    ROBUFFER, ukl_control_block, map, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
+    RWBUFFER, ukl_control_block, vals, "[block]",
+    RWBUFFER, ukl_control_block, texts, "[block]",
+    ROBUFFER, ukl_atoms_block, atoms, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_head,
@@ -341,6 +378,7 @@ DECLARE_KERNEL2(delta_exec, wave_head,
     ROBUFFER, ukl_control_block, rels, "[block]",
     RWBUFFER, ukl_control_block, cands, "[block]",
     RWBUFFER, ukl_control_block, map, "[block]",
+    ROBUFFER, ukl_control_block, vals, "[block]",
     RUNS, out0, rel, "0",
     RUNS, out1, rel, "1",
     RUNS, out2, rel, "2",

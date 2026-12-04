@@ -311,13 +311,21 @@ pub enum Value {
 /// count gave it (`Out::into`). The same code makes it both times, so the count is the length written.
 pub struct Out<'a> {
     buf: Option<&'a mut [u8]>,
+    /// A comparison's text: each byte put is compared with it where it would be written (`compare`).
+    want: Option<&'a [u8]>,
+    differs: bool,
     n: usize,
 }
 
 impl Out<'_> {
     /// A count: nothing written, the length kept.
     pub fn count() -> Out<'static> {
-        Out { buf: None, n: 0 }
+        Out { buf: None, want: None, differs: false, n: 0 }
+    }
+
+    /// Whether the text put is `want`'s (a `compare`'s): every byte where it would be written, and its length.
+    pub fn matches(&self) -> bool {
+        !self.differs && self.want.is_some_and(|w| w.len() == self.n)
     }
 
     /// The length counted or written.
@@ -333,6 +341,9 @@ impl Out<'_> {
     fn push(&mut self, b: &[u8]) {
         if let Some(d) = self.buf.as_deref_mut().and_then(|buf| buf.get_mut(self.n..self.n + b.len())) {
             d.copy_from_slice(b);
+        }
+        if let Some(w) = self.want {
+            self.differs |= w.get(self.n..self.n + b.len()) != Some(b);
         }
         self.n += b.len();
     }
@@ -350,13 +361,21 @@ impl Out<'_> {
         if let Some(d) = self.buf.as_deref_mut().and_then(|buf| buf.get_mut(at..at + s.len())) {
             d.copy_from_slice(s.as_bytes());
         }
+        if let Some(w) = self.want {
+            self.differs |= w.get(at..at + s.len()) != Some(s.as_bytes());
+        }
     }
 }
 
 impl<'a> Out<'a> {
     /// A text written into `buf`, the room its count gave.
     pub fn into(buf: &'a mut [u8]) -> Out<'a> {
-        Out { buf: Some(buf), n: 0 }
+        Out { buf: Some(buf), want: None, differs: false, n: 0 }
+    }
+
+    /// A text compared with `want` as it is made, nothing written (a test of a bound result: `matches`).
+    pub fn compare(want: &'a [u8]) -> Out<'a> {
+        Out { buf: None, want: Some(want), differs: false, n: 0 }
     }
 }
 

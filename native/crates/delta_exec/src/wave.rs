@@ -37,6 +37,8 @@ static FRAME_PHASES: [Phase; 3] = [
     ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[Bound::Capacity(Over::Grow)]),
     ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[]),
 ];
+/// `map`, a frame operator; then `intern_made` (`crate::intern::INTERN_MADE`) over the texts it made.
+pub static MAP: Signature = Signature::of(&crate::op::interfaces::WAVE_MAP, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
 /// `head`: `count` (its candidates; a recheck's mark), `size` (the set's table, grown to them), `claim` (each row into
 /// the set, a counted row's signs summed), `settle` (a counted row's count before; the gain rule), `scan` (each
 /// output's places claimed in its runs, the counts' and the lost rows' among the candidates, grown to them), `write`.
@@ -113,20 +115,26 @@ fn runs_rows(bytes: &[u8]) -> Vec<Vec<i64>> {
     rows
 }
 
-/// `seed`'s written slots: its frame in order, the ends frame, the candidates' header.
+/// `seed`'s written slots: its frame in order, the ends frame, the candidates' header, the value room and its texts.
 pub fn seed_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::S_CANDS => vec![cands_head(bytes)],
+        twin::S_VALS => twin::vals_facts(bytes),
+        twin::S_TEXTS => twin::texts_facts(bytes),
         _ => frame_rows(bytes, true, false),
     }
 }
 
 /// A frame operator's written slots, by their words: the input's tags (its counts and places, the scan's, in the
-/// frame's order), the output's and the ends' tuples as sets, the candidates' header (the run's work).
+/// frame's order), the output's and the ends' tuples as sets, the candidates' header (the run's work), `map`'s value
+/// room and texts.
 pub fn frame_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::F_CANDS => vec![cands_head(bytes)],
         twin::F_MEMO => crate::chains::memo_facts(bytes),
+        // `map`'s alone: the value room (its entries in its input's order, the scan's) and its texts.
+        twin::F_VALS => twin::vals_facts(bytes),
+        twin::F_TEXTS => twin::texts_facts(bytes),
         _ => frame_rows(bytes, true, slot == twin::F_OUT || slot == twin::F_ENDS),
     }
 }
@@ -175,6 +183,7 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
         (&JOIN, "wave_join twin", twin::JOIN_PHASES, &FRAME_PHASES[..]),
         (&SEMI, "wave_semi twin", twin::SEMI_PHASES, &FRAME_PHASES[..]),
         (&FILTER, "wave_filter twin", twin::FILTER_PHASES, &FRAME_PHASES[..]),
+        (&MAP, "wave_map twin", twin::MAP_PHASES, &FRAME_PHASES[..]),
         (&HEAD, "wave_head twin", twin::HEAD_PHASES, &HEAD_PHASES[..]),
         (&RETRACT, "wave_retract twin", twin::RETRACT_PHASES, &RETRACT_PHASES[..]),
         (&GATE, "wave_gate twin", twin::GATE_PHASES, &GATE_PHASES[..]),
@@ -203,6 +212,9 @@ pub struct Scratch {
     pub cands: BlockId,
     pub map: BlockId,
     pub pick: BlockId,
+    /// The value room and its texts (R13: the values a run's functions made).
+    pub vals: BlockId,
+    pub texts: BlockId,
 }
 
 impl Scratch {
@@ -212,7 +224,9 @@ impl Scratch {
         let cands = dir.make_capped(kind::CONTROL, twin::CD_AT - BODY_AT + (16 << 10), 0, CANDS_RESERVE);
         let map = dir.make_capped(kind::CONTROL, 64, 0, SET_RESERVE);
         let pick = dir.make_capped(kind::CONTROL, twin::PK_AT - BODY_AT + 64, 0, CANDS_RESERVE);
-        Self { frames: [a, b], ends, set, cands, map, pick }
+        let vals = dir.make_capped(kind::CONTROL, twin::VL_AT - BODY_AT + (4 << 10), 0, FRAME_RESERVE);
+        let texts = dir.make_capped(kind::CONTROL, twin::VT_AT - BODY_AT + (4 << 10), 0, FRAME_RESERVE);
+        Self { frames: [a, b], ends, set, cands, map, pick, vals, texts }
     }
 
     /// The directory's kept scratch blocks, taken for a run; made on the first.
@@ -229,10 +243,26 @@ impl Scratch {
     }
 
     /// The wave's blocks by its program's parameters' names: the chain block, the docs block, the language's table,
-    /// these scratch blocks, the relations bound, and the outputs' runs (`r<group>-<k>`, `OUTS` a group).
+    /// these scratch blocks, the relations bound, the atoms (a made text's interned there), and the outputs' runs
+    /// (`r<group>-<k>`, `OUTS` a group).
     pub(crate) fn named(&self, chains: &crate::chains::Chains, docs: BlockId, lang: BlockId, rels: BlockId, runs: &[BlockId]) -> Vec<(String, BlockId)> {
-        let mut named: Vec<(String, BlockId)> =
-            [("chains", chains.block), ("memo", chains.memo), ("docs", docs), ("lang", lang), ("f0", self.frames[0]), ("f1", self.frames[1]), ("ends", self.ends), ("set", self.set), ("rels", rels), ("cands", self.cands), ("map", self.map), ("pick", self.pick)]
+        let mut named: Vec<(String, BlockId)> = [
+            ("chains", chains.block),
+            ("memo", chains.memo),
+            ("docs", docs),
+            ("lang", lang),
+            ("f0", self.frames[0]),
+            ("f1", self.frames[1]),
+            ("ends", self.ends),
+            ("set", self.set),
+            ("rels", rels),
+            ("cands", self.cands),
+            ("map", self.map),
+            ("pick", self.pick),
+            ("vals", self.vals),
+            ("texts", self.texts),
+            ("atoms", chains.atoms),
+        ]
                 .into_iter()
                 .map(|(n, b)| (n.to_string(), b))
                 .collect();
@@ -312,7 +342,7 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
     let shapes: Vec<ShapeW> = (0..ports).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
     let rels = rels_block(dir, &[], &shapes, None)?;
     let s = Scratch::kept(dir);
-    let ran = program(chains.answer.longest, ports.div_ceil(OUTS), None, Pass::Single).and_then(|p| {
+    let ran = program(chains.answer.longest, ports.div_ceil(OUTS), None, Pass::Single, chains.answer.maps != 0).and_then(|p| {
         let named = s.named(chains, docs, lang, rels, &runs[..ports]);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
@@ -337,7 +367,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     // Each group's outputs: the run's, then a facts block of none's for the slots past them.
     let groups = shapes.len().div_ceil(OUTS).max(1);
     let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let ran = program(chains.answer.longest, groups, fix, if cold { Pass::Cold } else { Pass::Delta }).and_then(|p| {
+    let ran = program(chains.answer.longest, groups, fix, if cold { Pass::Cold } else { Pass::Delta }, chains.answer.maps != 0).and_then(|p| {
         let all: Vec<BlockId> = runs.iter().chain(&spare).copied().collect();
         let named = s.named(chains, docs, lang, rels_id, &all);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
@@ -362,7 +392,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
 
 /// The operations a wave's program calls, and their declarations to UglyCL (made once).
 fn wave_ops() -> (&'static [&'static Signature], &'static crate::program::Declarations) {
-    static SIGS: [&Signature; 8] = [&SEED, &SOURCE, &JOIN, &SEMI, &FILTER, &HEAD, &RETRACT, &GATE];
+    static SIGS: [&Signature; 10] = [&SEED, &SOURCE, &JOIN, &SEMI, &FILTER, &MAP, &crate::intern::INTERN_MADE, &HEAD, &RETRACT, &GATE];
     static DECL: std::sync::OnceLock<crate::program::Declarations> = std::sync::OnceLock::new();
     (&SIGS, DECL.get_or_init(|| crate::program::declarations(&SIGS)))
 }
@@ -376,8 +406,9 @@ pub enum Pass {
     Delta,
 }
 
-/// A wave's program's shape: its longest chain, its groups of outputs, its component's group and its pass.
-type Shape = (u32, usize, Option<u32>, Pass);
+/// A wave's program's shape: its longest chain, its groups of outputs, its component's group, its pass and whether its
+/// chains have map steps.
+type Shape = (u32, usize, Option<u32>, Pass, bool);
 
 thread_local! {
     /// Each wave's program made, by its shape.
@@ -386,13 +417,13 @@ thread_local! {
 
 /// A wave's program (UglyCL, decision 0731; the *Δwave on UglyCL* page), made once for each shape (`text`) and
 /// checked against the wave's operations.
-pub fn program(longest: u32, groups: usize, fix: Option<u32>, pass: Pass) -> Result<Rc<crate::program::Program>, String> {
-    let key = (longest, groups, fix, pass);
+pub fn program(longest: u32, groups: usize, fix: Option<u32>, pass: Pass, maps: bool) -> Result<Rc<crate::program::Program>, String> {
+    let key = (longest, groups, fix, pass, maps);
     if let Some(p) = PROGRAMS.with(|m| m.borrow().get(&key).cloned()) {
         return Ok(p);
     }
     let (sigs, decl) = wave_ops();
-    let p = Rc::new(crate::program::Program::new(&text(longest, groups, fix, pass), "wave", sigs, decl).map_err(|e| format!("the wave's program: {e}"))?);
+    let p = Rc::new(crate::program::Program::new(&text(longest, groups, fix, pass, maps), "wave", sigs, decl).map_err(|e| format!("the wave's program: {e}"))?);
     PROGRAMS.with(|m| m.borrow_mut().insert(key, Rc::clone(&p)));
     Ok(p)
 }
@@ -420,11 +451,12 @@ fn call(out: &mut String, indent: usize, sig: &Signature, slots: &[&str], params
 /// has no rounds). The single-file wave is one pass over its documents. The cross-file wave is a cold run's chains or
 /// a delta's terms (its first pass), a delta's rechecks and retractions, then, with a recursive component in group
 /// `fix`, its rounds (Δfix): a loop the device ends (the word `more`, which each `gate` writes), at most
-/// `MAX_ROUNDS` and one more, its last the gate's refusal past the depth limit.
-pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass) -> String {
+/// `MAX_ROUNDS` and one more, its last the gate's refusal past the depth limit. A program whose chains have map steps
+/// (`maps`) runs `map` at each position after the other frame operators, then `intern_made` over the texts it made.
+pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool) -> String {
     let cold = run == Pass::Cold;
     let runs = |g: usize| -> Vec<String> { (0..OUTS).map(|k| format!("r{g}-{k}")).collect() };
-    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick"].map(String::from).into();
+    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick", "vals", "texts", "atoms"].map(String::from).into();
     params.extend((0..groups).flat_map(runs));
     let mut t = format!("(define (wave {})\n", params.join(" "));
     if fix.is_some() {
@@ -439,19 +471,26 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass) -> String 
             Some(g) => (true, g.map_or(0, |g| g + 1)),
             None => (false, 0),
         };
-        call(t, indent, &SEED, &["chains", "docs", "f0", "cands", "ends", "pick"], &wave(0, open, mode, group));
+        call(t, indent, &SEED, &["chains", "docs", "f0", "cands", "ends", "pick", "vals", "texts"], &wave(0, open, mode, group));
         let g = fix.unwrap_or(0) as usize;
         let rg = runs(g);
         let frame = |t: &mut String, sig: &Signature, fin: &str, fout: &str, p: u32, open: bool| {
             let mut slots: Vec<&str> = vec!["chains", fin, "docs", "lang", fout, "rels", "cands", "ends"];
             slots.extend(rg.iter().map(String::as_str));
-            slots.extend(["map", "memo"]);
+            slots.extend(["map", "memo", "vals"]);
+            if core::ptr::eq(sig, &MAP) {
+                slots.extend(["texts", "atoms"]);
+            }
             call(t, indent, sig, &slots, &wave(p, open, mode, g as u32));
         };
         let (mut fin, mut fout) = ("f0", "f1");
         for p in 0..longest {
             for (k, sig) in [&SOURCE, &JOIN, &SEMI, &FILTER].into_iter().enumerate() {
                 frame(t, sig, fin, fout, p, k == 0);
+            }
+            if maps {
+                frame(t, &MAP, fin, fout, p, false);
+                call(t, indent, &crate::intern::INTERN_MADE, &["vals", "texts", "atoms"], &[]);
             }
             core::mem::swap(&mut fin, &mut fout);
         }
@@ -461,7 +500,7 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass) -> String 
             let rh = runs(h);
             let mut slots: Vec<&str> = vec!["chains", "ends", "docs", "lang", "set"];
             slots.extend(rh.iter().map(String::as_str));
-            slots.extend(["rels", "cands", "map"]);
+            slots.extend(["rels", "cands", "map", "vals"]);
             call(t, indent, &HEAD, &slots, &wave(longest, false, mode, h as u32));
         }
     };

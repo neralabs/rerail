@@ -158,7 +158,7 @@ fn l0s_chains_are_the_hand_written_ones() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
-    assert_eq!(answer(b), Answer { chains: 24, longest: 10, patterns: 1, refused: 0, first: None, single: 20, unported: 0 });
+    assert_eq!(answer(b), Answer { chains: 24, longest: 10, patterns: 1, refused: 0, first: None, single: 20, unported: 0, maps: 0 });
     let boot = fx.s("boot") as u32;
     let mut ps: Vec<_> = patterns(b).collect();
     ps.sort();
