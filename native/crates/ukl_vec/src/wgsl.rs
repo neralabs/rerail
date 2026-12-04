@@ -1882,7 +1882,15 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             writeln!(out, "    {c}").unwrap();
         }
         self.ret = ret;
-        self.block_body(self.child(d, "body")?, 1, out)?;
+        let body = self.child(d, "body")?;
+        self.block_body(body, 1, out)?;
+        // A function that ends in a loop no condition ends (`while (1)`, CLIF's blocks), every way out a `return` in
+        // it: naga takes a function's end as reached unless its last statement returns, so a return of the type's
+        // zero after it, never run.
+        let last = self.c.named_children(body).into_iter().filter(|&c| self.kind(c) != "comment").last();
+        if self.ret != T::Void && last.is_some_and(|l| self.kind(l) == "while_statement" && self.c.child(l, "condition").is_some_and(|c| matches!(self.text(self.bare(c)).trim(), "1" | "true"))) {
+            Self::line(out, 1, &format!("return {}();", self.ret.wgsl()));
+        }
         out.push_str("}\n");
         self.scopes.pop();
         Ok(())
@@ -1906,6 +1914,20 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
 
     /// An `if` (`chained`: an `else if` of one before it, whose `}` it writes): a branch its condition decides
     /// (a pointer's test) written alone, the other left out.
+    /// The arm a `?:` takes where its condition is a constant (`true` or `false` as written), else `None`.
+    fn constant_cond(&mut self, x: usize) -> R<Option<usize>> {
+        let c = self.child(x, "condition")?;
+        if !self.effect_free(c) {
+            return Ok(None);
+        }
+        let (text, pre) = self.hoisting(|w| w.cond(c))?;
+        Ok(match (text.as_str(), pre.is_empty()) {
+            ("true", true) => Some(self.child(x, "consequence")?),
+            ("false", true) => Some(self.child(x, "alternative")?),
+            _ => None,
+        })
+    }
+
     fn if_stmt(&mut self, s: usize, depth: usize, out: &mut String, chained: bool) -> R<()> {
         // The first condition of a chain is evaluated once, before it; an `else if`'s only where it is reached.
         let c = if chained {
@@ -1945,14 +1967,29 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             }
             _ => {}
         }
+        // An arm whose body writes nothing (its statements a backend's no-ops: a fence where none is made) is not
+        // written: no empty `else`, and no `if` at all where it has neither arm and its condition no effect.
+        let mut then = String::new();
+        self.block_body(cons, depth + 1, &mut then)?;
+        let mut other = String::new();
+        let alt = match alt {
+            Some(a) if self.kind(a) != "if_statement" => {
+                self.block_body(a, depth + 1, &mut other)?;
+                if other.is_empty() { None } else { Some(a) }
+            }
+            a => a,
+        };
+        if !chained && then.is_empty() && alt.is_none() && self.effect_free(self.child(s, "condition")?) {
+            return Ok(());
+        }
         Self::line(out, depth, &format!("{}if ({c}) {{", if chained { "} else " } else { "" }));
-        self.block_body(cons, depth + 1, out)?;
+        out.push_str(&then);
         match alt {
             None => Self::line(out, depth, "}"),
             Some(a) if self.kind(a) == "if_statement" => self.if_stmt(a, depth, out, true)?,
-            Some(a) => {
+            Some(_) => {
                 Self::line(out, depth, "} else {");
-                self.block_body(a, depth + 1, out)?;
+                out.push_str(&other);
                 Self::line(out, depth, "}");
             }
         }
@@ -2032,7 +2069,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "if_statement" => self.if_stmt(s, depth, out, false)?,
             "for_statement" => self.for_loop(s, depth, out)?,
             "while_statement" => {
-                Self::line(out, depth, &format!("while ({}) {{", self.cond(self.child(s, "condition")?)?));
+                // `while (1)` (CLIF's blocks' loop): WGSL's `loop`, which ends only by its jumps, so a function whose
+                // every way out is a `return` in it does not fall off its end.
+                let c = self.cond(self.child(s, "condition")?)?;
+                Self::line(out, depth, &if c == "true" { "loop {".to_string() } else { format!("while ({c}) {{") });
                 self.block_body(self.child(s, "body")?, depth + 1, out)?;
                 Self::line(out, depth, "}");
             }
@@ -2048,6 +2088,14 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "return_statement" => match self.c.named_children(s).first() {
                 Some(&e) => {
                     let ret = self.ret.clone();
+                    // A `?:` whose condition is a constant (a backend's switch, `UKL_SHARE`): its arm alone.
+                    let mut e = e;
+                    while self.kind(self.bare(e)) == "conditional_expression" {
+                        match self.constant_cond(self.bare(e))? {
+                            Some(arm) => e = arm,
+                            None => break,
+                        }
+                    }
                     // `return c ? a : b` of an arm that must not run where C does not: a return in each branch.
                     let b = self.bare(e);
                     if self.kind(b) == "conditional_expression" {
@@ -2197,6 +2245,21 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         })
     }
 
+    /// Whether every way through statement `x` ends in a jump (`break`, `continue`, `return`): a block whose last
+    /// statement does, an `if` whose arms both do (CLIF's blocks: a case that ends `if (c) {..continue;} else
+    /// {..continue;}`).
+    fn always_jumps(&self, x: usize) -> bool {
+        match self.kind(x) {
+            "break_statement" | "return_statement" | "continue_statement" => true,
+            "compound_statement" => self.c.named_children(x).into_iter().filter(|&c| self.kind(c) != "comment").last().is_some_and(|c| self.always_jumps(c)),
+            "if_statement" => {
+                let alt = self.c.child(x, "alternative").map(|a| self.c.named_children(a).first().copied().unwrap_or(a));
+                self.c.child(x, "consequence").is_some_and(|c| self.always_jumps(c)) && alt.is_some_and(|a| self.always_jumps(a))
+            }
+            _ => false,
+        }
+    }
+
     /// A `switch`: each case's values, its statements without the `break` that ends them. A case that falls into the
     /// next with statements of its own is not written yet.
     fn switch(&mut self, s: usize, depth: usize, out: &mut String) -> R<()> {
@@ -2217,7 +2280,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             if body.is_empty() && k + 1 < cases.len() {
                 continue;
             }
-            let ends = body.last().is_some_and(|&b| matches!(self.kind(b), "break_statement" | "return_statement" | "continue_statement"));
+            let ends = body.last().is_some_and(|&b| self.always_jumps(b));
             if !ends && k + 1 < cases.len() {
                 return Err(self.err(case, "a case that falls through into the next"));
             }
@@ -2369,7 +2432,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         }
         let Some(&d) = self.u.functions.get(f) else { return Ok(false) };
         let plain = |a: usize| matches!(self.kind(self.bare(a)), "identifier" | "number_literal" | "true" | "false");
-        if !self.c.named_children(self.child(x, "arguments")?).into_iter().all(plain) {
+        // Its arguments with no effect: dropping the call drops nothing else.
+        if !self.c.named_children(self.child(x, "arguments")?).into_iter().all(|a| self.effect_free(a)) {
             return Ok(false);
         }
         let Some(body) = self.c.child(d, "body") else { return Ok(false) };
@@ -2876,6 +2940,12 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 convert(&v, &to)
             }
             "conditional_expression" => {
+                // A constant condition (a backend's switch, `UKL_SHARE`): its arm alone, as the expression's type.
+                if let Some(arm) = self.constant_cond(x)? {
+                    let t = self.ty_of(x)?;
+                    let v = self.expr(arm)?;
+                    return Ok(if t == T::Abstract { v } else { convert(&v, &t) });
+                }
                 let (ax, bx) = (self.child(x, "consequence")?, self.child(x, "alternative")?);
                 // An arm that calls a function of the program, or has an effect, is run only where C runs it: a
                 // `var` set by an `if` before the statement, where the statement evaluates its expressions once.

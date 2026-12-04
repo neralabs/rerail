@@ -87,7 +87,9 @@ UKL_INLINE void ukl_msg_acquire(UklMsg m)
 // it. On WebGPU nothing orders it: `UKL_SHARE` is 0 and neither is defined, so code that shares so takes its other
 // path there (reading only what earlier dispatches wrote: the library's and the runtime's dispatch boundary), and
 // code that does not ask does not compile.
-#if defined(UKL_WEBGPU)
+// `UKL_SHARE_OFF`: a test's, on a backend that does share (CUDA, OpenCL), to run the protocols kept for WebGPU where
+// WebGPU does not run (`rerail-tape-format`'s `the_device_reads_16z_through_a_cache_turned_between_dispatches`).
+#if defined(UKL_WEBGPU) || defined(UKL_SHARE_OFF)
 #define UKL_SHARE 0
 #else
 #define UKL_SHARE 1

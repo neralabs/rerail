@@ -589,6 +589,18 @@ impl B<'_, '_> {
         }
     }
 
+    /// Where the device does not share plain data within a dispatch: the base of the head's probes of this
+    /// invocation's own entries (`<ukl/reads/tape_f16z.h>`'s `clif_tc_own`), past the key's (`h`). Every invocation
+    /// that misses a block in a dispatch decodes it into an entry of its own; the first takes a slot of the key's
+    /// probes, which the turn publishes, the rest slots of their own probes, where their own lookups find them.
+    fn cache_mine_window(&mut self, h: Value) -> Value {
+        assert!(!self.share, "an invocation's own window, in a shared cache's read");
+        let invocation = self.f.ins().get_pinned_reg(I32);
+        let mixed = self.f.ins().iadd_imm(invocation, 1);
+        let mixed = self.f.ins().imul_imm(mixed, 0x9E37_79B9);
+        self.f.ins().iadd(h, mixed)
+    }
+
     /// Where the device does not share plain data within a dispatch: the mark of an entry this invocation fills, its
     /// completion word until the dispatch's turn publishes it (the writing bit and the invocation's index:
     /// `<ukl/reads/tape_f16z.h>`'s `clif_tc_mine`). The invocation is `get_pinned_reg`'s, which the device's text
@@ -1547,14 +1559,30 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     b.f.ins().brif(held, gen_ok, &[], next_gen, &[]);
     b.f.switch_to_block(gen_ok);
     b.f.append_block_param(probe, I32);
-    b.f.ins().jump(probe, &[zero.into()]);
+    // Not shared within a dispatch, a second window of the head's probes (`win` 1): this invocation's own entries'
+    // (`B::cache_mine_window`), after the key's; then the next generation.
+    if b.share {
+        b.f.ins().jump(probe, &[zero.into()]);
+    } else {
+        b.f.append_block_param(probe, I32);
+        b.f.ins().jump(probe, &[zero.into(), zero.into()]);
+    }
     b.f.switch_to_block(probe);
     let p = b.f.block_params(probe)[0];
+    let win = (!b.share).then(|| b.f.block_params(probe)[1]);
+    let window_end = if b.share { next_gen } else { b.f.create_block() };
     let in_range = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, p, i64::from(c::PROBES));
     let read_slot = b.f.create_block();
-    b.f.ins().brif(in_range, read_slot, &[], next_gen, &[]);
+    b.f.ins().brif(in_range, read_slot, &[], window_end, &[]);
     b.f.switch_to_block(read_slot);
-    let j = b.f.ins().iadd(h, p);
+    let base = match win {
+        None => h,
+        Some(win) => {
+            let own = b.cache_mine_window(h);
+            b.f.ins().select(win, own, h)
+        }
+    };
+    let j = b.f.ins().iadd(base, p);
     let j = b.f.ins().band(j, slot_mask);
     let j4 = b.f.ins().imul_imm(j, 4);
     let j4 = b.f.ins().uextend(I64, j4);
@@ -1562,7 +1590,7 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let x = cache_load(b, at, c::INDEX);
     let empty = b.f.ins().icmp_imm(IntCC::Equal, x, 0);
     let (tagged, numbered, candidate, pending_slot) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
-    b.f.ins().brif(empty, next_gen, &[], tagged, &[]);
+    b.f.ins().brif(empty, window_end, &[], tagged, &[]);
     // Another key's tag: on. Ours: its entry, or (pending: its writer has not taken one yet) waited for.
     b.f.switch_to_block(tagged);
     let its = b.f.ins().band_imm(x, !i64::from(c::NUMBER));
@@ -1670,7 +1698,19 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     }
     b.f.switch_to_block(probe_on);
     let p = b.f.ins().iadd_imm(p, 1);
-    b.f.ins().jump(probe, &[p.into()]);
+    match win {
+        None => b.f.ins().jump(probe, &[p.into()]),
+        Some(win) => b.f.ins().jump(probe, &[p.into(), win.into()]),
+    };
+    if let Some(win) = win {
+        // The key's window ended in the head: this invocation's own.
+        b.f.switch_to_block(window_end);
+        let head = b.f.ins().icmp_imm(IntCC::Equal, k, 0);
+        let first = b.f.ins().icmp_imm(IntCC::Equal, win, 0);
+        let again = b.f.ins().band(head, first);
+        let one = b.c32(1);
+        b.f.ins().brif(again, probe, &[zero.into(), one.into()], next_gen, &[]);
+    }
     b.f.switch_to_block(next_gen);
     let k = b.f.ins().iadd_imm(k, 1);
     b.f.ins().jump(look, &[k.into()]);
@@ -1769,14 +1809,16 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
 /// writing bit cleared, after a fence) and its writer gone from its generation's count.
 pub(crate) fn cache_done(b: &mut B<'_, '_>, cache: Value, e: Value) {
     use crate::view::cache as c;
-    // Not shared within a dispatch: its completion stays its filler's mark until the dispatch's turn publishes it.
-    if b.share {
-        b.cache_fence();
-        let ready = cache_load(b, e, c::READY);
-        let epoch = b.f.ins().band_imm(ready, !i64::from(c::WRITING));
-        cache_store(b, e, c::READY, epoch);
-        b.cache_fence();
+    // Not shared within a dispatch: its completion stays its filler's mark until the dispatch's turn publishes it, and
+    // no writer is counted (no generation is cleared within a dispatch): nothing to do.
+    if !b.share {
+        return;
     }
+    b.cache_fence();
+    let ready = cache_load(b, e, c::READY);
+    let epoch = b.f.ins().band_imm(ready, !i64::from(c::WRITING));
+    cache_store(b, e, c::READY, epoch);
+    b.cache_fence();
     let stride = cache_load(b, cache, c::GEN_STRIDE);
     let stride = b.f.ins().uextend(I64, stride);
     let at = b.f.ins().isub(e, cache);
@@ -1828,17 +1870,45 @@ fn cache_take(
     // block at once finds it and waits rather than taking an entry too. A slot of the same block already, unless
     // `own` (the lookup's wait for it ran out: an entry of its own, at a slot past it): none (the lookup, tried
     // again, finds it). No slot free in its probes: the head full.
+    //
+    // Not shared within a dispatch: every invocation that misses a block in a dispatch decodes it into an entry of its
+    // own. A miss (`own`) that finds the key's probes holding another's claims a slot of its own window's
+    // (`B::cache_mine_window`, `win` 1), where its own lookups find it; with no slot free there either, it takes an
+    // entry still, unindexed (`indexed` 0), which only this lookup reads and the turn never publishes. Only the head's
+    // entries or arena run out make it full.
     b.f.switch_to_block(take);
     let (probe, place, check, theirs, mine_already, next, slotted) =
         (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
+    if !b.share {
+        b.f.append_block_param(slotted, I64);
+        b.f.append_block_param(slotted, I32);
+    }
     b.f.append_block_param(probe, I32);
-    b.f.ins().jump(probe, &[zero.into()]);
+    if b.share {
+        b.f.ins().jump(probe, &[zero.into()]);
+    } else {
+        b.f.append_block_param(probe, I32);
+        b.f.ins().jump(probe, &[zero.into(), zero.into()]);
+    }
     b.f.switch_to_block(probe);
     let p = b.f.block_params(probe)[0];
+    let win = (!b.share).then(|| b.f.block_params(probe)[1]);
     let in_range = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, p, i64::from(c::PROBES));
-    b.f.ins().brif(in_range, place, &[], full, &[]);
+    let exhausted = if b.share { full } else { b.f.create_block() };
+    b.f.ins().brif(in_range, place, &[], exhausted, &[]);
+    if !b.share {
+        b.f.switch_to_block(exhausted);
+        b.f.ins().brif(own, slotted, &[none.into(), zero.into()], full, &[]);
+    }
     b.f.switch_to_block(place);
-    let j = b.f.ins().iadd(h, p);
+    let base = match win {
+        None => h,
+        Some(win) => {
+            let own = b.cache_mine_window(h);
+            b.f.ins().select(win, own, h)
+        }
+    };
+    let j = b.f.ins().iadd(base, p);
     let j = b.f.ins().band(j, slot_mask);
     let j4 = b.f.ins().imul_imm(j, 4);
     let j4 = b.f.ins().uextend(I64, j4);
@@ -1846,12 +1916,30 @@ fn cache_take(
     let slot = b.f.ins().iadd_imm(slot, i64::from(c::INDEX));
     let was = b.f.ins().atomic_cas(MemFlags::trusted(), slot, zero, tag);
     let won = b.f.ins().icmp_imm(IntCC::Equal, was, 0);
-    b.f.ins().brif(won, slotted, &[], check, &[]);
+    if b.share {
+        b.f.ins().brif(won, slotted, &[], check, &[]);
+    } else {
+        let one = b.c32(1);
+        b.f.ins().brif(won, slotted, &[slot.into(), one.into()], check, &[]);
+    }
     // Taken: by this block (its tag, pending or its entry's key ours), or another's.
     b.f.switch_to_block(check);
     let its = b.f.ins().band_imm(was, !i64::from(c::NUMBER));
     let same_tag = b.f.ins().icmp(IntCC::Equal, its, tag);
     let not_own = b.f.ins().icmp_imm(IntCC::Equal, own, 0);
+    if let Some(win) = win {
+        // Another's claim of the key's, met by a miss in the key's window: on in its own.
+        let (mine_window, other) = (b.f.create_block(), b.f.create_block());
+        let first = b.f.ins().icmp_imm(IntCC::Equal, win, 0);
+        let is_own = b.f.ins().icmp_imm(IntCC::NotEqual, own, 0);
+        let moves = b.f.ins().band(same_tag, is_own);
+        let moves = b.f.ins().band(moves, first);
+        b.f.ins().brif(moves, mine_window, &[], other, &[]);
+        b.f.switch_to_block(mine_window);
+        let one = b.c32(1);
+        b.f.ins().jump(probe, &[zero.into(), one.into()]);
+        b.f.switch_to_block(other);
+    }
     let same_tag = b.f.ins().band(same_tag, not_own);
     b.f.ins().brif(same_tag, theirs, &[], next, &[]);
     b.f.switch_to_block(theirs);
@@ -1871,22 +1959,47 @@ fn cache_take(
     b.f.ins().jump(done, &[none.into()]);
     b.f.switch_to_block(next);
     let p = b.f.ins().iadd_imm(p, 1);
-    b.f.ins().jump(probe, &[p.into()]);
+    match win {
+        None => b.f.ins().jump(probe, &[p.into()]),
+        Some(win) => b.f.ins().jump(probe, &[p.into(), win.into()]),
+    };
     // The slot this thread's: the thread counted a writer of the head, the head checked still its epoch's, an entry
     // number and its bytes taken, else (the head turned, or full) the slot given back.
+    // (Not shared within a dispatch, no generation is cleared within one: no writer is counted.)
     b.f.switch_to_block(slotted);
     let (counted, gone, numbered_ok, release, write) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
     let one = b.c32(1);
     let minus = b.c32(-1);
-    cache_add(b, head, c::WRITERS, one);
-    b.cache_fence();
-    let still = cache_load(b, head, c::STAMP);
-    let ours = b.f.ins().icmp(IntCC::Equal, still, epoch);
-    b.f.ins().brif(ours, counted, &[], gone, &[]);
-    b.f.switch_to_block(gone);
-    b.f.ins().atomic_store(MemFlags::trusted(), zero, slot);
-    cache_add(b, head, c::WRITERS, minus);
-    b.f.ins().jump(done, &[none.into()]);
+    let (slot, indexed) = if b.share {
+        cache_add(b, head, c::WRITERS, one);
+        b.cache_fence();
+        let still = cache_load(b, head, c::STAMP);
+        let ours = b.f.ins().icmp(IntCC::Equal, still, epoch);
+        b.f.ins().brif(ours, counted, &[], gone, &[]);
+        b.f.switch_to_block(gone);
+        b.f.ins().atomic_store(MemFlags::trusted(), zero, slot);
+        cache_add(b, head, c::WRITERS, minus);
+        b.f.ins().jump(done, &[none.into()]);
+        (slot, None)
+    } else {
+        let ps = b.f.block_params(slotted).to_vec();
+        b.f.ins().jump(counted, &[]);
+        (ps[0], Some(ps[1]))
+    };
+    // The slot written, where there is one (`indexed`).
+    let index = |b: &mut B<'_, '_>, x: Value| match indexed {
+        None => {
+            b.f.ins().atomic_store(MemFlags::trusted(), x, slot);
+        }
+        Some(indexed) => {
+            let (store, on) = (b.f.create_block(), b.f.create_block());
+            b.f.ins().brif(indexed, store, &[], on, &[]);
+            b.f.switch_to_block(store);
+            b.f.ins().atomic_store(MemFlags::trusted(), x, slot);
+            b.f.ins().jump(on, &[]);
+            b.f.switch_to_block(on);
+        }
+    };
     b.f.switch_to_block(counted);
     let n = cache_add(b, head, c::USED, one);
     let room = b.f.ins().icmp(IntCC::UnsignedLessThan, n, entries);
@@ -1906,8 +2019,10 @@ fn cache_take(
     let fits_arena = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, arena64);
     b.f.ins().brif(fits_arena, write, &[], release, &[]);
     b.f.switch_to_block(release);
-    b.f.ins().atomic_store(MemFlags::trusted(), zero, slot);
-    cache_add(b, head, c::WRITERS, minus);
+    index(b, zero);
+    if b.share {
+        cache_add(b, head, c::WRITERS, minus);
+    }
     b.f.ins().jump(full, &[]);
     // Its offset under its number, its completion marked as being written and its bytes, its key (a fence after),
     // then (a fence after the key) its number in the slot, so a waiter finds it being written; then its payload and
@@ -1931,7 +2046,7 @@ fn cache_take(
     b.cache_fence();
     let number = b.f.ins().iadd_imm(n, 1);
     let numbered = b.f.ins().bor(tag, number);
-    b.f.ins().atomic_store(MemFlags::trusted(), numbered, slot);
+    index(b, numbered);
     // Open (no fill): the entry is its caller's to write and complete (`cache_done`), its writer still counted.
     let Some(fill) = fill else {
         b.f.ins().jump(done, &[e.into()]);
@@ -1949,16 +2064,20 @@ fn cache_take(
     b.f.switch_to_block(unfit);
     cache_store(b, e, c::READY, zero);
     b.cache_fence();
-    b.f.ins().atomic_store(MemFlags::trusted(), number, slot);
+    index(b, number);
     b.cache_fence();
-    cache_add(b, head, c::WRITERS, minus);
+    if b.share {
+        cache_add(b, head, c::WRITERS, minus);
+    }
     b.f.ins().jump(done, &[none.into()]);
     b.f.switch_to_block(complete);
     b.cache_fence();
     let filled = if b.share { epoch } else { writing };
     cache_store(b, e, c::READY, filled);
     b.cache_fence();
-    cache_add(b, head, c::WRITERS, minus);
+    if b.share {
+        cache_add(b, head, c::WRITERS, minus);
+    }
     b.f.ins().jump(done, &[e.into()]);
     b.f.switch_to_block(full);
     cache_full(b, cache, epoch, &gen_of, slot_mask, done, none);

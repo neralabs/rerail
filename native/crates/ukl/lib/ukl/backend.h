@@ -177,6 +177,11 @@ UKL_INLINE float ukl_f16_to_f32_native(uint32_t h) { return float(as_type<half>(
 #elif defined(UKL_CUDA)
 
 #define UKL_INLINE static __device__ __forceinline__
+// The invocation's index in the dispatch (x fastest), for a protocol kept where plain data is not shared within a
+// dispatch (`<ukl/msg.h>`'s `UKL_SHARE` 0: WebGPU's, and a test's here, `UKL_SHARE_OFF`).
+#define ukl_invocation()                                                                                                \
+    ((threadIdx.x + blockDim.x * blockIdx.x) +                                                                          \
+     gridDim.x * blockDim.x * ((threadIdx.y + blockDim.y * blockIdx.y) + gridDim.y * blockDim.y * (threadIdx.z + blockDim.z * blockIdx.z)))
 // A rare case, called (not inlined): forced inline at every call site, a large cold read (16z's block decode) made
 // NVRTC take minutes and gigabytes on a kernel that reads every node's every field.
 // A function the compiler inlines or calls as it chooses (`UKL_FUNC`): a generated program's (`clif_ukl`), large and
@@ -551,6 +556,8 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __uk
 
 // OpenCL C 1.2 (ukl_opencl_shim.h): C with address spaces, clang's `overloadable`, and C11's `_Static_assert`.
 #define UKL_INLINE static inline
+// The invocation's index in the dispatch (x fastest), as CUDA's.
+#define ukl_invocation() ((uint32_t)(get_global_id(0) + get_global_size(0) * (get_global_id(1) + get_global_size(1) * get_global_id(2))))
 // A function the compiler inlines or calls as it chooses (`UKL_FUNC`): a generated program's (`clif_ukl`), large and
 // many, and a small read that should inline where it is called (`clif_t_ld`).
 #define UKL_FUNC static
@@ -881,6 +888,29 @@ UKL_INLINE int64_t ukl_mulhi64(int64_t a, int64_t b)
 // The invocation's index in the dispatch (x fastest), for a protocol of its own where plain data is not shared within
 // a dispatch (`<ukl/msg.h>`'s `UKL_SHARE` 0): WebGPU's only.
 #define ukl_invocation() __wgsl_invocation()
+// A row another group writes holds atomic words in WGSL, every access an atomic: a coherent value (`ukl_ldc_*`,
+// `ukl_stc_*`, ukl/memory.h) is read and written by its 32-bit halves, as OpenCL 1.2's. A store sets its bits of
+// each half by an and and an or, so a thread writing another byte of the word meanwhile keeps it.
+UKL_INLINE uint64_t ukl_wgsl_coherent_load64(UKL_GLOBAL const uint64_t* p)
+{
+    UKL_GLOBAL uint32_t* w = (UKL_GLOBAL uint32_t*)p;
+    return (uint64_t)atomicLoad(&w[0]) | ((uint64_t)atomicLoad(&w[1]) << 32);
+}
+#define UKL_COHERENT_LOAD64(p) ukl_wgsl_coherent_load64(p)
+UKL_INLINE void ukl_wgsl_coherent_store_bits64(UKL_GLOBAL uint64_t* p, uint64_t m, uint64_t x)
+{
+    UKL_GLOBAL uint32_t* w = (UKL_GLOBAL uint32_t*)p;
+    uint32_t ml = (uint32_t)m, mh = (uint32_t)(m >> 32), xl = (uint32_t)x & ml, xh = (uint32_t)(x >> 32) & mh;
+    if (ml != 0u) {
+        atomicAnd(&w[0], ~ml);
+        atomicOr(&w[0], xl);
+    }
+    if (mh != 0u) {
+        atomicAnd(&w[1], ~mh);
+        atomicOr(&w[1], xh);
+    }
+}
+#define UKL_COHERENT_STORE_BITS64(p, m, x) ukl_wgsl_coherent_store_bits64(p, m, x)
 #define ukl_atomic_min(p, v) atomicMin((p), (v))
 #define ukl_atomic_max(p, v) atomicMax((p), (v))
 #define ukl_atomic_add_local(p, v) atomicAdd((p), (v))

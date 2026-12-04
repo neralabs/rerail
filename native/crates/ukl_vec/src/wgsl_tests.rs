@@ -1191,3 +1191,21 @@ fn invocation(@builtin(global_invocation_id) global_id: vec3u, @builtin(num_work
 }
 "#);
 }
+
+/// The rolling cache where plain data is not shared within a dispatch (`<ukl/reads/tape_f16z.h>`, the CLIF builder's
+/// `relation.h`), as WGSL that naga takes: its turn orders by the group's barriers; its lookups make no barrier and
+/// no fence, wait for nothing, and mark the entries they fill with the invocation.
+#[test]
+fn the_rolling_cache_is_wgsl() {
+    let turn = written_at(&format!("{KERNELS}/cache_turn.uglykl")).wgsl;
+    assert!(turn.contains("storageBarrier();") && turn.contains("fn clif_tc_turn("), "{turn}");
+    for name in ["cache_block", "verdict"] {
+        let k = written_at(&format!("{KERNELS}/{name}.uglykl")).wgsl;
+        assert!(!k.contains("Barrier"), "{name} orders by a barrier:\n{k}");
+        assert!(k.contains("var<private> invocation"), "{name} marks no entry with its invocation:\n{k}");
+        assert!(!k.contains("if (false)") && !k.contains("{\n        }"), "{name} keeps a dead arm:\n{k}");
+    }
+    // The 16z lookup's own form: one look, no turns of a wait (`CLIF_T_C_SPIN`).
+    let block = written_at(&format!("{KERNELS}/cache_block.uglykl")).wgsl;
+    assert!(!block.contains("65536u"), "{block}");
+}
