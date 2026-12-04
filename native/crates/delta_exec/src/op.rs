@@ -644,9 +644,16 @@ pub struct Case {
 
 /// A version's check against its operation's reference: made only by `Registry::check`, and the only way a version
 /// other than the reference is registered.
+#[derive(Clone, Copy)]
 pub struct Checked {
     op: OpId,
     name: &'static str,
+}
+
+impl Checked {
+    pub(crate) fn matches(&self, op: OpId, name: &'static str) -> bool {
+        self.op == op && self.name == name
+    }
 }
 
 /// The operations and their versions.

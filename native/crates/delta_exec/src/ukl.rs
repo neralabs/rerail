@@ -242,21 +242,80 @@ pub fn cpu_programs(group: u32) -> Vec<(String, String)> {
     s.into_iter().map(|(m, t)| (m, program_text(&t, group))).collect()
 }
 
+/// Module `module`'s assembled UKL source, built once per process.
+fn static_module_source(module: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static SOURCES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let map = SOURCES.get_or_init(|| {
+        MODULES
+            .iter()
+            .map(|&(m, text)| (m, &*Box::leak(module_source(m, text).into_boxed_str())))
+            .collect()
+    });
+    map[module]
+}
+
+/// Operation `sig_name`'s UKL version name, built once per process.
+fn static_version_name(sig_name: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let map = NAMES.get_or_init(|| {
+        VERSIONS
+            .iter()
+            .map(|u| (u.sig.name, &*Box::leak(format!("{} ukl", u.sig.name).into_boxed_str())))
+            .collect()
+    });
+    map[sig_name]
+}
+
+/// Device configuration and operation key for per-process twin-check caching.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CheckedKey {
+    devices: u32,
+    domain: u32,
+    in_memory: bool,
+    budget: Option<u64>,
+    op: &'static str,
+}
+
+fn checked_cache() -> &'static std::sync::Mutex<std::collections::HashMap<CheckedKey, crate::op::Checked>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<CheckedKey, crate::op::Checked>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Each operation's UKL version checked on `device` against its twin, at `TILINGS`, and registered as the device's
-/// default.
+/// default. Each operation is checked once per process per device configuration.
 pub(crate) fn register_on(reg: &mut Registry, device: &dyn Kernels) -> Result<(), String> {
-    for &(module, text) in MODULES {
-        let source: &'static str = Box::leak(module_source(module, text).into_boxed_str());
+    let devices = device.devices().0;
+    let domain = device.domain();
+    let in_memory = device.memory().is_some();
+    let budget = device.budget();
+    for &(module, _) in MODULES {
+        let source = static_module_source(module);
         for u in VERSIONS.iter().filter(|u| u.module == module) {
             let op = reg.find(u.sig).ok_or_else(|| format!("{}: not declared", u.sig.name))?;
             let twin = reg.reference(op).ok_or_else(|| format!("{}: no twin", u.sig.name))?;
-            let name: &'static str = Box::leak(format!("{} ukl", u.sig.name).into_boxed_str());
+            let name = static_version_name(u.sig.name);
             let v = crate::op::Version { name, imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..*twin };
-            let mut checked = None;
-            for case in u.cases {
-                checked = Some(reg.check_on(&v, device, case, &TILINGS)?);
-            }
-            let checked = checked.ok_or_else(|| format!("{}: no case", u.sig.name))?;
+            let key = CheckedKey { devices, domain, in_memory, budget, op: u.sig.name };
+            let mut cache = checked_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let checked = match cache.get(&key).copied() {
+                Some(c) if c.matches(op, name) => c,
+                _ => {
+                    let mut checked = None;
+                    for case in u.cases {
+                        checked = Some(reg.check_on(&v, device, case, &TILINGS)?);
+                    }
+                    let checked = checked.ok_or_else(|| format!("{}: no case", u.sig.name))?;
+                    cache.insert(key, checked);
+                    checked
+                }
+            };
+            drop(cache);
             reg.register(v, checked)?;
         }
     }
@@ -270,8 +329,7 @@ pub fn check_alone(device: &dyn Kernels, op: &str) -> Vec<(usize, Tiling, Result
     let cpu = Runner::new().expect("the CPU's runner");
     let reg = cpu.registry();
     let u = VERSIONS.iter().find(|u| u.sig.name == op).unwrap_or_else(|| panic!("{op}: no UKL version"));
-    let text = MODULES.iter().find(|(m, _)| *m == u.module).expect("its module").1;
-    let source: &'static str = Box::leak(module_source(u.module, text).into_boxed_str());
+    let source = static_module_source(u.module);
     let id = reg.find(u.sig).expect("declared");
     let twin = reg.reference(id).expect("a twin");
     let v = crate::op::Version { name: "ukl", imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..*twin };
