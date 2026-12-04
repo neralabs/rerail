@@ -380,3 +380,33 @@ The run completes on Metal. Its findings are not the CPU's (16,042 against 14,66
 subset of `all` (3,893 and 5,462 against the CPU's 3,662) with the binary from before these changes as well, which
 gave 3,893 where it did not stop at the slots: the device's waves (`RERAIL_DEVICE_WAVES=off` gives the CPU's rows;
 `RERAIL_DEVICE_JOINS=off` does not), not the blocks.
+
+## Amended 2026-12-02: the delta executor's blocks in regions
+
+Ported from the abstraction-design branch, the delta executor (AD-001 to AD-016) binds its blocks under the same
+20 slots. Its wave's first launch (`wave_source`) reached 27 blocks, and the ladder's `k0_pass` 33: each block of its
+directory was memory of its own, a descriptor each. The user chose 3'a's answer for it: "the directory places small
+blocks (scratch, runs, symbols) in a few shared regions, so many blocks are one descriptor".
+
+- A directory made `with_regions` (every run's, `Bench::on`, and every check's) makes each block of at most a
+  quarter of a region as a chunk of one (`dir::DirRegion`: a block of 64 MB, 16 MB where the directory keeps copies
+  in a device's domain, with a free list). The chunk's block is `Block::over` a backing that names its region
+  (`Backing::outer`): its ledger is named by the region's (`Ledger::named`), and a device binds the region's buffer,
+  made once, at the chunk's offset (`Block::device_buffer`), never a wrap of the chunk's own pages.
+- A block let go gives its chunk back to its region, for the next block of its size, and a new block takes the first
+  room in the oldest region. Without that, a trace's long-lived layers lay in the regions of the times each was made:
+  the ladder's `k0_pass` reached 29 chunks, made from the bench's first blocks to its last, and 4 blocks of their own.
+- That was not enough: a trace's layers outlive the blocks made beside them, so each kept a region of its own era
+  alive, and the ladder's `docs_of` (R12's documents) still reached 28 chunks in more than 20 regions. The blocks
+  that become traces' layers (a trace's runs, `consolidate`'s and a fold's outputs) are made in regions of their own
+  (`dir::LAYERS`, `Directory::set_group`), apart from the blocks an operation makes and lets go. A group a trace
+  was tried first: the wave's first launch writes the runs of 8 traces, which then took 8 regions.
+- In a device's domain a region has one copy (`Directory::copy_for`, the device's `replica` of the region's bytes),
+  and a chunk's copy is its range of it (`region::MirrorRange`, `Mirror::upload_at`).
+- A slot binds a buffer whole, at the offset of the whole buffer's first byte in its descriptor (`DeviceSlots::bind`):
+  every block of the descriptor resolves within it, whichever was bound first.
+- A new block over a backing that may hold earlier bytes is made zero where it does (`Directory::adopt_new`, as
+  `grow_body` was): the runs index reads its empty slots as zero.
+
+Each operation's twin check, the boot runs on the device's memory and on replicas within a 192 MB budget, and the
+ladder on the device and mixed pass with every launch at 20 blocks or fewer.

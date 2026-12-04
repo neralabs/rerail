@@ -266,6 +266,8 @@ struct Sim {
     grows: Vec<(usize, u64, u64)>,
     /// Each reset's fill (its buffer, words and value).
     fills: Vec<(Arg, u32, u32)>,
+    /// Whether it parks a loop the device ends after each turn (a launcher whose park costs nothing).
+    each: bool,
 }
 
 fn arg_of(l: &Launch, row: &str) -> Arg {
@@ -521,6 +523,10 @@ impl Launcher for Sim {
         Ok(slots.iter().map(|&s| self.control[s as usize]).collect())
     }
 
+    fn batch(&self, done: u64) -> u64 {
+        if self.each { 1 } else { done.max(1) }
+    }
+
     fn grow(&mut self, room: usize, bytes: u64, keep: u64) -> Result<(), String> {
         self.grows.push((room, bytes, keep));
         let mut grown = vec![u32::MAX; bytes as usize / 4];
@@ -566,7 +572,9 @@ fn a_condition_on_a_word_is_the_devices() {
     assert_eq!(s.params[1], [7; 16]);
 }
 
-/// A loop until a word holds: the host launches its most turns, the device runs those before the word holds.
+/// A loop until a word holds: the device decides its end, and the host launches its turns in batches (1, 1, 2, 4,
+/// ...), a park reading the loop's flag after each: never its most turns. Its 3 turns are 4 launched (2 batches of 1,
+/// one of 2, the last turn's launches running no groups), whatever its most.
 #[test]
 fn a_loop_until_a_word_ends_on_the_device() {
     let text = "
@@ -575,15 +583,57 @@ fn a_loop_until_a_word_ends_on_the_device() {
   (loop #:most most #:until (= c 0)
     (countDown #:c c)
     (bump #:b b)))";
-    let (c, r, s) = sim(text, vec![vec![], vec![0]], &[("most", 10)]);
-    assert_eq!(c.launches.to_string(), "(* most 2)");
-    assert_eq!((r.launches, r.bound), (20, 20));
-    assert_eq!(s.params[1], [3]);
-    assert_eq!(r.word(&c, "c"), Some(&[0][..]));
-    assert_eq!(s.ran.iter().filter(|(_, g)| *g > 0).count(), 6);
+    for most in [10, 100_000] {
+        let (c, r, s) = sim(text, vec![vec![], vec![0]], &[("most", most)]);
+        assert_eq!(c.launches.to_string(), "(* most 2)");
+        assert_eq!((r.launches, r.bound, r.polls), (8, 2 * most, 3));
+        assert_eq!(s.params[1], [3]);
+        assert_eq!(r.word(&c, "c"), Some(&[0][..]));
+        assert_eq!(s.ran.iter().filter(|(_, g)| *g > 0).count(), 6);
+    }
     // Fewer turns than it needs: the word is where they left it.
     let (c, r, s) = sim(text, vec![vec![], vec![0]], &[("most", 2)]);
     assert_eq!((s.params[1][0], r.word(&c, "c")), (2, Some(&[1][..])));
+    // A launcher that parks each turn launches the turns it needs and one more (the one that reads the word holds).
+    let c = checked(text).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut each = Sim { each: true, ..Sim::new(vec![vec![], vec![0]]) };
+    let r = run(&c, &[("most", 100_000)], &mut each).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r.launches, r.polls, each.params[1][0]), (6, 3, 3));
+}
+
+/// A long loop's launches are at most twice the turns it runs and one more, its parks the log of them.
+#[test]
+fn a_long_loop_launches_twice_its_turns_at_most() {
+    let text = "
+(define (countdown most b)
+  (word c uint32_t #:init 0)
+  (put #:out b #:n 1 #:v 0)
+  (loop #:most most #:until (= c 0)
+    (countDown #:c c)
+    (bump #:b b)))";
+    for turns in [1u32, 2, 3, 5, 17, 100, 1000] {
+        let t = text.replace("#:init 0", &format!("#:init {turns}"));
+        let (_, r, s) = sim(&t, vec![vec![], vec![0]], &[("most", 1 << 20)]);
+        assert_eq!(s.params[1][0], turns);
+        let launched = (r.launches - 1) / 2;
+        assert!(launched >= u64::from(turns) && launched <= 2 * u64::from(turns) + 1, "{turns} turns: {launched} launched");
+        assert!(r.polls <= 2 + u64::from(32 - turns.leading_zeros()), "{turns} turns: {} parks", r.polls);
+    }
+}
+
+/// `(at w)`: a word's place among the control words, the host's value, which a kernel that writes the word in the
+/// control words is told.
+#[test]
+fn at_gives_a_words_control_index() {
+    let text = "
+(define (places out)
+  (word a uint32_t)
+  (word c uint32_t)
+  (put #:out out #:n 1 #:v (at c)))";
+    let (c, r, s) = sim(text, vec![vec![0]], &[]);
+    let at = r.layout.words[c.words.iter().position(|w| w.name == "c").expect("c")];
+    assert_eq!((s.params[0][0], at), (at, 4));
+    assert_eq!(checked("(define (p out) (put #:out out #:n 1 #:v (at x)))").unwrap_err(), ["p: line 1: put's #:v takes (at x), and x is no word"]);
 }
 
 /// A break under a condition of the device's clears its loop's flag: the rest of the turn and the turns after are
@@ -598,7 +648,8 @@ fn a_break_is_the_devices_or_the_hosts() {
     (when (= c d) (break))
     (bump #:b hb)))";
     let (_, r, s) = sim(text, vec![vec![], vec![0], vec![0]], &[("n", 5)]);
-    assert_eq!((s.params[1][0], s.params[2][0], r.launches), (3, 2, 10));
+    // Its 3 turns in batches of 1, 1 and 2: 4 launched, the last running no groups.
+    assert_eq!((s.params[1][0], s.params[2][0], r.launches, r.polls), (3, 2, 8, 3));
     let (c, r, s) = sim(&text.replace("(= c d)", "(= d 2)"), vec![vec![], vec![0], vec![0]], &[("n", 5)]);
     assert_eq!((s.params[1][0], s.params[2][0], r.launches, r.gates), (3, 2, 5, 0));
     assert!(!c.sites.iter().any(|s| s.over.is_some()));
@@ -611,7 +662,8 @@ fn a_break_is_the_devices_or_the_hosts() {
       (bump #:b b)
       (when (= c 1) (break)))))";
     let (_, r, s) = sim(nested, vec![vec![], vec![0]], &[("n", 4)]);
-    assert_eq!((s.params[1][0], r.launches), (4, 12));
+    // Each inner loop parked after its first turn, which broke it.
+    assert_eq!((s.params[1][0], r.launches, r.polls), (4, 4, 4));
 }
 
 /// A queue seeded from a buffer and drained: each drain's turn launches the worker while an item is active; a tree's
@@ -629,7 +681,8 @@ fn a_queue_is_seeded_and_drained() {
     assert_eq!(s.params[2], [1; 10]);
     let ctl = r.layout.queues[0].0 as usize;
     assert_eq!(r.control[ctl..ctl + 4], [10, 10, 0, 0], "head, tail, none active, no overflow");
-    assert_eq!(r.launches, 10);
+    // Its 5 turns in batches of 1, 1, 2 and 4: 8 launched, never its most (10).
+    assert_eq!((r.launches, r.polls), (8, 4));
     // Two workers a launch: 5 launches run, the rest none.
     assert_eq!(s.ran.iter().filter(|(_, g)| *g > 0).count(), 5);
     assert_eq!(r.runtime, 1);

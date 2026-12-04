@@ -20,7 +20,6 @@ use rerail_blocks::block::{Block, kind};
 use rerail_blocks::gens::{BODY_AT, Table};
 use rerail_blocks::maps::InBlock;
 use rerail_blocks::maps::Placed as _;
-use rerail_blocks::region::pin_block;
 use rerail_delta_twins::{Ctx, NoParams, Tile, TwinPhase};
 use rerail_observe::content_store::observe::{self, DigestRead, DigestStep};
 use rerail_rr_syntax::tape_format::home;
@@ -83,17 +82,18 @@ pub struct Ask {
 }
 
 /// The load plan, a control block: `[n, root (at, len), observer (at, len)]`, then an item a path, `[d, before's four
-/// words, has before, path (at, len), flags]`, then the strings; offsets from the body's start. Written where it lies.
-fn plan_block(dir: &mut Directory, root: &std::path::Path, observer: &std::path::Path, asks: &[Ask]) -> Result<BlockId, String> {
+/// words, has before, path (at, len), flags]`, then the strings; offsets from the body's start. The host's own inputs
+/// (the paths and asks it was given), entering as the launch's input (`Runner::input`: AD-003's rule 4).
+fn plan_block(ops: &Runner, dir: &mut Directory, root: &std::path::Path, observer: &std::path::Path, asks: &[Ask]) -> Result<BlockId, String> {
     const HEAD: usize = 5;
     const ITEM: usize = 9;
     let (root, observer) = (root.to_string_lossy(), observer.to_string_lossy());
     let base = 8 * (HEAD + ITEM * asks.len());
     let len = base + root.len() + observer.len() + asks.iter().map(|a| a.path.len()).sum::<usize>();
-    control_with(dir, len, |bytes| {
+    ops.input(dir, kind::CONTROL, len, |bytes| {
         let mut at = base;
         let mut put = |bytes: &mut [u8], s: &str| {
-            bytes[BODY_AT + at..BODY_AT + at + s.len()].copy_from_slice(s.as_bytes()); // copy: derived (a path, written once into the plan)
+            bytes[BODY_AT + at..BODY_AT + at + s.len()].copy_from_slice(s.as_bytes());
             at += s.len();
             ((at - s.len()) as i64, s.len() as i64)
         };
@@ -118,7 +118,7 @@ fn word(b: &[u8], i: usize) -> i64 {
 }
 
 fn put_word(b: &mut [u8], i: usize, v: i64) {
-    b[BODY_AT + 8 * i..BODY_AT + 8 * i + 8].copy_from_slice(&v.to_le_bytes()); // copy: derived (a fact's word)
+    b[BODY_AT + 8 * i..BODY_AT + 8 * i + 8].copy_from_slice(&v.to_le_bytes());
 }
 
 fn text(b: &[u8], at: i64, len: i64) -> &str {
@@ -220,7 +220,7 @@ pub fn room(len: usize) -> usize {
 }
 
 /// The doc δ facts by meaning: a row an item.
-fn load_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+fn load_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         FACTS => {
             let n = (bytes.len().saturating_sub(BODY_AT)) / (8 * FACT_WORDS);
@@ -263,20 +263,23 @@ pub static PARSE: Signature = Signature::of(
 
 static PARSER: [TwinPhase; 1] = [TwinPhase { name: "parse", items: parse_items, run: parse, again: None }];
 
-/// A parse item's words in control, after its count: `(source's offset, its length, tape's offset, its length, code)`.
-pub const PARSE_WORDS: usize = 5;
+/// A parse item's words in control, after its count: `(source's offset, its length, tape's offset, its length, code,
+/// its nodes, its first ERROR node + 1 (0: none))`: the tape's counts are the parser's, written where it writes the
+/// tape (AD-003 B8), never read back from the tape.
+pub const PARSE_WORDS: usize = 7;
 
 /// Why a source was not parsed: its bytes are not UTF-8, or the parser refused it.
 pub const NOT_UTF8: i64 = 1;
 pub const REFUSED: i64 = 2;
 
-/// The control block for parsing the sources at `sources` (each `(offset, length)` in the slab), written where it
-/// lies: their count, then each one's place, its tape's place and its code, none yet.
-pub fn parse_control(dir: &mut Directory, sources: &[(usize, usize)]) -> Result<BlockId, String> {
-    control_with(dir, 8 * (1 + PARSE_WORDS * sources.len()), |b| {
+/// The control block for parsing the sources at `sources` (each `(offset, length)` in the slab, where the host placed
+/// the files it read): their count, then each one's place, its tape's place and its code, none yet. The host's own
+/// inputs, entering as the launch's input (`Runner::input`: AD-003's rule 4).
+pub fn parse_control(ops: &Runner, dir: &mut Directory, sources: &[(usize, usize)]) -> Result<BlockId, String> {
+    ops.input(dir, kind::CONTROL, 8 * (1 + PARSE_WORDS * sources.len()), |b| {
         put_word(b, 0, sources.len() as i64);
         for (k, &(at, len)) in sources.iter().enumerate() {
-            for (i, v) in [at as i64, len as i64, 0, 0, 0].into_iter().enumerate() {
+            for (i, v) in [at as i64, len as i64, 0, 0, 0, 0, 0].into_iter().enumerate() {
                 put_word(b, 1 + PARSE_WORDS * k + i, v);
             }
         }
@@ -295,33 +298,43 @@ fn parse(c: &mut Ctx<'_, '_, '_>, t: Tile) {
             let ctl = c.read(P_CONTROL);
             (word(ctl, 1 + PARSE_WORDS * k) as usize, word(ctl, 2 + PARSE_WORDS * k) as usize)
         };
-        let (tape_at, tape_len, code) = if c.room(P_TAPES, room(len) - len) { parse_one(c, at, len) } else { (0, 0, REFUSED) };
+        let (tape_at, tape_len, code, nodes, error) = if c.room(P_TAPES, room(len) - len) { parse_one(c, at, len) } else { (0, 0, REFUSED, 0, 0) };
         let ctl = c.pin_mut(P_CONTROL).bytes_mut().expect("a write pin");
         put_word(ctl, 3 + PARSE_WORDS * k, tape_at);
         put_word(ctl, 4 + PARSE_WORDS * k, tape_len);
         put_word(ctl, 5 + PARSE_WORDS * k, code);
+        put_word(ctl, 6 + PARSE_WORDS * k, nodes);
+        put_word(ctl, 7 + PARSE_WORDS * k, error);
     }
 }
 
-/// The source at `(at, len)` of the slab parsed, its tape claimed in the slab: `(tape's offset, its length, code)`.
-fn parse_one(c: &mut Ctx<'_, '_, '_>, at: usize, len: usize) -> (i64, i64, i64) {
+/// The source at `(at, len)` of the slab parsed, its tape claimed in the slab: `(tape's offset, its length, code, its
+/// nodes, its first ERROR node + 1)`, the counts the parser's as it writes the tape (B8).
+fn parse_one(c: &mut Ctx<'_, '_, '_>, at: usize, len: usize) -> (i64, i64, i64, i64, i64) {
     let pin = c.pin_mut(P_TAPES);
     let slab = pin.block().clone();
-    let Ok(src) = std::str::from_utf8(&pin.bytes()[at..at + len]) else { return (0, 0, NOT_UTF8) };
-    let Ok((tape, deepest)) = rerail_rr_syntax::tape_in_deep(src, rerail_rr_syntax::tape_format::Format::from_env(), Arc::new(InBlock(slab.clone()))) else { return (0, 0, REFUSED) };
+    let Ok(src) = std::str::from_utf8(&pin.bytes()[at..at + len]) else { return (0, 0, NOT_UTF8, 0, 0) };
+    let Ok((tape, deepest)) = rerail_rr_syntax::tape_in_deep(src, rerail_rr_syntax::tape_format::Format::from_env(), Arc::new(InBlock(slab.clone()))) else { return (0, 0, REFUSED, 0, 0) };
+    // Its counts as the parser leaves it: its nodes, and its first ERROR leaf (a statement that does not parse).
+    let nodes = tape.len();
+    let error = {
+        let r = crate::tape::Reads::new(tape.reader(rerail_rr_syntax::tape::lang()).expect("an rr tape read with the rr table"), src);
+        (0..nodes).find(|&i| r.node(i).0 == rerail_rr_syntax::tape::ERROR).map_or(0, |i| i as i64 + 1)
+    };
+
     if !c.depth(deepest) {
-        return (0, 0, REFUSED);
+        return (0, 0, REFUSED, 0, 0);
     }
     match tape.home() {
         home::Home::Own(v) => match v.place() {
-            Some((b, tape_at)) if Arc::ptr_eq(b, &slab) => (tape_at as i64, tape.as_bytes().len() as i64, 0),
-            _ => (0, 0, REFUSED),
+            Some((b, tape_at)) if Arc::ptr_eq(b, &slab) => (tape_at as i64, tape.as_bytes().len() as i64, 0, nodes as i64, error),
+            _ => (0, 0, REFUSED, 0, 0),
         },
-        home::Home::Placed(_) => (0, 0, REFUSED),
+        home::Home::Placed(_) => (0, 0, REFUSED, 0, 0),
     }
 }
 
-fn parse_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+fn parse_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         P_CONTROL => {
             let n = word(bytes, 0) as usize;
@@ -343,27 +356,11 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     Ok(())
 }
 
-/// A control block of `bytes` body bytes, its words written by `fill` where they lie.
-fn control_with(dir: &mut Directory, bytes: usize, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
-    let id = dir.make(kind::CONTROL, bytes.max(8));
-    let b = dir.block(id).expect("just made");
-    match pin_block(&b, "a launch's control", true) {
-        Ok(mut w) => {
-            fill(w.bytes_mut().expect("a write pin"));
-            Ok(id)
-        }
-        Err(e) => {
-            drop(b);
-            dir.release(id);
-            Err(e)
-        }
-    }
-}
-
 /// `answer_load` over `asks`, its rooms in slab `slab`: each ask's fact, and how many files it read.
 pub fn answer_load(ops: &Runner, dir: &mut Directory, slab: BlockId, root: &std::path::Path, observer: &std::path::Path, asks: &[Ask]) -> Result<(Vec<[i64; FACT_WORDS]>, u64), String> {
-    let plan = plan_block(dir, root, observer, asks)?;
-    let control = control_with(dir, 16, |b| (0..2).for_each(|i| put_word(b, i, 0)))?;
+    let plan = plan_block(ops, dir, root, observer, asks)?;
+    // Its two words zero, as a new block reads (AD-003 A4): the operation writes them.
+    let control = dir.make(kind::CONTROL, 16);
     let facts = dir.make(kind::FACTS, 8 * FACT_WORDS * asks.len().max(1));
     let ran = ops.run(dir, &ANSWER_LOAD, &[plan, slab, control, facts], &[], Tiling::WHOLE).and_then(|()| {
         let l = dir.read("answer_load's facts", &[facts, control])?;
@@ -377,19 +374,29 @@ pub fn answer_load(ops: &Runner, dir: &mut Directory, slab: BlockId, root: &std:
     ran
 }
 
-/// A source's tape `(offset, length)` in its slab, or why it was refused (`NOT_UTF8`, `REFUSED`).
-pub type Parsed = Result<(usize, usize), i64>;
+/// A source's tape in its slab, as `parse` wrote it: its offset and length, its nodes and its first ERROR node (B8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParsedTape {
+    pub at: usize,
+    pub len: usize,
+    pub nodes: usize,
+    pub error: Option<usize>,
+}
+
+/// A source's tape, or why it was refused (`NOT_UTF8`, `REFUSED`).
+pub type Parsed = Result<ParsedTape, i64>;
 
 /// `parse` over the sources at `sources` in slab `slab`: each one's tape, or its refusal.
 pub fn parse_sources(ops: &Runner, dir: &mut Directory, slab: BlockId, sources: &[(usize, usize)]) -> Result<Vec<Parsed>, String> {
-    let control = parse_control(dir, sources)?;
+    let control = parse_control(ops, dir, sources)?;
     let ran = ops.run(dir, &PARSE, &[slab, control], &[], Tiling::WHOLE).and_then(|()| {
         let l = dir.read("parse's places", &[control])?;
         let c = l.block(0);
         Ok((0..sources.len())
             .map(|k| {
-                let (at, len, code) = (word(c, 3 + PARSE_WORDS * k), word(c, 4 + PARSE_WORDS * k), word(c, 5 + PARSE_WORDS * k));
-                if code == 0 { Ok((at as usize, len as usize)) } else { Err(code) }
+                let w = |i: usize| word(c, 1 + PARSE_WORDS * k + i);
+                let (at, len, code, nodes, error) = (w(2), w(3), w(4), w(5), w(6));
+                if code == 0 { Ok(ParsedTape { at: at as usize, len: len as usize, nodes: nodes as usize, error: (error > 0).then(|| error as usize - 1) }) } else { Err(code) }
             })
             .collect())
     });

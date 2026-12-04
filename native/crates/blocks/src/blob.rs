@@ -34,7 +34,7 @@ impl BlobId {
     pub fn of_words(w: &[i64]) -> BlobId {
         let mut b = [0u8; 32];
         for (i, x) in w.iter().take(4).enumerate() {
-            b[8 * i..8 * i + 8].copy_from_slice(&x.to_le_bytes()); // copy: not block data (a name's bytes)
+            b[8 * i..8 * i + 8].copy_from_slice(&x.to_le_bytes());
         }
         BlobId(b)
     }
@@ -56,7 +56,7 @@ pub trait Blobs {
     type Reg;
 
     /// Where blob `id`'s bytes lie, if this home holds it.
-    fn get(&self, dir: &Self::Dir, id: &BlobId) -> Result<Option<Placed>, String>;
+    fn get(&mut self, reg: &Self::Reg, dir: &mut Self::Dir, id: &BlobId) -> Result<Option<Placed>, String>;
 
     /// Houses the bytes at `bytes` where they lie, named by their sha256: the name, and whether they are new to this
     /// home (a second of the same bytes is the first, and its place is not kept).
@@ -68,7 +68,8 @@ pub trait Blobs {
 const KEY_SPAN: u64 = (1 << 30) - 1;
 
 /// A document's first key, from its path's hash (decision 0052 §3): a key that means the same in every run, as a
-/// position in a file list did not.
+/// position in a file list did not. The delta executor's document set's; a corpus run's keys are its store's, numbered
+/// densely (AD-017, `memo::doc_keys`).
 pub fn doc_key(path: &str) -> i64 {
     use sha2::Digest as _;
     let hash: [u8; 32] = sha2::Sha256::digest(path.as_bytes()).into();

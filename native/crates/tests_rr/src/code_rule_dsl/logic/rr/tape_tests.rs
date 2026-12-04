@@ -431,6 +431,58 @@ fn the_data_layer_programs_have_no_regexes_over_whole_files() {
     assert!(files.is_empty(), "{report:#}");
 }
 
+/// A relation reached only through part of a name its recursion binds is found in a rule file
+/// (`packs/rr/rr-join-by-part-of-a-name.rerail`, RR107): python/names' `res` as it was, each new prefix `c` scanning
+/// every definition, and every symbol for each new prefix `k0` (2, at both); a recursion reaching names by `prefix(cat(c, "."), p)` (6). Not reported: the definitions keyed
+/// by their prefix (4); a split no recursion drives (8); both parts read, so the name is made (10); a few asks each
+/// pairing once with the aliases (12); a prefix joined by a variable too (14).
+#[test]
+fn a_relation_reached_through_part_of_a_name_is_found_in_a_rule_file() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("rr-join-by-part-of-a-name");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let rules = [
+        ".decl res(k: symbol, q: symbol)",
+        "res(k, q) :- sym_at(_, _, k), split_dot(k, k0, a), res(k0, c), c != k0, defined(_, _, q), split_dot(q, c, a).",
+        ".decl res2(k: symbol, q: symbol)",
+        "res2(k, q) :- sym_at(_, _, k), split_dot(k, k0, a), res2(k0, c), c != k0, defined_in(c, a, q).",
+        ".decl up(q: symbol, p: symbol)",
+        "up(q, p) :- up(q, c), names(p), prefix(cat(c, \".\"), p).",
+        ".decl typed(e: node, x: symbol)",
+        "typed(e, x) :- pyi_sym(e, q), split_dot(q, m, x), typing_mod(m).",
+        ".decl field_of(e: node)",
+        "field_of(e) :- pyi_sym(e, q), split_dot(q, m, x), dj_module(m), dj_field(x).",
+        ".decl seen(d: number, m: symbol)",
+        "seen(d, m) :- ask(m), alias(i, q), prefix(cat(m, \".\"), q), docof(i, d).",
+        ".decl up2(q: symbol, p: symbol)",
+        "up2(q, p) :- up2(q, c), names(p, c), prefix(cat(c, \".\"), p).",
+        ".decl sym_at(d: number, p: symbol, k: symbol)",
+        ".decl defined(d: number, m: symbol, q: symbol)",
+        ".decl defined_in(c: symbol, a: symbol, q: symbol)",
+    ];
+    std::fs::write(root.join("a.rerail"), rules.join("\n") + "\n").unwrap();
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-join-by-part-of-a-name.rerail");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &root, &root.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let mut lines: Vec<i64> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1)).collect();
+    lines.sort();
+    assert_eq!(lines, [2, 2, 6], "res (defined and sym_at) and up: {report:#}");
+}
+
+/// No shipped rule reaches a relation through part of a name its recursion binds: `rr-join-by-part-of-a-name` over
+/// every rule file of the repository (python/names' `res` scanned every definition for each new prefix: 83 M rows of
+/// PostHog's 11).
+#[test]
+fn no_shipped_rule_reaches_a_relation_through_part_of_a_name() {
+    let tree = crate::source_tree::native().join("../docs/rule-syntax");
+    let rule = tree.join("packs/rr/rr-join-by-part-of-a-name.rerail");
+    let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-join-by-part-shipped");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &tree, &out, &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    let found: Vec<String> = report["diagnostics"].as_array().unwrap().iter().map(|d| format!("{}:{}", d["file"].as_str().or(d["path"].as_str()).unwrap_or(""), d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1))).collect();
+    assert!(found.is_empty(), "relations reached through part of a name; key them by the part: {found:#?}");
+}
+
 /// No shipped rule makes a text only to measure it: `rr-strlen-of-a-text` over every rule file of the repository.
 #[test]
 fn no_shipped_rule_makes_a_text_only_for_strlen() {

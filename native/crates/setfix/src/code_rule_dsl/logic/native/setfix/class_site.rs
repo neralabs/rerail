@@ -1134,8 +1134,12 @@ impl Ordered<'_> {
                 found_at.clear();
                 found_at.resize(n, (0, 0));
                 let m = perm.len();
+                // By packed keys in lanes (`keysort`), keys already in order as they are; by comparison where even
+                // ranked the packed keys need more than 63 bits.
                 if n > 1 {
                     counted(super::CLASS_MERGED);
+                }
+                if n > 1 && !super::keysort::sorted_slots(kv, perm, n, by) {
                     by.sort_unstable_by(|&a, &b| {
                         let (a, b) = (a as usize, b as usize);
                         (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
@@ -1660,7 +1664,7 @@ impl HeadState<'_> {
                         if let Some(last) = &o.last {
                             let on: &[usize] = if o.runs { &rel.idx[0].cols[..o.led.unwrap_or(rel.k)] } else { &o.cols };
                             if runs::cmp_vals(on, last, row).is_gt() {
-                                super::order_violated(&rel.table, on, last, row, &o.spec);
+                                super::order_violated(&rel.table, on, last, row, if o.spec.is_empty() { "a class's" } else { &o.spec });
                             }
                         }
                         o.last = Some(row.to_vec());
@@ -4436,8 +4440,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         scan.rel.bind_rows(ids, true);
                     } else if let Some(f) = &ranged_first {
                         let (ids, source) = f.ids(ys, &vals);
-                        // Each part's first place among the binding's ids.
-                        if let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
+                        // Each part's first place among the binding's ids, where they are the view's places (the
+                        // parts' starts are; a source's rows are not).
+                        if !source && let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
                             for (p, &at) in o.parts.iter_mut().zip(starts) {
                                 p.0 = ids.partition_point(|&id| id < at) as u32;
                             }
@@ -4575,10 +4580,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             return Spent { work: work(&counts, &parts, runs), left: cut.then_some(None), done: 0, led: false };
         }
         let Step::Atom { src, .. } = &j.steps[0] else { unreachable!() };
-        let left_ids: Vec<u32> = match &parts[0] {
-            Part::Scan(scan) => (at..total).map(|p| scan.rel.id(p)).collect(),
-            Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
-            _ => unreachable!("a class's first part under a budget is its scan or a view's"),
+        // The rows left, listed only where it was cut: under a budget it was listed after every run, cut or not
+        // (decision 0206 sets a probe's budget before each of its runs).
+        let left_ids = || -> Vec<u32> {
+            match &parts[0] {
+                Part::Scan(scan) => (at..total).map(|p| scan.rel.id(p)).collect(),
+                Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
+                _ => unreachable!("a class's first part under a budget is its scan or a view's"),
+            }
         };
         // The order it read them in, where known: a cut's (`left_by`), or a ranged scan's through its order
         // (`ranged_order`); rows read as they lie are ascending.
@@ -4587,7 +4596,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             (Part::Scan(_), None) => left_by.clone(),
             _ => None,
         };
-        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, by)));
+        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids(), by)));
         Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
     // A whole batch is one run of its every binding, each entering its first step as the walk's does (`n`).

@@ -55,6 +55,8 @@ struct Sg {
     /// Its exchange area's half the chunks write, the area (`cl::Places`).
     xpar: u32,
     xbuf: u64,
+    /// Its frame's bytes from one chunk's copy to the next (`cl::Places::cframe`).
+    cframe: u64,
     /// Its place among the group's SIMD groups.
     index: u32,
     done: bool,
@@ -132,7 +134,8 @@ thread_local! {
 /// The shapes of slots a thread keeps (a pipeline's kernels each have their own).
 const KEPT_SHAPES: usize = 16;
 
-pub(crate) fn places() -> Places {
+/// Where the compiled code finds the runtime's state (`cl::Places`), as `compiled` compiles a kernel with.
+pub fn places() -> Places {
     Places {
         env: std::mem::offset_of!(Sg, env) as i32,
         frame: std::mem::offset_of!(Sg, frame) as i32,
@@ -142,6 +145,7 @@ pub(crate) fn places() -> Places {
         failed: std::mem::offset_of!(Sg, failed) as i32,
         xbuf: std::mem::offset_of!(Sg, xbuf) as i32,
         xpar: std::mem::offset_of!(Sg, xpar) as i32,
+        cframe: std::mem::offset_of!(Sg, cframe) as i32,
         data: std::mem::offset_of!(Env, data) as i32,
         shared: std::mem::offset_of!(Env, shared) as i32,
         grid: std::mem::offset_of!(Env, grid) as i32,
@@ -172,7 +176,7 @@ pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Opti
             return Ok(c);
         }
         let t = std::time::Instant::now();
-        let ssa = crate::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).map_err(|e| e.0)?;
+        let ssa = crate::ssa::build(&k.tape, p.data(), &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).map_err(|e| e.0)?;
         let st = t.elapsed().as_secs_f64();
         let (c, bytes) = cl::compile(&ssa, &k.name, width(), &places()).map_err(|e| e.0)?;
         if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
@@ -274,7 +278,9 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
     let envp = &mut *env as *mut Env as u64;
     let (bx, by) = (block[0].max(1), block[1].max(1));
     let xhalf = cl::XHALF as usize;
-    let shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), usize::from(c.chunked)];
+    // A chunked kernel's SIMD group runs on a copy of its frame for each chunk (`cl::Places::cframe`).
+    let copies = if c.chunked { W / c.width as usize } else { 1 };
+    let shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), copies];
     let kept = SLOTS.with(|c| {
         let mut c = c.borrow_mut();
         let at = c.iter().position(|e| e.0 == shape)?;
@@ -286,7 +292,7 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
     let mut slots: Vec<Slot> = kept.filter(|v| !v.is_empty()).unwrap_or_else(|| {
         (0..resident.clamp(1, groups))
             .map(|_| {
-                let mut frames = vec![0u128; (nsg * frame).div_ceil(16).max(1)];
+                let mut frames = vec![0u128; (nsg * copies * frame).div_ceil(16).max(1)];
                 let base = frames.as_mut_ptr() as u64;
                 let mut xbufs = vec![0u128; (nsg * xwords).max(1)];
                 let xb = xbufs.as_mut_ptr() as u64;
@@ -295,7 +301,8 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
                         let lin = |l: usize| s * W as u32 + l as u32;
                         Sg {
                             env: 0,
-                            frame: base + u64::from(s) * frame as u64,
+                            frame: base + u64::from(s) * (copies * frame) as u64,
+                            cframe: frame as u64,
                             live: 0,
                             failed: 0,
                             args: 0,
@@ -346,8 +353,10 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
                         &local
                     }
                 };
-                // SAFETY: the parameter's places in the lanes' frame, its type's bytes each.
-                unsafe { fill(base, m.bytes() as usize, b, mask) };
+                // SAFETY: the parameter's places in the lanes' frame (each chunk's copy), its type's bytes each.
+                for k in 0..copies as u64 {
+                    unsafe { fill(base + k * frame as u64, m.bytes() as usize, b, mask) };
+                }
             }
             if waits {
                 let sgp = &mut *sg as *mut Sg;

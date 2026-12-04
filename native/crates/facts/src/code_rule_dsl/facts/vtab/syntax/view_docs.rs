@@ -55,7 +55,6 @@ impl ViewEntry {
             let named: Vec<&str> = (0..n).map(|c| dialect.atom_name(f.code_entry(c as u32).0)).collect();
             let interned = atoms.intern_all(&named).expect("the store's atoms intern the kinds' names");
             Cells::build(block, n.max(1), |out| {
-                // copy: derived (the names' atoms, interned here: the tape holds the codes, not their names' atoms)
                 out[..n].copy_from_slice(&interned[..n]);
                 n
             })
@@ -65,7 +64,6 @@ impl ViewEntry {
         // (`Locs::place`), the table the `Loc` views read.
         let placed = Self::locs(p).and_then(|x| x.host.as_ref()).filter(|(_, place)| matches!(place, Placement::Mapped { .. })).map(|(_, place)| {
             let n = p.locs() as usize;
-            // copy: derived (each position's host span, computed once from the guest's placement; no block holds it)
             Cells::build(block, n.max(1), |out| {
                 for (l, o) in out.iter_mut().enumerate().take(n) {
                     let [s, e] = place.host(p.span(l as u32));
@@ -75,8 +73,6 @@ impl ViewEntry {
             })
             .expect("a batch's block holds its entries")
         });
-        // copy: derived (an embedder's program's segments, as the reads find them: `SegmentMap::words`, written once
-        // in the batch's block beside the entry)
         let segments = Self::locs(p).and_then(|x| match &x.host {
             Some((_, Placement::Segments(map))) => Some(
                 Cells::build(block, (map.words().count() * 5).max(1), |out| {
@@ -92,7 +88,7 @@ impl ViewEntry {
         // The packed map (`rerail_clif::packed`, about 1.25 bytes an entry): a numbered node's tape node by number.
         let node_x = (p.len() > 0).then(|| {
             let xs: Vec<u32> = super::granules::ids(p.ranks(), super::ranks::Item::Node, p.len()).map(|(_, x, _)| x).collect();
-            // copy: derived (the numbering's answers, computed once from it, a byte an entry)
+            // The numbering's answers, computed once from it, a byte an entry
             Cells::build(block, rerail_clif::packed::words(xs.len()), |out: &mut [u32]| rerail_clif::packed::build(&xs, out).0)
                 .expect("a batch's block holds its entries")
         });

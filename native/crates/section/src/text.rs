@@ -50,19 +50,19 @@ impl TextSet {
         if more.peek().is_none() {
             return self.clone();
         }
-        // copy: derived: a new set, its names and those added.
+        // A new set, its names and those added.
         TextSet::of(self.iter().map(str::to_owned).chain(more.map(|s| s.as_ref().to_owned())))
     }
 
     /// The names `keep` keeps.
     pub fn filtered(&self, keep: impl Fn(&str) -> bool) -> TextSet {
-        // copy: derived: a new set, of the names kept.
+        // A new set, of the names kept.
         TextSet::of(self.iter().filter(|n| keep(n)))
     }
 
     /// Its names as a set of strings, for a reader of the tree form.
     pub fn to_set(&self) -> std::collections::BTreeSet<String> {
-        // copy: not block data: the tree form's set.
+        // The tree form's set.
         self.iter().map(str::to_owned).collect()
     }
 }
@@ -180,14 +180,14 @@ impl<V: Decode> TextMap<V> {
             return self.clone();
         }
         let n = self.0.names();
-        // copy: derived: a new map, its entries and those added.
+        // A new map, its entries and those added.
         TextMap::of(self.iter().map(|(k, v)| (k.to_owned(), V::decode(v, &n))).chain(more))
     }
 
     /// The entries `keep` keeps.
     pub fn filtered(&self, keep: impl Fn(&str, &V::Archived) -> bool) -> Self {
         let n = self.0.names();
-        // copy: derived: a new map, of the entries kept.
+        // A new map, of the entries kept.
         TextMap::of(self.iter().filter(|(k, v)| keep(k, v)).map(|(k, v)| (k.to_owned(), V::decode(v, &n))))
     }
 

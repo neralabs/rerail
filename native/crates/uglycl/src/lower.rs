@@ -20,7 +20,7 @@
 
 use crate::check::{Checked, Named, Phase, Ref};
 use crate::gate::{self, Code, Guard};
-use crate::program::{Env, Expr, Form, Stmt};
+use crate::program::{Cond, Env, Expr, Form, Stmt};
 use rerail_ukl_rows::Declared;
 use std::collections::HashMap;
 
@@ -196,6 +196,12 @@ pub trait Launcher {
     fn grow(&mut self, _room: usize, _bytes: u64, _keep: u64) -> Result<(), String> {
         Err("this launcher grows no room".into())
     }
+    /// The turns to launch of a loop the device ends, `done` of its turns launched, before the next park reads
+    /// whether it has ended: twice as many as so far (1, 1, 2, 4, ...), so a loop that runs `R` turns launches at most
+    /// `2R + 1` and parks `O(log R)` times. A launcher whose park costs nothing (the host's memory) parks each turn.
+    fn batch(&self, done: u64) -> u64 {
+        done.max(1)
+    }
 }
 
 /// A run's account: the kernel launches and library calls it made and the bound they were held to, the gates and
@@ -209,6 +215,8 @@ pub struct Report {
     /// The parks after launches that write rooms, and the launches run again after coming up short (§3).
     pub parks: u64,
     pub reruns: u64,
+    /// The parks of loops the device ends, each reading whether its loop has ended.
+    pub polls: u64,
     /// Each room's need at the run's end, in its elements.
     pub needs: Vec<u64>,
     pub layout: Layout,
@@ -377,6 +385,9 @@ pub fn run_kept(checked: &Checked, scalars: &[(&str, i64)], launcher: &mut dyn L
     let (layout, slots) = layout(checked, &env, rooms).map_err(|e| format!("{}: {e}", p.name))?;
     for (q, (_, cap)) in checked.queues.iter().zip(&layout.queues) {
         env.insert(format!("{}.capacity", q.name), i64::from(*cap));
+    }
+    for (w, &at) in checked.words.iter().zip(&layout.words) {
+        env.insert(format!("@{}", w.name), i64::from(at));
     }
     let bound = checked.launches.eval(&env).map_err(|e| format!("{}: its launch bound: {e}", p.name))?;
     launcher.begin(&layout).map_err(|e| format!("{}: {e}", p.name))?;
@@ -696,8 +707,11 @@ impl Walk<'_> {
         Ok(Flow::On)
     }
 
-    /// A loop's turns, its flag set at its start where the device decides its end.
-    fn turns(&mut self, s: &Stmt, mut turn: impl FnMut(&mut Self) -> Result<Option<Flow>, String>) -> Result<(), String> {
+    /// A loop's turns, its flag set at its start where the device decides its end. Such a loop is launched in batches
+    /// (`Launcher::batch`), never to its most turns: after each batch a park reads the guards it runs under (its flag,
+    /// cleared where `until` holds now, and the conditions of the device's around it), and the loop ends once one
+    /// fails.
+    fn turns(&mut self, s: &Stmt, until: Option<&Cond>, mut turn: impl FnMut(&mut Self) -> Result<Option<Flow>, String>) -> Result<(), String> {
         let flag = self.slots.loops.get(&key(s)).copied();
         if let Some(f) = flag {
             self.pending.konst(1);
@@ -705,10 +719,22 @@ impl Walk<'_> {
             self.chain.push(Guard { slot: f, negated: false });
         }
         self.loops.push(Loop { flag, outer: self.chain.len() });
+        let (mut done, mut left) = (0u64, self.launcher.batch(0));
         let r = loop {
             match turn(self) {
-                Ok(Some(Flow::On)) => continue,
+                Ok(Some(Flow::On)) => {}
                 Ok(_) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+            done += 1;
+            let Some(f) = flag else { continue };
+            left -= 1;
+            if left > 0 {
+                continue;
+            }
+            match self.poll(f, until) {
+                Ok(true) => left = self.launcher.batch(done).max(1),
+                Ok(false) => break Ok(()),
                 Err(e) => break Err(e),
             }
         };
@@ -719,6 +745,28 @@ impl Walk<'_> {
         r
     }
 
+    /// Whether a loop the device ends, its flag `f`, runs on: `until` (where the device decides it) cleared from its
+    /// flag where it holds now, then a park of every guard it runs under.
+    fn poll(&mut self, f: u32, until: Option<&Cond>) -> Result<bool, String> {
+        if let Some(u) = until.filter(|u| self.c.reads_device(u)) {
+            let mut code = Code::default();
+            code.load(f);
+            gate::cond(u, &|n| self.value(n), &mut code)?;
+            code.op(gate::NOT);
+            code.op(gate::AND);
+            code.store(f);
+            self.pending.extend(&code.0);
+        }
+        if !self.pending.is_empty() {
+            let code = std::mem::take(&mut self.pending);
+            self.gate(&code.0)?;
+        }
+        let slots: Vec<u32> = self.chain.iter().map(|g| g.slot).collect();
+        let words = self.launcher.park(&slots).map_err(|e| format!("a loop's park: {e}"))?;
+        self.report.polls += 1;
+        Ok(self.chain.iter().zip(&words).all(|(g, &w)| (w != 0) != g.negated))
+    }
+
     fn stmt(&mut self, s: &Stmt) -> Result<Flow, String> {
         match s {
             Stmt::Launch(site) | Stmt::Library(site) => self.launch(*site, None, None, None)?,
@@ -726,7 +774,7 @@ impl Walk<'_> {
                 let (lo, hi) = (lo.eval(&self.env)?, hi.eval(&self.env)?);
                 let outer = self.env.get(var).copied();
                 let mut i = lo;
-                self.turns(s, |w| {
+                self.turns(s, None, |w| {
                     if i >= hi {
                         return Ok(None);
                     }
@@ -746,7 +794,7 @@ impl Walk<'_> {
                 let most = most.eval(&self.env)?;
                 let flag = self.slots.loops.get(&key(s)).copied();
                 let mut i = 0;
-                self.turns(s, |w| {
+                self.turns(s, until.as_ref(), |w| {
                     if i >= most {
                         return Ok(None);
                     }

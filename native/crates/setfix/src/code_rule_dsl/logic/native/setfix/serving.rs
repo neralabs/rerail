@@ -378,7 +378,7 @@ pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
     }
     if *SPIKE {
         for ix in &made {
-            let rel = jobs.iter().find(|(r, c)| r.idx.lock().unwrap().get(&c.iter().fold(0u64, |m, &x| m | 1 << x)).is_some_and(|k| std::sync::Arc::ptr_eq(k, ix))).map(|(r, _)| r);
+            let rel = jobs.iter().find(|(r, c)| r.idx.lock().unwrap().get(&c.iter().fold(0u64, |m, &x| m | 1 << x)).is_some_and(|c| c.get().is_some_and(|k| std::sync::Arc::ptr_eq(k, ix)))).map(|(r, _)| r);
             eprintln!("O125 form built {} rows {} by {:?} block {} order {} at {:p}", rel.and_then(|r| r.name.get()).map_or("?", String::as_str), rel.map_or(0, |r| r.len()), ix.cols, ix.block.is_some(), ix.ordered.is_some(), std::sync::Arc::as_ptr(ix));
         }
     }

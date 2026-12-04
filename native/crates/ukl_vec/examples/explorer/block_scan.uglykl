@@ -1,0 +1,27 @@
+// A threadgroup's exclusive scan, written out: each SIMD group scans its
+// lanes, publishes its total in threadgroup memory, and after a barrier
+// every thread adds the totals of the SIMD groups before its own.
+#include <ukl/simd.h>
+
+UKL_DEFINE_KERNEL(explorer, block_scan,
+                  ROBUFFER, uint32_t, in,     "[n]",
+                  RWBUFFER, uint32_t, out,    "[n]",
+                  SHARED,   uint32_t, totals, 8u,      // a word a SIMD group
+                  GID0,     uint32_t, i,      ,
+                  LID0,     uint32_t, lid,    ,
+                  LANE,     uint32_t, lane,   )
+{
+    uint32_t v = in[i];
+    uint32_t total;
+    uint32_t before = ukl_sg_inclusive_sum_total(v, lane, &total __UKL_ARGS) - v;
+    uint32_t sg = lid / UKL_SIMD_WIDTH;
+
+    if (lane == 0u)
+        totals[sg] = total;
+    ukl_tg_barrier();                    // every SIMD group's total written
+
+    uint32_t carry = 0u;
+    for (uint32_t s = 0u; s < sg; s++)   // the same count in all of a group's lanes
+        carry += totals[s];
+    out[i] = carry + before;
+}

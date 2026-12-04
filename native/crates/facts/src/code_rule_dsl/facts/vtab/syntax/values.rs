@@ -1991,6 +1991,7 @@ mod tests {
         read: bool,
     }
     impl Source for Table {
+        /// Its rows as they lie: runs in order on both columns.
         fn laid(&self) -> rerail_blocks::order::Laid {
             rerail_blocks::order::Laid::stated(self.rows.len() as u32, rerail_blocks::order::Order::every(2), &|r, c| self.rows[r as usize][c])
         }

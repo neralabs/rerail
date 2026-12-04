@@ -17,31 +17,7 @@
 
 #pragma once
 #include <ukl/bits.h>
-
-// The gate's operations (`rerail_uglycl::gate`).
-#define UGLYCL_END 0u
-#define UGLYCL_CONST 1u
-#define UGLYCL_LOAD 2u
-#define UGLYCL_STORE 3u
-#define UGLYCL_ADD 4u
-#define UGLYCL_SUB 5u
-#define UGLYCL_MUL 6u
-#define UGLYCL_DIV 7u
-#define UGLYCL_CEILDIV 8u
-#define UGLYCL_MIN 9u
-#define UGLYCL_MAX 10u
-#define UGLYCL_LT 11u
-#define UGLYCL_LE 12u
-#define UGLYCL_EQ 13u
-#define UGLYCL_NE 14u
-#define UGLYCL_GT 15u
-#define UGLYCL_GE 16u
-#define UGLYCL_AND 17u
-#define UGLYCL_OR 18u
-#define UGLYCL_NOT 19u
-// The gate's stack (`gate::STACK`): the host checks every program's depth before it is run (`gate::depth`), and
-// every slot it names against the control words.
-#define UGLYCL_STACK 16u
+#include <ukl/uglycl/gate.h>
 
 typedef struct UglyclGateArgs {
     uint32_t n;
@@ -49,30 +25,10 @@ typedef struct UglyclGateArgs {
 } UglyclGateArgs;
 UKL_REFLECT_STRUCT(UglyclGateArgs, n, words)
 
-UKL_INLINE uint32_t uglycl_op(uint32_t op, uint32_t a, uint32_t b)
-{
-    switch (op) {
-    case UGLYCL_ADD: return a + b;
-    case UGLYCL_SUB: return a - b;
-    case UGLYCL_MUL: return a * b;
-    case UGLYCL_DIV: return b == 0u ? 0u : a / b;
-    case UGLYCL_CEILDIV: return b == 0u ? 0u : a / b + (a % b != 0u ? 1u : 0u);
-    case UGLYCL_MIN: return a < b ? a : b;
-    case UGLYCL_MAX: return a > b ? a : b;
-    case UGLYCL_LT: return a < b ? 1u : 0u;
-    case UGLYCL_LE: return a <= b ? 1u : 0u;
-    case UGLYCL_EQ: return a == b ? 1u : 0u;
-    case UGLYCL_NE: return a != b ? 1u : 0u;
-    case UGLYCL_GT: return a > b ? 1u : 0u;
-    case UGLYCL_GE: return a >= b ? 1u : 0u;
-    case UGLYCL_AND: return a != 0u && b != 0u ? 1u : 0u;
-    case UGLYCL_OR: return a != 0u || b != 0u ? 1u : 0u;
-    default: return 0u;
-    }
-}
-
-// One thread runs the gate's `n` words of `code` over the run's `words` control words. A slot past them is not
-// touched (the host refuses such a program first).
+// One thread runs the gate's `n` words of `code` over the run's `words` control words (`ukl/uglycl/gate.h`). A slot
+// past them is not touched (the host refuses such a program first).
+#define UGLYCL_K_CODE(i) code[i]
+#define UGLYCL_K_CTL(v) control[v]
 UKL_DEFINE_KERNEL(uglycl, uglycl_gate,
                   ARGS,     UglyclGateArgs, args,    ,
                   ROBUFFER, uint32_t,       code,    "[n]",
@@ -81,36 +37,9 @@ UKL_DEFINE_KERNEL(uglycl, uglycl_gate,
 {
     if (t != 0u)
         return;
-    uint32_t st[UGLYCL_STACK];
-    uint32_t d = 0u;
-    uint32_t i = 0u;
-    while (i < args.n) {
-        uint32_t op = code[i];
-        if (op == UGLYCL_CONST || op == UGLYCL_LOAD || op == UGLYCL_STORE) {
-            uint32_t v = i + 1u < args.n ? code[i + 1u] : 0u;
-            i += 2u;
-            if (op == UGLYCL_CONST) {
-                if (d < UGLYCL_STACK)
-                    st[d++] = v;
-            } else if (op == UGLYCL_LOAD) {
-                if (d < UGLYCL_STACK)
-                    st[d++] = v < args.words ? control[v] : 0u;
-            } else if (d > 0u) {
-                uint32_t x = st[--d];
-                if (v < args.words)
-                    control[v] = x;
-            }
-            continue;
-        }
-        i += 1u;
-        if (op == UGLYCL_NOT) {
-            if (d > 0u)
-                st[d - 1u] = st[d - 1u] == 0u ? 1u : 0u;
-        } else if (d > 1u) {
-            uint32_t b = st[--d];
-            st[d - 1u] = uglycl_op(op, st[d - 1u], b);
-        }
-    }
+    uint32_t why;
+    UGLYCL_GATE_RUN(UGLYCL_K_CODE, args.n, UGLYCL_K_CTL, args.words, why);
+    (void)why;
 }
 
 typedef struct UglyclSeedArgs {

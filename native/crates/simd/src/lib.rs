@@ -27,6 +27,10 @@ fn bin<T: Chunks, const OP: u8, const N: usize>(a: &[T; N], b: &[T; N]) -> [T; N
     unsafe {
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut i = 0;
+            while i + T::W <= N {
+                T::binw::<OP>(a.as_ptr().add(i), b.as_ptr().add(i), p.add(i));
+                i += T::W;
+            }
             while i < N {
                 T::bin::<OP>(a.as_ptr().add(i), b.as_ptr().add(i), p.add(i));
                 i += T::L;
@@ -48,6 +52,10 @@ fn un<T: Chunks, const OP: u8, const N: usize>(a: &[T; N]) -> [T; N] {
     unsafe {
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut i = 0;
+            while i + T::W <= N {
+                T::unw::<OP>(a.as_ptr().add(i), p.add(i));
+                i += T::W;
+            }
             while i < N {
                 T::un::<OP>(a.as_ptr().add(i), p.add(i));
                 i += T::L;
@@ -68,6 +76,11 @@ fn test<T: Chunks + PartialEq + Default, const ALL: bool, const N: usize>(a: &[T
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut r = ALL;
             let mut i = 0;
+            while i + T::W <= N {
+                let c = if ALL { T::allw(a.as_ptr().add(i)) } else { T::anyw(a.as_ptr().add(i)) };
+                r = if ALL { r & c } else { r | c };
+                i += T::W;
+            }
             while i < N {
                 let c = if ALL { T::all(a.as_ptr().add(i)) } else { T::any(a.as_ptr().add(i)) };
                 r = if ALL { r & c } else { r | c };
@@ -260,20 +273,20 @@ where
         Simd(by_lane(|i| self.0[(i + OFFSET) % N]))
     }
     /// `std::simd`'s `shift_elements_right`: lane `i` is lane `i - OFFSET`, `padding` below `OFFSET`. On AArch64, for
-    /// 16 to 64 one-byte lanes, a two-register table lookup a register (`vext`'s).
+    /// 16 to 64 one-byte lanes, a two-register table lookup a register (`vext`'s); on x86-64 with SSSE3 a `palignr`.
     #[inline(always)]
     pub fn shift_elements_right<const OFFSET: usize>(self, padding: T) -> Self {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "ssse3")))]
         if let Some(s) = self.shift8(-(OFFSET.min(N) as isize), padding) {
             return s;
         }
         Simd(by_lane(|i| if i < OFFSET { padding } else { self.0[i - OFFSET] }))
     }
     /// `std::simd`'s `shift_elements_left`: lane `i` is lane `i + OFFSET`, `padding` past the end. On AArch64, for 16
-    /// to 64 one-byte lanes, a two-register table lookup a register (`vext`'s).
+    /// to 64 one-byte lanes, a two-register table lookup a register (`vext`'s); on x86-64 with SSSE3 a `palignr`.
     #[inline(always)]
     pub fn shift_elements_left<const OFFSET: usize>(self, padding: T) -> Self {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "ssse3")))]
         if let Some(s) = self.shift8(OFFSET.min(N) as isize, padding) {
             return s;
         }
@@ -281,7 +294,7 @@ where
     }
     /// Lane `i` is lane `i + off`, `padding` outside the lanes, for 16 to 64 one-byte lanes (`chunks::shift8`); else
     /// none.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "ssse3")))]
     #[inline(always)]
     fn shift8(self, off: isize, padding: T) -> Option<Self> {
         if core::mem::size_of::<T>() != 1 || !N.is_multiple_of(16) || !(16..=64).contains(&N) {
@@ -651,6 +664,11 @@ where
         }
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut i = 0;
+            while i + T::W <= N {
+                // SAFETY: a wide chunk of `self`.
+                b |= unsafe { T::bitmaskw(self.0.as_ptr().add(i)) } << i;
+                i += T::W;
+            }
             while i < N {
                 // SAFETY: a chunk of `self`.
                 b |= unsafe { T::bitmask(self.0.as_ptr().add(i)) } << i;
@@ -802,6 +820,66 @@ macro_rules! int_ops {
 }
 
 int_ops!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
+
+/// `std::simd`'s shifts by one amount (`Simd << scalar`, `>>`): the shift by a splat of it, but for one-byte lanes on
+/// x86-64, which has no shift of each byte by its own amount, the 16-bit shift masked (`chunks::x86::shift_bytes`) with
+/// no test that the amounts are one.
+macro_rules! scalar_shifts {
+    ($($t:ty, $signed:literal;)*) => {$(
+        impl<const N: usize> Shl<$t> for Simd<$t, N> where LaneCount<N>: SupportedLaneCount {
+            type Output = Self;
+            #[inline(always)]
+            fn shl(self, k: $t) -> Self {
+                #[cfg(target_arch = "x86_64")]
+                if size_of::<$t>() == 1 && N.is_multiple_of(16) {
+                    return self.bytes_shifted(k as u32 & 7, true, $signed);
+                }
+                self << Self::splat(k)
+            }
+        }
+        impl<const N: usize> Shr<$t> for Simd<$t, N> where LaneCount<N>: SupportedLaneCount {
+            type Output = Self;
+            #[inline(always)]
+            fn shr(self, k: $t) -> Self {
+                #[cfg(target_arch = "x86_64")]
+                if size_of::<$t>() == 1 && N.is_multiple_of(16) {
+                    return self.bytes_shifted(k as u32 & 7, false, $signed);
+                }
+                self >> Self::splat(k)
+            }
+        }
+        impl<const N: usize> ShlAssign<$t> for Simd<$t, N> where LaneCount<N>: SupportedLaneCount {
+            #[inline(always)]
+            fn shl_assign(&mut self, k: $t) {
+                *self = *self << k;
+            }
+        }
+        impl<const N: usize> ShrAssign<$t> for Simd<$t, N> where LaneCount<N>: SupportedLaneCount {
+            #[inline(always)]
+            fn shr_assign(&mut self, k: $t) {
+                *self = *self >> k;
+            }
+        }
+    )*};
+}
+scalar_shifts!(u8, false; u16, false; u32, false; u64, false; usize, false; i8, true; i16, true; i32, true; i64, true; isize, true;);
+
+#[cfg(target_arch = "x86_64")]
+impl<T: SimdElement, const N: usize> Simd<T, N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    /// One-byte lanes shifted by `k` (below 8), `N` a multiple of 16 (`chunks::x86::shift_bytes`).
+    #[inline(always)]
+    fn bytes_shifted(self, k: u32, left: bool, signed: bool) -> Self {
+        let mut o = core::mem::MaybeUninit::<[T; N]>::uninit();
+        // SAFETY: `T` is one byte (any value of it a byte); `self` and `o` hold `N` lanes, each written.
+        unsafe {
+            chunks::x86::shift_bytes(self.0.as_ptr().cast::<u8>(), o.as_mut_ptr().cast::<u8>(), N, k, left, signed);
+            Simd(o.assume_init())
+        }
+    }
+}
 
 macro_rules! neg_ops {
     ($($t:ty)*) => {$(

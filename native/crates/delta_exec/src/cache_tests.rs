@@ -23,14 +23,13 @@ fn layer(reg: &crate::op::Runner, dir: &mut Directory, n: i64) -> BlockId {
     let mut t = Trace::new(&shape()).unwrap().with_roll_up(RollUp::Never);
     let id = t.open(dir, n as usize);
     {
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "writer", true).unwrap();
+        let pin = dir.runs_pin(id, t.shape(), "writer").unwrap();
         let w = RunsW::new(&pin);
         for k in 0..n {
             w.push(&[k % 7, (k * 7919) % 1000, k], 1).unwrap();
         }
     }
-    t.commit(reg, dir, id, Tiling::WHOLE).unwrap()
+    t.consolidate(reg, dir, id, Tiling::WHOLE).unwrap().expect("a head")
 }
 
 fn bytes(dir: &Directory, c: OpCache) -> (usize, usize, u64) {
@@ -44,20 +43,20 @@ fn a_cache_open_or_of_another_state_reads_as_empty() {
     let (reg, mut dir) = setup();
     let l = layer(&reg, &mut dir, 100);
     let c = OpCache::new(&mut dir);
-    assert!(c.open(&reg, &dir, 0).unwrap(), "a new cache holds ∅, state 0");
+    assert!(c.open(&reg, &mut dir, &CacheKey::state(0)).unwrap(), "a new cache holds ∅, state 0");
     c.order(&reg, &dir, l, &[2]).unwrap();
-    c.commit(&reg, &dir, 0xd1).unwrap();
+    c.commit(&reg, &mut dir, &CacheKey::state(0xd1)).unwrap();
     assert_eq!(bytes(&dir, c).0, 1);
     // The state it holds: kept.
-    assert!(c.open(&reg, &dir, 0xd1).unwrap());
+    assert!(c.open(&reg, &mut dir, &CacheKey::state(0xd1)).unwrap());
     assert_eq!(bytes(&dir, c).0, 1);
     // That run died before its commit: the header is left open, and the next run's cache is ∅.
-    assert!(!c.open(&reg, &dir, 0xd1).unwrap(), "left open: ∅");
+    assert!(!c.open(&reg, &mut dir, &CacheKey::state(0xd1)).unwrap(), "left open: ∅");
     assert_eq!(bytes(&dir, c), (0, 0, 0));
     c.order(&reg, &dir, l, &[1]).unwrap();
-    c.commit(&reg, &dir, 0xd2).unwrap();
+    c.commit(&reg, &mut dir, &CacheKey::state(0xd2)).unwrap();
     // Another state's: ∅.
-    assert!(!c.open(&reg, &dir, 0xd3).unwrap(), "another state's: ∅");
+    assert!(!c.open(&reg, &mut dir, &CacheKey::state(0xd3)).unwrap(), "another state's: ∅");
     assert_eq!(bytes(&dir, c), (0, 0, 0));
 }
 
@@ -66,7 +65,7 @@ fn an_order_is_its_layers_ids_by_its_columns_and_is_built_once() {
     let (reg, mut dir) = setup();
     let l = layer(&reg, &mut dir, 500);
     let c = OpCache::new(&mut dir);
-    c.open(&reg, &dir, 0).unwrap();
+    c.open(&reg, &mut dir, &CacheKey::state(0)).unwrap();
     c.order(&reg, &dir, l, &[1, 2]).unwrap();
     let once = bytes(&dir, c);
     {
@@ -91,7 +90,7 @@ fn a_cache_grows_within_its_reservation() {
     // 30,000 ids are 120,000 bytes: past the first 64 KiB of capacity.
     let l = layer(&reg, &mut dir, 30_000);
     let c = OpCache::new(&mut dir);
-    c.open(&reg, &dir, 0).unwrap();
+    c.open(&reg, &mut dir, &CacheKey::state(0)).unwrap();
     assert_eq!(dir.capacity(c.0), CACHE_CAPACITY);
     c.order(&reg, &dir, l, &[0, 1]).unwrap();
     assert!(dir.capacity(c.0) > 120_000, "grown to {}", dir.capacity(c.0));
@@ -104,7 +103,7 @@ fn two_writers_of_one_cache_cannot_run_together() {
     let (reg, mut dir) = setup();
     let l = layer(&reg, &mut dir, 10);
     let c = OpCache::new(&mut dir);
-    c.open(&reg, &dir, 0).unwrap();
+    c.open(&reg, &mut dir, &CacheKey::state(0)).unwrap();
     let b = dir.block(c.0).unwrap();
     let held = pin_block(&b, "another writer", true).unwrap();
     let e = c.order(&reg, &dir, l, &[1]).unwrap_err();

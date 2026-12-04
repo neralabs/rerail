@@ -2605,7 +2605,12 @@ UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(
     // Every chunk's batch (its facts) is released when the run returns: no binding keeps one.
     let mut files: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.ends_with(".py")).collect();
     files.sort();
-    let keys: std::collections::BTreeSet<u32> = crate::code_rule_dsl::logic::plan::corpus::memo::doc_keys(&files).into_iter().map(|k| k as u32).collect();
+    // The runs' keys are their store's (AD-017): asked of its registry again, they are the ones the runs took.
+    let registry = match crate::code_rule_dsl::logic::plan::corpus::tape_cache().unwrap() {
+        Some(store) => store.guest_keys().unwrap(),
+        None => crate::content_store::guest_keys::GuestKeys::in_memory(),
+    };
+    let keys: std::collections::BTreeSet<u32> = crate::code_rule_dsl::logic::plan::corpus::memo::doc_keys(&registry, &files).into_iter().map(|k| k as u32).collect();
     let batches = crate::code_rule_dsl::facts::vtab::syntax::BATCHES.lock();
     let ours: Vec<_> = batches.iter().filter(|(k, _)| k.iter().any(|k| keys.contains(k))).collect();
     assert!(ours.len() >= 6, "the runs' batches were recorded: {}", ours.len());
@@ -6146,6 +6151,48 @@ fn layouts_are_carried_with_the_program() {
     let combined = crate::code_rule_dsl::logic::plan::corpus::combine(&[&policy("a"), &policy("b")]).unwrap();
     let layouts = combined.layouts();
     assert_eq!(layouts.get("child"), Some(child), "{:?}", layouts.keys().collect::<Vec<_>>());
+}
+
+/// A program's cones (decision 0765): `cone_of` takes every relation that reaches the exits and nothing leaving the
+/// program but through them; a second reader of an inner relation moves the boundary (that relation is an input, and
+/// what feeds only it leaves); the post-dominator groups find the same two-exit cone, with the cone holding it as
+/// its parent and the cone it reads called.
+#[test]
+fn a_programs_cones_are_found_by_their_exits() {
+    use crate::code_rule_dsl::logic::program_image::cones::{Found, Graph};
+    let head = concat!(
+        ".decl base(x: number)\n.input base\n.decl a(x: number)\n.decl b(x: number)\n.decl e1(x: number)\n",
+        ".decl e2(x: number)\n.decl out(x: number)\n.output out\n",
+        "a(x) :- base(x).\nb(x) :- a(x).\ne1(x) :- b(x).\ne2(x) :- a(x), b(x).\nout(x) :- e1(x), e2(x).\n",
+    );
+    let names = |g: &Graph, rs: &[crate::code_rule_dsl::logic::program_image::RelId]| rs.iter().map(|r| g.name(*r).to_owned()).collect::<Vec<_>>();
+    let rel = |v: &Version, n: &str| v.rel_of(v.find(n).unwrap()).unwrap();
+    let v = parse(head).unwrap();
+    let g = Graph::of(&v, &About::of(&v), &|_| false, &|_| None).unwrap();
+    let cone = g.cone_of(&[rel(&v, "e1"), rel(&v, "e2")]).unwrap();
+    let mut held = names(&g, &cone.relations);
+    held.sort();
+    assert_eq!(held, ["a", "b", "e1", "e2"]);
+    assert_eq!(names(&g, &cone.bases), ["base"]);
+    assert!(cone.inputs.is_empty());
+    let all = g.cones();
+    let group = all.cones.iter().find(|c| c.found == Found::Group || c.relations == cone.relations).expect("the group of e1 and e2");
+    assert_eq!(group.relations, cone.relations);
+    let mut exits = names(&g, &group.exits);
+    exits.sort();
+    assert_eq!(exits, ["e1", "e2"]);
+    // `a` read again, by a second output: it leaves the cone, which reads it.
+    let v = parse(&format!("{head}.decl out2(x: number)\n.output out2\nout2(x) :- a(x).\n")).unwrap();
+    let g = Graph::of(&v, &About::of(&v), &|_| false, &|_| None).unwrap();
+    let cone = g.cone_of(&[rel(&v, "e1"), rel(&v, "e2")]).unwrap();
+    let mut held = names(&g, &cone.relations);
+    held.sort();
+    assert_eq!(held, ["b", "e1", "e2"]);
+    assert_eq!(names(&g, &cone.inputs), ["a"]);
+    let all = g.cones();
+    let i = all.cones.iter().position(|c| c.relations == cone.relations).expect("found by the analysis");
+    let whole = all.cones.iter().position(|c| names(&g, &c.relations).contains(&"out".to_owned()) && names(&g, &c.relations).contains(&"b".to_owned()));
+    assert_eq!(all.cones[i].parent, whole, "{}", crate::code_rule_dsl::logic::program_image::cones::table(&g, &all));
 }
 
 /// A negated conjunction whose parts bind the rule's variables apart (`!(lit(lo, _), lit(hi, _))`) is bound by the

@@ -2184,7 +2184,9 @@ fn run_observed_within(
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
     // The keys its phases declare are bound first (decision 0705): the stage then probes no export read as a setting.
-    let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(phases::reader_keys(&v, options));
+    let reader_keys = phases::reader_keys(&v, options);
+    let reader_keys_digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(format!("{reader_keys:?}").as_bytes()).into();
+    let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(reader_keys);
     // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), read from the run's files
     // (`declaration_files`), and the program combined again with them, before it is cut into its stages: a stage reads
     // them (workload.rerail's `gives`, below the staged `gives_at`). Combined again after the cut, the run read the
@@ -2200,8 +2202,9 @@ fn run_observed_within(
         }
         declared = d;
     }
+    cones_report(&v, programs)?;
     // A stage's layers and the relations they share with the program (`cut_stages`).
-    let (_stages, _shared) = cut_stages(&mut v, options)?;
+    let (_stages, _shared) = cut_stages(&mut v, options, &texts, &reader_keys_digest)?;
     shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
@@ -2311,6 +2314,8 @@ fn run_observed_within(
         let mut rows = crate::code_rule_dsl::facts::repository::Rows::default();
         crate::code_rule_dsl::facts::repository::options(&crate::code_rule_dsl::facts::repository::with_declared(&ProgramFields::settings(&**v), options), &mut rows);
         constants::state_options(v, &rows.option, &rows.option_item)?;
+        constants::state_references(v)?;
+        state_cones(v)?;
         match options.get(constants::OWN).and_then(|v| v.as_array()) {
             Some(wanted) => {
                 let wanted: Vec<String> = wanted.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -2393,15 +2398,13 @@ fn run_observed_within(
                 };
                 (files, label)
             };
-            // The libraries come after the tree's files: a document's key is a function of its path (decision 0052),
-            // so a memoised row's node ids stay valid.
+            // Keyed once the store is open (`doc_keys`, below).
             let mut files = files;
             if !already_checked {
                 git::verify_sources(root, &mut files, &mut source_checks)?;
             }
             files.extend(libraries.iter().map(|(p, _)| p.clone()));
-            let keys = memo::doc_keys(&files);
-            (keys.into_iter().zip(files).collect(), HashMap::new(), label)
+            (files.into_iter().map(|f| (0, f)).collect(), HashMap::new(), label)
         }
     };
     // A library document is of the grammar phase 1 loaded it in, the run's (`sources.rerail`'s `library`): a C run's
@@ -2429,12 +2432,8 @@ fn run_observed_within(
             docs.iter().zip(digests).map(|((_, p), d)| ("doc".to_owned(), p.clone(), d)).collect()
         } else { Vec::new() };
     consulted.extend(source_checks);
-    let mut paths: HashMap<i64, String> = docs.iter().cloned().collect();
-    // The documents requests loaded (decision 0065 §2a), whose rows are not the run's findings: their keys.
-    let mut loaded_keys: std::collections::HashSet<i64> = std::collections::HashSet::new();
     // The library documents phase 1 handed on are loaded documents of this run, named by their modules.
     let mut given_modules: HashMap<String, Arc<str>> = libraries.iter().map(|(p, m)| (p.clone(), Arc::from(m.as_str()))).collect();
-    loaded_keys.extend(docs.iter().filter(|(_, p)| given_modules.contains_key(p)).map(|(d, _)| *d));
     // And the tree's Python files named by their package roots, not their paths (`package_root_modules`): `doc` and
     // `pkg` then agree with the imports that name them. A file's memoised rows hold its `doc` row, so the memo is
     // keyed by these names too (below).
@@ -2555,12 +2554,25 @@ fn run_observed_within(
             &own_store
         }
     };
-    // The run's guests' keys (decision 0391): the store's, read before the first wave, which find and claim them in
-    // memory; without a store, the run's own, shared by its chunks.
+    // The run's documents' and guests' keys (AD-017, decision 0391): the store's, read before the files are keyed and
+    // before the first wave, which find and claim them in memory; without a store, the run's own, shared by its chunks.
     let guest_keys = match tapes.as_ref() {
         Some(cache) => cache.guest_keys().map_err(|e| Error::Plan(e.to_string()))?,
         None => crate::content_store::guest_keys::GuestKeys::in_memory(),
     };
+    // The files' keys (AD-017): each its path's in the store's registry, the same in every run (decision 0052), so a
+    // memoised row's node ids stay valid; numbered densely, so a key column takes as few bits as the store has paths.
+    if t.is_none() {
+        let keys = memo::doc_keys(&guest_keys, &docs.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>());
+        for ((k, _), key) in docs.iter_mut().zip(keys) {
+            *k = key;
+        }
+    }
+    let mut paths: HashMap<i64, String> = docs.iter().cloned().collect();
+    // The documents requests loaded (decision 0065 §2a), whose rows are not the run's findings: their keys. The library
+    // documents phase 1 handed on are loaded documents of this run.
+    let mut loaded_keys: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    loaded_keys.extend(docs.iter().filter(|(_, p)| library_paths.contains(p.as_str())).map(|(d, _)| *d));
     // A file the run reads for its programs keeps its own key, as every file: it is its text's document, shown, and
     // its tree a guest of it under a hidden key (`guests::file_and_tree`, decision 0512).
     // `shortlex_min<>` orders the run's symbols by their text: the store's atoms (decision 0108).
@@ -2691,7 +2703,6 @@ fn run_observed_within(
     // The last run's, found through the root's newest manifest, which named them.
     // Under the root the manifests are recorded under (`manifest_root`): a Git view's are its fact root's.
     let last_named: Vector<[u8; 32]> = if durable.is_some() {
-        // copy: not block data (the plans' digests a manifest names)
         store.corpus_run_also(&manifest_root(root)).map_err(|e| Error::Plan(e.to_string()))?.into_iter().collect()
     } else {
         rerail_blocks::vector::Vector::new()
@@ -4826,7 +4837,7 @@ fn run_observed_within(
                             continue;
                         };
                         if let Some((w, rows)) = e.rows.get(&rel) && *w == width {
-                            // copy: not block data (an entry's few rows of a document not its own, gathered to add).
+                            // An entry's few rows of a document not its own, gathered to add.
                             flat.extend(rows.chunks_exact(width).filter(|r| retain::owner_of(r, g) == o).flatten());
                         }
                     }
@@ -7792,7 +7803,6 @@ fn run_observed_within(
         let _loading = crate::code_rule_dsl::logic::profile::span(|| "requests answered inside the fixpoint".into());
         let mut world = world::World::new(root, head);
         let corpus: BTreeSet<String> = world.canonical_corpus(docs.iter().map(|(_, p)| p));
-        let mut all_paths: Vec<String> = docs.iter().map(|(_, p)| p.clone()).collect();
         // Read from the cone's version: its answers (by request, in order), widths and inputs.
         let load_placed = super::body::Placed::whole(load.clone());
         let load_f = load_placed.fields()?;
@@ -8463,10 +8473,8 @@ fn run_observed_within(
                 }
                 break 'load out;
             }
-            // A document's key is a function of its path (decision 0052).
-            all_paths.extend(fresh.iter().map(|d| d.path.clone()));
-            let keys = memo::doc_keys(&all_paths);
-            let keys = &keys[keys.len() - fresh.len()..];
+            // A document's key is its path's in the store (AD-017).
+            let keys = memo::doc_keys(&guest_keys, &fresh.iter().map(|d| d.path.clone()).collect::<Vec<_>>());
             loaded_docs.extend(keys.iter().copied().zip(fresh.iter().map(|d| d.path.clone())));
             load_ledger.lock().unwrap_or_else(|e| e.into_inner()).documents.extend(fresh_files.iter().copied().zip(keys.iter().copied()));
             {
@@ -9948,13 +9956,13 @@ fn run_observed_within(
         let given = calls.borrow_mut().answer_all(&asks.iter().map(|(r, rows)| (r.as_str(), rows)).collect::<Vec<_>>(), &*state)?;
         Ok(given.into_iter().flatten().collect())
     };
-    // The source texts no wave took (decision 0300), and the chunks' freed pages, go back before the cross part
-    // builds its own.
+    // The source texts no wave took (decision 0300), and the chunks' freed pages, go back as the cross part begins
+    // (`release_behind`).
     {
         let (files, bytes) = own_sources.release();
         crate::code_rule_dsl::logic::profile::decision("source texts read once (decision 0300)", || format!("{files} kept texts left untaken as the waves ended, {:.1} MB", bytes as f64 / 1e6));
     }
-    { let _s = crate::code_rule_dsl::logic::profile::span(|| "release the chunks' pages".into()); crate::code_rule_dsl::prof::release(); }
+    crate::code_rule_dsl::prof::release_behind();
     phase("stats", statements.count());
     // What the file-local part left queued (the files' stats) goes to the writer now, not with the cross part's
     // writes at its end (decision 0296).
@@ -13789,30 +13797,234 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
     let (n, cols) = measured.entry(rel.to_owned()).or_insert_with(|| (0, (0..width).map(|_| Vector::new()).collect()));
     *n += inserted;
     for row in values.chunks_exact(width.max(1)) {
-        // copy: not block data: a measurement's scratch columns, dropped once measured.
+        // A measurement's scratch columns, dropped once measured.
         for (c, v) in row.iter().enumerate() {
             cols[c].push(*v);
         }
     }
 }
 
+/// A cone an executor makes in a program (`swap_cones`).
+#[derive(Clone, Debug)]
+pub struct Swapped {
+    pub executor: &'static str,
+    /// The cone's relations no longer made.
+    pub dropped: Vec<String>,
+    /// Its exits made as rows, each a form.
+    pub rows: Vec<String>,
+    /// Its exits read only by the executors that call it, by value.
+    pub by_value: Vec<String>,
+}
+
+/// `v` with each cone a registered executor makes (decision 0765) read from it: matched by key, those with no calls
+/// first, each matched cone's exits then inputs of the cones matched after it. A matched cone's relations lose their
+/// rules but for its exits that a rule left reads, or that leave the program: each of those is a form
+/// (`.form EXIT cone.NAME.EXIT reads …`, made one by the Forms pass). `None` where none matched, or under
+/// `RERAIL_CONES=rules`.
+pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Option<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Vec<Swapped>)>> {
+    use crate::code_rule_dsl::facts::vtab::syntax::cones as exec;
+    use crate::code_rule_dsl::logic::program_image::{RelId, cones};
+    if crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").is_ok_and(|m| m == "rules") {
+        return Ok(None);
+    }
+    let mut all = exec::executors();
+    if all.is_empty() {
+        return Ok(None);
+    }
+    // Callees before their callers: a callee's exits are its callers' inputs.
+    all.sort_by_key(|e| e.calls().len());
+    let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let mut taken: std::collections::BTreeSet<RelId> = Default::default();
+    let mut matched: Vec<(&'static dyn exec::Executor, cones::Cone, Vec<(&'static str, String)>)> = Vec::new();
+    for e in all {
+        if e.calls().iter().any(|c| !matched.iter().any(|(m, _, _)| m.name() == *c)) {
+            continue;
+        }
+        // What it reads as rows is an input of its cone, made by rules (or another executor) outside it.
+        // So is what it answers from the tape.
+        // But a read this program derives from the executor's own relations (`rf_module_alias`, made across files from
+        // python.refs' `rf_member_import` in the stage that makes it) is no input here: it reads the cone. Cut there, the
+        // exits it reads looked unread, and the cone took their inputs in and dropped their rules.
+        let own: std::collections::BTreeSet<RelId> = e.relations().iter().filter_map(|(n, _)| v.find(n).and_then(|a| v.rel_of(a))).collect();
+        let mut downstream: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
+        loop {
+            let more: Vec<RelId> = v.rules().filter(|r| !downstream.contains(&r.head().rel()) && !own.contains(&r.head().rel()) && r.reads().any(|a| own.contains(&a.rel()) || downstream.contains(&a.rel()))).map(|r| r.head().rel()).collect();
+            if more.is_empty() {
+                break;
+            }
+            downstream.extend(more);
+        }
+        let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
+        let g = cones::Graph::taking(v, &about, &|_| false, &|_| None, &|r| taken.contains(&r) || reads_as_rows.contains(&r)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+        let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| g.rel(n)).filter(|r| g.derived(*r)).collect();
+        if exits.is_empty() {
+            continue;
+        }
+        // No live cone: its exits are read by nothing that runs, so nothing is made either way.
+        let Some(cone) = g.cone_of(&exits) else { continue };
+        // Its relations must be the executor's, each with the executor's rules: a stage cut from the program holds
+        // some of them (decision 0765).
+        let table = e.relations();
+        let off: Vec<String> = cone
+            .relations
+            .iter()
+            .filter_map(|r| {
+                let (n, d) = (g.name(*r), g.digest(*r));
+                match table.iter().find(|(x, _)| *x == n) {
+                    Some((_, k)) if *k == d => None,
+                    Some(_) => Some(format!("{n} (other rules)")),
+                    None => Some(format!("{n} (not the executor's)")),
+                }
+            })
+            .collect();
+        if !off.is_empty() {
+            crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || format!("{}: {}", e.name(), off.join(", ")));
+            // Where RERAIL_CONES_REPORT names a file, the cone as the program has it: the relations the executor does
+            // not make, its relations' digests (to pin an executor's), its inputs, and its rules.
+            if let Ok(to) = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT") {
+                let names = |rs: &[RelId]| rs.iter().map(|r| g.name(*r)).collect::<Vec<_>>().join(" ");
+                let mut text = format!("# executor {}: the program's cone holds relations it does not make: {}\nexits: {}\ninputs: {}\nbases: {}\n", e.name(), off.join(", "), names(&cone.exits), names(&cone.inputs), names(&cone.bases));
+                for r in &cone.relations {
+                    text.push_str(&format!("pin (\"{}\", 0x{:016x}),\n", g.name(*r), g.digest(*r)));
+                }
+                for r in v.rules().filter(|r| cone.relations.binary_search(&r.head().rel()).is_ok()) {
+                    text.push_str(&v.show_rule(r));
+                    text.push('\n');
+                }
+                use std::io::Write as _;
+                std::fs::OpenOptions::new().create(true).append(true).open(&to).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{to}: {e}")))?;
+            }
+            continue;
+        }
+        // The reads its cone here reaches, with those of the executors it calls: each by its own name, or by a
+        // stage's copy of it (`staged_…__NAME`), among the cones' inputs and bases. One no cone reaches is not read
+        // (`ExecCall::read_opt`): what reads it is not made here.
+        let mut reach: std::collections::BTreeSet<String> = cone.inputs.iter().chain(&cone.bases).map(|r| g.name(*r).to_owned()).collect();
+        let mut callees: Vec<&str> = e.calls().to_vec();
+        while let Some(c) = callees.pop() {
+            if let Some((ce, _, cr)) = matched.iter().find(|(m, _, _)| m.name() == c) {
+                reach.extend(cr.iter().map(|(_, p)| p.clone()));
+                callees.extend(ce.calls());
+            }
+        }
+        let mut reads: Vec<(&'static str, String)> = Vec::new();
+        for n in exec::all_reads(e).map_err(Error::Plan)? {
+            let staged = format!("__{n}");
+            if let Some(p) = reach.iter().find(|p| p.as_str() == n).or_else(|| reach.iter().find(|p| p.starts_with("staged_") && p.ends_with(&staged))) {
+                reads.push((n, p.clone()));
+            }
+        }
+        taken.extend(cone.exits.iter().copied());
+        matched.push((e, cone, reads));
+    }
+    if matched.is_empty() {
+        return Ok(None);
+    }
+    // What no rule makes now: every matched cone's relations but its exits.
+    let gone: std::collections::BTreeSet<RelId> = matched.iter().flat_map(|(_, c, _)| c.relations.iter().copied().filter(|r| c.exits.binary_search(r).is_err())).collect();
+    let outputs: std::collections::BTreeSet<RelId> = v.outputs().filter_map(|a| v.rel_of(a)).collect();
+    // An exit is read as rows where a rule outside every matched cone reads it (its own cone's exits' rules are the
+    // form's), or it leaves.
+    let in_cone: std::collections::BTreeSet<RelId> = gone.iter().chain(&taken).copied().collect();
+    let mut read_by_rules: std::collections::BTreeSet<RelId> = Default::default();
+    for r in v.rules() {
+        if !in_cone.contains(&r.head().rel()) {
+            read_by_rules.extend(r.reads().map(|a| a.rel()));
+        }
+    }
+    for n in about.natives.iter().filter(|n| !in_cone.contains(&n.rel)) {
+        read_by_rules.extend(n.reads.iter().copied());
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    // A matched cone's relation made by a form of the program's (`.form nameref tape.text …`) is the executor's now:
+    // its form goes with its rules.
+    let swapped: std::collections::BTreeSet<&str> = gone.iter().chain(&taken).map(|r| v.rel_name(*r)).collect();
+    b.fields().retain_settings_with(&|key, text| key != "form" || !text.split_whitespace().next().is_some_and(|r| swapped.contains(r)));
+    let mut out = Vec::new();
+    let mut drop: std::collections::BTreeSet<RelId> = gone.clone();
+    for (e, cone, reads) in &matched {
+        let (rows, by_value): (Vec<RelId>, Vec<RelId>) = cone.exits.iter().partition(|r| read_by_rules.contains(r) || outputs.contains(r));
+        for r in &rows {
+            let name = v.rel_name(*r);
+            // The form's args name its reads as the executor does (`ExecCall::read`), its reads as the program does.
+            let reads = if reads.is_empty() { String::new() } else { format!(" args {} reads {}", reads.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" "), reads.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>().join(" ")) };
+            b.fields().add_setting("form", &format!("{name} {}{reads}", exec::form_name(*e, name)));
+        }
+        drop.extend(by_value.iter().copied());
+        let names = |rs: &[RelId]| rs.iter().map(|r| v.rel_name(*r).to_owned()).collect::<Vec<_>>();
+        let dropped: Vec<RelId> = cone.relations.iter().copied().filter(|r| cone.exits.binary_search(r).is_err()).collect();
+        out.push(Swapped { executor: e.name(), dropped: names(&dropped), rows: names(&rows), by_value: names(&by_value) });
+    }
+    let ids: Vec<_> = v.rules().filter(|r| drop.contains(&r.head().rel())).map(|r| r.id()).collect();
+    for id in ids {
+        b.remove(id);
+    }
+    let (now, _) = b.finish().map_err(Error::Plan)?;
+    for s in &out {
+        crate::code_rule_dsl::logic::profile::decision("cones made by their executors", || format!("{}: {} relations not made, {} exits as rows, {} by value", s.executor, s.dropped.len(), s.rows.len(), s.by_value.len()));
+    }
+    Ok(Some((now, out)))
+}
+
+/// `v` with its cones swapped for their executors (`swap_cones`), in place.
+fn state_cones(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<()> {
+    if let Some((now, _)) = swap_cones(v)? {
+        *v = now;
+    }
+    Ok(())
+}
+
+/// The program's cones (decision 0765), as a table, where RERAIL_CONES_REPORT names a file: the whole program, before
+/// the stage cut makes each layer's exports its outputs, each relation's module the library file of the run's
+/// programs that declares it (`rr::modules`). Appended, after a line naming its outputs.
+fn cones_report(v: &crate::code_rule_dsl::logic::program_image::Version, programs: &[&str]) -> Result<()> {
+    let Ok(to) = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT") else { return Ok(()) };
+    let (_, _, text) = cones_table(v, programs)?;
+    use std::io::Write as _;
+    std::fs::OpenOptions::new().create(true).append(true).open(&to).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{to}: {e}")))
+}
+
+/// The program's cones (`cones_report`): its graph, its cones, and their table after a line naming its outputs and one
+/// naming each module.
+pub fn cones_table(v: &crate::code_rule_dsl::logic::program_image::Version, programs: &[&str]) -> Result<(crate::code_rule_dsl::logic::program_image::cones::Graph, crate::code_rule_dsl::logic::program_image::cones::Cones, String)> {
+    use crate::code_rule_dsl::logic::program_image::cones;
+    let mut module: HashMap<String, usize> = HashMap::new();
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for text in programs {
+        let Ok(Some(m)) = crate::code_rule_dsl::logic::rr::modules(text) else { continue };
+        for (path, _, declared) in m.files {
+            let at = files.iter().position(|f| *f == path).unwrap_or_else(|| {
+                files.push(path.clone());
+                files.len() - 1
+            });
+            for rel in declared {
+                module.entry(rel).or_insert(at);
+            }
+        }
+    }
+    let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let g = cones::Graph::of(v, &about, &|_| false, &|r| module.get(r).copied()).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+    let outputs: Vec<String> = v.outputs().map(|a| v.text(a).to_owned()).collect();
+    let names: Vec<String> = files.iter().enumerate().map(|(i, f)| format!("# module {i}: {}", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect();
+    let all = g.cones();
+    let text = format!("# program: {}\n{}\n{}", outputs.join(" "), names.join("\n"), cones::table(&g, &all));
+    Ok((g, all, text))
+}
+
 /// A run's stages, held in the order they were cut (each binds the run's stages with its own added) and let go in the
 /// reverse: a binding of the run's context drops after those bound inside it (decision 0442).
 struct Layers(Vec<phases::Staged>);
 
-/// `v`'s stage layers (decision 0729 rule 4), `v` left as the program they leave: a staged relation over a per-file
+/// `v`'s stage layers (decision 0729 rule 4, `phases::cut`: kept in the store under the combined program's texts
+/// `texts` and the reader keys' digest `keys`), `v` left as the program they leave: a staged relation over a per-file
 /// relation that reads another staged one is the next stage's, cut from the program the first left, which reads the
 /// first's exports as inputs. With the per-file relations a stage and the program it left both derive and read,
 /// derived in the stage's run alone (decision 0734): the stage's run holds them in its entries, and the chunks of each
 /// run reading its exports (the program, a later layer's stage) read them there. Every layer's: an earlier layer's, the
 /// program derived again (the data layer's `mf_def`, `pt_nameref`, `mf_up`, made in the first stage and again in the
 /// program).
-fn cut_stages(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, options: &serde_json::Value) -> Result<(Layers, Option<crate::code_rule_dsl::logic::profile::Bound>)> {
-    let mut stages = Layers(Vec::new());
-    while let Some((left, held)) = phases::stage(v, options, !stages.0.is_empty())? {
-        *v = left;
-        stages.0.push(held);
-    }
+fn cut_stages(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, options: &serde_json::Value, texts: &[u8; 32], keys: &[u8; 32]) -> Result<(Layers, Option<crate::code_rule_dsl::logic::profile::Bound>)> {
+    let stages = Layers(phases::cut(v, options, texts, keys)?);
     let shared = crate::code_rule_dsl::logic::profile::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off").then(|| {
         let all: Vec<Arc<calls::Shared>> = stages.0.iter().filter(|st| !st.shared.is_empty() && !st.exports.is_empty())
             .map(|st| Arc::new(calls::Shared { stage: st.name.clone(), rels: st.shared.clone(), inner: calls::SharedInners::of(&st.name) })).collect();

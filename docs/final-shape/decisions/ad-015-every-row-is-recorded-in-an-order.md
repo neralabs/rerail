@@ -111,12 +111,6 @@ unplanned path, `Arrives::none`, and `members`.
   as the scan read as it lies (`OrderCheck::sorted`): the scan is still put in its probe's key order where that
   derives one. Measured: rows sorted in no planned run 164,129 (240,800), the writers' planned sorts 11,877,770;
   findings identical, no row out of its plan's order.
-- **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
-  rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
-  any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first
-  part's order. Each start is now noted at its first held row, and the held rows are offered a run at a time
-  (`HeadState::settle`). Found by the document rules' test programs (`rr_probe_*_rr_dk`: a scan of `dc_key`, a row
-  a run, making node texts).
 - **A lattice's rows are recorded in an order** (item 1): settled into its first order and folded a key at a time
   in the order the keys came, the rows a fold adds lie in that order where it leads with the keys; else each a run
   of its own. Their deltas were read as in no recorded order. **A class over a level's pairs plans its head's runs**
@@ -247,6 +241,12 @@ unplanned path, `Arrives::none`, and `members`.
   relation in order on its key is seldom in order on its nodes past it: its runs were short, and pass 1's candidate
   of the order past the key moved relations off their readers' for none. Kept outside the tree
   (`tmp/ab-spike/keyed-cut-b.patch`).
+- **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
+  rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
+  any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first
+  part's order. Each start is now noted at its first held row, and the held rows are offered a run at a time
+  (`HeadState::settle`). Found by the document rules' test programs (`rr_probe_*_rr_dk`: a scan of `dc_key`, a row
+  a run, making node texts).
 
 - **A producer writes the orders its readers asked for in an earlier chunk** (the user's direction of 2026-12-02:
   "wire the orders through the earlier plans first"; it overrides decision 0706 E5's "an order is wanted by its plan,

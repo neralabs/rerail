@@ -327,8 +327,15 @@ fn base() -> usize {
     m
 }
 
+/// The address the binary holding this code was loaded at: the sites' origin. On wasm a function's address is its
+/// index in the module's table, with no image loaded at an address: 0.
+#[cfg(target_family = "wasm")]
+fn base() -> usize {
+    0
+}
+
 /// The address the binary holding this code was loaded at: the sites' origin.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_family = "wasm")))]
 fn base() -> usize {
     #[repr(C)]
     struct DlInfo {

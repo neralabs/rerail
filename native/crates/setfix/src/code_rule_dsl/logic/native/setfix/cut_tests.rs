@@ -966,3 +966,42 @@ fn a_checked_class_reads_the_rows_a_cut_seed_left() {
     assert!(cuts > 0, "the seed is cut at its budget");
     assert_eq!(n, 667, "every row of the key, after {cuts} cuts");
 }
+
+/// Decision 0206 over a fused first step whose filters pass none of a chunk's rows: the chunk's rows are all run, so
+/// a cut after it leaves the rows past it. Before, the row a cut stopped at moved only with a row that passed, and a
+/// line cut after such chunks was run again from the same row at each cut, its work all done again: UP034's
+/// `attempt` (`child($m, $n, 0)` then its kinds, 1 row in 150 passing) cut about 4,000 times a line over 5 files.
+#[test]
+fn a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it() {
+    walked(a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it_walked)
+}
+
+fn a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it_walked() {
+    // Every delta row has `v0 = v1`: `ne v0 v1`, fused with the first step, passes none.
+    let same: Vec<String> = (0..2000).map(|i| format!("({i}, {i})")).collect();
+    let db = connection();
+    db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES (1, 2);\nCREATE TABLE path(c0, c1); INSERT INTO path VALUES {};", same.join(", "))).unwrap();
+    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+    closure::semi_naive_here(true);
+    let fused_first = format!("pos d0 v0 v1\nne v0 v1\npos {input} v1 v2\nhead v0 v2");
+    open(&db, &format!("name cutn\nrel path ii\njoin 0 0 {}", hex(&fused_first))).unwrap();
+    assert!(matches!(&component(&db, "cutn").unwrap().lock().unwrap().probes[0].body, Body::Join(j) if j.fused[0].is_some()), "the first step is fused");
+    let (mut cuts, mut done, mut last) = (0, false, String::new());
+    for _ in 0..1_000 {
+        set_budgets(&db, "cutn", &[(0, Some(300))]).unwrap();
+        last = run(&db, "cutn", 0).unwrap();
+        match last.split_whitespace().last() {
+            Some("1") => { done = true; break }
+            Some("5") => {
+                cuts += 1;
+                let cut = take_cut(&db, "cutn").unwrap().expect("a cut");
+                assert!(cut.done > 0, "a cut after chunks run leaves the rows past them: {cut:?}");
+            }
+            _ => {}
+        }
+    }
+    close(&db, "cutn").unwrap();
+    closure::semi_naive_here(false);
+    assert!(done && cuts > 0, "to the fixpoint: {cuts} cuts, last {last}");
+    assert_eq!(pairs(&db, "SELECT COUNT(*), COUNT(DISTINCT c0) FROM path"), vec![(2000, 2000)], "nothing derived");
+}

@@ -132,7 +132,10 @@ macOS to Linux (`--os linux`), and judge a slow run by its host's figure there b
 
 Benchmarks are ordinary commands: run them with `test-remote` (`--tree DIR` sends their inputs or a
 program built here) or here, without waiting for an idle machine, and note the machine's load with
-the result. There are no benchmark leases.
+the result. For numbers that must repeat run to run, use a lease host: `scripts/build/farm/lease`
+lists them, and `test-remote --host HOST` takes a free one's lease for this checkout for 4 hours (no
+other checkout's work runs there meanwhile; another checkout is refused, never made to wait). Give
+it back with `lease --release HOST` when done (the farm's README, "Benchmark hosts: leases").
 
 `test-remote` sends this checkout's changes to a usable host and runs the command there, from
 `native/` (or `--dir`), in a warm target directory of its own on that host. A host can be asleep, gone,

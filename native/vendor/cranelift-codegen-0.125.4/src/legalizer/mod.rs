@@ -24,6 +24,7 @@ use smallvec::SmallVec;
 
 mod branch_to_trap;
 mod globalvalue;
+pub(crate) mod split_wide;
 
 use self::branch_to_trap::BranchToTrap;
 use self::globalvalue::expand_global_value;

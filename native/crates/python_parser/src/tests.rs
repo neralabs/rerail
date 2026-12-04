@@ -30,7 +30,16 @@ fn same(texts: &[&str]) {
         }
         let aot = aot_text(text).unwrap_or_else(|at| panic!("the parser as Rust refuses {text:?} at byte {at}"));
         assert_eq!(aot, want, "the parser as Rust, {text:?}");
+        assert!(aot_bytes_are_the_lean(text), "the parser as Rust's tape's bytes, {text:?}: a kind its text names alike (a keyword and the node of its name)");
     }
+}
+
+/// The parser as Rust's tape is the lean parser's byte for byte: a node's namedness is in its code, not in the
+/// tapes' text (`yield`'s keyword and the `yield` node print alike).
+fn aot_bytes_are_the_lean(text: &str) -> bool {
+    let lean = lean::tape(text.as_bytes()).expect("the lean parser's tape");
+    let aot = rerail_python_aot::parse(&rerail_python_aot::padded(text.as_bytes()), text.len(), &mut aot_sink()).expect("a tape").expect("a tape");
+    aot.tape.as_bytes() == lean.tape.as_bytes()
 }
 
 /// The first output whose words differ between the regions walked and run as rounds (Metal's
@@ -387,7 +396,11 @@ fn corpus() {
                 same += 1;
                 let aot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tier1_differs(c, &text).map_or_else(|| aot_text(&text).map_err(|at| format!("refused at byte {at}")), Err)));
                 match aot {
-                    Ok(Ok(t)) if t == want => aot_same += 1,
+                    Ok(Ok(t)) if t == want && aot_bytes_are_the_lean(&text) => aot_same += 1,
+                    Ok(Ok(t)) if t == want => {
+                        aot_off += 1;
+                        eprintln!("aot-differs bytes, its text the same :: {}", p.display());
+                    }
                     Ok(Ok(got)) => {
                         aot_off += 1;
                         let at = got.lines().zip(want.lines()).position(|(a, b)| a != b).unwrap_or(0);
@@ -595,4 +608,69 @@ fn a_cold_compile_makes_the_shipped_answers_program() {
     let warm = crate::compile_timed(GRAMMAR, known, &mut |_, _| {}).expect("the grammar compiles");
     assert_eq!(warm.proofs.len(), 0, "a question asked again");
     assert_eq!(fingerprint(&warm), fingerprint(&cold));
+}
+
+/// The parser as Rust (`rerail_python_aot`: tier 1 alone, its whole parse) against the lean parser (its lexer alone,
+/// its whole tape), each the least of 7 rounds over the files under `RERAIL_PYTHON_CORPUS` that both parse, each tape in
+/// `RERAIL_TAPE`'s format through a `Named` sink of Python's table (neither takes the source's digest). The parser as
+/// Rust reads each file padded (`padded`, made before the rounds).
+#[test]
+#[ignore]
+fn aot_against_lean_times() {
+    let dir = std::env::var("RERAIL_PYTHON_CORPUS").expect("set RERAIL_PYTHON_CORPUS");
+    let mut paths = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(&dir)];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).expect("a directory") {
+            let p = e.expect("an entry").path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "py") {
+                paths.push(p);
+            }
+        }
+    }
+    paths.sort();
+    let total = paths.len();
+    let files: Vec<(Vec<u8>, Vec<u8>)> = paths
+        .iter()
+        .filter_map(|p| std::fs::read(p).ok())
+        .map(|f| {
+            let b = rerail_python_aot::padded(&f);
+            (f, b)
+        })
+        .filter(|(f, b)| rerail_python_aot::parse(b, f.len(), &mut aot_sink()).is_ok_and(|t| t.is_ok()) && rerail_python_lean::tape(f).is_ok())
+        .collect();
+    let bytes: usize = files.iter().map(|(f, _)| f.len()).sum();
+    let differ = files
+        .iter()
+        .filter(|(f, b)| {
+            let lean = rerail_python_lean::tape(f).expect("a tape").tape;
+            let aot = rerail_python_aot::parse(b, f.len(), &mut aot_sink()).expect("a tape").expect("a tape").tape;
+            lean.as_bytes() != aot.as_bytes()
+        })
+        .count();
+    // The lean tapes' digest: a writer's change keeps every byte.
+    let digest = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::hash::DefaultHasher::new();
+        files.iter().for_each(|(f, _)| rerail_python_lean::tape(f).expect("a tape").tape.as_bytes().hash(&mut h));
+        h.finish()
+    };
+    eprintln!("aot: {} files of {total} parse on both, {bytes} bytes; {differ} compiled tapes differ from the lean; lean tapes {digest:016x}", files.len());
+    let time = |name: &str, run: &dyn Fn(&[u8], &[u8]) -> usize| {
+        let mut least = std::time::Duration::MAX;
+        for _ in 0..7 {
+            let at = std::time::Instant::now();
+            for (f, b) in &files {
+                std::hint::black_box(run(f, b));
+            }
+            least = least.min(at.elapsed());
+        }
+        eprintln!("time {name:>12}: {:8.2} ms {:6.2} ns/byte", least.as_secs_f64() * 1e3, least.as_nanos() as f64 / bytes as f64);
+    };
+    time("lean lex", &|f, _| rerail_python_lean::token_count(f).unwrap_or(0));
+    time("lean tape", &|f, _| rerail_python_lean::tape(f).map_or(0, |t| t.tape.as_bytes().len()));
+    time("aot lex", &|f, b| rerail_python_aot::lex(b, f.len()).recs.len());
+    time("aot parse", &|f, b| rerail_python_aot::parse(b, f.len(), &mut aot_sink()).map_or(0, |t| t.map_or(0, |t| t.tape.as_bytes().len())));
 }

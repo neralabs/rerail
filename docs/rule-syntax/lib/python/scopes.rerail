@@ -276,14 +276,20 @@ in_first_iter(n, c) :- nameref(n, _), nearest(n, c, lscope), comp_scope(k), kind
 // scope that sees the whole definition (methods included), so a T read anywhere inside its owner is resolved,
 // and is not looked up. tp_name(o, x): definition o declares type parameter x (`T`, `T: int`, `*Ts`, `**P`).
 .decl tp_name(o: node, x: symbol)
-tp_name(o, x) :- (kind(o, "function_definition") ; kind(o, "class_definition")), field(o, "type_parameters", tp),
-    tp_list(tp, x).
-tp_name(o, x) :- kind(o, "type_alias_statement"), field(o, "left", l), child(l, g, 0), kind(g, "generic_type"),
-    child(g, tp, _), kind(tp, "type_parameter"), tp_list(tp, x).
+tp_name(o, x) :- tp_owner(o, tp), tp_list(tp, x).
+// tp_owner(o, tp): definition o declares its parameters in tp: a def's or class's `[T]`, a type alias's. A
+// `type_parameter` is also the subscript of every generic type an annotation writes (`list[int]`, 299K on PostHog):
+// tp_list and tp_ident read only the ones a definition declares, not every annotation's (rr-walk-costs, RR302: they
+// were 3 s of CPU each there, nearly all on annotations).
+.decl tp_owner(o: node, tp: node)
+tp_owner(o, tp) :- (kind(o, "function_definition") ; kind(o, "class_definition")), field(o, "type_parameters", tp),
+    kind(tp, "type_parameter").
+tp_owner(o, tp) :- kind(o, "type_alias_statement"), field(o, "left", l), child(l, g, 0), kind(g, "generic_type"),
+    child(g, tp, _), kind(tp, "type_parameter").
 .decl tp_list(tp: node, x: symbol)
-tp_list(tp, x) :- kind(tp, "type_parameter"), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl(d, x).
+tp_list(tp, x) :- tp_owner(_, tp), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl(d, x).
 // PEP 696's default, `T: int = int`: the declaration is the `type_default`'s name.
-tp_list(tp, x) :- kind(tp, "type_parameter"), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
+tp_list(tp, x) :- tp_owner(_, tp), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
     child(ty, d, 0), tp_decl(d, x).
 .decl tp_decl(d: node, x: symbol)
 tp_decl(d, x) :- kind(d, "identifier"), text(d, x).
@@ -474,13 +480,10 @@ ann_site(s, x, a) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identi
     !field(a, "right", _), nearest(a, s0, scope), home(s0, x, s), count : { binding(s, x, o, _), o < a } = 0.
 // tp_site(o, d): definition o declares a PEP 695 type parameter at identifier d (`T` in `def f[T]()`, `*Ts`, `T: int`).
 .decl tp_site(o: node, d: node)
-tp_site(o, d) :- (kind(o, "function_definition") ; kind(o, "class_definition")), field(o, "type_parameters", tp),
-    tp_ident(tp, d).
-tp_site(o, d) :- kind(o, "type_alias_statement"), field(o, "left", l), child(l, g, 0), kind(g, "generic_type"),
-    child(g, tp, _), kind(tp, "type_parameter"), tp_ident(tp, d).
-.decl tp_ident(tp: node, i: node)
-tp_ident(tp, i) :- kind(tp, "type_parameter"), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl_id(d, i).
-tp_ident(tp, i) :- kind(tp, "type_parameter"), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
+tp_site(o, d) :- tp_owner(o, tp), tp_ident(tp, d).
+.decl tp_ident(tp: node, i: node)  // read from tp_owner's, as tp_list is
+tp_ident(tp, i) :- tp_owner(_, tp), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl_id(d, i).
+tp_ident(tp, i) :- tp_owner(_, tp), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
     child(ty, d, 0), tp_decl_id(d, i).
 // tp_decl_id(d, i): the identifier i of tp_decl's d, rule for rule.
 .decl tp_decl_id(d: node, i: node)

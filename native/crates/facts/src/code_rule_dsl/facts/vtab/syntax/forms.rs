@@ -95,13 +95,13 @@ const TAPE: &[&dyn Form] = &[&SameSpan, &Unwrap, &NearestText, &Subtrees, &Reach
 
 /// Registers a language's forms (once, at load), with the tape's.
 pub fn install_forms(forms: Vec<&'static dyn Form>) {
-    // copy: not block data: the forms' table, made once a process.
+    // The forms' table, made once a process.
     FORMS.register("rerail-boot", Box::leak(TAPE.iter().copied().chain(forms).collect::<Vec<_>>().into_boxed_slice()));
 }
 
 /// The form named `name`.
 pub fn form(name: &str) -> Option<&'static dyn Form> {
-    FORMS.try_get().unwrap_or(TAPE).iter().copied().find(|f| f.name() == name)
+    FORMS.try_get().unwrap_or(TAPE).iter().copied().find(|f| f.name() == name).or_else(|| super::cones::exit_form(name))
 }
 
 /// The documents of sorted node cells `keys` (`cell(k)` each's), each one's run of them, in key order: a cell names its

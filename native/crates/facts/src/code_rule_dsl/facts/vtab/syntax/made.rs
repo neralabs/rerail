@@ -82,7 +82,6 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
             order.add(k).write(row);
             given.add(k).write(counts.map_or([0; COUNTS + 1], |c| {
                 let mut g = [1; COUNTS + 1];
-                // copy: not block data (a document's view counts as given, into its directory row)
                 g[..COUNTS].copy_from_slice(&c);
                 g
             }));
@@ -692,7 +691,7 @@ impl Docs {
             if !f.named(0) {
                 return None;
             }
-            let index = f.index();
+            let index: rerail_tape_format::doc_index::DocIndex<'_> = f.index();
             if !index.named_all_rooted() {
                 return None;
             }

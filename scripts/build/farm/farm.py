@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 70
+VERSION = 71
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -1629,12 +1629,92 @@ def usable(kind=None):
     for host in hosts():
         if not host.get("enabled", True) or (kind and not host.get(kind, True)):
             continue
-        # `by_name`: a host only a command naming it takes (`--host`; a billed cloud GPU, say).
-        if host.get("by_name"):
+        # `by_name`: a host only a command naming it takes (`--host`; a billed cloud GPU, say); a
+        # lease host is one too.
+        if host.get("by_name") or is_lease_host(host):
             continue
         if health(host).get("ok"):
             out.append(host)
     return sorted(out, key=lambda h: -spare(h))
+
+
+# ---- leases (farm 71): a benchmark host held by one checkout for hours
+#
+# A host whose entry has `"lease": true` runs only commands that name it (as `by_name`), and only one
+# checkout's while its lease lasts: that checkout's benchmarks then meet no other checkout's work there,
+# run after run. A command naming a free lease host takes its lease (LEASE_HOURS); `lease` takes,
+# extends, lists and gives them back. A lease outlives its host's stops: a cloud guest still stops when
+# idle, and the holder's next command starts it again. Nothing waits for a lease: a command of another
+# checkout is refused at once, and told who holds it until when.
+
+LEASE_HOURS = 4
+LEASE_MAX_HOURS = 12
+
+
+def is_lease_host(host):
+    return bool(host.get("lease"))
+
+
+def lease_path(name):
+    return state("leases", f"{name}.json")
+
+
+def lease(host):
+    """`host`'s lease now, {"checkout", "since", "until"}, or None (none taken, or run out)."""
+    held = read_json(lease_path(host["name"]), None)
+    return held if held and held.get("until", 0) > time.time() else None
+
+
+def take_lease(host, checkout, hours=None):
+    """Takes `host`'s lease for `checkout`, or extends this checkout's to `hours` from now (at most
+    LEASE_MAX_HOURS): (lease, None), or (None, why) when another checkout holds it."""
+    hours = min(float(hours or LEASE_HOURS), LEASE_MAX_HOURS)
+    lock = Lock(lease_path(host["name"]) + ".lock")
+    try:
+        held = lease(host)
+        if held and held["checkout"] != checkout:
+            return None, lease_why(host, held)
+        now = time.time()
+        new = {"checkout": checkout, "since": held["since"] if held else now, "until": now + hours * 3600}
+        write_json(lease_path(host["name"]), new)
+        return new, None
+    finally:
+        lock.release()
+
+
+def give_back_lease(host, checkout=None):
+    """Ends `host`'s lease: `checkout`'s only, or whoever's with None. Why not, or None."""
+    lock = Lock(lease_path(host["name"]) + ".lock")
+    try:
+        held = lease(host)
+        if held is None:
+            return None
+        if checkout is not None and held["checkout"] != checkout:
+            return lease_why(host, held)
+        os.unlink(lease_path(host["name"]))
+        return None
+    finally:
+        lock.release()
+
+
+def lease_why(host, held):
+    return (f"{host['name']} is leased to {held['checkout']} until {time.strftime('%H:%M', time.localtime(held['until']))} "
+            f"(scripts/build/farm/lease)")
+
+
+def lease_for(host, checkout):
+    """For a command of `checkout` naming `host`: (None, what to say) when it may run there, the
+    lease taken first if `host` is a free lease host; (why not, None) when another checkout holds it."""
+    if not is_lease_host(host):
+        return None, None
+    held = lease(host)
+    if held and held["checkout"] == checkout:
+        return None, f"{host['name']}: leased to this checkout until {time.strftime('%H:%M', time.localtime(held['until']))}"
+    held, why = take_lease(host, checkout)
+    if why:
+        return why, None
+    return None, (f"{host['name']}: leased to this checkout until {time.strftime('%H:%M', time.localtime(held['until']))} "
+                  f"(a lease host runs one checkout's commands; `scripts/build/farm/lease --release {host['name']}` gives it back)")
 
 
 def test_slots(host):

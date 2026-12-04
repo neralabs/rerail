@@ -125,6 +125,12 @@ def main(argv):
         names = [h["name"] for h in hosts]
     else:
         names = [host]
+        # A lease host (farm 71) runs one checkout's work: its lease, taken if free.
+        why, said_lease = farm.lease_for(farm.entry(host) or {"name": host}, CHECKOUT)
+        if why:
+            sys.exit(f"live-test-remote: {why}")
+        if said_lease:
+            print(f"live-test-remote: {said_lease}", flush=True)
     # The session sends each save into this checkout's copy on the host: it takes the copy alone, on
     # the first host where no command of this checkout runs from it (`farm.CopyUse`), waiting at most
     # COPY_WAIT for one.

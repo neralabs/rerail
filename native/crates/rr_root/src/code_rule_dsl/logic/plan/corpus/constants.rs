@@ -255,6 +255,29 @@ pub fn state_options(v: &mut std::sync::Arc<Version>, option: &[(String, String)
     Ok(stated)
 }
 
+/// The program's `.references` setting stated on the run's whole program (decision 0483 R5), as its options are
+/// (`state_options`): its facts (`lower::findings::reference_setting_rows`) replace the stated, empty relations of
+/// `python/references-defs.rerail`. That file is a module of the run's library (decision 0639 §1), lowered once for
+/// every program and with no setting of the program's, so the lowering's own statement of them reached no rule: the
+/// rules' graph had no sibling-link or constructor-field edge, which W's Rust's had (2,400 on the data layer's
+/// `all`, 69 dead-code findings of the rules' alone). Nothing without the setting, or where the program does not
+/// declare them.
+pub fn state_references(v: &mut std::sync::Arc<Version>) -> Result<()> {
+    use crate::code_rule_dsl::logic::rr::lower::findings::{reference_setting_rows, REFERENCE_SETTING};
+    let settings: Vec<String> = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(&**v).into_iter().filter(|(k, _)| k == "references").map(|(_, t)| t).collect();
+    if settings.is_empty() || !v.declares(REFERENCE_SETTING[0]) {
+        return Ok(());
+    }
+    let rows = reference_setting_rows(&settings).map_err(|e| super::super::Error::Plan(e.to_string()))?;
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    for rel in REFERENCE_SETTING.into_iter().filter(|r| v.declares(r)) {
+        let of: Vec<crate::code_rule_dsl::logic::front::List<Value>> = rows.iter().filter(|(r, _)| *r == rel).map(|(_, row)| row.clone().into()).collect();
+        b.fields().set_facts(rel, &of);
+    }
+    *v = b.finish().map(|(v, _)| v).map_err(super::super::Error::Plan)?;
+    Ok(())
+}
+
 /// The constants' run's program: its outputs are a copy of each wanted relation, made by a rule of its own. The copy
 /// reads the relation as any rule outside the requests' cone does, so the cone hands it on wherever it is made.
 pub fn as_outputs_of(v: &std::sync::Arc<Version>, wanted: &[String]) -> Result<std::sync::Arc<Version>> {

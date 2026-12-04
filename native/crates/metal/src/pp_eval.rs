@@ -88,8 +88,8 @@ pub fn placement<'a>(
             let mut t = vec![0u8; 24 * codes];
             for (n, e) in lang.table().entries().enumerate() {
                 // `DeviceCode`: kind, field (u16s), flags, class count, then room for its classes.
-                t[24 * n..24 * n + 2].copy_from_slice(&e.kind.to_le_bytes()); // copy: not block data
-                t[24 * n + 2..24 * n + 4].copy_from_slice(&e.field.to_le_bytes()); // copy: not block data
+                t[24 * n..24 * n + 2].copy_from_slice(&e.kind.to_le_bytes());
+                t[24 * n + 2..24 * n + 4].copy_from_slice(&e.field.to_le_bytes());
             }
             t
         });
@@ -520,7 +520,7 @@ impl Queue {
         w[PQ_CTL + 1] = n as u32;
         w[PQ_CTL + 2] = n as u32;
         w[PQ_BUDGET] = crate::pp_arena::BUDGET;
-        w[PQ_LAYS..PQ_LAYS + n].copy_from_slice(lays); // copy: not block data (the units' layouts' offsets)
+        w[PQ_LAYS..PQ_LAYS + n].copy_from_slice(lays);
         let slots = PQ_LAYS + n;
         for u in 0..n {
             w[slots + u] = ((u as u32) << PP_TILE_BITS) + 1;
@@ -650,7 +650,7 @@ pub fn name_key(bytes: &[u8]) -> u64 {
     let mut h = 0x9e37_79b9_7f4a_7c15u64 ^ spelled.len() as u64;
     for chunk in spelled.chunks(8) {
         let mut w = [0u8; 8];
-        w[..chunk.len()].copy_from_slice(chunk); // copy: not block data (a word of a name being hashed)
+        w[..chunk.len()].copy_from_slice(chunk);
         h = (h ^ u64::from_le_bytes(w)).wrapping_mul(0xff51_afd7_ed55_8ccd);
         h ^= h >> 32;
     }

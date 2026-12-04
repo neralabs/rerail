@@ -6035,7 +6035,7 @@ fn named_in_place<'a>(part: &Part, n: usize, cols: &[usize], is_text: impl Fn(i6
 /// `named_in_place` over rows read and written by `get` and `put`: a relation's where it lies (a recursive head's
 /// between its launches, `fixpoint_classes`).
 fn named_where<'a>(n: usize, cols: &[usize], get: impl Fn(u32, usize) -> i64, put: impl Fn(u32, usize, i64), is_text: impl Fn(i64) -> bool, text: impl Fn(i64) -> Option<&'a [u8]>, atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
-    // copy: not block data: the columns' distinct texts, interned at once.
+    // The columns' distinct texts, interned at once.
     let mut values: Vector<i64> = Vector::new();
     let mut symbols: rustc_hash::FxHashMap<i64, i64> = rustc_hash::FxHashMap::default();
     for &c in cols {

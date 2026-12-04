@@ -140,11 +140,32 @@ impl FileLocal {
     /// stage, nor what they read. `constants`: the relations the run folds before the program (`constants::fold`, decision
     /// 0094 §6), a stage's own run among them: an answer read only through one of those (the Python version, by
     /// `pyvenv.cfg`; the stubs' directories) is a fact by then, and what reads it may be staged (decision 0727).
+    /// The version's location columns, by derived relation (`placing`): its split's (the analysis's), made by the
+    /// split's fixpoints alone, for a pass that reads nothing else of it (`phases::existence_reads`, before each
+    /// stage of the 50-file data layer: a whole split of 2,700 relations, which no other pass then read).
+    pub fn locations_of(v: &std::sync::Arc<Version>) -> Result<BTreeMap<String, Vector<usize>>, String> {
+        let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<FieldsData>(v)?;
+        let p = Program::of(v, Fields::over(v, &d));
+        if p.given_split().is_some() {
+            return Ok(crate::code_rule_dsl::logic::program_image::manager::analysis::<FileLocal>(v)?.locations.clone());
+        }
+        let in_scope: Vec<bool> = (0..p.rels.n as u32).map(|r| p.rels.is_derived(r)).collect();
+        let (_, real, _) = p.columns(&Forms::new(&p), &in_scope, None);
+        Ok((0..p.rels.n as u32).filter(|&r| p.rels.is_derived(r)).map(|r| (p.name(r).to_owned(), real[r as usize].clone())).collect())
+    }
+
     pub fn staging(v: &std::sync::Arc<Version>, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> Result<Staging, String> {
         let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<FieldsData>(v)?;
         let f = Fields::over(v, &d);
         let p = Program::of(v, f);
-        let whole = refuse(p.split(None, None))?;
+        // The version's split, the analysis's: made here apart from it, every other reader of the version's split (the
+        // run of the program the stages leave) made it again, 0.15 s a split of the 50-file data layer's programs
+        // (2,600 to 3,200 relations), the main thread's alone. A part's program is split by its given split there, so
+        // it is split whole here.
+        let whole: std::sync::Arc<FileLocal> = match p.given_split() {
+            None => crate::code_rule_dsl::logic::program_image::manager::analysis::<FileLocal>(v)?,
+            Some(_) => std::sync::Arc::new(refuse(p.split(None, None))?),
+        };
         let (mut taken, mut refused) = p.stageable(&whole, requests, constants);
         let comp = p.components();
         // A relation whose component holds one not taken reads one of its readers: a cycle, refused, and so each
@@ -224,7 +245,7 @@ impl FileLocal {
         }
         let names: BTreeSet<String> = taken.iter().map(|&r| p.name(r).to_owned()).collect();
         let mut split = match names.is_empty() {
-            true => whole,
+            true => FileLocal::clone(&whole),
             false => {
                 // A stage holds its cone's rules alone, not the program's loads: run before the program, it sees no
                 // document the program's requests load. In a program that loads (phase 1), a staged relation reading a
@@ -445,6 +466,44 @@ impl Analysis for FileLocal {
     }
 }
 
+/// The causes the split's walk gives a relation it reaches through a read (`Program::split`): of a cross-file one, and
+/// of a staged one no stage made.
+const CROSS_READ: &str = "reads cross-file ";
+const STAGED_READ: &str = ", declared `staged` and made by no stage: every file's rows";
+
+/// Whether cause `c` is one the walk gives, by the read it reached the relation through.
+fn walked(c: &str) -> bool {
+    c.starts_with(CROSS_READ) || (c.starts_with("reads ") && c.ends_with(STAGED_READ))
+}
+
+/// One of the split's fixpoints (greatest: each relation's columns only shrink), from the relations `start`, a relation
+/// at a time, the least `rank` first: `step(r)` makes relation `r`'s columns again from what its reads hold now, and
+/// says whether they changed; the relations `readers(r)` of one changed are made again. As each is made after what it
+/// reads, a relation is made about once a component, where rounds of the whole program, each made from the last
+/// round's columns, made a relation again each round a read of it changed: 41,000 relations' rules on the 50-file
+/// data layer's 2,700-relation program, 15 a relation, a third of its split.
+fn settle(rank: &[u32], start: impl IntoIterator<Item = u32>, mut step: impl FnMut(u32) -> bool, readers: impl Fn(u32) -> Vector<u32>) {
+    use std::cmp::Reverse;
+    let mut queued = vec![false; rank.len()];
+    let mut todo: std::collections::BinaryHeap<Reverse<(u32, u32)>> = std::collections::BinaryHeap::new();
+    let mut push = |r: u32, queued: &mut [bool], todo: &mut std::collections::BinaryHeap<Reverse<(u32, u32)>>| {
+        if !std::mem::replace(&mut queued[r as usize], true) {
+            todo.push(Reverse((rank[r as usize], r)));
+        }
+    };
+    for r in start {
+        push(r, &mut queued, &mut todo);
+    }
+    while let Some(Reverse((_, r))) = todo.pop() {
+        queued[r as usize] = false;
+        if step(r) {
+            for h in readers(r) {
+                push(h, &mut queued, &mut todo);
+            }
+        }
+    }
+}
+
 /// A split with a break of decision 0729's rules is no split: the program is refused, each break by its rule.
 fn refuse(split: FileLocal) -> Result<FileLocal, String> {
     match split.breaks.is_empty() {
@@ -505,13 +564,15 @@ struct Program<'v> {
     rels: Rels<'v>,
     /// `holds_root`'s answers, by relation, column and root.
     holds: std::cell::RefCell<std::collections::HashMap<(u32, usize, u32), bool>>,
+    /// The columns declared `doc` (decision 0729) of the relations a Rust form makes (`.form`), by relation, read once.
+    docs: std::cell::OnceCell<BTreeMap<String, BTreeSet<usize>>>,
 }
 
 impl<'v> Program<'v> {
     fn of(v: &'v Version, f: Fields<'v>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, &BTreeSet::new());
-        Program { v, f, rules, rels, holds: Default::default() }
+        Program { v, f, rules, rels, holds: Default::default(), docs: Default::default() }
     }
 
     /// `v` as the program its stage leaves (decision 0709): the relations of `staged` derived by no rule here, read as
@@ -519,7 +580,7 @@ impl<'v> Program<'v> {
     fn without(v: &'v Version, f: Fields<'v>, staged: &BTreeSet<String>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, staged);
-        Program { v, f, rules, rels, holds: Default::default() }
+        Program { v, f, rules, rels, holds: Default::default(), docs: Default::default() }
     }
 
     /// Each relation's columns that may hold a position (`POSITIONS`' values, decision 0649), to their fixed point: a
@@ -736,11 +797,19 @@ impl<'v> Program<'v> {
 
     /// Each derived relation's strongly connected component of the read graph, by a representative (Tarjan's).
     fn components(&self) -> Vec<u32> {
+        self.tarjan().0
+    }
+
+    /// Each derived relation's component (`components`), and its component's rank in the order Tarjan's walk ends them:
+    /// a component after every one its rules read, so the split's fixpoints (`settle`) evaluate a relation after those
+    /// it reads.
+    fn tarjan(&self) -> (Vec<u32>, Vec<u32>) {
         let rels = &self.rels;
         let n = rels.n;
         let succ = |r: usize| -> Vec<usize> { rels.rules[r].iter().flat_map(|&k| self.rules[k].reads().map(|a| a.rel().0 as usize)).filter(|&x| rels.is_derived(x as u32)).collect() };
         let (mut index, mut low, mut on, mut comp) = (vec![usize::MAX; n], vec![0usize; n], vec![false; n], (0..n as u32).collect::<Vec<u32>>());
         let (mut stack, mut next) = (Vec::new(), 0usize);
+        let (mut rank, mut ended) = (vec![0u32; n], 0u32);
         for root in 0..n {
             if index[root] != usize::MAX || !rels.is_derived(root as u32) {
                 continue;
@@ -778,15 +847,17 @@ impl<'v> Program<'v> {
                         while let Some(w) = stack.pop() {
                             on[w] = false;
                             comp[w] = v as u32;
+                            rank[w] = ended;
                             if w == v {
                                 break;
                             }
                         }
+                        ended += 1;
                     }
                 }
             }
         }
-        comp
+        (comp, rank)
     }
 
     fn name(&self, r: u32) -> &'v str {
@@ -948,7 +1019,17 @@ impl<'v> Program<'v> {
         // An undeclared one (a tree axis before lowering declares it) has none of its own, as the tree's.
         // A line, a match and a token are locations as a node is (decision 0724 §3), and a typed read places as its
         // node counterpart does (`match_document(m, d)` as `docof(n, d)`).
+        // A relation a Rust form makes (`.form`) is placed by its `doc` columns too: a cone's exit made by its executor
+        // (decision 0765, `rf_doc_name(d, n)`) is each document's rows, as its rules' relation was.
         let mut columns: Vector<usize> = self.f.columns(rel).unwrap_or_default().iter().enumerate().filter(|(_, (_, t))| matches!(*t, "node" | "line" | "match" | "token" | "place")).map(|(i, _)| i).collect();
+        if !rerail_rr::code_rule_dsl::logic::rr::document_rules::the_runs(rel) {
+            let docs = self.docs.get_or_init(|| super::formed_docs(self.v));
+            for &c in docs.get(rel).into_iter().flatten() {
+                if !columns.contains(&c) {
+                    columns.push(c);
+                }
+            }
+        }
         let node_read = crate::code_rule_dsl::facts::core::counterpart(rel);
         if let Some(column) = document_column(node_read).filter(|c| !columns.contains(c)) {
             columns.push(column);
@@ -1031,25 +1112,20 @@ impl<'v> Program<'v> {
         constant
     }
 
-    /// The split, computed for the derived relations in `scope` only (every one where `None`: the whole split), every
-    /// other keeping its place in `prev`. That is exact when `scope` holds every relation whose rules changed since
-    /// `prev` and every relation that reads one, transitively (`maintain`): a relation outside reads none inside, so its
-    /// place in each fixpoint is what it was, and each fixpoint inside starts from the top with that boundary fixed.
-    fn split(&self, scope: Option<&BTreeSet<u32>>, prev: Option<&FileLocal>) -> FileLocal {
+    /// The split's fixpoints (`split`, with its scope and the split before it): each relation's placing columns, its
+    /// location columns among them, and its nullable location columns.
+    fn columns(&self, forms: &Forms<'_, 'v>, in_scope: &[bool], prev: Option<&FileLocal>) -> (Vec<Vector<usize>>, Vec<Vector<usize>>, Vec<Vector<usize>>) {
         let rels = &self.rels;
         let n = rels.n;
-        let in_scope: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && scope.is_none_or(|s| s.contains(&r))).collect();
         let was = |r: usize| prev.filter(|_| !in_scope[r]);
-        let forms = Forms::new(self);
-        let constant = self.constants(&forms, &in_scope, prev.map(|p| &p.constants));
-        let placeless: Vec<bool> = (0..n).map(|r| rels.fact[r] || constant[r] || rels.placeless_input[r] || rels.chunk_value[r] || rels.test[r]).collect();
+        let rank = self.tarjan().1;
         // The placing columns, the location columns and the nullable ones, found again with the nullable ones the last
         // round found: a rule testing a nullable column's variable set places it (`Form::set`, decision 0708). Each
         // round is sound, its nullable columns proven over placing columns at least the last round's, and the placing
         // and nullable columns together only grow, so the rounds end.
         let mut hint: Vec<Vector<usize>> = vec![Vector::new(); n];
         let tests_set = (0..self.rules.len()).any(|k| !forms.get(k).set.is_empty());
-        let (locs, real, nulls) = loop {
+        loop {
             // A derived relation's placing columns: those every rule fills from a location or a file's path (decision
             // 0665). The split places by these; what it publishes as locations is those filled from a location (`real`).
             let mut locs: Vec<Vector<usize>> = (0..n)
@@ -1062,23 +1138,16 @@ impl<'v> Program<'v> {
                     kept.unwrap_or_else(|| (0..self.f.width(rel)).collect())
                 })
                 .collect();
-            let mut round: Vector<u32> = (0..n as u32).filter(|&r| in_scope[r as usize]).collect();
-            while !round.is_empty() {
-                let changed: Vec<(u32, Vector<usize>)> = round
-                    .iter()
-                    .filter_map(|&r| {
-                        let rules = &rels.rules[r as usize];
-                        let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_classes_set(rels, &locs, &hint)).collect();
-                        let kept: Vector<usize> = locs[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_built(self.v, self.rules[k], c, p))).collect();
-                        (kept != locs[r as usize]).then_some((r, kept))
-                    })
-                    .collect();
-                let next = rels.heads_reading(changed.iter().map(|(r, _)| *r), |_| true);
-                for (r, kept) in changed {
+            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize]).collect::<Vec<u32>>(), |r| {
+                let rules = &rels.rules[r as usize];
+                let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_classes_set(rels, &locs, &hint)).collect();
+                let kept: Vector<usize> = locs[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_built(self.v, self.rules[k], c, p))).collect();
+                let changed = kept != locs[r as usize];
+                if changed {
                     locs[r as usize] = kept;
                 }
-                round = next;
-            }
+                changed
+            }, |r| rels.heads_reading(std::iter::once(r), |_| true));
             // The location columns among them: those every rule fills from a location alone (a node, a document), which a
             // row's document is read off. A column filled from a path somewhere is a path key (`FileLocal::path_keys`).
             let mut real: Vec<Vector<usize>> = (0..n)
@@ -1087,30 +1156,23 @@ impl<'v> Program<'v> {
                     None => locs[r].clone(),
                 })
                 .collect();
-            let mut round: Vector<u32> = (0..n as u32).filter(|&r| in_scope[r as usize] && !real[r as usize].is_empty()).collect();
-            while !round.is_empty() {
-                let changed: Vec<(u32, Vector<usize>)> = round
+            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize] && !real[r as usize].is_empty()).collect::<Vec<u32>>(), |r| {
+                let rules = &rels.rules[r as usize];
+                let placed: Vec<Bits> = rules
                     .iter()
-                    .filter_map(|&r| {
-                        let rules = &rels.rules[r as usize];
-                        let placed: Vec<Bits> = rules
-                            .iter()
-                            .map(|&k| {
-                                let mut p = forms.get(k).placed_classes_over(rels, &real, &rels.base_real);
-                                forms.get(k).tested_set(rels, &hint, &mut p);
-                                p
-                            })
-                            .collect();
-                        let kept: Vector<usize> = real[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed(self.rules[k], c, p))).collect();
-                        (kept != real[r as usize]).then_some((r, kept))
+                    .map(|&k| {
+                        let mut p = forms.get(k).placed_classes_over(rels, &real, &rels.base_real);
+                        forms.get(k).tested_set(rels, &hint, &mut p);
+                        p
                     })
                     .collect();
-                let next = rels.heads_reading(changed.iter().map(|(r, _)| *r), |h| in_scope[h as usize]);
-                for (r, kept) in changed {
+                let kept: Vector<usize> = real[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed(self.rules[k], c, p))).collect();
+                let changed = kept != real[r as usize];
+                if changed {
                     real[r as usize] = kept;
                 }
-                round = next;
-            }
+                changed
+            }, |r| rels.heads_reading(std::iter::once(r), |h| in_scope[h as usize]));
             // Nullable location columns (decision 0649): those every rule fills from a location (a location column, or a
             // nullable one read) or with `unset`, past the location columns.
             let mut nulls: Vec<Vector<usize>> = (0..n)
@@ -1124,28 +1186,36 @@ impl<'v> Program<'v> {
                     }
                 })
                 .collect();
-            let mut round: Vector<u32> = (0..n as u32).filter(|&r| in_scope[r as usize] && !nulls[r as usize].is_empty()).collect();
-            while !round.is_empty() {
-                let changed: Vec<(u32, Vector<usize>)> = round
-                    .iter()
-                    .filter_map(|&r| {
-                        let rules = &rels.rules[r as usize];
-                        let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_or_null(rels, &locs, &nulls)).collect();
-                        let kept: Vector<usize> = nulls[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_or_unset(self.rules[k], c, p))).collect();
-                        (kept != nulls[r as usize]).then_some((r, kept))
-                    })
-                    .collect();
-                let next = rels.heads_reading(changed.iter().map(|(r, _)| *r), |_| true);
-                for (r, kept) in changed {
+            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize] && !nulls[r as usize].is_empty()).collect::<Vec<u32>>(), |r| {
+                let rules = &rels.rules[r as usize];
+                let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_or_null(rels, &locs, &nulls)).collect();
+                let kept: Vector<usize> = nulls[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_or_unset(self.rules[k], c, p))).collect();
+                let changed = kept != nulls[r as usize];
+                if changed {
                     nulls[r as usize] = kept;
                 }
-                round = next;
-            }
+                changed
+            }, |r| rels.heads_reading(std::iter::once(r), |_| true));
             if nulls == hint || !tests_set {
-                break (locs, real, nulls);
+                return (locs, real, nulls);
             }
             hint = nulls;
-        };
+        }
+    }
+
+    /// The split, computed for the derived relations in `scope` only (every one where `None`: the whole split), every
+    /// other keeping its place in `prev`. That is exact when `scope` holds every relation whose rules changed since
+    /// `prev` and every relation that reads one, transitively (`maintain`): a relation outside reads none inside, so its
+    /// place in each fixpoint is what it was, and each fixpoint inside starts from the top with that boundary fixed.
+    fn split(&self, scope: Option<&BTreeSet<u32>>, prev: Option<&FileLocal>) -> FileLocal {
+        let rels = &self.rels;
+        let n = rels.n;
+        let in_scope: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && scope.is_none_or(|s| s.contains(&r))).collect();
+        let was = |r: usize| prev.filter(|_| !in_scope[r]);
+        let forms = Forms::new(self);
+        let constant = self.constants(&forms, &in_scope, prev.map(|p| &p.constants));
+        let placeless: Vec<bool> = (0..n).map(|r| rels.fact[r] || constant[r] || rels.placeless_input[r] || rels.chunk_value[r] || rels.test[r]).collect();
+        let (locs, real, nulls) = self.columns(&forms, &in_scope, prev);
         let derived = || (0..n as u32).filter(|&r| rels.is_derived(r));
         // The split places by the placing columns; it publishes those filled from a location (decision 0665).
         let locations: BTreeMap<String, Vector<usize>> = derived().map(|r| (self.name(r).to_owned(), real[r as usize].clone())).collect();
@@ -1380,17 +1450,36 @@ impl<'v> Program<'v> {
                 _ => {}
             }
         }
+        // A relation's cause names the read the walk below reached it by first, and the next cause follows from that
+        // one's, to a cause of its own (`node_crossings`), so the walk's order is the causes'. A carried split walks
+        // from the same start as a whole one: a relation out of the scope that was cross-file by what it read starts
+        // per file, its cause dropped, and the walk, over the scope and these, finds it again by the read a whole split
+        // finds (one it does not find has changed its place, which the next wave of `maintain` takes in). Started from
+        // it cross-file, the walk reached its readers in the scope through it, where a whole split reached them through
+        // another read (`violation`'s "reads cross-file p3_rr_place_BEI", where a whole split gave
+        // `p12_rr_place_EAGER_ALLOWLIST`, after `existence_reads`' rewrite of a few rules).
+        let mut walk: Vec<bool> = in_scope.clone();
+        if prev.is_some() {
+            for r in derived() {
+                let rel = self.name(r);
+                if !in_scope[r as usize] && !local_now[r as usize] && causes.get(rel).is_some_and(|c| walked(c)) {
+                    local_now[r as usize] = true;
+                    walk[r as usize] = true;
+                    causes.remove(rel);
+                }
+            }
+        }
         let mut round: Vector<u32> = derived().filter(|&r| !local_now[r as usize] || staged(r)).collect();
         while !round.is_empty() {
             let mut next: Vector<u32> = Vector::new();
             for &x in &round {
                 for &k in rels.reading(x) {
                     let h = rels.head[k];
-                    if in_scope[h as usize] && local_now[h as usize] && !placeless[x as usize] {
+                    if walk[h as usize] && local_now[h as usize] && !placeless[x as usize] {
                         local_now[h as usize] = false;
                         causes.entry(self.name(h).to_owned()).or_insert_with(|| match local_now[x as usize] {
-                            true => format!("reads {}, declared `staged` and made by no stage: every file's rows", self.name(x)),
-                            false => format!("reads cross-file {}", self.name(x)),
+                            true => format!("reads {}{STAGED_READ}", self.name(x)),
+                            false => format!("{CROSS_READ}{}", self.name(x)),
                         });
                         next.push(h);
                     }
@@ -1721,7 +1810,7 @@ impl<'v> Rels<'v> {
         for r in v.rules().filter(|r| dead(v, *r) && !staged.contains(v.rel_name(r.head().rel()))) {
             derived[r.head().rel().0 as usize] = true;
         }
-        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default() };
+        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default(), docs: Default::default() };
         let name = |r: usize| v.rel_name(RelId(r as u32));
         // A part's relation another part derives is derived (`fields::GIVEN`), by no rule here.
         for (r, d) in derived.iter_mut().enumerate() {

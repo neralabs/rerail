@@ -643,7 +643,7 @@ fn kept_writes(r: &mut String) {
     let all = rerail_prof::kept_writes::all();
     let ns = 1e9 / rerail_prof::kept_writes::ticks_per_second();
     #[derive(Default)]
-    struct By { puts: u64, arity: u32, rows_in: u64, rows: u64, bytes: u64, ticks: [u64; 6], counts: [u64; 2] }
+    struct By { puts: u64, arity: u32, rows_in: u64, rows: u64, bytes: u64, ticks: [u64; 6], counts: [u64; 2], pool: [u64; 2] }
     let mut by: BTreeMap<&str, By> = BTreeMap::new();
     for w in &all {
         let b = by.entry(w.rel.as_str()).or_default();
@@ -654,18 +654,25 @@ fn kept_writes(r: &mut String) {
         b.bytes += w.bytes;
         for (t, x) in b.ticks.iter_mut().zip(w.ticks) { *t += x; }
         for (c, x) in b.counts.iter_mut().zip(w.counts) { *c += x; }
+        for (c, x) in b.pool.iter_mut().zip(w.pool) { *c += x; }
     }
     let total = by.values().fold(By::default(), |mut t, b| {
         t.puts += b.puts; t.rows_in += b.rows_in; t.rows += b.rows; t.bytes += b.bytes;
         for (x, y) in t.ticks.iter_mut().zip(b.ticks) { *x += y; }
         for (x, y) in t.counts.iter_mut().zip(b.counts) { *x += y; }
+        for (x, y) in t.pool.iter_mut().zip(b.pool) { *x += y; }
         t
     });
     let clock = total.counts[1] > 0;
     let _ = writeln!(r, "\n== Kept facts written: {} puts, {} rows ({} given), {:.1} MB, {:.1} ms of puts ({:.0} ns a row){}",
         total.puts, total.rows, total.rows_in, total.bytes as f64 / 1e6, total.ticks[5] as f64 * ns / 1e6,
         total.ticks[5] as f64 * ns / total.rows_in.max(1) as f64,
-        if clock { format!(", {:.0} cycles and {:.0} instructions a row", total.counts[1] as f64 / total.rows_in.max(1) as f64, total.counts[0] as f64 / total.rows_in.max(1) as f64) } else { String::new() });
+        if clock {
+            let a = |x: u64| x as f64 / total.rows_in.max(1) as f64;
+            format!(", {:.0} cycles and {:.0} instructions a row ({:.0} and {:.0} of them on other threads)", a(total.counts[1]), a(total.counts[0]), a(total.pool[1]), a(total.pool[0]))
+        } else {
+            String::new()
+        });
     if all.is_empty() {
         r.push_str("(none)\n");
         return;
@@ -676,7 +683,7 @@ fn kept_writes(r: &mut String) {
             per(total.ticks[0]), per(total.ticks[1]), per(total.ticks[2]), per(total.ticks[3]), per(total.ticks[4]),
             per(total.ticks[5].saturating_sub(total.ticks[..5].iter().sum())), per(total.ticks[5]));
         // Puts by their rows: what a put costs whatever its rows, and what a row costs.
-        let mut b = [(0u64, 0u64, 0u64, [0u64; 2]); 6];
+        let mut b = [(0u64, 0u64, 0u64, [0u64; 2], 0u64); 6];
         for w in &all {
             let k = match w.rows_in { 0..=15 => 0, 16..=255 => 1, 256..=4095 => 2, 4096..=65535 => 3, 65536..=1048575 => 4, _ => 5 };
             b[k].0 += 1;
@@ -684,17 +691,18 @@ fn kept_writes(r: &mut String) {
             b[k].2 += w.ticks[5];
             b[k].3[0] += w.counts[0];
             b[k].3[1] += w.counts[1];
+            b[k].4 += w.pool[1];
         }
         for (k, name) in ["<16", "16-255", "256-4K", "4K-64K", "64K-1M", ">=1M"].iter().enumerate() {
-            let (n, rows, t, c) = b[k];
+            let (n, rows, t, c, pool) = b[k];
             if n > 0 {
                 let _ = writeln!(r, "  puts of {name:>7} rows: {n:>6} puts, {rows:>9} rows, {:>7.1} ms, {:>8.0} ns a put, {:>6.1} ns a row{}", t as f64 * ns / 1e6, t as f64 * ns / n as f64, t as f64 * ns / rows.max(1) as f64,
-                    if c[1] > 0 { format!(", {:.0} cycles a row, {:.0} a put", c[1] as f64 / rows.max(1) as f64, c[1] as f64 / n as f64) } else { String::new() });
+                    if c[1] > 0 { format!(", {:.0} cycles a row ({:.0} on other threads), {:.0} a put", c[1] as f64 / rows.max(1) as f64, pool as f64 / rows.max(1) as f64, c[1] as f64 / n as f64) } else { String::new() });
             }
         }
     }
     let _ = writeln!(r, "  ns a row given: decode = decoded whole (a tape view's rows), range = the order checked and ranges read, distinct = sorted and made distinct, plan = the packing planned, place = placed in the file, whole = the put{}",
-        if clock { "; cyc/ins = cycles and instructions a row (RERAIL_KEPT_CLOCK=thread)" } else { " (RERAIL_KEPT_CLOCK=thread adds cycles and instructions a row)" });
+        if clock { "; cyc/ins = cycles and instructions a row, the put's thread's and its jobs' on other threads (RERAIL_KEPT_CLOCK=thread)" } else { " (RERAIL_KEPT_CLOCK=thread adds cycles and instructions a row)" });
     let _ = writeln!(r, "  {:>8} {:>5} {:>10} {:>10} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>8}{}  relation",
         "MB", "puts", "rows in", "rows", "B/row", "B/val", "decode", "range", "dist", "plan", "place", "whole", "ms", if clock { format!(" {:>6} {:>6}", "cyc", "ins") } else { String::new() });
     let mut rows: Vec<(&str, &By)> = by.iter().map(|(k, v)| (*k, v)).collect();
