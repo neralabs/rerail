@@ -871,6 +871,8 @@ pub mod catalogue {
     }
 }
 
+/// The run's held relations as plain records, and its planning facts over them (S4d6a).
+pub mod held;
 mod order;
 pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, writer_at};
 

@@ -116,6 +116,8 @@ mod blocks_compare_tests;
 mod verdict_tests;
 #[cfg(test)]
 mod block_index_tests;
+#[cfg(test)]
+mod run_facts_tests;
 use spec::{ArchivedArg as Arg, ArchivedJoinItem as JoinItem, ArchivedJoinSpec, ArchivedLine as Line, ArchivedSource as Source, ArchivedStart as Start, ArchivedTok as Tok, ComponentSpec, Join, JoinSpec, Reprobe, Spec};
 pub mod closure;
 mod forms;
@@ -763,12 +765,14 @@ pub struct OnConn {
     syms: parking_lot::Mutex<Option<Arc<Symbols>>>,
     /// Its open components, by name.
     components: parking_lot::Mutex<HashMap<String, Arc<Mutex<Component>>>>,
-    /// The relations of components run with `nowrite`, by table, until they are materialized.
-    derived: parking_lot::RwLock<HashMap<String, Arc<InRel>>>,
+    /// The relations of components run with `nowrite`, by table, until they are materialized. Each change files the
+    /// run's records of them (`Filed`).
+    derived: Filed<String>,
     /// The relations `adopt`ed into its next run.
     adopted: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Input relations loaded for joins, by spec, for the run that loaded them (`INPUTS` before: see `forget_inputs`).
-    inputs: parking_lot::Mutex<HashMap<spec::InputKey, Arc<InRel>>>,
+    /// Each change files the run's records of them (`Filed`).
+    inputs: Filed<spec::InputKey>,
     /// Relations whose rows change between its native runs (`keep_inputs`).
     changing: parking_lot::Mutex<Option<std::collections::BTreeSet<String>>>,
     /// The given versions of a run's changed reads (`give_versions`), by table: `Old`, `Minus`, `Plus`, `New`.
@@ -783,9 +787,93 @@ pub struct OnConn {
     histograms: parking_lot::Mutex<HashMap<(u64, Vec<(usize, i64)>, Vector<usize>, usize), (std::sync::Weak<InRel>, Histogram)>>,
 }
 
+/// A map of the run's held relations whose changes file the run's records of them (`plan_at::held::Held`, the Class
+/// Executor plan S4d6a): a write that changes it (`DerefMut`) files them again as it ends, each relation it changed
+/// (`Held::sync_derived`, `sync_inputs`). What a plan reads of them is then read with no code of setfix's
+/// (`plan_at::held::RunFacts`).
+struct Filed<K> {
+    map: parking_lot::RwLock<HashMap<K, Arc<InRel>>>,
+    /// The connection's records, set where its `OnConn` is first asked for (`on`).
+    held: std::sync::OnceLock<Arc<rerail_exec::plan_at::held::Held>>,
+}
+
+impl<K> Default for Filed<K> {
+    fn default() -> Self {
+        Filed { map: parking_lot::RwLock::new(HashMap::default()), held: std::sync::OnceLock::new() }
+    }
+}
+
+/// A held relation's record (`plan_at::held::HeldRel`): its rows shared, its other facts as it holds them.
+fn held_record(rel: &InRel) -> rerail_exec::plan_at::held::HeldRel {
+    use rerail_exec::plan_at::{ColumnSketch, KeptOrder, held};
+    held::HeldRel {
+        name: rel.name.get().cloned(),
+        k: rel.k,
+        base: rel.base,
+        rows: rel.rows.clone(),
+        n: rel.n,
+        len: rel.len(),
+        ndead: rel.ndead,
+        lying: rel.runs(),
+        kept: rel.chains.iter().map(|ix| KeptOrder { cols: ix.key_cols().to_vec(), hashed: ix.hash_key().len(), runs: ix.runs_held(), rows: ix.rows() }).collect(),
+        sketches: rel.sketches.iter().map(|k| ColumnSketch { ndv: k.ndv(), sq: k.sq() }).collect(),
+        view: rel.view.as_ref().map(|v| held::HeldView { src: Arc::clone(&v.src), cols: v.cols.iter().copied().collect(), eqs: v.eqs.clone(), ids: v.ids.is_some(), keyed: rel.keyed.as_ref().map(|k| k.col) }),
+    }
+}
+
+/// A write of a `Filed` map: the records filed as it ends, where it changed the map.
+struct FiledWrite<'a, K: Eq + std::hash::Hash + Clone> {
+    map: parking_lot::RwLockWriteGuard<'a, HashMap<K, Arc<InRel>>>,
+    held: Option<&'a Arc<rerail_exec::plan_at::held::Held>>,
+    changed: bool,
+    file: fn(&rerail_exec::plan_at::held::Held, &HashMap<K, Arc<InRel>>),
+}
+
+impl<K: Eq + std::hash::Hash + Clone> std::ops::Deref for FiledWrite<'_, K> {
+    type Target = HashMap<K, Arc<InRel>>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl<K: Eq + std::hash::Hash + Clone> std::ops::DerefMut for FiledWrite<'_, K> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.changed = true;
+        &mut self.map
+    }
+}
+
+impl<K: Eq + std::hash::Hash + Clone> Drop for FiledWrite<'_, K> {
+    fn drop(&mut self) {
+        if self.changed && let Some(held) = self.held {
+            (self.file)(held, &self.map);
+        }
+    }
+}
+
+impl Filed<String> {
+    fn read(&self) -> parking_lot::RwLockReadGuard<'_, HashMap<String, Arc<InRel>>> {
+        self.map.read()
+    }
+    fn write(&self) -> FiledWrite<'_, String> {
+        FiledWrite { map: self.map.write(), held: self.held.get(), changed: false, file: |h, m| h.sync_derived(m, held_record) }
+    }
+}
+
+impl Filed<spec::InputKey> {
+    fn lock(&self) -> FiledWrite<'_, spec::InputKey> {
+        FiledWrite { map: self.map.write(), held: self.held.get(), changed: false, file: |h, m| h.sync_inputs(m, held_record) }
+    }
+}
+
 /// What the evaluator keeps for `conn` (`OnConn`).
 fn on(conn: impl Scoped) -> Arc<OnConn> {
     let on = conn.db().data().get::<OnConn>();
+    if on.derived.held.get().is_none() {
+        let held = rerail_exec::plan_at::held::Held::of(conn.db().data());
+        let _ = on.derived.held.set(Arc::clone(&held));
+        let _ = on.inputs.held.set(held);
+    }
     if rerail_prof::heap::on() && !on.noted.swap(true, std::sync::atomic::Ordering::Relaxed) {
         let held = crate::code_rule_dsl::logic::profile::machine::<Held>();
         let mut h = held.0.lock();
@@ -8843,6 +8931,10 @@ pub fn unindex(conn: &Connection, tables: &[String]) {
             // Its orders lie in its block's directory (decision 0478 step 5b), given back with the relation's other chunks
             // when it is released (`Relation::release`).
         }
+        // Changed in place: its record filed again (no other relation by its table, `Filed`).
+        if let (Some(rel), Some(held)) = (derived.get(t), on.derived.held.get()) {
+            held.refile(t, rel, held_record);
+        }
     }
 }
 
@@ -13486,6 +13578,9 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
         Err(Refused::Input(m)) => return Err(over.failed.take().unwrap_or_else(|| err(m))),
     };
     let a = rerail_exec::plan_at::analysed(&compiled.steps, &compiled.out, &compiled.multi, &srcs, &over);
+    if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_RUN_FACTS_CHECK").is_some()) {
+        check_run_facts(conn, &over, &srcs, &a.steps);
+    }
     let mut steps = a.steps.clone();
     let mut ins: Vec<Option<(Arc<InRel>, Arc<Csr>)>> = vec![None; srcs.len()];
     for (i, st) in steps.iter_mut().enumerate() {
@@ -13513,6 +13608,118 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     }
     j.over_run = Some(Arc::new(OverRun { analysed: a, srcs, rels, items }));
     Ok(j)
+}
+
+/// `RERAIL_RUN_FACTS_CHECK` (the Class Executor plan S4d6a's check): each input of a join compiled over the run, its
+/// facts through the run's records against its held relation's (`run_facts_differ`), with each key a step reads it
+/// by. Each input counted (`run facts: inputs checked`); one the run files no record of, by why (`run facts: not
+/// filed: …`); each fact that differs (`run facts differ: …`), said once a fact and input (`run-facts-check`).
+fn check_run_facts(conn: crate::code_rule_dsl::facts::vtab::Db<'_>, over: &OverInputs<'_>, srcs: &[Option<spec::Source>], steps: &[rerail_exec::rule::Step]) {
+    use rerail_exec::rule::{Src as P, Step as S};
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    use rerail_exec::plan_at::PlanAt as _;
+    let inputs: Vec<(spec::Source, Vec<Vec<usize>>)> = srcs.iter().enumerate().filter_map(|(n, s)| {
+        let s = s.as_ref().filter(|s| over.input(s).is_some())?;
+        let keys = steps.iter().filter_map(|st| match st {
+            S::Atom { src: P::In(x), keys, .. } | S::Scalar { src: P::In(x), keys, .. } | S::StrJoin { src: P::In(x), keys, .. } if *x == n && !keys.is_empty() => Some(keys.iter().map(|&(c, _)| c).collect()),
+            _ => None,
+        }).collect();
+        Some((s.clone(), keys))
+    }).collect();
+    crate::code_rule_dsl::prof::count("run facts: inputs checked", inputs.len());
+    for (fact, s, detail) in run_facts_differ(rerail_exec::plan_at::held::Held::of(conn.data()), over, &inputs) {
+        if let Some(kind) = fact.strip_prefix("not filed: ") {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("run facts: not filed: {kind}"), 1);
+            if kind == "a version" {
+                continue;
+            }
+            // A native relation the run no longer holds as the join held it (dropped, or made again, since): the
+            // records are the run's as it is now, the join's relation the one it took.
+            if let spec::Source::Native(t) = &s {
+                let now = on(conn).derived.read().get(t.as_str()).cloned();
+                let held = over.shared(&s);
+                if !now.as_ref().zip(held.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b)) {
+                    crate::code_rule_dsl::prof::count("run facts: a native relation the run let go since its join held it", 1);
+                    continue;
+                }
+            }
+        }
+        crate::code_rule_dsl::prof::count_named_args(format_args!("run facts differ: {fact}"), 1);
+        if SAID.lock().unwrap().get_or_insert_default().insert(format!("{fact} {s:?}")) {
+            eprintln!("run-facts-check {fact} {s:?} {detail}");
+        }
+    }
+}
+
+/// Each fact of `inputs` (each with the keys it is read by) that the run's records (`plan_at::held::RunFacts`, no
+/// code of setfix's) state otherwise than its held relation (`over`): its parts, view, lying, dead rows, name and
+/// width, sketches, kept orders, and by each key its read's facts and whether the key names one row. An input the run
+/// files no record of is `not filed: <why>`.
+fn run_facts_differ(held: Arc<rerail_exec::plan_at::held::Held>, over: &OverInputs<'_>, inputs: &[(spec::Source, Vec<Vec<usize>>)]) -> Vec<(String, spec::Source, String)> {
+    use rerail_exec::plan_at::{PlanAt, held};
+    // The facts a relation's check reads are its own: the run's symbols, device and switches are none of them.
+    struct NoCtx(rerail_exec::plan_at::Switches);
+    impl held::RunCtx for NoCtx {
+        fn atom(&mut self, _: &str) -> i64 { 0 }
+        fn text(&self, _: i64) -> String { String::new() }
+        fn is_text(&self, _: i64, _: &str) -> bool { false }
+        fn device_fn(&self, _: &str) -> Option<rerail_exec::rule::DeviceFn> { None }
+        fn device_text(&self, _: &str) -> bool { false }
+        fn switches(&self) -> rerail_exec::plan_at::Switches { self.0 }
+    }
+    let mut out = Vec::new();
+    let mut differ = |fact: &str, s: &spec::Source, detail: String| out.push((fact.to_owned(), s.clone(), detail));
+    let mut ctx = NoCtx(over.switches());
+    let mut run = held::RunFacts::new(held, &mut ctx);
+    let ptr = |a: &Arc<dyn crate::code_rule_dsl::facts::vtab::Source>| Arc::as_ptr(a) as *const () as usize;
+    for (s, keys) in inputs {
+        if let Err(why) = run.bind(s) {
+            let kind = match s { spec::Source::Version(..) => "a version", spec::Source::Input(_) => "an input", _ => "a native relation" };
+            differ(&format!("not filed: {kind}"), s, why);
+            continue;
+        }
+        let parts = |p: Option<Vec<rerail_exec::plan_at::Part<'_>>>| p.map(|ps| ps.iter().map(|p| (std::ptr::from_ref(p.rel) as usize, p.skip, p.len)).collect::<Vec<_>>());
+        let (ours, theirs) = (parts(run.relation(s)), parts(over.relation(s)));
+        if ours != theirs {
+            differ("relation", s, format!("{ours:?} / {theirs:?}"));
+        }
+        let view = |v: Option<rerail_exec::plan_at::ViewAt>| v.map(|v| (ptr(&v.src), v.cols, v.eqs, v.ids, v.dead, v.keyed));
+        let (ours, theirs) = (view(run.view(s)), view(over.view(s)));
+        if ours != theirs {
+            differ("view", s, format!("{ours:?} / {theirs:?}"));
+        }
+        let (ours, theirs) = (run.lying(s), over.lying(s));
+        if ours != theirs {
+            differ("lying", s, format!("{ours:?} / {theirs:?}"));
+        }
+        if run.dead(s) != over.dead(s) {
+            differ("dead", s, String::new());
+        }
+        let (ours, theirs) = (run.input(s), over.input(s));
+        if ours != theirs {
+            differ("input", s, format!("{ours:?} / {theirs:?}"));
+        }
+        for c in 0..theirs.map_or(0, |i| i.k) {
+            let (ours, theirs) = (run.sketch(s, c), over.sketch(s, c));
+            if ours != theirs {
+                differ("sketch", s, format!("col {c} {ours:?} / {theirs:?}"));
+            }
+        }
+        let (ours, theirs) = (run.kept(s), over.kept(s));
+        if ours != theirs {
+            differ("kept", s, format!("{ours:?} / {theirs:?}"));
+        }
+        for cols in keys {
+            let (ours, theirs) = (run.read_facts(s, cols), over.read_facts(s, cols));
+            if ours != theirs {
+                differ("read_facts", s, format!("cols {cols:?} {ours:?} / {theirs:?}"));
+            }
+            if run.one_row(s, cols) != over.one_row(s, cols) {
+                differ("one_row", s, format!("cols {cols:?}"));
+            }
+        }
+    }
+    out
 }
 
 /// A join's plan from its steps compiled and analysed over the run (`join_rule_whole`), its inputs bound (`ins`).
