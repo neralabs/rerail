@@ -17,11 +17,13 @@ pub mod orders;
 pub mod plan_at;
 /// A rule's steps as plain data and the chain of parts a join class runs them as (S4b).
 pub mod rule;
+/// Cone-local and head working relations (`LocalRel`, `LocalRels`), zero-copy over `facts_base::Rows`.
+pub mod local;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use rerail_blocks::order::Laid;
-use rerail_blocks::relation::{RelW, Relation};
 use rerail_blocks::vector::Vector;
 use rerail_join_forms::Emit;
 use rerail_logic_core::code_rule_dsl::logic::access;
@@ -333,16 +335,17 @@ impl Counts {
     }
 }
 
-/// The run, as a class's executor sees it (implemented by the planner's `Run`, plan step S5).
+/// The run, as a class or cone executor sees it (implemented by the planner's `Run`, zero setfix code).
 pub trait RunAt {
-    /// A relation the component reads (`Source::Input`, `Native`, `Version`): its block as it lies, its built forms in
-    /// it.
-    fn relation(&self, s: Source) -> Option<&Relation>;
-    /// Head relation `i`'s writer, the relation made in its planned first order; its producer's orders (`writes`)
-    /// written through `rerail_blocks::relation::RelationW` while its rows are in hand.
-    fn head(&mut self, i: usize) -> &RelW<'_>;
-    /// Head `i` becomes the run's relation of its name.
-    fn done(&mut self, i: usize) -> anyhow::Result<()>;
+    /// Resolves and returns an input relation record (`Source::Input`, `Native`, `Version`) as it lies in the run
+    /// (multi-part `Rows`, `HeldView`, dead bits, lying runs, kept orders, sketches).
+    fn held(&mut self, s: &Source) -> Result<Arc<plan_at::held::HeldRel>, String>;
+    /// Interns a symbol text in the run's atom arena.
+    fn atom(&mut self, x: &str) -> i64;
+    /// Reads the text of atom `c`.
+    fn text(&self, c: i64) -> String;
+    /// Publishes a finished `HeadRole::Exit` relation into the run under its name, zero-copy.
+    fn publish_exit(&mut self, head: usize, rel: plan_at::held::HeldRel) -> anyhow::Result<()>;
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> &Counts;

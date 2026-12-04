@@ -1,0 +1,581 @@
+//! Cone-local and head working relations (`LocalRel`, `LocalRels`): flat columnar storage directly on
+//! `facts_base::Rows` (blocks) with hash deduplication, consumer-demanded key-led / hash-led orders, and
+//! round-by-round `lo..hi` delta tracking for semi-naive recursion (no delta tables, no sketches, no store entries).
+//!
+//! - `HeadRole::Streamed` heads never allocate a `LocalRel` (they stream chunk-to-chunk directly into their consumer).
+//! - `HeadRole::Local` heads live here for the duration of a cone (diamonds, internal recursion) and are dropped when
+//!   the cone finishes.
+//! - `HeadRole::Exit` heads freeze zero-copy via `into_held` and are handed to `RunAt::publish_exit`.
+
+use std::cmp::Ordering;
+
+use rerail_blocks::order::{Laid, Order};
+use rerail_blocks::vector::Vector;
+use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Rows};
+
+use crate::plan_at::held::HeldRel;
+use crate::{HeadInfo, HeadRole};
+
+/// Open-addressed deduplication table for a `LocalRel`, matching `join_site::head::Seen`'s 64-bit hash
+/// (`rerail_blocks::SEED` + `mix`).
+#[derive(Default)]
+struct Dedup {
+    table: Vec<u64>,
+    n: usize,
+}
+
+impl Dedup {
+    #[inline]
+    fn hash_row(row: &[i64]) -> u64 {
+        row.iter().copied().fold(rerail_blocks::SEED, rerail_blocks::mix)
+    }
+
+    #[inline]
+    fn place(tag: u64) -> usize {
+        (tag.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize
+    }
+
+    fn grow(&mut self) {
+        let cap = (self.table.len() * 2).max(256);
+        let old = std::mem::replace(&mut self.table, vec![0u64; cap]);
+        let mask = cap - 1;
+        for e in old {
+            if e != 0 {
+                let mut i = Self::place(e >> 32) & mask;
+                while self.table[i] != 0 {
+                    i = (i + 1) & mask;
+                }
+                self.table[i] = e;
+            }
+        }
+    }
+
+    /// Returns `Some(existing_id)` if an equal row is already present, else inserts `id` and returns `None`.
+    #[inline]
+    fn find_or_insert(&mut self, h: u64, id: u32, mut eq: impl FnMut(u32) -> bool) -> Option<u32> {
+        if (self.n + 1) * 2 > self.table.len() {
+            self.grow();
+        }
+        let mask = self.table.len() - 1;
+        let tag = h >> 32;
+        let mut i = Self::place(tag) & mask;
+        loop {
+            let e = self.table[i];
+            if e == 0 {
+                self.table[i] = (tag << 32) | u64::from(id + 1);
+                self.n += 1;
+                return None;
+            }
+            if (e >> 32) == tag {
+                let q = (e as u32) - 1;
+                if eq(q) {
+                    return Some(q);
+                }
+            }
+            i = (i + 1) & mask;
+        }
+    }
+}
+
+/// 32-bit key hash matching the standing 32-bit hash convention (`rerail_blocks::SEED` + `mix`, folded to `u32`).
+#[inline]
+pub fn key_hash32(vals: &[i64]) -> u32 {
+    let h = vals.iter().copied().fold(rerail_blocks::SEED, rerail_blocks::mix);
+    (h ^ (h >> 32)) as u32
+}
+
+/// A consumer-demanded or first order maintained over a `LocalRel`'s rows.
+///
+/// Flat `Vec<u32>` of row ids (plus optional 32-bit key hashes when `hashed > 0`), suitable for both direct Rust
+/// probes and C-ABI flat pointer access from JIT-compiled step/cone kernels.
+#[derive(Clone, Debug)]
+pub struct LocalOrder {
+    /// Columns in order (for hash-led orders, the first `hashed` columns are hashed).
+    pub cols: Vec<usize>,
+    /// Number of leading key columns hashed (`0` = pure key-led sorted order).
+    pub hashed: usize,
+    /// Row ids sorted by `(hash32(cols[..hashed]), cols...)`.
+    pub ids: Vec<u32>,
+    /// Parallel 32-bit hashes when `hashed > 0` (same length as `ids`).
+    pub hashes: Vec<u32>,
+    /// Number of rows from `LocalRel` currently indexed in `ids`.
+    pub upto: u32,
+}
+
+impl LocalOrder {
+    pub fn key_led(cols: Vec<usize>) -> Self {
+        LocalOrder { cols, hashed: 0, ids: Vec::new(), hashes: Vec::new(), upto: 0 }
+    }
+
+    pub fn hash_led(cols: Vec<usize>, hashed: usize) -> Self {
+        LocalOrder { cols, hashed, ids: Vec::new(), hashes: Vec::new(), upto: 0 }
+    }
+
+    /// Whether this order answers a probe on `keys` (leading columns match `keys` as a set, and every hashed column is
+    /// in `keys`).
+    pub fn answers(&self, keys: &[usize]) -> bool {
+        if keys.is_empty() || keys.len() > self.cols.len() {
+            return false;
+        }
+        self.cols[..self.hashed].iter().all(|c| keys.contains(c))
+            && keys.iter().all(|c| self.cols[..keys.len()].contains(c))
+    }
+
+    /// Updates this order to cover rows `0..n` of `rows` (width `k`).
+    pub fn sync(&mut self, rows: &Rows, k: usize, n: u32) {
+        if self.upto >= n || k == 0 {
+            return;
+        }
+        let prev = self.upto;
+        self.ids.extend(prev..n);
+        let cols = &self.cols;
+        let hashed = self.hashed;
+        if hashed > 0 {
+            let mut pairs: Vec<(u32, u32)> = self.ids.iter().map(|&id| {
+                let mut h = rerail_blocks::SEED;
+                for &c in &cols[..hashed] {
+                    h = rerail_blocks::mix(h, rows.get(id, c));
+                }
+                let h32 = (h ^ (h >> 32)) as u32;
+                (h32, id)
+            }).collect();
+            pairs.sort_unstable_by(|&(ha, a), &(hb, b)| {
+                ha.cmp(&hb).then_with(|| {
+                    for &c in cols {
+                        let ord = rows.get(a, c).cmp(&rows.get(b, c));
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    a.cmp(&b)
+                })
+            });
+            self.ids.clear();
+            self.hashes.clear();
+            self.ids.reserve(pairs.len());
+            self.hashes.reserve(pairs.len());
+            for (h32, id) in pairs {
+                self.hashes.push(h32);
+                self.ids.push(id);
+            }
+        } else {
+            self.ids.sort_unstable_by(|&a, &b| {
+                for &c in cols {
+                    let ord = rows.get(a, c).cmp(&rows.get(b, c));
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                a.cmp(&b)
+            });
+        }
+        self.upto = n;
+    }
+
+    /// Probes for all row ids matching `key` on `cols[..key.len()]` (for hash-led orders, `key.len() >= hashed`),
+    /// optionally restricted to `id_range` (e.g. `delta` `lo..hi` for semi-naive rounds).
+    pub fn probe(&self, rows: &Rows, key: &[i64], id_range: Option<(u32, u32)>, out: &mut Vec<u32>) {
+        if self.ids.is_empty() || key.len() > self.cols.len() {
+            return;
+        }
+        let m = key.len();
+        let (lo, hi) = if self.hashed > 0 {
+            debug_assert!(m >= self.hashed, "hash-led probe requires all hashed key columns");
+            let h32 = key_hash32(&key[..self.hashed]);
+            let lo = self.hashes.partition_point(|&h| h < h32);
+            let hi = lo + self.hashes[lo..].partition_point(|&h| h == h32);
+            // Narrow within the equal-hash bucket by exact key columns.
+            let sub = &self.ids[lo..hi];
+            let a = sub.partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Less);
+            let b = a + sub[a..].partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Equal);
+            (lo + a, lo + b)
+        } else {
+            let a = self.ids.partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Less);
+            let b = a + self.ids[a..].partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Equal);
+            (a, b)
+        };
+        match id_range {
+            None => out.extend_from_slice(&self.ids[lo..hi]),
+            Some((rlo, rhi)) => {
+                for &id in &self.ids[lo..hi] {
+                    if id >= rlo && id < rhi {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Key-led ranged probe: matches `key` on `cols[..key.len()]` and filters `cols[key.len()]` within
+    /// `lo_bound` (`Some((val, inclusive))`) and `hi_bound` (`Some((val, inclusive))`).
+    pub fn probe_ranged(
+        &self,
+        rows: &Rows,
+        key: &[i64],
+        lo_bound: Option<(i64, bool)>,
+        hi_bound: Option<(i64, bool)>,
+        id_range: Option<(u32, u32)>,
+        out: &mut Vec<u32>,
+    ) {
+        if self.ids.is_empty() || self.hashed > 0 || key.len() >= self.cols.len() {
+            return;
+        }
+        let m = key.len();
+        let rcol = self.cols[m];
+        let a = self.ids.partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Less);
+        let b = a + self.ids[a..].partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Equal);
+        let slice = &self.ids[a..b];
+        let start = match lo_bound {
+            None => 0,
+            Some((v, true)) => slice.partition_point(|&id| rows.get(id, rcol) < v),
+            Some((v, false)) => slice.partition_point(|&id| rows.get(id, rcol) <= v),
+        };
+        let end = match hi_bound {
+            None => slice.len(),
+            Some((v, true)) => start + slice[start..].partition_point(|&id| rows.get(id, rcol) <= v),
+            Some((v, false)) => start + slice[start..].partition_point(|&id| rows.get(id, rcol) < v),
+        };
+        match id_range {
+            None => out.extend_from_slice(&slice[start..end]),
+            Some((rlo, rhi)) => {
+                for &id in &slice[start..end] {
+                    if id >= rlo && id < rhi {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn cmp_key(rows: &Rows, id: u32, cols: &[usize], key: &[i64]) -> Ordering {
+    for (&c, &v) in cols.iter().zip(key) {
+        let ord = rows.get(id, c).cmp(&v);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    Ordering::Equal
+}
+
+/// One materialized working relation inside a component or cone (`HeadRole::Local` or `HeadRole::Exit`).
+pub struct LocalRel {
+    pub name: String,
+    pub k: usize,
+    pub types: Vec<u8>,
+    pub role: HeadRole,
+    pub rows: Rows,
+    pub n: u32,
+    /// Semi-naive round delta range `lo..hi` (rows added in the last completed round).
+    pub delta: (u32, u32),
+    /// Row count at the start of the current round (before new writes).
+    round_start: u32,
+    /// Planned first order columns (empty for 0-arity relations).
+    pub first_order: Vec<usize>,
+    /// Recorded order runs (`Laid`) of `0..n`.
+    pub laid: Laid,
+    /// Consumer-demanded / producer-written orders over this relation.
+    pub orders: Vec<LocalOrder>,
+    dedup: Dedup,
+    /// Scratch row buffer reused by `push_batch_unique`.
+    scratch: Vec<i64>,
+}
+
+impl LocalRel {
+    /// Creates an empty working relation for `info` with planned `first_order` and any extra `orders`.
+    pub fn new(info: &HeadInfo, first_order: &[usize], extra_orders: &[(&[usize], usize)]) -> Self {
+        let life = if info.kept && info.role == HeadRole::Exit { Life::Kept } else { Life::Run };
+        let k = info.k;
+        let first: Vec<usize> = if first_order.is_empty() && k > 0 { (0..k).collect() } else { first_order.to_vec() };
+        let mut orders = Vec::new();
+        if k > 0 {
+            orders.push(LocalOrder::key_led(first.clone()));
+            for &(cols, hashed) in extra_orders {
+                let ord = if hashed > 0 { LocalOrder::hash_led(cols.to_vec(), hashed) } else { LocalOrder::key_led(cols.to_vec()) };
+                if !orders.iter().any(|o| o.cols == ord.cols && o.hashed == ord.hashed) {
+                    orders.push(ord);
+                }
+            }
+        }
+        LocalRel {
+            name: info.name.clone(),
+            k,
+            types: info.types.clone(),
+            role: info.role,
+            rows: Rows::living(k, life),
+            n: 0,
+            delta: (0, 0),
+            round_start: 0,
+            first_order: first,
+            laid: Laid::no_rows(),
+            orders,
+            dedup: Dedup::default(),
+            scratch: vec![0; k],
+        }
+    }
+
+    pub fn len(&self) -> u32 {
+        self.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    #[inline]
+    pub fn get(&self, id: u32, col: usize) -> i64 {
+        self.rows.get(id, col)
+    }
+
+    /// Inserts `row` if not already present. Returns `Some(new_id)` if inserted, `None` if duplicate.
+    #[inline]
+    pub fn push_unique(&mut self, row: &[i64]) -> Option<u32> {
+        debug_assert_eq!(row.len(), self.k);
+        if self.k == 0 {
+            if self.n > 0 {
+                return None;
+            }
+            self.n = 1;
+            return Some(0);
+        }
+        let h = Dedup::hash_row(row);
+        let id = self.n;
+        let rows = &self.rows;
+        if self.dedup.find_or_insert(h, id, |q| row.iter().enumerate().all(|(c, &v)| rows.get(q, c) == v)).is_some() {
+            return None;
+        }
+        self.rows.extend_from_slice(row);
+        self.n += 1;
+        Some(id)
+    }
+
+    /// Inserts all live rows from columnar slices `cols` (one slice per head column) masked by `live` bitwords.
+    /// Returns the number of new distinct rows added.
+    pub fn push_chunk_unique(&mut self, cols: &[&[i64]], live: &[u64]) -> u32 {
+        debug_assert_eq!(cols.len(), self.k);
+        let mut added = 0u32;
+        if self.k == 0 {
+            if live.iter().any(|&w| w != 0) && self.push_unique(&[]).is_some() {
+                return 1;
+            }
+            return 0;
+        }
+        let mut row = std::mem::take(&mut self.scratch);
+        row.resize(self.k, 0);
+        for (wi, &word) in live.iter().enumerate() {
+            let mut m = word;
+            let base = wi * 64;
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let r = base + b;
+                for (c, col) in cols.iter().enumerate() {
+                    row[c] = col[r];
+                }
+                if self.push_unique(&row).is_some() {
+                    added += 1;
+                }
+            }
+        }
+        self.scratch = row;
+        added
+    }
+
+    /// Ensures an order answering `keys` exists (creating one on demand for internal cone probes) and syncs it to `0..n`.
+    /// Returns its index in `self.orders`.
+    pub fn ensure_order(&mut self, keys: &[usize], hashed: bool) -> usize {
+        if let Some(i) = self.orders.iter().position(|o| o.answers(keys)) {
+            self.orders[i].sync(&self.rows, self.k, self.n);
+            return i;
+        }
+        let mut cols: Vec<usize> = keys.to_vec();
+        for c in 0..self.k {
+            if !cols.contains(&c) {
+                cols.push(c);
+            }
+        }
+        let mut ord = if hashed { LocalOrder::hash_led(cols, keys.len()) } else { LocalOrder::key_led(cols) };
+        ord.sync(&self.rows, self.k, self.n);
+        self.orders.push(ord);
+        self.orders.len() - 1
+    }
+
+    /// Syncs all existing orders to `0..n`.
+    pub fn sync_orders(&mut self) {
+        for o in &mut self.orders {
+            o.sync(&self.rows, self.k, self.n);
+        }
+    }
+
+    /// Closes the current round: sets `delta = (round_start, n)`, advances `round_start = n`, records the new run in
+    /// `laid` if non-empty, and syncs all orders. Returns `true` if any new rows were produced in this round.
+    pub fn advance_round(&mut self) -> bool {
+        let lo = self.round_start;
+        let hi = self.n;
+        self.delta = (lo, hi);
+        self.round_start = hi;
+        if hi > lo {
+            if let Some(ord) = Order::of_cols(&self.first_order) {
+                let rows = &self.rows;
+                let run_len = hi - lo;
+                let run = Laid::stated(run_len, ord, &|i, c| rows.get(lo + i, c));
+                self.laid.extend(&run);
+            }
+            self.sync_orders();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Freezes this relation zero-copy into a `HeldRel` for publishing a `HeadRole::Exit` head to `RunAt::publish_exit`.
+    pub fn into_held(mut self) -> HeldRel {
+        if self.n > self.round_start {
+            let _ = self.advance_round();
+        }
+        let n = self.n as usize;
+        let rows = self.rows.freeze(n);
+        let lying: Vec<(u32, u32, Vec<usize>)> = self
+            .laid
+            .runs()
+            .filter(|(_, _, o)| o.by_values())
+            .map(|(lo, hi, o)| (lo, hi, o.value_cols().collect()))
+            .collect();
+        HeldRel {
+            name: Some(self.name),
+            k: self.k,
+            base: false,
+            types: self.types,
+            rows,
+            n,
+            ndead: 0,
+            dead: Vector::new(),
+            lying,
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: None,
+            keyed: None,
+            from: None,
+            start: None,
+        }
+    }
+}
+
+/// Collection of working head relations for a component or cone (`None` for `HeadRole::Streamed` heads, which never
+/// materialize).
+pub struct LocalRels {
+    rels: Vec<Option<LocalRel>>,
+}
+
+impl LocalRels {
+    /// Allocates `LocalRel`s for all `Exit` and `Local` heads (skipping `Streamed` heads), using each head's planned
+    /// first order from `first_orders` and any producer-written extra orders.
+    pub fn for_heads(heads: &[HeadInfo], first_orders: &[Vec<usize>], producer_writes: &[crate::ProducerWrite]) -> Self {
+        let rels = heads
+            .iter()
+            .enumerate()
+            .map(|(i, info)| {
+                if info.role == HeadRole::Streamed {
+                    return None;
+                }
+                let first = first_orders.get(i).map(Vec::as_slice).unwrap_or(&[]);
+                let extra: Vec<(&[usize], usize)> = producer_writes
+                    .iter()
+                    .filter(|w| w.rel == i)
+                    .map(|w| {
+                        let hashed = if w.form == rerail_logic_core::code_rule_dsl::logic::access::Form::WaveHashOrder { w.cols.len() } else { 0 };
+                        (w.cols.as_slice(), hashed)
+                    })
+                    .collect();
+                Some(LocalRel::new(info, first, &extra))
+            })
+            .collect();
+        LocalRels { rels }
+    }
+
+    pub fn get(&self, i: usize) -> Option<&LocalRel> {
+        self.rels.get(i)?.as_ref()
+    }
+
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut LocalRel> {
+        self.rels.get_mut(i)?.as_mut()
+    }
+
+    /// Advances the semi-naive round across all materialized relations; returns `true` if any relation grew.
+    pub fn advance_all(&mut self) -> bool {
+        let mut any = false;
+        for r in self.rels.iter_mut().flatten() {
+            if r.advance_round() {
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Takes head `i` and freezes it zero-copy into a `HeldRel` for `RunAt::publish_exit`.
+    pub fn take_exit(&mut self, i: usize) -> Option<HeldRel> {
+        self.rels.get_mut(i)?.take().map(LocalRel::into_held)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(name: &str, k: usize, role: HeadRole) -> HeadInfo {
+        HeadInfo { name: name.into(), k, types: vec![b'i'; k], role, ordered: false, kept: false, lattice: None }
+    }
+
+    #[test]
+    fn dedup_chunk_push_orders_and_delta_rounds() {
+        let heads = vec![info("reach", 2, HeadRole::Exit), info("tmp", 2, HeadRole::Streamed)];
+        let mut locals = LocalRels::for_heads(&heads, &[vec![0, 1], vec![0, 1]], &[]);
+        assert!(locals.get(1).is_none(), "Streamed head allocates no LocalRel");
+        let r = locals.get_mut(0).unwrap();
+
+        // Round 0: chunk push with duplicates and dead lane bits.
+        let c0 = [1i64, 2, 1, 3];
+        let c1 = [10i64, 20, 10, 30];
+        // Live bits: lanes 0, 1, 2 (duplicate of 0), lane 3 masked out.
+        let added = r.push_chunk_unique(&[&c0, &c1], &[0b0111]);
+        assert_eq!(added, 2);
+        assert_eq!(r.len(), 2);
+        assert!(r.advance_round());
+        assert_eq!(r.delta, (0, 2));
+
+        // Probe key-led order and hash-led order.
+        let key_ix = r.ensure_order(&[0], false);
+        let hash_ix = r.ensure_order(&[1], true);
+        let mut out = Vec::new();
+        r.orders[key_ix].probe(&r.rows, &[2], None, &mut out);
+        assert_eq!(out, vec![1]);
+        out.clear();
+        r.orders[hash_ix].probe(&r.rows, &[10], None, &mut out);
+        assert_eq!(out, vec![0]);
+
+        // Round 1: add one more row, check delta range filtering.
+        assert_eq!(r.push_unique(&[2, 25]), Some(2));
+        assert_eq!(r.push_unique(&[2, 20]), None);
+        assert!(r.advance_round());
+        assert_eq!(r.delta, (2, 3));
+
+        out.clear();
+        r.orders[key_ix].probe(&r.rows, &[2], Some(r.delta), &mut out);
+        assert_eq!(out, vec![2]);
+
+        // Ranged probe on col 1 for key col 0 = 2.
+        out.clear();
+        r.orders[key_ix].probe_ranged(&r.rows, &[2], Some((21, true)), Some((30, true)), None, &mut out);
+        assert_eq!(out, vec![2]);
+
+        // Round 2: no new rows => fixpoint.
+        assert!(!r.advance_round());
+
+        // Zero-copy freeze into HeldRel for exit publishing.
+        let held = locals.take_exit(0).unwrap();
+        assert_eq!(held.n, 3);
+        assert_eq!(held.k, 2);
+        assert_eq!(held.name.as_deref(), Some("reach"));
+    }
+}
