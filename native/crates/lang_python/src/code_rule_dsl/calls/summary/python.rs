@@ -265,14 +265,31 @@ impl<'t> Extractor<'t> {
         // Calls of a local definition, named once every definition is: `(owner, site, tail)`.
         let mut local = Vec::new();
         let mut local_references = Vec::new();
-        let mut stack = vec![(root.clone(), 0usize)];
+        // Node order (`Syntax::preorder`): the contexts open at a node, each from the depth of the body that opened
+        // it (the root's context under them all), and the bodies of the definitions open at it, whose children are at
+        // the depth given: (depth, body's range, the body's context).
+        let mut frames: Vec<(u32, usize)> = Vec::new();
+        let mut bodies: Vec<(u32, std::ops::Range<usize>, usize)> = Vec::new();
         let builtins = PythonOptions::new(DEFAULT_PYTHON_MINOR);
         // The walk is in preorder, so in order of start: the references (sorted by start) are found by a cursor
         // that only moves forward.
         let mut cursor = 0usize;
-        while let Some((node, context)) = stack.pop() {
+        for (node, depth) in root.preorder() {
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryWalk, 1, 0);
-            let before = stack.len();
+            while frames.last().is_some_and(|&(at, _)| at >= depth) {
+                frames.pop();
+            }
+            while bodies.last().is_some_and(|&(at, ..)| at > depth) {
+                bodies.pop();
+            }
+            // A definition's child spanning its body runs in the body's context (a function's own, a class's), its
+            // other children (decorators, defaults, bases) where the definition is.
+            if let Some(&(_, ref body, inner)) = bodies.last().filter(|&&(at, ..)| at == depth)
+                && node.range() == *body
+            {
+                frames.push((depth, inner));
+            }
+            let context = frames.last().map_or(0, |&(_, context)| context);
             let kind = node.kind();
             let inner = match kind.as_ref() {
                 "function_definition" | "class_definition" => {
@@ -419,26 +436,12 @@ impl<'t> Extractor<'t> {
                     }
                 }
             }
-            match inner {
-                Some(inner) => {
-                    // A function's body runs in its own context, a class body in the class's; the
-                    // rest (decorators, defaults, bases) where the definition is.
-                    let body = node.child_by_field_id(fields().body).map(|body| body.range());
-                    contexts.push(inner);
-                    let inner = contexts.len() - 1;
-                    for child in node.children() {
-                        let into = if Some(child.range()) == body {
-                            inner
-                        } else {
-                            context
-                        };
-                        stack.push((child, into));
-                    }
+            if let Some(inner) = inner {
+                contexts.push(inner);
+                if let Some(body) = node.child_by_field_id(fields().body) {
+                    bodies.push((depth + 1, body.range(), contexts.len() - 1));
                 }
-                None => stack.extend(node.children().map(|child| (child, context))),
             }
-            // Children were pushed in order; pop them in order.
-            stack[before..].reverse();
         }
         for (owner, site, tail) in local {
             let Some(def) = self.def_index(site) else {

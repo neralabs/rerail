@@ -41,6 +41,18 @@ pub trait Syntax<'r>: Clone {
     fn next(&self) -> Option<Self>;
     /// The root of the node's document.
     fn document(&self) -> Self;
+    /// The subtree in preorder, this node first, each node with its depth below this one (0 for this node): every
+    /// child, named or not, in order, as `children` gives them.
+    fn preorder(&self) -> impl Iterator<Item = (Self, u32)> + '_ {
+        let mut stack = vec![(self.clone(), 0u32)];
+        std::iter::from_fn(move || {
+            let (node, depth) = stack.pop()?;
+            let before = stack.len();
+            stack.extend(node.children().map(|child| (child, depth + 1)));
+            stack[before..].reverse();
+            Some((node, depth))
+        })
+    }
     /// The parent, its parent, and so on.
     fn ancestors(&self) -> impl Iterator<Item = Self> + '_ {
         std::iter::successors(self.parent(), Self::parent)
@@ -232,6 +244,25 @@ impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
     }
     fn document(&self) -> Self {
         self.node(0)
+    }
+    /// A tape's subtree is the ids from this node to its subtree's end: read in order, the open ancestors on a stack
+    /// (each with where its subtree ends) give each node its parent and depth, no child list made.
+    fn preorder(&self) -> impl Iterator<Item = (Self, u32)> + '_ {
+        let t = self.d.tape;
+        let first = self.index as usize;
+        let end = t.subtree_end(first);
+        // Open ancestors: (index, subtree end).
+        let mut open: Vec<(u32, usize)> = Vec::new();
+        let me = *self;
+        (first..end).map(move |i| {
+            while open.last().is_some_and(|&(_, end)| i >= end) {
+                open.pop();
+            }
+            let node = if i == first { me } else { me.at(i as u32, open.last().map_or(NONE, |&(p, _)| p)) };
+            let depth = open.len() as u32;
+            open.push((i as u32, t.subtree_end(i)));
+            (node, depth)
+        })
     }
     fn parent(&self) -> Option<Self> {
         let parent = self.up();
