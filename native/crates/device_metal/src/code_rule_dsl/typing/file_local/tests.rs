@@ -1062,6 +1062,41 @@ named(t) :- node(_, a, "identifier", _, _), text(a, t), docof(a, d), node(_, b, 
     assert!(!parts.base.iter().any(|b| b == "text" || b == "docof"), "the cross part reads no base relation: {:?}", parts.base);
 }
 
+/// Two node groups of one document joined by a value are one group when the document is named by a variable equal to
+/// the other's (`import_binding_rr_dk($rr_dk, l, s, "*"), …, docof(n, d), …, $rr_dk = $d`: a staged relation read at
+/// its document column, decision 0729 RR326). `tsx_names`' `tx_ask`: a namespace import's alias `l` and a member's
+/// object of that text in the same file. Taken as two files' groups, neither was pushed, and the member's nodes were
+/// read in the cross part (decision 0677).
+#[test]
+fn a_document_named_by_an_equal_variable_joins_its_node_groups() {
+    let text = r#"
+.decl doc(d: number, path: symbol, module: symbol)
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl field(p: node, f: symbol, c: node)
+.decl text(n: node, s: symbol)
+.decl docof(n: node, d: number)
+.input doc, node, field, text, docof
+.decl imp(d: doc, l: symbol, s: symbol)
+imp(d, l, s) :- node(d, i, "import", _, _), field(i, "alias", a), text(a, l), field(i, "source", c), text(c, s).
+.decl target(d: number, s: symbol, t: symbol)
+target(d, s, t) :- imp(d, _, s), t = cat(s, ".ts").
+.decl ask(d: number, t: symbol, x: symbol)
+ask(d, t, x) :- imp(e, l, s), target(d, s, t), node(_, n, "member", _, _), docof(n, d), field(n, "object", o), text(o, l),
+    field(n, "property", r), text(r, x), e = d.
+.output ask
+"#;
+    let v = crossing(read(text), &["target", "ask"]);
+    let shown = v.show_rule(rules_of(&v, "ask")[0]);
+    assert!(shown.contains(" = "), "the document stays an equality, as the lowering writes it: {shown}");
+    let (v, made) = pushed(v);
+    let ask = rules_of(&v, "ask");
+    assert_eq!(ask.len(), 1);
+    let read = reads(&v, ask[0]);
+    assert!(read.iter().all(|r| r == "target" || made.contains(r)), "the import and the member are pushed together: {}", v.show_rule(ask[0]));
+    let parts = programs_of(Arc::clone(&v)).unwrap();
+    assert!(!parts.base.iter().any(|b| b == "node" || b == "field" || b == "text" || b == "docof"), "the cross part reads no base relation: {:?}", parts.base);
+}
+
 /// A bound of an id's range, as lowering writes it (`$d < 1610612736`, `$n < 6917529027641081856`), goes with the
 /// pushed join: every row of the right kind of id passes it, so it hands on no node or document that the reader needs
 /// for nothing else (decision 0677; eager-resolve's `er_dirty` handed its def and document to the cross part).
