@@ -1,5 +1,8 @@
 //! Opt-in comparison of this worktree's tape executor with native trees.
 //! Reports unsupported corpus forms explicitly; never substitutes the spike executor.
+#[path = "generated_parity.rs"]
+mod generated;
+
 use super::*;
 use crate::code_rule_dsl::blade::forte::tree::{BladeDoc, BladeLang, BladeTree, parse_tree};
 use crate::code_rule_dsl::blade::view::View;
@@ -123,33 +126,6 @@ fn tape_records(tape: &TapeDoc) -> Vec<NodeRecord> {
         .collect()
 }
 
-fn native_syntax_error_ranges(root: tree_sitter::Node<'_>) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
-    let mut stack = root
-        .has_error()
-        .then_some(root)
-        .into_iter()
-        .collect::<Vec<_>>();
-    while let Some(node) = stack.pop() {
-        if node.is_error() || node.is_missing() {
-            found.push(node.byte_range());
-            continue;
-        }
-        let mut cursor = node.walk();
-        stack.extend(node.children(&mut cursor).filter(|child| child.has_error()));
-    }
-    found.sort_by_key(|range| (range.start, range.end));
-    found.into_iter().fold(Vec::new(), |mut regions, range| {
-        match regions.last_mut() {
-            Some(last) if range.start < last.end || *last == range => {
-                last.end = last.end.max(range.end);
-            }
-            _ => regions.push(range),
-        }
-        regions
-    })
-}
-
 fn persisted_tree_parity(source: &str, language: GrammarDialect) -> Result<usize, String> {
     let grammar = Grammar::new(language).map_err(|error| error.to_string())?;
     let native = StrDoc::new(source, language);
@@ -192,8 +168,11 @@ fn tree_parity(
             actual.get(difference)
         ));
     }
-    if native_syntax_error_ranges(native.tree.root_node()) != tape.syntax_error_ranges() {
-        return Err("syntax error range mismatch".into());
+    use crate::code_rule_dsl::soundness::SyntaxErrors;
+    let native_errors = SyntaxErrors::collect(native.tree.root_node()).regions;
+    let tape_errors = SyntaxErrors::from_ranges(tape.syntax_error_ranges()).regions;
+    if native_errors != tape_errors {
+        return Err(format!("syntax error regions: native {native_errors:?}, tape {tape_errors:?}"));
     }
     Ok(expected.len())
 }

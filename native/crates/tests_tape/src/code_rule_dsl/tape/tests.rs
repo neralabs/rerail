@@ -1712,7 +1712,7 @@ fn bitlex_bytes(source: &str) -> Option<Vec<u8>> {
 }
 
 /// A JSON file's image from the Bitlex parser, or `None` where it refuses the file.
-fn bitlex_image(source: &str) -> Option<TapeImage> {
+pub(super) fn bitlex_image(source: &str) -> Option<TapeImage> {
     let written = crate::code_rule_dsl::transducer::packed::json_parser::image(source, None)?;
     TapeImage::written_16(written, GrammarDialect::Json, source, None, &|| false).ok()
 }
@@ -1766,7 +1766,7 @@ fn rr_files() -> Vec<(String, String)> {
 
 /// A `.rerail` file's tape as it was made before the parsers wrote rows: the statement parser's tree, walked in
 /// preorder through the engine's tree ops (`TapeImage::walked`, as tree-sitter's cursor walk writes).
-fn packed_rr_tape(grammar: &Grammar, source: &str) -> Vec<u8> {
+pub(super) fn packed_rr_tape(grammar: &Grammar, source: &str) -> Vec<u8> {
     let nodes = rerail_rr_syntax::engine_tape(source);
     TapeImage::walked(grammar, source, nodes.len(), &|| false, |out| {
         let mut open: Vec<u32> = Vec::new();

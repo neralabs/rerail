@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Run LLVM libFuzzer on the production file parsers and their six persisted tape layouts."""
+import argparse
+import collections
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from parser_fuzz.build import ROOT, TEST, build
+from parser_fuzz import tape_seeds
+
+CATALOG = Path(__file__).resolve().parent / "parser_fuzz/seeds.jsonl"
+PRIORITY = ["rr", "python", "json", "java", "rust"]
+
+
+def save(path, value):
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def load_seeds(extra):
+    corpus = collections.defaultdict(dict)
+    def add(dialect, origin, data):
+        digest = hashlib.sha256(data).hexdigest()
+        corpus[dialect].setdefault(digest, (origin, data))
+    for line in CATALOG.read_text().splitlines():
+        entry = json.loads(line)
+        if "file" in entry:
+            path = entry["file"]
+            add(entry["dialect"], path, (ROOT / path).read_bytes())
+        else:
+            add(entry["dialect"], entry["origin"], entry["text"].encode())
+    for origin, shape in tape_seeds.seeds():
+        add("tape", origin, shape)
+    if extra:
+        for path in sorted(extra.glob("*/*")):
+            if path.is_file():
+                add(path.parent.name, "additional/" + path.relative_to(extra).as_posix(), path.read_bytes())
+    return corpus
+
+
+def prepare(base, corpus, resume):
+    seeds = base / "seeds"
+    manifest = [{"sha256": digest, "origin": origin, "bytes": len(data)}
+                for digest, (origin, data) in sorted(corpus.items())]
+    if resume:
+        if json.loads((base / "seeds.json").read_text()) != manifest:
+            raise SystemExit(f"The seeds for {base.name} differ from this campaign.")
+        for row in manifest:
+            path = seeds / row["sha256"]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
+                raise SystemExit(f"Seed contents changed: {path}")
+    else:
+        seeds.mkdir(parents=True)
+        for digest, (_, data) in sorted(corpus.items()):
+            (seeds / digest).write_bytes(data)
+        save(base / "seeds.json", manifest)
+    (base / "corpus").mkdir(exist_ok=True)
+    return manifest
+
+
+def invoke(binary, dialect, base, dest, arguments):
+    dest.mkdir(parents=True)
+    env = dict(os.environ, RERAIL_FUZZ_DIALECT=dialect, RERAIL_FUZZ_FINDINGS=str(dest),
+               RERAIL_LIBFUZZER_ARGS=json.dumps(["fuzz-parsers", *arguments]))
+    with (dest / "libfuzzer.log").open("wb") as log:
+        result = subprocess.run(["nice", "-n", "19", str(binary), "--exact", TEST, "--ignored", "--nocapture"],
+                                env=env, cwd=base, stdout=log, stderr=subprocess.STDOUT)
+    text = (dest / "libfuzzer.log").read_text(errors="replace")
+    summary = dest / "summary.json"
+    counts = json.loads(summary.read_text()) if summary.is_file() else {}
+    if dialect == "json":
+        counts["json_routes"] = {name: status for status, name in re.findall(r"JSON_ROUTE (\w+) ([^\n]+)", text)}
+    progress = [(int(n), int(cov), int(ft)) for n, cov, ft in
+                re.findall(r"#(\d+)\s+\w+\s+cov:\s*(\d+)\s+ft:\s*(\d+)", text)]
+    if progress:
+        counts.update(executions=progress[-1][0], initial_edges=progress[0][1], final_edges=progress[-1][1],
+                      initial_features=progress[0][2], final_features=progress[-1][2])
+    executed = re.search(r"stat::number_of_executed_units:\s*(\d+)", text)
+    if executed:
+        counts["executions"] = int(executed.group(1))
+    if result.returncode or not summary.is_file():
+        counts.update(driver_exit=result.returncode, completed=False)
+        print(f"{dialect} stopped with exit {result.returncode}. Read {dest.name}/libfuzzer.log.",
+              file=sys.stderr, flush=True)
+        return counts
+    if "INFO: Loaded " not in text or not counts["callbacks"]:
+        raise RuntimeError(f"libFuzzer did not load edge counters or run its callback for {dialect}")
+    counts["completed"] = True
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--farm", action="store_true", help="run on the farm and bring the campaign directory back")
+    parser.add_argument("--farm-arch", choices=("arm64", "x86_64"), default="arm64", help="farm CPU architecture")
+    parser.add_argument("--out", type=Path, required=True, help="directory for seeds, reusable corpus, findings and logs")
+    parser.add_argument("--dialect", action="append", help="one file dialect or tape per flag; default is all targets, priority dialects first")
+    parser.add_argument("--runs", type=int, default=10000, help="executions per priority or explicitly selected dialect")
+    parser.add_argument("--other-runs", type=int, default=2000, help="executions per remaining dialect in an all-dialect run")
+    parser.add_argument("--seed", type=int, default=19701, help="libFuzzer random seed")
+    parser.add_argument("--max-len", type=int, default=2048, help="maximum source bytes")
+    parser.add_argument("--additional-seeds", type=Path, help="additional corpus arranged as DIALECT/FILE")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", action="store_true", help="reuse the saved coverage corpus; keep previous logs")
+    mode.add_argument("--prepare-only", action="store_true", help="materialize seeds without building or running")
+    mode.add_argument("--replay", type=Path, help="replay this input in one selected dialect")
+    args = parser.parse_args()
+    if min(args.runs, args.other_runs, args.max_len, args.seed) < 1:
+        parser.error("run counts, length and seed must be positive")
+    if args.resume and not args.out.is_dir():
+        parser.error("the output directory for --resume does not exist")
+    args.out.mkdir(parents=True, exist_ok=True)
+    directory = os.open(args.out, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("another fuzz run is using the output directory")
+        return run(args, parser)
+    finally:
+        os.close(directory)
+
+
+def run(args, parser):
+    if args.farm:
+        from parser_fuzz import farm
+        return farm.run(args)
+    corpus = load_seeds(args.additional_seeds)
+    dialects = args.dialect or PRIORITY + sorted(set(corpus) - set(PRIORITY))
+    if len(set(dialects)) != len(dialects) or set(dialects) - set(corpus):
+        parser.error("select distinct dialects from " + ", ".join(sorted(corpus)))
+    if args.replay and len(dialects) != 1:
+        parser.error("--replay requires one --dialect")
+    out = args.out.resolve()
+    if not args.resume and out.exists() and any(out.iterdir()):
+        parser.error("use a fresh output directory, or --resume to reuse the corpus")
+    out.mkdir(parents=True, exist_ok=True)
+    manifests = {d: prepare(out / d, corpus[d], args.resume) for d in dialects}
+    if args.prepare_only:
+        print("Prepared", sum(map(len, manifests.values())), "seeds for", len(dialects), "targets.")
+        return 0
+    exe, metadata = build(literals=any(d.startswith("literal-") for d in dialects))
+    listing = subprocess.check_output(["nice", "-n", "19", str(exe), "--exact", TEST, "--ignored", "--nocapture"],
+                                      env={**os.environ, "RERAIL_FUZZ_DIALECT": "list"}, text=True)
+    match = re.search(r"FUZZ_TARGETS (\[[^\n]+\])", listing)
+    if not match:
+        raise RuntimeError("The instrumented test binary did not list its targets.")
+    registered = json.loads(match.group(1))
+    if set(registered) != set(corpus):
+        raise SystemExit(f"Seed catalog and parser registry differ: {sorted(set(registered) ^ set(corpus))}")
+    number = max((int(p.stem[4:]) for p in out.glob("run-*.json")), default=0) + 1
+    run = f"run-{number:03d}"
+    revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True, capture_output=True)
+    report = dict(build=metadata, revision=os.environ.get("RERAIL_FUZZ_REVISION") or revision.stdout.strip() or None,
+                  seed=args.seed, max_len=args.max_len, targets={})
+    save(out / (run + ".json"), report)
+    for d in dialects:
+        base = out / d
+        dest = base / run
+        budget = args.runs if args.dialect or d in PRIORITY else args.other_runs
+        options = [f"-seed={args.seed}", f"-max_len={args.max_len}", "-shuffle=0", "-print_final_stats=1",
+                   f"-artifact_prefix={run}/"]
+        args_for_engine = [str(args.replay.resolve())] if args.replay else [f"-runs={budget}", "corpus", "seeds"]
+        counts = invoke(exe, d, base, dest, options + args_for_engine)
+        counts.update(starting_inputs=len(manifests[d]), corpus_files=len(list((base / "corpus").iterdir())),
+                      requested_executions=None if args.replay else budget)
+        if not args.replay and counts["completed"] and counts.get("executions", 0) < budget:
+            raise RuntimeError(f"{d} did not finish its {budget} requested executions: {counts}")
+        if not args.replay:
+            replayed = []
+            for path in sorted(dest.glob("*.input")):
+                check = dest / "replays" / path.stem
+                rel = path.relative_to(base).as_posix()
+                replay = invoke(exe, d, base, check, options + [rel])
+                diag = check / (path.stem + ".diagnostic")
+                same = (replay.get("differences", 0) > 0 and diag.exists() and
+                        diag.read_bytes() == path.with_suffix(".diagnostic").read_bytes())
+                replayed.append({"sha256": path.stem, "was_seed": path.stem in corpus[d], "same_diagnostic": same})
+            counts["replayed"] = replayed
+        report["targets"][d] = counts
+        save(out / (run + ".json"), report)
+        print(d, json.dumps({k: v for k, v in counts.items() if k != "replayed"}), flush=True)
+    if any(not t["completed"] or any(not r["same_diagnostic"] for r in t.get("replayed", ()))
+           for t in report["targets"].values()):
+        return 2
+    return int(any(t["differences"] for t in report["targets"].values()))
+
+
+if __name__ == "__main__":
+    try:
+        status = main()
+    except SystemExit as error:
+        if isinstance(error.code, int):
+            raise
+        print(error.code, file=sys.stderr)
+        status = 2
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        status = 2
+    raise SystemExit(status)
