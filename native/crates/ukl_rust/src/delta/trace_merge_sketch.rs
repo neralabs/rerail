@@ -27,19 +27,19 @@ pub unsafe fn merge_sketch_w8(argv: *const *const u8, l: &Launch) {
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
 	let mut tg = [0u64; 578];
 	let arg8: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t4459: bool = !arg6.is_null();
-	if t4459 {
-		let mut t4460: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t4460 {
-			t4460 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		}
-		let mut t4461: bool = t4460;
+	let mut t4460: bool = !arg6.is_null();
+	if t4460 {
+		let mut t4461: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		if !t4461 {
-			t4461 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+			t4461 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t4459 = t4461;
+		let mut t4462: bool = t4461;
+		if !t4462 {
+			t4462 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		}
+		t4460 = t4462;
 	}
-	if t4459 {
+	if t4460 {
 		return;
 	}
 	{
@@ -47,7 +47,7 @@ pub unsafe fn merge_sketch_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i5b2d21bf04021910(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg8, arg8.wrapping_add(528), l.group[0], lid0, l.block[0]);
+			i2eb0034c0a89b28b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg8, arg8.wrapping_add(528), l.group[0], lid0, l.block[0]);
 		}
 	}
 }

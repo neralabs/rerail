@@ -328,9 +328,11 @@ fn fold(reg: &crate::op::Runner, dir: &mut Directory, t: &Trace, head: BlockId, 
     }
     let scratch = scratch_slot(dir, items);
     let mut params = [0u8; MergeP::SIZE];
-    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
-    reg.run(dir, &MERGE, &[head, out, scratch], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
+    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32, sym: 0 }.write(&mut params);
+    let pat = dir.make(kind::CONTROL, 8);
+    reg.run(dir, &MERGE, &[head, out, scratch, pat], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
     dir.release(scratch);
+    dir.release(pat);
     dir.freeze(out).unwrap();
     out
 }

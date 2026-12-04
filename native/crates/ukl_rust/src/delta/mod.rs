@@ -246,6 +246,8 @@ mod chains_chains_finish_items;
 mod chains_chains_finish;
 mod chains_plan_order_order_items;
 mod chains_plan_order_order;
+mod chains_plan_order_patterns_items;
+mod chains_plan_order_patterns;
 mod chains_plan_lines_fold_items;
 mod chains_plan_lines_fold;
 mod chains_plan_lines_list_items;
@@ -335,9 +337,9 @@ pub const PROGRAMS: [u64; 13] = [
     0x3a4683405e3d1d00, // semi
     0x9e2470ca3e922cb5, // k0
     0x876e7abc060a307d, // intern
-    0xa122ac40ea3e22b5, // trace
+    0x55faf891d96dd643, // trace
     0xa3848c164fed91e9, // house
-    0x8bb08f3aae40e87a, // chains
+    0xf9eb2a7177f230b6, // chains
     0x2544a5ed88289c1a, // wave
     0xbf70d5b9f39be92f, // program
     0x9bb81bfc476f15ea, // refs
@@ -432,7 +434,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0xa122ac40ea3e22b5 => vec![
+        0x55faf891d96dd643 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", trace_delta_guard::delta_guard_w8 as Kernel),
@@ -544,7 +546,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_header_items", house_house_header_items::house_header_items_w8 as Kernel),
             ("house_header", house_house_header::house_header_w8 as Kernel),
         ],
-        0x8bb08f3aae40e87a => vec![
+        0xf9eb2a7177f230b6 => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w8 as Kernel),
@@ -560,6 +562,8 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_finish", chains_chains_finish::chains_finish_w8 as Kernel),
             ("plan_order_order_items", chains_plan_order_order_items::plan_order_order_items_w8 as Kernel),
             ("plan_order_order", chains_plan_order_order::plan_order_order_w8 as Kernel),
+            ("plan_order_patterns_items", chains_plan_order_patterns_items::plan_order_patterns_items_w8 as Kernel),
+            ("plan_order_patterns", chains_plan_order_patterns::plan_order_patterns_w8 as Kernel),
             ("plan_lines_fold_items", chains_plan_lines_fold_items::plan_lines_fold_items_w8 as Kernel),
             ("plan_lines_fold", chains_plan_lines_fold::plan_lines_fold_w8 as Kernel),
             ("plan_lines_list_items", chains_plan_lines_list_items::plan_lines_list_items_w8 as Kernel),

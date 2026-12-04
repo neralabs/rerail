@@ -953,6 +953,43 @@ fn pattern_insert(ch: &mut [u8], ptable: usize, pcap: usize, rel: u32, am: u32) 
     }
 }
 
+/// Each rule not refused (of the first `rules`): its chains' trace steps' patterns into the patterns' table (those that
+/// bind a column: one that binds none reads the whole side, by no index; and a negation's key, the flip its change
+/// probes by), each once; a counted rule's recheck chains (never run) skipped. The patterns inserted (`finish`'s, and
+/// `plan_order`'s `patterns` over the chains as planned).
+fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
+    let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
+    let mut patterns = 0u32;
+    for i in 0..rules {
+        let at = CH_ITEMS_AT + ITEM_BYTES * i;
+        let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
+        if why != 0 {
+            continue;
+        }
+        let counted = counted(ch, rules, dir, i);
+        for x in 0..n as usize {
+            let o = word::<u32>(ch, dir + 4 * (chain + x)) as usize;
+            if counted && list_of(ch, o) == 3 {
+                continue;
+            }
+            let steps = word::<u32>(ch, o + 24) as usize;
+            let mut s = o + 4 * CHAIN_WORDS;
+            for _ in 0..steps {
+                let (op, rel, arity, wh) = (word::<u32>(ch, s), word::<u32>(ch, s + 4), word::<u32>(ch, s + 8), word::<u32>(ch, s + 12));
+                if op != OP_FILTER && op != OP_GIVEN && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
+                    patterns += 1;
+                }
+                let vars = (0..arity as usize).filter(|&c| matches!(word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c)), TAG_BIND | TAG_SYM | TAG_NUM)).fold(0u32, |m, c| m | 1 << c);
+                if op == OP_SOURCE && wh >> 16 & 1 != 0 && wh & 0xFF == WHERE_TRACE && vars != 0 && pattern_insert(ch, ptable, pcap, rel, arity | vars << 16) {
+                    patterns += 1;
+                }
+                s += 4 * (STEP_WORDS + COL_WORDS * arity as usize);
+            }
+        }
+    }
+    patterns
+}
+
 /// `finish`: one item. Each rule not refused: its chains' trace steps' patterns (those that bind a column: one that binds
 /// none reads the whole side, by no index), each once; each chain's head's K-form relation (its port in the
 /// single-file wave), the widest frame and the single-file chains listed; the refused rules counted, the first by
@@ -962,7 +999,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let (p, table) = launch(c);
     let (refused, why) = {
         let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
-        let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
+        let dir = word::<u32>(ch, CH_DIR_AT) as usize;
         let slist = word::<u32>(ch, CH_SLIST_AT) as usize;
         // Each cross-file rule that projects a body variable away, marked in its item (its steps' word, which `scan`
         // has read).
@@ -1019,7 +1056,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         // The terms past the round chains: from `rounds` on.
         let mut filled = [0u32; 4];
         let mut filled_rounds = 0u32;
-        let (mut refused, mut patterns, mut first): (u32, u32, Option<(i32, u32, u32)>) = (0, 0, None);
+        let (mut refused, mut first): (u32, Option<(i32, u32, u32)>) = (0, None);
         let (mut widest, mut unported) = (0u32, 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
@@ -1053,27 +1090,14 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                     set_word::<u32>(ch, places[l] + 4 * at as usize, (chain + x) as u32);
                     filled[l] += 1;
                 }
-                let steps = word::<u32>(ch, o + 24) as usize;
-                let mut s = o + 4 * CHAIN_WORDS;
-                for _ in 0..steps {
-                    let (op, rel, arity, wh) = (word::<u32>(ch, s), word::<u32>(ch, s + 4), word::<u32>(ch, s + 8), word::<u32>(ch, s + 12));
-                    if op != OP_FILTER && op != OP_GIVEN && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
-                        patterns += 1;
-                    }
-                    // A negation's change is a key's flip: its rows probed by the step's key, its variables and its
-                    // constants (`flips`).
-                    let vars = (0..arity as usize).filter(|&c| matches!(word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c)), TAG_BIND | TAG_SYM | TAG_NUM)).fold(0u32, |m, c| m | 1 << c);
-                    if op == OP_SOURCE && wh >> 16 & 1 != 0 && wh & 0xFF == WHERE_TRACE && vars != 0 && pattern_insert(ch, ptable, pcap, rel, arity | vars << 16) {
-                        patterns += 1;
-                    }
-                    s += 4 * (STEP_WORDS + COL_WORDS * arity as usize);
-                }
                 // Past the steps, its head: counted when its relation is.
                 if counted {
+                    let s = head_of(ch, o);
                     set_word::<u32>(ch, s + 12, word::<u32>(ch, s + 12) | COUNTED);
                 }
             }
         }
+        let patterns = insert_patterns(ch, rules);
         set_word::<u32>(ch, CH_PATTERNS_AT, patterns);
         set_word::<u32>(ch, CH_REFUSED_AT, refused);
         set_word::<u32>(ch, CH_WIDEST_AT, widest);
@@ -1412,15 +1436,22 @@ pub const ME_OBS: usize = ME_FOUND + 4 * MAX_STEPS;
 pub const ME_OBS_MASK: usize = ME_OBS + 8 * MAX_STEPS;
 pub const MEMO_ENTRY: usize = ME_OBS_MASK + 4 * MAX_STEPS;
 const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
-/// The memo's header: the due list's length (`plan_lines`' `list`). The list, a chain's number a word, past the
-/// entries (`memo_list_at`).
+/// The memo's header: the due list's length (`plan_lines`' `list`), and the fold list's (`plan_order`'s `patterns`).
+/// The due list, a chain's number a word, past the entries (`memo_list_at`); the fold list, a relation's symbol a
+/// word, past it (`memo_folds_at`: at most one a pattern).
 pub const MH_DUE_AT: usize = BODY_AT;
+pub const MH_FOLDS_AT: usize = BODY_AT + 4;
+/// And its chains (written by `plan_lines`' `list`, every launch).
+pub const MH_CHAINS_AT: usize = BODY_AT + 8;
 pub const fn memo_list_at(chains: usize) -> usize {
     MEMO_AT + MEMO_ENTRY * chains
 }
-/// A memo's bytes past the block's header for `chains` chains.
-pub const fn memo_bytes(chains: usize) -> usize {
-    memo_list_at(chains) + 4 * chains - BODY_AT
+pub const fn memo_folds_at(chains: usize) -> usize {
+    memo_list_at(chains) + 4 * chains
+}
+/// A memo's bytes past the block's header for `chains` chains and a patterns' table of `pcap` entries.
+pub const fn memo_bytes(chains: usize, pcap: usize) -> usize {
+    memo_folds_at(chains) + 4 * pcap - BODY_AT
 }
 
 /// A line not due; due greedy (its change's first rows, 0123 §9; its work grown past a search's, 0122 §1); due to be
@@ -1520,6 +1551,16 @@ struct Priced {
     fan: u64,
     basis: u8,
     rows: u64,
+    /// Its index's build, when no index answers its probe yet (§5): the rows of the members it is not built in, once.
+    build: u64,
+}
+
+impl Priced {
+    /// The price `price` so far (the fixed point) with this step run over `b` bindings: its probe and fan-out a
+    /// binding, its index's build once.
+    fn added(&self, price: u64, b: u64) -> u64 {
+        price.saturating_add(qmul(b, self.probe.saturating_mul(Q).saturating_add(self.fan))).saturating_add(self.build.saturating_mul(Q))
+    }
 }
 
 impl Line<'_, '_> {
@@ -1611,12 +1652,15 @@ impl Line<'_, '_> {
             }
         }
         let rows = st.probe_price(&[]);
-        let probe = st.probe_price(&cols[..nc]);
+        // Its probe as its index answers it once built, and the build (§5: an index a chosen order needs is built
+        // before the order runs).
+        let (probe, build) = st.probe_built(&cols[..nc]);
         if !self.joins(x) {
             // A comparison reads nothing; a negation probes. Neither binds: fan-out one, or what it passed.
             let cmp = self.kind(x) == self.names[N_CMP];
             let (fan, basis) = self.observed(x, mask).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
-            return Some(Priced { probe: if cmp { 0 } else { probe }, fan, basis: basis | BASIS_TEST, rows });
+            let (probe, build) = if cmp { (0, 0) } else { (probe, build) };
+            return Some(Priced { probe, fan, basis: basis | BASIS_TEST, rows, build });
         }
         let (mut fan, mut basis) = (rows.saturating_mul(Q), BASIS_CROSS);
         if let Some(f) = self.observed(x, mask) {
@@ -1651,7 +1695,7 @@ impl Line<'_, '_> {
             fan = fan.min(Q);
             basis |= BASIS_TEST;
         }
-        Some(Priced { probe, fan, basis, rows })
+        Some(Priced { probe, fan, basis, rows, build })
     }
 }
 
@@ -1683,7 +1727,7 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
                 continue;
             }
             let p = l.price(x, placed)?;
-            price = price.saturating_add(qmul(b, p.probe.saturating_mul(Q).saturating_add(p.fan)));
+            price = p.added(price, b);
             b = qmul(b, p.fan);
             (basis[x], rows[x]) = (p.basis, p.rows);
             placed |= 1 << x;
@@ -1709,7 +1753,7 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
             }
         }
         let (x, p, _) = pick?;
-        price = price.saturating_add(qmul(b, p.probe.saturating_mul(Q).saturating_add(p.fan)));
+        price = p.added(price, b);
         b = qmul(b, p.fan);
         (basis[x], rows[x]) = (p.basis, p.rows);
         placed |= 1 << x;
@@ -1737,7 +1781,7 @@ fn close(l: &Line<'_, '_>, mut placed: u64, mut price: u64, mut b: u64) -> Optio
                 continue;
             }
             let p = l.price(x, placed)?;
-            price = price.saturating_add(qmul(b, p.probe.saturating_mul(Q).saturating_add(p.fan)));
+            price = p.added(price, b);
             b = qmul(b, p.fan);
             placed |= 1 << x;
             tested = true;
@@ -1792,7 +1836,7 @@ fn search(l: &Line<'_, '_>, start: u64, sc: &mut [u8], at: usize) -> Option<Orde
                 continue;
             }
             let p = l.price(x, placed)?;
-            let c = cost.saturating_add(qmul(b, p.probe.saturating_mul(Q).saturating_add(p.fan)));
+            let c = p.added(cost, b);
             let (np, c, nb) = close(l, placed | 1 << x, c, qmul(b, p.fan))?;
             let ns = subset(np);
             if c < word::<u64>(sc, s_at(ns)) {
@@ -1912,7 +1956,52 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     }
 }
 
-pub const PLAN_ORDER_PHASES: &[TwinPhase] = &[TwinPhase { name: "order", items: plan_items, run: plan_order, again: None }];
+/// `patterns`: one item (§5). The patterns' table rebuilt from the chains as planned: emptied, then every rule's
+/// chains' patterns inserted (`insert_patterns`, `finish`'s), so a pattern no line reads any more is gone and a
+/// reordered line's new one is in it. Then each relation bound whose state a pattern of it finds unserved (a member no
+/// index answers it by: `State::serves`) listed for its whole fold, by symbol (`memo_folds_at`; `MH_FOLDS_AT` its
+/// count): the fold builds the table's patterns (`trace::spec`), before the wave reads the reordered chain.
+fn plan_patterns(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let table = c.table;
+    let ([rels], [ch, memo]) = c.views([RELS], [CHAIN_BLOCK, MEMO]);
+    let (ptable, pcap) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize);
+    for e in 0..pcap {
+        set_word::<u32>(ch, ptable + 8 * e, 0);
+        set_word::<u32>(ch, ptable + 8 * e + 4, 0);
+    }
+    let rules = word::<u32>(ch, CH_RULES_AT) as usize;
+    let n = insert_patterns(ch, rules);
+    set_word::<u32>(ch, CH_PATTERNS_AT, n);
+    let at = memo_folds_at(word::<u32>(ch, CH_CHAINS_AT) as usize);
+    let mut folds = 0usize;
+    for q in 0..word::<u32>(rels, crate::wave::RL_N_AT) as usize {
+        let r = |w: usize| crate::wave::rel(rels, q, w);
+        let (sym, h) = (r(crate::wave::RL_SYM), if r(crate::wave::RL_AFTER) != NONE32 { r(crate::wave::RL_AFTER) } else { r(crate::wave::RL_BEFORE) });
+        if sym == 0 || h == NONE32 {
+            continue;
+        }
+        let st = rerail_blocks::layer::State::chain(table, Some(h), r(crate::wave::RL_ARITY) as usize).expect("a bound relation's state, its layers reached by reference");
+        let unserved = patterns(ch).any(|(rel, _, mask)| {
+            let mut cols = [0u16; MAX_ARITY];
+            let mut nc = 0;
+            for i in (0..MAX_ARITY).filter(|&i| mask >> i & 1 != 0) {
+                cols[nc] = i as u16;
+                nc += 1;
+            }
+            rel == sym && !st.serves(&cols[..nc])
+        });
+        if unserved {
+            set_word::<u32>(memo, at + 4 * folds, sym);
+            folds += 1;
+        }
+    }
+    set_word::<u32>(memo, MH_FOLDS_AT, folds as u32);
+}
+
+pub const PLAN_ORDER_PHASES: &[TwinPhase] = &[
+    TwinPhase { name: "order", items: plan_items, run: plan_order, again: None },
+    TwinPhase { name: "patterns", items: |_| 1, run: plan_patterns, again: None },
+];
 
 // ---- plan_lines: each line's measures folded, and the lines due listed (the *Priced Chain Orders* page, §3) ---------
 
@@ -2020,7 +2109,8 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     }
 }
 
-/// `list`: one item. The lines due, by number, into the list past the entries; its length in the header.
+/// `list`: one item. The lines due, by number, into the list past the entries; its length in the header; the fold list
+/// emptied and the chains noted.
 fn plan_list(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let ([ch], [memo]) = c.views([CHAIN_BLOCK], [MEMO]);
     let chains = word::<u32>(ch, CH_CHAINS_AT) as usize;
@@ -2032,6 +2122,9 @@ fn plan_list(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
     }
     set_word::<u32>(memo, MH_DUE_AT, at as u32);
+    // The fold list emptied (`plan_order`'s `patterns` fills it, for this step's whole folds), the chains noted.
+    set_word::<u32>(memo, MH_FOLDS_AT, 0);
+    set_word::<u32>(memo, MH_CHAINS_AT, chains as u32);
 }
 
 /// `plan_lines`' items: the chains.

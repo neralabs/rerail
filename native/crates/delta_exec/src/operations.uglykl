@@ -155,6 +155,7 @@ DECLARE_KERNEL2(delta_exec, consolidate,
     WOBUFFER, ukl_facts_block, facts, "[block]",
     RWBUFFER, ukl_control_block, control, "[block]",
     RWBUFFER, ukl_scratch_block, scratch, "[block]",
+    ROBUFFER, ukl_control_block, patterns, "[block]",
     REFERS, facts, below, "1",
     ARGS, ConsolidateP, p, )
 
@@ -163,6 +164,7 @@ DECLARE_KERNEL2(delta_exec, merge,
     ROBUFFER, ukl_facts_block, newest, "[block]",
     WOBUFFER, ukl_facts_block, facts, "[block]",
     RWBUFFER, ukl_scratch_block, scratch, "[block]",
+    ROBUFFER, ukl_control_block, patterns, "[block]",
     REFERS, facts, below, "1",
     ARGS, MergeP, p, )
 

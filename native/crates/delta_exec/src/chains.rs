@@ -82,7 +82,8 @@ pub fn chains_facts(_: &Table<'_>, _: usize, ch: &[u8], _: Option<usize>) -> Vec
 }
 
 /// Order (an item a chain, or a line listed due).
-static PLAN_ORDER_PHASES: [Phase; 1] = [ph("order", Across::Nothing, Output::InPlace, &[])];
+/// Order (an item a line), patterns (one item: the table rebuilt, the relations to fold whole listed).
+static PLAN_ORDER_PHASES: [Phase; 2] = [ph("order", Across::Nothing, Output::InPlace, &[]), ph("patterns", Across::Nothing, Output::InPlace, &[])];
 /// Fold (an item a chain), list (one item).
 static PLAN_LINES_PHASES: [Phase; 2] = [ph("fold", Across::Nothing, Output::InPlace, &[]), ph("list", Across::Nothing, Output::InPlace, &[])];
 
@@ -122,7 +123,7 @@ pub fn plan_order_facts(table: &Table<'_>, slot: usize, b: &[u8], part: Option<u
 
 /// A memo's facts (`plan_order_facts`), also the frame operators' memo slot's.
 pub fn memo_facts(b: &[u8]) -> Vec<Vec<i64>> {
-    let n = b.len().saturating_sub(twin::MEMO_AT) / (twin::MEMO_ENTRY + 4);
+    let n = (word::<u32>(b, twin::MH_CHAINS_AT) as usize).min(b.len().saturating_sub(twin::MEMO_AT) / (twin::MEMO_ENTRY + 4));
     let mut rows: Vec<Vec<i64>> = (0..n)
         .map(|x| {
             let e = twin::MEMO_AT + twin::MEMO_ENTRY * x;
@@ -141,6 +142,8 @@ pub fn memo_facts(b: &[u8]) -> Vec<Vec<i64>> {
     let due = word::<u32>(b, twin::MH_DUE_AT) as usize;
     let list = twin::memo_list_at(n);
     rows.push([-1, due as i64].into_iter().chain((0..due.min(n)).map(|i| i64::from(word::<u32>(b, list + 4 * i)))).collect());
+    let (folds, at) = (word::<u32>(b, twin::MH_FOLDS_AT) as usize, twin::memo_folds_at(n));
+    rows.push([-2, folds as i64].into_iter().chain((0..folds.min(b.len().saturating_sub(at) / 4)).map(|i| i64::from(word::<u32>(b, at + 4 * i)))).collect());
     rows
 }
 
@@ -199,9 +202,9 @@ pub fn launch_of(dir: &mut Directory, heads: &[Option<BlockId>; RELATIONS.len()]
 }
 
 /// A memo for `chains`' lines (the operator's cache, 0686 §6.1): an entry a chain, each made by `plan_lines`' first
-/// launch (`init`), and its due list.
-fn memo_of(dir: &mut Directory, chains: usize) -> BlockId {
-    dir.make(kind::CONTROL, twin::memo_bytes(chains))
+/// launch (`init`), its due list, and its fold list (a relation a pattern of the table's `pcap` at most).
+fn memo_of(dir: &mut Directory, chains: usize, pcap: usize) -> BlockId {
+    dir.make(kind::CONTROL, twin::memo_bytes(chains, pcap))
 }
 
 /// A scratch for `plan_order`'s searches: `DP_BYTES` a chain, reserved, touched only where a line is searched.
@@ -316,13 +319,13 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
                 let t = dir.read_range("chains", ch, ptable, 8 * pcap)?;
                 let w = |at: usize| u32::from_le_bytes(t.bytes()[at..at + 4].try_into().expect("a word"));
                 let patterns = (0..pcap).map(|e| (w(8 * e), w(8 * e + 4))).filter(|&(r, _)| r != 0).map(|(r, am)| (r, am & 0xFFFF, am >> 16)).collect();
-                Ok((answer, patterns))
+                Ok((answer, patterns, pcap))
             }
         }
     })();
     match read {
-        Ok((answer, patterns)) => {
-            let memo = memo_of(dir, answer.chains as usize);
+        Ok((answer, patterns, pcap)) => {
+            let memo = memo_of(dir, answer.chains as usize, pcap);
             let chains = Chains { block: ch, answer, patterns, kform: *heads, atoms, memo };
             // The memo's entries made; then, for a test's drawn orders (`with_drawn_orders`), each line's joins in an
             // order drawn for it, by `plan_order`.

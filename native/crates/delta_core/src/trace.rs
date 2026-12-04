@@ -239,6 +239,15 @@ impl Ids {
     }
 }
 
+/// Whether member `m` answers a key on `cols` by an index: a delta's key index on the first column, a layer's
+/// (`Layer::serves`).
+fn member_serves(m: &Member<'_>, cols: &[u16]) -> bool {
+    match m {
+        Member::Delta(d) => cols.first().is_some_and(|&c| d.runs.keyed(c as usize)),
+        Member::Layer(l) => l.serves(cols),
+    }
+}
+
 impl<'a> State<'a> {
     /// The state at layer `head` (`None`: the empty state, of `arity` columns), its layers reached through `reach`.
     /// Each layer is checked once: reached, committed, of `arity` columns, where the layer above refers to it, and
@@ -725,6 +734,22 @@ impl<'a> State<'a> {
                 m => m.n() as u64,
             })
             .sum()
+    }
+
+    /// What a probe by the columns `cols` costs once its index is built, and the build (the *Priced Chain Orders* page,
+    /// §5; `ukl/delta/price.h`'s `probe_built`): 1 a member, and each row of a member no index answers, built once (a
+    /// whole fold, which takes every delta). Of no key, every row and no build.
+    pub fn probe_built(&self, cols: &[u16]) -> (u64, u64) {
+        if cols.is_empty() {
+            return (self.probe_price(cols), 0);
+        }
+        self.members().fold((0, 0), |(p, b), (_, m)| (p + 1, b + if member_serves(&m, cols) { 0 } else { m.n() as u64 }))
+    }
+
+    /// Whether every member's index answers a key on `cols` (a probe that reads only its key's rows): the trace needs
+    /// no whole fold for it.
+    pub fn serves(&self, cols: &[u16]) -> bool {
+        !cols.is_empty() && self.members().all(|(_, m)| member_serves(&m, cols))
     }
 
     /// An upper bound on the rows `matching(cols, key)` gives, from its indexes alone (the joins design pass's F6: a

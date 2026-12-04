@@ -83,8 +83,8 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
-    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
     Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
@@ -1106,6 +1106,32 @@ fn rule_over(dir: &mut Directory, src: &str, ins: &[Input<'_>], arity: usize) ->
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
 
+/// A rule over two-column input relations `ins` (each `(name, its rows, its edit)`), traces indexed by their canonical
+/// order alone, its output `p` of `arity`: its chains and the wave binding them, and each input's trace by its symbol.
+#[cfg(test)]
+fn bare_rule_over(dir: &mut Directory, src: &str, ins: &[Input<'_>], arity: usize) -> (Cross, Vec<(u32, Trace)>) {
+    let p = kform_of(dir, &[("rule.rerail", src)]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let mut binds = Vec::new();
+    let mut traces = Vec::new();
+    for (name, rows, edit) in ins {
+        let shape = Shape::run(vec![ColType::I64, ColType::I64], vec![0, 1], None);
+        let mut t = Trace::new(&shape).expect("a trace").with_roll_up(RollUp::Never);
+        let pairs: Vec<(&[i64], i32)> = rows.iter().map(|r| (&r[..], 1)).collect();
+        let before = crate::contract::push_layer(&cpu, dir, &mut t, &pairs).expect("the before state");
+        let after = crate::contract::push_layer(&cpu, dir, &mut t, edit).expect("the after state");
+        let s = sym(dir, name);
+        binds.push(crate::wave::Bind { sym: s, arity: 2, before: Some(before), after: Some(after), out: None, docs: None, counts: None });
+        traces.push((s, t));
+    }
+    binds.push(crate::wave::Bind { sym: sym(dir, "p"), arity, before: None, after: None, out: Some(0), docs: None, counts: None });
+    let shapes = [cols_shape(arity)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    (Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }, traces)
+}
+
 /// `p(x, y, z, w) :- a(x), b(x, y), c(x, z), d(x, w).` over `a` of three values, `b` a hundred rows a value, `c` one,
 /// `d` ten, and an edit adding `a(4)` and a row of each at 4: `a`'s term priced past a search's work.
 fn fanned_rules(dir: &mut Directory) -> Cross {
@@ -1685,6 +1711,56 @@ wave_cases! {
 /// `consolidate`'s launch over the run of `pairs` on `t`, as `Trace::commit` makes it: the runs, the new layer's block
 /// over the head, control, and the scratch slot.
 fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)]) -> Case {
+    let pat = dir.make(kind::CONTROL, 8);
+    consolidate_launch_with(dir, t, pairs, (pat, 0))
+}
+
+/// A patterns' table as a chain block holds it (`CH_PCAP_AT`, `CH_PTABLE_AT`, its entries; the words a fold's `spec`
+/// reads), its entries relation `sym`'s bound columns `masks` of arity 3, and relation `sym + 1`'s second column (a
+/// pattern no fold of `sym` reads), past an empty entry.
+fn patterns_block(dir: &mut Directory, sym: u32, masks: &[u32]) -> crate::dir::BlockId {
+    use rerail_delta_twins::chains::{CH_PCAP_AT, CH_PTABLE_AT};
+    let (pcap, ptable) = (8usize, BODY_AT + 256);
+    let id = dir.make(kind::CONTROL, ptable + 8 * pcap - BODY_AT);
+    let b = dir.block(id).expect("just made");
+    let mut w = pin_block(&b, "a patterns' table", true).expect("a write pin");
+    let bytes = w.bytes_mut().expect("a write pin");
+    set_word::<u32>(bytes, CH_PCAP_AT, pcap as u32);
+    set_word::<u32>(bytes, CH_PTABLE_AT, ptable as u32);
+    let mut entries: Vec<(u32, u32)> = vec![(0, 0), (sym + 1, 3 | 2 << 16)];
+    entries.extend(masks.iter().map(|&m| (sym, 3 | m << 16)));
+    entries.resize(pcap, (0, 0));
+    for (e, (r, am)) in entries.into_iter().enumerate() {
+        set_word::<u32>(bytes, ptable + 8 * e, r);
+        set_word::<u32>(bytes, ptable + 8 * e + 4, am);
+    }
+    id
+}
+
+/// `orders_shape`'s relation in a patterns' table: its second and third columns (an order [1, 2]), its third (an
+/// order [2]), its second (led by [1, 2]: none) and its first (led by the canonical order: none). The shape's own
+/// orders replaced by these, its hashed index and filter kept.
+const ORDERS_SYM: u32 = 41;
+const ORDERS_MASKS: [u32; 4] = [0b010, 0b110, 0b001, 0b100];
+
+/// A layer of `orders_shape` over two, its sorted orders the patterns' table's (the *Priced Chain Orders* page, §5).
+fn consolidate_patterns_case(dir: &mut Directory) -> Case {
+    let t = trace_of(dir, orders_shape(), &order_layers());
+    let pairs: Vec<(Vec<i64>, i32)> = (0..30).map(|i| (order_row(i * 7 + 3), -1)).chain((500..700).map(|i| (order_row(i), 1))).collect();
+    let pat = patterns_block(dir, ORDERS_SYM, &ORDERS_MASKS);
+    consolidate_launch_with(dir, &t, &pairs, (pat, ORDERS_SYM))
+}
+
+/// A table asking three sorted orders beside the hashed index and filter: past `MAX_IX`, refused (`REFUSED_INDEXES`).
+fn consolidate_indexes_refused_case(dir: &mut Directory) -> Case {
+    let t = trace_of(dir, orders_shape(), &order_layers());
+    let pairs: Vec<(Vec<i64>, i32)> = (500..520).map(|i| (order_row(i), 1)).collect();
+    let pat = patterns_block(dir, ORDERS_SYM, &[0b110, 0b101, 0b100]);
+    consolidate_launch_with(dir, &t, &pairs, (pat, ORDERS_SYM))
+}
+
+/// `consolidate_launch` with the patterns' table slot `pat` and its relation.
+fn consolidate_launch_with(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)], (pat, sym): (crate::dir::BlockId, u32)) -> Case {
     let runs = given_runs(dir, t.shape(), pairs);
     let n = pairs.len();
     let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(n), rerail_blocks::layer::layer_room(t.shape(), n)).expect("a layer's block");
@@ -1694,7 +1770,7 @@ fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)])
     let ctl = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
     let scratch = crate::trace::scratch_slot(dir, n);
     let below = t.head().map_or(NONE, |h| h.0);
-    Case { slots: vec![runs, out, ctl, scratch], params: params(rerail_delta_twins::trace::ConsolidateP { below, below_at: BODY_AT as u32 }) }
+    Case { slots: vec![runs, out, ctl, scratch, pat], params: params(rerail_delta_twins::trace::ConsolidateP { below, below_at: BODY_AT as u32, sym }) }
 }
 
 /// A trace of `(part, value)` rows partitioned on its first column, its layers `layers` committed on the CPU.
@@ -1951,6 +2027,20 @@ fn merge_launch_of(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>], deltas:
 
 /// `merge_launch_of` a trace of `shape`.
 fn merge_launch_shaped(dir: &mut Directory, shape: Shape, layers: &[Vec<(Vec<i64>, i32)>], deltas: usize) -> Case {
+    let pat = dir.make(kind::CONTROL, 8);
+    merge_launch_with(dir, shape, layers, deltas, (pat, 0))
+}
+
+/// `merge_orders_case`'s layers, the merged layer's sorted orders the patterns' table's (§5: a whole fold builds them).
+fn merge_patterns_case(dir: &mut Directory) -> Case {
+    let [first, second] = order_layers();
+    let third: Vec<(Vec<i64>, i32)> = (400..430).map(|i| (order_row(i), -1)).chain((600..650).map(|i| (order_row(i), 1))).collect();
+    let pat = patterns_block(dir, ORDERS_SYM, &ORDERS_MASKS);
+    merge_launch_with(dir, orders_shape(), &[first, second, third], 0, (pat, ORDERS_SYM))
+}
+
+/// `merge_launch_shaped` with the patterns' table slot `pat` and its relation.
+fn merge_launch_with(dir: &mut Directory, shape: Shape, layers: &[Vec<(Vec<i64>, i32)>], deltas: usize, (pat, sym): (crate::dir::BlockId, u32)) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let mut t = Trace::new(&shape).expect("a trace").with_roll_up(RollUp::Never);
     let first = push_layer(&cpu, dir, &mut t, &layers[0]).expect("a layer");
@@ -1967,7 +2057,7 @@ fn merge_launch_shaped(dir: &mut Directory, shape: Shape, layers: &[Vec<(Vec<i64
     let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
     dir.refer(out, first, BODY_AT).expect("the layer below referred to");
     let scratch = crate::trace::scratch_slot(dir, rows);
-    Case { slots: vec![head, out, scratch], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below: first.0, below_at: BODY_AT as u32 }) }
+    Case { slots: vec![head, out, scratch, pat], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below: first.0, below_at: BODY_AT as u32, sym }) }
 }
 
 /// `house` over `texts` (each a blob, laid in one frozen block), the blobs' rows holding `known`'s already, and the
@@ -2305,6 +2395,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("TRACE_REFUSED_ADDED", rerail_delta_twins::trace::REFUSED_ADDED as usize),
         ("TRACE_REFUSED_LEVELS", rerail_delta_twins::trace::REFUSED_LEVELS as usize),
         ("TRACE_REFUSED_OUTGREW", rerail_delta_twins::trace::REFUSED_OUTGREW as usize),
+        ("TRACE_REFUSED_INDEXES", rerail_delta_twins::trace::REFUSED_INDEXES as usize),
         ("SKETCH_FEW", kept_form::FEW),
         ("SKETCH_REGISTERS", kept_form::REGISTERS),
         ("SKETCH_BUCKETS", kept_form::BUCKETS),
@@ -2525,6 +2616,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PO_ME_OBS", ch_twin::ME_OBS),
         ("PO_ME_OBS_MASK", ch_twin::ME_OBS_MASK),
         ("PO_MH_DUE_AT", ch_twin::MH_DUE_AT),
+        ("PO_MH_FOLDS_AT", ch_twin::MH_FOLDS_AT),
+        ("PO_MH_CHAINS_AT", ch_twin::MH_CHAINS_AT),
         ("PO_DUE_NONE", ch_twin::DUE_NONE as usize),
         ("PO_DUE_GREEDY", ch_twin::DUE_GREEDY as usize),
         ("PO_DUE_SEARCH", ch_twin::DUE_SEARCH as usize),

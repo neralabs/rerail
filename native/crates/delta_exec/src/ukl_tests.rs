@@ -207,3 +207,77 @@ fn a_search_finds_the_order_greedy_misses() {
     let (price, key) = (memo_word(&dir, &x.chains, t, twin::ME_PRICE, 8), memo_word(&dir, &x.chains, t, twin::ME_KEY_PRICE, 8));
     assert!(price < key, "{price} under key order's {key}");
 }
+
+/// The *Priced Chain Orders* page's §5 (P5): `p(x, y, z) :- a(x, y), b(y, z), c(x, z).` over traces indexed by their
+/// canonical order alone: `a` fifty rows an `x`, `b` one row a `z`. Key order's `c` term (and the cold chain) probes `a`
+/// by its first column, fifty rows a binding; planned, it probes `b` by its second (one row, its index priced at its
+/// build), then tests `a`. The patterns' table, rebuilt from the chains as planned, gains `b`'s second column and drops
+/// `a`'s first (no line reads it now), and lists `a` and `b` for their whole fold (`a`'s second column, `b`'s term's,
+/// and `b`'s new one, unserved). Folded whole with the table's orders, each serves its patterns; planned again over
+/// the folded states, no relation is listed.
+#[test]
+fn a_reordered_lines_pattern_is_built_before_it_runs_and_an_unread_one_dropped() {
+    use rerail_delta_twins::chains as twin;
+    let mut dir = Directory::default();
+    let cpu = Runner::new().unwrap();
+    let a: Vec<Vec<i64>> = (0..2).flat_map(|x| (0..50).map(move |y| vec![x, y])).collect();
+    let b: Vec<Vec<i64>> = (0..50).flat_map(|y| (0..2).map(move |k| vec![y, 2 * y + k])).collect();
+    let c: Vec<Vec<i64>> = vec![vec![0, 0]];
+    let (x, mut traces) = super::bare_rule_over(
+        &mut dir,
+        "p(x, y, z) :- a(x, y), b(y, z), c(x, z).\n",
+        &[("a", a, vec![(vec![7, 70], 1)]), ("b", b, vec![(vec![70, 200], 1)]), ("c", c, vec![(vec![1, 4], 1)])],
+        3,
+    );
+    let before: Vec<(u32, u32, u32)> = {
+        let l = dir.read("chains", &[x.chains.block]).unwrap();
+        twin::patterns(l.block(0)).collect()
+    };
+    let rels = super::waved(&mut dir, &x);
+    crate::chains::plan_lines(&cpu, &mut dir, &x.chains, rels, false).unwrap();
+    crate::chains::plan_order(&cpu, &mut dir, &x.chains, rels, 0, false).unwrap();
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(x.chains.atoms).find(dir, s).unwrap() as u32;
+    let (sa, sb) = (sym(&dir, "a"), sym(&dir, "b"));
+    // `c`'s term: `b` first (key place 1), then `a`.
+    let t = term_of(&dir, &x.chains, "c");
+    let state = memo_word(&dir, &x.chains, t, twin::ME_STATE, 4) as u32;
+    assert!(matches!(state, twin::PLANNED_PRICED | twin::PLANNED_SEARCHED), "c's term planned, not key order: {state}");
+    assert_eq!((0..2).map(|y| memo_word(&dir, &x.chains, t, twin::ME_ORDER + y, 1)).collect::<Vec<_>>(), vec![1, 0], "b, then a");
+    let (table, folds) = {
+        let l = dir.read("chains", &[x.chains.block, x.chains.memo]).unwrap();
+        let (ch, memo) = (l.block(0), l.block(1));
+        let table: Vec<(u32, u32, u32)> = twin::patterns(ch).collect();
+        let at = twin::memo_folds_at(twin::answer(ch).chains as usize);
+        let n = u32::from_le_bytes(memo[twin::MH_FOLDS_AT..twin::MH_FOLDS_AT + 4].try_into().unwrap()) as usize;
+        let folds: Vec<u32> = (0..n).map(|i| u32::from_le_bytes(memo[at + 4 * i..at + 4 * i + 4].try_into().unwrap())).collect();
+        (table, folds)
+    };
+    assert!(table.contains(&(sb, 2, 0b10)), "b by its second column, the planned line's: {table:?}");
+    assert!(before.contains(&(sa, 2, 0b01)) && !table.contains(&(sa, 2, 0b01)), "a by its first column, key order's (c's term and the cold chain), read by no line now: {table:?}");
+    let mut listed = folds.clone();
+    listed.sort_unstable();
+    let mut want = vec![sa, sb];
+    want.sort_unstable();
+    assert_eq!(listed, want, "a and b folded whole: their states serve no probe by their second column");
+    // Each listed trace folded whole, its orders the table's: it serves every pattern of it.
+    let mut binds = x.binds.clone();
+    for (s, tr) in traces.iter_mut().filter(|(s, _)| folds.contains(s)) {
+        tr.set_patterns(x.chains.block, *s);
+        let head = tr.fold_whole(&cpu, &mut dir, crate::op::Tiling::WHOLE).unwrap().unwrap();
+        let l = dir.read("a folded state", &[head]).unwrap();
+        let reach = l.table();
+        let st = rerail_blocks::layer::State::chain(&reach, Some(head.0), 2).unwrap();
+        for &(r, _, mask) in table.iter().filter(|p| p.0 == *s) {
+            let cols: Vec<u16> = (0..2u16).filter(|&c| mask >> c & 1 != 0).collect();
+            assert!(st.serves(&cols), "{s}'s pattern {mask:#b} served after its whole fold ({r})");
+        }
+        let bind = binds.iter_mut().find(|b| b.sym == *s).unwrap();
+        (bind.before, bind.after) = (None, Some(head));
+    }
+    let x2 = super::Cross { binds, ..x };
+    let rels2 = crate::wave::rels_block(&mut dir, &x2.binds, &x2.shapes, None).unwrap();
+    crate::chains::plan_order(&cpu, &mut dir, &x2.chains, rels2, 0, false).unwrap();
+    let l = dir.read("memo", &[x2.chains.memo]).unwrap();
+    let n = u32::from_le_bytes(l.block(0)[twin::MH_FOLDS_AT..twin::MH_FOLDS_AT + 4].try_into().unwrap());
+    assert_eq!(n, 0, "every pattern served: no whole fold");
+}

@@ -152,6 +152,7 @@ fn refusal_of(code: u64) -> &'static str {
         3 => "a row added is already live in the trace",
         4 => "a key is live at two levels (0364: a rewrite kills the old level's row)",
         5 => "the run's δ outgrew its runs block: rerun at the room its writers needed",
+        6 => "the patterns' table asks more sorted orders of the relation than a layer holds",
         _ => "an unknown refusal",
     }
 }
@@ -241,6 +242,9 @@ pub struct Trace {
     delta_pairs: Vec<usize>,
     /// The rows its commits changed, as their answers said (`changed`), summed: the work a run's writes did.
     answered: u64,
+    /// The patterns' table its folds read its sorted orders from (a chain block's, `spec`), and its relation's symbol:
+    /// `None`, its shape's own.
+    patterns: Option<(BlockId, u32)>,
 }
 
 /// The room a trace's open runs first have (`Trace::write`); past it, what is open is committed and the next runs
@@ -250,7 +254,32 @@ const FIRST_WRITTEN: usize = 64;
 impl Trace {
     /// An empty trace of `shape`; refused when the shape cannot be stored (P§11.2's grouping, what is not built).
     pub fn new(shape: &Shape) -> Result<Trace, String> {
-        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, claimed: 0, cap: 0, given: Vec::new(), rows: Vec::new(), deltas: 0, learned: true, holds: Vec::new(), delta_pairs: Vec::new(), answered: 0 })
+        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, claimed: 0, cap: 0, given: Vec::new(), rows: Vec::new(), deltas: 0, learned: true, holds: Vec::new(), delta_pairs: Vec::new(), answered: 0, patterns: None })
+    }
+
+    /// Its folds' sorted orders read from the patterns' table of the chain block `chains`, for relation `sym` (the
+    /// *Priced Chain Orders* page, §5: the orders its program's lines, as planned, probe it by).
+    pub fn set_patterns(&mut self, chains: BlockId, sym: u32) {
+        self.patterns = Some((chains, sym));
+    }
+
+    /// Its chain folded whole into one layer (`merge` of every member), its sorted orders the patterns' table's: a
+    /// pattern a planned line probes it by, built before the line runs (§5). Its head after.
+    pub fn fold_whole(&mut self, ops: &Runner, dir: &mut Directory, tiling: Tiling) -> Result<Option<BlockId>, String> {
+        if self.head.is_none() {
+            return Ok(None);
+        }
+        self.learn(dir)?;
+        let count = self.chain.len() as u32;
+        self.roll_up(ops, dir, count, tiling).map(Some)
+    }
+
+    /// The patterns' table slot a fold binds and its relation (0: none, a block of no table, made for the launch).
+    fn patterns_slot(&self, dir: &mut Directory) -> (BlockId, u32, bool) {
+        match self.patterns {
+            Some((b, sym)) => (b, sym, false),
+            None => (dir.make(kind::CONTROL, 8), 0, true),
+        }
     }
 
     /// A kept trace (`Placement::KeptFile`) opened from its blocks' folder (`Directory::open_kept`): its head the
@@ -500,17 +529,22 @@ impl Trace {
         // and nothing is read (AD-002). A runs block that outgrew its room is `consolidate`'s to refuse.
         let sizes: Vec<usize> = items.iter().map(|(_, r)| dir.noted(*r)).collect();
         // Each trace's launch: its runs, the new layer's block over its head, control, and the scratch slot.
-        let mut slots: Vec<[BlockId; 4]> = Vec::with_capacity(items.len());
+        let mut slots: Vec<[BlockId; 5]> = Vec::with_capacity(items.len());
         let mut params: Vec<[u8; ConsolidateP::SIZE]> = Vec::with_capacity(items.len());
+        let mut made_patterns: Vec<BlockId> = Vec::new();
         let made = (|| {
             for ((t, runs), &n) in items.iter().zip(&sizes) {
                 let out = dir.make_placed(t.shape.placement, kind::FACTS, out_bytes(n), layer_room(&t.shape, n))?;
-                slots.push([*runs, out, dir.make(kind::CONTROL, CONTROL_BYTES), scratch_slot(dir, n)]);
+                let (pat, sym, made) = t.patterns_slot(dir);
+                if made {
+                    made_patterns.push(pat);
+                }
+                slots.push([*runs, out, dir.make(kind::CONTROL, CONTROL_BYTES), scratch_slot(dir, n), pat]);
                 if let Some(h) = t.head {
                     dir.refer(out, h, BODY_AT)?;
                 }
                 let mut p = [0u8; ConsolidateP::SIZE];
-                ConsolidateP { below: t.head.map_or(NONE, |h| h.0), below_at: BODY_AT as u32 }.write(&mut p);
+                ConsolidateP { below: t.head.map_or(NONE, |h| h.0), below_at: BODY_AT as u32, sym }.write(&mut p);
                 params.push(p);
             }
             Ok::<_, String>(())
@@ -552,6 +586,7 @@ impl Trace {
                 dir.release(b);
             }
         }
+        made_patterns.into_iter().for_each(|b| dir.release(b));
         // A runs block whose launch was never made.
         for (_, r) in items.iter().skip(slots.len()) {
             dir.release(*r);
@@ -919,20 +954,27 @@ impl Trace {
             return Ok(());
         }
         let mut plans: Vec<(usize, usize)> = Vec::with_capacity(folds.len());
-        let mut slots: Vec<[BlockId; 3]> = Vec::with_capacity(folds.len());
+        let mut slots: Vec<[BlockId; 4]> = Vec::with_capacity(folds.len());
         let mut params: Vec<[u8; MergeP::SIZE]> = Vec::with_capacity(folds.len());
+        let mut syms: Vec<u32> = Vec::with_capacity(folds.len());
+        let mut made_patterns: Vec<BlockId> = Vec::new();
         let made = (|| {
             for (t, count) in folds.iter() {
                 let head = t.head.ok_or("a fold of an empty trace")?;
                 let (keep, below, rows) = t.fold_plan(*count)?;
                 let out = dir.make_placed(t.shape.placement, kind::FACTS, out_bytes(rows), layer_room(&t.shape, rows))?;
-                slots.push([head, out, scratch_slot(dir, rows)]);
+                let (pat, sym, made) = t.patterns_slot(dir);
+                if made {
+                    made_patterns.push(pat);
+                }
+                syms.push(sym);
+                slots.push([head, out, scratch_slot(dir, rows), pat]);
                 plans.push((keep, rows));
                 if let Some(b) = below {
                     dir.refer(out, b, BODY_AT)?;
                 }
                 let mut p = [0u8; MergeP::SIZE];
-                MergeP { head: head.0, count: *count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut p);
+                MergeP { head: head.0, count: *count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32, sym: *syms.last().expect("its relation") }.write(&mut p);
                 params.push(p);
             }
             Ok::<_, String>(())
@@ -949,6 +991,7 @@ impl Trace {
             }
         }
         slots.iter().for_each(|s| dir.release(s[2]));
+        made_patterns.into_iter().for_each(|b| dir.release(b));
         if let Err(e) = run {
             slots.iter().for_each(|s| dir.release(s[1]));
             return Err(e);
@@ -1154,8 +1197,9 @@ pub fn consolidate_case<'r>(shape: &'r Shape, rows: &'r [(Vec<i64>, i32)]) -> im
         let ctl = dir.make(kind::CONTROL, CONTROL_BYTES);
         let scratch = scratch_slot(dir, rows.len());
         let mut params = vec![0u8; ConsolidateP::SIZE];
-        ConsolidateP { below: NONE, below_at: BODY_AT as u32 }.write(&mut params);
-        Case { slots: vec![runs, out, ctl, scratch], params }
+        ConsolidateP { below: NONE, below_at: BODY_AT as u32, sym: 0 }.write(&mut params);
+        let pat = dir.make(kind::CONTROL, 8);
+        Case { slots: vec![runs, out, ctl, scratch, pat], params }
     }
 }
 
@@ -1188,8 +1232,9 @@ pub fn merge_case<'r>(shape: &'r Shape, runs: &'r [Vec<(Vec<i64>, i32)>], count:
         }
         let scratch = scratch_slot(dir, total);
         let mut params = vec![0u8; MergeP::SIZE];
-        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
-        Case { slots: vec![head, out, scratch], params }
+        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32, sym: 0 }.write(&mut params);
+        let pat = dir.make(kind::CONTROL, 8);
+        Case { slots: vec![head, out, scratch, pat], params }
     }
 }
 
