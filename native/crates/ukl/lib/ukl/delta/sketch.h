@@ -360,6 +360,48 @@ UKL_INLINE uint64_t sk_estimate(uint64_t sum, uint32_t zeros, uint64_t rows) {
 UKL_INLINE uint64_t sk_sat_add(uint64_t a, uint64_t b) { return a + b < a ? 0xFFFFFFFFFFFFFFFFull : a + b; }
 UKL_INLINE uint64_t sk_sat_mul(uint64_t a, uint64_t b) { return a != 0u && b > 0xFFFFFFFFFFFFFFFFull / a ? 0xFFFFFFFFFFFFFFFFull : a * b; }
 
+// The rows of value `v` the kept bytes `b[at..end]` count exactly (`sketch::count`): its few values', a page's or a
+// label set's (0 a value it does not hold); false when they keep rank counts alone, or are not a sketch's.
+UKL_INLINE bool sk_count(CBlk b, uint32_t at, uint32_t end, int64_t v, UKL_PRIVATE uint64_t* out) {
+    SkIn in;
+    in.b = b;
+    in.at = at;
+    in.end = end;
+    in.ok = true;
+    if (sk_byte(&in) != SKETCH_FORMAT) return false;
+    uint32_t form = sk_byte(&in);
+    sk_varint(&in);
+    for (uint32_t x = 0u; x < SKETCH_REGISTERS; x++) sk_byte(&in);
+    for (uint32_t x = 0u; x < SKETCH_BUCKETS; x++) sk_varint(&in);
+    uint64_t n = sk_varint(&in), found = 0u;
+    if (!in.ok) return false;
+    if (form == SK_FEW_FORM) {
+        for (uint64_t e = 0u; e < n && in.ok; e++) {
+            int64_t x = sk_unzigzag(sk_varint(&in));
+            uint64_t k = sk_varint(&in);
+            if (x == v) found = k;
+        }
+    } else if (form == SK_PAGE_FORM) {
+        int64_t base = sk_unzigzag(sk_varint(&in));
+        uint64_t i = 0u;
+        for (uint64_t e = 0u; e < n && in.ok; e++) {
+            i += sk_varint(&in);
+            uint64_t k = sk_varint(&in);
+            if ((int64_t)((uint64_t)base + i) == v) found = k;
+        }
+    } else if (form == SK_LABELS_FORM) {
+        for (uint64_t e = 0u; e < n && in.ok; e++) {
+            uint64_t x = sk_varint(&in), k = sk_varint(&in);
+            if ((int64_t)x == v) found = k;
+        }
+    } else {
+        return false;
+    }
+    if (!in.ok) return false;
+    *out = found;
+    return true;
+}
+
 // The reading of the kept bytes `b[at..end]` (`sketch::reading`), as they stream: false when they are not a sketch's of
 // this format.
 UKL_INLINE bool sk_reading(CBlk b, uint32_t at, uint32_t end, UKL_PRIVATE SkReading* r) {

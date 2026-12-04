@@ -7,6 +7,102 @@ use crate::x86::avx512::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::shared::*;
 
+/// `ch_view_of`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i038018cbe473ba35(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: R<2>, x2: R<1>) -> R<1> {
+	let mut x3: u32 = 0;
+	let mut live = k;
+	let mut res = Z1;
+	x3 = 0u32;
+	let mut t0 = live;
+	loop {
+		let t1 = splat(if x3 < 7u32 { u32::MAX } else { 0 });
+		t0 = R([vandq_u32(t0[0], t1[0])]);
+		if !any(&t0) { break; }
+		let t2: R<2>;
+		let t3 = bits(&t0);
+		if t3.count_ones() <= 2 {
+			let t4 = core::mem::transmute::<R<2>, [u32; 32]>(x0);
+			let mut t5 = [0u32; 32];
+			let mut t6 = t3;
+			while t6 != 0 {
+				let j = t6.trailing_zeros() as usize;
+				t6 &= t6 - 1;
+				let t7 = i33c18fc931fb820f(l, lid0, splat(u32::MAX), ((t4[16 + j] as u64) << 32 | t4[j] as u64) as usize as *const u8, x3);
+				let t8: u64 = t7 as u64;
+				t5[j] = t8 as u32;
+				t5[16 + j] = (t8 >> 32) as u32;
+			}
+			t2 = core::mem::transmute::<[u32; 32], R<2>>(t5);
+		} else {
+			t2 = i3101405974d17494(l, lid0, t0, x0, x3);
+		}
+		let t9 = ne64(t2, splat64(0i64 as u64));
+		let t10: R<1> = R([vandq_u32(t0[0], t9[0])]);
+		let mut t11: R<1> = t9;
+		if any(&t10) {
+			let t12: R<2>;
+			let t13 = bits(&t10);
+			if t13.count_ones() <= 2 {
+				let t14 = core::mem::transmute::<R<2>, [u32; 32]>(x0);
+				let mut t15 = [0u32; 32];
+				let mut t16 = t13;
+				while t16 != 0 {
+					let j = t16.trailing_zeros() as usize;
+					t16 &= t16 - 1;
+					let t17 = i33c18fc931fb820f(l, lid0, splat(u32::MAX), ((t14[16 + j] as u64) << 32 | t14[j] as u64) as usize as *const u8, x3);
+					let t18: u64 = t17 as u64;
+					t15[j] = t18 as u32;
+					t15[16 + j] = (t18 >> 32) as u32;
+				}
+				t12 = core::mem::transmute::<[u32; 32], R<2>>(t15);
+			} else {
+				t12 = i3101405974d17494(l, lid0, t10, x0, x3);
+			}
+			let t19 = eq64(t12, x1);
+			t11 = R([vbslq_u32(t10[0], t19[0], t11[0])]);
+		}
+		let t20: R<1> = R([vandq_u32(t0[0], t11[0])]);
+		let mut t21: R<1> = t11;
+		if any(&t20) {
+			let t22: R<1>;
+			let t23 = bits(&t20);
+			if t23.count_ones() <= 2 {
+				let mut t24 = [0u32; 16];
+				let mut t25 = t23;
+				while t25 != 0 {
+					let j = t25.trailing_zeros() as usize;
+					t25 &= t25 - 1;
+					let t26 = ic77ae4622f2e0427(l, lid0, splat(u32::MAX), x3);
+					t24[j] = t26;
+				}
+				t22 = core::mem::transmute::<[u32; 16], R<1>>(t24);
+			} else {
+				let t27 = ic77ae4622f2e0427(l, lid0, t20, x3);
+				t22 = splat(t27);
+			}
+			let t28: R<1> = R([vceqq_u32(t22[0], x2[0])]);
+			t21 = R([vbslq_u32(t20[0], t28[0], t21[0])]);
+		}
+		let t29: R<1> = R([vandq_u32(t0[0], t21[0])]);
+		{
+			let t30 = splat(x3);
+			res = R([vbslq_u32(t29[0], t30[0], res[0])]);
+			live = R([vbicq_u32(live[0], t29[0])]);
+		}
+		let t31: R<1> = R([vandq_u32(t0[0], live[0])]);
+		let t32 = x3;
+		x3 = x3.wrapping_add(1u32);
+		t0 = R([vandq_u32(t0[0], live[0])]);
+	}
+	if any(&live) {
+		let t33 = splat(4294967295u32);
+		res = R([vbslq_u32(live[0], t33[0], res[0])]);
+		live = R([vbicq_u32(live[0], live[0])]);
+	}
+	res
+}
+
 /// `wv_fits`.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i039ab9986397a9a1(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<2>, x2: R<2>, x3: *const u8, x4: u32, x5: R<1>, x6: R<1>) -> R<1> {
@@ -1677,6 +1773,73 @@ pub(super) unsafe fn i076f1104b8605280(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 		t0 = i64636761eb6ea6c8(l, lid0, live, x0, x1, x2, x4, x5);
 	}
 	res = t0;
+	return res;
+}
+
+/// `po_cols`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i077fae70a106e25f(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1b: *const u8, x1i: u32, x2: u32, x3: R<2>, x4: &mut R<1>) -> R<1> {
+	let mut x7: u32 = 0;
+	let [mut x5, mut x6, mut x9] = [Z1; 3];
+	let mut x8 = Z2;
+	let mut live = k;
+	let mut res = Z1;
+	if !any(&live) { return res; }
+	let t0 = Z1;
+	x5 = t0;
+	x6 = i867d7618d14d6bcc(l, lid0, live, x0, x1b, x1i, x2);
+	let t1 = splat(1u32);
+	(*(core::ptr::addr_of_mut!(*x4) as *mut [R<1>; 1]))[0] = R([vbslq_u32(live[0], t1[0], (*(core::ptr::addr_of_mut!(*x4) as *mut [R<1>; 1]))[0].0[0])]);
+	x7 = 0u32;
+	let mut t2 = live;
+	loop {
+		let t3 = splat(x7);
+		let t4: R<1> = R([vcltq_u32(t3[0], x6[0])]);
+		let t5 = splat(if x7 < 16u32 { u32::MAX } else { 0 });
+		let t6: R<1> = R([vandq_u32(t4[0], t5[0])]);
+		t2 = R([vandq_u32(t2[0], t6[0])]);
+		if !any(&t2) { break; }
+		x9 = i005d181067086d7d(l, lid0, t2, x0, x1b, x1i, x2, x7, &mut x8);
+		let t7 = splat(4u32);
+		let t8: R<1> = R([vceqq_u32(x9[0], t7[0])]);
+		let t9 = splat(5u32);
+		let t10: R<1> = R([vceqq_u32(x9[0], t9[0])]);
+		let t11: R<1> = R([vorrq_u32(t8[0], t10[0])]);
+		let t12: R<1> = R([vandq_u32(t2[0], t11[0])]);
+		{
+			let t13 = splat(1u32.wrapping_shl(x7 as u32));
+			let t14: R<1> = R([vorrq_u32(x5[0], t13[0])]);
+			x5 = R([vbslq_u32(t12[0], t14[0], x5[0])]);
+		}
+		let t15: R<1> = R([vbicq_u32(t2[0], t11[0])]);
+		if any(&t15) {
+			let t16: R<1> = R([vceqq_u32(x9[0], t1[0])]);
+			let t17: R<1> = R([vandq_u32(t15[0], t16[0])]);
+			let mut t18: R<1> = t16;
+			if any(&t17) {
+				let t19 = i6763a6757f4dd817(l, lid0, t17, x0, x1b, x1i, x8, x3);
+				t18 = R([vbslq_u32(t17[0], t19[0], t18[0])]);
+			}
+			let t20: R<1> = R([vandq_u32(t15[0], t18[0])]);
+			{
+				let t21 = splat(1u32.wrapping_shl(x7 as u32));
+				let t22: R<1> = R([vorrq_u32(x5[0], t21[0])]);
+				x5 = R([vbslq_u32(t20[0], t22[0], x5[0])]);
+			}
+			let t23: R<1> = R([vbicq_u32(t15[0], t18[0])]);
+			{
+				let t24: R<1> = R([vceqq_u32(x9[0], t1[0])]);
+				let t25: R<1> = R([vandq_u32(t23[0], t24[0])]);
+				{
+					(*(core::ptr::addr_of_mut!(*x4) as *mut [R<1>; 1]))[0] = R([vbslq_u32(t25[0], t0[0], (*(core::ptr::addr_of_mut!(*x4) as *mut [R<1>; 1]))[0].0[0])]);
+				}
+			}
+		}
+		let t26: R<1> = R([vandq_u32(t2[0], live[0])]);
+		let t27 = x7;
+		x7 = x7.wrapping_add(1u32);
+	}
+	res = x5;
 	return res;
 }
 

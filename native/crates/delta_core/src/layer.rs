@@ -477,6 +477,12 @@ impl<'a> Layer<'a> {
     pub fn reading(&self, c: usize) -> Option<crate::sketch::Reading> {
         crate::sketch::reading(crate::sketch::kept(self.rows, c)?)
     }
+
+    /// Value `v`'s rows in column `c`, as its kept sketch counts them exactly (`sketch::count`): `None` when it keeps
+    /// no sketch, or no exact counts.
+    pub fn count(&self, c: usize, v: i64) -> Option<u64> {
+        crate::sketch::count(crate::sketch::kept(self.rows, c)?, v)
+    }
 }
 
 /// The first `i` in `0..n` for which `pred` is false (`pred` true then false).

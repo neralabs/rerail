@@ -188,6 +188,23 @@ DECLARE_KERNEL2(delta_exec, chains,
     ROBUFFER, ukl_control_block, lang, "[block]",
     RWBUFFER, ukl_control_block, chains, "[block]",
     ARGS, ChainsP, p, )
+// rerail_delta_exec::chains: each line's joins in their priced order (the *Priced Chain Orders* page, §3): chains'
+// slots, the relations a wave binds and the memo.
+DECLARE_KERNEL2(delta_exec, plan_order,
+    ROBUFFER, ukl_facts_block, k_rule, "[block]",
+    ROBUFFER, ukl_facts_block, k_step, "[block]",
+    ROBUFFER, ukl_facts_block, k_arg, "[block]",
+    ROBUFFER, ukl_facts_block, k_var, "[block]",
+    ROBUFFER, ukl_facts_block, k_str, "[block]",
+    ROBUFFER, ukl_facts_block, k_num, "[block]",
+    ROBUFFER, ukl_facts_block, k_wild, "[block]",
+    ROBUFFER, ukl_facts_block, k_order, "[block]",
+    ROBUFFER, ukl_atoms_block, atoms, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, chains, "[block]",
+    ROBUFFER, ukl_control_block, rels, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
+    ARGS, PlanP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_seed,
     ROBUFFER, ukl_control_block, chain, "[block]",

@@ -52,6 +52,8 @@ mod shared_43;
 mod shared_44;
 mod shared_45;
 mod shared_46;
+mod shared_47;
+mod shared_48;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_delta_guard;
@@ -247,6 +249,8 @@ mod chains_chains_place_items;
 mod chains_chains_place;
 mod chains_chains_finish_items;
 mod chains_chains_finish;
+mod chains_plan_order_order_items;
+mod chains_plan_order_order;
 mod wave_delta_batch_in;
 mod wave_delta_batch_out;
 mod wave_delta_guard;
@@ -334,7 +338,7 @@ pub const PROGRAMS: [u64; 13] = [
     0x3ed6dceafdd71a1b, // intern
     0xa8016d726ffbb07b, // trace
     0x657a29f9615ad6cf, // house
-    0x6250dbb6c80827be, // chains
+    0xb8ec9e43e3faede3, // chains
     0x3f18c1b01001db51, // wave
     0xe1526b1944992bb1, // program
     0xfa765b2df7173ef0, // refs
@@ -541,7 +545,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_header_items", house_house_header_items::house_header_items_w16 as Kernel),
             ("house_header", house_house_header::house_header_w16 as Kernel),
         ],
-        0x6250dbb6c80827be => vec![
+        0xb8ec9e43e3faede3 => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w16 as Kernel),
@@ -555,6 +559,8 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_place", chains_chains_place::chains_place_w16 as Kernel),
             ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w16 as Kernel),
             ("chains_finish", chains_chains_finish::chains_finish_w16 as Kernel),
+            ("plan_order_order_items", chains_plan_order_order_items::plan_order_order_items_w16 as Kernel),
+            ("plan_order_order", chains_plan_order_order::plan_order_order_w16 as Kernel),
         ],
         0x3f18c1b01001db51 => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w16 as Kernel),

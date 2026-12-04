@@ -199,7 +199,7 @@ pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Prog
         let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::<LV>::INS + j) }).collect();
         outs.extend([UNNAMED; 4]);
         let counts = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| (mine(j) && prog.counted(name)).then_some(OUTPUTS.len() + j)).collect();
-        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer, patterns: chains.patterns.clone() }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
+        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer, patterns: chains.patterns.clone(), kform: chains.kform, atoms: chains.atoms }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
         wires.push(w);
     }
     let mut shapes = staged_shapes::<LV>();

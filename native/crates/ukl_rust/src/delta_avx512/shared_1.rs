@@ -116,6 +116,64 @@ pub(super) unsafe fn i0043c00730a766c0(l: &Launch, lid0: u32, arg0: *const u8, a
 	}
 }
 
+/// `po_term`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i005d181067086d7d(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1b: *const u8, x1i: u32, x2: u32, x3: u32, x4: &mut R<2>) -> R<1> {
+	let [mut x5, mut x6] = [Z1; 2];
+	let mut live = k;
+	let mut res = Z1;
+	if !any(&live) { return res; }
+	let t0 = iota(x1i);
+	let t1 = ix_on(live, t0);
+	let t2 = ld_u64(x1b.wrapping_add(16u64 as usize) as *const u8, t1, 40);
+	let t3 = ix_on(live, t0);
+	let t4 = ld_u64(x1b.wrapping_add(24u64 as usize) as *const u8, t3, 40);
+	let t5 = splat(x2);
+	x5 = i1f6f9faa6080ea1b(l, lid0, live, x0, t2, t4, t5);
+	let t6 = ix_on(live, t0);
+	let t7 = ld_u64(x1b.wrapping_add(16u64 as usize) as *const u8, t6, 40);
+	let t8 = ix_on(live, t0);
+	let t9 = ld_u64(x1b.wrapping_add(24u64 as usize) as *const u8, t8, 40);
+	let t10 = i7d19448374910ed6(l, lid0, live, x0, x5);
+	let t11 = i4482cd6f36c0d1a2(l, lid0, live, x0, x5);
+	let t12 = splat(x3);
+	x6 = i1ac46c522e7e2786(l, lid0, live, x0, t7, t9, t10, t11, t12);
+	let t13 = splat64(0i64 as u64);
+	(*(core::ptr::addr_of_mut!(*x4) as *mut [R<2>; 1]))[0] = R(core::array::from_fn(|r| vbslq_u32(live[0], t13[r], (*(core::ptr::addr_of_mut!(*x4) as *mut [R<2>; 1]))[0].0[r])));
+	let t14 = splat(4294967295u32);
+	let t15: R<1> = R([vceqq_u32(x6[0], t14[0])]);
+	let t16: R<1> = R([vandq_u32(live[0], t15[0])]);
+	{
+		let t17 = Z1;
+		res = R([vbslq_u32(t16[0], t17[0], res[0])]);
+		live = R([vbicq_u32(live[0], t16[0])]);
+	}
+	if any(&live) {
+		let t18 = ix_on(live, t0);
+		let t19 = ld_u64(x1b.wrapping_add(16u64 as usize) as *const u8, t18, 40);
+		let t20 = cat_w(lo(x6), Z1);
+		let t21 = i8fd512b52c413f74(l, lid0, live, x0, t19, t20, &mut (*x4));
+		res = R([vbslq_u32(live[0], t21[0], res[0])]);
+		live = R([vbicq_u32(live[0], live[0])]);
+	}
+	res
+}
+
+/// `sk_decode_cleared`.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i007c8910627d7d1c(l: &Launch, lid0: u32, x0: *const u8, x1: *const u8, x2: u32, x3: u32) -> bool {
+	let mut x4: bool = false;
+	let mut live = splat(u32::MAX);
+	let mut res: bool = false;
+	x4 = i42ce137c249ebd01(l, lid0, x0, x1, x2, x3, 1i32 != 0);
+	if !(x4) {
+		iea1a89895a6ffe6b(l, lid0, x0);
+	}
+	res = x4;
+	return res;
+}
+
 /// `k0_pass_keep_items_n`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
@@ -2939,5 +2997,22 @@ pub(super) unsafe fn i035f1e9748f95e62(l: &Launch, lid0: u32, arg0: *const u8, m
 			stj_u32(live, t0, |j| (x12 as *mut u8).add(t20[j] as usize * 1));
 		}
 	}
+}
+
+/// `po_cost`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i0369f2b870877ee6(l: &Launch, lid0: u32, k: R<1>, x0b: *const u8, x0i: u32) -> R<2> {
+	let mut live = k;
+	let mut res = Z2;
+	if !any(&live) { return res; }
+	let t0 = iota(x0i);
+	let t1 = ix_on(live, t0);
+	let t2 = ld_u64(x0b as *const u8, t1, 32);
+	let t3 = splat64(65536u64);
+	let t4 = ie6fdfa013775a7e5(l, lid0, live, t2, t3);
+	let t5 = ix_on(live, t0);
+	let t6 = ld_u64(x0b.wrapping_add(8u64 as usize) as *const u8, t5, 32);
+	res = ifb0ed58d024ed8fa(l, lid0, live, t4, t6);
+	return res;
 }
 

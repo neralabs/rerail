@@ -244,33 +244,16 @@ UKL_INLINE bool ch_is_test(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int6
     return kind == ch_name(ch, CH_N_NOT) || !((wild && !single && !recheck) || (!single && (rel == head || ch_derived(k, rel))));
 }
 
-// The order drawn for chain `chain` from `seed` (a test of the lowering; the twin's `drawn_order`): key order
-// shuffled, a splitmix64 draw a place.
-UKL_INLINE void ch_drawn_order(uint64_t seed, uint32_t chain, UKL_PRIVATE uint8_t* ord) {
-    for (uint32_t x = 0u; x < CH_MAX_STEPS; x++) ord[x] = (uint8_t)x;
-    uint64_t v = seed ^ (uint64_t)chain * 0x9E3779B97F4A7C15ull;
-    for (uint32_t i = CH_MAX_STEPS - 1u; i >= 1u; i--) {
-        v += 0x9E3779B97F4A7C15ull;
-        uint64_t z = v;
-        z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
-        z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
-        z ^= z >> 31u;
-        uint32_t j = (uint32_t)(z % (uint64_t)(i + 1u));
-        uint8_t t = ord[i];
-        ord[i] = ord[j];
-        ord[j] = t;
-    }
-}
-
 // Rule item `item`'s chain `c` written at byte `o` of the chain block (its words `ch_measure` counted): its steps, the
 // term's first when it is one (`c > 0`: the `c`-th step in key order that reads a relation), each test as soon as its
 // variables are bound (`ch_is_test`; the joins design pass's §4.2 and §4.8); a cross-file rule's last chain its recheck
 // chain (the head given, then the body over the after side). A step's side is its place in key order's. Why it is
 // refused (0: not).
 // A chain's order (the twin's `Order`): its steps' places in key order, the joins' in the order they run; each next
-// join the first left in it (`ordered` false: key order). A comparison or negation first left in key order and no test is
+// join the first left in it: its places the bytes `ob[oat..]` (`ordered` false: key order; the memo's entry, written
+// by `plan_order`). A comparison or negation first left in key order and no test is
 // taken there, as key order takes it (its refusal).
-UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o, UKL_PRIVATE const uint8_t* ord, bool ordered) {
+UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o, CBlk ob, uint32_t oat, bool ordered) {
     if (ch_rule_row(k, item) == NONE) return 0u;
     int64_t m = state_get(k.t, k.rule, item, 0u), rule = state_get(k.t, k.rule, item, 1u), head = state_get(k.t, k.rule, item, 2u);
     bool single = ch_single(k, ch, m, rule);
@@ -356,14 +339,16 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
             bool lead = p > 0u || term != NONE || recheck;
             for (uint32_t x = 0u; x < n && q == NONE && lead; x++)
                 if ((placed >> x & 1u) == 0u && ch_is_test(k, ch, o, s, m, rule, ch_key_step(k, m, rule, x), single, recheck, head)) q = x;
+            bool tested = q != NONE;
             for (uint32_t x = 0u; x < n && q == NONE; x++)
                 if ((placed >> x & 1u) == 0u) q = x;
-            if (q != NONE && ordered) {
+            // No test due: the next join the first left in the order.
+            if (q != NONE && ordered && !tested) {
                 int64_t kq = state_get(k.t, k.step, ch_key_step(k, m, rule, q), 4u);
                 if (kq != cmp && kq != not_) {
                     q = NONE;
                     for (uint32_t y = 0u; y < CH_MAX_STEPS && q == NONE; y++) {
-                        uint32_t x = ord[y];
+                        uint32_t x = ob[oat + y];
                         int64_t kx = x < n ? state_get(k.t, k.step, ch_key_step(k, m, rule, x), 4u) : cmp;
                         if (x < n && (placed >> x & 1u) == 0u && kx != cmp && kx != not_) q = x;
                     }
@@ -621,11 +606,8 @@ DELTA_LANES(chains_place)
     Kf k = ch_kf(t, PARAMS(ChainsP));
     Blk ch = SLOT(CH_SLOT_BLOCK);
     uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, first = U32(ch, at), n = U32(ch, at + 4u), dir = U32(ch, CH_DIR_AT);
-    uint64_t seed = PARAMS(ChainsP).seed;
-    uint8_t ord[CH_MAX_STEPS];
     for (uint32_t x = 0u; x < n; x++) {
-        if (seed != 0u) ch_drawn_order(seed, first + x, ord);
-        uint32_t why = ch_lower(k, ch, i, x, U32(ch, dir + 4u * (first + x)), ord, seed != 0u);
+        uint32_t why = ch_lower(k, ch, i, x, U32(ch, dir + 4u * (first + x)), (CBlk)0, 0u, false);
         if (why != 0u) {
             U32(ch, at + 12u) = why;
             return;
@@ -878,4 +860,328 @@ DELTA_ONE(chains_finish)
     }
     DELTA_SEAL(CH_SLOT_BLOCK, U32(ch, CH_END_AT) - BODY_AT);
     if (refused != 0u) FAULT(DELTA_REFUSED | fwhy);
+}
+
+// ---- plan_order: each line's joins in their priced order (the *Priced Chain Orders* page, §3–§4; the twin's
+// `plan_order`) ---------------------------------------------------------------------------------------------------
+
+UKL_INLINE Kf po_kf(CBlk t, PlanP q) {
+    Kf k;
+    k.t = t;
+    k.rule = ch_head(q.k_rule);
+    k.step = ch_head(q.k_step);
+    k.arg = ch_head(q.k_arg);
+    k.var = ch_head(q.k_var);
+    k.str_ = ch_head(q.k_str);
+    k.num = ch_head(q.k_num);
+    k.wild = ch_head(q.k_wild);
+    k.order = ch_head(q.k_order);
+    return k;
+}
+
+// `a * b` in the price's fixed point (1/65536ths), saturating (the twin's `qmul`).
+UKL_INLINE uint64_t po_qmul(uint64_t a, uint64_t b) {
+    if (a <= 0xFFFFFFFFull && b <= 0xFFFFFFFFull) return (a * b) >> 16u;
+    uint64_t x = a >= b ? a : b, y = a >= b ? b : a;
+    return sk_sat_mul(x >> 16u, y);
+}
+
+// A line being priced (the twin's `Line`): its rule, its steps' count, the relations bound.
+typedef struct PoLine {
+    CBlk ch, rels;
+    int64_t m, rule;
+    uint32_t recheck, n;
+} PoLine;
+
+UKL_INLINE int64_t po_kind(Kf k, PoLine l, uint32_t x) { return state_get(k.t, k.step, ch_key_step(k, l.m, l.rule, x), 4u); }
+UKL_INLINE int64_t po_rel(Kf k, PoLine l, uint32_t x) { return state_get(k.t, k.step, ch_key_step(k, l.m, l.rule, x), 5u); }
+UKL_INLINE bool po_joins(Kf k, PoLine l, uint32_t x) {
+    int64_t kd = po_kind(k, l, x);
+    return kd != ch_name(l.ch, CH_N_CMP) && kd != ch_name(l.ch, CH_N_NOT);
+}
+UKL_INLINE uint32_t po_arity(Kf k, PoLine l, uint32_t x) {
+    uint32_t id = ch_key_step(k, l.m, l.rule, x);
+    return ch_arity(k, l.m, l.rule, ch_sk(k, id), ch_sj(k, id));
+}
+// Step `x`'s column `i`: its tag (0: none), its value in `v`.
+UKL_INLINE uint32_t po_term(Kf k, PoLine l, uint32_t x, uint32_t i, UKL_PRIVATE int64_t* v) {
+    uint32_t id = ch_key_step(k, l.m, l.rule, x);
+    uint32_t a = ch_arg(k, l.m, l.rule, ch_sk(k, id), ch_sj(k, id), i);
+    *v = 0;
+    if (a == NONE) return 0u;
+    return ch_term(k, l.m, (int64_t)a, v);
+}
+// Whether variable `v` is bound once the steps `placed` ran (the twin's `Line::bound`).
+UKL_INLINE bool po_bound(Kf k, PoLine l, int64_t v, uint64_t placed) {
+    if (l.recheck != 0u) {
+        uint32_t ha = ch_arity(k, l.m, l.rule, -1, -1);
+        for (uint32_t i = 0u; i < ha; i++) {
+            uint32_t a = ch_arg(k, l.m, l.rule, -1, -1, i);
+            int64_t w;
+            if (a != NONE && ch_term(k, l.m, (int64_t)a, &w) == CH_TAG_BIND && w == v) return true;
+        }
+    }
+    for (uint32_t y = 0u; y < l.n; y++) {
+        if ((placed >> y & 1u) == 0u || !po_joins(k, l, y)) continue;
+        for (uint32_t i = 0u, ar = po_arity(k, l, y); i < ar; i++) {
+            int64_t w;
+            if (po_term(k, l, y, i, &w) == CH_TAG_BIND && w == v) return true;
+        }
+    }
+    return false;
+}
+// Step `x`'s bound columns once `placed` ran (a bit a column), and in `all` whether every variable of it is bound.
+UKL_INLINE uint32_t po_cols(Kf k, PoLine l, uint32_t x, uint64_t placed, UKL_PRIVATE uint32_t* all) {
+    uint32_t mask = 0u, ar = po_arity(k, l, x);
+    *all = 1u;
+    for (uint32_t i = 0u; i < ar && i < CH_MAX_ARITY; i++) {
+        int64_t v;
+        uint32_t tag = po_term(k, l, x, i, &v);
+        if (tag == CH_TAG_SYM || tag == CH_TAG_NUM) mask |= 1u << i;
+        else if (tag == CH_TAG_BIND && po_bound(k, l, v, placed)) mask |= 1u << i;
+        else if (tag == CH_TAG_BIND) *all = 0u;
+    }
+    return mask;
+}
+
+// A step's price at a place (the twin's `Priced`); `ok` false: not priced.
+typedef struct PoPriced {
+    uint64_t probe, fan, rows;
+    uint32_t basis, ok;
+} PoPriced;
+
+// Step `x`'s price once `placed` ran (the twin's `Line::price`).
+UKL_INLINE PoPriced po_price(Kf k, PoLine l, uint32_t x, uint64_t placed) {
+    PoPriced p;
+    p.probe = 0u;
+    p.fan = 0u;
+    p.rows = 0u;
+    p.basis = 0u;
+    p.ok = 0u;
+    int64_t rel = po_rel(k, l, x);
+    uint32_t ar = po_arity(k, l, x);
+    if (ch_view_of(l.ch, rel, ar) != NONE) return p;
+    uint32_t e = NONE, sym = (uint32_t)rel;
+    for (uint32_t q = 0u, ne = U32(l.rels, RL_N_AT); q < ne && e == NONE; q++)
+        if (sym != 0u && U32(l.rels, RL_AT + 4u * (RL_WORDS * q + RL_SYM)) == sym) e = q;
+    if (e == NONE) return p;
+    uint32_t a = U32(l.rels, RL_AT + 4u * (RL_WORDS * e + RL_AFTER)), b = U32(l.rels, RL_AT + 4u * (RL_WORDS * e + RL_BEFORE));
+    uint32_t h = a != NONE ? a : b;
+    uint32_t test;
+    uint32_t mask = po_cols(k, l, x, placed, &test);
+    uint64_t cols = 0u;
+    uint32_t nc = 0u;
+    for (uint32_t i = 0u; i < ar && i < CH_MAX_ARITY; i++)
+        if ((mask >> i & 1u) != 0u) { cols |= (uint64_t)i << (4u * nc); nc++; }
+    p.ok = 1u;
+    p.rows = probe_price(k.t, h, 0u, 0u);
+    p.probe = probe_price(k.t, h, cols, nc);
+    if (!po_joins(k, l, x)) {
+        if (po_kind(k, l, x) == ch_name(l.ch, CH_N_CMP)) p.probe = 0u;
+        p.fan = PO_Q;
+        p.basis = PO_BASIS_CMP | PO_BASIS_TEST;
+        return p;
+    }
+    p.fan = sk_sat_mul(p.rows, PO_Q);
+    p.basis = PO_BASIS_CROSS;
+    if (mask != 0u) {
+        uint64_t best = 0u;
+        uint32_t bb = 0u, bc = NONE;
+        for (uint32_t c = 0u; c < ar && c < CH_MAX_ARITY; c++) {
+            if ((mask >> c & 1u) == 0u) continue;
+            int64_t v;
+            uint32_t tag = po_term(k, l, x, c, &v);
+            uint64_t cnt, est;
+            uint32_t eb;
+            SkReading r;
+            state_reading(k.t, h, c, &r);
+            if ((tag == CH_TAG_SYM || tag == CH_TAG_NUM) && state_count(k.t, h, c, v, &cnt)) { est = sk_sat_mul(cnt, PO_Q); eb = PO_BASIS_POSTINGS; }
+            else if (r.rows == 0u) { est = sk_sat_mul(p.rows, PO_Q); eb = PO_BASIS_NO_STATS; }
+            else { est = sk_sat_mul(r.sq, PO_Q) / r.rows; eb = PO_BASIS_SQ; }
+            if (bc == NONE || est < best) { best = est; bb = eb; bc = c; }
+        }
+        p.fan = best;
+        p.basis = bb;
+        for (uint32_t c = 0u; c < ar && c < CH_MAX_ARITY; c++) {
+            if ((mask >> c & 1u) == 0u || c == bc) continue;
+            SkReading r;
+            state_reading(k.t, h, c, &r);
+            uint64_t ndv = r.ndv;
+            p.fan /= ndv > 1u ? ndv : 1u;
+        }
+    }
+    if (test != 0u) {
+        if (p.fan > PO_Q) p.fan = PO_Q;
+        p.basis |= PO_BASIS_TEST;
+    }
+    return p;
+}
+
+UKL_INLINE uint64_t po_cost(PoPriced p) { return sk_sat_add(sk_sat_mul(p.probe, PO_Q), p.fan); }
+
+// Line `l`'s steps run in an order from the steps `placed` (the twin's `walk`; `greedy`: each next join the cheapest
+// a binding, joins that share a bound column before a cross product; else key order): its price, and false when a step
+// is not priced. With `memo`, its order, bases and rows written at entry byte `e`, and its joins in `joins`.
+UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, bool greedy, UKL_PRIVATE uint64_t* price, Blk memo, uint32_t e, bool write, UKL_PRIVATE uint32_t* joins) {
+    uint64_t pr = 0u, b = PO_Q, jm = 0u;
+    uint32_t nj = 0u;
+    uint64_t full = l.n == 64u ? 0xFFFFFFFFFFFFFFFFull : (((uint64_t)1u << l.n) - 1u);
+    if (write)
+        for (uint32_t y = 0u; y < CH_MAX_STEPS; y++) {
+            memo[e + PO_ME_BASIS + y] = 0u;
+            U32(memo, e + PO_ME_ROWS + 4u * y) = 0u;
+        }
+    while (placed != full) {
+        bool tested = false;
+        for (uint32_t x = 0u; x < l.n; x++) {
+            uint32_t all;
+            if ((placed >> x & 1u) != 0u) continue;
+            po_cols(k, l, x, placed, &all);
+            if (all == 0u) continue;
+            PoPriced p = po_price(k, l, x, placed);
+            if (p.ok == 0u) return false;
+            pr = sk_sat_add(pr, po_qmul(b, po_cost(p)));
+            b = po_qmul(b, p.fan);
+            if (write) {
+                memo[e + PO_ME_BASIS + x] = (uint8_t)p.basis;
+                U32(memo, e + PO_ME_ROWS + 4u * x) = p.rows > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)p.rows;
+            }
+            placed |= (uint64_t)1u << x;
+            tested = true;
+        }
+        if (tested) continue;
+        uint32_t px = NONE;
+        PoPriced pp;
+        pp.probe = 0u;
+        pp.fan = 0u;
+        pp.rows = 0u;
+        pp.basis = 0u;
+        pp.ok = 0u;
+        bool ps = false;
+        for (uint32_t x = 0u; x < l.n; x++) {
+            if ((placed >> x & 1u) != 0u || !po_joins(k, l, x)) continue;
+            PoPriced p = po_price(k, l, x, placed);
+            if (p.ok == 0u) return false;
+            uint32_t all;
+            bool shares = po_cols(k, l, x, placed, &all) != 0u;
+            bool better = px == NONE ? true : !greedy ? false : ((shares && !ps) || (shares == ps && po_cost(p) < po_cost(pp)));
+            if (better) {
+                px = x;
+                pp.probe = p.probe;
+                pp.fan = p.fan;
+                pp.rows = p.rows;
+                pp.basis = p.basis;
+                pp.ok = p.ok;
+                ps = shares;
+            }
+        }
+        if (px == NONE) return false;
+        pr = sk_sat_add(pr, po_qmul(b, po_cost(pp)));
+        b = po_qmul(b, pp.fan);
+        if (write) {
+            memo[e + PO_ME_BASIS + px] = (uint8_t)pp.basis;
+            U32(memo, e + PO_ME_ROWS + 4u * px) = pp.rows > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)pp.rows;
+            memo[e + PO_ME_ORDER + nj] = (uint8_t)px;
+        }
+        jm |= (uint64_t)1u << px;
+        placed |= (uint64_t)1u << px;
+        nj++;
+    }
+    if (write) {
+        uint32_t at = nj;
+        for (uint32_t x = 0u; x < CH_MAX_STEPS; x++)
+            if ((jm >> x & 1u) == 0u) { memo[e + PO_ME_ORDER + at] = (uint8_t)x; at++; }
+    }
+    *price = pr >> 16u;
+    *joins = nj;
+    return true;
+}
+
+// Key order at entry byte `e`.
+UKL_INLINE void po_key_order(Blk memo, uint32_t e) {
+    for (uint32_t y = 0u; y < CH_MAX_STEPS; y++) {
+        memo[e + PO_ME_ORDER + y] = (uint8_t)y;
+        memo[e + PO_ME_BASIS + y] = 0u;
+        U32(memo, e + PO_ME_ROWS + 4u * y) = 0u;
+    }
+}
+
+// The order drawn for chain `chain` from `seed` at entry byte `e` (the twin's `drawn_order`): key order shuffled.
+UKL_INLINE void po_drawn(Blk memo, uint32_t e, uint64_t seed, uint32_t chain) {
+    po_key_order(memo, e);
+    uint64_t v = seed ^ (uint64_t)chain * 0x9E3779B97F4A7C15ull;
+    for (uint32_t i = CH_MAX_STEPS - 1u; i >= 1u; i--) {
+        v += 0x9E3779B97F4A7C15ull;
+        uint64_t z = v;
+        z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
+        z ^= z >> 31u;
+        uint32_t j = (uint32_t)(z % (uint64_t)(i + 1u));
+        uint8_t t = memo[e + PO_ME_ORDER + i];
+        memo[e + PO_ME_ORDER + i] = memo[e + PO_ME_ORDER + j];
+        memo[e + PO_ME_ORDER + j] = t;
+    }
+}
+
+// Line `x`: priced, its entry written, its chain rewritten in place (the twin's `plan_order`, one item).
+UKL_INLINE void po_line(Kf k, Blk ch, Blk memo, CBlk rels, uint32_t x, uint64_t seed) {
+    uint32_t o = U32(ch, U32(ch, CH_DIR_AT) + 4u * x), e = PO_MEMO_AT + PO_MEMO_ENTRY * x;
+    int64_t m = (int64_t)(int32_t)U32(ch, o), rule = (int64_t)(int32_t)U32(ch, o + 4u);
+    uint32_t term_at = U32(ch, o + 16u), wave = U32(ch, o + 20u), it = U32(ch, o + 36u), cn = U32(ch, o + 40u);
+    if (wave == CH_WAVE_SINGLE || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) {
+        U32(memo, e + PO_ME_STATE) = PO_PLANNED_NONE;
+        return;
+    }
+    PoLine l;
+    l.ch = ch;
+    l.rels = rels;
+    l.m = m;
+    l.rule = rule;
+    l.recheck = wave == CH_WAVE_RECHECK ? 1u : 0u;
+    l.n = 0u;
+    for (uint32_t id = ch_next_step(k, m, rule, true, 0, 0); id != NONE; id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id))) l.n++;
+    uint64_t start = term_at == NONE ? 0u : (uint64_t)1u << term_at;
+    uint64_t price = 0u, kp = 0u, gp = 0u;
+    uint32_t state, joins = 0u, jk = 0u, jg = 0u;
+    if (seed != 0u) {
+        po_drawn(memo, e, seed, x);
+        state = PO_PLANNED_DRAWN;
+    } else {
+        bool ko = po_walk(k, l, start, false, &kp, memo, e, false, &jk);
+        bool go = ko && po_walk(k, l, start, true, &gp, memo, e, false, &jg);
+        if (!ko) {
+            po_key_order(memo, e);
+            kp = 0u;
+            state = PO_PLANNED_UNPRICED;
+        } else if (go && gp < kp) {
+            po_walk(k, l, start, true, &price, memo, e, true, &joins);
+            state = PO_PLANNED_PRICED;
+        } else {
+            po_walk(k, l, start, false, &price, memo, e, true, &joins);
+            state = PO_PLANNED_KEY;
+        }
+    }
+    U64(memo, e + PO_ME_PRICE) = price;
+    U64(memo, e + PO_ME_KEY_PRICE) = kp;
+    U32(memo, e + PO_ME_STATE) = state;
+    U32(memo, e + PO_ME_JOINS) = joins;
+    // The chain rewritten where it lies (one lowering); an order that would not lower (none does, P1) keeps key order.
+    // What `finish` wrote on it kept: its port (word 11) and its head's counted mark (the head where it was).
+    uint32_t port = U32(ch, o + 44u), head = o + 4u * CH_CHAIN_WORDS;
+    for (uint32_t y = 0u; y < U32(ch, o + 24u); y++) head += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, head + 8u));
+    uint32_t counted = U32(ch, head + 12u) & CH_COUNTED;
+    if (ch_lower(k, ch, it, cn, o, memo, e + PO_ME_ORDER, true) != 0u) {
+        ch_lower(k, ch, it, cn, o, memo, e + PO_ME_ORDER, false);
+        U32(memo, e + PO_ME_STATE) = PO_PLANNED_UNPRICED;
+    }
+    U32(ch, o + 44u) = port;
+    U32(ch, head + 12u) |= counted;
+}
+
+// `order`: a lane a chain (the twin's `plan_order`).
+DELTA_COUNT(plan_order_order_items) { return U32(SLOT(CH_SLOT_BLOCK), CH_CHAINS_AT); }
+DELTA_LANES(plan_order_order)
+{
+    DELTA_ITEM(x);
+    po_line(po_kf(t, PARAMS(PlanP)), SLOT(CH_SLOT_BLOCK), SLOT(PO_SLOT_MEMO), SLOT(PO_SLOT_RELS), x, PARAMS(PlanP).seed);
 }

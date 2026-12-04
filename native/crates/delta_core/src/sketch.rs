@@ -221,6 +221,62 @@ pub fn reading(bytes: &[u8]) -> Option<Reading> {
     (at == bytes.len()).then_some(Reading { rows, ndv, sq })
 }
 
+/// The rows of value `v` a kept sketch counts exactly (its few values, a page or a label set; `ukl/delta/sketch.h`'s
+/// `sk_count`): `None` when it keeps rank counts alone, or when the bytes are not a sketch's. A value it does not hold
+/// has none.
+pub fn count(bytes: &[u8], v: i64) -> Option<u64> {
+    let mut at = 0usize;
+    let mut next = || -> Option<u8> {
+        let b = *bytes.get(at)?;
+        at += 1;
+        Some(b)
+    };
+    if next()? != SKETCH_FORMAT {
+        return None;
+    }
+    let form = u64::from(next()?);
+    read_varint(&mut next)?;
+    for _ in 0..REGISTERS {
+        next()?;
+    }
+    for _ in 0..BUCKETS {
+        read_varint(&mut next)?;
+    }
+    let n = read_varint(&mut next)?;
+    let mut found = 0u64;
+    match form {
+        FORM_FEW => {
+            for _ in 0..n {
+                let (x, k) = (unzigzag(read_varint(&mut next)?), read_varint(&mut next)?);
+                if x == v {
+                    found = k;
+                }
+            }
+        }
+        FORM_PAGE => {
+            let base = unzigzag(read_varint(&mut next)?);
+            let mut i = 0u64;
+            for _ in 0..n {
+                i = i.wrapping_add(read_varint(&mut next)?);
+                let k = read_varint(&mut next)?;
+                if base.wrapping_add(i as i64) == v {
+                    found = k;
+                }
+            }
+        }
+        FORM_LABELS => {
+            for _ in 0..n {
+                let (x, k) = (read_varint(&mut next)?, read_varint(&mut next)?);
+                if x as i64 == v {
+                    found = k;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(found)
+}
+
 // ---- a sketch worked where its bytes lie (decision 0736: an operation's statistics, with no heap) ------------------
 
 /// Slots of a label set at most, and at first (`rerail_blocks::sketch`'s `Sparse`: it doubles while its values pass

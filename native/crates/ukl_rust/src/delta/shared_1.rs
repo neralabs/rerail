@@ -2331,6 +2331,22 @@ pub(super) unsafe fn i04edb41e7fc4f746(l: &Launch, lid0: u32, arg0: *const u8, a
 	}
 }
 
+/// `po_cost`.
+pub(super) unsafe fn i0521a93081ec90bc(l: &Launch, lid0: u32, k: R<2>, x0b: *const u8, x0i: u32) -> R<4> {
+	let mut live = k;
+	let mut res = Z4;
+	if !any(&live) { return res; }
+	let t0 = iota(x0i);
+	let t1 = ix_on(live, t0);
+	let t2 = ld_u64(x0b as *const u8, t1, 32);
+	let t3 = splat64(65536u64);
+	let t4 = i2854e9782280abb1(l, lid0, live, t2, t3);
+	let t5 = ix_on(live, t0);
+	let t6 = ld_u64(x0b.wrapping_add(8u64 as usize) as *const u8, t5, 32);
+	res = i439aef31cc1a78b9(l, lid0, live, t4, t6);
+	return res;
+}
+
 /// `wv_fits`.
 pub(super) unsafe fn i0541d077dd72c9bb(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: R<4>, x2: R<4>, x3: *const u8, x4: u32, x5: R<2>, x6: R<2>) -> R<2> {
 	let mut x9: u32 = 0;

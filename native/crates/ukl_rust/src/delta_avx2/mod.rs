@@ -51,6 +51,8 @@ mod shared_42;
 mod shared_43;
 mod shared_44;
 mod shared_45;
+mod shared_46;
+mod shared_47;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_delta_guard;
@@ -246,6 +248,8 @@ mod chains_chains_place_items;
 mod chains_chains_place;
 mod chains_chains_finish_items;
 mod chains_chains_finish;
+mod chains_plan_order_order_items;
+mod chains_plan_order_order;
 mod wave_delta_batch_in;
 mod wave_delta_batch_out;
 mod wave_delta_guard;
@@ -333,7 +337,7 @@ pub const PROGRAMS: [u64; 13] = [
     0x876e7abc060a307d, // intern
     0xa122ac40ea3e22b5, // trace
     0xa3848c164fed91e9, // house
-    0x93b9ad898e11f174, // chains
+    0xf3c8029bdcdfaf81, // chains
     0x813be26460966bfb, // wave
     0xbf70d5b9f39be92f, // program
     0x9bb81bfc476f15ea, // refs
@@ -540,7 +544,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_header_items", house_house_header_items::house_header_items_w8 as Kernel),
             ("house_header", house_house_header::house_header_w8 as Kernel),
         ],
-        0x93b9ad898e11f174 => vec![
+        0xf3c8029bdcdfaf81 => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w8 as Kernel),
@@ -554,6 +558,8 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_place", chains_chains_place::chains_place_w8 as Kernel),
             ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w8 as Kernel),
             ("chains_finish", chains_chains_finish::chains_finish_w8 as Kernel),
+            ("plan_order_order_items", chains_plan_order_order_items::plan_order_order_items_w8 as Kernel),
+            ("plan_order_order", chains_plan_order_order::plan_order_order_w8 as Kernel),
         ],
         0x813be26460966bfb => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w8 as Kernel),

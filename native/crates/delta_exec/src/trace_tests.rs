@@ -683,6 +683,18 @@ fn a_probe_is_priced_by_its_members_indexes_and_a_column_read_by_its_sketch() {
         let got = floor.reading(c);
         assert_eq!((got.rows, got.ndv, got.sq), (whole.rows, whole.ndv, whole.sq), "column {c}: the newest layer's sketch reads as the state's every row");
     }
+    // A value's exact rows (P3's postings), where the sketch keeps them: each the set's count, an absent value none.
+    let mut exact = 0;
+    for c in 0..3 {
+        let values: BTreeSet<i64> = set.iter().map(|x| x[c]).chain([i64::MIN + 7]).collect();
+        for v in values {
+            if let Some(n) = floor.count(c, v) {
+                assert_eq!(n, set.iter().filter(|x| x[c] == v).count() as u64, "column {c}, value {v}: its exact rows");
+                exact += 1;
+            }
+        }
+    }
+    assert!(exact > 0, "some column's sketch keeps exact counts");
 }
 
 /// A chain of any depth is read whole: 14 layers with no roll-up scan, probe and change as their set does, and a

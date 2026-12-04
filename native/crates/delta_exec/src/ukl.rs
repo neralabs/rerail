@@ -88,6 +88,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
     Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_drawn_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
     Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone], shape: None },
@@ -953,6 +954,68 @@ fn wave_launch(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str
         Ok(None) => panic!("{}: no launch of the wave has work for it", sig.name),
         Err(e) => panic!("{}: the wave before its case: {e}", sig.name),
     }
+}
+
+/// `plan_order`'s launch over a wave's bound relations `x` (their K-form's chains, their relations block, a memo made
+/// for them), each line priced; with a test's `seed`, an order drawn for each.
+fn plan_launch(dir: &mut Directory, x: Cross, seed: u64) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let lang = crate::intern::language(&cpu, dir).expect("the language's table");
+    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, None).expect("the relations block");
+    let memo = crate::chains::memo_of(dir, &x.chains);
+    let (mut slots, _, _) = crate::chains::launch_of(dir, &x.chains.kform, x.chains.atoms, lang, x.chains.block);
+    slots.extend([rels, memo]);
+    Case { slots, params: crate::chains::plan_params(&x.chains, seed).to_vec() }
+}
+
+/// Five rules over `edge` and `label`, each line priced over their states (both sides changed).
+fn plan_two_case(dir: &mut Directory) -> Case {
+    let x = two_rules(dir);
+    plan_launch(dir, x, 0)
+}
+
+/// A closure's lines over a levelled `reach`: its term over `reach`, its term over `edge`, its removal check.
+fn plan_removal_case(dir: &mut Directory) -> Case {
+    let x = removal_on(dir, &[[0, 1], [1, 2], [2, 3], [4, 3]], &[[0, 2, 2], [1, 3, 2], [0, 3, 3]], 0, 0, 0);
+    plan_launch(dir, x, 0)
+}
+
+/// `p(x, y, z) :- a(x), b(x, y), c(x, z).`, each `x` a hundred rows of `b` and one of `c`: `a`'s term priced cheaper
+/// with `c` before `b` (`skewed_rules`).
+fn plan_skewed_case(dir: &mut Directory) -> Case {
+    let x = skewed_rules(dir);
+    plan_launch(dir, x, 0)
+}
+
+/// Every line in an order drawn for it (a test's seed).
+fn plan_drawn_case(dir: &mut Directory) -> Case {
+    let x = two_rules(dir);
+    plan_launch(dir, x, 0x5eed)
+}
+
+/// `p(x, y, z) :- a(x), b(x, y), c(x, z).` over `a` of three values, `b` a hundred rows a value, `c` one; an edit
+/// adding `a(4)`, `b(4, 0)` and `c(4, 7)`.
+fn skewed_rules(dir: &mut Directory) -> Cross {
+    let p = kform_of(dir, &[("skew.rerail", "p(x, y, z) :- a(x), b(x, y), c(x, z).\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..100).map(move |y| vec![x, y])).collect();
+    let c: Vec<Vec<i64>> = (1..=3).map(|x| vec![x, 7]).collect();
+    let ea = two_states(dir, &cols_shape(1), &a, &[(vec![4], 1)]);
+    let eb = two_states(dir, &pair_shape(), &b, &[(vec![4, 0], 1)]);
+    let ec = two_states(dir, &pair_shape(), &c, &[(vec![4, 7], 1)]);
+    let input = |sym: u32, arity: usize, (before, after): (Option<crate::dir::BlockId>, Option<crate::dir::BlockId>)| crate::wave::Bind { sym, arity, before, after, out: None, docs: None, counts: None };
+    let binds = vec![
+        input(sym(dir, "a"), 1, ea),
+        input(sym(dir, "b"), 2, eb),
+        input(sym(dir, "c"), 2, ec),
+        crate::wave::Bind { sym: sym(dir, "p"), arity: 3, before: None, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let shapes = [cols_shape(3)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
 
 /// A cross-file wave's launches over its bound relations, run on the CPU up to the first of `sig`'s with work: a
@@ -2296,6 +2359,30 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_SLOT_ATOMS", ch_twin::ATOMS),
         ("CH_SLOT_LANG", ch_twin::LANG),
         ("CH_SLOT_BLOCK", ch_twin::CHAIN_BLOCK),
+        // `plan_order`'s slots past `chains`' own, its memo's entries and their states and bases.
+        ("PO_SLOT_RELS", ch_twin::RELS),
+        ("PO_SLOT_MEMO", ch_twin::MEMO),
+        ("PO_MEMO_AT", ch_twin::MEMO_AT),
+        ("PO_MEMO_ENTRY", ch_twin::MEMO_ENTRY),
+        ("PO_ME_PRICE", ch_twin::ME_PRICE),
+        ("PO_ME_KEY_PRICE", ch_twin::ME_KEY_PRICE),
+        ("PO_ME_STATE", ch_twin::ME_STATE),
+        ("PO_ME_JOINS", ch_twin::ME_JOINS),
+        ("PO_ME_ORDER", ch_twin::ME_ORDER),
+        ("PO_ME_BASIS", ch_twin::ME_BASIS),
+        ("PO_ME_ROWS", ch_twin::ME_ROWS),
+        ("PO_PLANNED_NONE", ch_twin::PLANNED_NONE as usize),
+        ("PO_PLANNED_KEY", ch_twin::PLANNED_KEY as usize),
+        ("PO_PLANNED_PRICED", ch_twin::PLANNED_PRICED as usize),
+        ("PO_PLANNED_UNPRICED", ch_twin::PLANNED_UNPRICED as usize),
+        ("PO_PLANNED_DRAWN", ch_twin::PLANNED_DRAWN as usize),
+        ("PO_BASIS_POSTINGS", ch_twin::BASIS_POSTINGS as usize),
+        ("PO_BASIS_SQ", ch_twin::BASIS_SQ as usize),
+        ("PO_BASIS_CROSS", ch_twin::BASIS_CROSS as usize),
+        ("PO_BASIS_NO_STATS", ch_twin::BASIS_NO_STATS as usize),
+        ("PO_BASIS_CMP", ch_twin::BASIS_CMP as usize),
+        ("PO_BASIS_TEST", ch_twin::BASIS_TEST as usize),
+        ("PO_Q", ch_twin::Q as usize),
         // `rerail_delta_twins::wave`'s frames, tuples, set and slots.
         ("FR_N_AT", wave_twin::FR_N_AT),
         ("FR_STRIDE_AT", wave_twin::FR_STRIDE_AT),

@@ -707,6 +707,13 @@ impl<'a> State<'a> {
         top.and_then(|l| l.reading(c)).unwrap_or_default()
     }
 
+    /// Value `v`'s rows in column `c` by its newest layer's sketch's exact counts (`ukl/delta/price.h`'s
+    /// `state_count`): `None` when it keeps none.
+    pub fn count(&self, c: usize, v: i64) -> Option<u64> {
+        let top = self.members().find_map(|(_, m)| if let Member::Layer(l) = m { Some(l) } else { None });
+        top.and_then(|l| l.count(c, v))
+    }
+
     /// What a probe by the columns `cols` costs, from its members' indexes alone (the *Priced Chain Orders* page, §4;
     /// `ukl/delta/trace.h`'s `probe_price`): 1 a member whose index answers the key (a delta's key index on its first
     /// column; a layer's, `Layer::serves`), else each of its rows, walked. Of no key, every row.

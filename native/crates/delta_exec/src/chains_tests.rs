@@ -277,7 +277,8 @@ fn a_drawn_order_moves_joins_and_keeps_each_steps_side() {
         let drawn = crate::chains::with_drawn_orders(seed, || {
             let mut fx = Fx::new();
             let heads = program(&mut fx, &[("drawn.rerail".into(), src.into())]).unwrap();
-            let ch = launch(&mut fx, &heads);
+            // Through `chains`, whose `plan_order` draws each line's order.
+            let ch = crate::chains::chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap().block;
             rendered(&fx, ch)
         });
         moved += usize::from(drawn != keyed);

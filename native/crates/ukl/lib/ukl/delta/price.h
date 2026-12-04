@@ -39,36 +39,56 @@ UKL_INLINE uint64_t probe_price(CBlk t, uint32_t head, uint64_t cols, uint32_t n
     return total;
 }
 
-// Column `c`'s reading in layer `l`'s kept sketch (`Layer::reading`): false when it keeps none.
-UKL_INLINE bool layer_reading(Layer l, uint32_t c, UKL_PRIVATE SkReading* r) {
+// Column `c`'s kept sketch in layer `l`: its bytes `at..end` of its rows' block; false when it keeps none.
+UKL_INLINE bool layer_kept(Layer l, uint32_t c, UKL_PRIVATE uint32_t* at, UKL_PRIVATE uint32_t* end) {
     if (l.delta) return false;
     uint32_t len = span_len(l.rows, REL_SKETCHES_AT);
     if (len == 0u || 8u * (c + 1u) > len) return false;
-    uint32_t e = span_at(l.rows, REL_SKETCHES_AT, 8u) + 8u * c;
+    // The directory of `RelSpan<u8>`s, its offset in bytes (a span's unit its element's alignment).
+    uint32_t e = span_at(l.rows, REL_SKETCHES_AT, 1u) + 8u * c;
     uint32_t n = span_len(l.rows, e);
     if (n == 0u) return false;
-    uint32_t at = span_at(l.rows, e, 1u);
-    return sk_reading(l.rows, at, at + n, r);
+    *at = span_at(l.rows, e, 1u);
+    *end = *at + n;
+    return true;
 }
 
-// Column `c`'s reading of the state at `head` (`State::reading`): its newest layer's sketch, a delta's rows not in it
-// (an estimate); all 0 when it keeps none.
-UKL_INLINE SkReading state_reading(CBlk t, uint32_t head, uint32_t c) {
-    SkReading r;
-    r.rows = 0u;
-    r.ndv = 0u;
-    r.sq = 0u;
+// Column `c`'s reading in layer `l`'s kept sketch (`Layer::reading`): false when it keeps none.
+UKL_INLINE bool layer_reading(Layer l, uint32_t c, UKL_PRIVATE SkReading* r) {
+    uint32_t at, end;
+    return layer_kept(l, c, &at, &end) && sk_reading(l.rows, at, end, r);
+}
+
+// Value `v`'s rows in column `c` of the state at `head`, by its newest layer's sketch's exact counts (`State::count`):
+// false when it keeps none.
+UKL_INLINE bool state_count(CBlk t, uint32_t head, uint32_t c, int64_t v, UKL_PRIVATE uint64_t* out) {
     for (uint32_t k = head; k != NONE;) {
         Layer l = layer_of(t, k);
         if (!l.delta) {
-            if (!layer_reading(l, c, &r)) {
-                r.rows = 0u;
-                r.ndv = 0u;
-                r.sq = 0u;
-            }
-            return r;
+            uint32_t at, end;
+            return layer_kept(l, c, &at, &end) && sk_count(l.rows, at, end, v, out);
         }
         k = l.below;
     }
-    return r;
+    return false;
+}
+
+// Column `c`'s reading of the state at `head` (`State::reading`): its newest layer's sketch, a delta's rows not in it
+// (an estimate), into `r`; all 0 when it keeps none.
+UKL_INLINE void state_reading(CBlk t, uint32_t head, uint32_t c, UKL_PRIVATE SkReading* r) {
+    r->rows = 0u;
+    r->ndv = 0u;
+    r->sq = 0u;
+    for (uint32_t k = head; k != NONE;) {
+        Layer l = layer_of(t, k);
+        if (!l.delta) {
+            if (!layer_reading(l, c, r)) {
+                r->rows = 0u;
+                r->ndv = 0u;
+                r->sq = 0u;
+            }
+            return;
+        }
+        k = l.below;
+    }
 }
