@@ -2879,14 +2879,20 @@ impl Em<'_> {
                 arrays.insert(off);
                 continue;
             }
-            // Its type: an access's (a load's, a store's, an update's) of its size, else its first access's.
+            // Its type: an access's (a load's, a store's, an update's) of its size, else its first access's, else (a
+            // variable only its address passed, a callee writing it) the unsigned integer of its size.
             let size = self.v.w(i, 1);
             let m = (i..end)
                 .filter(|&j| self.v.kind(j) == Kind::Local && self.vid(j) == off && self.v.w(j, 2) == 0)
                 .filter_map(|j| self.access_type(j))
                 .find(|m| m.bytes() == size && !m.is_agg())
                 .or_else(|| self.access_type(i))
-                .unwrap_or(M::U32);
+                .unwrap_or(match size {
+                    1 => M::U8,
+                    2 => M::U16,
+                    8 => M::U64,
+                    _ => M::U32,
+                });
             let lanes = self.lanes.get(&(ctx, off)).copied().unwrap_or(false);
             let iota = !lanes && m.bytes() == 4 && self.iotas.contains(&(ctx, off));
             out.insert(off, Var { name: format!("x{off}"), m, lanes, iota, fixed: self.refs.get(&(ctx, off)).cloned() });

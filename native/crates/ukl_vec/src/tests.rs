@@ -1989,3 +1989,29 @@ fn results_through_pointer_parameters_are_rust_of_a_group() {
         }
     }
 }
+
+/// A 64-bit variable only its address passed (a function fills it, nothing here reads it), beside one of the same name
+/// in a sibling scope that is read: each its own place of 64 bits, and the kernel Rust of a group (the pricing's
+/// `po_group_walk` was refused, "a double word of a thread's array at byte 0": the first, never loaded or stored here,
+/// was typed 32 bits).
+#[test]
+fn a_variable_only_its_address_passed_takes_its_size() {
+    let pre = "UKL_INLINE uint32_t term(UKL_GLOBAL uint32_t* out, uint32_t i, UKL_PRIVATE int64_t* v) { *v = (int64_t)out[i & 63u]; return out[i & 63u] & 7u; }\n\
+               UKL_INLINE uint32_t cols(UKL_GLOBAL uint32_t* out, uint32_t i, UKL_PRIVATE uint32_t* all) { *all = out[i & 63u] & 1u; return out[(i + 1u) & 63u]; }\n\
+               UKL_INLINE uint64_t walk(UKL_GLOBAL uint32_t* out, uint32_t n) {\n\
+                   uint32_t free = 0u;\n\
+                   for (uint32_t i = 0u; i < n; i++) { int64_t v; if (term(out, i, &v) == 6u) free = 1u; }\n\
+                   if (free != 0u) return 0xFFFFFFFFFFFFFFFFull;\n\
+                   uint64_t s = 0u;\n\
+                   for (uint32_t y = 0u; y < n; y++) {\n\
+                       uint32_t all;\n\
+                       cols(out, y, &all);\n\
+                       if (all == 0u) continue;\n\
+                       for (uint32_t i = 0u; i < n; i++) { int64_t v; if (term(out, i, &v) == 1u && v != 3) s += 1u; }\n\
+                   }\n\
+                   return s;\n\
+               }\n";
+    for w in [8, 32] {
+        group_rust_at(pre, "LID0,     uint32_t, lid, ", "    out[lid] = (uint32_t)walk(out, out[lid] & 7u);", w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
+    }
+}

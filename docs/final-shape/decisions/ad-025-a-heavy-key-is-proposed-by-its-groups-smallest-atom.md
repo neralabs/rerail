@@ -67,6 +67,10 @@ once the join runs, holding every variable the join binds, with a column bound b
 
 ## Found on the way
 
-The vector Rust backend (`ukl_vec`) refused `plan_order_order` ("a double word of a thread's array at byte 0") when
-two address-taken locals of the same name (`int64_t v`) lay in sibling scopes of one inlined function. The pricing
-names them apart (`fv`, `hv`, `mv`). The backend's bug is fixed next.
+The vector Rust backend (`ukl_vec`) refused `plan_order_order` ("a double word of a thread's array at byte 0"). The
+cause: a local only its address passed (a callee writes it, nothing here loads or stores it) had no access to type
+it, and `rs::locals` typed it 32 bits whatever its size. The pricing's `int64_t` passed to `po_term` and never read was
+4 bytes, and the callee's 8-byte store through it was refused. Fixed (2026-12-04): such a local takes the unsigned
+integer of its size (`ukl_vec::tests::a_variable_only_its_address_passed_takes_its_size`). The regenerated Rust changed
+in one more place: `semi_group`'s `int64_t k`, filled by `cand_key`, in `change_rows_change`'s instance, where its read
+folds away (no B side). It was 32 bits there, latent; now 64.
