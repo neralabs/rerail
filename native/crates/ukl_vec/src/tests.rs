@@ -794,8 +794,13 @@ fn ssa_runs_equal(p: &super::lower::Program, k: &super::vector::Kernel, want: &[
 
 /// Kernel `t_rule` of a source whose body is `body`, lowered and vectorized.
 pub(crate) fn kernel_of(body: &str) -> (super::lower::Program, super::vector::Kernel) {
+    kernel_of_with("", body)
+}
+
+/// The same, with `prelude` (functions, types) before the kernel.
+fn kernel_of_with(prelude: &str, body: &str) -> (super::lower::Program, super::vector::Kernel) {
     let text = format!(
-        "#include <ukl/memory.h>\n#include <ukl/group.h>\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
     let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
     let tape = super::c_tape(&src).unwrap();
@@ -2616,4 +2621,32 @@ fn lane_shifts_shift_each_lane_by_its_own_count() {
     if signed64 {
         assert_eq!(got(20), [((x[0] as i64) >> k[0]) as u64, ((x[1] as i64) >> k[1]) as u64], "64-bit lanes: sshr");
     }
+}
+
+/// A varying side cheaper than its guard (an `Any` and a branch) runs unguarded, its write a select: a cheap `if`, and a
+/// function's chain of early returns (as `ukl_block8_in`'s slots), build with no `Any`, and give the interpreter's
+/// answers at every width.
+#[test]
+fn cheap_varying_sides_are_selects_not_branches() {
+    const PICK: &str = "UKL_INLINE uint32_t pick(uint32_t x) {\n    if (x == 3u) return 7u;\n    if (x == 5u) return x + 4u;\n    return 1u;\n}\n";
+    let cases = [("", "    uint32_t r = lid;\n    if (lid & 1u) r = lid + 3u;\n    out[lid] = r;"), (PICK, "    out[lid] = pick(lid & 7u);")];
+    for (prelude, body) in cases {
+        let (p, k) = kernel_of_with(prelude, body);
+        let s = ssa_of(&p, &k);
+        let anys = s.funcs[0].insts.iter().filter(|i| i.op == super::ssa::O::Any).count();
+        assert_eq!(anys, 0, "no guard:\n{}", s.listing());
+    }
+    let want: Vec<u32> = (0..64u32).map(|l| if l & 1 == 1 { l + 3 } else { l }).collect();
+    assert_eq!(ran(cases[0].1), want);
+    let want: Vec<u32> = (0..64u32).map(|l| match l & 7 { 3 => 7, 5 => 9, _ => 1 }).collect();
+    assert_eq!(ran_with(PICK, cases[1].1), want);
+}
+
+/// A side that stores to memory keeps its guard: under some lanes a store is a lane at a time, and behind the guard
+/// the all-lanes version stores every lane's at once.
+#[test]
+fn a_side_that_stores_keeps_its_guard() {
+    let (p, k) = kernel_of("    if (lid & 1u) out[lid] = lid;");
+    let s = ssa_of(&p, &k);
+    assert!(s.funcs[0].insts.iter().any(|i| i.op == super::ssa::O::Any), "a guard:\n{}", s.listing());
 }

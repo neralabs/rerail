@@ -1417,6 +1417,58 @@ impl<'a, 't> Fb<'a, 't> {
         Some(x)
     }
 
+    /// Whether the code of tape nodes `nodes` (statements, or a side's expression), run under the lanes `CUR` has, is
+    /// worth a guard: an `Any` of the lanes and a branch past it where there are none. Without one it runs for no lane
+    /// where none takes it, its effects under its mask (an empty mask's stores none, its uniform addresses the
+    /// scratch's: `cl`'s `guarded`), its writes selects of the old values. The guard pays where the code holds what
+    /// must not run for no lane (a loop, a call that is a call, a `switch`, a sync point, an atomic, a division), or is
+    /// cheaper behind it (a store to memory), where the `if`
+    /// says few lanes take it (`rare`: `UKL_UNLIKELY`'s side, `UKL_LIKELY`'s other), or where its cost is more than
+    /// twice the guard's (`pressure::WEIGHTS`: half the time no lane takes it, nothing known): a lanes operation half a
+    /// cycle, an access of memory (not a variable's) a uniform operation's, a guard a mask's reduction and a branch.
+    fn guard_pays(&self, nodes: &[usize], rare: bool) -> bool {
+        if rare {
+            return true;
+        }
+        let v = self.v;
+        let w = &crate::pressure::WEIGHTS;
+        let bound = 2.0 * (w.lanes_on + w.control);
+        let mut cost = 0.0;
+        for &n in nodes {
+            for j in n..n + v.size(n) {
+                cost += match v.kind(j) {
+                    Kind::While | Kind::Do | Kind::For | Kind::Switch | Kind::Call => return true,
+                    Kind::Builtin => {
+                        let b = Builtin::of(v.w(j, 0));
+                        if b.syncs() || matches!(b, Builtin::Yield) || (Builtin::AtomicAdd as u32..=Builtin::AtomicStore as u32).contains(&(b as u32)) {
+                            return true;
+                        }
+                        w.lanes
+                    }
+                    Kind::Load if v.kind(j + 1) == Kind::Local => 0.0,
+                    Kind::Store | Kind::Update if v.kind(j + 1) == Kind::Local => w.lanes,
+                    // A store to memory under some lanes is a lane at a time but on AVX-512; behind its guard, the
+                    // all-lanes version's stores every lane's at once (`simplify::all_lanes`).
+                    Kind::Store | Kind::Update | Kind::Copy | Kind::Zero => return true,
+                    Kind::Load => w.loads,
+                    // A division may fail for a lane that does not run it (a uniform divisor of 0).
+                    Kind::Bin if matches!(Op::of(v.w(j, 0)), Op::Div | Op::Rem) => return true,
+                    Kind::Bin | Kind::Un | Kind::Cast | Kind::Cond | Kind::Logic | Kind::Return => w.lanes,
+                    _ => 0.0,
+                };
+                if cost > bound {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `body` run where `CUR` has lanes, behind a guard where it pays (`guard_pays`), else run as it is; then on.
+    fn guarded_if(&mut self, pays: bool, body: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+        if pays { self.guarded(body) } else { body(self) }
+    }
+
     /// `body` run where `CUR` has lanes; then on.
     fn guarded(&mut self, body: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
         match self.any_cur() {
@@ -1602,7 +1654,8 @@ impl<'a, 't> Fb<'a, 't> {
                 self.skips = outer;
                 let dead: Vec<u32> = self.dead.drain(mark..).collect();
                 let rest = &kids[k + 1..];
-                return self.skipped(dead, |g| g.stmts(rest));
+                let pays = self.guard_pays(rest, false);
+                return self.skipped(dead, pays, |g| g.stmts(rest));
             }
         }
         self.skips = outer;
@@ -1611,12 +1664,12 @@ impl<'a, 't> Fb<'a, 't> {
 
     /// `body` (the statements past one that may exit), where lanes remain (`guarded`), and the ends `dead` whose
     /// lanes have all left on past it.
-    fn skipped(&mut self, dead: Vec<u32>, body: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+    fn skipped(&mut self, dead: Vec<u32>, pays: bool, body: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
         if dead.is_empty() {
-            return self.guarded(body);
+            return self.guarded_if(pays, body);
         }
         let join = self.block();
-        self.guarded(body)?;
+        self.guarded_if(pays, body)?;
         self.jump(join);
         for d in dead {
             self.switch_to(d);
@@ -1708,14 +1761,17 @@ impl<'a, 't> Fb<'a, 't> {
         self.skips = false;
         // A side that only leaves (`if (c) continue;`) changes masks alone: no branch around it, whose test
         // would be its own `any` of the lanes it takes.
+        let hint = v.w(n, 1);
         if self.only_exit(kids[1]) {
             self.stmt(kids[1])?;
         } else {
-            self.guarded(|g| g.stmt(kids[1]))?;
+            let pays = self.guard_pays(&kids[1..2], hint == crate::k::IF_UNLIKELY);
+            self.guarded_if(pays, |g| g.stmt(kids[1]))?;
         }
         if kids.len() > 2 {
             self.set_cur(e);
-            self.guarded(|g| g.stmt(kids[2]))?;
+            let pays = self.guard_pays(&kids[2..3], hint == crate::k::IF_LIKELY);
+            self.guarded_if(pays, |g| g.stmt(kids[2]))?;
         }
         self.set_cur(s0);
         if self.exits[n] {
@@ -2412,12 +2468,15 @@ impl<'a, 't> Fb<'a, 't> {
         if logic {
             self.write(d, c);
             self.set_cur(if and { t } else { e });
-            self.guarded(|g| put(g, 1))?;
+            let pays = self.guard_pays(&kids[1..2], false);
+            self.guarded_if(pays, |g| put(g, 1))?;
         } else {
             self.set_cur(t);
-            self.guarded(|g| put(g, 1))?;
+            let pays = self.guard_pays(&kids[1..2], false);
+            self.guarded_if(pays, |g| put(g, 1))?;
             self.set_cur(e);
-            self.guarded(|g| put(g, 2))?;
+            let pays = self.guard_pays(&kids[2..3], false);
+            self.guarded_if(pays, |g| put(g, 2))?;
         }
         self.set_cur(s0);
         if self.exits[n] {
