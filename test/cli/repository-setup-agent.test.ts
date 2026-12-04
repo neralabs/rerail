@@ -353,6 +353,20 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(existsSync(join(plain, ".rerail"))).toBe(false);
   });
 
+  it("names the repo Rerail is on in already when skipping where there is no repo", async () => {
+    const setup = await fixture();
+    const environment = fakeSetupEnvironment();
+    await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    const plain = join(setup.root, "downloads");
+    mkdirSync(plain);
+
+    const skipped = agentIo();
+    expect(await runSetup(skipped, request(setup, environment, { cwd: plain, answer: "skip" }))).toEqual({ status: "skipped" });
+    expect(skipped.text()).toContain("Rerail is installed · on in acme-api");
+    expect(skipped.text()).not.toContain("not on in any repo");
+  });
+
   it("asks which project again for a relayed pick-myself answer where there is no repo, connecting nothing", async () => {
     const setup = await fixture();
     const plain = join(setup.root, "downloads");

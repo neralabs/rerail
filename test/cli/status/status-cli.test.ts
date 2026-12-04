@@ -267,4 +267,38 @@ describe("rerail status", () => {
     expect(line).toMatch(/ Run rerail install --refresh\.$/u);
     expect(lines.join("\n")).not.toContain(" is gone");
   }, 60_000);
+
+  /** A Git repository under a new temporary folder, set up and started in the database at `databasePath`. */
+  function startedRepository(databasePath: string): void {
+    const repository = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-repo-")));
+    users.push(repository);
+    expect(spawnSync("git", ["init", "-q", repository]).status).toBe(0);
+    setUpTestRepository(repository, {}, databasePath);
+  }
+
+  const NEVER_RECORDED = "Rerail has recorded no Codex session yet.";
+
+  it("with Codex connected and Rerail on in a repo, but no Codex session ever recorded, says how Codex comes to run the hooks", async () => {
+    const { lines } = await statusOfConnected("codex", rerailHome => startedRepository(join(rerailHome, RERAIL_DATABASE_FILE)));
+    const line = lines.find(text => text.startsWith(NEVER_RECORDED));
+
+    expect(line, lines.join("\n")).toMatch(/open Codex, run \/hooks, trust Rerail's hooks, then start a new session in a repo where Rerail is on\.$/u);
+  }, 60_000);
+
+  it("says nothing of Codex's hooks once a Codex session is recorded, or while Rerail is on in no repo", async () => {
+    const recorded = await statusOfConnected("codex", rerailHome => {
+      const databasePath = join(rerailHome, RERAIL_DATABASE_FILE);
+      startedRepository(databasePath);
+      const database = new Database(databasePath);
+      try {
+        database.prepare("INSERT INTO sessions (session_id, host, cwd, started_at) VALUES ('codex-1', 'codex', ?, 1)").run(rerailHome);
+      } finally {
+        database.close();
+      }
+    });
+    const nowhere = await statusOfConnected("codex", () => undefined);
+
+    expect(recorded.lines.join("\n")).not.toContain(NEVER_RECORDED);
+    expect(nowhere.lines.join("\n")).not.toContain(NEVER_RECORDED);
+  }, 120_000);
 });

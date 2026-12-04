@@ -131,19 +131,28 @@ Line Tools (`xcode-select --install`), or Xcode with Git, are installed.
 
 </details>
 
-### Windows PowerShell: `npx.ps1 cannot be loaded`
+### Windows PowerShell: `npx.ps1` or `rerail.ps1` cannot be loaded
 
 ```text
 npx : File C:\Program Files\nodejs\npx.ps1 cannot be loaded because running scripts is disabled on this system.
+rerail : File C:\Users\me\AppData\Roaming\npm\rerail.ps1 cannot be loaded because running scripts is disabled on this system.
 ```
 
-PowerShell's execution policy blocks npm's `npx.ps1` before Rerail runs. Any one of these works:
+PowerShell's default execution policy blocks the `.ps1` shims npm writes: `npx.ps1`, and the `rerail.ps1` that
+`npm install -g @neralabs/rerail` puts in `%APPDATA%\npm`. For `npx.ps1`, any one of these works:
 
 - Run `npx.cmd @neralabs/rerail setup`.
 - Run the command in Command Prompt.
 - Allow local scripts: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
-The installed `rerail` command is `rerail.cmd`, which the policy does not block.
+Rerail's own command is `rerail.cmd` in `~\.rerail\bin`, which the policy does not block. Set-up puts that folder
+first on your user `Path`, so a terminal opened after set-up runs it before npm's `rerail.ps1`. For `rerail.ps1`:
+
+- Run `rerail.cmd`, or `npx.cmd @neralabs/rerail setup` if set-up has not run yet, then open a new terminal.
+- Allow local scripts: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+- If `Get-Command rerail -All` still lists npm's `rerail.ps1` first in a new terminal, an earlier set-up put
+  `~\.rerail\bin` last; set-up leaves an entry already there where it is. Move it above `%APPDATA%\npm` in the user
+  `Path` (Settings, "Edit environment variables for your account"), or `npm uninstall -g @neralabs/rerail`.
 
 ### Set-up prints nothing for a while
 
@@ -529,6 +538,16 @@ Problems connecting Rerail to its five supported coding agents, or with an agent
 
 Codex runs only hooks you have trusted. Run `/hooks` in Codex, trust Rerail's hooks, then start a new session.
 
+`rerail status` says so while Codex is connected and Rerail is on in a repo, yet Rerail has never recorded a Codex
+session. It goes by Rerail's own records only and does not read Codex's settings, so it cannot tell an untrusted hook
+from a Codex you have not used yet in such a repo; it prints:
+
+```text
+Rerail has recorded no Codex session yet. Codex runs Rerail's hooks only once you trust them: open Codex, run /hooks, trust Rerail's hooks, then start a new session in a repo where Rerail is on.
+```
+
+The line goes away with the first Codex session Rerail records.
+
 <details>
 <summary>Set-up's hint, skills, and Windows</summary>
 
@@ -649,6 +668,12 @@ After moving `RERAIL_HOME` or Node, run `rerail setup` again so the entries name
 
 Agents load hooks and commands when a session starts. Open a new session after set-up, `rerail install`,
 `rerail update` and `rerail install --remove`.
+
+### Codex: `Rerail ○ off in this repo · type $rerail-start to turn it on here`
+
+A Codex session started in a Git repository where Rerail was never started or set up says this once, at its start;
+until then its hooks record nothing there. Type `$rerail-start` in the session to turn Rerail on in that repository.
+A repository you stopped Rerail in, a folder outside Git and your home folder stay silent.
 
 ### `Rerail recorded … for another clone than its clone id file names now`
 

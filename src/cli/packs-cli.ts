@@ -5,13 +5,14 @@
  * `rerail packs add` also adds the packs it names to the repository of the checkout it is run in.
  */
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { shellWord } from "../engine/command-line.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
-import { physicalPath } from "../engine/catalog/checkout-control.js";
+import { isHomeFolder, physicalPath } from "../engine/catalog/checkout-control.js";
 import { repositoryIdentityLocation, repositoryName, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout, refuseUnacceptedForAgent, type RecordedBy } from "../engine/catalog/repository-registry.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
@@ -52,6 +53,7 @@ import {
 } from "../setup/rule-pack-store.js";
 import { withPacksLock } from "../setup/packs-lock.js";
 import { runPacksCalibrateCommand } from "./packs-calibrate.js";
+import { folderFromAnswer } from "./repository-setup.js";
 
 /**
  * A version (`0.1.1`, `0.1.2-next.0`), a range (`^0.1.0`) or a dist-tag (`next`): what may follow a pack's name. Not
@@ -267,9 +269,18 @@ function recommendNextSteps(recommended: readonly DiscoveredPack[], here: Worksp
   ];
 }
 
+/**
+ * Why `recommend` reads nothing in the home folder, as set-up starts nothing there (`isHomeFolder`): no repository,
+ * and read whole it holds every project and other tools' caches, so a coding agent's plugin cache would suggest packs.
+ */
+const HOME_FOLDER_REFUSED = "Run rerail packs recommend inside a repository, or name one with --repo <dir>. It does not read your home folder, so nothing was read.";
+
 async function recommend(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown packs recommend option: ${argument}\n\n${usage()}`);
-  const { workspaceRoot } = repositoryIdentityLocation(resolve(options.get("--repo") ?? process.cwd()));
+  // `~` read as set-up reads a folder named to it: Windows PowerShell passes it to `rerail` as it is.
+  const repo = options.get("--repo");
+  const { workspaceRoot } = repositoryIdentityLocation(repo === undefined ? process.cwd() : folderFromAnswer(repo, homedir()));
+  if (isHomeFolder(workspaceRoot)) throw new Error(HOME_FOLDER_REFUSED);
   const discovery = await discoverPacks(workspaceRoot, store);
   const here = workspacePacks(workspaceRoot, join(store.home, RERAIL_DATABASE_FILE));
   write([

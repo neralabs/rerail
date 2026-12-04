@@ -242,7 +242,9 @@ Starting one that is not set up runs steps 2 to 6 for it.
 <details>
 <summary>Details</summary>
 
-- **"Skip for now"** (no repository) connects the agents found and starts Rerail nowhere.
+- **"Skip for now"** (no repository) connects the agents found and starts Rerail nowhere. Its summary, and the
+  install line of a run that installed a new version, name the repository Rerail is already on in (or how many),
+  rather than saying nothing is on.
 - **In a set-up repository**, it connects the agents found since ("Now also connected" in the summary), then shows the
   summary, or says Rerail is stopped there.
 - **`~/.rerail/coding-agents.json`** lists every agent set-up or `rerail install` has seen, except one that could not
@@ -271,7 +273,11 @@ On macOS and Linux, a block between `# >>> rerail >>>` and `# <<< rerail <<<` go
 | other | `~/.profile` |
 
 The block adds the directory only when `PATH` lacks it, so a file sourced twice adds it once. On Windows the
-directory is appended to the user `Path` (`HKCU\Environment`), keeping that value's registry kind. The Windows
+directory goes first in the user `Path` (`HKCU\Environment`), keeping that value's registry kind and its `%VAR%`
+entries unexpanded. First, so PowerShell runs Rerail's `rerail.cmd` before the `rerail.ps1` an
+`npm install -g @neralabs/rerail` puts in `%APPDATA%\npm`, which PowerShell's default execution policy refuses to load
+([Troubleshooting](troubleshooting.md#windows-powershell-npxps1-or-rerailps1-cannot-be-loaded)). An entry already
+there, in any spelling, stays where it is. The Windows
 launcher is `rerail.cmd`, with an sh launcher `rerail` beside it for Git Bash, which runs neither `.cmd` nor `.bat`
 files by bare name. In Git Bash's own window (mintty), which gives Windows programs pipes instead of a console, that
 launcher starts node through winpty, so set-up shows a person its menu.
