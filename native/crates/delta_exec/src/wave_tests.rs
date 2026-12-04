@@ -16,7 +16,7 @@ fn p2_reads_p2() {
     let mut fx = Fx::new();
     let d = fx.doc(crate::L0, "bootstrap-l0.rerail");
     let p2 = fx.rows(&d, 1).unwrap();
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in p2.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut t = Trace::new(&shape(k)).unwrap();
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
@@ -27,7 +27,7 @@ fn p2_reads_p2() {
     let doc = crate::k0::K0Doc { module: 1, src: fx.place(&d.ids.source), tape: fx.place(&d.ids.tape), syms: fx.place(&d.syms).block };
     let docs = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, &[doc]).unwrap();
     let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
-    let runs: [BlockId; 8] = core::array::from_fn(|k| Trace::new(&shape(k)).unwrap().open(&mut fx.dir, p2[k].len() + 64));
+    let runs: [BlockId; crate::kform::RELATIONS.len()] = core::array::from_fn(|k| Trace::new(&shape(k)).unwrap().open(&mut fx.dir, p2[k].len() + 64));
     single_file(&fx.ops, &mut fx.dir, &ch, docs.first, lang, &runs).unwrap();
     for k in 0..7 {
         let l = fx.dir.read("t", &[runs[k]]).unwrap();
@@ -63,7 +63,7 @@ fn p2s_wave_over_an_edited_l0_is_the_diff_of_two_cold_runs() {
     let mut l1 = Instance::new(&crate::l1::L1, &mut bench.dir).unwrap();
     crate::boot::run(&crate::l1::L1, &mut l1, PATH, MODULE, atoms, &mut l1_docs, &mut bench, None).unwrap();
     let p2 = rows(&bench, &l1);
-    let heads: [Option<BlockId>; 8] = l1.heads().try_into().unwrap();
+    let heads: [Option<BlockId>; crate::kform::RELATIONS.len()] = l1.heads().try_into().unwrap();
     let ch = chains(&bench.ops, &mut bench.dir, &heads, atoms.0).unwrap();
     let lang = crate::intern::language(&bench.ops, &mut bench.dir).unwrap();
     let wave = crate::l1::FileGrain(Wave { chains: ch, lang });
@@ -171,14 +171,14 @@ fn two_rules_rows(edge: &BTreeSet<Vec<i64>>, label: &BTreeSet<Vec<i64>>) -> Vec<
 
 /// The program of `docs` lowered into its chains on `fx`: its K-form read by L1, then `chains`.
 fn lowered(fx: &mut Fx, docs: &[(&str, &str)]) -> Chains {
-    let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+    let mut rows: [Vec<Vec<i64>>; crate::kform::RELATIONS.len()] = Default::default();
     for (k, &(path, src)) in docs.iter().enumerate() {
         let d = fx.doc(src, path);
         for (r, got) in fx.rows(&d, k as i64 + 1).unwrap().into_iter().enumerate() {
             rows[r].extend(got);
         }
     }
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in rows.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut t = Trace::new(&shape(k)).unwrap();
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();

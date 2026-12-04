@@ -11,7 +11,7 @@
 // The K-form relations' states: the table, and each relation's head (NONE: empty).
 typedef struct Kf {
     CBlk t;
-    uint32_t rule, step, arg, var, str_, num, wild, order;
+    uint32_t rule, step, arg, var, str_, num, wild, order, shape;
 } Kf;
 
 UKL_INLINE uint32_t ch_head(uint64_t h) { return h == 0xFFFFFFFFFFFFFFFFull ? NONE : (uint32_t)h; }
@@ -26,6 +26,7 @@ UKL_INLINE Kf ch_kf(CBlk t, ChainsP q) {
     k.num = ch_head(q.k_num);
     k.wild = ch_head(q.k_wild);
     k.order = ch_head(q.k_order);
+    k.shape = ch_head(q.k_shape);
     return k;
 }
 
@@ -959,6 +960,7 @@ UKL_INLINE Kf po_kf(CBlk t, PlanP q) {
     k.num = ch_head(q.k_num);
     k.wild = ch_head(q.k_wild);
     k.order = ch_head(q.k_order);
+    k.shape = ch_head(q.k_shape);
     return k;
 }
 
@@ -973,6 +975,7 @@ UKL_INLINE Kf pl_kf(CBlk t, LinesP q) {
     k.num = ch_head(q.k_num);
     k.wild = ch_head(q.k_wild);
     k.order = ch_head(q.k_order);
+    k.shape = ch_head(q.k_shape);
     return k;
 }
 
@@ -983,11 +986,11 @@ UKL_INLINE uint64_t po_qmul(uint64_t a, uint64_t b) {
     return sk_sat_mul(x >> 16u, y);
 }
 
-// A line being priced (the twin's `Line`): its rule, its steps' count, the relations bound, its memo entry (the memo,
-// its entry's byte: its observed fan-outs).
+// A line being priced (the twin's `Line`): its rule and its head's relation, its steps' count, the relations bound,
+// its memo entry (the memo, its entry's byte: its observed fan-outs).
 typedef struct PoLine {
     CBlk ch, rels, memo;
-    int64_t m, rule;
+    int64_t m, rule, head;
     uint32_t recheck, n, e;
 } PoLine;
 
@@ -1028,6 +1031,40 @@ UKL_INLINE bool po_bound(Kf k, PoLine l, int64_t v, uint64_t placed) {
     }
     return false;
 }
+// Whether another join of the line than `x` (with `placed_only`, one of the steps `placed`) is an atom of relation
+// `name` (`after`), or binds variable `name` (else).
+UKL_INLINE bool po_waits_on(Kf k, PoLine l, uint32_t x, uint64_t placed, bool placed_only, bool after, int64_t name) {
+    for (uint32_t y = 0u; y < l.n; y++) {
+        if (y == x || (placed_only && (placed >> y & 1u) == 0u) || !po_joins(k, l, y)) continue;
+        if (after) {
+            if (po_rel(k, l, y) == name) return true;
+            continue;
+        }
+        for (uint32_t i = 0u, ar = po_arity(k, l, y); i < ar; i++) {
+            int64_t tv;
+            if (po_term(k, l, y, i, &tv) == CH_TAG_BIND && tv == name) return true;
+        }
+    }
+    return false;
+}
+
+// Whether the join shape hints of the line's head (`k_shape`) let step `x` run once the steps `placed` ran (the twin's
+// `Line::admitted`): each wait met, or one no other step of the line can meet.
+UKL_INLINE bool po_admitted(Kf k, PoLine l, uint32_t x, uint64_t placed) {
+    if (k.shape == NONE || !po_joins(k, l, x)) return true;
+    int64_t rel = po_rel(k, l, x), na = ch_name(l.ch, CH_N_AFTER), nb = ch_name(l.ch, CH_N_BOUND);
+    Probe p = probe_of2(k.t, k.shape, 0u, l.m, 1u, l.head);
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        if (state_get(k.t, k.shape, id, 2u) != rel) continue;
+        int64_t wait = state_get(k.t, k.shape, id, 3u), name = state_get(k.t, k.shape, id, 4u);
+        bool after = wait == na;
+        bool met = wait == nb ? po_bound(k, l, name, placed) : po_waits_on(k, l, x, placed, true, after, name);
+        bool meetable = po_waits_on(k, l, x, placed, false, after, name) || (wait == nb && met);
+        if (!met && meetable) return false;
+    }
+    return true;
+}
+
 // Step `x`'s bound columns once `placed` ran (a bit a column), and in `all` whether every variable of it is bound.
 UKL_INLINE uint32_t po_cols(Kf k, PoLine l, uint32_t x, uint64_t placed, UKL_PRIVATE uint32_t* all) {
     uint32_t mask = 0u, ar = po_arity(k, l, x);
@@ -1248,7 +1285,7 @@ UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIV
             uint32_t all;
             if ((placed >> x & 1u) != 0u) continue;
             po_cols(k, l, x, placed, &all);
-            if (all == 0u) continue;
+            if (all == 0u || !po_admitted(k, l, x, placed)) continue;
             PoPriced p = po_price(k, l, x, placed);
             if (p.ok == 0u) return false;
             pr = po_added(p, pr, b);
@@ -1271,9 +1308,14 @@ UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIV
         pp.basis = 0u;
         pp.ok = 0u;
         bool ps = false;
+        // Among the joins its hints admit, else (hints that wait on each other) among them all.
+        bool any = false;
+        for (uint32_t x = 0u; x < l.n && !any; x++)
+            if ((placed >> x & 1u) == 0u && po_joins(k, l, x) && po_admitted(k, l, x, placed)) any = true;
         for (uint32_t y = 0u; y < CH_MAX_STEPS; y++) {
             uint32_t x = mode == PO_PICK_GIVEN ? (uint32_t)l.memo[e + PO_ME_ORDER + y] : y;
             if (x >= l.n || (placed >> x & 1u) != 0u || !po_joins(k, l, x)) continue;
+            if (any && !po_admitted(k, l, x, placed)) continue;
             PoPriced p = po_price(k, l, x, placed);
             if (p.ok == 0u) return false;
             uint32_t all;
@@ -1322,7 +1364,7 @@ UKL_INLINE bool po_close(Kf k, PoLine l, UKL_PRIVATE uint64_t* placed, UKL_PRIVA
             uint32_t all;
             if ((*placed >> x & 1u) != 0u) continue;
             po_cols(k, l, x, *placed, &all);
-            if (all == 0u) continue;
+            if (all == 0u || !po_admitted(k, l, x, *placed)) continue;
             PoPriced p = po_price(k, l, x, *placed);
             if (p.ok == 0u) return false;
             *price = po_added(p, *price, *b);
@@ -1368,15 +1410,22 @@ UKL_INLINE bool po_search(Kf k, PoLine l, uint64_t start, Blk sc, uint32_t at, B
         uint64_t cost = U64(sc, sa);
         if (cost == 0xFFFFFFFFFFFFFFFFull) continue;
         uint64_t b = U64(sc, sa + 8u), placed = U64(sc, sa + 16u);
-        bool any_shares = false;
+        // The joins left that the hints admit, else (hints that wait on each other) them all.
+        bool any = false, any_shares = false;
+        for (uint32_t i = 0u; i < jn; i++) {
+            uint32_t x = (uint32_t)sc[at + PO_DP_JX_AT + i];
+            if ((s >> i & 1u) == 0u && (placed >> x & 1u) == 0u && po_admitted(k, l, x, placed)) any = true;
+        }
         for (uint32_t i = 0u; i < jn; i++) {
             uint32_t x = (uint32_t)sc[at + PO_DP_JX_AT + i], all;
             if ((s >> i & 1u) != 0u || (placed >> x & 1u) != 0u) continue;
+            if (any && !po_admitted(k, l, x, placed)) continue;
             if (po_cols(k, l, x, placed, &all) != 0u) any_shares = true;
         }
         for (uint32_t i = 0u; i < jn; i++) {
             uint32_t x = (uint32_t)sc[at + PO_DP_JX_AT + i], all;
             if ((s >> i & 1u) != 0u || (placed >> x & 1u) != 0u) continue;
+            if (any && !po_admitted(k, l, x, placed)) continue;
             if (any_shares && po_cols(k, l, x, placed, &all) == 0u) continue;
             PoPriced p = po_price(k, l, x, placed);
             if (p.ok == 0u) return false;
@@ -1444,6 +1493,8 @@ UKL_INLINE PoLine po_line_of(Kf k, CBlk ch, CBlk rels, CBlk memo, uint32_t x, ui
     l.memo = memo;
     l.m = (int64_t)(int32_t)U32(ch, o);
     l.rule = (int64_t)(int32_t)U32(ch, o + 4u);
+    uint32_t hr = k.rule == NONE ? NONE : ch_first2(k.t, k.rule, l.m, l.rule);
+    l.head = hr == NONE ? 0 : state_get(k.t, k.rule, hr, 2u);
     l.recheck = U32(ch, o + 20u) == CH_WAVE_RECHECK ? 1u : 0u;
     l.e = PO_MEMO_AT + PO_MEMO_ENTRY * x;
     l.n = 0u;

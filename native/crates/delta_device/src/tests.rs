@@ -745,6 +745,25 @@ fn p7_a_heavy_key_holds_on_the_device_or_mixed() {
     }
 }
 
+/// P8's join shape hint on the device and a mixed runner (the *Priced Chain Orders* page): read by `k0_pass` and
+/// honoured by `plan_order` there, every checker as on the twins (`check::hint_case`).
+#[test]
+fn p8_a_join_shape_hint_holds_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{hint_case, named};
+    use rerail_delta_exec::sym::Atoms;
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    let (program, chain, edits) = hint_case();
+    for (name, mut bench) in benches {
+        let atoms = Atoms::new(&mut bench.dir);
+        named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
 /// C10 at R1.
 #[test]
 fn r1_holds_on_the_device_or_mixed() {

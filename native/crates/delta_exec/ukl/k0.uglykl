@@ -150,7 +150,7 @@ DELTA_GROUPS(named_blocks_named_blocks)
 
 // Each K-form relation's arity (`kform::RELATIONS`).
 UKL_INLINE uint32_t k_arity(uint32_t r) {
-    const uint32_t a[R] = {3u, 6u, 6u, 3u, 3u, 3u, 2u, 2u};
+    const uint32_t a[R] = {3u, 6u, 6u, 3u, 3u, 3u, 2u, 2u, 6u};
     return a[r];
 }
 
@@ -193,10 +193,13 @@ UKL_INLINE void k0_put(UKL_PRIVATE Put* o, uint32_t r, int64_t a, int64_t b, int
 #define TRY(x) do { uint32_t w_ = (x); if (w_ != NONE) return w_; } while (0)
 #define OK NONE
 
-// The walk's reads: the document, its module and its step kinds' symbols.
+// The walk's reads: the document, its module and its step kinds' symbols; a join shape hint's setting and waits'
+// symbols; control and the statement's place in its list (a hint's rule is found back along it).
 typedef struct Walk {
     Rr r;
-    int64_t d, atom, not_, cmp;
+    int64_t d, atom, not_, cmp, shape, after, bound;
+    CBlk ctl;
+    uint32_t nd, item, doc;
 } Walk;
 
 UKL_INLINE int64_t k0_text(UKL_PRIVATE const Walk* w, uint32_t n) { return (int64_t)rr_sym_text(&w->r, n); }
@@ -245,9 +248,67 @@ UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
     return list == NONE ? OK : k0_args(w, o, c, i, list, bad);
 }
 
-// Statement `c`'s rows (`k0::statement`): its head, then its body's literals in the order written.
+// The UKL version's control, past the twin's header (its facts read only the refusal and what was placed): the step
+// kinds' symbols and a hint's setting's and waits' (6 words, then two free), each document's statements (one word a
+// document) and their total, then each statement's places by relation (`R` words a statement), then each statement's
+// document and node (2 words).
+#define K0_KINDS_AT K0_PLACES_AT
+#define K0_DOCN_AT (K0_PLACES_AT + 32u)
+
+UKL_INLINE CBlk k0_docs(CBlk t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
+UKL_INLINE uint32_t k0_total(CBlk control, uint32_t nd) { return U32(control, K0_DOCN_AT + 4u * nd); }
+UKL_INLINE uint32_t k0_places(uint32_t nd) { return K0_DOCN_AT + 4u * (nd + 1u); }
+
+// Whether statement `s` is a join shape hint (`.shape`, decision 0137).
+UKL_INLINE bool k0_is_shape(UKL_PRIVATE const Walk* w, uint32_t s) {
+    if (w->shape == 0 || rr_kind(&w->r, s) != KIND_SETTING) return false;
+    uint32_t n = rr_child(&w->r, s, FIELD_NAME);
+    return n != NONE && k0_text(w, n) == w->shape;
+}
+
+// Statement `j`'s document and node in the statements' list.
+#define K0_STMT_OF(w, j, x) U32((w)->ctl, k0_places((w)->nd) + 4u * R * k0_total((w)->ctl, (w)->nd) + 4u * (2u * (j) + (x)))
+
+// A join shape hint's rows (`k0::statement`'s): a `k_shape` row a name it waits on, of the rule above it (the clause
+// before it in its document's statements, past the hints between).
+UKL_INLINE uint32_t k0_shape(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, UKL_PRIVATE uint32_t* bad) {
+    uint32_t above = NONE;
+    for (uint32_t j = w->item; j > 0u; j--) {
+        if (K0_STMT_OF(w, j - 1u, 0u) != w->doc) break;
+        uint32_t s = K0_STMT_OF(w, j - 1u, 1u);
+        if (k0_is_shape(w, s)) continue;
+        if (rr_kind(&w->r, s) == KIND_CLAUSE) above = s;
+        break;
+    }
+    uint32_t h = above == NONE ? NONE : rr_child(&w->r, above, FIELD_HEAD);
+    if (h == NONE) REFUSE(c, 14u);
+    int64_t rel;
+    TRY(k0_relation(w, h, &rel, bad));
+    // Its words: the relation held back, `after` or `bound`, and the names it waits on.
+    uint32_t nw = 0u;
+    int64_t lit = 0, wait = 0;
+    RR_CHILDREN(&w->r, c, x) {
+        if (!rr_counted(&w->r, x) || rr_field(&w->r, x) != FIELD_ARGUMENT) continue;
+        if (rr_kind(&w->r, x) != KIND_IDENTIFIER) REFUSE(c, 15u);
+        if (nw == 0u) lit = k0_text(w, x);
+        if (nw == 1u) wait = k0_text(w, x);
+        nw++;
+    }
+    bool after = wait == w->after && w->after != 0 && nw == 3u, bound = wait == w->bound && w->bound != 0;
+    if (nw < 3u || !(after || bound)) REFUSE(c, 15u);
+    uint32_t i = 0u;
+    RR_CHILDREN(&w->r, c, x) {
+        if (!rr_counted(&w->r, x) || rr_field(&w->r, x) != FIELD_ARGUMENT) continue;
+        if (i >= 2u) PUT(8u, w->d, rel, lit, wait, k0_text(w, x), c);
+        i++;
+    }
+    return OK;
+}
+
+// Statement `c`'s rows (`k0::statement`): a hint's, else its head, then its body's literals in the order written.
 UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, UKL_PRIVATE uint32_t* bad) {
     UKL_PRIVATE const Rr* r = &w->r;
+    if (k0_is_shape(w, c)) return k0_shape(w, o, c, bad);
     if (rr_kind(r, c) != KIND_CLAUSE) REFUSE(c, 4u);
     uint32_t h = NONE, heads = 0u;
     RR_CHILDREN(r, c, x) if (rr_field(r, x) == FIELD_HEAD) { h = heads == 0u ? x : h; heads++; }
@@ -288,15 +349,6 @@ UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
     return OK;
 }
 
-// The UKL version's control, past the twin's header (its facts read only the refusal and what was placed): the step
-// kinds' symbols (3 words, then one free), each document's statements (one word a document) and their total, then
-// each statement's places by relation (`R` words a statement), then each statement's document and node (2 words).
-#define K0_KINDS_AT K0_PLACES_AT
-#define K0_DOCN_AT (K0_PLACES_AT + 16u)
-
-UKL_INLINE CBlk k0_docs(CBlk t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
-UKL_INLINE uint32_t k0_total(CBlk control, uint32_t nd) { return U32(control, K0_DOCN_AT + 4u * nd); }
-UKL_INLINE uint32_t k0_places(uint32_t nd) { return K0_DOCN_AT + 4u * (nd + 1u); }
 // Statement `item`'s place in relation `r`, and its document and node.
 #define PLACE(control, item, r) U32(control, k0_places(nd) + 4u * (R * (item) + (r)))
 #define STMT(control, item, w) U32(control, k0_places(nd) + 4u * R * k0_total(control, nd) + 4u * (2u * (item) + (w)))
@@ -317,11 +369,19 @@ UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL
     w->atom = (int64_t)U32(control, K0_KINDS_AT);
     w->not_ = (int64_t)U32(control, K0_KINDS_AT + 4u);
     w->cmp = (int64_t)U32(control, K0_KINDS_AT + 8u);
+    w->shape = (int64_t)U32(control, K0_KINDS_AT + 12u);
+    w->after = (int64_t)U32(control, K0_KINDS_AT + 16u);
+    w->bound = (int64_t)U32(control, K0_KINDS_AT + 20u);
+    w->ctl = (CBlk)control;
+    w->nd = nd;
+    w->item = item;
+    w->doc = *k;
     return STMT(control, item, 1u);
 }
 
 // `docs`: a threadgroup a document, its nodes a lane each, its statements counted. The first group finds the step
-// kinds' symbols (the language's last three names, `intern::STEP_KINDS`: 0 for none).
+// kinds' symbols and a hint's setting's and waits' (the language's last six names: `shape`, `after`, `bound`, then
+// `intern::STEP_KINDS`; 0 for none), the step kinds' first.
 DELTA_COUNT(k0_pass_docs_items) { return docs_len(k0_docs(t, p)); }
 DELTA_GROUPS(k0_pass_docs)
 {
@@ -330,10 +390,10 @@ DELTA_GROUPS(k0_pass_docs)
     if (!REACH(K0_CONTROL, k0_places(nd))) return;
     if (k == 0u && lid == 0u) {
         Atoms atoms = atoms_of(SLOT(K0_ATOMS));
-        for (uint32_t j = 0u; j < 3u; j++) {
-            Text x = rr_lang_name(lang, rr_lang_names(lang) - 3u + j);
+        for (uint32_t j = 0u; j < 6u; j++) {
+            Text x = rr_lang_name(lang, rr_lang_names(lang) - 6u + j);
             uint32_t id = atoms_find(atoms, x, atom_hash(x));
-            U32(control, K0_KINDS_AT + 4u * j) = id == NONE ? 0u : id;
+            U32(control, K0_KINDS_AT + 4u * ((j + 3u) % 6u)) = id == NONE ? 0u : id;
         }
     }
     Rr r = k0_doc(t, docs, lang, k);

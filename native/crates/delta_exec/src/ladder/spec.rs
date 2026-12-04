@@ -66,6 +66,9 @@ pub struct Rule {
     pub head: String,
     pub args: Vec<Term>,
     pub body: Vec<Lit>,
+    /// Its join shape hints (decision 0137), each a `.shape` line's text after the word: `c bound y`, `c after b`.
+    /// They narrow the engine's search for an order and change no answer: the oracle reads none.
+    pub shapes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,15 +103,23 @@ impl fmt::Display for Program {
                 })
                 .collect();
             writeln!(f, "{}({}) :- {}.", r.head, args_text(&r.args), body.join(", "))?;
+            for s in &r.shapes {
+                writeln!(f, ".shape {s}")?;
+            }
         }
         Ok(())
     }
 }
 
-/// The rules of `text`, one a line: `h(a, b) :- r(x, y), !s(y, _), x != 3.` Numbers, variables and `_` as terms.
+/// The rules of `text`, one a line: `h(a, b) :- r(x, y), !s(y, _), x != 3.` Numbers, variables and `_` as terms. A
+/// `.shape` line is a hint of the rule above it.
 pub fn parse(text: &str) -> Result<Program, String> {
-    let mut rules = Vec::new();
+    let mut rules: Vec<Rule> = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(s) = line.strip_prefix(".shape ") {
+            rules.last_mut().ok_or_else(|| format!("{line:?}: a hint above every rule"))?.shapes.push(s.trim().to_string());
+            continue;
+        }
         let line = line.strip_suffix('.').ok_or_else(|| format!("{line:?}: a rule ends with a full stop"))?;
         let (head, body) = line.split_once(":-").ok_or_else(|| format!("{line:?}: no `:-`"))?;
         let (h, args) = atom(head.trim())?;
@@ -128,7 +139,7 @@ pub fn parse(text: &str) -> Result<Program, String> {
                 lits.push(Lit::Atom { rel, args, neg });
             }
         }
-        rules.push(Rule { head: h, args, body: lits });
+        rules.push(Rule { head: h, args, body: lits, shapes: Vec::new() });
     }
     Ok(Program { rules })
 }

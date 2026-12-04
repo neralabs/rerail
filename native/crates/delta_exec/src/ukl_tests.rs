@@ -14,6 +14,45 @@ fn the_layout_header_is_the_twins() {
     assert_eq!(include_str!("../../ukl/lib/ukl/delta/layout.h"), want, "RERAIL_WRITE_LAYOUT=1 writes it again");
 }
 
+/// The *Priced Chain Orders* page's P8: `a_line_is_put_in_its_cheapest_order`'s rule with `.shape c bound y` (decision
+/// 0137). `a`'s term would be cheaper with `c` before `b`; the hint holds `c` back until `b` binds `y`, so it keeps key
+/// order. With `.shape c after b`, the same. A hint that no order can meet (`b` waiting on `c` and `c` on `b`) is
+/// planned without: `c` first, as unhinted.
+#[test]
+fn a_join_shape_hint_binds_the_search() {
+    use rerail_delta_twins::chains as twin;
+    let cpu = Runner::new().unwrap();
+    for (hints, want) in [("", ["a", "c", "b"]), (".shape c bound y\n", ["a", "b", "c"]), (".shape c after b\n", ["a", "b", "c"]), (".shape b after c\n.shape c after b\n", ["a", "c", "b"])] {
+        let mut dir = Directory::default();
+        let x = super::skewed_rules_of(&mut dir, hints);
+        let (chains, atoms) = (x.chains.block, x.chains.atoms);
+        let case = super::plan_launch(&mut dir, x, 0);
+        cpu.run(&dir, &crate::chains::PLAN_ORDER, &case.slots, &case.params, crate::op::Tiling::WHOLE).unwrap();
+        let memo = case.slots[twin::MEMO];
+        let l = dir.read("plan", &[chains, memo]).unwrap();
+        let (ch, m) = (l.block(0), l.block(1));
+        let sym = |s: &str| crate::sym::Atoms(atoms).find(&dir, s).unwrap() as u32;
+        let mut found = false;
+        for xx in 0..twin::answer(ch).chains as usize {
+            let w: Vec<u32> = twin::chain_words_at(ch, twin::chain_at(ch, xx)).collect();
+            if w[5] != twin::WAVE_CROSS || w[4] != 0 {
+                continue;
+            }
+            let (mut s, mut rels) = (twin::CHAIN_WORDS, Vec::new());
+            for _ in 0..w[6] {
+                rels.push(w[s + 1]);
+                s += twin::STEP_WORDS + twin::COL_WORDS * w[s + 2] as usize;
+            }
+            let e = twin::MEMO_AT + twin::MEMO_ENTRY * xx;
+            let word64 = |at: usize| u64::from_le_bytes(m[at..at + 8].try_into().unwrap());
+            assert!(word64(e + twin::ME_PRICE) <= word64(e + twin::ME_KEY_PRICE), "{hints:?}: never above key order");
+            assert_eq!(rels, want.map(sym).to_vec(), "{hints:?}: a's term in order {want:?}");
+            found = true;
+        }
+        assert!(found, "{hints:?}: a's term");
+    }
+}
+
 /// The *Priced Chain Orders* page's P3: `plan_order` over `p(x, y, z) :- a(x), b(x, y), c(x, z).`, each `x` a hundred
 /// rows of `b` and one of `c`. `a`'s term is priced cheaper with `c` before `b`, chosen, and its chain rewritten so;
 /// `b`'s and `c`'s terms have one join left and keep key order; the cold chain and the recheck are priced too.

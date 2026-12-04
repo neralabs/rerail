@@ -664,6 +664,17 @@ pub fn heavy_key_case() -> (&'static str, String, &'static str) {
     ("q(x, y) :- g(x), e(x, y), f(x, y).\n", chain, "+g(1); -f(1, 3); -g(1) +f(1, 3)")
 }
 
+/// P8's case (the *Priced Chain Orders* page): `q(x, y) :- g(x), e(x, y), f(x, _).` with `.shape f bound y` (decision
+/// 0137). `g`'s term would test `f` as soon as `g` binds `x`; the hint holds it back until `e` binds `y`. `f`'s term,
+/// whose change is `f`, is never held back. A chain, and the edits past it.
+pub fn hint_case() -> (&'static str, &'static str, &'static str) {
+    (
+        "q(x, y) :- g(x), e(x, y), f(x, _).\n.shape f bound y\n",
+        "+e(1, 2) +e(1, 3) +f(1, 5) +f(1, 6) +e(2, 4) +g(2); +g(1); -f(1, 5); -e(1, 2) +f(2, 8)",
+        "+g(3) +e(3, 1) +f(3, 1); -g(1); +g(1) -f(2, 8)",
+    )
+}
+
 /// R0's programs: J3's four rules and J4's two negations, in the schema's names.
 pub const R0_PROGRAMS: [&str; 2] = [
     "q(x, z) :- e(x, y), e(y, z).\nr(x, t) :- e(x, y), f(y, t), t != 3.\ns(x, y, t) :- e(x, y), f(y, t).\np(x) :- e(x, _).\n",

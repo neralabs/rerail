@@ -302,16 +302,18 @@ pub fn rels_block(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW], stratum
 /// The single-file wave of the program whose chain block is `chains` over the documents of the docs block `docs`:
 /// its heads' rows (+1, each once) into the K-form relations' δ runs `runs` (in `kform::RELATIONS`' order), every
 /// chain and document in each launch (`launches`). A program with a single-file head no K-form relation names is
-/// refused.
+/// refused. Its ports are the relations a rule derives (`chains::KFORM`, the first eight): `k_shape`, a hint's, is
+/// `k0_pass`'s alone, and its runs are left as they are.
 pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockId, lang: BlockId, runs: &[BlockId; RELATIONS.len()]) -> Result<(), String> {
     if chains.answer.unported != 0 {
         return Err(format!("the single-file wave: {} chains' heads are no K-form relation", chains.answer.unported));
     }
-    let shapes: Vec<ShapeW> = (0..RELATIONS.len()).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
+    let ports = rerail_delta_twins::chains::KFORM;
+    let shapes: Vec<ShapeW> = (0..ports).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
     let rels = rels_block(dir, &[], &shapes, None)?;
     let s = Scratch::kept(dir);
-    let ran = program(chains.answer.longest, RELATIONS.len().div_ceil(OUTS), None, Pass::Single).and_then(|p| {
-        let named = s.named(chains, docs, lang, rels, runs);
+    let ran = program(chains.answer.longest, ports.div_ceil(OUTS), None, Pass::Single).and_then(|p| {
+        let named = s.named(chains, docs, lang, rels, &runs[..ports]);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
     });

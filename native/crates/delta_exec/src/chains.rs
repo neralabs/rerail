@@ -197,7 +197,7 @@ pub fn launch_of(dir: &mut Directory, heads: &[Option<BlockId>; RELATIONS.len()]
     slots.extend([atoms, lang, ch]);
     let id = |k: usize| heads[k].map_or(twin::NONE, |b| u64::from(b.0));
     let mut p = [0u8; ChainsP::SIZE];
-    ChainsP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7) }.write(&mut p);
+    ChainsP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), k_shape: id(8) }.write(&mut p);
     (slots, p, empties)
 }
 
@@ -218,7 +218,7 @@ pub fn scratch_of(dir: &mut Directory, chains: &Chains) -> BlockId {
 pub fn plan_params(chains: &Chains, seed: u64, listed: bool) -> [u8; PlanP::SIZE] {
     let id = |k: usize| chains.kform[k].map_or(twin::NONE, |b| u64::from(b.0));
     let mut p = [0u8; PlanP::SIZE];
-    PlanP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), seed, listed: u64::from(listed) }.write(&mut p);
+    PlanP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), k_shape: id(8), seed, listed: u64::from(listed) }.write(&mut p);
     p
 }
 
@@ -226,7 +226,7 @@ pub fn plan_params(chains: &Chains, seed: u64, listed: bool) -> [u8; PlanP::SIZE
 pub fn lines_params(chains: &Chains, init: bool) -> [u8; LinesP::SIZE] {
     let id = |k: usize| chains.kform[k].map_or(twin::NONE, |b| u64::from(b.0));
     let mut p = [0u8; LinesP::SIZE];
-    LinesP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), init: u64::from(init) }.write(&mut p);
+    LinesP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), k_shape: id(8), init: u64::from(init) }.write(&mut p);
     p
 }
 

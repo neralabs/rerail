@@ -485,6 +485,25 @@ fn p7_a_heavy_key_is_proposed_by_its_smaller_atom() {
     );
 }
 
+/// A join shape hint (the *Priced Chain Orders* page, P8; decision 0137) carried from the program's text to the planner:
+/// `.shape f bound y` read by `k0_pass` into `k_shape`, and `g`'s term planned with `f` after `e`. Every checker holds,
+/// the hint changing no answer. (`ukl::tests::a_join_shape_hint_binds_the_search` reads the orders planned.)
+#[test]
+fn p8_a_join_shape_hint_is_carried_to_the_plan() {
+    let (program, chain, edits) = super::check::hint_case();
+    named_case(
+        program,
+        chain,
+        edits,
+        &[
+            &[],
+            &[("q", &[&[1, 2], &[1, 3]]), ("q#counts", &[&[1, 2, 2], &[1, 3, 2]])],
+            &[("q", &[&[1, 2], &[1, 3]]), ("q#counts", &[&[1, 2, 1], &[1, 3, 1]])],
+            &[("q", &[&[1, 3], &[2, 4]]), ("q#counts", &[&[1, 3, 1], &[2, 4, 1]])],
+        ],
+    );
+}
+
 /// R4: five atoms round one key (`x`), each term keyed whichever atom it starts from, so C8 compares and records k at
 /// five atoms: `e` read twice, a test `g(x)`, and `h` binding the pair `e` read. A count is the pairs `(a, b)`: they go
 /// with `g`, come back swapped, and halve with one of `e`'s rows.

@@ -94,7 +94,7 @@ pub fn lower(bench: &mut Bench, atoms: Atoms, docs: &[(String, Option<i64>)]) ->
     // Each document's stratum, as the bootstrap's `k_order(d, k)` gives it.
     let order = crate::kform::RELATIONS.iter().position(|r| r.0 == "k_order").expect("k_order");
     kform[order] = docs.iter().enumerate().filter_map(|(i, (_, k))| k.map(|k| vec![i as i64 + 1, k])).collect();
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in kform.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut tr = Trace::new(&crate::kform::shape(k))?;
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();

@@ -82,13 +82,13 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
-    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
+    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
     Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case], shape: None },
     Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
@@ -795,13 +795,19 @@ fn k0_launch(dir: &mut Directory, srcs: &[&str]) -> Case {
 }
 
 /// Three documents of every K0 form: rules and facts, atoms, negations, comparisons, and
-/// terms of each kind (strings with escapes, numbers to an i64's end, wildcards), a comment among them.
+/// terms of each kind (strings with escapes, numbers to an i64's end, wildcards), a comment among them; join shape
+/// hints, one after another (each its rule's above).
 fn k0_pass_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &[
         "e(1, 2).\np(x) :- e(x, _), !q(x).\n",
         "// a comment\nq(y, \"t\\u{e9}\") :- e(y, 0), y != 9223372036854775807, r(\"a\\\"b\").\nr(\"s\").\n",
-        "g(z) :- e(z, _).\nf(a, b) :- e(a, b), a != b.\n",
+        "g(z) :- e(z, _).\n.shape e bound z\nf(a, b) :- e(a, b), a != b.\n.shape e after g\n.shape e bound a, b\n",
     ])
+}
+
+/// A join shape hint that is neither `B after A` nor `B bound x, …`, in a run of documents that are K0: refused, named.
+fn k0_shape_refused_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\n.shape e near x\n", "q(y) :- e(y, _).\n.shape e bound y\n"])
 }
 
 /// A run with a document past K0 between two that are: refused, the first refusal by document and node order named.
@@ -811,7 +817,14 @@ fn k0_refused_case(dir: &mut Directory) -> Case {
 
 /// Documents of many statements (more than a round of the scan's group in one): every K0 form, repeated.
 fn k0_large_case(dir: &mut Directory) -> Case {
-    let doc = |n: usize, k: usize| (0..n).map(|i| format!("p{}(x, y) :- e{}(x, _), !q(x), y != {i}, r(\"s{k}\").\n", i % 9, i % 4)).collect::<String>();
+    let doc = |n: usize, k: usize| {
+        (0..n)
+            .map(|i| {
+                let hints = if i % 10 == 0 { format!(".shape e{} bound x\n.shape r after e{}\n", i % 4, i % 4) } else { String::new() };
+                format!("p{}(x, y) :- e{}(x, _), !q(x), y != {i}, r(\"s{k}\").\n{hints}", i % 9, i % 4)
+            })
+            .collect::<String>()
+    };
     let (a, b) = (doc(150, 0), doc(70, 1));
     k0_launch(dir, &[&a, "e(1, 2).\n", &b])
 }
@@ -825,9 +838,9 @@ fn k0_refused_large_case(dir: &mut Directory) -> Case {
 }
 
 /// The K-form of the documents `docs` (each `(path, source)` a module, numbered from 1): each interned into one atoms
-/// block and read by L1, its rows pushed as the eight relations' traces; with each document as `k0_pass` reads it.
+/// block and read by L1, its rows pushed as the K-form relations' traces; with each document as `k0_pass` reads it.
 struct Kform {
-    heads: [Option<crate::dir::BlockId>; 8],
+    heads: [Option<crate::dir::BlockId>; crate::kform::RELATIONS.len()],
     atoms: crate::dir::BlockId,
     lang: crate::dir::BlockId,
     docs: Vec<crate::k0::K0Doc>,
@@ -837,7 +850,7 @@ fn kform_of(dir: &mut Directory, docs: &[(&str, &str)]) -> Kform {
     let cpu = Runner::new().expect("the CPU's runner");
     let mut blobs = crate::files::BlobRows::new();
     let atoms = crate::sym::Atoms::new(dir);
-    let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+    let mut rows: [Vec<Vec<i64>>; crate::kform::RELATIONS.len()] = Default::default();
     let mut read = Vec::new();
     for (k, &(path, src)) in docs.iter().enumerate() {
         let ids = crate::files::doc_of(&cpu, dir, &mut blobs, src).expect("a document");
@@ -856,7 +869,7 @@ fn kform_of(dir: &mut Directory, docs: &[(&str, &str)]) -> Kform {
             rows[r].extend(got);
         }
     }
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in rows.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut t = Trace::new(&crate::kform::shape(k)).expect("a K-form trace");
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
@@ -1077,6 +1090,12 @@ fn plan_skewed_case(dir: &mut Directory) -> Case {
     plan_launch(dir, x, 0)
 }
 
+/// `plan_skewed_case`'s rule with `.shape c bound y` (P8): `c` waits for `b`, so `a`'s term keeps `b` before `c`.
+fn plan_hinted_case(dir: &mut Directory) -> Case {
+    let x = skewed_rules_of(dir, ".shape c bound y\n");
+    plan_launch(dir, x, 0)
+}
+
 /// Every line in an order drawn for it (a test's seed).
 fn plan_drawn_case(dir: &mut Directory) -> Case {
     let x = two_rules(dir);
@@ -1187,7 +1206,13 @@ fn heavy_rules(dir: &mut Directory) -> Cross {
 /// `p(x, y, z) :- a(x), b(x, y), c(x, z).` over `a` of three values, `b` a hundred rows a value, `c` one; an edit
 /// adding `a(4)`, `b(4, 0)` and `c(4, 7)`.
 fn skewed_rules(dir: &mut Directory) -> Cross {
-    let p = kform_of(dir, &[("skew.rerail", "p(x, y, z) :- a(x), b(x, y), c(x, z).\n")]);
+    skewed_rules_of(dir, "")
+}
+
+/// `skewed_rules` with `hints` (each a `.shape` line) after the rule.
+fn skewed_rules_of(dir: &mut Directory, hints: &str) -> Cross {
+    let text = format!("p(x, y, z) :- a(x), b(x, y), c(x, z).\n{hints}");
+    let p = kform_of(dir, &[("skew.rerail", &text)]);
     let cpu = Runner::new().expect("the CPU's runner");
     let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
     let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
@@ -1400,7 +1425,7 @@ fn order_rules(dir: &mut Directory) -> Cross {
         rows.push(crate::l1::tape_row(d, atoms.find(dir, path).expect("a path's symbol"), 0, &ids, &syms).to_vec());
     }
     // l0's chains, its K-form read with the same atoms.
-    let mut krows: [Vec<Vec<i64>>; 8] = Default::default();
+    let mut krows: [Vec<Vec<i64>>; crate::kform::RELATIONS.len()] = Default::default();
     {
         let ids = crate::files::doc_of(&cpu, dir, &mut blobs, crate::L0).expect("l0");
         let (s, t) = (blobs.place_now(dir, &ids.source).unwrap().expect("housed"), blobs.place_now(dir, &ids.tape).unwrap().expect("housed"));
@@ -1414,7 +1439,7 @@ fn order_rules(dir: &mut Directory) -> Cross {
             krows[r].extend(got);
         }
     }
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in krows.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut t = Trace::new(&crate::kform::shape(k)).expect("a K-form trace");
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
@@ -2505,6 +2530,9 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("KIND_ATOM", Kind::Atom as usize),
         ("KIND_NEGATION", Kind::Negation as usize),
         ("KIND_COMPARISON", Kind::Comparison as usize),
+        ("KIND_SETTING", Kind::Setting as usize),
+        ("FIELD_NAME", field("name")),
+        ("FIELD_ARGUMENT", field("argument")),
         ("FIELD_RELATION", field("relation")),
         ("FIELD_HEAD", field("head")),
         ("FIELD_MODAL", field("modal")),
@@ -2555,6 +2583,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_NAMES", ch_twin::NAMES),
         ("CH_N_NOT", ch_twin::N_NOT),
         ("CH_N_CMP", ch_twin::N_CMP),
+        ("CH_N_AFTER", ch_twin::N_AFTER),
+        ("CH_N_BOUND", ch_twin::N_BOUND),
         ("CH_VIEWS", ch_twin::VIEWS),
         ("CH_VIEW_DOC", ch_twin::VIEW_DOC as usize),
         ("CH_OP_SOURCE", ch_twin::OP_SOURCE as usize),

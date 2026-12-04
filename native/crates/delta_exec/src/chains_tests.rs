@@ -8,15 +8,15 @@ use crate::trace::Trace;
 use rerail_delta_twins::chains::*;
 
 /// The K-form of the documents `docs` (each a module, numbered from 1), read by L1, as eight traces' heads.
-fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; 8], String> {
-    let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; crate::kform::RELATIONS.len()], String> {
+    let mut rows: [Vec<Vec<i64>>; crate::kform::RELATIONS.len()] = Default::default();
     for (k, (path, src)) in docs.iter().enumerate() {
         let d = fx.doc(src, path);
         for (r, got) in fx.rows(&d, k as i64 + 1).map_err(|e| format!("{path}: {e}"))?.into_iter().enumerate() {
             rows[r].extend(got);
         }
     }
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in rows.iter().enumerate() {
         if rs.is_empty() {
             continue;
@@ -29,7 +29,7 @@ fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; 8
 }
 
 /// `chains`' launch over `heads`, its block kept to read.
-fn launch(fx: &mut Fx, heads: &[Option<BlockId>; 8]) -> BlockId {
+fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()]) -> BlockId {
     let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
     let ch = fx.dir.make_capped(kind::CONTROL, first_room(), 0, CHAINS_RESERVE);
     let (slots, p, empties) = launch_of(&mut fx.dir, heads, fx.atoms.0, lang, ch);

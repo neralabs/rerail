@@ -245,7 +245,7 @@ fn rule(rng: &mut Rng, f: Features, head: usize, own: Option<(usize, bool)>) -> 
         }
     }
     let args = (0..OUTPUTS[head].1).map(|_| pick(rng, &bound)).collect();
-    Rule { head: OUTPUTS[head].0.into(), args, body }
+    Rule { head: OUTPUTS[head].0.into(), args, body, shapes: Vec::new() }
 }
 
 /// An edit's kind (the *Delta Join Ladder*, §4), named in a failure.

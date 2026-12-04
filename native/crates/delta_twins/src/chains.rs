@@ -50,6 +50,7 @@ crate::params! {
         pub k_num: u64,
         pub k_wild: u64,
         pub k_order: u64,
+        pub k_shape: u64,
     }
 }
 
@@ -58,13 +59,13 @@ pub const NONE: u64 = u64::MAX;
 pub const NONE32: u32 = u32::MAX;
 
 /// The slots: the relations' heads, then these.
-pub const ATOMS: usize = 8;
-pub const LANG: usize = 9;
-pub const CHAIN_BLOCK: usize = 10;
+pub const ATOMS: usize = R;
+pub const LANG: usize = R + 1;
+pub const CHAIN_BLOCK: usize = R + 2;
 
 /// The K-form relations, as `kform::RELATIONS` lists them, and their arities.
-const R: usize = 8;
-const ARITY: [usize; R] = [3, 6, 6, 3, 3, 3, 2, 2];
+const R: usize = 9;
+const ARITY: [usize; R] = [3, 6, 6, 3, 3, 3, 2, 2, 6];
 const RULE: usize = 0;
 const STEP: usize = 1;
 const ARG: usize = 2;
@@ -73,22 +74,30 @@ const STR: usize = 4;
 const NUM: usize = 5;
 const WILD: usize = 6;
 const ORDER: usize = 7;
+const SHAPE: usize = 8;
 
 /// The longest body a chain is built for, and the widest step.
 pub const MAX_STEPS: usize = 64;
 pub const MAX_ARITY: usize = 16;
 
 /// The names it compares, in order: the views (`tape::View::ALL`'s), the comparisons' operators, the K-form's
-/// relations (`kform::RELATIONS`', the heads the single-file wave writes), K-form's step kinds
+/// relations the single-file wave writes (`kform::RELATIONS`' first eight: no rule derives `k_shape`), a join shape
+/// hint's setting and waits (`shape`, `after`, `bound`: `k0_pass` reads them, `k_shape` holds the waits), K-form's step kinds
 /// (`intern::STEP_KINDS`). The first `CHAIN_NAMES` are the language's names before its step kinds
 /// (`intern::language_names`).
-pub const CHAIN_NAMES: [&str; 21] = [
-    "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order",
+pub const CHAIN_NAMES: [&str; 24] = [
+    "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
+    "after", "bound",
 ];
 pub const NAMES: usize = CHAIN_NAMES.len() + 3;
 /// The K-form's relations' first name, and their count.
 pub const N_KFORM: usize = 13;
 pub const KFORM: usize = 8;
+/// A join shape hint's setting (`.shape`), and its waits: a literal of a relation joined (`after`), a variable bound
+/// (`bound`).
+pub const N_SHAPE: usize = 21;
+pub const N_AFTER: usize = 22;
+pub const N_BOUND: usize = 23;
 pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
 pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
 /// The views: their arities, and the column holding the node a row is (`NONE32`: `doc`, a row the document).
@@ -261,7 +270,7 @@ struct Kf<'t> {
 
 impl<'t> Kf<'t> {
     fn of(table: &'t Table<'t>, p: &ChainsP) -> Kf<'t> {
-        let heads = [p.k_rule, p.k_step, p.k_arg, p.k_var, p.k_str, p.k_num, p.k_wild, p.k_order];
+        let heads = [p.k_rule, p.k_step, p.k_arg, p.k_var, p.k_str, p.k_num, p.k_wild, p.k_order, p.k_shape];
         Kf { v: core::array::from_fn(|r| (heads[r] != NONE).then(|| View::chain(table, Some(heads[r] as u32), ARITY[r]).expect("a K-form relation's state, its layers reached by reference"))) }
     }
 
@@ -1450,6 +1459,7 @@ crate::params! {
         pub k_num: u64,
         pub k_wild: u64,
         pub k_order: u64,
+        pub k_shape: u64,
         pub seed: u64,
         /// 1: the lines `plan_lines` listed due, each in its mode; 0: every line, greedy (searched when its priced
         /// work is a search's).
@@ -1459,7 +1469,7 @@ crate::params! {
 
 impl PlanP {
     fn kform(&self) -> ChainsP {
-        ChainsP { k_rule: self.k_rule, k_step: self.k_step, k_arg: self.k_arg, k_var: self.k_var, k_str: self.k_str, k_num: self.k_num, k_wild: self.k_wild, k_order: self.k_order }
+        ChainsP { k_rule: self.k_rule, k_step: self.k_step, k_arg: self.k_arg, k_var: self.k_var, k_str: self.k_str, k_num: self.k_num, k_wild: self.k_wild, k_order: self.k_order, k_shape: self.k_shape }
     }
 }
 
@@ -1475,23 +1485,24 @@ crate::params! {
         pub k_num: u64,
         pub k_wild: u64,
         pub k_order: u64,
+        pub k_shape: u64,
         pub init: u64,
     }
 }
 
 impl LinesP {
     fn kform(&self) -> ChainsP {
-        ChainsP { k_rule: self.k_rule, k_step: self.k_step, k_arg: self.k_arg, k_var: self.k_var, k_str: self.k_str, k_num: self.k_num, k_wild: self.k_wild, k_order: self.k_order }
+        ChainsP { k_rule: self.k_rule, k_step: self.k_step, k_arg: self.k_arg, k_var: self.k_var, k_str: self.k_str, k_num: self.k_num, k_wild: self.k_wild, k_order: self.k_order, k_shape: self.k_shape }
     }
 }
 
 /// `plan_order`'s slots past `chains`' own: the relations a wave binds (`wave::rels_block`: each relation's heads), and
 /// the memo (the operator's cache, 0686 §6.1).
-pub const RELS: usize = 11;
-pub const MEMO: usize = 12;
+pub const RELS: usize = R + 3;
+pub const MEMO: usize = R + 4;
 /// `plan_order`'s scratch: a line's search's subsets (`DP_BYTES` a chain, by its number; sparse, touched only by the
 /// lines searched).
-pub const SCRATCH: usize = 13;
+pub const SCRATCH: usize = R + 5;
 
 /// The memo: an entry a chain, by its number (`chain_at`'s), `MEMO_ENTRY` bytes from `MEMO_AT`.
 pub const MEMO_AT: usize = BODY_AT + 16;
@@ -1612,8 +1623,8 @@ pub fn drawn_order(seed: u64, chain: u32) -> Order {
     o
 }
 
-/// A line being priced: its rule, its steps in key order, the relations bound, the launch's table, and its memo entry
-/// (the memo, its entry's byte: its observed fan-outs).
+/// A line being priced: its rule and its head's relation, its steps in key order, the relations bound, the launch's
+/// table, and its memo entry (the memo, its entry's byte: its observed fan-outs).
 struct Line<'k, 't> {
     k: &'k Kf<'t>,
     names: &'k [i64; NAMES],
@@ -1623,6 +1634,7 @@ struct Line<'k, 't> {
     e: usize,
     m: i64,
     rule: i64,
+    head: i64,
     recheck: bool,
     keys: [RowId; MAX_STEPS],
     n: usize,
@@ -1677,6 +1689,36 @@ impl Line<'_, '_> {
             }
         }
         (0..self.n).any(|y| placed >> y & 1 != 0 && self.joins(y) && (0..self.arity(y)).any(|i| self.term(y, i) == (TAG_BIND, v)))
+    }
+    /// Whether the join shape hints of the line's head (`k_shape`, decision 0137; the page's P8) let step `x` run once
+    /// the steps `placed` ran. An atom of a hint's relation waits until a literal of its `after` relation has joined,
+    /// or its `bound` variable is bound. A wait no other step of the line can meet (no other atom of that relation, no
+    /// other atom binding that variable) is not this line's: the hint is its head's, and a rule of it may lack them.
+    /// The term's source is placed at the walk's start, so the side that changed is never held back.
+    fn admitted(&self, x: usize, placed: u64) -> bool {
+        if !self.joins(x) || self.k.v[SHAPE].is_none() {
+            return true;
+        }
+        let rel = self.rel(x);
+        let mut ok = true;
+        self.k.each2(SHAPE, self.m, self.head, &mut |id| {
+            if !ok || self.k.get(SHAPE, id, 2) != rel {
+                return;
+            }
+            let (wait, name) = (self.k.get(SHAPE, id, 3), self.k.get(SHAPE, id, 4));
+            let others = |placed_only: bool| {
+                (0..self.n).any(|y| {
+                    y != x
+                        && (!placed_only || placed >> y & 1 != 0)
+                        && self.joins(y)
+                        && if wait == self.names[N_AFTER] { self.rel(y) == name } else { (0..self.arity(y)).any(|i| self.term(y, i) == (TAG_BIND, name)) }
+                })
+            };
+            let met = if wait == self.names[N_BOUND] { self.bound(name, placed) } else { others(true) };
+            let meetable = others(false) || (wait == self.names[N_BOUND] && met);
+            ok = met || !meetable;
+        });
+        ok
     }
     /// Step `x`'s bound columns once `placed` ran (a constant's, a bound variable's): a bit a column; and whether every
     /// variable of it is bound (a test).
@@ -1836,10 +1878,10 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
     let (mut basis, mut rows) = ([0u8; MAX_STEPS], [0u64; MAX_STEPS]);
     let full = if l.n == 64 { u64::MAX } else { (1u64 << l.n) - 1 };
     while placed != full {
-        // The tests first, in key order: every step whose variables are all bound.
+        // The tests first, in key order: every step whose variables are all bound, and its hints met.
         let mut tested = false;
         for x in 0..l.n {
-            if placed >> x & 1 != 0 || !l.cols(x, placed).1 {
+            if placed >> x & 1 != 0 || !l.cols(x, placed).1 || !l.admitted(x, placed) {
                 continue;
             }
             let p = l.price(x, placed)?;
@@ -1853,10 +1895,11 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
             continue;
         }
         // The next join: key order's first left, the cheapest a binding (ties to key order), or the given order's
-        // first left.
+        // first left; among the joins its hints admit, else (hints that wait on each other) among them all.
         let mut pick: Option<(usize, Priced, bool)> = None;
+        let any = (0..l.n).any(|x| placed >> x & 1 == 0 && l.joins(x) && l.admitted(x, placed));
         let candidates = (0..MAX_STEPS).map(|y| if mode == Pick::Given { given[y] as usize } else { y });
-        for x in candidates.filter(|&x| x < l.n && placed >> x & 1 == 0 && l.joins(x)) {
+        for x in candidates.filter(|&x| x < l.n && placed >> x & 1 == 0 && l.joins(x) && (!any || l.admitted(x, placed))) {
             let p = l.price(x, placed)?;
             let shares = l.cols(x, placed).0 != 0;
             let better = match &pick {
@@ -1887,13 +1930,14 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
     Some((price >> 16, order, joins, basis, rows))
 }
 
-/// Line `l`'s tests closed over the steps `placed` (every step not placed whose variables are all bound, in key order,
-/// until none is left), from the price and bindings so far: the steps placed, the price and the bindings.
+/// Line `l`'s tests closed over the steps `placed` (every step not placed whose variables are all bound and whose hints
+/// are met, in key order, until none is left), from the price and bindings so far: the steps placed, the price and the
+/// bindings.
 fn close(l: &Line<'_, '_>, mut placed: u64, mut price: u64, mut b: u64) -> Option<(u64, u64, u64)> {
     loop {
         let mut tested = false;
         for x in 0..l.n {
-            if placed >> x & 1 != 0 || !l.cols(x, placed).1 {
+            if placed >> x & 1 != 0 || !l.cols(x, placed).1 || !l.admitted(x, placed) {
                 continue;
             }
             let p = l.price(x, placed)?;
@@ -1944,7 +1988,10 @@ fn search(l: &Line<'_, '_>, start: u64, sc: &mut [u8], at: usize) -> Option<Orde
             continue;
         }
         let (b, placed) = (word::<u64>(sc, s_at(s) + 8), word::<u64>(sc, s_at(s) + 16));
-        let left = |i: &usize| s >> i & 1 == 0 && placed >> jx[*i] & 1 == 0;
+        // The joins left that the hints admit, else (hints that wait on each other) them all.
+        let free = |i: &usize| s >> i & 1 == 0 && placed >> jx[*i] & 1 == 0;
+        let any = (0..jn).filter(free).any(|i| l.admitted(jx[i], placed));
+        let left = |i: &usize| free(i) && (!any || l.admitted(jx[*i], placed));
         let any_shares = (0..jn).filter(left).any(|i| l.cols(jx[i], placed).0 != 0);
         for i in (0..jn).filter(left) {
             let x = jx[i];
@@ -2023,7 +2070,8 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let (keys, n) = key_steps(&k, m, rule);
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
         let (state, order, kp, price, joins, basis, rows) = {
-            let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, recheck: wave == WAVE_RECHECK, keys, n };
+            let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
+        let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
             let first = u64::from(word::<u32>(memo, e + ME_FIRST)).max(1);
             if p.seed != 0 {
                 (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
@@ -2188,7 +2236,8 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             set_word::<u32>(memo, e + ME_FIRST, first as u32);
             set_word::<u64>(memo, e + ME_RAN, ran);
         }
-        let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, recheck: wave == WAVE_RECHECK, keys, n };
+        let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
+        let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
         let state = word::<u32>(memo, e + ME_STATE);
         let due = if state == PLANNED_NONE {
             let changed = if term_at != NONE32 {
