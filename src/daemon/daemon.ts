@@ -16,7 +16,7 @@ import { prepareDaemonGit } from "../engine/git.js";
 import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import {
-  DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand,
+  DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
   relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
 } from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
@@ -467,10 +467,23 @@ function daemonHosts(options: RerailDaemonOptions): { bindHost: string; publicHo
  * whatever listens on the daemon's old port once the daemon stops) stops working with the daemon that minted it; open
  * tabs then need a fresh link. A loopback daemon records its capability in the home's access-token file; one reachable
  * off loopback (`--allow-remote`, or a `--public-host` a reverse proxy forwards) leaves that file alone.
+ *
+ * `earlier`: the capabilities the home's earlier starts recorded, read before this start replaces them: the access-token
+ * file's and daemon.json's. A daemon of this home still running (an older build's, which takes no lock) proves itself
+ * on the engine pipe with its own (`earlierAccessTokens`), so this start never runs beside it.
  */
-async function daemonAccessToken(options: RerailDaemonOptions, remote: boolean): Promise<string> {
-  return options.accessToken
+async function daemonAccessToken(options: RerailDaemonOptions, remote: boolean): Promise<{ accessToken: string; earlier: string[] }> {
+  const earlier = await earlierAccessTokens(options);
+  const accessToken = options.accessToken
     ?? (remote || options.accessTokenFile === undefined ? newAccessToken() : await recordedAccessToken(options.accessTokenFile));
+  return { accessToken, earlier: earlier.filter(token => token !== accessToken) };
+}
+
+/** The capabilities the home's earlier daemon starts recorded: in its access-token file and its daemon.json, each once. */
+async function earlierAccessTokens(options: Pick<RerailDaemonOptions, "accessTokenFile" | "stateFile">): Promise<string[]> {
+  const recorded = options.accessTokenFile === undefined ? undefined : (await readFile(options.accessTokenFile, "utf8").catch(() => "")).trim();
+  const stated = options.stateFile === undefined ? undefined : (await readDaemonState(options.stateFile).catch(() => undefined))?.accessToken;
+  return [...new Set([recorded, stated].filter((token): token is string => token !== undefined && token !== ""))];
 }
 
 function daemonUi(options: RerailDaemonOptions): { uiRoot: string | undefined; ui: DaemonState["ui"] } {
@@ -769,7 +782,7 @@ export class RerailDaemon {
     // Before anything is opened or bound: a file that holds no certificate is the start's whole failure.
     const tlsFingerprint256 = options.tls === undefined ? undefined : certificateFingerprint(options.tls.cert);
     const { bindHost, publicHosts, remote } = daemonHosts(options);
-    const accessToken = await daemonAccessToken(options, remote);
+    const { accessToken, earlier: earlierTokens } = await daemonAccessToken(options, remote);
     const { uiRoot, ui } = daemonUi(options);
     // A main build's entry point (`runRerailDaemon`) takes the main-instance lease before this start; a checkout or npx
     // build takes none and never names the machine-wide store unless RERAIL_CONTENT_STORE_PATH does. Only the main
@@ -815,6 +828,7 @@ export class RerailDaemon {
         databasePath,
         workspaceRoot,
         accessToken,
+        earlierAccessTokens: earlierTokens,
         ...untakenEventsOption(options.stateFile, options.lateChecked),
         worktreeWalks,
         ...sharedMergeAssist,
