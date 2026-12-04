@@ -247,7 +247,17 @@ const failure = (message: string): Error => Object.assign(new Error(message), { 
 
 /** Drops a failure a case armed and no call took, so no later case meets it; each call is node:fs's own again. */
 function forgetFailures(): void {
-  for (const call of [vi.mocked(writeFileSync), vi.mocked(fsyncSync), vi.mocked(linkSync)]) call.mockReset();
+  for (const call of [vi.mocked(writeFileSync), ...descriptorSyncs(), vi.mocked(linkSync)]) call.mockReset();
+}
+
+/** Makes the next sync fail with `error`, through whichever call makes the text durable, and drops it at the case's end. */
+function failNextSync(error: Error): void {
+  for (const sync of descriptorSyncs()) {
+    sync.mockImplementationOnce(() => {
+      throw error;
+    });
+  }
+  onTestFinished(forgetFailures);
 }
 
 describe("linkNewFileSync", () => {
@@ -302,7 +312,7 @@ describe("linkNewFileSync", () => {
       throw error;
     };
     if (step === "write") vi.mocked(writeFileSync).mockImplementationOnce(fail);
-    if (step === "sync") vi.mocked(fsyncSync).mockImplementationOnce(fail);
+    if (step === "sync") failNextSync(error);
     if (step === "link") vi.mocked(linkSync).mockImplementationOnce(fail);
     onTestFinished(forgetFailures);
 
@@ -339,10 +349,7 @@ describe("placeFileSync", () => {
   it("throws the sync's or the rename's failure, keeps the file at its path and removes the one it was given", async () => {
     const synced = await copies();
     const error = failure("EIO: i/o error, fsync");
-    vi.mocked(fsyncSync).mockImplementationOnce(() => {
-      throw error;
-    });
-    onTestFinished(forgetFailures);
+    failNextSync(error);
     expect(() => placeFileSync(synced.staged, synced.target)).toThrow(error);
     expect(readdirSync(synced.root)).toEqual(["rerail.sqlite.pre-update"]);
     expect(readFileSync(synced.target, "utf8")).toBe("last copy");

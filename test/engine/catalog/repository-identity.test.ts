@@ -16,7 +16,7 @@ import { removeFolderSync } from "../../support/platform/remove-folder.js";
 /** When set, the next `mkdirSync` of a `.rerail` folder loses a race: another process creates it first. */
 const race = vi.hoisted(() => ({ armed: false }));
 /** A call a case can make fail once. */
-type FailingCall = "openSync" | "readSync" | "writeFileSync" | "fsyncSync";
+type FailingCall = "openSync" | "readSync" | "writeFileSync" | "sync";
 /** When set, the next call it names throws this error, as the system (a code) or a fault (none) would. */
 const failing = vi.hoisted(() => ({ next: undefined as { readonly call: FailingCall; readonly error: Error } | undefined }));
 /**
@@ -39,11 +39,12 @@ vi.mock("node:fs", async importOriginal => {
     placing.calls?.push({ call: "sync", ino, size });
   };
   const fsyncSync = ((descriptor: number) => {
-    fail("fsyncSync");
+    fail("sync");
     synced(descriptor);
     fs.fsyncSync(descriptor);
   }) as typeof fs.fsyncSync;
   const fdatasyncSync = ((descriptor: number) => {
+    fail("sync");
     synced(descriptor);
     fs.fdatasyncSync(descriptor);
   }) as typeof fs.fdatasyncSync;
@@ -181,8 +182,8 @@ describe("clone identity files", () => {
   // Nothing in Rerail removes a file left beside the id file later.
   it.for([
     ["writeFileSync", "ENOSPC: no space left on device, write"],
-    ["fsyncSync", "EIO: i/o error, fsync"],
-  ] as const)("throws %s's failure for a clone's new id and leaves no file of it in .git", ([call, message]) => {
+    ["sync", "EIO: i/o error, fsync"],
+  ] as const)("throws the failure of %s for a clone's new id and leaves no file of it in .git", ([call, message]) => {
     const root = folder();
     execFileSync("git", ["init", "-q"], { cwd: root });
     const error = Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
