@@ -765,11 +765,16 @@ impl ContentStore {
             let mut s = w.shared.state.lock().expect("the writer's state");
             let g = s.gathers.entry((run, kind)).or_insert_with(|| Box::new(make()));
             add(g.as_any_mut().downcast_mut::<G>().expect("a gather of its type"));
-            if g.weight() >= gather_cap() { s.take_gathers(run, Some(kind), true) } else { Vec::new() }
+            g.weight() >= gather_cap()
         };
-        if !full.is_empty() {
+        if full {
+            // Taken under the lane's lock, as a seal and a read's close take them (`seal`, `queued_for_read`). Taken
+            // before it, a seal between the take and the close (a read's `settle` of a key the gather holds) found
+            // the key queued and its job not yet in the run's wave, sealed the wave without it, and the read waited
+            // for a wave nothing sealed (the Django pack hung in `kept_space`'s settle, 12-03).
             let mut lane = w.lane.lock().expect("the writer");
-            for now in w.close_gathers(run, full) {
+            let gathers = w.shared.state.lock().expect("the writer's state").take_gathers(run, Some(kind), true);
+            for now in w.close_gathers(run, gathers) {
                 w.send(&mut lane, now);
             }
         }
