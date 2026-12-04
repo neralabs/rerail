@@ -1448,12 +1448,16 @@ late(f, k) :- r(f, k), v = max x : { l(f, x) }, k >= v.
 #[test]
 fn a_documents_key_compared_with_a_bound_runs_natively() {
     use crate::code_rule_dsl::logic::profile;
-    // `named` reads `total`, a count over every file: a cross-file stratum, which the native set engine plans.
+    // `named` reads `total`, a count over every file: a cross-file stratum, which the native set engine plans. It
+    // counts the identifiers' texts, not `ids`: a per-file relation with a node column read by the cross-file part
+    // hands its nodes on (decision 0677), and the run refuses it.
     let program = r#"
 .decl ids(n: node)
 ids(n) :- kind(n, "identifier").
+.decl id_text(x: symbol)
+id_text(x) :- ids(n), text(n, x).
 .decl total(c: number) cross_file staged
-total(c) :- c = count : { ids(_) }.
+total(c) :- c = count : { id_text(_) }.
 .decl named(n: node, c: number)
 named(n, c) :- total(c), ids(n), d = @doc(n), d < 1342177280.
 .output named
