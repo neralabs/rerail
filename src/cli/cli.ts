@@ -99,6 +99,7 @@ import {
 import { checkNodeVersion } from "../setup/node-version.js";
 import { codingAgentHome, codingAgentStates, managedInstall, registrationRoot, type CodingAgentState, type ManagedInstall } from "../setup/coding-agents.js";
 import { missingClaudeHookScripts } from "../setup/registered-hooks.js";
+import { codexHookTrustLine } from "../setup/codex-hook-trust.js";
 import { HOOK_FAILURE_WINDOW_MS, hookFailureLines, lateCheckLines, readHookFailures, untakenWaitingLines } from "../harness/hook-failures.js";
 import { lastObservedEventAt } from "../runtime/session-store.js";
 import { modelStatusLine } from "../engine/native/model-status.js";
@@ -489,8 +490,9 @@ function printCodingAgentDataAccess(agents: readonly CodingAgentState[]): void {
 
 /**
  * What `rerail status` says of the hooks: Claude Code's registration naming Rerail scripts that are gone, where every
- * hook fails before Rerail runs, the hook events Rerail could not record in the last day, with why, those that wait now
- * for the daemon `lookup` found, and those it checked late.
+ * hook fails before Rerail runs, Codex's hooks the person has not trusted or turned off, which Codex does not run, the
+ * hook events Rerail could not record in the last day, with why, those that wait now for the daemon `lookup` found, and
+ * those it checked late.
  */
 function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
   const log = readHookFailures(home, Date.now() - HOOK_FAILURE_WINDOW_MS);
@@ -498,7 +500,12 @@ function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedIns
   // A daemon in its start has no daemon.json yet, but takes the events left for it once it answers.
   const daemonPid = lookup.status === "absent" ? homeDaemonInStart(home) : lookup.state.pid;
   const waiting = daemonPid === undefined ? [] : untakenWaitingLines(home, daemonPid);
-  return [...claudeScriptLines(install, agents), ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log)];
+  // Once the install is gone, the line `rerail status` printed first says no hook of Rerail's runs in Codex either.
+  const codexTrust = install !== "gone" && agents.some(agent => agent.id === "codex") ? codexHookTrustLine(codingAgentHome()) : undefined;
+  return [
+    ...claudeScriptLines(install, agents), ...(codexTrust === undefined ? [] : [codexTrust]),
+    ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log),
+  ];
 }
 
 /**
@@ -1018,12 +1025,18 @@ function keepClaimOfLauncher(rawArgs: readonly string[], home: string): void {
   if (commandArgs[0] === "daemon" && commandArgs[1] === "start") keepAutostartClaim(home);
 }
 
+/**
+ * What bare `rerail` says: often the first thing a person types after installing, so it points at `rerail setup`
+ * rather than burying it in the whole usage, which `rerail help` prints. Still a missing command, so it fails.
+ */
+const MISSING_COMMAND = "Missing command.\nTo get started, run rerail setup inside one of your repositories.\nrerail help lists every command.";
+
 /** Runs the command `args` name, in this package. */
 async function runCommand(args: readonly string[], base: Omit<CommandContext, "profile">): Promise<number> {
   const profileOption = takeOption(args, "--profile");
   const commandArgs = profileOption.args;
   const command = commandArgs[0];
-  if (command === undefined) throw new Error(`Missing command\n\n${usage()}`);
+  if (command === undefined) throw new Error(MISSING_COMMAND);
   if (needsActivationProfiles(command, commandArgs.slice(1), profileOption.value)) requireExperiment("ACTIVATION_PROFILES");
   const context: CommandContext = { ...base, profile: profileOption.value };
   const commandArguments = commandArgs.slice(1);

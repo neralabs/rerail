@@ -17,6 +17,8 @@ import {
   refuseUnacceptedForAgent,
   shownCheckoutStatus,
   spelledCheckout,
+  startEverRecorded,
+  startedRepositoryNames,
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -83,6 +85,26 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
   } finally {
     database.$client.close();
   }
+}
+
+/**
+ * Whether nobody ever turned Rerail on or off in the Git checkout at `location`, nor set up its repository
+ * ({@link startEverRecorded}), read without side effects: true where there is no database, or no tables in it, yet.
+ * False outside Git, and where the database cannot be read, so a doubt leaves the person told nothing.
+ */
+export function workspaceNeverStarted(location: RepositoryIdentityLocation, databasePath = defaultRerailDatabasePath()): boolean {
+  if (!location.git) return false;
+  if (!existsSync(databasePath)) return true;
+  return readOnly(databasePath, database => !hasStartTables(database) || !startEverRecorded(database, lookupCheckoutAt(database, location))) ?? false;
+}
+
+/**
+ * Names of the set-up repositories Rerail is on in ({@link startedRepositoryNames}), read like
+ * {@link workspaceStartState}: without side effects, and none before the database or its tables exist.
+ */
+export function startedRepositories(databasePath = defaultRerailDatabasePath()): string[] {
+  if (!existsSync(databasePath)) return [];
+  return readOnly(databasePath, database => hasStartTables(database) ? startedRepositoryNames(database) : []) ?? [];
 }
 
 /** Whether Rerail has recorded a checkout, and the ids of the packs added to its repository, in any folder. */

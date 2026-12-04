@@ -393,6 +393,23 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(installed.said.join("\n")).toContain("Find rule packs for acme api?");
   });
 
+  it("names the repo Rerail is on in already when it installs where no repo is, instead of saying nothing is on", async () => {
+    const { setup, context, said, io } = await commandFixture();
+    vi.spyOn(context.updater, "install").mockResolvedValue(undefined as never);
+    expect(await runSetupCommand(["--answer", "pick-myself", "--repo", setup.repo, "--packs", `typescript@${TYPESCRIPT[0]!.version}`], context, io)).toBe(0);
+    expect(workspaceStartState(setup.repo, join(context.home, "rerail.sqlite"))).toBe("started");
+
+    // An update run from a folder that is no repo, the home folder say: the install line names where Rerail is on.
+    const plain = join(setup.root, "downloads");
+    mkdirSync(plain);
+    vi.spyOn(process, "cwd").mockReturnValue(plain);
+    said.length = 0;
+    expect(await runSetupCommand(["--json"], context, io)).toBe(0);
+    const step = JSON.parse(said[0]!) as SetupStep;
+    expect(step.step).toBe("no-repo");
+    expect(step.screen.split("\n")[0]).toBe("Rerail is installed. It is already on in acme api.");
+  });
+
   it("installs a version again once the managed install's version folders are gone, so Claude Code's scripts are back", async () => {
     const { setup, context, io } = await commandFixture();
     // The registry as the updater's tests stand it in: each version it serves holds the scripts a registration names.
