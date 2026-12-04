@@ -972,7 +972,11 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
         let k = if matches!(at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
         i = digits(src, k, hexd).unwrap_or(if k == i + 2 { i + 1 } else { k });
     }
-    while matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D') {
+    while if cpp {
+        matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'f' | b'F' | b'z' | b'Z')
+    } else {
+        matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D')
+    } {
         i += 1;
     }
     // A name's byte right after a number is no token tree-sitter reads apart (in C++, a

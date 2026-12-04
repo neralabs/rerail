@@ -57,6 +57,7 @@ pub(crate) struct P<'a> {
     kw_at: usize,
     budget: &'a dyn Fn() -> bool,
     ticks: u32,
+    split_memo: std::collections::HashMap<usize, bool>,
 }
 
 /// `src` parsed.
@@ -96,6 +97,7 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
                 kw_at: usize::MAX,
                 budget: &budget,
                 ticks: 0,
+                split_memo: std::collections::HashMap::new(),
             };
             if let Err(r) = p.source_file() {
                 return Err(match r {

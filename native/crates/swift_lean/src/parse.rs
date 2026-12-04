@@ -58,6 +58,7 @@ pub(crate) struct P<'a> {
     cc_call: bool,
     budget: &'a dyn Fn() -> bool,
     ticks: u32,
+    attr_args_memo: std::collections::HashMap<usize, bool>,
 }
 
 /// `src` parsed.
@@ -98,6 +99,7 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
                 cc_call: false,
                 budget: &budget,
                 ticks: 0,
+                attr_args_memo: std::collections::HashMap::new(),
             };
             if let Err(r) = p.source_file() {
                 return Err(match r {

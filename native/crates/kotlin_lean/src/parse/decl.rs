@@ -49,7 +49,7 @@ impl<'a> P<'a> {
                 match self.kind_at(j) {
                     T::LBracket | T::LParen => d += 1,
                     T::RBracket | T::RParen => {
-                        d -= 1;
+                        d = d.checked_sub(1)?;
                         if d == 0 {
                             return Some(j + 1);
                         }

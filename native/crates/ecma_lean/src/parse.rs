@@ -2931,7 +2931,7 @@ impl<'a> P<'a> {
             match self.peek_at(j).kind {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(j);
                     }

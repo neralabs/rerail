@@ -633,7 +633,8 @@ impl<'a> P<'a> {
             match t.kind {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return false };
+                    depth = next;
                     if depth == 0 {
                         return false;
                     }
@@ -2392,7 +2393,7 @@ impl<'a> P<'a> {
             match self.toks.get(k).map_or(T::Eof, |t| t.kind) {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(k + 1);
                     }

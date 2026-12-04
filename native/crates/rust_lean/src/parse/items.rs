@@ -284,7 +284,7 @@ impl<'a> P<'a> {
             match self.peek_at(j).kind {
                 T::LParen => depth += 1,
                 T::RParen => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(j + 1);
                     }

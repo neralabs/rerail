@@ -231,6 +231,10 @@ impl<'a> P<'a> {
     /// rewound. In it, as tree-sitter lexes it where only a name is valid, a keyword no expression
     /// starts with is a name (`for (…) {}` a call, `class D` an infix that fails).
     fn split_operand_reads(&mut self, k: usize) -> bool {
+        let key = self.i + k;
+        if let Some(&cached) = self.split_memo.get(&key) {
+            return cached;
+        }
         let saved = (self.t.save(), self.i, self.depth, self.far, self.stmt, self.cx, self.asi_memo, self.no_lambda, self.type_stop, self.kw_depth);
         self.i += k;
         self.kw_at = self.i;
@@ -243,6 +247,7 @@ impl<'a> P<'a> {
         let (t, i, depth, far, stmt, cx, asi, nl, ts, kw) = saved;
         self.t.rewind(t);
         (self.i, self.depth, self.far, self.stmt, self.cx, self.asi_memo, self.no_lambda, self.type_stop, self.kw_depth) = (i, depth, far, stmt, cx, asi, nl, ts, kw);
+        self.split_memo.insert(key, ok);
         ok
     }
 
@@ -1193,7 +1198,8 @@ impl<'a> P<'a> {
                             match self.peek_at(j).kind {
                                 T::LParen | T::LBrace | T::LBracket => d += 1,
                                 T::RParen | T::RBrace | T::RBracket => {
-                                    d -= 1;
+                                    let Some(next) = d.checked_sub(1) else { return self.refuse() };
+                                    d = next;
                                     if d == 0 {
                                         break;
                                     }

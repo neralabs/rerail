@@ -506,13 +506,14 @@ impl<'a> P<'a> {
             let mut k = 0;
             while p.peek_at(k).kind == T::Hash {
                 // Attributes: `#[…]`.
-                let mut depth = 0;
+                let mut depth = 0usize;
                 loop {
                     k += 1;
                     match p.peek_at(k).kind {
                         T::LBracket => depth += 1,
                         T::RBracket => {
-                            depth -= 1;
+                            let Some(next) = depth.checked_sub(1) else { return p.refuse() };
+                            depth = next;
                             if depth == 0 {
                                 k += 1;
                                 break;

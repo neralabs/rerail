@@ -443,6 +443,8 @@ pub struct Parser<'s> {
     failed_at: Cell<usize>,
     /// The first error, and where it is: the lexer's, else the first statement's that did not parse.
     error: Option<(usize, Error)>,
+    /// Token indices where `(` failed to parse as a group (prevents O(2^d) backtracking, NE-3).
+    no_group: std::collections::HashSet<usize>,
 }
 
 /// Where a parse can go back to: the token, and the tree's state.
@@ -453,7 +455,7 @@ struct Save {
 
 impl<'s> Parser<'s> {
     pub fn new(src: &'s str) -> Result<Self, Error> {
-        Ok(Self { src, lines: Lines::of(src), toks: tokens(src)?, i: 0, no_named: false, tree: None, comments: Vec::new(), failed_at: Cell::new(0), error: None })
+        Ok(Self { src, lines: Lines::of(src), toks: tokens(src)?, i: 0, no_named: false, tree: None, comments: Vec::new(), failed_at: Cell::new(0), error: None, no_group: std::collections::HashSet::new() })
     }
 
     /// A parser that builds the file's tree, and reads on past a statement that does not parse (`recover`).
@@ -469,6 +471,7 @@ impl<'s> Parser<'s> {
             comments: lexed.comments,
             failed_at: Cell::new(0),
             error: lexed.error,
+            no_group: std::collections::HashSet::new(),
         }
     }
 
@@ -1284,8 +1287,9 @@ impl<'s> Parser<'s> {
                 Lit::Cmp { .. } => return self.fail("an atom after !"),
             });
         }
-        if self.is_p("(") {
+        if self.is_p("(") && !self.no_group.contains(&self.i) {
             // A group `( a ; b )`, or a parenthesized term that a comparison follows: `(a - b) * 10 > o`.
+            let pos = self.i;
             let save = self.save();
             self.open(Kind::Group);
             self.implied();
@@ -1299,7 +1303,10 @@ impl<'s> Parser<'s> {
                     self.close();
                     return Ok(Lit::Group { alts, neg: false });
                 }
-                _ => self.restore(save),
+                _ => {
+                    self.restore(save);
+                    self.no_group.insert(pos);
+                }
             }
         }
         let from = self.here();

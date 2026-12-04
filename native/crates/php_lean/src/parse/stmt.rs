@@ -343,12 +343,17 @@ impl<'a> P<'a> {
             T::CloseTag => {}
             T::Colon => {
                 self.tk(K::ForStatement, K::TColon)?;
+                let mut had_body = false;
                 loop {
                     let t = self.tok();
                     if t.kind == T::Eof || (t.kind == T::Name && t.word == w::ENDFOR) {
                         break;
                     }
                     self.statement(slot(f::BODY, Ctx::Stmt))?;
+                    had_body = true;
+                }
+                if !had_body {
+                    return self.refuse();
                 }
                 self.kw(K::ForStatement, w::ENDFOR)?;
                 self.semi(K::ForStatement)?;

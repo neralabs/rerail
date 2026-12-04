@@ -847,7 +847,7 @@ impl<'a> P<'a> {
         let mut j = k;
         loop {
             match self.kind_at(j) {
-                T::Lt => angles[depth] += 1,
+                T::Lt => angles[depth] = angles[depth].checked_add(1)?,
                 T::Gt
                     if angles[depth] > 0 => {
                         angles[depth] -= 1;
@@ -858,6 +858,7 @@ impl<'a> P<'a> {
                 T::GtGt => {
                     if depth == 0 {
                         match angles[0] {
+                            0 => return None,
                             1 => return Some((j, false)),
                             2 => return Some((j, true)),
                             _ => angles[0] -= 2,
@@ -1049,6 +1050,13 @@ impl<'a> P<'a> {
                 Ok(n)
             }
             T::Name if !self.reserved(t.word) || role == Role::Field || is_primitive(t.word) || super::decl::is_sized_word(t.word) => {
+                if role != Role::Type && self.kind_at(1) == T::Lt
+                    && let Some((e, true)) = self.angle_scan(1)
+                    && self.kind_at(e) == T::GtGt
+                    && self.kind_at(e + 1) == T::Star
+                {
+                    return self.refuse();
+                }
                 let templ = self.kind_at(1) == T::Lt && (role == Role::Type && self.angle_end(1).is_some() || self.template_args_ahead(1));
                 let (leaf, kind) = match role {
                     Role::Expr | Role::Decl => (K::Identifier, K::TemplateFunction),
