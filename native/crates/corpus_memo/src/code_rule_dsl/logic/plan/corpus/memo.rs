@@ -606,6 +606,7 @@ impl StageDigests {
         atoms: &dyn Fn(&[&str]) -> Option<Vec<i64>>,
     ) -> Self {
         use crate::code_rule_dsl::logic::front::Value;
+        use rayon::prelude::*;
         let row_key = |row: &[Value], cols: &[usize]| {
             let mut k = Vec::new();
             for &c in cols {
@@ -620,7 +621,25 @@ impl StageDigests {
         };
         let digest = |row: &[Value]| -> [u8; 32] {
             let mut h = Sha256::new();
-            h.update(row_key(row, &(0..row.len()).collect::<Vec<_>>()));
+            for v in row {
+                match v {
+                    Value::Str(t) => {
+                        h.update([b's']);
+                        h.update((t.len() as u64).to_le_bytes());
+                        h.update(t.as_bytes());
+                    }
+                    Value::Int(i) => {
+                        h.update([b'i']);
+                        h.update(i.to_le_bytes());
+                    }
+                    other => {
+                        let s = format!("{other:?}");
+                        h.update([b's']);
+                        h.update((s.len() as u64).to_le_bytes());
+                        h.update(s.as_bytes());
+                    }
+                }
+            }
             h.finalize().into()
         };
         let mut out = StageDigests::default();
@@ -662,8 +681,13 @@ impl StageDigests {
                     whole.insert(export.clone());
                     continue;
                 };
+                let digests: Vec<[u8; 32]> = if rows.len() >= 1024 {
+                    crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_iter().carried().map(|r| digest(r)).collect())
+                } else {
+                    rows.iter().map(|r| digest(r)).collect()
+                };
                 let mut ids = ids.into_iter();
-                for row in rows {
+                for (row, d) in rows.iter().zip(digests) {
                     let mut k = Vec::new();
                     for &c in cols {
                         match row.get(c) {
@@ -673,9 +697,15 @@ impl StageDigests {
                             None => {}
                         }
                     }
-                    by.entry(k).or_default().push(digest(row));
+                    by.entry(k).or_default().push(d);
                 }
                 out.twins.insert(probe.clone());
+            } else if rows.len() >= 1024 {
+                let pairs: Vec<(Vec<u8>, [u8; 32])> = crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_iter().carried().map(|row| (row_key(row, cols), digest(row))).collect());
+                by.reserve(pairs.len());
+                for (k, d) in pairs {
+                    by.entry(k).or_default().push(d);
+                }
             } else {
                 for row in rows {
                     by.entry(row_key(row, cols)).or_default().push(digest(row));
@@ -687,8 +717,18 @@ impl StageDigests {
             out.probes.insert(probe.clone(), (export.clone(), by));
         }
         for export in &whole {
-            let mut rows: Vec<[u8; 32]> = phased.get(export).into_iter().flatten().map(|r| digest(r)).collect();
-            rows.sort_unstable();
+            let slice = phased.get(export).map(Vec::as_slice).unwrap_or_default();
+            let rows: Vec<[u8; 32]> = if slice.len() >= 1024 {
+                crate::code_rule_dsl::logic::profile::on_cores(|| {
+                    let mut hashed: Vec<[u8; 32]> = slice.par_iter().carried().map(|r| digest(r)).collect();
+                    hashed.par_sort_unstable();
+                    hashed
+                })
+            } else {
+                let mut hashed: Vec<[u8; 32]> = slice.iter().map(|r| digest(r)).collect();
+                hashed.sort_unstable();
+                hashed
+            };
             let mut h = Sha256::new();
             rows.iter().for_each(|r| h.update(r));
             out.whole.insert(export.clone(), h.finalize().into());

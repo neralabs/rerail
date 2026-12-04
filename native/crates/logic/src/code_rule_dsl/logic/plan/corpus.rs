@@ -651,9 +651,9 @@ fn chunk_mix<'a>(docs: impl Iterator<Item = (&'a str, usize)>) -> String {
 }
 
 /// How many chunks evaluate at once: `RERAIL_CHUNKS_AT_ONCE`, else the pool's threads less the main thread's (which
-/// files them), at most 8. One is the main thread alone, on its own connection, as before.
+/// files them), at most 16. One is the main thread alone, on its own connection, as before.
 pub fn chunks_at_once() -> usize {
-    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(8)).max(1)
+    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(16)).max(1)
 }
 
 /// Q88: what chunk `n` plans with is the run's as filed once chunks `0..=n - plan_window()` were, whether the chunks
@@ -6192,8 +6192,19 @@ fn run_observed_within(
             start.total() >> 20, start.heap >> 20, start.host_blocks >> 20, h[0].1 >> 20, h[1].1 >> 20, h[2].1 >> 20, start.leased >> 20, start.idle >> 20, start.ledger >> 20
         )
     });
+    // Scale down the first window's chunk size on small/medium corpora so the first window does not swallow the corpus
+    // into fewer than `SPREAD * chunks_at_once` chunks (decision 0690, Q314: deterministic in `docs.len()` and
+    // `chunks_at_once`). Large corpora (`>= 1,400` files) keep `FIRST_NODES` unchanged.
+    let first_nodes = if std::env::var_os("RERAIL_PROBE_NODES").is_some() {
+        probe_nodes()
+    } else if !docs.is_empty() {
+        let est = docs.len().saturating_mul(1_500) / (sizing::SPREAD * chunks_at_once).max(1);
+        est.clamp(16_384, sizing::FIRST_NODES)
+    } else {
+        sizing::FIRST_NODES
+    };
     let schedule = parking_lot::Mutex::new(sizing::Schedule::new(
-        probe_nodes(),
+        first_nodes,
         chunk_nodes,
         plan_window,
         chunks_at_once,
@@ -7657,26 +7668,36 @@ fn run_observed_within(
             // A partial hit whose relations the chunk derived came out as its entry held them: its stored rows frame
             // stands, and only the identities they now hold are written (decision 0225 §2).
             let standing = |d: &i64, entry: &memo::Entry| cone.as_ref().zip(chunk_partials.get(d)).is_some_and(|(cone, was)| cone.iter().all(|r| memo::same_relation(entry, was, r)));
-            for (d, path, source_id, _, _, digest) in &chunk_docs {
-                // Counted in before it is remembered: the content it replaces is the memo's still.
-                if let (Some(k), Some(entry), Some(_)) = (keeper.borrow_mut().as_mut(), entries.get(d), memo) {
-                    let rows: usize = entry.rows.values().map(|(_, v)| v.len()).sum();
-                    let _keep = crate::code_rule_dsl::logic::profile::span(|| format!("keep a file's entry ({rows} values)"));
-                    k.file(path, *source_id, *d, entry, &|c, key| counted_entry(path, c, key));
+            if let (Some(k), Some(_)) = (keeper.borrow_mut().as_mut(), memo) {
+                for (d, path, source_id, _, _, _) in &chunk_docs {
+                    if let Some(entry) = entries.get(d) {
+                        let rows: usize = entry.rows.values().map(|(_, v)| v.len()).sum();
+                        let _keep = crate::code_rule_dsl::logic::profile::span(|| format!("keep a file's entry ({rows} values)"));
+                        k.file(path, *source_id, *d, entry, &|c, key| counted_entry(path, c, key));
+                    }
                 }
-                // Read no more here: handed to the store's writer (decision 0102). It holds every relation under its
-                // identity now: derived, or (a partial hit's) kept from its entry.
-                let Some(mut entry) = entries.remove(d) else { continue };
+            }
+            let work: Vec<(i64, &str, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)> = chunk_docs
+                .iter()
+                .filter_map(|(d, path, source_id, _, _, digest)| entries.remove(d).map(|entry| (*d, path.as_str(), *source_id, *digest, entry)))
+                .collect();
+            let prep = |(d, path, source_id, digest, mut entry): (i64, &str, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)| {
                 // Noted for every entry, one not written too: the stage's held rows are the chunk's all the same.
-                let guests = note_guests(&entry, *d);
-                let Some(id) = source_id else { continue };
+                let guests = note_guests(&entry, d);
+                let id = source_id?;
                 let ids = ids_for(path, &entry);
                 if !guests.is_empty() {
                     entry.rows.insert(memo::GUESTS.to_owned(), (2, guests));
                 }
                 memo::cover(&mut entry, ids.values());
-                let stands = standing(d, &entry);
-                publish.push((*id, world::store_path(path).to_owned(), *d, entry, stands, *digest));
+                let stands = standing(&d, &entry);
+                Some((id, world::store_path(path).to_owned(), d, entry, stands, digest))
+            };
+            if work.len() >= 16 {
+                use rayon::prelude::*;
+                publish.extend(crate::code_rule_dsl::logic::profile::on_cores(|| work.into_par_iter().carried().filter_map(prep).collect::<Vec<_>>()));
+            } else {
+                publish.extend(work.into_iter().filter_map(prep));
             }
             // The tape values the chunk's passes made rows of, each kept under its text (decision 0597 rule 8).
             if let Some(m) = memo {
