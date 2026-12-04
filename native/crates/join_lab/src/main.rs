@@ -221,8 +221,9 @@ fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::p
                 cones::run_sqlite(&sql, &bases, syms, &want, repeat, &tables, flag(args, "--keep").map(std::path::Path::new))
             } else {
                 let (host, port) = flag(args, "--pg").ok_or("--pg SOCKETDIR:PORT")?.rsplit_once(':').ok_or("--pg SOCKETDIR:PORT")?;
-                // `--pg-db NAME`: a database of the run's own, so runs side by side never load into each other's schema.
-                let pg = cones::Pg { host: host.into(), port: port.into(), db: flag(args, "--pg-db").unwrap_or("postgres").into(), work: work.join("pg") };
+                // `--pg-db NAME`: a database of the run's own, so runs side by side never load into each other's schema;
+                // the setting's own scripts' directory, so settings of one cone side by side never run each other's.
+                let pg = cones::Pg { host: host.into(), port: port.into(), db: flag(args, "--pg-db").unwrap_or("postgres").into(), work: work.join(e) };
                 pg.load(&bases, syms)?;
                 // JIT on everywhere, at Postgres's own costs, which few cones reach; `pg-jit` compiles every statement.
                 // `pg-spike`: as ast-index-spike shipped it, no nested loop or merge join.
