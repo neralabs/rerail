@@ -74,3 +74,30 @@ again in 26 runs, so its cause was not seen. The stage taken by whoever needs it
 ways a wait on it could last for ever.
 
 Tests: the store's `kept_facts` and `write_back` tests, 34 pass.
+
+## The hang's cause, and three more races (2026-12-04)
+
+The hang above came back once in four to five runs when four runs of the 50-file data layer ran at once. A sample of
+one caught it: a phase thread in `settle` for a kept frame (`constants::fold`), and every writer idle. Four races, each
+fixed where it lies:
+
+- **A job joins its wave in the lock its keys are queued in** (`Writer::queue`). It was queued apart from them: a read's
+  `settle` between the two sealed the wave without the job (nothing sent), the job joined the wave after, and the read
+  waited for a key no seal would write. That was the hang.
+- **`settle` seals again** what joined an open wave after its seals: it waits until the key is written or is in a wave
+  still open, and seals that one too. A push into an open wave wakes it.
+- **A kept wave is readable before its keys are queued.** `Gather::reserve`, in `take_gathers` under the writer's lock,
+  registers a kept gather's pending waves. Registered as it closed, after, a read between the two found the space's
+  write queued and no wave to read, and waited for the commit (`settle`, a strict run's violation).
+- **A wave is let go of once its space is queued no more** (`ContentStore::when_written`, run by `finish`), not in its
+  job after its commit: a read between that and the job's finish found the same. A job's handle of the store has no
+  writer (`sibling`); the writer's thread names its own (`OWN_WRITER`).
+- **A kept write's replaced files are removed once the store has committed them** (`connection::after_commit`). In the
+  writer's batch a job's transaction is a savepoint: removed as it was released, before the batch's commit, a reader of
+  the store's last commit, which still named them, found them gone ("corrupt content store: a space's kept facts: …
+  No such file or directory").
+
+Measured, four runs at once, `RERAIL_SQL_STRICT`: the build before, 2 of 32 runs hung (one in 16 of another 16).
+After: 24 runs, none hung or refused, each 48 rows. Tests: `what_a_job_lets_go_of_runs_once_its_key_is_queued_no_more`,
+`what_a_batch_leaves_for_its_commit_runs_once_it_has_committed`; the store's `kept` and `write_back` tests, 38 pass.
+

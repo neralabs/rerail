@@ -493,7 +493,8 @@ fn gone_file(store: &Path, space: &[u8; 32], keys: &[(String, [u8; 32], i64)], f
 /// and 0765: a queued write is read from memory until it is written): the files its stage job made, the staged rows
 /// its commit links and the keys its commit writes otherwise, gone. A reader binds what the commit will hold, or
 /// misses a key whose entry the commit writes, and never waits for the writer's commits. Registered as the wave's
-/// gather closes, in the order the waves close; let go by the wave's commit, after the process holds its chain's rows.
+/// gather's keys are queued (`KeptGather::reserve`), in that order; let go once its space is queued no more, after its
+/// commit (`ContentStore::when_written`): a reader then reads the committed chain, which names its files.
 pub(super) struct PendingWave {
     order: u64,
     /// Its stage job, which a reader runs where no one has yet (`StageTask`); set as its gather closes.
@@ -1215,9 +1216,10 @@ impl KeptWrite {
     pub(super) fn run(&mut self, store: &super::ContentStore) -> StoreResult<()> {
         let outcome = self.commit(store);
         // Committed (the process holds its chains' rows) or failed: its readers read the store's chain from here.
-        let registry = pending_kept();
+        // Let go once its spaces are queued no more (`when_written`): a reader that finds one queued finds its wave.
         for (space, wave) in std::mem::take(&mut self.pending) {
-            registry.remove(&store.database_path, &space, &wave);
+            let path = store.database_path.clone();
+            store.when_written(&space_key(&space), Box::new(move || pending_kept().remove(&path, &space, &wave)));
         }
         outcome
     }
@@ -1271,7 +1273,9 @@ impl KeptWrite {
             Ok((written, replaced))
         })?;
         let (written, replaced) = written;
-        remove_replaced(&path, &replaced);
+        // Once the store has committed them: in the writer's batch, the batch (`after_commit`).
+        let at = path.clone();
+        super::connection::after_commit(Box::new(move || remove_replaced(&at, &replaced)));
         // Committed: the rows this process holds are the new ones (where it holds the store's rows at all).
         super::held::snapshot_kept(&path, |kept| {
             if let Some(rows) = kept {
@@ -1317,6 +1321,10 @@ struct KeptGather {
     /// The store its files are staged beside, and how they are flushed (`KeptStage`).
     path: PathBuf,
     flush: Option<rerail_blocks::block::Flush>,
+    /// Each space's pending wave, registered as its keys are queued (`reserve`): registered as it closed, after, a
+    /// read between the two found the space's write queued and no wave to read, and waited for the writer's commit
+    /// (`settle`, a strict run's violation; before the write-back's fix, now and then a wait no seal ended).
+    reserved: std::collections::HashMap<[u8; 32], Arc<PendingWave>>,
 }
 
 /// The bytes a put holds until written: a flat put's rows, and a little for the rest (a relation is lent, not held).
@@ -1412,12 +1420,21 @@ impl super::write_back::Gather for KeptGather {
     fn weight(&self) -> usize {
         self.bytes + self.packing
     }
+    fn reserve(&mut self) {
+        let registry = pending_kept();
+        for (space, (puts, _)) in &self.spaces {
+            if !puts.is_empty() && !self.reserved.contains_key(space) {
+                self.reserved.insert(*space, registry.register(&self.path, *space));
+            }
+        }
+    }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
     fn close(self: Box<Self>) -> Option<super::write_back::Closed> {
         let forked = self.forked;
         let (path, flush) = (self.path.clone(), self.flush.unwrap_or(rerail_blocks::block::Flush::Os));
+        let mut reserved = self.reserved;
         let spaces: Vec<([u8; 32], Vec<KeptPut>)> = self.spaces.into_iter().map(|(s, (puts, _))| (s, puts)).filter(|(_, p)| !p.is_empty()).collect();
         if spaces.is_empty() {
             return None;
@@ -1431,7 +1448,8 @@ impl super::write_back::Gather for KeptGather {
             let (now, later): (Vec<KeptPut>, Vec<KeptPut>) = puts.into_iter().partition(|p| stages(p, forked));
             let hidden = later.iter().filter(|p| p.rel != READERS).map(|p| (p.rel.clone(), p.ident, p.part)).collect();
             let unreadable = later.iter().any(|p| p.rel == HOLDER && !matches!(p.what, KeptWhat::Gone));
-            waves.push(PendingOf { space, wave: registry.register(&path, space), hidden, unreadable });
+            let wave = reserved.remove(&space).unwrap_or_else(|| registry.register(&path, space));
+            waves.push(PendingOf { space, wave, hidden, unreadable });
             if !now.is_empty() {
                 staged.push((space, now));
             }
