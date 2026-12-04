@@ -2858,7 +2858,10 @@ pub fn sources(
         }
     }
     // The observer's facts: stated, handed down as a phase's exports are (they are its inputs, not its program).
+    // `observer__source_meta` carries (path, module, grammar) without content digests so `sources.rerail`'s request
+    // cone keeps its `cone_rounds` frames across content edits (only `doc_key`/`document` read content digests).
     let stated: Vec<Vec<Value>> = files.iter().map(|(p, m, g, c)| vec![Value::Str(p.clone().into()), Value::Str(m.clone().into()), Value::Str(g.clone().into()), Value::Str(c.clone().into())]).collect();
+    let meta: Vec<Vec<Value>> = files.iter().map(|(p, m, g, _)| vec![Value::Str(p.clone().into()), Value::Str(m.clone().into()), Value::Str(g.clone().into())]).collect();
     // Each file's canonical path, by the observer's (a directory at a time, on the pool, and each one this run
     // resolved before as it was): spelled with `/` on every OS, as the rules join and split paths (`corpus::slashed`).
     let canonical: Vec<Option<PathBuf>> = if crate::git_workspace::snapshot::contains(root) {
@@ -2873,6 +2876,7 @@ pub fn sources(
     }).collect();
     let _down = HandingDown::enter(NAME, Facts::from([
         ("observer__source_file".to_owned(), stated),
+        ("observer__source_meta".to_owned(), meta),
         ("observer__source_path".to_owned(), paths),
     ]));
     let mut image = Vec::new();
@@ -2945,41 +2949,61 @@ fn loads_documents(program: &Version, dir: Option<&Path>, seen: &mut BTreeSet<St
 fn read_exports(name: &str, program: &(impl ProgramFields + ?Sized), declared: &Declared, exports: &[String], bytes: &[u8]) -> Result<BTreeMap<String, Vec<Vec<Value>>>> {
     use crate::code_rule_dsl::logic::plan::output;
     let outputs = output::Outputs::of(bytes).map_err(|e| Error::Plan(format!("phase {name}: {e}")))?;
-    let mut rows: BTreeMap<String, Vec<Vec<Value>>> = BTreeMap::new();
+    // Pre-validate relations and declared types up front, then decode (sharing repeated strings via per-export
+    // `Name` interning, and decoding in parallel when multiple large exports are present).
+    let mut specs: Vec<(&str, output::Relation<'_>, Vec<bool>)> = Vec::with_capacity(exports.len());
+    let mut total_rows = 0usize;
     for export in exports {
-        // Its relation's rows (`asks_at as asked_at`), under the export's name.
         let relation = declared.relation(export);
         let rel = outputs.get(relation).ok_or_else(|| Error::Plan(format!("phase {name}: {export}: {relation} is not in its outputs ({:?})", outputs.names())))?;
         let declared_types = program.columns_of(relation).ok_or_else(|| Error::Plan(format!("phase {name}: {export}: {relation} is not declared")))?;
-        let types: Vec<&str> = declared_types.iter().map(|(_, t)| t.as_str()).collect();
-        // A relation no part of the run held is written of no columns (`Outputs::put`: no part to take its width
-        // from), whether a chunk handed one depends on how the run was cut: no rows, of the declared columns.
+        let is_sym: Vec<bool> = declared_types.iter().map(|(_, t)| t == "symbol" || t == "sym").collect();
+        if !(rel.width() == 0 && rel.is_empty()) && rel.width() != is_sym.len() {
+            return Err(Error::Plan(format!("phase {name}: {export}: {} columns, not {}", rel.width(), is_sym.len())));
+        }
+        total_rows += rel.len();
+        specs.push((export.as_str(), rel, is_sym));
+    }
+    let decode_one = |(export, rel, is_sym): (&str, output::Relation<'_>, Vec<bool>)| -> Result<(String, Vec<Vec<Value>>)> {
         if rel.width() == 0 && rel.is_empty() {
-            rows.insert(export.clone(), Vec::new());
-            continue;
+            return Ok((export.to_owned(), Vec::new()));
         }
-        if rel.width() != types.len() {
-            return Err(Error::Plan(format!("phase {name}: {export}: {} columns, not {}", rel.width(), types.len())));
-        }
+        let mut interned: rustc_hash::FxHashMap<&str, crate::code_rule_dsl::logic::front::Name> = rustc_hash::FxHashMap::default();
         let mut read = Vec::with_capacity(rel.len());
         for row in rel.rows() {
-            let values = row
-                .values()
-                .zip(&types)
-                .map(|(v, t)| match (v, *t) {
-                    (output::Value::Text(s), _) => Ok(Value::Str(s.to_owned().into())),
+            let mut values = Vec::with_capacity(is_sym.len());
+            for (v, &sym) in row.values().zip(&is_sym) {
+                let val = match (v, sym) {
+                    (output::Value::Text(s), _) => {
+                        let name = match interned.get(s) {
+                            Some(n) => n.clone(),
+                            None => {
+                                let n = crate::code_rule_dsl::logic::front::Name::from(s);
+                                interned.insert(s, n.clone());
+                                n
+                            }
+                        };
+                        Value::Str(name)
+                    }
                     // A node path, as its text: the reader's binding makes its word again (`corpus::atoms_source`).
-                    (v @ output::Value::Path { .. }, _) => Ok(Value::Str(v.to_string().into())),
-                    (v, "symbol" | "sym") => Err(Error::Plan(format!("phase {name}: {export}: a symbol column holds {v:?}"))),
-                    (v, _) => v.int().map(Value::Int).ok_or_else(|| Error::Plan(format!("phase {name}: {export}: not a number: {v:?}"))),
-                })
-                .collect::<Result<Vec<_>>>()?;
+                    (v @ output::Value::Path { .. }, _) => Value::Str(v.to_string().into()),
+                    (v, true) => return Err(Error::Plan(format!("phase {name}: {export}: a symbol column holds {v:?}"))),
+                    (v, false) => v.int().map(Value::Int).ok_or_else(|| Error::Plan(format!("phase {name}: {export}: not a number: {v:?}")))?,
+                };
+                values.push(val);
+            }
             read.push(values);
         }
-        rows.insert(export.clone(), read);
-    }
-
-    Ok(rows)
+        Ok((export.to_owned(), read))
+    };
+    let decoded: Vec<(String, Vec<Vec<Value>>)> = if specs.len() >= 2 && total_rows >= 4096 {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
+        use rayon::prelude::*;
+        crate::code_rule_dsl::logic::profile::on_cores(|| specs.into_par_iter().carried().map(decode_one).collect::<Result<Vec<_>>>())?
+    } else {
+        specs.into_iter().map(decode_one).collect::<Result<Vec<_>>>()?
+    };
+    Ok(decoded.into_iter().collect())
 }
 
 /// The rows of the exports `reads` names, as the reader's relations' values.

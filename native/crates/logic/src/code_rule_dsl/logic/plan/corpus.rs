@@ -465,36 +465,55 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 fn atoms_source<'a>(store: &ContentStore, types: &[(String, String)], rows: impl Iterator<Item = &'a Vec<front::Value>> + Clone) -> Result<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
     let width = types.len();
     let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
-    let cols: Vec<&str> = names.iter().map(String::as_str).collect();
     let path: Vec<bool> = types.iter().map(|(_, t)| t == "node_path").collect();
-    let split = |s: &str| -> Result<(String, i64)> {
+    fn split(s: &str) -> Result<(&str, u32)> {
         let (base, steps) = s.rsplit_once("\t/").ok_or_else(|| Error::Plan(format!("a node path's text holds no steps: {s:?}")))?;
         let steps = u32::from_str_radix(steps, 16).map_err(|_| Error::Plan(format!("a node path's steps are not hex: {s:?}")))?;
-        Ok((base.to_owned(), i64::from(steps)))
-    };
-    let mut texts: Vec<String> = Vec::new();
+        Ok((base, steps))
+    }
+    // Deduplicate borrowed `&str` values before interning: avoids millions of String clones and repeated atom-table
+    // lookups when a phase's exports repeat module/path/symbol strings across rows.
+    let mut unique: Vec<&'a str> = Vec::new();
+    let mut index: rustc_hash::FxHashMap<&'a str, usize> = rustc_hash::FxHashMap::default();
+    let mut row_count = 0usize;
     for row in rows.clone() {
+        row_count += 1;
         for (c, v) in row.iter().enumerate() {
             if let front::Value::Str(s) = v {
-                texts.push(if path.get(c) == Some(&true) { split(s.as_str())?.0 } else { s.as_str().to_owned() });
+                let key = if path.get(c) == Some(&true) { split(s.as_str())?.0 } else { s.as_str() };
+                if !index.contains_key(key) {
+                    let id = unique.len();
+                    index.insert(key, id);
+                    unique.push(key);
+                }
             }
         }
     }
-    let mut atoms = store.intern_atoms(&texts.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| Error::Plan(e.to_string()))?.into_iter().map(i64::from);
-    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols, rerail_blocks::order::Order::on(0, &[]));
+    let interned: Vec<i64> = if unique.is_empty() {
+        Vec::new()
+    } else {
+        store.intern_atoms(&unique).map_err(|e| Error::Plan(e.to_string()))?.into_iter().map(i64::from).collect()
+    };
+    let mut columns: Vec<Vector<i64>> = (0..width).map(|_| Vector::with_capacity(row_count)).collect();
     for row in rows {
-        let mut out: Vector<i64> = Vector::with_capacity(row.len());
         for (c, v) in row.iter().enumerate() {
-            out.push(match v {
+            let val = match v {
                 front::Value::Int(i) => *i,
                 front::Value::Branded(a) => a.value(),
-                front::Value::Str(s) if path.get(c) == Some(&true) => rerail_blocks::located::path(atoms.next().expect("an atom per string"), split(s.as_str())?.1 as u32),
-                front::Value::Str(_) => atoms.next().expect("an atom per string"),
-            });
+                front::Value::Str(s) if path.get(c) == Some(&true) => {
+                    let (base, steps) = split(s.as_str())?;
+                    rerail_blocks::located::path(interned[index[base]], steps)
+                }
+                front::Value::Str(s) => interned[index[s.as_str()]],
+            };
+            columns[c].push(val);
         }
-        relation.push(&out);
     }
-    Ok(Arc::new(relation))
+    Ok(crate::code_rule_dsl::logic::native::component::columns_source(
+        names,
+        columns.into_iter().map(Some).collect(),
+        rerail_blocks::order::Order::on(0, &[]),
+    ))
 }
 
 /// Statistics under `columns`' names, in order (a kept count's columns are named as the source it was first made of).
@@ -3970,19 +3989,34 @@ fn run_observed_within(
     // The phases' exports the program reads, as relations of atoms (`add_phased`).
     let repository = {
         let mut repository = repository;
-        let phased_read: BTreeSet<&String> = phased.keys().filter(|rel| read.contains(*rel)).collect();
-        for rel in phased_read {
-            let types = head.columns_of(rel).expect("a phase's export the program declares");
+        let phased_read: Vec<(&String, Vec<(String, String)>)> = phased
+            .keys()
+            .filter(|rel| read.contains(*rel))
+            .map(|rel| (rel, head.columns_of(rel).expect("a phase's export the program declares")))
+            .collect();
+        let build_phased = |(rel, types): (&String, Vec<(String, String)>)| -> Result<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vec<(String, i64, i64, i64, i64)>)> {
             let width = types.len();
-            // Read as `syntax::measured` reads it: its statistics counted from its rows.
-            let flat = |s: &dyn crate::code_rule_dsl::facts::vtab::Source| -> Vector<i64> { (0..s.len()).flat_map(|r| (0..width).map(move |c| (r, c))).map(|(r, c)| s.value(r, c)).collect() };
             let rows = &phased[rel];
             let source = atoms_source(store, &types, rows.iter())?;
+            let mut flat: Vector<i64> = Vector::with_capacity(source.len() * width);
+            for r in 0..source.len() {
+                for c in 0..width {
+                    flat.push(source.value(r, c));
+                }
+            }
             let mut counts = crate::code_rule_dsl::logic::plan::statkeep::RelStats::new(source.columns());
-            counts.delta(&flat(source.as_ref()), &[], width);
+            counts.delta(&flat, &[], width);
             let measured = counts.statistics(&|_| true);
-            repository.push((rel.clone(), source, measured));
-        }
+            Ok((rel.clone(), source, measured))
+        };
+        let total_phased_rows: usize = phased_read.iter().map(|(rel, _)| phased[*rel].len()).sum();
+        let built: Vec<_> = if phased_read.len() >= 2 && total_phased_rows >= 4096 {
+            use rayon::prelude::*;
+            crate::code_rule_dsl::logic::profile::on_cores(|| phased_read.into_par_iter().carried().map(build_phased).collect::<Result<Vec<_>>>())?
+        } else {
+            phased_read.into_iter().map(build_phased).collect::<Result<Vec<_>>>()?
+        };
+        repository.extend(built);
         // A library's own input that core does not make and no fact gives (`tsx/node-package.rerail`'s
         // `npm_ignored`, "until core has it"): no rows, under its declared columns. A cross-file rule reads it as an
         // input like any other (decision 0652 moves such readers there), so it is bound, empty. So is one the
@@ -4029,6 +4063,13 @@ fn run_observed_within(
     };
     let all_ids = Arc::new(memo_ids.clone());
     let by_settings: parking_lot::Mutex<HashMap<[u8; 32], Arc<BTreeMap<String, [u8; 32]>>>> = Default::default();
+    let ids_of_atom = |atom: i64| -> Arc<BTreeMap<String, [u8; 32]>> {
+        if settings_scopes.is_empty() {
+            return Arc::clone(&all_ids);
+        }
+        let own = settings.digest(memo::SettingsScope::OwnFile, atom);
+        Arc::clone(by_settings.lock().entry(own).or_insert_with(|| Arc::new(settings.identities(&memo_ids, &settings_scopes, atom))))
+    };
     // A file's ids: `memo_ids`, each relation reading the settings under those it reads of them.
     let ids_of = |path: &str| -> Arc<BTreeMap<String, [u8; 32]>> {
         if settings_scopes.is_empty() {
@@ -4036,8 +4077,7 @@ fn run_observed_within(
         }
         // A path the store cannot name holds no settings rows: its own are none.
         let atom = store.intern_atoms(&[path]).ok().and_then(|a| a.first().map(|&a| i64::from(a))).unwrap_or(i64::MIN);
-        let own = settings.digest(memo::SettingsScope::OwnFile, atom);
-        Arc::clone(by_settings.lock().entry(own).or_insert_with(|| Arc::new(settings.identities(&memo_ids, &settings_scopes, atom))))
+        ids_of_atom(atom)
     };
     // A file's ids under the rows of the stages its entry's probes read (decision 0709).
     let ids_for = |path: &str, entry: &memo::Entry| -> Arc<BTreeMap<String, [u8; 32]>> {
@@ -5304,6 +5344,16 @@ fn run_observed_within(
         let covered = memo::covered(e);
         ids_for(path, e).iter().filter(|(_, id)| !covered.contains(&memo::covered_words(id))).map(|(r, _)| r.clone()).collect()
     };
+    // Allocation-free fast completeness check for memo hits using a batch-interned path atom.
+    let is_complete_atom = |e: &memo::Entry, atom: i64| -> bool {
+        let covered = memo::covered(e);
+        let ids = ids_of_atom(atom);
+        if stage_digests.is_empty() {
+            ids.values().all(|id| covered.contains(&memo::covered_words(id)))
+        } else {
+            stage_digests.identities(&ids, e).values().all(|id| covered.contains(&memo::covered_words(id)))
+        }
+    };
     // A window's files resolved together: as found before the first wave, or (a load's) looked up now. A hit's
     // entry is decoded here; a miss's file is read here, and is a new content if it changed since it was found.
     /// A file to build: its text, its content as the memo knows it, the text's digest and its tape, when they are
@@ -5334,87 +5384,110 @@ fn run_observed_within(
                 taken[i] = Some(b);
             }
         }
-        window
-            .iter()
-            .zip(taken)
-            .map(|((d, path, _), b)| {
-                let b = b.expect("every file looked up");
-                // An unchanged file on the kept route: its outputs, its rows the kept inputs' (decision 0117 step 1).
-                if let (true, true, Some(found), Some(content)) = (memoised, b.outputs, b.found.as_ref(), b.content) {
-                    let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the outputs".into());
-                    // And what a callable reads of the file (`calls::Held`): an entry's rows, not the kept inputs'.
-                    let keep = |r: &str| memo::outputs_alone(r) || call_reads.contains(r);
-                    if let Some(entry) = found.projected(*d, &keep).map_err(|e| Error::Plan(e.to_string()))?.filter(|e| missing_of(e, path).is_empty()) {
-                        kept_hits.lock().insert(path.clone(), (content, *d, found.clone()));
-                        return Ok(Some((b.content, Ok(entry))));
-                    }
+        // Batch-intern window paths once when per-file settings are active, avoiding per-file atom-table lock acquisitions.
+        let path_atoms: Vec<i64> = if memoised && !settings_scopes.is_empty() {
+            let refs: Vec<&str> = window.iter().map(|(_, p, _)| p.as_str()).collect();
+            store.intern_atoms(&refs).map(|v| v.into_iter().map(i64::from).collect()).unwrap_or_else(|_| vec![i64::MIN; window.len()])
+        } else {
+            vec![i64::MIN; window.len()]
+        };
+        let resolve_one = |(i, b): (usize, Before)| -> Result<(Option<Resolved>, Option<(String, (memo::Content, i64, memo::Found))>)> {
+            let (d, path, _) = &window[i];
+            let atom = path_atoms[i];
+            // An unchanged file on the kept route: its outputs, its rows the kept inputs' (decision 0117 step 1).
+            if let (true, true, Some(found), Some(content)) = (memoised, b.outputs, b.found.as_ref(), b.content) {
+                let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the outputs".into());
+                // And what a callable reads of the file (`calls::Held`): an entry's rows, not the kept inputs'.
+                let keep = |r: &str| memo::outputs_alone(r) || call_reads.contains(r);
+                if let Some(entry) = found.projected(*d, &keep).map_err(|e| Error::Plan(e.to_string()))?.filter(|e| is_complete_atom(e, atom)) {
+                    return Ok((Some((b.content, Ok(entry))), Some((path.clone(), (content, *d, found.clone())))));
                 }
-                // A file evaluated again whose entry is found (a rule's edit reached some of its relations, or all):
-                // its matchers' roots, read for themselves alone (`matcher_roots`).
-                if let (true, Some(found)) = (memoised && syntax::matcher_roots::saved(), b.found.as_ref()) {
-                    let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the matchers' roots".into());
-                    if let Some(e) = found.projected(*d, &|r| r == syntax::matcher_roots::ROOTS).map_err(|e| Error::Plan(e.to_string()))?
-                        && let Some((1, rows)) = e.rows.get(syntax::matcher_roots::ROOTS)
-                    {
-                        syntax::matcher_roots::load(path, rows);
-                    }
+            }
+            // A file evaluated again whose entry is found (a rule's edit reached some of its relations, or all):
+            // its matchers' roots, read for themselves alone (`matcher_roots`).
+            if let (true, Some(found)) = (memoised && syntax::matcher_roots::saved(), b.found.as_ref()) {
+                let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the matchers' roots".into());
+                if let Some(e) = found.projected(*d, &|r| r == syntax::matcher_roots::ROOTS).map_err(|e| Error::Plan(e.to_string()))?
+                    && let Some((1, rows)) = e.rows.get(syntax::matcher_roots::ROOTS)
+                {
+                    syntax::matcher_roots::load(path, rows);
                 }
-                let mut partial = None;
-                // A file on the kept route whose outputs missed (one reading a setting at its own path that changed,
-                // an asked phase's next round) is looked at whole: its entry may hold the other relations, and a
-                // partial hit derives only those it misses (decision 0225 §2). Its `Found` is the one a whole lookup
-                // gives (`Memo::found_outputs_all`).
-                if let (true, Some(found)) = (memoised, b.found) {
-                    let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode".into());
-                    let entry = found.projected(*d, &memo_row_needed).map_err(|e| Error::Plan(e.to_string()))?;
-                    if std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some() && entry.as_ref().is_some_and(|e| !has_counts(e)) {
-                        eprintln!("rerail: memo entry of {path} unused: it holds no tree counts");
-                    }
-                    match entry {
-                        Some(entry) if has_counts(&entry) && missing_of(&entry, path).is_empty() => return Ok(Some((b.content, Ok(entry)))),
-                        Some(entry) if missing_of(&entry, path).len() < memo_ids.len() => partial = Some(entry),
-                        // Found, and built again whole: why, for the profile (a partial hit derives only what is missing).
-                        other => crate::code_rule_dsl::logic::profile::decision("per-file memo: an entry found and built again whole", || match &other {
-                            Some(e) if !has_counts(e) && missing_of(e, path).is_empty() => "it holds no tree counts".to_owned(),
-                            Some(e) => format!("all {} relations missing: {:?}", memo_ids.len(), missing_of(e, path)),
-                            None => "its projection held none of the relations".to_owned(),
-                        }),
-                    }
+            }
+            let mut partial = None;
+            // A file on the kept route whose outputs missed (one reading a setting at its own path that changed,
+            // an asked phase's next round) is looked at whole: its entry may hold the other relations, and a
+            // partial hit derives only those it misses (decision 0225 §2). Its `Found` is the one a whole lookup
+            // gives (`Memo::found_outputs_all`).
+            if let (true, Some(found)) = (memoised, b.found) {
+                let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode".into());
+                let entry = found.projected(*d, &memo_row_needed).map_err(|e| Error::Plan(e.to_string()))?;
+                if std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some() && entry.as_ref().is_some_and(|e| !has_counts(e)) {
+                    eprintln!("rerail: memo entry of {path} unused: it holds no tree counts");
                 }
-                let (text, content, digest, tape) = match b.text {
-                    Some(text) => (text, b.content, b.digest, b.tape),
-                    None => {
-                        let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
-                        // Held from the run's digests (decision 0300), as of the stat it was read at.
-                        let held = source_texts.text(&root.join(path), true);
-                        // Read straight into its home: a slab's room where a device reads sources (decision 0353 step 7).
-                        let text = match held.map_or_else(|| crate::code_rule_dsl::tape::placed::read_text(&root.join(path)).map(std::sync::Arc::new), Ok) {
-                            Ok(text) => text,
-                            // A text file that is not UTF-8 (an image, an archive) is no document.
-                            Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok(None),
-                            Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
+                match entry {
+                    Some(entry) if has_counts(&entry) && is_complete_atom(&entry, atom) => return Ok((Some((b.content, Ok(entry))), None)),
+                    Some(entry) if missing_of(&entry, path).len() < memo_ids.len() => partial = Some(entry),
+                    // Found, and built again whole: why, for the profile (a partial hit derives only what is missing).
+                    other => crate::code_rule_dsl::logic::profile::decision("per-file memo: an entry found and built again whole", || match &other {
+                        Some(e) if !has_counts(e) && missing_of(e, path).is_empty() => "it holds no tree counts".to_owned(),
+                        Some(e) => format!("all {} relations missing: {:?}", memo_ids.len(), missing_of(e, path)),
+                        None => "its projection held none of the relations".to_owned(),
+                    }),
+                }
+            }
+            let (text, content, digest, tape) = match b.text {
+                Some(text) => (text, b.content, b.digest, b.tape),
+                None => {
+                    let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
+                    // Held from the run's digests (decision 0300), as of the stat it was read at.
+                    let held = source_texts.text(&root.join(path), true);
+                    // Read straight into its home: a slab's room where a device reads sources (decision 0353 step 7).
+                    let text = match held.map_or_else(|| crate::code_rule_dsl::tape::placed::read_text(&root.join(path)).map(std::sync::Arc::new), Ok) {
+                        Ok(text) => text,
+                        // A text file that is not UTF-8 (an image, an archive) is no document.
+                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok((None, None)),
+                        Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
+                    };
+                    crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, text.len() as u64);
+                    let now = if looking { crate::git_workspace::snapshot::file_stat(root.join(path)) } else { None };
+                    if crate::git_workspace::snapshot::contains(&root.join(path)) || (now.is_some() && now == b.stat) {
+                        (text, b.content, b.digest, b.tape)
+                    } else {
+                        // Changed since it was found: a new content, by this text's digest.
+                        use sha2::{Digest as _, Sha256};
+                        let d: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+                        let content = match memo {
+                            Some(memo::Memo::Stored(_)) if looking => Some(memo::Content::Unstored(d)),
+                            _ => None,
                         };
-                        crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, text.len() as u64);
-                        let now = if looking { crate::git_workspace::snapshot::file_stat(root.join(path)) } else { None };
-                        if crate::git_workspace::snapshot::contains(&root.join(path)) || (now.is_some() && now == b.stat) {
-                            (text, b.content, b.digest, b.tape)
-                        } else {
-                            // Changed since it was found: a new content, by this text's digest.
-                            use sha2::{Digest as _, Sha256};
-                            let d: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-                            let content = match memo {
-                                Some(memo::Memo::Stored(_)) if looking => Some(memo::Content::Unstored(d)),
-                                _ => None,
-                            };
-                            (text, content, Some(d), None)
-                        }
+                        (text, content, Some(d), None)
                     }
-                };
-                // A partial entry is of the content it was found for: a file changed since is a miss.
-                let partial = partial.filter(|_| content == b.content);
-                Ok(Some((content, Err(Unbuilt { text, content, digest, tape, partial }))))
-            })
-            .collect()
+                }
+            };
+            // A partial entry is of the content it was found for: a file changed since is a miss.
+            let partial = partial.filter(|_| content == b.content);
+            Ok((Some((content, Err(Unbuilt { text, content, digest, tape, partial }))), None))
+        };
+        let ready: Vec<Before> = taken.into_iter().map(|b| b.expect("every file looked up")).collect();
+        let pairs: Vec<_> = if ready.len() >= 16 {
+            use rayon::prelude::*;
+            crate::code_rule_dsl::logic::profile::on_cores(|| ready.into_par_iter().enumerate().carried().map(resolve_one).collect::<Result<Vec<_>>>())?
+        } else {
+            ready.into_iter().enumerate().map(resolve_one).collect::<Result<Vec<_>>>()?
+        };
+        let mut out = Vec::with_capacity(pairs.len());
+        let mut hits_batch = Vec::new();
+        for (res, hit) in pairs {
+            out.push(res);
+            if let Some(h) = hit {
+                hits_batch.push(h);
+            }
+        }
+        if !hits_batch.is_empty() {
+            let mut kh = kept_hits.lock();
+            kh.extend(hits_batch);
+        }
+        Ok(out)
     };
     // The matchers a chunk runs (decision 0106). A chunk's documents keep their tapes for them, and for a program that
     // reads W's values, f-string trees or string annotations (`syntax::taped`).
@@ -5602,9 +5675,9 @@ fn run_observed_within(
         drop(digest_span);
         Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest, facts: Arc::clone(facts), guest: None, module, tape, unpackaged: unpackaged.contains(path) }))
     };
-    // Files resolved a window at a time (`resolve`), so a window's sources are all the builder holds unparsed: one
-    // window at a time, in order, each a job of its own, and each file's tree and facts then built as a job.
-    const WINDOW: usize = 256;
+    // Files resolved a window at a time (`resolve`), each window decoded in parallel across the pool so large
+    // warm/incremental corpora saturate all cores instead of serializing 256 files at a time.
+    const WINDOW: usize = 1024;
     let resolver = parking_lot::Mutex::new(resolve);
 
     // A document: a memo hit, or built from its source; `None` for a file that is no document.
