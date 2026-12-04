@@ -4,6 +4,7 @@
 //! (`combine_*`, `Combined`), a run's report and summary (`Report`, `Summary`, `changes_of`), and the runner the
 //! language reads, behind the registered `RUNNER`. `corpus.rs` re-exports it (through rerail-rr-root's `corpus`).
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::*;
 use rerail_blocks::vector::Vector;
 
@@ -976,7 +977,7 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     let read_at = |at: &[usize]| -> Vec<ReadText> {
         use crate::code_rule_dsl::logic::rr::{read_parsed, read_seed};
         let parsed: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            at.par_iter()
+            at.par_iter().carried()
                 .map(|&i| {
                     let _in = carry.enter();
                     read_seed(programs[i])
@@ -992,7 +993,7 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
             let _ = crate::code_rule_dsl::logic::plan::corpus::phase0::graphs(&seeds);
         }
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            at.par_iter()
+            at.par_iter().carried()
                 .zip(parsed)
                 .map(|(&i, parsed)| {
                     let _in = carry.enter();
@@ -1143,11 +1144,11 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     }
     let each: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         programs
-            .par_iter()
+            .par_iter().carried()
             .zip(&own_only)
-            .zip(texts.par_iter_mut())
+            .zip(texts.par_iter_mut().carried())
             .zip(&scope_of)
-            .zip(prefetched.into_par_iter())
+            .zip(prefetched.into_par_iter().carried())
             .map(|((((text, &own_only), slot), scope_of), found)| {
                 let _in = carry.enter();
                 recorded_on_worker(|| -> Result<P> {

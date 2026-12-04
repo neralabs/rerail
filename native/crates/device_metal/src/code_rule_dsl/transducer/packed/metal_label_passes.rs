@@ -13,6 +13,7 @@
 //! per sweep, each thread a file in node order, each result marking its label at once, so the
 //! sweeps follow the recursion's direction rather than one tree edge per round.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 #[path = "metal_label_patterns.rs"]
 pub mod patterns;
@@ -548,7 +549,7 @@ pub(in crate::code_rule_dsl) fn text_row(
 ) -> Option<std::sync::Arc<Vector<u32>>> {
     use rayon::prelude::*;
     let _texts = crate::code_rule_dsl::prof::Stage::start("size.texts");
-    let per_file = crate::code_rule_dsl::logic::profile::on_cores(|| files.par_iter().map(crate::code_rule_dsl::logic::profile::carried("size.text_file", |tape: &TapeDoc| walk.slot(program, slot, tape))).collect::<Option<Vec<_>>>())?;
+    let per_file = crate::code_rule_dsl::logic::profile::on_cores(|| files.par_iter().carried().map(crate::code_rule_dsl::logic::profile::carried("size.text_file", |tape: &TapeDoc| walk.slot(program, slot, tape))).collect::<Option<Vec<_>>>())?;
     let mut bits = rerail_blocks::vector![0_u32; words];
     for (file, base) in per_file.iter().zip(bases) {
         for (index, &word) in file.iter().enumerate() {
@@ -579,7 +580,7 @@ pub(in crate::code_rule_dsl) fn text_rows(
     // file's slots spread over the threads.
     let per_pair = crate::code_rule_dsl::logic::profile::on_cores(|| {
         (0..slots.len() * files.len())
-            .into_par_iter()
+            .into_par_iter().carried()
             // Each item in the caller's run (decision 0442): a walk's texts are the run's.
             .map(crate::code_rule_dsl::logic::profile::carried("size.text_pair", |pair: usize| {
                 let (walk, program, slot) = slots[pair / files.len()];
@@ -589,7 +590,7 @@ pub(in crate::code_rule_dsl) fn text_rows(
     });
     crate::code_rule_dsl::logic::profile::on_cores(|| {
         (0..slots.len())
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(|at| {
                 let mut bits = rerail_blocks::vector![0_u32; words];
                 for (file, base) in per_pair[at * files.len()..(at + 1) * files.len()].iter().zip(bases) {

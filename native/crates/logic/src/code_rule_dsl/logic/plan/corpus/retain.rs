@@ -24,6 +24,7 @@
 //! waves and readers built), and put back into the next run as a native relation (`adopt`), read in place; an input
 //! is kept as its source.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 /// A source's rows where they lie, digested and lent to a keep: the planner's (`plan::source_rows`).
 pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::plan::source_rows::{SourceRows, digest, each_row};
@@ -2314,7 +2315,7 @@ pub(in crate::code_rule_dsl) fn base_stats(store: &ContentStore, space: [u8; 32]
 /// A blob kept as words (`BlockFlat::of_bytes`: its length, then its bytes eight to a word) read as bytes where it
 /// lies (`statkeep::ReadAt`): `n` bytes from word 1 of column 0.
 struct WordBytes<'a> {
-    words: &'a rerail_blocks::packed::Packed,
+    words: rerail_blocks::packed::PackedRows<'a>,
     n: usize,
 }
 
@@ -3333,7 +3334,7 @@ impl Retained {
             // In the run and under the span open here, on whichever thread runs it: rayon's loops carry neither.
             let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                whole.into_par_iter().filter_map(|(rel, k)| {
+                whole.into_par_iter().carried().filter_map(|(rel, k)| {
                     let _in = carry.enter();
                     let _span = crate::code_rule_dsl::logic::profile::span_at(carry.under(), || "a relation's rows, digested".into());
                     if k.rel.levels_shape().2 {
@@ -3555,8 +3556,9 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
             }
             None if !changed.is_empty() => {
                 let (ids, ranges) = picked_ids(source.as_ref(), g, &changed, &granule);
-                // Where the picked rows are most of the source's (a cold run's every granule), its columns decoded
-                // once, whole, for all its granules' puts (`PickedRows::whole`).
+                // Where the picked rows are most of the source's (a cold run's every granule): each granule's read by id
+                // where they lie, or, from a source that cannot, its columns decoded once, whole, for all its granules'
+                // puts (`PickedRows::whole`).
                 let picked: usize = ranges.iter().map(|(_, (lo, hi))| (hi - lo) as usize).sum();
                 let whole = (2 * picked >= source.len()).then(|| Arc::new(std::sync::OnceLock::new()));
                 for (part, (lo, hi)) in ranges {
@@ -3588,7 +3590,7 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
         // In the run, on whichever thread runs it: its frames' placement reads the machine's device memory.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let done: Vec<Option<(u64, usize)>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            rest.par_iter().map(|&k| {
+            rest.par_iter().carried().map(|&k| {
                 let _in = carry.enter();
                 let (rel, source) = &inputs[k];
                 one_input(rel, source)
@@ -3676,10 +3678,11 @@ struct PickedRows {
     hi: u32,
     width: usize,
     memo: std::sync::atomic::AtomicU32,
-    /// The source's columns decoded whole, column `c`'s rows at `[c * len..][..len]`, shared by the relation's
-    /// granules and decoded by the first of them written, where they pick most of its rows: a granule's rows lie in
-    /// short runs (about 10 rows) scattered over the source, and read as ranges each run cost every column a chunk
-    /// found and a decoder set up, about 40 cycles a value; one sequential decode and a copy a value instead.
+    /// Where the granules pick most of the source's rows: each granule's read by id where they lie (`gather_in`, a
+    /// run of ids a chunk found once for every column), or, from a source that cannot, its columns decoded whole,
+    /// column `c`'s rows at `[c * len..][..len]`, shared by the relation's granules and decoded by the first of them
+    /// written. A granule's rows lie in short runs (about 10 rows) scattered over the source: read as ranges, each run
+    /// cost every column a chunk found and a decoder set up, about 40 cycles a value.
     whole: Option<Arc<std::sync::OnceLock<Vec<i64>>>>,
 }
 
@@ -3741,6 +3744,15 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
         static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let check = *CHECK.get_or_init(|| std::env::var_os("RERAIL_KEPT_GATHER_CHECK").is_some());
         if let Some(whole) = &self.whole {
+            // Where the granules pick most of the source's rows: each read by id where it lies (`Source::gather_in`,
+            // a source of rows reading each column's chunks in place), nothing decoded but the rows picked; a source
+            // that cannot (its rows made as they are read) decoded whole once, and each granule's copied from that.
+            if !check {
+                let ids32: Vec<u32> = idv.iter().map(|&i| i as u32).collect();
+                if self.source.gather_in(&ids32, &cols, out, n, 0) {
+                    return;
+                }
+            }
             let len = self.source.len();
             // Not cleared first (a large allocation's clearing was half the decode's time, m3): `columns_in` writes
             // each of the `width` columns' `len` values (its range `0..len` at stride `len`) before any is read.

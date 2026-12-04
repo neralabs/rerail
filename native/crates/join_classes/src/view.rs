@@ -738,6 +738,15 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
                         l.keys_of(pk, keys.len(), batch.len());
                         // SAFETY: as above.
                         unsafe { p.exists_keys(pk, keys.len(), batch.len(), held) };
+                        if l.is_noting() {
+                            for (b, &got) in held[..batch.len()].iter().enumerate() {
+                                let mut pv = [0i64; 8];
+                                for (q, v) in pv[..keys.len()].iter_mut().enumerate() {
+                                    *v = pk[q * CHUNK + b];
+                                }
+                                l.note_key(&pv[..keys.len()], u64::from(got != *anti));
+                            }
+                        }
                         let mut h = 0;
                         for (&ci, &got) in batch.iter().zip(held.iter()) {
                             if got != *anti {

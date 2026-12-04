@@ -1044,6 +1044,13 @@ impl Probed for Ordered<'_> {
         if let Some((t0, s0)) = spike {
             spike_probe::add(&self.form, n, spans.len() - s0, t0.elapsed().as_nanos() as u64);
         }
+        // `RERAIL_PROFILE_PROBES=1`: the keys it was asked and the rows it found, under its span's name less the keys a
+        // call (`found`), so its span's CPU divides by its keys.
+        if let Some(l) = &self.label {
+            let rows: usize = spans[from..].iter().map(|&(_, lo, hi)| (hi - lo) as usize).sum();
+            crate::code_rule_dsl::prof::count_named_args(format_args!("class probe keys: {} {l}", self.form_name()), n);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("class probe rows: {} {l}", self.form_name()), rows);
+        }
     }
 }
 
@@ -2108,13 +2115,11 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
     }
-    // A class reads a node's document as its value's top half (`rowprog::Read::doc`, `Range::ends`). Where the chunk's
-    // nodes are cells (`JoinRule::cells`), a based cell's document is the cells' (`JoinRule::document`): the top half
-    // is 0 for every one, so a same-document test held every pair (the data layer's rules over 50 files). Such a rule
-    // that reads a document is walked.
-    if j.cells.is_some() && (steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) || j.ranges.iter().flatten().any(|r| r.doc)) {
-        return Err("a document of the chunk's node cells");
-    }
+    // Where the chunk's nodes are cells (`JoinRule::cells`), a based cell's document is the cells' (`Cells::document`),
+    // not its value's top half (0 for every one): each row program and map is given the cells' read (`docs_of`,
+    // `rowprog::doc_of`), and a document range's ends are its document's cells (`Range::ends`), as the walk's. So such
+    // a rule has its class (`a_based_cells_document_is_the_cells`; the guard that walked it came back in a merge of a
+    // branch without that read, and walked 311 rules, 49.8 M join rows of idc_tree_new over all).
     let cut = tail(j);
     let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut bound: Vec<usize> = Vec::new();
@@ -2126,6 +2131,15 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     while i < steps.len() {
         if witness.is_none() && i > 0 && witness_at(j, i, cut, &bound) {
             witness = Some((kinds.len(), i));
+        }
+        // A negated first step keyed by the run's bindings or constants (rf_head_open's `!kind(h, …)`): a scan of the
+        // bindings first (`Kind::Bindings`, no step of its own), each tested by the step's anti-join (`part_at`).
+        if i == 0 && matches!(&steps[0], Step::Atom { neg: true, keys, .. } if !keys.is_empty()) {
+            before.push(Vec::new());
+            kinds.push(Kind::Bindings);
+            spans.push((0, 0));
+            fuseds.push(None);
+            texts.push(None);
         }
         // A text step's parts (`text_step`, the device's staging of it), else the step's part.
         let made = match text_step(j, i, &bound, &mut ts) {
@@ -2769,7 +2783,8 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                     // A first step's key is the walk's preset slots' or constants: its rows found by the probe
                     // (`run_into`).
                     (0, false) => Kind::Scan,
-                    (0, true) => return Err("a negated first step"),
+                    // Keyed, the bindings' scan before it tests each (`chain`); with no key it walks.
+                    (0, true) if keys.is_empty() => return Err("a negated first step with no key"),
                     (_, true) if viewed => Kind::ViewAnti,
                     (_, true) => Kind::Anti,
                     // An atom that binds nothing is a test: the rest runs once if a row matches (the walk's `exists`).
@@ -3871,11 +3886,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     (None, None) => unreachable!("a leading filter's slot a binding's or preset"),
                 };
                 let cols_at = RefCell::new(&mut cols);
-                let made = record_prog(fused.expect("the leading filters' program"), &mut |s| place(&mut cols_at.borrow_mut(), s), &mut |k| Ok(match k {
-                    Key::Const(v) => Col::Const(v),
-                    Key::Slot(s) => place(&mut cols_at.borrow_mut(), s),
-                }), true, &mut prog);
-                made.expect("a planned filter's program fits its record (`chain`)");
+                // Before a negated first step (`chain`) it has no filter: its program binds the bindings' slots alone.
+                if let Some(fused) = fused {
+                    let made = record_prog(fused, &mut |s| place(&mut cols_at.borrow_mut(), s), &mut |k| Ok(match k {
+                        Key::Const(v) => Col::Const(v),
+                        Key::Slot(s) => place(&mut cols_at.borrow_mut(), s),
+                    }), true, &mut prog);
+                    made.expect("a planned filter's program fits its record (`chain`)");
+                }
                 prog.docs = docs_of(j);
                 for (k, &y) in ys.iter().enumerate() {
                     let p = cols.iter().position(|&x| x == BIND + k).unwrap_or_else(|| {
@@ -4343,7 +4361,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let mut done_rows = 0u64;
     // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
     // a cut left where the run goes on from one (decision 0206).
-    let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
+    let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, neg: false, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
     // Windowed where it has a budget, runs for each value, or reads the rows a cut left (a checked class run aside
     // from a cut walk's rerun, whose budget is unspent: read whole, it made every row of the scan again).
     let windowed = budget != u64::MAX || !ys.is_empty() || view_only.is_some();
@@ -5096,6 +5114,11 @@ pub struct DeviceClass {
     pub chain: Vec<&'static str>,
     pub parts: Vec<rerail_join_classes::device::ClassPart>,
     pub blocks: Vec<crate::code_rule_dsl::facts::rows::InBlock>,
+    /// The far base of each of `blocks`' relations' chains (`InBlock::far`, decision 0353 step 6: an export's parts,
+    /// each batch's rows in its own block), at its place: the block it lies in, bound beside it, and the chain's far
+    /// link's offset in the relation's block (`InBlock::far_link_at`), which the kernel reads it through
+    /// (`RuleRun::fars`).
+    pub fars: Vec<Option<(std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>, usize)>>,
     /// The head's slots (its columns not constants).
     pub slots: Vec<usize>,
     /// Whether a part of it reads or makes texts (`MadeText`, `TextIs`, `TextOp`, `Func`): its run binds the atoms'
@@ -5224,7 +5247,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new(), views: Vec::new() };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), fars: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new(), views: Vec::new() };
     // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
     // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
     let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
@@ -5697,6 +5720,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
     }).collect();
     c.parts.push(ClassPart::emit_of(0, &head)?.head_texts(&made)?);
     c.texts |= !made.is_empty();
+    c.fars = c.blocks.iter().map(|b| b.far().zip(b.far_link_at())).collect();
     Ok(c)
 }
 

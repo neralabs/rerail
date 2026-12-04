@@ -21,6 +21,7 @@
 //! Only paths under the corpus root, or under a directory a setting names (`env(k, v)` with v a directory, relative
 //! to the root or absolute), are read. A path elsewhere, or missing, has no entries or lines.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
 use super::front;
 use crate::code_rule_dsl::logic::rr::{FILE_SYSTEM, WORLD};
@@ -559,8 +560,8 @@ pub fn bytes_digests_held(paths: &[PathBuf], hold: Option<&super::texts::Sources
     }).collect();
     let hashed: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         steps
-            .par_iter()
-            .zip(paths.par_iter())
+            .par_iter().carried()
+            .zip(paths.par_iter().carried())
             .enumerate()
             .map(|(i, (s, path))| match s {
                 // Read into the home the builders read it in (a slab's room where a device reads sources, decision

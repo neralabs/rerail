@@ -33,6 +33,7 @@
 //! holds its committed blob's bytes. Its digest is the blob's, when the store has seen those bytes before
 //! (`git_alias`): a fresh clone or another worktree of the same repository is then not hashed.
 
+use rerail_prof::code_rule_dsl::logic::profile::CarriedExt;
 #[allow(unused_imports)]
 use crate::git_workspace::snapshot as source;
 use crate::content_store::racy_ns;
@@ -1644,7 +1645,7 @@ impl Observer {
         if todo.is_empty() {
             return out;
         }
-        let mut read: Vec<std::io::Result<Vec<(std::ffi::OsString, listing::Listed)>>> = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| todo.par_iter().map(|(_, r)| listing::entries(&r.dir)).collect());
+        let mut read: Vec<std::io::Result<Vec<(std::ffi::OsString, listing::Listed)>>> = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| todo.par_iter().carried().map(|(_, r)| listing::entries(&r.dir)).collect());
         observe(&mut |o| {
             for ((i, r), entries) in std::mem::take(&mut todo).into_iter().zip(std::mem::take(&mut read)) {
                 out[i] = o.listing_read(r, entries).map(|l| with_files(o, &dirs[i], &l));
@@ -2210,7 +2211,7 @@ pub fn realpaths(paths: &[&Path]) -> Vec<Option<PathBuf>> {
     let dirs: Vec<(&Path, Vec<usize>)> = by_dir.into_iter().collect();
     let resolved: Vec<Vec<(usize, Option<PathBuf>)>> = rerail_prof::code_rule_dsl::logic::profile::on_cores(|| {
         dirs
-            .par_iter()
+            .par_iter().carried()
             .map(|(dir, files)| {
                 let canonical = dunce::canonicalize(dir).ok();
                 // The names as on disk, and which are symlinks (the listing's entry type: no stat).

@@ -9,6 +9,7 @@
 //! grammar version and the file-local program (its constants as atoms). It is one per run, so the run's manifest names
 //! it (decision 0053); the document key is in the entry, and an entry under another key is a miss.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use crate::content_store::{ContentStore, HashKey, SourceId, StoreError, StoreResult};
 use sha2::{Digest as _, Sha256};
@@ -1475,7 +1476,7 @@ pub(super) fn remember_all_but(store: &ContentStore, program: &Program, entries:
         // On the machine's cores, as every parallel loop of the engine (`check_machine_pool.py`).
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             items
-                .into_par_iter()
+                .into_par_iter().carried()
                 .map(|((content, path, e), digest)| {
                     let over = standing.contains(&(path.clone(), e.key));
                     let image = if over { image::encode_parts(&identities_of(&e), &program.syms, &made_under)? } else { image::encode_parts(&e, &program.syms, &made_under)? };

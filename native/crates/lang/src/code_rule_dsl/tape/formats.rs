@@ -529,11 +529,21 @@ impl DocTape {
 
     /// The tape, a 16z tape's blocks decoded into `cache`, its batch's: a read of it in that batch.
     pub fn tape_with<'a>(&'a self, cache: Option<&'a f16::ZCache>) -> AnyTape<'a> {
+        match self.held_reader(cache) {
+            Some(reader) => *reader,
+            None => self.image.tape_in(cache),
+        }
+    }
+
+    /// `tape_with`'s tape where it is the reader the document holds, borrowed: `None` where a 16z tape is read through
+    /// `cache`. A read of one node takes this, not a copy: a reader is some 280 bytes (a format 17 tape's head and
+    /// `TapeView`), and a copy a read was a third of the identity maps' CPU (2026-12-03).
+    pub fn held_reader<'a>(&'a self, cache: Option<&'a f16::ZCache>) -> Option<&'a AnyTape<'a>> {
         // Its own cache where it holds one: its batch's, or its own batch's where its blocks did not fit the batch's
         // entries (`TapeDoc::in_batch`). `cache` is for a document held outside every batch.
         match (&self.reader, cache) {
-            (AnyTape::F16Z(_), Some(_)) if self.cache.is_none() => self.image.tape_in(cache),
-            _ => self.reader,
+            (AnyTape::F16Z(_), Some(_)) if self.cache.is_none() => None,
+            _ => Some(&self.reader),
         }
     }
 }

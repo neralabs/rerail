@@ -386,9 +386,7 @@ pub fn columns_by_rows<S: Source + ?Sized>(src: &S, range: Range<usize>, columns
 
 /// `Source::gather_in` from rows that lie as columns: each column's rows gathered a batch at a time.
 pub fn gather_by_columns(rows: &crate::code_rule_dsl::facts::rows::Rows, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
-    for (k, &c) in columns.iter().enumerate() {
-        rows.gather(c, ids, &mut out[k * stride + at..k * stride + at + ids.len()]);
-    }
+    rows.gather_cols(ids, columns, out, stride, at);
 }
 
 /// `Source::columns_in` from rows that lie as columns: each column's range read where it lies.

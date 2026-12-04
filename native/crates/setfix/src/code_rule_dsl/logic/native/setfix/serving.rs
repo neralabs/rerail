@@ -366,7 +366,8 @@ pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
     }
     let _span = crate::code_rule_dsl::logic::profile::span(|| "freeze: the reads' planned forms built (P4)".into());
     use rayon::prelude::*;
-    let made: Vec<std::sync::Arc<super::Csr>> = rerail_context::on_cores(|| jobs.par_iter().filter_map(|(rel, cols)| super::access::as_ahead(|| {
+    use rerail_context::CarriedExt;
+    let made: Vec<std::sync::Arc<super::Csr>> = rerail_context::on_cores(|| jobs.par_iter().carried().filter_map(|(rel, cols)| super::access::as_ahead(|| {
         let ix = rel.index(cols);
         if ix.ordered.is_some() {
             let _ = ix.runs(rel);

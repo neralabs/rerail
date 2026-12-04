@@ -14,7 +14,7 @@
 //! newest older entry's). `KeptChain` reads the files as one, newest first.
 
 use crate::block::{Block, FROZEN, Flush, kind};
-use crate::packed::{Packed, Prepared};
+use crate::packed::{Packed, PackedRows, Prepared};
 use rerail_delta_core::flat::{Rel, RelSpan};
 use crate::structure;
 use std::borrow::Borrow;
@@ -89,6 +89,12 @@ pub const MAX_FILES: usize = 8;
 /// `KeptEntry::atoms_max` of rows with no atom.
 pub const NO_ATOMS: i64 = i64::MIN;
 
+/// A put of fewer rows is held until its file is finished, then packed with the file's other small puts of its
+/// arity, order and levels as one packed relation, each entry a range of its rows (`KeptEntry::first`, `count`): a
+/// small put's own descriptors, plan and placing cost a few hundred nanoseconds a row (kept_lab_replay, m3: 275-350
+/// for puts of under 16 rows, 30-35 for 16-255, 7 past that).
+pub const BATCH_ROWS: usize = 256;
+
 structure! {
     /// One kept relation.
     pub struct KeptEntry {
@@ -107,9 +113,11 @@ structure! {
         pub ntypes: u32,
         /// `ROWS`, `GONE` or `SAME`.
         pub what: u32,
-        pub pad: u32,
+        /// `ROWS` packed with other small puts' (`KeptW`, `BATCH_ROWS`): its rows' first in `rows`, and their count;
+        /// 0 rows, all of `rows` (a file written before puts were packed together reads so too).
+        pub first: u32,
         pub rows: Rel<Packed>,
-        pub rows_pad: u32,
+        pub count: u32,
         /// Its rows' range of the file (`ROWS`): what a roll-up copies.
         pub rows_at: u64,
         pub rows_len: u64,
@@ -141,7 +149,8 @@ pub struct Kept<'b> {
     pub digest: u64,
     /// Each column's value type.
     pub types: &'b [u8],
-    pub rows: &'b Packed,
+    /// Its rows: a range of the packed relation they lie in (`BATCH_ROWS`), or all of it.
+    pub rows: PackedRows<'b>,
     /// The greatest atom its rows hold (`KeptEntry::atoms_max`), `None` when they hold none.
     pub atoms_max: Option<i64>,
     reads: &'b [ReadDigest],
@@ -158,9 +167,10 @@ impl<'b> Kept<'b> {
         self.reads.iter().map(move |r| (str_at(strings, r.rel_at, r.rel_len), r.digest))
     }
 
-    /// Its rows' bytes in their file.
+    /// Its rows' bytes in their file: its share of a packed relation it lies in with others' (`BATCH_ROWS`), by
+    /// rows.
     pub fn bytes(&self) -> usize {
-        self.range.1
+        if self.rows.is_whole() { self.range.1 } else { (self.range.1 as u128 * self.rows.len() as u128 / u128::from(self.rows.packed.n.max(1))) as usize }
     }
 
     /// Row `i` (in its put's order).
@@ -286,8 +296,8 @@ impl<B: Borrow<Block>> KeptFacts<B> {
     }
 
     /// Whether `rows` lie in this file's mapping.
-    pub fn holds(&self, rows: &Packed) -> bool {
-        let p = std::ptr::from_ref(rows) as usize;
+    pub fn holds(&self, rows: PackedRows<'_>) -> bool {
+        let p = std::ptr::from_ref(rows.packed) as usize;
         let base = self.block.borrow().base_ptr() as usize;
         p >= base && p < base + self.block.borrow().reserved()
     }
@@ -311,7 +321,8 @@ impl<B: Borrow<Block>> KeptFacts<B> {
             GONE => Found::Gone,
             SAME => Found::Same { digest: e.digest, types, reads, strings: self.strings() },
             _ => {
-                let rows = e.rows.get().expect("a kept entry has rows");
+                let packed = e.rows.get().expect("a kept entry has rows");
+                let rows = if e.count == 0 { packed.rows() } else { packed.rows_in(e.first, e.count) };
                 let range = (e.rows_at as usize, e.rows_len as usize);
                 let atoms_max = (e.atoms_max != NO_ATOMS).then_some(e.atoms_max);
                 Found::Kept(Kept { key: self.key_of(e), digest: e.digest, types, rows, atoms_max, reads, strings: self.strings(), file: self.block(), range })
@@ -548,6 +559,7 @@ impl<B: Borrow<Block>> KeptRead for KeptChain<'_, B> {
 }
 
 /// An entry as `KeptW` holds it until `finish` writes the directory.
+#[derive(Clone)]
 struct Pending {
     rel: String,
     ident: [u8; 32],
@@ -558,7 +570,37 @@ struct Pending {
     what: u32,
     /// Its rows' range in the file (`ROWS`).
     rows: (usize, usize),
+    /// Its rows of the packed relation there (`KeptEntry::first`, `count`): `(0, 0)`, all of them.
+    first: (u32, u32),
     atoms_max: i64,
+}
+
+/// A small put (`BATCH_ROWS`) as `KeptW` holds it until `finish` packs it with the others: what its entry records,
+/// its `m` rows of `a` columns in their order (`KeptW::vals` from `at`, column-major), the order recorded, and where
+/// its levels are held (`KeptW::lvals`, `m` of them).
+struct Small {
+    meta: Pending,
+    a: usize,
+    m: usize,
+    at: usize,
+    lead: Vec<u16>,
+    levels: Option<usize>,
+}
+
+/// The entry `meta` makes, its rows at `rows` of the file and `first` of the packed relation there.
+fn pending_of(meta: Meta, what: u32, rows: (usize, usize), first: (u32, u32), atoms_max: i64) -> Pending {
+    Pending {
+        rel: meta.key.rel.to_owned(),
+        ident: *meta.key.ident,
+        part: meta.key.part,
+        digest: meta.digest,
+        reads: meta.reads.iter().map(|&(r, d)| (r.to_owned(), d)).collect(),
+        types: meta.types.to_vec(),
+        what,
+        rows,
+        first,
+        atoms_max,
+    }
 }
 
 /// What an entry records beside its rows.
@@ -588,6 +630,13 @@ pub struct KeptW {
     block: Block,
     root: usize,
     pending: Vec<Pending>,
+    /// The small puts held (`BATCH_ROWS`), in the order put, their values and their levels.
+    small: Vec<Small>,
+    vals: Vec<i64>,
+    lvals: Vec<i64>,
+    /// Each packed relation a merge copied (`copy`), by its file and range there: where it lies in this one. Small
+    /// puts' entries share one.
+    copied: std::collections::HashMap<(usize, usize), usize>,
     #[cfg(not(any(unix, windows)))]
     path: std::path::PathBuf,
 }
@@ -670,6 +719,10 @@ impl KeptW {
             block,
             root,
             pending: Vec::new(),
+            small: Vec::new(),
+            vals: Vec::new(),
+            lvals: Vec::new(),
+            copied: std::collections::HashMap::new(),
             #[cfg(not(any(unix, windows)))]
             path: path.to_owned(),
         })
@@ -687,7 +740,7 @@ impl KeptW {
         let t0 = crate::packed::ticks();
         let (packed, stats) = rows.place_in(&self.block);
         let at = self.block.offset_of(std::ptr::from_ref(packed));
-        self.pend(meta, ROWS, (at, self.block.used() - at), atoms_max.unwrap_or(NO_ATOMS));
+        self.pend(meta, ROWS, (at, self.block.used() - at), (0, 0), atoms_max.unwrap_or(NO_ATOMS));
         let [r, d, p] = rows.ticks;
         Ok(Put { rows: stats.rows, bytes: stats.bytes, in_order: rows.in_order, ticks: [0, r, d, p, crate::packed::ticks() - t0] })
     }
@@ -705,9 +758,101 @@ impl KeptW {
         // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
         let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
-            let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given, laid, false);
-            self.put(meta, &prepared)
+            let ordered = crate::packed::order(s, cols, n, a, &spec, levels, given, laid);
+            self.put_ordered(s, meta, ordered, 0)
         })
+    }
+
+    /// `rows` in their order (`packed::Ordered`): a small put's held (`BATCH_ROWS`) to be packed with others as the
+    /// file finishes, any other's planned and packed now (`put`). `decode`: the ticks its rows took to decode.
+    fn put_ordered<'s>(&mut self, s: &'s crate::scratch::Scratch, meta: Meta, rows: crate::packed::Ordered<'s>, decode: u64) -> io::Result<Put> {
+        let (m, a) = (rows.len(), rows.arity());
+        if m == 0 || m >= BATCH_ROWS {
+            let mut put = self.put(meta, &rows.plan(s))?;
+            put.ticks[0] = decode;
+            return Ok(put);
+        }
+        let t0 = crate::packed::ticks();
+        // Its values appended to the ones held, a column at a time (`Ordered::col_into`, through a chunk's buffer
+        // cleared as far as its rows reach).
+        let at = self.vals.len();
+        let mut raw = rerail_delta_core::flat::encode::buf();
+        let buf = rerail_delta_core::flat::encode::buf_of(&mut raw, m);
+        let mut atoms_max: Option<i64> = None;
+        for c in 0..a {
+            rows.col_into(c, buf);
+            // The greatest atom, from its rows as they are (a node path's, `p`, its high 32 bits: decision 0722).
+            match meta.types.get(c) {
+                Some(b's') => atoms_max = atoms_max.max(buf.iter().copied().max()),
+                Some(b'p') => atoms_max = atoms_max.max(buf.iter().map(|&x| x >> 32).max()),
+                _ => {}
+            }
+            // copy: growth: a small put's rows held until its file packs them with the others' (`BATCH_ROWS`).
+            self.vals.extend_from_slice(buf);
+        }
+        // copy: growth: as its values.
+        let levels = rows.levels().map(|l| (self.lvals.len(), self.lvals.extend_from_slice(l)).0);
+        let [r, d] = rows.ticks();
+        let in_order = rows.in_order();
+        self.small.push(Small { meta: pending_of(meta, ROWS, (0, 0), (0, 0), atoms_max.unwrap_or(NO_ATOMS)), a, m, at, lead: rows.lead().to_vec(), levels });
+        Ok(Put { rows: m, bytes: 0, in_order, ticks: [decode, r, d, 0, crate::packed::ticks() - t0] })
+    }
+
+    /// The small puts held (`BATCH_ROWS`) packed: those of one arity, order and levels together as one packed
+    /// relation, in the order put, each entry its rows' range of it; one alone as its own. `finish` calls it; a lab
+    /// that times the puts calls it first. The bytes placed.
+    pub fn place_small(&mut self) -> io::Result<usize> {
+        let before = self.block.used();
+        let small = std::mem::take(&mut self.small);
+        let mut groups: std::collections::BTreeMap<(usize, &[u16], bool), Vec<&Small>> = std::collections::BTreeMap::new();
+        for p in &small {
+            groups.entry((p.a, &p.lead[..], p.levels.is_some())).or_default().push(p);
+        }
+        let (vals, lvals) = (std::mem::take(&mut self.vals), std::mem::take(&mut self.lvals));
+        for ((a, lead, levelled), group) in groups {
+            let n: usize = group.iter().map(|p| p.m).sum();
+            let placed = crate::scratch::with(|s| -> io::Result<(usize, usize)> {
+                // copy: memory hierarchy: the group's rows into one packed relation's columns, each put's after the one's
+                // before.
+                let raw: &mut [i64] = s.take(n * a);
+                let mut at = 0;
+                for p in &group {
+                    for c in 0..a {
+                        raw[c * n + at..c * n + at + p.m].copy_from_slice(&vals[p.at + c * p.m..p.at + (c + 1) * p.m]);
+                    }
+                    at += p.m;
+                }
+                let levels = levelled.then(|| {
+                    let l: &mut [i64] = s.take(n);
+                    let mut at = 0;
+                    for p in &group {
+                        let from = p.levels.expect("a group's puts all have levels");
+                        // copy: as the rows.
+                        l[at..at + p.m].copy_from_slice(&lvals[from..from + p.m]);
+                        at += p.m;
+                    }
+                    &*l
+                });
+                let prepared = crate::packed::prepare_placed(s, raw, n, a, levels, lead.to_vec());
+                if self.block.reserved() - self.block.used() < prepared.bytes() {
+                    return Err(room());
+                }
+                let (packed, _) = prepared.place_in(&self.block);
+                let at = self.block.offset_of(std::ptr::from_ref(packed));
+                Ok((at, self.block.used() - at))
+            })?;
+            let whole = group.len() == 1;
+            let mut first = 0u32;
+            for p in group {
+                let m = p.m as u32;
+                let mut e = p.meta.clone();
+                e.rows = placed;
+                e.first = if whole { (0, 0) } else { (first, m) };
+                first += m;
+                self.pending.push(e);
+            }
+        }
+        Ok(self.block.used() - before)
     }
 
     /// `rows`, read where they lie (decision 0353 step 8), packed as `put_cols` packs columns: nothing is read into
@@ -732,17 +877,21 @@ impl KeptW {
             // A source that decodes a row whole (`RowsIn::decodes_whole`) decoded once, into the scratch.
             let decoded = rows.decodes_whole().then(|| s.try_take::<i64>(0, n * a).ok()).flatten();
             let t0 = crate::packed::ticks();
-            let (prepared, decode) = match decoded {
+            let (ordered, decode) = match decoded {
                 Some(cols) => {
-                    rows.columns_into(cols);
+                    // Rows that stay as they lie have their columns' statistics gathered as they are decoded.
+                    let known = if crate::packed::stays_as_laid(given, laid) {
+                        crate::packed::decode_stated(rows, cols)
+                    } else {
+                        rows.columns_into(cols);
+                        None
+                    };
                     let decode = crate::packed::ticks() - t0;
-                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given, laid, false), decode)
+                    (crate::packed::order_stated(s, cols, n, a, &spec, levels, given, laid, known), decode)
                 }
-                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given, laid, false), 0),
+                None => (crate::packed::order_rows(s, rows, &spec, levels, given, laid), 0),
             };
-            let mut put = self.put(meta, &prepared)?;
-            put.ticks[0] = decode;
-            Ok(put)
+            self.put_ordered(s, meta, ordered, decode)
         })
     }
 
@@ -751,43 +900,41 @@ impl KeptW {
     /// calls it: the chain past `MAX_FILES`, or most of it replaced; the merged files are swept once it commits.
     pub fn copy(&mut self, kept: &Kept, meta: Option<Meta>) -> io::Result<()> {
         let (from, len) = kept.range;
+        let reads: Vec<(&str, u64)> = kept.reads().collect();
+        let meta = meta.unwrap_or(Meta { key: kept.key, digest: kept.digest, reads: &reads, types: kept.types });
+        let first = if kept.rows.is_whole() { (0, 0) } else { (kept.rows.first, kept.rows.n) };
+        // A packed relation small puts share (`BATCH_ROWS`) copied once, each of their entries a range of the copy.
+        let key = (kept.file.base_ptr() as usize, from);
+        if let Some(&at) = self.copied.get(&key) {
+            self.pend(meta, ROWS, (at, len), first, kept.atoms_max.unwrap_or(NO_ATOMS));
+            return Ok(());
+        }
         let at = self.block.try_alloc(len, 8).ok_or_else(room)?;
+        self.copied.insert(key, at);
         // The chain outgrew the blocks a launch binds (`MAX_FILES`), or its bytes are mostly replaced: its newest
         // files' rows move once into one file, and the files they leave are swept (0353 rule 5).
         // SAFETY: `len` bytes just allocated in this open block; the source is the frozen file's range of the rows,
         // whose references are relative and all within it (`Prepared::place_in`), both 8-aligned.
         unsafe { std::ptr::copy_nonoverlapping(kept.file.base_ptr().add(from), self.block.base_ptr().add(at), len) };
-        let reads: Vec<(&str, u64)> = kept.reads().collect();
-        let meta = meta.unwrap_or(Meta { key: kept.key, digest: kept.digest, reads: &reads, types: kept.types });
-        self.pend(meta, ROWS, (at, len), kept.atoms_max.unwrap_or(NO_ATOMS));
+        self.pend(meta, ROWS, (at, len), first, kept.atoms_max.unwrap_or(NO_ATOMS));
         Ok(())
     }
 
     /// A reads-only entry: the relation's rows are the chain's as they are, its reads and digest these.
     pub fn same(&mut self, meta: Meta) {
-        self.pend(meta, SAME, (0, 0), NO_ATOMS);
+        self.pend(meta, SAME, (0, 0), (0, 0), NO_ATOMS);
     }
 
     /// The relation is no longer kept.
     pub fn gone(&mut self, key: FactKey) {
-        self.pend(Meta { key, digest: 0, reads: &[], types: &[] }, GONE, (0, 0), NO_ATOMS);
+        self.pend(Meta { key, digest: 0, reads: &[], types: &[] }, GONE, (0, 0), (0, 0), NO_ATOMS);
     }
 
-    fn pend(&mut self, meta: Meta, what: u32, rows: (usize, usize), atoms_max: i64) {
-        self.pending.push(Pending {
-            rel: meta.key.rel.to_owned(),
-            ident: *meta.key.ident,
-            part: meta.key.part,
-            digest: meta.digest,
-            reads: meta.reads.iter().map(|&(r, d)| (r.to_owned(), d)).collect(),
-            types: meta.types.to_vec(),
-            what,
-            rows,
-            atoms_max,
-        });
+    fn pend(&mut self, meta: Meta, what: u32, rows: (usize, usize), first: (u32, u32), atoms_max: i64) {
+        self.pending.push(pending_of(meta, what, rows, first, atoms_max));
     }
 
-    /// The bytes written so far.
+    /// The bytes written so far (the small puts held not yet: `BATCH_ROWS`).
     pub fn used(&self) -> usize {
         self.block.used()
     }
@@ -795,6 +942,7 @@ impl KeptW {
     /// The directory written, sorted by key, then the file frozen (truncated to what it holds) and written back as
     /// `flush` says (decision 0481). A key put twice is refused.
     pub fn finish(mut self, flush: Flush) -> io::Result<()> {
+        self.place_small()?;
         self.pending.sort_by(|a, b| (a.rel.as_str(), &a.ident, a.part).cmp(&(b.rel.as_str(), &b.ident, b.part)));
         if let Some(w) = self.pending.windows(2).find(|w| (w[0].rel.as_str(), &w[0].ident, w[0].part) == (w[1].rel.as_str(), &w[1].ident, w[1].part)) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("kept relation {} part {} put twice", w[0].rel, w[0].part)));
@@ -851,6 +999,8 @@ impl KeptW {
                 (*e).ntypes = p.types.len() as u32;
                 (*e).what = p.what;
                 (*e).atoms_max = p.atoms_max;
+                (*e).first = p.first.0;
+                (*e).count = p.first.1;
                 if p.what == ROWS {
                     self.block.rel(&raw const (*e).rows, self.block.ptr::<Packed>(p.rows.0));
                     (*e).rows_at = p.rows.0 as u64;
@@ -965,6 +1115,85 @@ mod tests {
         }
         assert!(chain.get(&FactKey { rel: "calls", ident: &B, part: 0 }).is_none());
         assert!(KeptFacts::open(&d.join("c1.blk"), 12).is_err(), "a file not the row's is refused");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Rows a source decodes whole, a block at a time (`RowsIn::columns_into_telling`).
+    struct Told {
+        cols: Vec<Vec<i64>>,
+        block: usize,
+    }
+
+    impl crate::packed::RowsIn for Told {
+        fn n(&self) -> usize {
+            self.cols[0].len()
+        }
+        fn arity(&self) -> usize {
+            self.cols.len()
+        }
+        fn get(&self, r: usize, c: usize) -> i64 {
+            self.cols[c][r]
+        }
+        fn decodes_whole(&self) -> bool {
+            true
+        }
+        fn columns_into_telling(&self, out: &mut [i64], done: &mut dyn FnMut(&[i64], usize)) {
+            let n = self.n();
+            let mut i = 0;
+            while i < n {
+                let e = (i + self.block).min(n);
+                for (c, col) in self.cols.iter().enumerate() {
+                    out[c * n + i..c * n + e].copy_from_slice(&col[i..e]);
+                }
+                done(out, e);
+                i = e;
+            }
+        }
+    }
+
+    /// Rows that stay as they lie (one recorded run on their sort column) have their columns' statistics gathered as
+    /// they are decoded (`packed::decode_stated`), told a block at a time (blocks no chunk's multiple): the statistics
+    /// a pass over the laid out columns gathers, chunk by chunk. The plan takes them where the rows stay as they lie,
+    /// not where they move; and the put's entry reads its rows either way.
+    #[test]
+    fn rows_that_stay_as_they_lie_are_planned_by_the_statistics_their_decode_gathered() {
+        use crate::col::{CHUNK, Stats};
+        let n = 5_000usize;
+        let cols = vec![(0..n as i64).map(|i| i / 3).collect::<Vec<_>>(), (0..n as i64).map(|i| (i * 7919) % 5_003).collect(), (0..n as i64).map(|i| i * 1_000_003 + i % 7).collect()];
+        let rows = Told { cols: cols.clone(), block: 1_000 };
+        let mut out = vec![0i64; 3 * n];
+        let known = crate::packed::decode_stated(&rows, &mut out).expect("past a few rows, statistics");
+        assert_eq!(out, cols.concat(), "the rows decoded");
+        for (c, col) in cols.iter().enumerate() {
+            let (first, last) = (col[0], col[n - 1]);
+            let mut want = Stats::piece(first, last, n, None).wanting(crate::packed::sampled_want_of(col));
+            for (k, ch) in col.chunks(CHUNK).enumerate() {
+                want.push_chunk(k * CHUNK, ch);
+            }
+            assert_eq!(format!("{:?}", known[c]), format!("{want:?}"), "column {c}'s statistics");
+        }
+        let laid = crate::order::Laid::one(n as u32, crate::order::Order::on(0, &[]));
+        assert!(crate::packed::stays_as_laid(crate::packed::Order::Set, Some(&laid)));
+        let spec = crate::relation::Spec { widths: Vec::new(), sort: Some(0), indexes: Vec::new(), min_log: 0 };
+        crate::scratch::with(|s| {
+            let o = crate::packed::order_stated(s, &out, n, 3, &spec, None, crate::packed::Order::Set, Some(&laid), Some(known.clone()));
+            assert!(o.in_order() && o.whole_given(), "rows as they lie: planned by the decode's statistics");
+        });
+        // Rows that move (column 0 reversed, sorted on it): their decode's statistics are not theirs.
+        let moved: Vec<i64> = cols.iter().flat_map(|c| c.iter().rev().copied()).collect();
+        crate::scratch::with(|s| {
+            let o = crate::packed::order_stated(s, &moved, n, 3, &spec, None, crate::packed::Order::Set, None, Some(known.clone()));
+            assert!(!o.in_order());
+        });
+        // Put whole: its entry reads its rows.
+        let d = dir("stated");
+        let mut w = KeptW::create(&d.join("c1.blk"), 11, 64 << 20).unwrap();
+        w.put_rows(Meta { types: b"iii", ..meta(FactKey { rel: "told", ident: &A, part: 0 }, 5) }, &rows, None, crate::packed::Order::Set, Some(&laid)).unwrap();
+        w.finish(Flush::Synced).unwrap();
+        let files = [KeptFacts::open(&d.join("c1.blk"), 11).unwrap()];
+        let chain = KeptChain { files: &files };
+        let got = chain.get(&FactKey { rel: "told", ident: &A, part: 0 }).unwrap();
+        assert_eq!(rows_of(&got), (0..n).map(|r| cols.iter().map(|c| c[r]).collect()).collect::<Vec<Vec<i64>>>());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1103,6 +1332,55 @@ mod tests {
         };
         assert_eq!(flat(&r), flat(&v));
         assert_eq!(r.superseded_bytes(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Small puts (`BATCH_ROWS`) of one arity and order are packed together as the file finishes, each entry a range
+    /// of one packed relation: each reads its own rows alone, in its order, a probe of its leading column within
+    /// them; a put of more rows is packed alone. A roll-up copies the shared packed relation once.
+    #[test]
+    fn small_puts_are_packed_together() {
+        let d = dir("together");
+        let key = |rel, part| FactKey { rel, ident: &A, part };
+        let mut w = KeptW::create(&d.join("c1.blk"), 4, 16 << 20).unwrap();
+        // Out of order and with a duplicate: each put sorted and made distinct alone.
+        let parts: Vec<Vec<(i64, i64)>> = (1..=40).map(|p| (0..p % 7 + 1).rev().map(|i| (i * 3, p)).chain([(0, p)]).collect()).collect();
+        for (p, rows) in parts.iter().enumerate() {
+            let put = put(&mut w, meta(key("live", p as i64 + 1), p as u64), rows, None);
+            assert_eq!((put.rows, put.bytes), (rows.len() - 1, 0), "held until the file finishes");
+        }
+        let big: Vec<(i64, i64)> = (0..BATCH_ROWS as i64).map(|i| (i, 1)).collect();
+        put(&mut w, meta(key("big", 0), 9), &big, None);
+        w.finish(Flush::Synced).unwrap();
+        let files = [KeptFacts::open(&d.join("c1.blk"), 4).unwrap()];
+        let v = KeptChain { files: &files };
+        let shared = std::ptr::from_ref(v.get(&key("live", 1)).unwrap().rows.packed);
+        for (p, rows) in parts.iter().enumerate() {
+            let k = v.get(&key("live", p as i64 + 1)).unwrap();
+            assert!(std::ptr::eq(k.rows.packed, shared) && !k.rows.is_whole(), "part {}: a range of the one packed relation", p + 1);
+            let mut want: Vec<Vec<i64>> = rows.iter().map(|r| vec![r.0, r.1]).collect();
+            want.sort();
+            want.dedup();
+            assert_eq!(rows_of(&k), want, "part {}", p + 1);
+            let threes: Vec<i64> = want.iter().filter(|r| r[0] == 3).map(|r| r[1]).collect();
+            assert_eq!(k.rows.probe(&[0], &[3]).map(|i| k.rows.get(i, 1)).collect::<Vec<_>>(), threes, "part {}'s 3 alone", p + 1);
+            assert_eq!(k.rows.probe(&[0], &[1]).count(), 0);
+        }
+        let b = v.get(&key("big", 0)).unwrap();
+        assert!(b.rows.is_whole() && !std::ptr::eq(b.rows.packed, shared), "a put of BATCH_ROWS rows packed alone");
+        let shares: usize = v.of("live").map(|k| k.bytes()).sum();
+        let whole = v.get(&key("live", 1)).unwrap().range.1;
+        assert!(shares <= whole && shares + 40 >= whole, "the entries' shares of the packed relation's {whole} bytes: {shares}");
+        let mut w = KeptW::create(&d.join("c2.blk"), 5, 16 << 20).unwrap();
+        for k in v.all() {
+            w.copy(&k, None).unwrap();
+        }
+        w.finish(Flush::Synced).unwrap();
+        let rolled = [KeptFacts::open(&d.join("c2.blk"), 5).unwrap()];
+        let r = KeptChain { files: &rolled };
+        assert!(r.of("live").all(|k| std::ptr::eq(k.rows.packed, r.get(&key("live", 1)).unwrap().rows.packed)), "copied once, shared as it was");
+        assert_eq!(r.all().map(|k| rows_of(&k)).collect::<Vec<_>>(), v.all().map(|k| rows_of(&k)).collect::<Vec<_>>());
+        assert!(rolled[0].bytes() < files[0].bytes() + 4096, "{} bytes rolled up from {}", rolled[0].bytes(), files[0].bytes());
         let _ = std::fs::remove_dir_all(&d);
     }
 

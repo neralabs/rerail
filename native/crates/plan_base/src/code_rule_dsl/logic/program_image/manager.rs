@@ -301,17 +301,27 @@ fn same_numbering(input: &Arc<Version>, output: &Arc<Version>) -> bool {
 /// The fields' part of the delta of an output not read off its input, by each part's hash: declarations by relation,
 /// facts, `.about` rows, inputs and outputs. Their count is the program's relations, never its rules.
 fn fields_delta(input: &Version, output: &Version, d: &mut Delta) {
-    use std::collections::HashMap;
-    let decls = |v: &Version| -> HashMap<String, u64> { v.decls().into_iter().map(|x| (v.text(x.name()).to_owned(), x.hash())).collect() };
-    let (a, b) = (decls(input), decls(output));
-    for (name, h) in &b {
-        if a.get(name) != Some(h) {
+    // Each declaration found by its name in the other version's string table: no name copied or hashed again.
+    let decl_in = |v: &Version, name: &str| v.find(name).and_then(|a| v.decl(a)).map(|x| x.hash());
+    let (a, b) = (input.decls(), output.decls());
+    let mut kept = 0;
+    for x in &b {
+        let name = output.text(x.name());
+        let was = decl_in(input, name);
+        kept += usize::from(was.is_some());
+        if was != Some(x.hash()) {
             d.decls.insert(output.rel(name).expect("a declared relation has an id"));
         }
     }
-    for name in a.keys().filter(|n| !b.contains_key(*n)) {
-        if let Some(r) = output.rel(name) {
-            d.decls.insert(r);
+    // An input declaration the output lacks: only where fewer of the input's than it has were found.
+    if kept != a.len() {
+        for x in &a {
+            let name = input.text(x.name());
+            if decl_in(output, name).is_none()
+                && let Some(r) = output.rel(name)
+            {
+                d.decls.insert(r);
+            }
         }
     }
     if !d.decls.is_empty() {
@@ -322,7 +332,9 @@ fn fields_delta(input: &Version, output: &Version, d: &mut Delta) {
         x.sort_unstable();
         x
     };
-    if facts(input.all_facts(), input) != facts(output.all_facts(), output) {
+    // The fact relations, by name in the input's table: as many, and each of the output's of the same hash there.
+    let (fa, fb) = (input.all_facts(), output.all_facts());
+    if fa.len() != fb.len() || fb.iter().any(|f| input.find(output.text(f.name())).and_then(|a| input.facts(a)).map(|g| g.hash()) != Some(f.hash())) {
         d.touched = d.touched | Reads::FACTS;
     }
     if facts(input.about_facts(), input) != facts(output.about_facts(), output) {
@@ -600,6 +612,12 @@ impl<'a> Cx<'a> {
     /// The version the pass reads.
     pub fn v(&self) -> &'a Arc<Version> {
         self.v
+    }
+    /// Analysis `A` of the version where it is cached already, computing nothing: for an analysis that can use another's
+    /// result when a reader made it, and makes its own part of it cheaper together otherwise (the whole split's
+    /// fixpoints, `FileLocal`).
+    pub fn held<A: Analysis>(&self) -> Option<Arc<A>> {
+        self.store.of.lock().get(&TypeId::of::<A>()).map(|e| e.value.clone().downcast::<A>().expect("an entry of its type"))
     }
     /// Analysis `A` of the version: the one cached, else computed now and cached.
     pub fn get<A: Analysis>(&self) -> Result<Arc<A>> {

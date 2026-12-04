@@ -805,6 +805,36 @@ mod tests {
     use rerail_blocks::rows::RowsW;
     use std::sync::Mutex;
 
+    /// `<ukl/rel_far.h>`'s offsets of a far link's fields are the descriptor's (`super::REL_BASE_ROWS`, ...), and the
+    /// base's block it names is a descriptor (`base_block`, set by `try_link`).
+    #[test]
+    fn rel_far_offsets_are_the_relations() {
+        let h = include_str!("../../ukl/lib/ukl/rel_far.h");
+        let at = |name: &str| -> i64 {
+            let line = h.lines().find(|l| l.starts_with(&format!("#define {name} "))).unwrap_or_else(|| panic!("{name} in rel_far.h"));
+            line.rsplit(' ').next().unwrap().trim_end_matches('u').parse().unwrap()
+        };
+        assert_eq!(at("UKL_REL_BASE_ROWS_AT"), i64::from(super::REL_BASE_ROWS));
+        assert_eq!(at("UKL_REL_BASE_OFF_AT"), i64::from(super::REL_BASE_OFF));
+        assert_eq!(at("UKL_REL_BASE_BLOCK_AT") as usize, std::mem::offset_of!(Relation, base_block));
+        assert_eq!(at("UKL_REL_BASE_LEASE_AT") as usize, std::mem::offset_of!(Relation, base_block_at));
+        // A link's far base, named by its block's descriptor and its offset there.
+        let spec = Spec { widths: vec![8; 2], sort: None, indexes: Vec::new(), min_log: 4 };
+        let lock = Mutex::new(());
+        let (fb, nb) = (Block::anon(kind::FACTS, 1 << 20), Block::anon(kind::FACTS, 1 << 20));
+        let base = Relation::create(&fb, &spec, None);
+        RelW { block: &fb, rel: base, lock: &lock }.extend(&[1, 2, 3, 4]);
+        let own = Relation::create(&nb, &spec, None);
+        RelW { block: &nb, rel: own, lock: &lock }.extend(&[5, 6]);
+        let link = Relation::try_link(&nb, &spec, Some((&fb, base)), 2, own, 1).expect("a link");
+        let (desc, lease) = rerail_blocks::descriptor::split(rerail_blocks::descriptor::of_address(fb.ptr::<u8>(0) as usize).expect("a descriptor"));
+        assert_eq!(link.far(), Some((desc, fb.offset_of(std::ptr::from_ref(base)))), "its far base by block and offset");
+        // Its reference from the descriptor's first byte, as a kernel resolves it: the base's own address's.
+        let r = rerail_blocks::descriptor::of_address(std::ptr::from_ref(base) as usize).expect("a descriptor");
+        assert_eq!(rerail_blocks::descriptor::refer(desc, u64::from(link.base_block_at) + fb.offset_of(std::ptr::from_ref(base)) as u64), Some(r), "the base's reference");
+        assert_eq!(link.base_block_at, lease, "its block's offset in its descriptor's memory");
+    }
+
     /// The JIT's relation reads (each called through an exported function, its hot reads inlined into it: the pass
     /// checked as `jit::Reads` builds) read a relation as the blocks crate's host reads do: every row's value in a
     /// 4-byte, a signed 4-byte (`rows::I32`) and an 8-byte column over many chunks, through its rows and through a

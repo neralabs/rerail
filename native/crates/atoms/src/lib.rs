@@ -48,6 +48,11 @@ pub use map::{ProcessIds, StoreIds, map_columns, mapped};
 
 pub use rerail_store_base::content_store::Sym;
 
+/// The ids an arena gives out: every atom is below 2^31, so a value of 32 bits from it on is no atom (a join walk's
+/// morsel defers its new texts there, `setfix`'s `DEFERRED`), and a column of atoms is held 4 bytes a row whatever
+/// else it holds of them.
+pub const ATOMS_MAX: Sym = 1 << 31;
+
 /// The values `Atoms::intern_all` looks up under one read lock (decision 0315): a writer waits at most this many
 /// lookups for it.
 const READ_RUN: usize = 256;
@@ -170,6 +175,14 @@ impl Interner {
             return Some(hash_str(""));
         }
         self.stored.hash(s)
+    }
+
+    /// `hash_of`, a stored atom's view kept in `near` from the id before (`stored::Stored::hash_near`).
+    fn hash_of_near(&self, s: Sym, near: &std::cell::Cell<stored::Near>) -> Option<u64> {
+        if s >= self.base || s == 0 {
+            return self.hash_of(s);
+        }
+        self.stored.hash_near(s, near)
     }
 
     pub fn get(&self, s: &str) -> Option<Sym> {
@@ -969,7 +982,9 @@ impl Atoms {
     /// texts is the same whatever order the run interned them in (`RERAIL_SKETCH_TEXT_HASH`, decision 0742).
     pub fn with_hashes<R>(&self, f: impl FnOnce(&dyn Fn(Sym) -> Option<u64>) -> R) -> R {
         let state = self.state.read();
-        f(&|s| state.atoms.hash_of(s))
+        // The view of the id before kept: a reader's ids come in runs within a block.
+        let near = std::cell::Cell::new(stored::Near::default());
+        f(&|s| state.atoms.hash_of_near(s, &near))
     }
 
     /// The atom `intern` would give `value` without making one: in memory, or found where interning finds a stored
@@ -1156,6 +1171,7 @@ impl Atoms {
         for &i in &missing {
             given.push(state.atoms.intern_h(values[i], hashes[i]));
         }
+        assert!(state.atoms.len() <= ATOMS_MAX as usize, "an arena of more than {ATOMS_MAX} atoms");
         if state.since.is_none() && state.atoms.pending().0 > 0 {
             state.since = Some(Instant::now());
         }

@@ -241,6 +241,22 @@ unplanned path, `Arrives::none`, and `members`.
   relation in order on its key is seldom in order on its nodes past it: its runs were short, and pass 1's candidate
   of the order past the key moved relations off their readers' for none. Kept outside the tree
   (`tmp/ab-spike/keyed-cut-b.patch`).
+- **Measured, not taken: a writer's genuine reorders written in an order led by the key's hash** (step 4 of "The
+  settle's planned sorts", the user's direction of 2026-12-02 for a writer: "why would we resort rather than make it
+  output a hash on the correct column?"). The writers whose head leads with a value a probe binds, or a recursion's
+  new end (C3: `flowd`, `reach_edges`, `annotation_names`, `py_want`, `resolved_names`, `module_names`, `flow0`;
+  about 1.3 M rows sorted whole on `idc_tree_new` over `all`). Join order gives them a lead, not the whole order,
+  and since pass 1 prices ties as a sort a lead saves nothing; the producer already writes its readers' orders. A
+  relation's first order is its dedup order on every column (`held_sorted`), so a writer's rows are put in a full
+  order whatever its readers probe by, and a hash-led one changes the key, not the work. Measured (m3, two runs a
+  side, findings identical, no row out of its plan's order): a lab sort of 200 K rows, 570-600 instructions a row by
+  value, 93-192 placed by a hash's top bits; in the settle, the same runs each placed by a hash as a discarded copy
+  beside today's sort, 435 instructions a row against 645 (2.12 against 3.15 G for 4.88 M rows), most of a row's cost
+  being its values read through the slots, which any order pays. A least-significant-digit radix value sort lost
+  (the whole sorts 3.15 to 3.77 G: the settle's runs are short). The ceiling for C3 is about 0.27 G (0.07% of the
+  run), for every whole-sorted relation about 1.0 G, at the price of a hash-led first order in the dedup test, the
+  settle's merge, tiering, `first_order`'s readers and the outputs, which refuse one today, and of readers' scans in
+  value order. Kept outside the tree (`tmp/ab-spike/step4-hash-spike.patch`).
 - **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
   rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
   any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first

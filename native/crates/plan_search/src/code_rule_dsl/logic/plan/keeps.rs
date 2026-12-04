@@ -44,6 +44,7 @@
 //!
 //! The profile names each choice and why (`inline or store (decision 0099)`).
 
+use super::super::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::Model;
 use super::body::{Body, Placed};
@@ -1706,7 +1707,7 @@ pub fn estimate(f: Fields<'_>, model: &mut Model, (base, ids_of): (&Placed, &BTr
         // In the run, on whichever thread prices a relation: its plans read the run's and the object's statistics.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let sums: Vec<(f64, f64)> = super::super::profile::on_cores(|| {
-            each.par_iter().zip(&measured_only).map(|(&i, &measured_only)| {
+            each.par_iter().carried().zip(&measured_only).map(|(&i, &measured_only)| {
                 let _in = carry.enter();
                 let (mut rows, mut work) = (0.0, 0.0);
                 for &k in order[i].1.iter().filter(|_| !measured_only) {

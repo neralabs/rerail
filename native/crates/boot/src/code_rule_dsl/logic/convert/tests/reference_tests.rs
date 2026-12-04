@@ -420,6 +420,60 @@ fn the_references_setting_reaches_the_rules_graph_as_ws() {
     assert_eq!(rules_open, rust_open);
 }
 
+
+/// The two graphs under a `.references` setting (W's `siblingLinks` and `constructorFields`): a decorated method's
+/// sibling, and a call through a field its constructor sets from a typed parameter. On `all` (2026-12-03) the rules'
+/// graph made no `sibling` edge and 977 `field` edges against W's 1,041 and 2,336: 69 functions more were dead.
+#[test]
+fn the_rules_and_ws_rust_make_one_graph_under_a_references_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/a.py",
+            "def legacy_sync(f):\n    return f\n\n\nclass Dep:\n    def go(self):\n        return 1\n\n\nclass Svc:\n    def __init__(self, dep: Dep):\n        self._dep = dep\n\n    @legacy_sync\n    def load(self):\n        return 1\n\n    def load_lazy(self):\n        return self._dep.go()\n",
+        ),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let head = ".language python\n.scope include \"**/*.py\"\n.references {\"siblingLinks\": [{\"decorator\": \"legacy_sync$\", \"name\": {\"replace\": \"$\", \"by\": \"_lazy\"}}], \"constructorFields\": {\"fieldToParameter\": {\"replace\": \"^_+\", \"by\": \"\"}}}";
+    let outs = tempfile::tempdir().unwrap();
+    let (rust_edges, rust_open) = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("rust"));
+    let (rules_edges, rules_open) = bare_graph(head, "python/references.rerail", dir.path(), &outs.path().join("rules"));
+    for via in ["sibling", "field"] {
+        assert!(rust_edges.iter().any(|(_, _, v)| v == via), "W's graph has no {via} edge: {rust_edges:?}");
+    }
+    assert_eq!(rules_edges, rust_edges);
+    assert_eq!(rules_open, rust_open);
+}
+
+/// W's Rust graph (`python/references_w.rerail`) made twice in one process, on one directory: the second run's is the
+/// first's. On 2026-12-03 the corpus measurement's third run (W's again, after a warm run and the rules') made no
+/// edges and no open definitions.
+#[test]
+fn ws_rust_graph_made_again_in_one_process_is_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/a.py", "def helper():\n    return 1\n\n\nclass Base:\n    def run(self):\n        return helper()\n"),
+        ("pkg/b.py", "from pkg.a import Base, helper\n\n\ndef main():\n    return helper() + Base().run()\n"),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let head = ".language python\n.scope include \"**/*.py\"";
+    let outs = tempfile::tempdir().unwrap();
+    let first = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("first"));
+    let second = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("second"));
+    assert!(first.0.len() >= 3, "too few edges: {:?}", first.0);
+    assert_eq!(first, second);
+}
+
 /// The reference graph made by the rules (`python/references.rerail`) against the same graph from W's Rust
 /// (`python/references_w.rerail`: `calls::summarize` per file, `Graph::link_references` once), on the corpus at
 /// `RERAIL_REFERENCE_CORPUS` under `internal_dead_code`'s policy scope: the two graphs are equal by symbol, and each run's CPU is

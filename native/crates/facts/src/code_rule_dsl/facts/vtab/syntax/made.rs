@@ -5,6 +5,7 @@
 //! in a group with the other documents the read needs (`Rows`), numbered after the rows of the groups made before it.
 //! A batch read whole from its first read makes one group, in key order: one relation per relation, as an eager batch.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::*;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::code_rule_dsl::facts::vtab::DeviceView;
@@ -418,7 +419,7 @@ impl Docs {
             return;
         }
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            todo.par_iter().for_each(|&i| {
+            todo.par_iter().carried().for_each(|&i| {
                 self.made(i as usize);
             })
         });

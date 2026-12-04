@@ -15,6 +15,7 @@
 //!                          : ranges[2k].get(j) << split | ranges[2k + 1].get(j)    // k = i >> 12, j = i & 4095
 //! ```
 
+use rerail_context::CarriedExt;
 use crate::block::Block;
 use crate::col::{Choice, IntCol, IntColW, choose, write};
 use rayon::prelude::*;
@@ -46,7 +47,7 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
     // Each column's choices, range by range (parts in turn), in parallel by column.
     let choices: Vec<Vec<Choice>> = rerail_context::on_cores(|| {
         (0..arity)
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(|c| {
                 let mut buf = Vec::with_capacity(RANGE);
                 (0..nranges)
@@ -92,7 +93,7 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
         block.span(&raw const (*root).cols, rc, arity);
     }
     rerail_context::on_cores(|| {
-        jobs.into_par_iter().for_each_init(
+        jobs.into_par_iter().carried().for_each_init(
             || Vec::with_capacity(RANGE),
             |buf, Job { col, range, choice, data, runs }| {
                 let p = parts(col);

@@ -9,6 +9,7 @@
 //! `tape_id` (`content_store::prefilter`), where the rows die with the tape. The catalogs are the
 //! grammar's own, the tape keeps its overflows, and decoding moves into transducers (§7).
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::{language, tape::TapeDoc};
 use crate::content_store::{ContentStore, StoreError, StoreResult, TapeId, TapePrefilter};
 use ast_grep_core::Doc;
@@ -110,7 +111,7 @@ pub fn select(
         .collect::<Vec<_>>();
     // In order per plan (the statement's arms stream unsorted, `lower::batch`).
     use rayon::prelude::*;
-    crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_iter_mut().for_each(|rows| rows.sort_unstable()));
+    crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_iter_mut().carried().for_each(|rows| rows.sort_unstable()));
     Ok(rows)
 }
 

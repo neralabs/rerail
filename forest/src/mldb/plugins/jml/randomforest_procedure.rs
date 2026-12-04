@@ -32,6 +32,7 @@
 //! The RNG is MT19937 as upstream; the shuffles are Fisher-Yates over `rng() % n` and the uniform draws `rng() /
 //! 2^32`, as `std::shuffle` and `uniform_real_distribution` are not the same across C++ libraries.
 
+use rerail_context::CarriedExt;
 use crate::dataset_feature_space::DatasetFeatureSpace;
 use crate::memory_region::MemorySerializer;
 use crate::randomforest::{PartitionData, TrainingScheme};
@@ -244,7 +245,7 @@ pub fn bag_counts(num_rows: usize, bag: usize, config: &RandomForestProcedureCon
     let per = num_rows / num_partitions;
     let stretches: Vec<(usize, usize)> = (0..num_partitions).map(|i| (per * i, if i == num_partitions - 1 { num_rows } else { per * (i + 1) })).collect();
     let parts: Vec<Vec<u32>> = rerail_context::on_cores(|| {
-        stretches.par_iter().enumerate().map(|(i, &(first, last))| {
+        stretches.par_iter().carried().enumerate().map(|(i, &(first, last))| {
             let n = last - first;
             if !config.sample_feature_vectors {
                 return vec![1; n];
@@ -522,7 +523,7 @@ fn train_weighted(all_data: &PartitionData, config: &RandomForestProcedureConfig
         .start_handler(move |_| set_qos(qos))
         .build()
         .map_err(|e| e.to_string())?;
-    let trained: Vec<Result<BagTrees, String>> = pool.install(|| chunks.par_iter().map(|chunk| {
+    let trained: Vec<Result<BagTrees, String>> = pool.install(|| chunks.par_iter().carried().map(|chunk| {
         let mine: Vec<Vec<i32>> = chunk.iter().flat_map(|&b| samplings[b].iter().cloned()).collect();
         let mut partition = FeatureSamplingTrainerPartition::allocate(&trainer, &mine, "forest")?;
         let mut in_flight = std::collections::VecDeque::new();
@@ -603,7 +604,7 @@ pub fn train_forest_compacted(all_data: &PartitionData, config: &RandomForestPro
     use rayon::prelude::*;
     let bags: Vec<Result<Vec<Tree>, String>> = pool.install(|| {
         rerail_context::on_cores(|| {
-            (0..config.feature_vector_samplings).into_par_iter().map(|b| {
+            (0..config.feature_vector_samplings).into_par_iter().carried().map(|b| {
                 let debug_name = format!("bag {b}");
                 let (mut data, samplings) = bag(all_data, b, config).map_err(|e| format!("error training {debug_name}: {e}"))?;
                 data.set_categorical_subsets(config.categorical_subsets);

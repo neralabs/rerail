@@ -1,6 +1,7 @@
 //! A program's `ast` matchers (decision 0106) lowered for the transducer and run as one wave over a batch's tapes
 //! (decision 0107): the engine's `AstWave`, which facts runs where `with_matchers` binds.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::*;
 use std::collections::HashMap;
@@ -265,7 +266,7 @@ impl MatcherWave {
         let starts: Vec<usize> = (0..self.tapes.len()).step_by(grain).collect();
         let parts: Vec<Result<_, String>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             starts
-                .par_iter()
+                .par_iter().carried()
                 .map(crate::code_rule_dsl::logic::profile::carried("ast matcher wave part (pool)", |&at: &usize| {
                     let end = (at + grain).min(self.tapes.len());
                     let active: Vec<Vec<bool>> = self.active.iter().map(|a| a[at..end].to_vec()).collect();
@@ -591,8 +592,8 @@ fn captured_rows(
     type TapeRun = (Vec<i64>, usize, u64, u64, u128);
     let per: Vec<StoreResult<TapeRun>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         held
-            .par_iter()
-            .zip(found.par_iter())
+            .par_iter().carried()
+            .zip(found.par_iter().carried())
             .map(crate::code_rule_dsl::logic::profile::carried("ast captures (pool)", |(&i, roots): (&usize, &BTreeSet<u32>)| {
                 let mut rows = Vec::new();
                 let (mut limited, mut steps, mut nodes) = (0, 0_u64, 0_u64);

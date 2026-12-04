@@ -438,8 +438,10 @@ fn record_fixed(source: &str, name: &str, constant: Option<u32>) {
 /// The kernel ([`function`]) when there is a form of it this process can have without the back end's compile (made
 /// here before, or an archive); otherwise `None`, and what the mode says (`Mode`): the caller runs another form of the
 /// work meanwhile. In `Wait` it is compiled here and returned. Elsewhere than Metal, compiled on the caller's
-/// thread: the device layer's store is its tier.
+/// thread: the device layer's store is its tier. In a process with no device (`RERAIL_GPU=none`, or none found) no
+/// form is at hand, nor ever will be: `None`, and the caller keeps to its other form.
 pub fn ready_function(source: &str, name: &str, constant: Option<u32>) -> Option<Arc<Function>> {
+    rerail_device::shared::get()?;
     #[cfg(target_os = "macos")]
     if super::shared::get().is_some() {
         return ready_in(mode(), source, name, constant);
@@ -449,7 +451,9 @@ pub fn ready_function(source: &str, name: &str, constant: Option<u32>) -> Option
 
 /// [`ready_function`] that never waits: in `Wait`, the compile runs behind the caller as in `Background` (decision
 /// 0012's callers, which swap to the kernel at a later batch). Elsewhere than Metal too (`elsewhere_behind`).
+/// With no device, `None` and no compile ([`ready_function`]).
 pub fn ready_behind_function(source: &str, name: &str, constant: Option<u32>) -> Option<Arc<Function>> {
+    rerail_device::shared::get()?;
     #[cfg(target_os = "macos")]
     if super::shared::get().is_some() {
         let mode = match mode() {

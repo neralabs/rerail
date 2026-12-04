@@ -1,3 +1,4 @@
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::{
     BatchOutcome, Error, Output, Program,
@@ -2796,7 +2797,7 @@ fn prepare_run(
     // parallel.
     let compiled = crate::code_rule_dsl::prof::time("jit.compile", crate::code_rule_dsl::logic::profile::on_cores(|| {
         || programs
-            .par_iter()
+            .par_iter().carried()
             .map(crate::code_rule_dsl::logic::profile::carried("native compile (pool)", compile_cached))
             .collect::<Result<Vec<_>, Error>>()
     }))?;
@@ -3057,7 +3058,7 @@ fn run_task_spans(
     let spans = evaluation_spans(batch, contexts)?;
     let task_outputs = crate::code_rule_dsl::logic::profile::on_cores(|| {
         spans
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(|span| span.iter_mut().map(|(program, context)| run_task(entries, *program, context)).collect::<Result<Vec<_>, Error>>())
             .collect::<Result<Vec<Vec<_>>, Error>>()
     })?

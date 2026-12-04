@@ -1479,8 +1479,8 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
     pub slot: usize,
     pub over: core::cell::Cell<bool>,
     /// A bounded least or most (decision 0511): the bound's value, and whether it is strict. Only the values on its
-    /// side are folded (below it for the most, above it for the least), as the walk's bounded step folds them. A
-    /// probe's range may narrow its matches to it; each is tested here all the same.
+    /// side are folded (below it for the most, above it for the least), as the walk's bounded step folds them. A probe's
+    /// range may narrow its matches to it (`class_site`'s aggregate); each is tested here all the same.
     pub bound: Option<(Val, bool)>,
     /// A chunk's distinct keys' folds (`Agg::run`'s), each key's value and whether it has one: kept, grown not cleared.
     pub folds: core::cell::RefCell<Vec<(i64, bool)>>,

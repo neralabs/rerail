@@ -112,13 +112,12 @@ impl Entry {
     fn kept(&self) -> Kept<'_> {
         self.kept
     }
-    fn rows(&self) -> *const rerail_blocks::packed::Packed {
-        std::ptr::from_ref(self.kept.rows)
+    fn rows(&self) -> super::kept_source::KeptPart {
+        super::kept_source::KeptPart::of(self.kept.rows)
     }
-    /// Its rows where they lie.
-    pub(in crate::code_rule_dsl) fn packed(&self) -> &rerail_blocks::packed::Packed {
-        // SAFETY: as above: the mapping lives as long as `bound`, which this holds.
-        unsafe { &*self.rows() }
+    /// Its rows where they lie (a range of a packed relation small puts share, `kept::BATCH_ROWS`, or all of one).
+    pub(in crate::code_rule_dsl) fn packed(&self) -> rerail_blocks::packed::PackedRows<'_> {
+        self.kept.rows
     }
     pub(in crate::code_rule_dsl) fn digest(&self) -> u64 {
         self.kept.digest

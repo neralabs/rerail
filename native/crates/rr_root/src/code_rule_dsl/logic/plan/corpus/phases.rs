@@ -135,11 +135,10 @@ pub struct AheadState {
 
 enum AheadSlot {
     UnderWay,
-    /// Prepared under its key (the corpus run's `Prepared`, a crate above), or not (its preparation failed, or ran a
-    /// stage, which reads rows).
-    Done(Option<([u8; 32], std::sync::Arc<dyn std::any::Any + Send + Sync>, &'static str)>),
-    /// Its run took it (`true`), or prepared its own.
-    Taken(bool),
+    /// Prepared under its key (the corpus run's `Prepared`, a crate above), or why it was not.
+    Done(std::result::Result<([u8; 32], std::sync::Arc<dyn std::any::Any + Send + Sync>, &'static str), String>),
+    /// Its run took it.
+    Taken,
 }
 
 /// `Ahead::apart`'s bindings, dropped in the reverse of their order (a struct's fields drop in theirs).
@@ -162,7 +161,7 @@ impl Ahead {
     /// found it (`from`: kept by this process, read from the store, or prepared).
     pub fn prepared<P: Send + Sync + 'static>(key: [u8; 32], p: std::sync::Arc<P>, from: &'static str) {
         if let (Some(state), Some(name)) = (crate::code_rule_dsl::logic::profile::bound::<Ahead>().0, current()) {
-            state.slots.lock().insert(name, AheadSlot::Done(Some((key, p, from))));
+            state.slots.lock().insert(name, AheadSlot::Done(Ok((key, p, from))));
         }
     }
 
@@ -177,36 +176,28 @@ impl Ahead {
         if !state.slots.lock().contains_key(&name) {
             return None;
         }
+        // A phase prepared ahead is taken by its run, or the run stops: a program prepared again where one was prepared
+        // ahead is the preparation's whole cost on the run's critical path, and hid that the preparation ahead failed.
         let done = rerail_accel::exec::help_until_as("a phase's program prepared ahead", || {
             let mut slots = state.slots.lock();
             let slot = slots.get_mut(&name)?;
             match slot {
                 AheadSlot::UnderWay => None,
-                AheadSlot::Taken(_) => Some(None),
-                AheadSlot::Done(_) => match std::mem::replace(slot, AheadSlot::Taken(false)) {
+                AheadSlot::Taken => Some(Err(format!("{name}'s program prepared ahead was taken already"))),
+                AheadSlot::Done(_) => match std::mem::replace(slot, AheadSlot::Taken) {
                     AheadSlot::Done(d) => Some(d),
                     _ => unreachable!("the slot was done"),
                 },
             }
         });
-        let got = match done.map(|(k, p, from)| (k, p.downcast::<P>().ok(), from)) {
-            Some((k, Some(p), from)) if k == *key && holds(&p) => {
-                crate::code_rule_dsl::logic::profile::decision("a phase's program prepared ahead", || format!("{name}: taken by its run ({from})"));
-                Some((p, from))
-            }
-            Some(_) => {
-                crate::code_rule_dsl::logic::profile::decision("a phase's program prepared ahead", || format!("{name}: prepared under another key or another store's atoms, so prepared again"));
-                None
-            }
-            None => {
-                crate::code_rule_dsl::logic::profile::decision("a phase's program prepared ahead", || format!("{name}: none (its preparation ahead failed, or ran a stage)"));
-                None
-            }
-        };
-        if got.is_some() {
-            state.slots.lock().insert(name, AheadSlot::Taken(true));
-        }
-        got
+        let (k, p, from) = done.unwrap_or_else(|e| panic!("phase {name}: its program prepared ahead: {e}"));
+        let k_hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+        let key_hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(k == *key, "phase {name}: its program was prepared ahead under key {k_hex}, its run's is {key_hex}");
+        let p = p.downcast::<P>().unwrap_or_else(|_| panic!("phase {name}: its program prepared ahead is of another type"));
+        assert!(holds(&p), "phase {name}: its program prepared ahead holds another store's atoms");
+        crate::code_rule_dsl::logic::profile::decision("a phase's program prepared ahead", || format!("{name}: taken by its run ({from})"));
+        Some((p, from))
     }
 
     /// Binds, until dropped, a run nested in a phase's run or in its preparation ahead that is not the phase's own: the
@@ -222,7 +213,7 @@ impl Ahead {
 
     /// Whether `name`'s run took its program prepared ahead.
     fn taken(name: &str) -> bool {
-        crate::code_rule_dsl::logic::profile::bound::<Ahead>().0.is_some_and(|s| matches!(s.slots.lock().get(name), Some(AheadSlot::Taken(true))))
+        crate::code_rule_dsl::logic::profile::bound::<Ahead>().0.is_some_and(|s| matches!(s.slots.lock().get(name), Some(AheadSlot::Taken)))
     }
 }
 
@@ -1786,9 +1777,13 @@ fn existence_reads(v: &std::sync::Arc<Version>) -> Result<Option<std::sync::Arc<
         .into_iter()
         .map(|c| c.rel)
         .collect();
+    // An existence relation's own rule (`rr_any_class_def_1(c) :- class_def(_, c)`) is the read it stands for: read
+    // through itself, it was its own reader, and every later layer's call (`again`) made a new version of the program
+    // that changed no row (the data layer's five, each split whole again).
+    let existence = |rel: &str| rel.split_once(ANY).is_some_and(|(p, _)| p.is_empty() || p.ends_with('_'));
     let reading: Vec<_> = v
         .rules()
-        .filter(|r| !natives.contains(&r.head().rel()) && !callables.contains(v.rel_name(r.head().rel())))
+        .filter(|r| !natives.contains(&r.head().rel()) && !callables.contains(v.rel_name(r.head().rel())) && !existence(v.rel_name(r.head().rel())))
         .filter(|r| r.body().any(|l| matches!(l.view(), Lit::Atom(a) if open(a).is_some())))
         .collect();
     if reading.is_empty() {
@@ -2273,10 +2268,9 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     {
         return Ok((f.clone(), Vec::new()));
     }
-    // A preparation ahead is handed no rows: a stage, which reads them, is run by the phase's own run (`Ahead`).
-    if Ahead::only() {
-        return Err(Error::Plan("a phase prepared ahead runs no stage of its own: its run prepares it".to_owned()));
-    }
+    // A preparation ahead is handed no rows: a stage, which reads them, is run by the phase's own run; the preparation
+    // takes what they hand it from their plan (`planned_ahead`).
+    assert!(!Ahead::only(), "a phase prepared ahead runs no stage of its own: it takes their plan (`planned_ahead`)");
     // The constants' own run (`constants::derive`) reads no phase: its relations are made from no document, and a
     // phase's exports are the run's inputs, never a constant. Run under its options, a phase would be a constants
     // run itself, writing none of its exports.
@@ -2346,14 +2340,19 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
                         prepare_planned(&node, down, &root, &modes, binding, chunk_nodes, &typing, &options)
                     }));
                     let mut slots = state.slots.lock();
-                    // A run that ended before its program was prepared (it failed, or ran a stage) left none.
-                    if matches!(slots.get(&name), Some(AheadSlot::UnderWay)) || !matches!(r, Ok(Ok(()))) {
-                        slots.insert(name.clone(), AheadSlot::Done(None));
+                    // A run that ended before its program was prepared, and why: its run stops on it (`take`).
+                    let failed = match r {
+                        Ok(Ok(())) => matches!(slots.get(&name), Some(AheadSlot::UnderWay)).then(|| "its preparation ahead ended before its program was prepared".to_owned()),
+                        Ok(Err(e)) => Some(format!("its preparation ahead failed: {e}")),
+                        Err(panic) => Some(format!("its preparation ahead panicked: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default())),
+                    };
+                    if let Some(why) = failed {
+                        slots.insert(name.clone(), AheadSlot::Done(Err(why)));
                     }
                 }
             };
             if rerail_accel::exec::service(&thread, Some(rerail_accel::exec::POOL_STACK), job).is_err() {
-                state.slots.lock().insert(name, AheadSlot::Done(None));
+                state.slots.lock().insert(name, AheadSlot::Done(Err("its preparation ahead's thread did not start".to_owned())));
             }
         }
     }
@@ -2431,6 +2430,136 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     }
     let runs = ran.into_iter().map(|r| r.expect("ran").run).collect();
     Ok((facts, runs))
+}
+
+/// The phases' programs read on a thread of their own (`read_ahead`), until dropped: the drop waits for the read.
+pub struct ReadAhead(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+/// The programs of the phases `prog` reads, and of those they read, lowered on a thread of their own (`plan`, its
+/// result dropped): each is kept for the process (`lowered_entry`), so the run's plan of its phases (`start`, after
+/// its stages are cut and phase 1 has run) reads them kept. Read there, each phase's program was a phase 0 run of its
+/// own, one after another on the main thread: 1.2 s of the 50-file data layer's, nothing else running. Read beside the
+/// stages' cut, which runs no waves; the run waits for it before phase 1: both are runs nested in the run, whose writes
+/// stay queued to its end (`corpus::run_observed_within`), and phase 1's waves, reading entries the read's runs wrote
+/// (the modules both lower), found them queued (`RERAIL_SQL_STRICT`'s "a read of a queued write"). `None` where
+/// `start` would plan nothing: a phase's own run, a preparation ahead, the constants' run.
+pub fn read_ahead(prog: &std::sync::Arc<Version>, shape: &std::sync::Arc<super::shape::Shape>, options: &serde_json::Value) -> Option<ReadAhead> {
+    if declared(&**prog).is_some() || in_phase() || Ahead::only() || options.get(super::constants::OWN).is_some() {
+        return None;
+    }
+    let done: std::sync::Arc<std::sync::atomic::AtomicBool> = Default::default();
+    let (prog, shape, dir, flag) = (std::sync::Arc::clone(prog), std::sync::Arc::clone(shape), options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from), std::sync::Arc::clone(&done));
+    let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
+    let started = rerail_accel::exec::service("rerail-phases-read", Some(rerail_accel::exec::POOL_STACK), move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _in = carry.enter("the phases' programs, read ahead");
+            let _state = state_here.enter();
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "the phases' programs, read ahead".into());
+            let _ = plan(&*prog, &shape, dir.as_deref(), None);
+        }));
+        flag.store(true, std::sync::atomic::Ordering::Release);
+    });
+    if started.is_err() {
+        done.store(true, std::sync::atomic::Ordering::Release);
+    }
+    Some(ReadAhead(done))
+}
+
+impl Drop for ReadAhead {
+    fn drop(&mut self) {
+        rerail_accel::exec::help_until_as("the phases' programs, read ahead", || self.0.load(std::sync::atomic::Ordering::Acquire).then_some(()));
+    }
+}
+
+impl Plan {
+    /// What the plan's phases hand their reader, as its preparation reads it: the relations `facts` hands it (every
+    /// read the plan names, rows or none: `hand_on`), and how each is keyed for its readers (`PhaseRun::keys`).
+    fn read(&self) -> (BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>) {
+        let names = self.top.values().flatten().map(|(rel, _)| rel.clone()).collect();
+        let keys = self.nodes.iter().flat_map(|n| n.read_as.iter().filter_map(|(rel, e)| n.keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone())))).collect();
+        (names, keys)
+    }
+}
+
+/// In a phase's preparation ahead (`Ahead::only`), what `facts` will hand the phase's run, none of its stages (decision
+/// 0709) run: the relations it was handed, its stages' exports and their keys (the plan's), as `start` gives the run's. A
+/// preparation reads their names, never their rows, and is handed none: it refused a phase with stages of its own,
+/// whose run then prepared its program after its upstream phases (`points_to`, and the data layer's chain of four
+/// stages, each prepared on the run's critical path). `None` where `facts` plans nothing: no preparation ahead, a phase
+/// with no stage of its own (handed its facts), or the constants' run.
+pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, options: &serde_json::Value) -> Result<Option<(BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>)>> {
+    if !Ahead::only() || options.get(super::constants::OWN).is_some() {
+        return Ok(None);
+    }
+    let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    let handed = declared(prog).and_then(|me| crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| h.0.last().filter(|(n, _)| *n == me.name).map(|(_, f)| Facts::clone(f))));
+    if handed.is_some() && !wanted_in(prog, shape, dir.as_deref())?.keys().any(|n| staged(n).is_some()) {
+        return Ok(None);
+    }
+    // What `facts` hands its run: the relations the phase was handed, and its stages' exports over them.
+    let (mut names, keys) = plan(prog, shape, dir.as_deref(), handed.as_ref())?.read();
+    names.extend(handed.into_iter().flat_map(|h| h.into_keys()));
+    Ok(Some((names, keys)))
+}
+
+/// The run's phases under way on a thread of their own (`start`): what `facts` returns, taken by `wait`.
+pub struct UnderWay(std::sync::Arc<parking_lot::Mutex<Option<std::thread::Result<Result<(Facts, Vec<PhaseRun>)>>>>>);
+
+/// What `start` hands the run while its phases run: the relations `facts` will hand it (every planned read, with rows
+/// or none), and how each is keyed for its readers (`PhaseRun::keys`).
+pub type Started = (UnderWay, BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>);
+
+/// The run's own phases (`facts`) started on a thread of their own, so the run prepares its program while they run
+/// (decision 0738, for the run's program as for a phase's): its preparation reads their exports' names and how they
+/// are keyed, both the plan's, never their rows. `None` where `facts` takes no thread: a phase's own run (handed its
+/// facts), a preparation ahead, the constants' run, or a program that reads no phase.
+#[allow(clippy::too_many_arguments)]
+pub fn start(prog: &std::sync::Arc<Version>, shape: &std::sync::Arc<super::shape::Shape>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Option<Started>> {
+    if declared(&**prog).is_some() || in_phase() || Ahead::only() || options.get(super::constants::OWN).is_some() {
+        return Ok(None);
+    }
+    let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    let plan = plan(&**prog, shape, dir.as_deref(), None)?;
+    if plan.nodes.is_empty() {
+        return Ok(None);
+    }
+    let (names, keys) = plan.read();
+    let slot: std::sync::Arc<parking_lot::Mutex<Option<_>>> = Default::default();
+    let (prog, shape, root, modes, typing, options, left) = (std::sync::Arc::clone(prog), std::sync::Arc::clone(shape), root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
+    let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
+    let started = rerail_accel::exec::service("rerail-phases", Some(rerail_accel::exec::POOL_STACK), move || {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _in = carry.enter("the run's phases, beside its preparation");
+            let _state = state_here.enter();
+            facts(&*prog, &shape, &root, &modes, binding, chunk_nodes, &typing, &options)
+        }));
+        *left.lock() = Some(r);
+    });
+    if let Err(e) = started {
+        *slot.lock() = Some(Ok(Err(Error::Plan(format!("cannot start the thread of the run's phases: {e}")))));
+    }
+    Ok(Some((UnderWay(slot), names, keys)))
+}
+
+impl UnderWay {
+    /// The phases' facts and runs, once they have run (the caller runs the pool's jobs meanwhile).
+    pub fn wait(self) -> Result<(Facts, Vec<PhaseRun>)> {
+        let r = rerail_accel::exec::help_until_as("the run's phases, beside its preparation", || self.0.lock().take());
+        match r {
+            Ok(r) => r,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+}
+
+impl Drop for UnderWay {
+    /// A run that ends before it waits (an error of its own) waits for its phases all the same: they run in its
+    /// context, and end inside it.
+    fn drop(&mut self) {
+        if std::sync::Arc::strong_count(&self.0) > 1 {
+            let _ = rerail_accel::exec::help_until_as("the run's phases, beside its preparation: their end", || (std::sync::Arc::strong_count(&self.0) == 1).then_some(()));
+        }
+    }
 }
 
 /// The facts handed down to the innermost phase under way on this thread (phase 1's `observer__source_file`), as text:
@@ -2761,5 +2890,21 @@ mod export_tests {
         let mut wrong = Builder::new(0, false);
         wrong.put("e", &[&one], &[]);
         assert!(super::read_exports("p", &*program, &declared, &declared.exports, &wrong.finish()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod existence_reads_tests {
+    /// A program `existence_reads` made is made no further: each existence relation's own rule is the read it stands
+    /// for (`rr_any_named_1(x) :- named(_, x, _)`), not one to read through itself. Read so, a later layer's call
+    /// (`stage`'s `again`) made a new version of the program every time, its rows the same, and split it whole again.
+    #[test]
+    fn a_program_of_existence_reads_is_read_as_it_is() {
+        let text = ".decl def(f: node, x: symbol)\ndef(f, x) :- kind(f, \"class_definition\"), field(f, \"name\", i), text(i, x).\n.decl named(d: doc, x: symbol, p: symbol)\nnamed(d, x, p) :- def(f, x), docof(f, d), doc(d, p, _).\n.decl known(x: symbol)\nknown(x) :- named(_, x, _).\n.output known\n";
+        let v = crate::code_rule_dsl::logic::rr::parse_version(text).unwrap();
+        let projected = super::existence_reads(&v).unwrap().expect("`named(_, x, _)` leaves its document open");
+        let heads: Vec<&str> = projected.rules().map(|r| projected.rel_name(r.head().rel())).collect();
+        assert!(heads.iter().any(|h| h.starts_with(super::ANY)), "an existence relation made: {heads:?}");
+        assert!(super::existence_reads(&projected).unwrap().is_none(), "projected again: {:?}", super::existence_reads(&projected).unwrap().map(|p| p.rules().map(|r| p.show_rule(r)).collect::<Vec<_>>()));
     }
 }

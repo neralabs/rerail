@@ -1,3 +1,4 @@
+use rerail_context::CarriedExt;
 use cranelift_codegen::Context;
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Module, ModuleError};
@@ -224,7 +225,7 @@ pub fn define_functions_inlining(module: &mut JITModule, items: Vec<(FuncId, Con
         use rayon::prelude::*;
         rerail_context::on_cores(|| {
             shares
-                .into_par_iter()
+                .into_par_iter().carried()
                 .map(|share| {
                     let mut out = Vec::with_capacity(share.len());
                     for (i, id, mut c) in share {
