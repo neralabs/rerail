@@ -118,7 +118,17 @@ Found by the same stress, `RERAIL_SQL_STRICT`, four runs at once:
   writer now queues what is pending and leaves the rest to the writer's next batch or the next open (decision 0049
   §4.3: nothing durable names them meanwhile).
 
-Measured: 2 of 4 runs refused before; after, 32 runs, none refused, each 48 rows. One run (of 40 traced since) found
-the atoms' lease not held inside the waves (`Atoms::acquire`, the cone of requests interning a kept plan's strings);
-not seen again, with every lease hand-back and take traced: not explained.
+- **A run that gave its atoms' lease back mid-run took it again inside its waves.** A run keeps the lease to its end
+  unless another holder waits for it (`committed`: `runs == 0 || wanted()`); then it yields at its next commit. Its
+  next string new to it, inside the waves, took the lease again (`Atoms::acquire`), which reads where the store's ids
+  end: SQL in a wave. Seen once, the cone of requests interning a kept plan's strings, with a waiter on the lease at
+  that moment (its `-atoms.want` was made then); any second process on the store meets it by design. Such a run now
+  gives out provisional ids inside its waves (`Atoms::yielded_in_waves`, part of `provisional`), as a lease-free run
+  does (decision 0160): its misses are final there, and its ids are checked against the store's end as they are
+  written (`write_pending`), forking where another process stored meanwhile (decision 0170). Test:
+  `a_run_whose_lease_another_process_took_makes_atoms_in_its_waves_without_sql`.
+
+Measured: 2 of 4 runs refused before; after, 32 runs, none refused, each 48 rows. The waiter in the one run that took
+the lease inside its waves was not identified: no second `Atoms` for the store, no other process on it, and none of
+this process's lease takes held it; with the yield handled, a waiter of any kind no longer sends a run to SQL.
 
