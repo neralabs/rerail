@@ -15,7 +15,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import type { DocumentGates, ToolPackVerdict } from "./gates.js";
@@ -143,25 +143,39 @@ interface Pending {
  */
 const WORKER_MEMORY = 5 * 1024 ** 3;
 
+/** What a pool is given: its worker count, and how long one request may take before the pool fails (none by default). */
+export interface WorkerPoolOptions {
+  size?: number;
+  requestLimitMs?: number;
+}
+
 /**
  * Worker processes, one per core and per `WORKER_MEMORY` of the machine's memory, each running one request at a time;
  * requests wait in order for a free one, which takes the first for a pack it has planned already, if any, since
- * planning a pack compiles its rules. The first failure (a worker's error, or a worker that exits) fails every request
- * not answered yet, and stops the workers.
+ * planning a pack compiles its rules. The first failure (a worker's error, a worker that exits, or a request past
+ * `requestLimitMs`) fails every request not answered yet, and stops the workers. A worker that never answers otherwise
+ * holds its caller until something outside stops it, with nothing said of what it was doing.
  */
 export class WorkerPool {
   readonly #idle: ChildProcess[] = [];
   readonly #children: ChildProcess[] = [];
   readonly #busy = new Map<ChildProcess, Pending>();
+  readonly #limits = new Map<ChildProcess, NodeJS.Timeout>();
   readonly #planned = new Map<ChildProcess, Set<string>>();
   readonly #waiting: Pending[] = [];
+  readonly #requestLimitMs: number | undefined;
   #failure: Error | undefined;
+  readonly size: number;
 
-  constructor(readonly size = Math.max(1, Math.min(availableParallelism(), Math.floor(totalmem() / WORKER_MEMORY)))) {
+  constructor({ size = Math.max(1, Math.min(availableParallelism(), Math.floor(totalmem() / WORKER_MEMORY))), requestLimitMs }: WorkerPoolOptions = {}) {
+    this.size = size;
+    this.#requestLimitMs = requestLimitMs;
     for (let index = 0; index < size; index += 1) {
       // `--expose-gc`: a worker collects after each request (worker.ts).
       const child = fork(WORKER, { execArgv: [...process.execArgv, "--expose-gc"], serialization: "advanced" });
       child.on("message", (response: WorkerResponse) => {
+        clearTimeout(this.#limits.get(child));
+        this.#limits.delete(child);
         const pending = this.#busy.get(child);
         this.#busy.delete(child);
         this.#idle.push(child);
@@ -251,6 +265,10 @@ export class WorkerPool {
       const [pending] = this.#waiting.splice(Math.max(0, index), 1);
       planned.add(pending!.request.directory);
       this.#busy.set(child, pending!);
+      if (this.#requestLimitMs !== undefined) {
+        const limit = this.#requestLimitMs;
+        this.#limits.set(child, setTimeout(() => this.#fail(new Error(`a conformance worker (pid ${child.pid}) did not answer ${describeRequest(pending!.request)} in ${limit / 60_000} minute(s)`)), limit));
+      }
       child.send(pending!.request);
     }
   }
@@ -258,6 +276,8 @@ export class WorkerPool {
   #fail(error: Error): void {
     if (this.#failure !== undefined) return;
     this.#failure = error;
+    for (const limit of this.#limits.values()) clearTimeout(limit);
+    this.#limits.clear();
     for (const { reject } of [...this.#busy.values(), ...this.#waiting.splice(0)]) reject(error);
     this.#busy.clear();
     for (const child of this.#children) {
@@ -265,6 +285,12 @@ export class WorkerPool {
       child.kill();
     }
   }
+}
+
+/** A request as an error names it: its kind and pack, and an evaluation's jobs. */
+function describeRequest(request: WorkerRequest): string {
+  const pack = basename(request.directory);
+  return request.kind === "evaluate" ? `evaluate ${pack} jobs ${request.jobs.join(", ")}` : `${request.kind} ${pack}`;
 }
 
 function unexpected(response: WorkerResponse): Error {
