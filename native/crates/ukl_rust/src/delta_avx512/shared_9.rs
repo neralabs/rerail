@@ -7,6 +7,54 @@ use crate::x86::avx512::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::shared::*;
 
+/// `wv_held_before`.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i27f95041e64c5d7c(l: &Launch, lid0: u32, k: R<1>, arg0: *const u8, x1: *const u8, x2: *const u8, x3: R<1>, x4: R<1>, x5: R<1>) -> R<1> {
+	let mut live = k;
+	let mut res = Z1;
+	let t0 = splat64(x1 as usize as u64);
+	let t1 = i5fc9e3d704c246fd(l, lid0, live, t0, x5, 2u32);
+	res = ic7c8851ae9be4198(l, lid0, live, arg0, x2, x3, x4, t1);
+	return res;
+}
+
+/// `ch_rule_row`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i2808d25ae45363b9(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<1>) -> R<1> {
+    let a0: u32 = (x0.wrapping_add(8usize) as *const u32).read_unaligned();
+    let a1: *const u8 = (x0 as *const *const u8).read_unaligned();
+	let mut live = k;
+	let mut res = Z1;
+	if !any(&live) { return res; }
+	let mut t0 = splat(if a0 == 4294967295u32 { u32::MAX } else { 0 });
+	if !(((a0) == (4294967295u32))) {
+		let t1 = i7054678da36b5b17(l, lid0, live, a1, a0);
+		let t2 = splat(t1);
+		t0 = R([vcgeq_u32(x1[0], t2[0])]);
+	}
+	let t3: R<1> = R([vbicq_u32(live[0], t0[0])]);
+	let mut t4: R<1> = t0;
+	if any(&t3) {
+		let t5 = splat64(a1 as usize as u64);
+		let t6 = splat(a0);
+		let t7 = i7bc7563cee853aa9(l, lid0, t3, t5, t6, x1);
+		let t8: R<1> = R([vmvnq_u32(t7[0])]);
+		t4 = R([vbslq_u32(t3[0], t8[0], t4[0])]);
+	}
+	let t9: R<1> = R([vandq_u32(live[0], t4[0])]);
+	{
+		let t10 = splat(4294967295u32);
+		res = R([vbslq_u32(t9[0], t10[0], res[0])]);
+		live = R([vbicq_u32(live[0], t9[0])]);
+	}
+	if any(&live) {
+		res = R([vbslq_u32(live[0], x1[0], res[0])]);
+		live = R([vbicq_u32(live[0], live[0])]);
+	}
+	res
+}
+
 /// `layer_part`.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i283942dd52ea3fda(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<2>) -> R<1> {

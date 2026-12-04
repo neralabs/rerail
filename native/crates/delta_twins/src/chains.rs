@@ -1344,6 +1344,9 @@ crate::params! {
         pub k_wild: u64,
         pub k_order: u64,
         pub seed: u64,
+        /// 1: the lines `plan_lines` listed due, each in its mode; 0: every line, greedy (searched when its priced
+        /// work is a search's).
+        pub listed: u64,
     }
 }
 
@@ -1353,10 +1356,35 @@ impl PlanP {
     }
 }
 
+crate::params! {
+    /// `plan_lines`' launch: the K-form relations' heads (as `chains`' own), and whether it makes the memo's entries
+    /// (1: each its first words, nothing measured or planned).
+    pub struct LinesP {
+        pub k_rule: u64,
+        pub k_step: u64,
+        pub k_arg: u64,
+        pub k_var: u64,
+        pub k_str: u64,
+        pub k_num: u64,
+        pub k_wild: u64,
+        pub k_order: u64,
+        pub init: u64,
+    }
+}
+
+impl LinesP {
+    fn kform(&self) -> ChainsP {
+        ChainsP { k_rule: self.k_rule, k_step: self.k_step, k_arg: self.k_arg, k_var: self.k_var, k_str: self.k_str, k_num: self.k_num, k_wild: self.k_wild, k_order: self.k_order }
+    }
+}
+
 /// `plan_order`'s slots past `chains`' own: the relations a wave binds (`wave::rels_block`: each relation's heads), and
 /// the memo (the operator's cache, 0686 §6.1).
 pub const RELS: usize = 11;
 pub const MEMO: usize = 12;
+/// `plan_order`'s scratch: a line's search's subsets (`DP_BYTES` a chain, by its number; sparse, touched only by the
+/// lines searched).
+pub const SCRATCH: usize = 13;
 
 /// The memo: an entry a chain, by its number (`chain_at`'s), `MEMO_ENTRY` bytes from `MEMO_AT`.
 pub const MEMO_AT: usize = BODY_AT + 16;
@@ -1370,19 +1398,63 @@ pub const ME_JOINS: usize = 20;
 pub const ME_ORDER: usize = 24;
 pub const ME_BASIS: usize = ME_ORDER + MAX_STEPS;
 pub const ME_ROWS: usize = ME_BASIS + MAX_STEPS;
-pub const MEMO_ENTRY: usize = ME_ROWS + 4 * MAX_STEPS;
+/// Then what the line measured: the work it did when it last ran (u64, the counters' units: each step's bindings and
+/// the rows its probe walked); whether it is due (`DUE_*`) and its first step's rows when it last ran; each run step's
+/// bindings (its head's past the last) and rows walked since `plan_lines` last read them (u32s, added by the frame
+/// operators' `scan`); each key place's observed fan-out (u64, the fixed point: the next step's bindings over its
+/// own) and the pattern it was observed under (`NO_OBS`: none).
+pub const ME_RAN: usize = ME_ROWS + 4 * MAX_STEPS;
+pub const ME_DUE: usize = ME_RAN + 8;
+pub const ME_FIRST: usize = ME_DUE + 4;
+pub const ME_SEEN: usize = ME_FIRST + 4;
+pub const ME_FOUND: usize = ME_SEEN + 4 * MAX_STEPS;
+pub const ME_OBS: usize = ME_FOUND + 4 * MAX_STEPS;
+pub const ME_OBS_MASK: usize = ME_OBS + 8 * MAX_STEPS;
+pub const MEMO_ENTRY: usize = ME_OBS_MASK + 4 * MAX_STEPS;
+const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
+/// The memo's header: the due list's length (`plan_lines`' `list`). The list, a chain's number a word, past the
+/// entries (`memo_list_at`).
+pub const MH_DUE_AT: usize = BODY_AT;
+pub const fn memo_list_at(chains: usize) -> usize {
+    MEMO_AT + MEMO_ENTRY * chains
+}
 /// A memo's bytes past the block's header for `chains` chains.
 pub const fn memo_bytes(chains: usize) -> usize {
-    MEMO_AT - BODY_AT + MEMO_ENTRY * chains
+    memo_list_at(chains) + 4 * chains - BODY_AT
 }
 
-/// An entry's state: not planned (a single-file chain); key order, priced and kept; another order, priced cheaper;
-/// not priced (a step reads a view or a relation the wave does not bind), key order kept; an order drawn by a test.
+/// A line not due; due greedy (its change's first rows, 0123 §9; its work grown past a search's, 0122 §1); due to be
+/// searched (it ran over its price: a search's work while priced under one, 0123 §7, or past 8× its price, 0203 §3).
+pub const DUE_NONE: u32 = 0;
+pub const DUE_GREEDY: u32 = 1;
+pub const DUE_SEARCH: u32 = 2;
+/// No fan-out observed at a key place.
+pub const NO_OBS: u32 = u32::MAX;
+/// What a search costs, in rows of work (0122 §1's `SEARCH_WORK`): a kept order stands while its work, grown, is
+/// under it; an order priced under it is taken greedily (0123 §7).
+pub const SEARCH_WORK: u64 = 250;
+/// A line past this many times its price is mispriced (0203 §3).
+pub const MISPRICED: u64 = 8;
+/// The most joins a search takes (a DP over their subsets); past it, greedy.
+pub const DP_JOINS: usize = 12;
+/// A subset's words in the scratch: its cost and bindings (u64s, the fixed point) and the steps placed (u64); then a
+/// word a subset, the one it came from and the join added (`DP_NONE`: the start).
+pub const DP_SUBSET: usize = 24;
+pub const DP_BACK_AT: usize = DP_SUBSET << DP_JOINS;
+/// Then the joins searched, a key place a byte (the UKL's: no lane array indexed by a loop, 0540).
+pub const DP_JX_AT: usize = DP_BACK_AT + (4 << DP_JOINS);
+pub const DP_BYTES: usize = DP_JX_AT + 16;
+pub const DP_NONE: u32 = u32::MAX;
+
+/// An entry's state: not planned (a single-file chain, or a line not yet due); key order, priced and kept; another
+/// order, priced cheaper; not priced (a step reads a view or a relation the wave does not bind), key order kept; an
+/// order drawn by a test; an order a search found, cheaper than greedy's and key order's.
 pub const PLANNED_NONE: u32 = 0;
 pub const PLANNED_KEY: u32 = 1;
 pub const PLANNED_PRICED: u32 = 2;
 pub const PLANNED_UNPRICED: u32 = 3;
 pub const PLANNED_DRAWN: u32 = 4;
+pub const PLANNED_SEARCHED: u32 = 5;
 
 /// What a step's fan-out was priced by (§4's sequence): a constant's postings (the sketch's exact count); sq / rows of
 /// the most selective bound column, the others dividing by their distinct values; nothing bound (a cross product); no
@@ -1393,6 +1465,8 @@ pub const BASIS_CROSS: u8 = 3;
 pub const BASIS_NO_STATS: u8 = 4;
 pub const BASIS_CMP: u8 = 5;
 pub const BASIS_FIRST: u8 = 6;
+/// Observed: the line's own fan-out at the step, under the same pattern, when it last ran (first in the sequence).
+pub const BASIS_OBSERVED: u8 = 7;
 pub const BASIS_TEST: u8 = 0x80;
 
 /// One, in the price's fixed point: a fan-out and a binding count are in 1/65536ths.
@@ -1424,12 +1498,15 @@ pub fn drawn_order(seed: u64, chain: u32) -> Order {
     o
 }
 
-/// A line being priced: its rule, its steps in key order, the relations bound, and the launch's table.
+/// A line being priced: its rule, its steps in key order, the relations bound, the launch's table, and its memo entry
+/// (the memo, its entry's byte: its observed fan-outs).
 struct Line<'k, 't> {
     k: &'k Kf<'t>,
     names: &'k [i64; NAMES],
     table: &'t Table<'t>,
     rels: &'k [u8],
+    memo: &'k [u8],
+    e: usize,
     m: i64,
     rule: i64,
     recheck: bool,
@@ -1489,18 +1566,35 @@ impl Line<'_, '_> {
         }
         (mask, all)
     }
-    /// The head step `x` is read through (the relations' entry's after state, else its before; `None`: no entry, or a
-    /// view: not priced).
-    fn head(&self, x: usize) -> Option<(Option<u32>, usize)> {
+    /// Step `x`'s relation's entry among the relations bound: its before and after heads and its arity (`None`: no
+    /// entry, or a view).
+    fn entry(&self, x: usize) -> Option<(u32, u32, usize)> {
         if view_of(self.names, self.rel(x), self.arity(x)).is_some() {
             return None;
         }
         let sym = self.rel(x) as u32;
         let n = word::<u32>(self.rels, crate::wave::RL_N_AT) as usize;
         let e = (0..n).find(|&e| sym != 0 && crate::wave::rel(self.rels, e, crate::wave::RL_SYM) == sym)?;
-        let (a, b) = (crate::wave::rel(self.rels, e, crate::wave::RL_AFTER), crate::wave::rel(self.rels, e, crate::wave::RL_BEFORE));
+        let r = |w: usize| crate::wave::rel(self.rels, e, w);
+        Some((r(crate::wave::RL_BEFORE), r(crate::wave::RL_AFTER), r(crate::wave::RL_ARITY) as usize))
+    }
+    /// The head step `x` is read through (the relations' entry's after state, else its before; `None`: no entry, or a
+    /// view: not priced).
+    fn head(&self, x: usize) -> Option<(Option<u32>, usize)> {
+        let (b, a, arity) = self.entry(x)?;
         let h = if a != NONE32 { a } else { b };
-        Some(((h != NONE32).then_some(h), crate::wave::rel(self.rels, e, crate::wave::RL_ARITY) as usize))
+        Some(((h != NONE32).then_some(h), arity))
+    }
+    /// Step `x`'s relation's rows now (0: empty, or not priced).
+    fn rows(&self, x: usize) -> u64 {
+        match self.head(x) {
+            Some((Some(h), arity)) => rerail_blocks::layer::State::chain(self.table, Some(h), arity).map_or(0, |st| st.probe_price(&[])),
+            _ => 0,
+        }
+    }
+    /// Step `x`'s fan-out observed under the bound columns `mask`, when the line last ran.
+    fn observed(&self, x: usize, mask: u32) -> Option<u64> {
+        (word::<u32>(self.memo, self.e + ME_OBS_MASK + 4 * x) == mask).then(|| word::<u64>(self.memo, self.e + ME_OBS + 8 * x))
     }
     /// Step `x`'s price once `placed` ran (§4): its probe by its bound columns (`State::probe_price`), its fan-out by
     /// the first rule of the sequence that applies, at most one for a test. `None`: not priced.
@@ -1519,12 +1613,15 @@ impl Line<'_, '_> {
         let rows = st.probe_price(&[]);
         let probe = st.probe_price(&cols[..nc]);
         if !self.joins(x) {
-            // A comparison reads nothing; a negation probes. Neither binds: fan-out one.
+            // A comparison reads nothing; a negation probes. Neither binds: fan-out one, or what it passed.
             let cmp = self.kind(x) == self.names[N_CMP];
-            return Some(Priced { probe: if cmp { 0 } else { probe }, fan: Q, basis: BASIS_CMP | BASIS_TEST, rows });
+            let (fan, basis) = self.observed(x, mask).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
+            return Some(Priced { probe: if cmp { 0 } else { probe }, fan, basis: basis | BASIS_TEST, rows });
         }
         let (mut fan, mut basis) = (rows.saturating_mul(Q), BASIS_CROSS);
-        if mask != 0 {
+        if let Some(f) = self.observed(x, mask) {
+            (fan, basis) = (f, BASIS_OBSERVED);
+        } else if mask != 0 {
             // The most selective bound column's estimate, then each other's distinct values dividing it.
             let mut best: Option<(u64, u8, usize)> = None;
             for (i, &c) in cols.iter().enumerate().take(nc) {
@@ -1561,10 +1658,19 @@ impl Line<'_, '_> {
 /// A walk's answer: its price, the order, its joins, each key place's basis and rows.
 type Walked = (u64, Order, usize, [u8; MAX_STEPS], [u64; MAX_STEPS]);
 
-/// Line `l`'s steps run in an order (`greedy`: each next join the cheapest a binding, joins that share a bound column
-/// before a cross product, 0137; else key order), from the steps `placed` at its start: its price, the joins in the
-/// order chosen, each key place's basis and rows. `None`: a step not priced.
-fn walk(l: &Line<'_, '_>, mut placed: u64, greedy: bool) -> Option<Walked> {
+/// How a walk picks its next join: key order's first left; the cheapest a binding (joins that share a bound column
+/// before a cross product, 0137); the first left in a given order (a search's).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Key,
+    Greedy,
+    Given,
+}
+
+/// Line `l`'s steps run in an order picked by `mode` (`given` the order a `Pick::Given` walk takes), from the steps
+/// `placed` at its start: its price, the joins in the order chosen, each key place's basis and rows. `None`: a step
+/// not priced.
+fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<Walked> {
     let (mut price, mut b) = (0u64, Q);
     let (mut order, mut joins) = (key_order(), 0usize);
     let (mut basis, mut rows) = ([0u8; MAX_STEPS], [0u64; MAX_STEPS]);
@@ -1586,14 +1692,16 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, greedy: bool) -> Option<Walked> {
         if tested {
             continue;
         }
-        // The next join: key order's first left, or the cheapest a binding (ties to key order).
+        // The next join: key order's first left, the cheapest a binding (ties to key order), or the given order's
+        // first left.
         let mut pick: Option<(usize, Priced, bool)> = None;
-        for x in (0..l.n).filter(|&x| placed >> x & 1 == 0 && l.joins(x)) {
+        let candidates = (0..MAX_STEPS).map(|y| if mode == Pick::Given { given[y] as usize } else { y });
+        for x in candidates.filter(|&x| x < l.n && placed >> x & 1 == 0 && l.joins(x)) {
             let p = l.price(x, placed)?;
             let shares = l.cols(x, placed).0 != 0;
             let better = match &pick {
                 None => true,
-                Some(_) if !greedy => false,
+                Some(_) if mode != Pick::Greedy => false,
                 Some((_, q, s)) => (shares && !s) || (shares == *s && p.probe.saturating_mul(Q).saturating_add(p.fan) < q.probe.saturating_mul(Q).saturating_add(q.fan)),
             };
             if better {
@@ -1619,8 +1727,114 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, greedy: bool) -> Option<Walked> {
     Some((price >> 16, order, joins, basis, rows))
 }
 
-/// `plan_order`'s items: the chains.
+/// Line `l`'s tests closed over the steps `placed` (every step not placed whose variables are all bound, in key order,
+/// until none is left), from the price and bindings so far: the steps placed, the price and the bindings.
+fn close(l: &Line<'_, '_>, mut placed: u64, mut price: u64, mut b: u64) -> Option<(u64, u64, u64)> {
+    loop {
+        let mut tested = false;
+        for x in 0..l.n {
+            if placed >> x & 1 != 0 || !l.cols(x, placed).1 {
+                continue;
+            }
+            let p = l.price(x, placed)?;
+            price = price.saturating_add(qmul(b, p.probe.saturating_mul(Q).saturating_add(p.fan)));
+            b = qmul(b, p.fan);
+            placed |= 1 << x;
+            tested = true;
+        }
+        if !tested {
+            return Some((placed, price, b));
+        }
+    }
+}
+
+/// The search (0123 §7's, a DP over subsets): line `l`'s joins left at its start `start` (at most `DP_JOINS`), each
+/// subset of them placed at its cheapest, a join added to it at a time (its tests closed after it; joins that share a
+/// bound column before a cross product, 0137), in the scratch `sc` from byte `at`. The cheapest order of all of them
+/// (the joins in the order they run, then the rest of the places in key order). `None`: too many joins, too few, or
+/// a step not priced.
+fn search(l: &Line<'_, '_>, start: u64, sc: &mut [u8], at: usize) -> Option<Order> {
+    let (mut jx, mut jn) = ([0usize; DP_JOINS], 0usize);
+    for x in (0..l.n).filter(|&x| start >> x & 1 == 0 && l.joins(x)) {
+        if jn == DP_JOINS {
+            return None;
+        }
+        jx[jn] = x;
+        jn += 1;
+    }
+    if jn < 2 {
+        return None;
+    }
+    let subset = |placed: u64| (0..jn).filter(|&i| placed >> jx[i] & 1 != 0).fold(0usize, |s, i| s | 1 << i);
+    let (s_at, back_at) = (|s: usize| at + DP_SUBSET * s, |s: usize| at + DP_BACK_AT + 4 * s);
+    let subsets = 1usize << jn;
+    for s in 0..subsets {
+        set_word::<u64>(sc, s_at(s), u64::MAX);
+    }
+    let (p0, c0, b0) = close(l, start, 0, Q)?;
+    let first = subset(p0);
+    set_word::<u64>(sc, s_at(first), c0);
+    set_word::<u64>(sc, s_at(first) + 8, b0);
+    set_word::<u64>(sc, s_at(first) + 16, p0);
+    set_word::<u32>(sc, back_at(first), DP_NONE);
+    // A subset's successors are its supersets: in increasing order, each is reached before it is left.
+    for s in first..subsets {
+        let cost = word::<u64>(sc, s_at(s));
+        if cost == u64::MAX {
+            continue;
+        }
+        let (b, placed) = (word::<u64>(sc, s_at(s) + 8), word::<u64>(sc, s_at(s) + 16));
+        let left = |i: &usize| s >> i & 1 == 0 && placed >> jx[*i] & 1 == 0;
+        let any_shares = (0..jn).filter(left).any(|i| l.cols(jx[i], placed).0 != 0);
+        for i in (0..jn).filter(left) {
+            let x = jx[i];
+            if any_shares && l.cols(x, placed).0 == 0 {
+                continue;
+            }
+            let p = l.price(x, placed)?;
+            let c = cost.saturating_add(qmul(b, p.probe.saturating_mul(Q).saturating_add(p.fan)));
+            let (np, c, nb) = close(l, placed | 1 << x, c, qmul(b, p.fan))?;
+            let ns = subset(np);
+            if c < word::<u64>(sc, s_at(ns)) {
+                set_word::<u64>(sc, s_at(ns), c);
+                set_word::<u64>(sc, s_at(ns) + 8, nb);
+                set_word::<u64>(sc, s_at(ns) + 16, np);
+                set_word::<u32>(sc, back_at(ns), (s as u32) | (i as u32) << 16);
+            }
+        }
+    }
+    let full = subsets - 1;
+    if word::<u64>(sc, s_at(full)) == u64::MAX {
+        return None;
+    }
+    // The joins back from the whole set to the start, then in the order they run.
+    let (mut seq, mut k, mut s) = ([0u8; DP_JOINS], 0usize, full);
+    while word::<u32>(sc, back_at(s)) != DP_NONE {
+        let bk = word::<u32>(sc, back_at(s));
+        seq[k] = jx[(bk >> 16) as usize] as u8;
+        k += 1;
+        s = (bk & 0xFFFF) as usize;
+    }
+    let mut order = key_order();
+    for (y, x) in seq[..k].iter().rev().enumerate() {
+        order[y] = *x;
+    }
+    let mut y = k;
+    for x in 0..MAX_STEPS as u8 {
+        if !seq[..k].contains(&x) {
+            order[y] = x;
+            y += 1;
+        }
+    }
+    Some(order)
+}
+
+/// `plan_order`'s items: every chain, or the lines `plan_lines` listed due.
 fn plan_items(c: &Ctx<'_, '_, '_>) -> u32 {
+    let p = <PlanP as crate::Params>::read(c.params);
+    if p.listed != 0 {
+        return word::<u32>(c.read(MEMO), MH_DUE_AT);
+    }
     word::<u32>(c.read(CHAIN_BLOCK), CH_CHAINS_AT)
 }
 
@@ -1631,27 +1845,45 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let p = <PlanP as crate::Params>::read(c.params);
     let table = c.table;
     let k = Kf::of(table, &p.kform());
-    let ([rels], [ch, memo]) = c.views([RELS], [CHAIN_BLOCK, MEMO]);
+    let ([rels], [ch, memo, sc]) = c.views([RELS], [CHAIN_BLOCK, MEMO, SCRATCH]);
     let names = names_of(ch);
-    for x in tile.items() {
+    let chains = word::<u32>(ch, CH_CHAINS_AT) as usize;
+    for i in tile.items() {
+        let x = if p.listed != 0 { word::<u32>(memo, memo_list_at(chains) + 4 * i) as usize } else { i };
         let o = chain_at(ch, x);
         let w = |i: usize| word::<u32>(ch, o + 4 * i);
         let (m, rule, term_at, wave, it, cn) = (w(0) as i32 as i64, w(1) as i32 as i64, w(4), w(5), w(9) as usize, w(10));
         let e = MEMO_AT + MEMO_ENTRY * x;
+        let due = word::<u32>(memo, e + ME_DUE);
+        set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
         if wave == WAVE_SINGLE || item(ch, it).2 != 0 {
             set_word::<u32>(memo, e + ME_STATE, PLANNED_NONE);
             continue;
         }
         let (keys, n) = key_steps(&k, m, rule);
-        let line = Line { k: &k, names: &names, table, rels, m, rule, recheck: wave == WAVE_RECHECK, keys, n };
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
-        let (state, order, kp, price, joins, basis, rows) = if p.seed != 0 {
-            (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
-        } else {
-            match (walk(&line, start, false), walk(&line, start, true)) {
-                (Some(key), Some(g)) if g.0 < key.0 => (PLANNED_PRICED, g.1, key.0, g.0, g.2, g.3, g.4),
-                (Some(key), _) => (PLANNED_KEY, key.1, key.0, key.0, key.2, key.3, key.4),
-                _ => (PLANNED_UNPRICED, key_order(), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS]),
+        let (state, order, kp, price, joins, basis, rows) = {
+            let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, recheck: wave == WAVE_RECHECK, keys, n };
+            let first = u64::from(word::<u32>(memo, e + ME_FIRST)).max(1);
+            if p.seed != 0 {
+                (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
+            } else {
+                let ko = key_order();
+                match (walk(&line, start, Pick::Key, &ko), walk(&line, start, Pick::Greedy, &ko)) {
+                    (Some(key), Some(g)) => {
+                        // Greedy first (0123 §7): searched only when due to be, or priced at a search's work.
+                        let mut best = if g.0 < key.0 { (PLANNED_PRICED, g) } else { (PLANNED_KEY, key) };
+                        if due == DUE_SEARCH || g.0.saturating_mul(first) >= SEARCH_WORK {
+                            let found = search(&line, start, sc, BODY_AT + DP_BYTES * x).and_then(|o| walk(&line, start, Pick::Given, &o));
+                            if let Some(d) = found.filter(|d| d.0 < best.1.0) {
+                                best = (PLANNED_SEARCHED, d);
+                            }
+                        }
+                        let (s, b) = best;
+                        (s, b.1, key.0, b.0, b.2, b.3, b.4)
+                    }
+                    _ => (PLANNED_UNPRICED, key_order(), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS]),
+                }
             }
         };
         set_word::<u64>(memo, e + ME_PRICE, price);
@@ -1681,3 +1913,133 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 }
 
 pub const PLAN_ORDER_PHASES: &[TwinPhase] = &[TwinPhase { name: "order", items: plan_items, run: plan_order, again: None }];
+
+// ---- plan_lines: each line's measures folded, and the lines due listed (the *Priced Chain Orders* page, §3) ---------
+
+/// `fold`: a line an item. With `init`, its entry's first words (key order, nothing measured). Else what it measured
+/// since it was last read (the frame operators' counts a run step): its work, its first step's bindings, and each
+/// step's fan-out at its key place under the pattern it ran with, the counts read again from none; a line that did
+/// nothing observes nothing (0122 §1). Then whether it is due, and how: a line not yet planned when its change has
+/// rows (a term's source changed; another line, a relation it joins has rows: 0123 §9); a planned one that ran past
+/// its price (a search's work priced under one, 0123 §7; 8× its price, 0203 §3) to be searched; one whose work grown
+/// by its relations' growth since it was priced passed a search's (0122 §1), greedy.
+fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let p = <LinesP as crate::Params>::read(c.params);
+    let table = c.table;
+    let k = Kf::of(table, &p.kform());
+    let ([rels, ch], [memo]) = c.views([RELS, CHAIN_BLOCK], [MEMO]);
+    let names = names_of(ch);
+    for x in tile.items() {
+        let e = MEMO_AT + MEMO_ENTRY * x;
+        if p.init != 0 {
+            for (at, v) in [(ME_PRICE, 0u64), (ME_KEY_PRICE, 0), (ME_RAN, 0)] {
+                set_word::<u64>(memo, e + at, v);
+            }
+            for (at, v) in [(ME_STATE, PLANNED_NONE), (ME_JOINS, 0), (ME_DUE, DUE_NONE), (ME_FIRST, 0)] {
+                set_word::<u32>(memo, e + at, v);
+            }
+            for y in 0..MAX_STEPS {
+                memo[e + ME_ORDER + y] = y as u8;
+                memo[e + ME_BASIS + y] = 0;
+                for at in [ME_ROWS, ME_SEEN, ME_FOUND] {
+                    set_word::<u32>(memo, e + at + 4 * y, 0);
+                }
+                set_word::<u64>(memo, e + ME_OBS + 8 * y, 0);
+                set_word::<u32>(memo, e + ME_OBS_MASK + 4 * y, NO_OBS);
+            }
+            continue;
+        }
+        set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
+        let o = chain_at(ch, x);
+        let w = |i: usize| word::<u32>(ch, o + 4 * i);
+        let (m, rule, term_at, wave, it, steps) = (w(0) as i32 as i64, w(1) as i32 as i64, w(4), w(5), w(9) as usize, w(6) as usize);
+        if wave == WAVE_SINGLE || item(ch, it).2 != 0 {
+            continue;
+        }
+        let (keys, n) = key_steps(&k, m, rule);
+        // The counts, folded: each run step's key place found by its key.
+        let (mut ran, mut s) = (0u64, o + 4 * CHAIN_WORDS);
+        // A step's matches are the bindings of the next (its head's past the last); its first step's rows (a term's
+        // change, a recheck's candidates, a cold chain's first relation) the second's.
+        let seen = |memo: &[u8], q: usize| if q < MAX_STEPS { u64::from(word::<u32>(memo, e + ME_SEEN + 4 * q)) } else { 0 };
+        let (ran_now, first) = (seen(memo, 0) != 0, seen(memo, 1));
+        for q in 0..steps.min(MAX_STEPS) {
+            let (sn, fd) = (seen(memo, q), u64::from(word::<u32>(memo, e + ME_FOUND + 4 * q)));
+            if sn > 0 {
+                ran = ran.saturating_add(sn + fd);
+                let (sk, sj, pattern) = (word::<u32>(ch, s + 16), word::<u32>(ch, s + 20), word::<u32>(ch, s + 28));
+                if let Some(kp) = (0..n).find(|&y| k.key(keys[y]) == (i64::from(sk as i32), i64::from(sj as i32))) {
+                    set_word::<u64>(memo, e + ME_OBS + 8 * kp, seen(memo, q + 1).saturating_mul(Q) / sn);
+                    set_word::<u32>(memo, e + ME_OBS_MASK + 4 * kp, pattern);
+                }
+            }
+            s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+        }
+        for q in 0..(steps + 1).min(MAX_STEPS) {
+            set_word::<u32>(memo, e + ME_SEEN + 4 * q, 0);
+            set_word::<u32>(memo, e + ME_FOUND + 4 * q, 0);
+        }
+        if ran_now {
+            set_word::<u32>(memo, e + ME_FIRST, first as u32);
+            set_word::<u64>(memo, e + ME_RAN, ran);
+        }
+        let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, recheck: wave == WAVE_RECHECK, keys, n };
+        let state = word::<u32>(memo, e + ME_STATE);
+        let due = if state == PLANNED_NONE {
+            let changed = if term_at != NONE32 {
+                line.entry(term_at as usize).is_some_and(|(b, a, _)| a != NONE32 && a != b)
+            } else {
+                (0..n).any(|y| line.joins(y) && line.rows(y) > 0)
+            };
+            if changed { DUE_GREEDY } else { DUE_NONE }
+        } else if state == PLANNED_DRAWN {
+            DUE_NONE
+        } else {
+            // Its work when it last ran (one that did nothing, one row: an order kept from an empty input is planned
+            // once it fills), grown; held to its price only when it ran since (0123 §7: until a line runs again, a new
+            // plan is not held to its old work).
+            let (ran, price) = (word::<u64>(memo, e + ME_RAN), word::<u64>(memo, e + ME_PRICE));
+            let priced = price.saturating_mul(u64::from(word::<u32>(memo, e + ME_FIRST)).max(1));
+            let mut grown = ran.max(1);
+            for y in (0..n).filter(|&y| line.joins(y)) {
+                let then = u64::from(word::<u32>(memo, e + ME_ROWS + 4 * y));
+                let now = line.rows(y);
+                if then > 0 && now > then {
+                    grown = grown.saturating_mul(now) / then;
+                }
+            }
+            if ran_now && ((priced < SEARCH_WORK && ran >= SEARCH_WORK) || ran > MISPRICED.saturating_mul(priced)) {
+                DUE_SEARCH
+            } else if grown >= SEARCH_WORK {
+                DUE_GREEDY
+            } else {
+                DUE_NONE
+            }
+        };
+        set_word::<u32>(memo, e + ME_DUE, due);
+    }
+}
+
+/// `list`: one item. The lines due, by number, into the list past the entries; its length in the header.
+fn plan_list(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let ([ch], [memo]) = c.views([CHAIN_BLOCK], [MEMO]);
+    let chains = word::<u32>(ch, CH_CHAINS_AT) as usize;
+    let mut at = 0usize;
+    for x in 0..chains {
+        if word::<u32>(memo, MEMO_AT + MEMO_ENTRY * x + ME_DUE) != DUE_NONE {
+            set_word::<u32>(memo, memo_list_at(chains) + 4 * at, x as u32);
+            at += 1;
+        }
+    }
+    set_word::<u32>(memo, MH_DUE_AT, at as u32);
+}
+
+/// `plan_lines`' items: the chains.
+fn lines_items(c: &Ctx<'_, '_, '_>) -> u32 {
+    word::<u32>(c.read(CHAIN_BLOCK), CH_CHAINS_AT)
+}
+
+pub const PLAN_LINES_PHASES: &[TwinPhase] = &[
+    TwinPhase { name: "fold", items: lines_items, run: plan_fold, again: None },
+    TwinPhase { name: "list", items: |_| 1, run: plan_list, again: None },
+];

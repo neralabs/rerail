@@ -2645,17 +2645,6 @@ pub(super) unsafe fn i691bc2074e04df60(l: &Launch, lid0: u32, k: R<2>, x0: *cons
 	return res;
 }
 
-/// `plan_order_order_items_n`.
-#[inline]
-pub(super) unsafe fn i6920069ac97a4816(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, x1: *const u8, x2: *const u8, x3: *const u8, x4: *const u8, x5: *const u8) -> u32 {
-	let mut live = k;
-	let mut res: u32 = 0;
-	if !any(&live) { return res; }
-	let t0 = if760e5411abc21d8(l, lid0, live, arg0, (x1.wrapping_add(10u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-	res = (t0.wrapping_add(452usize) as *const u32).read_unaligned();
-	return res;
-}
-
 /// `src_item`.
 pub(super) unsafe fn i696395b5cbe3b5a8(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, mut x1: R<2>, x2: &mut R<2>, x3: &mut R<2>) -> [[u8; 80]; 8] {
     let a0: *const u8 = (x0 as *const *const u8).read_unaligned();
@@ -3342,18 +3331,6 @@ pub(super) unsafe fn i6a4a96988d5c3e82(l: &Launch, lid0: u32, k: R<2>, x0: R<4>,
 	let mut live = k;
 	let mut res = Z4;
 	res = ia743c294800091de(l, lid0, live, x0, &mut (*x1), 0u32, x2);
-	return res;
-}
-
-/// `ic_data`.
-#[inline]
-pub(super) unsafe fn i6a77f5b9a2577c76(l: &Launch, lid0: u32, k: R<2>, x0: R<4>) -> R<4> {
-	let mut live = k;
-	let mut res = Z4;
-	let t0 = splat(48u32);
-	let t1 = i1c43e472eaa43ec5(l, lid0, live, x0, t0, 8u32);
-	let t2: R<2> = lo(t1);
-	res = x0 + cat_w(t2, Z2);
 	return res;
 }
 

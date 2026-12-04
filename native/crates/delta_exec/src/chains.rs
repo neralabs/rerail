@@ -10,7 +10,7 @@ use crate::op::{Across, Bound, Found, Independence, Inside, Output, Over, Params
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::{BODY_AT, Table, word};
 use rerail_delta_twins::Params;
-use rerail_delta_twins::chains::{self as twin, ChainsP, PlanP};
+use rerail_delta_twins::chains::{self as twin, ChainsP, LinesP, PlanP};
 
 /// The chain block's reservation: the chains a program's lowering can grow it to (address space, resident as written).
 pub const CHAINS_RESERVE: usize = 256 << 20;
@@ -81,12 +81,14 @@ pub fn chains_facts(_: &Table<'_>, _: usize, ch: &[u8], _: Option<usize>) -> Vec
     rows
 }
 
-/// Order (an item a chain).
+/// Order (an item a chain, or a line listed due).
 static PLAN_ORDER_PHASES: [Phase; 1] = [ph("order", Across::Nothing, Output::InPlace, &[])];
+/// Fold (an item a chain), list (one item).
+static PLAN_LINES_PHASES: [Phase; 2] = [ph("fold", Across::Nothing, Output::InPlace, &[]), ph("list", Across::Nothing, Output::InPlace, &[])];
 
 /// `plan_order` (the *Priced Chain Orders* page, §3): read facts (the K-form, as `chains`) · read the atoms · read the
 /// language's table · rw the chain block (each line rewritten in place) · read the relations a wave binds (their heads)
-/// · rw the memo.
+/// · rw the memo · rw the scratch (a searched line's subsets).
 pub static PLAN_ORDER: Signature = Signature::of(
     &crate::op::interfaces::PLAN_ORDER,
     ParamsLayout::of::<PlanP>(),
@@ -95,22 +97,51 @@ pub static PLAN_ORDER: Signature = Signature::of(
     plan_order_facts,
 );
 
-/// The memo's facts: each entry's price, key order's, its state, joins, order, bases and rows; and the chain block's.
+/// `plan_lines` (the *Priced Chain Orders* page, §3): read facts (the K-form, as `chains`) · read the atoms · read the
+/// language's table · read the chain block · read the relations a wave binds (their heads) · rw the memo.
+pub static PLAN_LINES: Signature = Signature::of(
+    &crate::op::interfaces::PLAN_LINES,
+    ParamsLayout::of::<LinesP>(),
+    &PLAN_LINES_PHASES,
+    Independence::Along("chains: a line's measures and whether it is due are its own"),
+    plan_order_facts,
+);
+
+/// The memo's facts: each entry's price, key order's, its state, joins, order, bases and rows, and what it measured
+/// (its work, whether it is due, its first step's bindings, each run step's counts, each key place's observed fan-out
+/// and pattern); the due list (its length first); and the chain block's. A scratch's none (a search's working rows).
 pub fn plan_order_facts(table: &Table<'_>, slot: usize, b: &[u8], part: Option<usize>) -> Vec<Vec<i64>> {
     if slot == twin::CHAIN_BLOCK {
         return chains_facts(table, slot, b, part);
     }
-    let n = b.len().saturating_sub(twin::MEMO_AT) / twin::MEMO_ENTRY;
-    (0..n)
+    if slot == twin::SCRATCH {
+        return Vec::new();
+    }
+    memo_facts(b)
+}
+
+/// A memo's facts (`plan_order_facts`), also the frame operators' memo slot's.
+pub fn memo_facts(b: &[u8]) -> Vec<Vec<i64>> {
+    let n = b.len().saturating_sub(twin::MEMO_AT) / (twin::MEMO_ENTRY + 4);
+    let mut rows: Vec<Vec<i64>> = (0..n)
         .map(|x| {
             let e = twin::MEMO_AT + twin::MEMO_ENTRY * x;
-            let mut row = vec![x as i64, word::<u64>(b, e + twin::ME_PRICE) as i64, word::<u64>(b, e + twin::ME_KEY_PRICE) as i64, i64::from(word::<u32>(b, e + twin::ME_STATE)), i64::from(word::<u32>(b, e + twin::ME_JOINS))];
+            let w32 = |at: usize| i64::from(word::<u32>(b, e + at));
+            let w64 = |at: usize| word::<u64>(b, e + at) as i64;
+            let mut row = vec![x as i64, w64(twin::ME_PRICE), w64(twin::ME_KEY_PRICE), w32(twin::ME_STATE), w32(twin::ME_JOINS), w64(twin::ME_RAN), w32(twin::ME_DUE), w32(twin::ME_FIRST)];
             row.extend((0..twin::MAX_STEPS).map(|y| i64::from(b[e + twin::ME_ORDER + y])));
             row.extend((0..twin::MAX_STEPS).map(|y| i64::from(b[e + twin::ME_BASIS + y])));
-            row.extend((0..twin::MAX_STEPS).map(|y| i64::from(word::<u32>(b, e + twin::ME_ROWS + 4 * y))));
+            for at in [twin::ME_ROWS, twin::ME_SEEN, twin::ME_FOUND, twin::ME_OBS_MASK] {
+                row.extend((0..twin::MAX_STEPS).map(|y| w32(at + 4 * y)));
+            }
+            row.extend((0..twin::MAX_STEPS).map(|y| w64(twin::ME_OBS + 8 * y)));
             row
         })
-        .collect()
+        .collect();
+    let due = word::<u32>(b, twin::MH_DUE_AT) as usize;
+    let list = twin::memo_list_at(n);
+    rows.push([-1, due as i64].into_iter().chain((0..due.min(n)).map(|i| i64::from(word::<u32>(b, list + 4 * i)))).collect());
+    rows
 }
 
 /// The module's operations declared from their UKL interfaces, and their twins registered as their references.
@@ -119,6 +150,8 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     reg.register_reference(Version::twin(chains, "chains twin", twin::CHAINS_PHASES, &CHAINS_PHASES))?;
     let plan = reg.declare(&PLAN_ORDER)?;
     reg.register_reference(Version::twin(plan, "plan_order twin", twin::PLAN_ORDER_PHASES, &PLAN_ORDER_PHASES))?;
+    let lines = reg.declare(&PLAN_LINES)?;
+    reg.register_reference(Version::twin(lines, "plan_lines twin", twin::PLAN_LINES_PHASES, &PLAN_LINES_PHASES))?;
     Ok(())
 }
 
@@ -133,6 +166,8 @@ pub struct Chains {
     /// a line again from.
     pub kform: [Option<BlockId>; RELATIONS.len()],
     pub atoms: BlockId,
+    /// Its plan's memo (the operator's cache, 0686 §6.1): each line's order, price and what it measured.
+    pub memo: BlockId,
 }
 
 /// The chain block's first room: its counters, and a guess of a program's items and chains (`count` and `scan` grow it
@@ -163,27 +198,59 @@ pub fn launch_of(dir: &mut Directory, heads: &[Option<BlockId>; RELATIONS.len()]
     (slots, p, empties)
 }
 
-/// A memo for `chains`' lines (the operator's cache, 0686 §6.1): an entry a chain, each written by `plan_order`.
-pub fn memo_of(dir: &mut Directory, chains: &Chains) -> BlockId {
-    dir.make(kind::CONTROL, twin::memo_bytes(chains.answer.chains as usize))
+/// A memo for `chains`' lines (the operator's cache, 0686 §6.1): an entry a chain, each made by `plan_lines`' first
+/// launch (`init`), and its due list.
+fn memo_of(dir: &mut Directory, chains: usize) -> BlockId {
+    dir.make(kind::CONTROL, twin::memo_bytes(chains))
 }
 
-/// `plan_order`'s params for `chains` (its K-form's heads) and a test's `seed` (0: none).
-pub fn plan_params(chains: &Chains, seed: u64) -> [u8; PlanP::SIZE] {
+/// A scratch for `plan_order`'s searches: `DP_BYTES` a chain, reserved, touched only where a line is searched.
+pub fn scratch_of(dir: &mut Directory, chains: &Chains) -> BlockId {
+    let bytes = twin::DP_BYTES * (chains.answer.chains as usize).max(1);
+    dir.make_capped(kind::CONTROL, bytes, 0, bytes + (64 << 10))
+}
+
+/// `plan_order`'s params for `chains` (its K-form's heads), a test's `seed` (0: none), and whether it plans the lines
+/// listed due (else every line).
+pub fn plan_params(chains: &Chains, seed: u64, listed: bool) -> [u8; PlanP::SIZE] {
     let id = |k: usize| chains.kform[k].map_or(twin::NONE, |b| u64::from(b.0));
     let mut p = [0u8; PlanP::SIZE];
-    PlanP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), seed }.write(&mut p);
+    PlanP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), seed, listed: u64::from(listed) }.write(&mut p);
     p
 }
 
-/// `plan_order` (one launch): each line of `chains` priced over the relations a wave binds `rels` (`wave::rels_block`)
-/// and its joins put in the order priced cheapest, key order on a tie; or, with a test's `seed`, an order drawn for it.
-/// Each chain rewritten where it lies; the memo `memo` holds each line's order, price and bases.
-pub fn plan_order(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: BlockId, memo: BlockId, seed: u64) -> Result<(), String> {
+/// `plan_lines`' params for `chains` and whether it makes the memo's entries.
+pub fn lines_params(chains: &Chains, init: bool) -> [u8; LinesP::SIZE] {
+    let id = |k: usize| chains.kform[k].map_or(twin::NONE, |b| u64::from(b.0));
+    let mut p = [0u8; LinesP::SIZE];
+    LinesP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), init: u64::from(init) }.write(&mut p);
+    p
+}
+
+/// `plan_order` (one launch): the lines of `chains` (every one, or those `plan_lines` listed due) priced over the
+/// relations a wave binds `rels` (`wave::rels_block`) and their joins put in the order priced cheapest, key order on
+/// a tie, searched where due or priced at a search's work; or, with a test's `seed`, an order drawn for each. Each
+/// chain rewritten where it lies; its memo holds each line's order, price and bases.
+pub fn plan_order(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: BlockId, seed: u64, listed: bool) -> Result<(), String> {
     let lang = crate::intern::language(ops, dir)?;
     let (mut slots, _, empties) = launch_of(dir, &chains.kform, chains.atoms, lang, chains.block);
-    slots.extend([rels, memo]);
-    let ran = ops.run(dir, &PLAN_ORDER, &slots, &plan_params(chains, seed), Tiling::WHOLE);
+    let scratch = scratch_of(dir, chains);
+    slots.extend([rels, chains.memo, scratch]);
+    let ran = ops.run(dir, &PLAN_ORDER, &slots, &plan_params(chains, seed, listed), Tiling::WHOLE);
+    for e in empties {
+        dir.release(e);
+    }
+    dir.release(scratch);
+    ran
+}
+
+/// `plan_lines` (one launch): each line of `chains`' measures folded into its memo, and the lines due listed, over the
+/// relations a wave binds `rels`; with `init`, the memo's entries made.
+pub fn plan_lines(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: BlockId, init: bool) -> Result<(), String> {
+    let lang = crate::intern::language(ops, dir)?;
+    let (mut slots, _, empties) = launch_of(dir, &chains.kform, chains.atoms, lang, chains.block);
+    slots.extend([rels, chains.memo]);
+    let ran = ops.run(dir, &PLAN_LINES, &slots, &lines_params(chains, init), Tiling::WHOLE);
     for e in empties {
         dir.release(e);
     }
@@ -255,17 +322,18 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
     })();
     match read {
         Ok((answer, patterns)) => {
-            let chains = Chains { block: ch, answer, patterns, kform: *heads, atoms };
-            // A test's drawn orders (`with_drawn_orders`): each line's joins in an order drawn for it, by `plan_order`.
+            let memo = memo_of(dir, answer.chains as usize);
+            let chains = Chains { block: ch, answer, patterns, kform: *heads, atoms, memo };
+            // The memo's entries made; then, for a test's drawn orders (`with_drawn_orders`), each line's joins in an
+            // order drawn for it, by `plan_order`.
+            let rels = crate::wave::rels_block(dir, &[], &[], None)?;
+            let mut ran = plan_lines(ops, dir, &chains, rels, true);
             let seed = order_seed();
-            if seed != 0 {
-                let rels = crate::wave::rels_block(dir, &[], &[], None)?;
-                let memo = memo_of(dir, &chains);
-                let ran = plan_order(ops, dir, &chains, rels, memo, seed);
-                dir.release(rels);
-                dir.release(memo);
-                ran?;
+            if seed != 0 && ran.is_ok() {
+                ran = plan_order(ops, dir, &chains, rels, seed, false);
             }
+            dir.release(rels);
+            ran?;
             Ok(chains)
         }
         Err(e) => {

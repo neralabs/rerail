@@ -1109,6 +1109,23 @@ DELTA_LANES(wave_seed_seed)
 // Whether tuple `i` reaches its chain's end at position `p` (`filter` moves it into the ends frame).
 UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return wv_is_end(st_op(ch, wv_step(ch, FT(fin, i, T_CHAIN), p))); }
 
+// Past a scan's growth, each tuple kernel `K` owns at position `at` into its line's memo entry (the twin's `op_scan`):
+// a binding of the step it is at (a chain's end: one reaching its head), and the rows its step's probe walks.
+UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t at, uint32_t K) {
+    if (at >= CH_MAX_STEPS) return;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t g = FT(fin, i, T_TAG), x = FT(fin, i, T_CHAIN);
+        if (g >> TAG_SHIFT != K || x == WV_HOLE) continue;
+        uint32_t e = PO_MEMO_AT + PO_MEMO_ENTRY * x + 4u * at;
+        uint32_t s = U32(memo, e + PO_ME_SEEN);
+        U32(memo, e + PO_ME_SEEN) = s == 0xFFFFFFFFu ? s : s + 1u;
+        if (!wv_ends_here(ch, fin, i, at)) {
+            uint64_t f = (uint64_t)U32(memo, e + PO_ME_FOUND) + (uint64_t)(g & TAG_MASK);
+            U32(memo, e + PO_ME_FOUND) = f > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)f;
+        }
+    }
+}
+
 // A frame operator `name` of kernel `K`: `count` (a lane a tuple: its outputs' bound, `wv_bound`, no row walked; its
 // tag), `scan` (one item: each owned tuple's place, a chain's end in the ends frame and any other in the next frame,
 // both grown to them; the run's work: a probe a tuple a step that probes), `write` (a lane a tuple: its outputs at its
@@ -1142,6 +1159,7 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
         uint32_t base = PARAMS(WaveP).open != 0u ? 0u : fr_len(SLOT(F_OUT)), ebase = fr_len(SLOT(F_ENDS));            \
         if (!REACH(F_OUT, FR_TUPLES_AT + 4u * stride * (base + total))) return;                                       \
         if (!REACH(F_ENDS, FR_TUPLES_AT + 4u * stride * (ebase + ends))) return;                                      \
+        wv_memo_counts(ch, fin, SLOT(F_MEMO), n, at, K);                                                              \
         Blk out = SLOT(F_OUT), endf = SLOT(F_ENDS), cands = SLOT(F_CANDS);                                            \
         uint32_t place = base, eplace = ebase;                                                                        \
         for (uint32_t i = 0u; i < n; i++) {                                                                           \

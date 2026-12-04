@@ -126,6 +126,7 @@ pub fn seed_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) ->
 pub fn frame_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::F_CANDS => vec![cands_head(bytes)],
+        twin::F_MEMO => crate::chains::memo_facts(bytes),
         _ => frame_rows(bytes, true, slot == twin::F_OUT || slot == twin::F_ENDS),
     }
 }
@@ -229,9 +230,9 @@ impl Scratch {
 
     /// The wave's blocks by its program's parameters' names: the chain block, the docs block, the language's table,
     /// these scratch blocks, the relations bound, and the outputs' runs (`r<group>-<k>`, `OUTS` a group).
-    pub(crate) fn named(&self, chains: BlockId, docs: BlockId, lang: BlockId, rels: BlockId, runs: &[BlockId]) -> Vec<(String, BlockId)> {
+    pub(crate) fn named(&self, chains: &crate::chains::Chains, docs: BlockId, lang: BlockId, rels: BlockId, runs: &[BlockId]) -> Vec<(String, BlockId)> {
         let mut named: Vec<(String, BlockId)> =
-            [("chains", chains), ("docs", docs), ("lang", lang), ("f0", self.frames[0]), ("f1", self.frames[1]), ("ends", self.ends), ("set", self.set), ("rels", rels), ("cands", self.cands), ("map", self.map), ("pick", self.pick)]
+            [("chains", chains.block), ("memo", chains.memo), ("docs", docs), ("lang", lang), ("f0", self.frames[0]), ("f1", self.frames[1]), ("ends", self.ends), ("set", self.set), ("rels", rels), ("cands", self.cands), ("map", self.map), ("pick", self.pick)]
                 .into_iter()
                 .map(|(n, b)| (n.to_string(), b))
                 .collect();
@@ -310,7 +311,7 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
     let rels = rels_block(dir, &[], &shapes, None)?;
     let s = Scratch::kept(dir);
     let ran = program(chains.answer.longest, RELATIONS.len().div_ceil(OUTS), None, Pass::Single).and_then(|p| {
-        let named = s.named(chains.block, docs, lang, rels, runs);
+        let named = s.named(chains, docs, lang, rels, runs);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
     });
@@ -336,7 +337,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
     let ran = program(chains.answer.longest, groups, fix, if cold { Pass::Cold } else { Pass::Delta }).and_then(|p| {
         let all: Vec<BlockId> = runs.iter().chain(&spare).copied().collect();
-        let named = s.named(chains.block, docs, lang, rels_id, &all);
+        let named = s.named(chains, docs, lang, rels_id, &all);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
     });
@@ -418,7 +419,7 @@ fn call(out: &mut String, indent: usize, sig: &Signature, slots: &[&str], params
 pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass) -> String {
     let cold = run == Pass::Cold;
     let runs = |g: usize| -> Vec<String> { (0..OUTS).map(|k| format!("r{g}-{k}")).collect() };
-    let mut params: Vec<String> = ["chains", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick"].map(String::from).into();
+    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick"].map(String::from).into();
     params.extend((0..groups).flat_map(runs));
     let mut t = format!("(define (wave {})\n", params.join(" "));
     if fix.is_some() {
@@ -439,7 +440,7 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass) -> String 
         let frame = |t: &mut String, sig: &Signature, fin: &str, fout: &str, p: u32, open: bool| {
             let mut slots: Vec<&str> = vec!["chains", fin, "docs", "lang", fout, "rels", "cands", "ends"];
             slots.extend(rg.iter().map(String::as_str));
-            slots.push("map");
+            slots.extend(["map", "memo"]);
             call(t, indent, sig, &slots, &wave(p, open, mode, g as u32));
         };
         let (mut fin, mut fout) = ("f0", "f1");

@@ -281,6 +281,9 @@ pub const F_ENDS: usize = 7;
 pub const F_RUNS: usize = 8;
 /// The component's map (`H_MAP`'s): which of its kept rows are present, a round's own reads' test.
 pub const F_MAP: usize = F_RUNS + OUTS;
+/// The plan's memo (`chains::MEMO_ENTRY` a chain): `scan` adds each tuple it owns to its line's counts at the step, a
+/// binding and its matches (the *Priced Chain Orders* page, §3: what the line measured, read by `plan_lines`).
+pub const F_MEMO: usize = F_MAP + 1;
 /// The slots of `head`: the output relations' runs from `H_RUNS` (the single-file wave's: `kform::RELATIONS`' order).
 pub const H_CHAIN: usize = 0;
 pub const H_IN: usize = 1;
@@ -1640,6 +1643,23 @@ fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let ebase = frame_len(c.read(F_ENDS));
     if !c.reach(F_OUT, frame_bytes(stride, base + total)) || !c.reach(F_ENDS, frame_bytes(stride, ebase + ends)) {
         return;
+    }
+    // Past its growth (a scan grown runs again), each tuple it owns into its line's memo entry: a binding of the step
+    // it is at (a chain's end: one reaching its head), and the rows its step's probe walks (its count's bound).
+    {
+        let ([chb, fin], [memo]) = c.views([F_CHAIN, F_IN], [F_MEMO]);
+        for i in 0..frame_len(fin) {
+            let g = tag(fin, i);
+            let x = tuple(fin, i)[T_CHAIN];
+            if g >> TAG_SHIFT != K || x == HOLE || w.p as usize >= ch::MAX_STEPS {
+                continue;
+            }
+            let e = ch::MEMO_AT + ch::MEMO_ENTRY * x as usize + 4 * w.p as usize;
+            set_word::<u32>(memo, e + ch::ME_SEEN, word::<u32>(memo, e + ch::ME_SEEN).saturating_add(1));
+            if !ends_here(chb, fin, i, w.p) {
+                set_word::<u32>(memo, e + ch::ME_FOUND, word::<u32>(memo, e + ch::ME_FOUND).saturating_add(g & TAG_MASK));
+            }
+        }
     }
     let ([chb], [fin, out, endf, cands]) = c.views([F_CHAIN], [F_IN, F_OUT, F_ENDS, F_CANDS]);
     let (mut place, mut eplace) = (base as u32, ebase as u32);

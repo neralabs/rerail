@@ -2464,6 +2464,28 @@ pub(super) unsafe fn i655228825d41843c(l: &Launch, lid0: u32, k: R<2>, x0: R<4>,
 	return res;
 }
 
+/// `po_arity`.
+pub(super) unsafe fn i65816a72455a1db5(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1b: *const u8, x1i: u32, x2: R<2>) -> R<2> {
+	let mut x3 = Z2;
+	let mut live = k;
+	let mut res = Z2;
+	if !any(&live) { return res; }
+	let t0 = iota(x1i);
+	let t1 = ix_on(live, t0);
+	let t2 = ld_u64(x1b.wrapping_add(24u64 as usize) as *const u8, t1, 56);
+	let t3 = ix_on(live, t0);
+	let t4 = ld_u64(x1b.wrapping_add(32u64 as usize) as *const u8, t3, 56);
+	x3 = i872f4f810860ad31(l, lid0, live, x0, t2, t4, x2);
+	let t5 = ix_on(live, t0);
+	let t6 = ld_u64(x1b.wrapping_add(24u64 as usize) as *const u8, t5, 56);
+	let t7 = ix_on(live, t0);
+	let t8 = ld_u64(x1b.wrapping_add(32u64 as usize) as *const u8, t7, 56);
+	let t9 = i13051206617fb895(l, lid0, live, x0, x3);
+	let t10 = i01879d3765351561(l, lid0, live, x0, x3);
+	res = i0c81ca542bd82f83(l, lid0, live, x0, t6, t8, t9, t10);
+	return res;
+}
+
 /// `packed_get`.
 pub(super) unsafe fn i65892bd76409583f(l: &Launch, lid0: u32, k: R<2>, x0: R<4>, x1: R<2>, x2: R<2>) -> R<4> {
 	let mut x6 = Z2;
