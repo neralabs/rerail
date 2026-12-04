@@ -12,6 +12,7 @@
 //! its files, an old entry the memo dropped) gives the keeper up: that run measures as before, and the next one
 //! counts every file in again (the backfill).
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -297,7 +298,7 @@ impl Keeper {
             let doc_at = &self.doc_at;
             let mut rels: Vec<(&String, &mut RelStats)> = self.rels.iter_mut().filter(|(key, _)| pick(key) && entry.rows.contains_key(*key)).collect();
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                rels.par_iter_mut().with_min_len(16).for_each(|(key, stats)| {
+                rels.par_iter_mut().carried().with_min_len(16).for_each(|(key, stats)| {
                     let (width, values) = &entry.rows[*key];
                     match doc_at.get(*key) {
                         Some(at) => rows_in(stats, key, values, *width, *at),

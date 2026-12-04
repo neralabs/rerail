@@ -14,6 +14,8 @@
 //! Outside a run, each gives a value of its own that nothing keeps.
 
 pub mod account;
+pub mod carry;
+pub use carry::{Carried as CarriedIter, CarriedExt, Carry};
 pub mod filed;
 pub mod mldb;
 pub mod work;
@@ -105,8 +107,6 @@ pub struct Machine {
 
 impl Machine {
     pub fn new() -> std::sync::Arc<Machine> {
-        // Before any of its pools makes a job: every pool's jobs carry their makers' runs.
-        install_carrier();
         std::sync::Arc::default()
     }
     /// Its value of type `T`, made the first time it is asked for.
@@ -394,28 +394,31 @@ fn context_here() -> Context {
     CONTEXT.try_with(|c| c.borrow().clone()).unwrap_or_default()
 }
 
-/// What a job made on this thread carries to the thread that runs it (rayon-core's patch, `set_job_carrier`): the
-/// run under way and its context (`job_run`). A loop's items split by rayon's `join`, and a half another thread steals
-/// runs in its maker's run, whichever runs share the pool (decision 0442, Q300). Nothing where the thread holds no
-/// run: a thread the engine gave none (in a test build, a test's own thread carries the tests' object).
-/// The work account open where the job was made goes with it (`account`), whether or not a run does.
-fn carry() -> Option<rayon_core::Carried> {
+/// What a job carries: its maker's run and context (`job_run`), and the work account open where it was made.
+type Carried = (Option<std::sync::Arc<dyn RunOwn>>, Option<std::sync::Arc<account::Account>>);
+
+/// What a job made on this thread carries to the thread that runs it ([`Carry`]): the run under way and its context
+/// (`job_run`). A loop's items split by rayon's `join`, and a piece another thread steals runs in its maker's run,
+/// whichever runs share the pool (decision 0442, Q300). Nothing where the thread holds no run: a thread the engine
+/// gave none (in a test build, a test's own thread carries the tests' object). The work account open where the job
+/// was made goes with it (`account`), whether or not a run does.
+fn carry() -> Option<Carried> {
     let account = account::current();
     if RUN.try_with(|r| r.borrow().is_none()).unwrap_or(true) {
         #[cfg(feature = "test-hooks")]
         if on_a_tests_thread() {
-            return Some(Box::new((job_run(), account)));
+            return Some((job_run(), account));
         }
-        return account.map(|a| Box::new((None::<std::sync::Arc<dyn RunOwn>>, Some(a))) as rayon_core::Carried);
+        return account.map(|a| (None, Some(a)));
     }
-    Some(Box::new((job_run(), account)))
+    Some((job_run(), account))
 }
 
 /// Enters what a job carried (`carry`) on the thread that runs it, until the guard drops; nothing where the thread
 /// holds that run and context already. The job's work is charged to its account where another is open here, or
 /// none and one is (`account::enter_job`).
-fn enter_carried(carried: rayon_core::Carried) -> Box<dyn std::any::Any> {
-    let (job, acct) = *carried.downcast::<(Option<std::sync::Arc<dyn RunOwn>>, Option<std::sync::Arc<account::Account>>)>().expect("rerail: the engine's job carrier carries a job's run and account");
+fn enter_carried(carried: &Carried) -> Box<dyn std::any::Any> {
+    let (job, acct) = carried.clone();
     let charge = account::enter_job(acct);
     Box::new((enter_job_run(job), charge))
 }
@@ -441,16 +444,9 @@ fn enter_job_run(job: Option<std::sync::Arc<dyn RunOwn>>) -> Box<dyn std::any::A
     Box::new(enter(job))
 }
 
-/// Installs the engine's job carrier (`carry`) before the first pool is made: code registered at load, set once for
-/// the process (later calls are ignored).
-fn install_carrier() {
-    rayon_core::set_job_carrier(carry, enter_carried);
-}
-
-/// A pool of [`threads`] threads; with `this_thread`, the calling thread its thread 0. Its jobs carry their makers'
-/// runs (`install_carrier`).
+/// A pool of [`threads`] threads; with `this_thread`, the calling thread its thread 0. Its loops and jobs carry their
+/// makers' runs where they are made (`carry`'s module).
 fn make_pool(this_thread: bool) -> rayon::ThreadPool {
-    install_carrier();
     let b = engine_pool(rayon::ThreadPoolBuilder::new().num_threads(threads()).thread_name(|i| format!("rerail-cpu {i}")), |_| engine_thread());
     if this_thread {
         let pool = b.use_current_thread().build().expect("rerail: the machine's job pool");
@@ -486,7 +482,7 @@ fn on_a_pool() -> bool {
 /// split over the machine's pool. On one of a pool's threads it runs here; else on one of the cores', in this
 /// caller's run and context (`job_run`), while this thread waits.
 pub fn on_cores<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    // A loop's halves another thread steals carry this caller's run (`carry`), on a pool's thread or on the cores.
+    // A loop's pieces another thread steals carry this caller's run where the loop is made (`.carried()`).
     if on_a_pool() {
         return f();
     }
@@ -497,9 +493,10 @@ pub fn on_cores<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     })
 }
 
-/// Starts `f` as a job on the caller's machine's cores (on a pool's thread, that pool's). It carries nothing: a job
-/// that reads its caller's run carries it itself (`job_run`).
+/// Starts `f` as a job on the caller's machine's cores (on a pool's thread, that pool's), in the caller's run
+/// ([`Carry`]).
 pub fn cores_spawn(f: impl FnOnce() + Send + 'static) {
+    let f = Carry::here().wrap(f);
     if on_a_pool() {
         rayon::spawn(f);
     } else {
@@ -509,6 +506,7 @@ pub fn cores_spawn(f: impl FnOnce() + Send + 'static) {
 
 /// `cores_spawn`, the job queued first in, first out (a batch's launches in their order).
 pub fn cores_spawn_fifo(f: impl FnOnce() + Send + 'static) {
+    let f = Carry::here().wrap(f);
     if on_a_pool() {
         rayon::spawn_fifo(f);
     } else {
@@ -516,9 +514,32 @@ pub fn cores_spawn_fifo(f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// `a` and `b`, potentially in parallel (rayon's `join`), each in the caller's run on whichever thread runs it.
+pub fn cores_join<RA: Send, RB: Send>(a: impl FnOnce() -> RA + Send, b: impl FnOnce() -> RB + Send) -> (RA, RB) {
+    let carry = Carry::here();
+    let (a, b) = (carry.clone().wrap(a), carry.wrap(b));
+    if on_a_pool() { rayon::join(a, b) } else { machine::<Cores>().pool().join(a, b) }
+}
+
+/// A scope of `cores_scope`: its jobs run in the run of the thread that spawns them ([`Carry`]).
+#[derive(Clone, Copy)]
+pub struct CoresScope<'a, 's>(&'a rayon::Scope<'s>);
+
+impl<'s> CoresScope<'_, 's> {
+    /// Starts `f` as a job of the scope, in this thread's run.
+    pub fn spawn(&self, f: impl FnOnce(&CoresScope<'_, 's>) + Send + 's) {
+        let carry = Carry::here();
+        self.0.spawn(move |s| {
+            let _in = carry.enter();
+            f(&CoresScope(s))
+        });
+    }
+}
+
 /// Runs `op` on this thread with a scope whose jobs run on the caller's machine's cores (on a pool's thread, that
-/// pool's); returns once they have all ended.
-pub fn cores_scope<'s, R>(op: impl FnOnce(&rayon::Scope<'s>) -> R) -> R {
+/// pool's), each in the run of the thread that spawned it; returns once they have all ended.
+pub fn cores_scope<'s, R>(op: impl FnOnce(&CoresScope<'_, 's>) -> R) -> R {
+    let op = |s: &rayon::Scope<'s>| op(&CoresScope(s));
     if on_a_pool() {
         rayon::in_place_scope(op)
     } else {
@@ -543,7 +564,7 @@ pub fn cores_threads() -> usize {
 /// waits for them as rayon's waits do, running other jobs (one of its own not yet started it pops back, and it ends at
 /// once); nested in a loop of its own, each level holds at most its `limit` of the threads. Off a pool (a device's
 /// queue thread in a run) the workers are spawned on the caller's machine's cores, carrying its run
-/// (`set_job_carrier`), and this thread waits only for those that started before the ranges ran out (`offered`): a
+/// ([`Carry`]), and this thread waits only for those that started before the ranges ran out (`offered`): a
 /// scope would wait for every worker to run, which no pool thread may come to (they can all be waiting on this one).
 ///
 /// A panic in `f` stops every loop from claiming more, and is resumed here once they have all ended.
@@ -644,9 +665,10 @@ fn offered(n: usize, grain: usize, beside: usize, f: &(dyn Fn(std::ops::Range<us
         f,
     });
     let pool = machine::<Cores>();
+    let carry = Carry::here();
     for _ in 0..beside {
         let o = std::sync::Arc::clone(&offer);
-        pool.pool().spawn(move || {
+        pool.pool().spawn(carry.clone().wrap(move || {
             // Counted before `closed` is read, as the caller sets `closed` before it reads the count (both SeqCst):
             // either the caller sees this worker, or this worker sees the call closed.
             o.active.fetch_add(1, Ordering::SeqCst);
@@ -658,7 +680,7 @@ fn offered(n: usize, grain: usize, beside: usize, f: &(dyn Fn(std::ops::Range<us
             if o.active.fetch_sub(1, Ordering::SeqCst) == 1 {
                 o.bell.notify_all();
             }
-        });
+        }));
     }
     let mine = offer.claim();
     offer.closed.store(true, Ordering::SeqCst);
@@ -1562,7 +1584,7 @@ mod tests {
             assert_eq!(seen, (true, false));
             // A loop inside it splits over the same pool.
             use rayon::prelude::*;
-            let all = on_cores(|| (0..64).into_par_iter().all(|_| on_pool_of(mine) && !on_pool_of(other)));
+            let all = on_cores(|| (0..64).into_par_iter().carried().all(|_| on_pool_of(mine) && !on_pool_of(other)));
             assert!(all, "every item on the caller's machine's pool");
         }
     }
@@ -1611,7 +1633,7 @@ mod stolen_halves {
                 for round in 0..64 {
                     let seen: Vec<(u32, bool, std::thread::ThreadId)> = on_cores(|| {
                         (0..1024)
-                            .into_par_iter()
+                            .into_par_iter().carried()
                             .map(|_| {
                                 std::hint::black_box((0..200).sum::<u64>());
                                 let before = settings_missed_here();
@@ -1637,8 +1659,8 @@ mod stolen_halves {
     }
 
     /// Q300: two runs' loops in one pool at once (a corpus run's phase 0 beside its main program). Every item, the
-    /// halves other threads steal included, reads its own run's value and its own caller's binding: each job carries
-    /// its maker's run (rayon-core's patch, `carry`).
+    /// halves other threads steal included, reads its own run's value and its own caller's binding: each loop carries
+    /// its maker's run (`.carried()`).
     #[test]
     fn two_runs_loops_in_one_pool_at_once_each_read_their_own_run() {
         use rayon::prelude::*;
@@ -1666,7 +1688,7 @@ mod stolen_halves {
                         }
                         let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
                             (0..1024)
-                                .into_par_iter()
+                                .into_par_iter().carried()
                                 .map(|_| {
                                     std::hint::black_box((0..200).sum::<u64>());
                                     (std::sync::Arc::ptr_eq(&local::<Mark>(), &mark), bound::<Tag>().0, std::thread::current().id())
@@ -1706,7 +1728,7 @@ mod stolen_halves {
         for _ in 0..200 {
             let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
                 (0..1024)
-                    .into_par_iter()
+                    .into_par_iter().carried()
                     .map(|_| {
                         std::hint::black_box((0..200).sum::<u64>());
                         (std::sync::Arc::ptr_eq(&local::<Mark>(), &mark), bound::<Tag>().0, std::thread::current().id())
@@ -1725,7 +1747,7 @@ mod stolen_halves {
         let mark = std::sync::Arc::clone(&mark);
         let all = machine::<Cores>().pool().install(move || {
             let _in = enter(job);
-            on_cores(|| (0..1024).into_par_iter().map(|_| std::sync::Arc::ptr_eq(&local::<Mark>(), &mark)).collect::<Vec<_>>())
+            on_cores(|| (0..1024).into_par_iter().carried().map(|_| std::sync::Arc::ptr_eq(&local::<Mark>(), &mark)).collect::<Vec<_>>())
         });
         assert!(all.iter().all(|&same| same), "a loop started on a pool thread lost its run");
     }
@@ -1762,7 +1784,7 @@ mod work_accounts {
                     let s = account::open(a.clone());
                     on_cores(|| {
                         use rayon::prelude::*;
-                        (0..256u64).into_par_iter().for_each(|_| {
+                        (0..256u64).into_par_iter().carried().for_each(|_| {
                             let c0 = account::thread_counts()[0];
                             std::hint::black_box(work(size));
                             items.fetch_add(account::thread_counts()[0] - c0, std::sync::atomic::Ordering::Relaxed);

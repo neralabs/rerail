@@ -1,4 +1,5 @@
 //! Native scalar summaries over one input version. Compatibility belongs to logical analysis.
+use rerail_context::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::*;
 use crate::code_rule_dsl::logic::analysis::{
@@ -453,7 +454,7 @@ pub(super) fn build_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> (usi
     let _span = crate::code_rule_dsl::logic::profile::span(|| "scalar summaries built ahead (decision 0706 E3)".into());
     use rayon::prelude::*;
     let groups: usize = rerail_context::on_cores(|| jobs
-        .par_iter()
+        .par_iter().carried()
         .map(|(rel, bag)| {
             let epoch = (rel.len(), 0, rel.len(), rel.ndead);
             let rows = super::cands::Rows::In(rel);

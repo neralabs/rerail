@@ -15,6 +15,7 @@
 //! It is the form of a block that leaves its run (kept, journaled, or put in a pinned slab for the GPU), and of
 //! a roll-up: `pack` reads any view, so a base and its delta pack into one full relation.
 
+use rerail_context::CarriedExt;
 use crate::block::Block;
 use crate::col::{Choice, IntCol, IntColW, choose};
 use crate::relation::{Spec, View};
@@ -27,7 +28,7 @@ const PAR_MIN: usize = 1 << 16;
 
 /// `f` for each of `0..k`, in parallel when `par`.
 fn each<T: Send>(par: bool, k: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-    if par { rerail_context::on_cores(|| (0..k).into_par_iter().map(f).collect()) } else { (0..k).map(f).collect() }
+    if par { rerail_context::on_cores(|| (0..k).into_par_iter().carried().map(f).collect()) } else { (0..k).map(f).collect() }
 }
 
 /// `v`'s encoding, its pieces in parallel when `par`.
@@ -870,7 +871,7 @@ fn place_at(block: &Block, plan: &Plan, okey: &[u16]) -> *mut Packed {
         return p;
     }
     let write = |(ch, v, d, r): Job| crate::col::write(ch, &v, d, r, &[]);
-    if n * plan.arity >= PAR_MIN { rerail_context::on_cores(|| jobs.into_par_iter().for_each(write)) } else { jobs.into_iter().for_each(write) }
+    if n * plan.arity >= PAR_MIN { rerail_context::on_cores(|| jobs.into_par_iter().carried().for_each(write)) } else { jobs.into_iter().for_each(write) }
     p
 }
 
@@ -886,7 +887,7 @@ pub fn pack(view: &View, spec: &Spec, kind: u32) -> (Block, PackStats) {
                 let cols: &mut [i64] = s.take(n * a);
                 let rows = &view.rel().rows;
                 let read = |(c, out): (usize, &mut [i64])| rows.read_col(c, n as u32, out);
-                if n * a >= PAR_MIN { rerail_context::on_cores(|| cols.par_chunks_mut(n.max(1)).enumerate().for_each(read)) } else { cols.chunks_mut(n.max(1)).enumerate().for_each(read) }
+                if n * a >= PAR_MIN { rerail_context::on_cores(|| cols.par_chunks_mut(n.max(1)).carried().enumerate().for_each(read)) } else { cols.chunks_mut(n.max(1)).enumerate().for_each(read) }
                 (cols, n)
             }
             _ => {
@@ -916,7 +917,7 @@ pub fn pack_open(rel: &crate::relation::Relation, spec: &Spec, kind: u32) -> (Bl
         let raw: &mut [i64] = s.take(n * a);
         let read = |(c, col): (usize, &mut [i64])| rows.read_col(c, n as u32, col);
         if n * a >= PAR_MIN {
-            rerail_context::on_cores(|| raw.par_chunks_mut(n.max(1)).enumerate().for_each(read))
+            rerail_context::on_cores(|| raw.par_chunks_mut(n.max(1)).carried().enumerate().for_each(read))
         } else {
             raw.chunks_mut(n.max(1)).enumerate().for_each(read)
         }

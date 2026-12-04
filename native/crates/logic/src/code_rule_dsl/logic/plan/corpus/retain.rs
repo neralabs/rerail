@@ -24,6 +24,7 @@
 //! waves and readers built), and put back into the next run as a native relation (`adopt`), read in place; an input
 //! is kept as its source.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 /// A source's rows where they lie, digested and lent to a keep: the planner's (`plan::source_rows`).
 pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::plan::source_rows::{SourceRows, digest, each_row};
@@ -3333,7 +3334,7 @@ impl Retained {
             // In the run and under the span open here, on whichever thread runs it: rayon's loops carry neither.
             let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                whole.into_par_iter().filter_map(|(rel, k)| {
+                whole.into_par_iter().carried().filter_map(|(rel, k)| {
                     let _in = carry.enter();
                     let _span = crate::code_rule_dsl::logic::profile::span_at(carry.under(), || "a relation's rows, digested".into());
                     if k.rel.levels_shape().2 {
@@ -3589,7 +3590,7 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
         // In the run, on whichever thread runs it: its frames' placement reads the machine's device memory.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let done: Vec<Option<(u64, usize)>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            rest.par_iter().map(|&k| {
+            rest.par_iter().carried().map(|&k| {
                 let _in = carry.enter();
                 let (rel, source) = &inputs[k];
                 one_input(rel, source)

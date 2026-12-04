@@ -1,6 +1,7 @@
 //! Stored per-file results: engine and grammar identities, the local-result encoding, restoring a
 //! file from the store, and publishing evaluated files.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 #[cfg(any(test, feature = "test-hooks"))]
 use super::TEST_ENGINE_BUILD_ID;
 use super::calls_state::Consumers;
@@ -684,7 +685,7 @@ pub(super) fn persist_files(
     // independent of every other file's, so they are built on the worker pool.
     let mut prepared = crate::code_rule_dsl::logic::profile::on_cores(|| {
         paths
-            .par_iter()
+            .par_iter().carried()
             .map(|path| {
                 let file = files
                     .get(path)

@@ -22,6 +22,7 @@
 
 //! The encoder (the choice by exact size, the packers) is the floor's (`rerail_delta_core::flat::encode`), with no
 //! heap; this module is its parallel driver (`Par`, the engine's cores) and the writers that place a column in a block.
+use rerail_context::CarriedExt;
 use crate::block::Block;
 // The format and its reads: the floor's one definition (`rerail_delta_core::col`).
 pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUP_LOG, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES, WIDTH_BITS};
@@ -427,7 +428,7 @@ pub(crate) fn over_pieces<T: Send>(par: bool, n: usize, f: impl Fn(std::ops::Ran
         return (0..k).map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect();
     }
     use rayon::prelude::*;
-    rerail_context::on_cores(|| (0..k).into_par_iter().map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect())
+    rerail_context::on_cores(|| (0..k).into_par_iter().carried().map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect())
 }
 
 /// The host's driver of a pass: its pieces in parallel on the engine's cores, joined in order.

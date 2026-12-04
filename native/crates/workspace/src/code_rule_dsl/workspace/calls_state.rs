@@ -4,6 +4,7 @@
 //! read of the closure) changed. A consumer's stored result is kept under its file context and
 //! stamp, so any workspace whose closure gives the same stamp reuses it.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::evaluate::encode_tape;
 use super::ingest::candidate_dispatch;
 use super::persisted::file_context;
@@ -445,7 +446,7 @@ impl CallsState {
         let changed: Vec<Restamp> = if candidates.len() < 256 {
             candidates.into_iter().filter_map(stamp).collect()
         } else {
-            crate::code_rule_dsl::logic::profile::on_cores(|| candidates.into_par_iter().filter_map(stamp).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| candidates.into_par_iter().carried().filter_map(stamp).collect())
         };
         Some((view, changed))
     }

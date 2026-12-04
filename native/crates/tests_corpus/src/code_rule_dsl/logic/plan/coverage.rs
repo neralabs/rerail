@@ -22,6 +22,7 @@
 //! The census (`every_operation_a_shipped_rule_uses_has_a_probe`) closes the loop from the other side: every
 //! function, comparison, aggregate and text test any shipped `.rerail` file uses must be one the matrix probes.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::*;
 use crate::content_store::ContentStore;
 use crate::code_rule_dsl::logic::front::AggOp;
@@ -652,7 +653,7 @@ fn census() -> &'static (BTreeMap<String, BTreeSet<String>>, usize, usize) {
         let files = shipped();
         let read: Vec<Option<BTreeMap<String, String>>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             files
-                .par_iter()
+                .par_iter().carried()
                 .map(|f| {
                     let text = std::fs::read_to_string(f).ok()?;
                     let file = crate::code_rule_dsl::logic::rr::from_tape::RrFile::read(text).ok()?;

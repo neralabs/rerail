@@ -3,6 +3,7 @@
 //! seed definitions, whose cost is the region it reaches, not the graph. The dense closure over
 //! strongly connected components (`close`, 64 terms a word) remains as the tests' oracle.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::names::Name;
 // cratify: a re-export of rerail-lang-php's, which its facades of this module make
 use super::summary::{BASE, CLASS, DECORATED, METACLASS, OPEN, Summary, UNKNOWN_BASE};
@@ -253,9 +254,9 @@ fn parallel<I: Sync, R: Send>(items: &[I], work: impl Fn(&I) -> R + Sync + Send)
     } else {
         // Counted on each thread it runs on, where W's joins are counted.
         if rerail_prof::code_rule_dsl::w_joins::on() {
-            crate::code_rule_dsl::logic::profile::on_cores(|| items.par_iter().map(|i| rerail_prof::code_rule_dsl::w_joins::counted(|| work(i))).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| items.par_iter().carried().map(|i| rerail_prof::code_rule_dsl::w_joins::counted(|| work(i))).collect())
         } else {
-            crate::code_rule_dsl::logic::profile::on_cores(|| items.par_iter().map(work).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| items.par_iter().carried().map(work).collect())
         }
     }
 }
@@ -1072,7 +1073,7 @@ impl Graph {
                 relay_callers(file, first, changes);
             }
         } else {
-            crate::code_rule_dsl::logic::profile::on_cores(|| jobs.par_iter_mut().for_each(|(_, file, changes)| relay_callers(file, first, changes)));
+            crate::code_rule_dsl::logic::profile::on_cores(|| jobs.par_iter_mut().carried().for_each(|(_, file, changes)| relay_callers(file, first, changes)));
         }
         for (slot, file, _) in jobs {
             self.slots[slot as usize] = Some(file);

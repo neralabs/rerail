@@ -26,6 +26,7 @@
 //! comments are nodes, `text` is every node's, `op` every anonymous token's, and the source-text, token and literal
 //! relations are made. T's `op` is `op_t` in both.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_tape_format::f16::ZCache;
 use crate::code_rule_dsl::facts::core::FactsIn;
 use rerail_blocks::vector::Vector;
@@ -165,7 +166,7 @@ fn compile_spans(patterns: &[(crate::code_rule_dsl::logic::front::ast::SpanIn, S
     let on = std::env::var("RERAIL_SPAN_PREFILTER").map_or(true, |v| v != "off");
     crate::code_rule_dsl::logic::profile::on_cores(|| {
         patterns
-            .par_iter()
+            .par_iter().carried()
             .map(|(within, re)| {
                 let compiled = crate::code_rule_dsl::facts::span_prefilter::unfolded(re);
                 let prefilter = match within {

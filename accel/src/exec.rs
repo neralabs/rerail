@@ -30,6 +30,7 @@
 //!
 //! There is no fallback. A launch no present lane can run is an error that names it, and so is a lane's failure.
 
+use rerail_context::CarriedExt;
 use crate::kernel::{Kernel, Output};
 use crate::lanes::{self, Lane};
 use crate::price::{Cost, Load, Prices, WATTS};
@@ -1964,7 +1965,7 @@ impl Backend for CpuBackend {
         }
         let me = std::thread::current().id();
         let ran: Vec<(Output, f64)> = rerail_context::on_cores(|| {
-            ks.par_iter()
+            ks.par_iter().carried()
                 .map(|k| {
                     let c = thread_cpu();
                     let o = self.join(k)?;

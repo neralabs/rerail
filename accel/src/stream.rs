@@ -203,7 +203,8 @@ impl<'s> State<'s> {
 
 /// A host stream open on the executor ([`Executor::stream`]).
 pub struct Stream<'s, 'e> {
-    scope: &'e rayon::Scope<'s>,
+    /// Its workers start here, each in the run of the thread that starts it (`CoresScope::spawn`).
+    scope: rerail_context::CoresScope<'e, 's>,
     state: Arc<State<'s>>,
 }
 
@@ -461,7 +462,7 @@ impl Executor {
     /// Runs `f` with a host stream named `name` open (a scope: its jobs may borrow what outlives the call). Jobs still
     /// queued when `f` returns (its caller waited for none of them: an error left early) are dropped unrun.
     pub fn stream<'s, R>(&self, name: &'static str, f: impl FnOnce(&Stream<'s, '_>) -> R) -> R {
-        rerail_context::cores_scope(|scope: &rayon::Scope<'s>| {
+        rerail_context::cores_scope(|scope: &rerail_context::CoresScope<'_, 's>| {
             let streams = Arc::clone(&self.streams);
             let state = Arc::new(State {
                 name,
@@ -492,7 +493,7 @@ impl Executor {
                 want: streams.open(),
                 streams,
             });
-            let stream = Stream { scope, state: Arc::clone(&state) };
+            let stream = Stream { scope: *scope, state: Arc::clone(&state) };
             let r = f(&stream);
             // Unwaited jobs are not run: their workers find nothing left to claim.
             for j in std::mem::take(&mut *state.queue.lock().unwrap_or_else(|p| p.into_inner())) {

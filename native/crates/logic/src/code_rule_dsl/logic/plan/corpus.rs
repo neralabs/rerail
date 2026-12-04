@@ -16,6 +16,7 @@
 //! included (per kind its nodes and sizes, per parent kind its children, the postings of the program's constants:
 //! `Own`). The cross-file part plans with the chunks' sums. Nodes are written as `path:index`.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use rerail_blocks::maps::{BlockHash, BlockInterner};
 use crate::code_rule_dsl::facts::vtab::syntax::PythonBatch as _;
@@ -4481,7 +4482,7 @@ fn run_observed_within(
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let stats: Vec<Option<crate::content_store::FileStat>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             window
-                .par_iter()
+                .par_iter().carried()
                 .map(|(_, path, _)| {
                     let _in = carry.enter();
                     stat(path)
@@ -4576,7 +4577,7 @@ fn run_observed_within(
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let read: Vec<Option<std::sync::Arc<crate::code_rule_dsl::tape::Text>>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             rest
-                .par_iter()
+                .par_iter().carried()
                 .map(|i| {
                     let _in = carry.enter();
                     let path = &window[*i].1;
@@ -4602,7 +4603,7 @@ fn run_observed_within(
         if let (true, Some(memo)) = (looking, memo) {
             let _lookup = crate::code_rule_dsl::logic::profile::span(|| "memo lookup".into());
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, texts.iter().map(|t| t.len() as u64).sum());
-            let digests: Vector<[u8; 32]> = crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().map(|t| Sha256::digest(t.as_bytes()).into()).collect());
+            let digests: Vector<[u8; 32]> = crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().carried().map(|t| Sha256::digest(t.as_bytes()).into()).collect());
             // A content the store does not hold is new: its source is written with its tape, behind the run.
             let contents: Vec<Option<memo::Content>> = if reading {
                 memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?.into_iter().zip(&digests).map(|(c, d)| c.or(Some(memo::Content::Unstored(*d)))).collect()
@@ -7472,7 +7473,7 @@ fn run_observed_within(
             use rayon::prelude::*;
             let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
             let found: Vec<std::result::Result<Vec<(i64, u32, u32)>, String>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-                export_rows.par_iter().map(|(rel, rows)| {
+                export_rows.par_iter().carried().map(|(rel, rows)| {
                     let _in = carry.enter();
                     by_file_of(rel, rows.as_ref())
                 }).collect()
@@ -8980,7 +8981,7 @@ fn run_observed_within(
             if frame.is_some() { &hit_docs_built.0 } else { &hit_docs_built.1 }.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             doc_of(h.key, &h.path, h.module.clone(), source, frame)
         };
-        let mut made: Vec<syntax::Document> = crate::code_rule_dsl::logic::profile::on_cores(|| hits.par_iter().map(hit_doc).collect::<Result<Vec<_>>>())?.into_iter().flatten().collect();
+        let mut made: Vec<syntax::Document> = crate::code_rule_dsl::logic::profile::on_cores(|| hits.par_iter().carried().map(hit_doc).collect::<Result<Vec<_>>>())?.into_iter().flatten().collect();
         with_values(&mut made, hits.into_iter().filter_map(|h| h.values).collect())?;
         let mut all: Vec<syntax::Input> = std::mem::take(&mut corpus_docs).into_iter().chain(made).map(syntax::Input::from).collect();
         let (made, lazily) = (all.len(), pending.len());
@@ -9746,7 +9747,7 @@ fn run_observed_within(
                 }
                 let wave = &counts[at..end];
                 if wave.len() > 1 {
-                    counted.extend(crate::code_rule_dsl::logic::profile::on_cores(|| wave.par_iter().map(count).collect::<Vec<_>>()));
+                    counted.extend(crate::code_rule_dsl::logic::profile::on_cores(|| wave.par_iter().carried().map(count).collect::<Vec<_>>()));
                 } else {
                     counted.extend(wave.iter().map(count));
                 }

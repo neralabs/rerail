@@ -459,12 +459,12 @@ impl Drop for Itl {
     }
 }
 
-/// `job`, run in its maker's run (as the rayon patch's carrier does for rayon's jobs).
+/// `job`, run in its maker's run (as `Carry` does for the rayon pool's jobs).
 fn carried(job: Job) -> Job {
     match crate::carry() {
         None => job,
         Some(c) => Box::new(move || {
-            let _in = crate::enter_carried(c);
+            let _in = crate::enter_carried(&c);
             job();
         }),
     }

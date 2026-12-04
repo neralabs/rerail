@@ -12,6 +12,7 @@
 //! E2 (membership): node bits for a test by one column (decision 0694), a filter for one by several, read before the
 //! exact probe. A test the filter rejects reads no row.
 
+use rerail_context::CarriedExt;
 use super::{InRel, JoinRule, Key, Src, Step};
 use crate::code_rule_dsl::logic::device::Ahead;
 use crate::code_rule_dsl::logic::access::{self, Access, Kind, Use};
@@ -399,7 +400,7 @@ pub(super) fn build_orders(jobs: &[(&InRel, &super::Csr)]) -> usize {
     }
     let _span = crate::code_rule_dsl::logic::profile::span(|| "orders built ahead (decision 0706 E5)".into());
     use rayon::prelude::*;
-    rerail_context::on_cores(|| jobs.par_iter().for_each(|(rel, ix)| {
+    rerail_context::on_cores(|| jobs.par_iter().carried().for_each(|(rel, ix)| {
         // A one-column key's probe reads its rows by value where they are (`Csr::by_value`): that index is its order,
         // and the runs are not made for it.
         if ix.by_value_kind() && super::cands::by_value_on()

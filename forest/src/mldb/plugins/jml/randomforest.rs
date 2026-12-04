@@ -24,6 +24,7 @@
 //! upstream. The recursive trainer's sides are trained one after the other, as upstream (`singleThreadOnly`); the
 //! trees of `trainMultipleSamplings` in parallel.
 
+use rerail_context::CarriedExt;
 use crate::compute_kernel_grid::ComputeKernelArgument::{self, Buffer as B, Float, Int};
 use crate::device::{alloc_uninitialized_array_sync, transfer_to_device_immutable, transfer_to_host_sync, ComputeEvent, ComputeQueue};
 use crate::dataset_feature_space::DatasetFeatureSpace;
@@ -1211,7 +1212,7 @@ impl PartitionData {
         // The active features' buckets over the kept rows, each encoded on its own (in parallel), then in one block.
         use rayon::prelude::*;
         let lists: Vec<Option<(Vec<u32>, i32, i32)>> = rerail_context::on_cores(|| {
-            self.features.par_iter().map(|f| {
+            self.features.par_iter().carried().map(|f| {
                 if !f.active {
                     return None;
                 }
@@ -1383,7 +1384,7 @@ impl PartitionData {
         }
         use rayon::prelude::*;
         rerail_context::on_cores(|| {
-            features_active.par_iter().enumerate().map(|(i, af)| {
+            features_active.par_iter().carried().enumerate().map(|(i, af)| {
                 let mut my_data = self.clone();
                 for f in my_data.features.iter_mut() {
                     f.active = false;

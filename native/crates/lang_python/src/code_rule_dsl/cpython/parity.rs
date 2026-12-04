@@ -10,6 +10,7 @@
 //!
 //! `cargo test --profile profiling --lib -- cpython::parity --ignored --nocapture`
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rayon::prelude::*;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,7 +153,7 @@ pub(super) fn oracle(python: &str, mode: &str, files: &[(PathBuf, String)]) -> B
 
 /// The files the engine reads (UTF-8) and their text, in parallel.
 pub(super) fn sources(files: &[(PathBuf, String)]) -> Vec<Option<String>> {
-    crate::code_rule_dsl::logic::profile::on_cores(|| files.par_iter().map(|(p, _)| std::fs::read(p).ok().and_then(|b| String::from_utf8(b).ok())).collect())
+    crate::code_rule_dsl::logic::profile::on_cores(|| files.par_iter().carried().map(|(p, _)| std::fs::read(p).ok().and_then(|b| String::from_utf8(b).ok())).collect())
 }
 
 /// One count of agreement and its first differences.
@@ -219,7 +220,7 @@ fn syntax_error_parity() {
                 super::syntax::syntax_error(s).unwrap_or_else(|r| Some(super::syntax::SyntaxError { line: 1, msg: r.class.to_owned(), at: None }))
             };
             let got: Vec<Option<(Option<super::syntax::SyntaxError>, bool)>> =
-                crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().map(|s| s.as_ref().map(|s| (engine(s), tree_sitter_error(s)))).collect());
+                crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().carried().map(|s| s.as_ref().map(|s| (engine(s), tree_sitter_error(s)))).collect());
             let (mut verdict, mut line, mut msg, mut tree) = (Tally::default(), Tally::default(), Tally::default(), Tally::default());
             let mut span = Tally::default();
             for (((path, shown), source), got) in corpus.files.iter().zip(&texts).zip(&got) {
@@ -292,7 +293,7 @@ fn string_annotation_parity() {
             let got: Vec<Option<Engine>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 corpus
                     .files
-                    .par_iter()
+                    .par_iter().carried()
                     .zip(&texts)
                     .map(|((_, shown), s)| {
                         let s = s.as_ref()?;
@@ -392,7 +393,7 @@ fn literal_json_parity() {
         for corpus in corpora() {
             let want = oracle(&python, "literals", &corpus.files);
             let texts = sources(&corpus.files);
-            let got: Vec<Option<Vec<super::literal::Literal>>> = crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().map(|s| s.as_deref().map(literals)).collect());
+            let got: Vec<Option<Vec<super::literal::Literal>>> = crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().carried().map(|s| s.as_deref().map(literals)).collect());
             let (mut all, mut valued) = (Tally::default(), Tally::default());
             for (((path, shown), source), got) in corpus.files.iter().zip(&texts).zip(&got) {
                 let (Some(source), Some(got), Some(row)) = (source, got, want.get(&path.display().to_string())) else { continue };
@@ -454,7 +455,7 @@ fn printed_parity() {
             let tallies: Vec<[Tally; 7]> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 corpus
                     .files
-                    .par_iter()
+                    .par_iter().carried()
                     .filter_map(|(path, shown)| {
                         let source = std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok())?;
                         let rows = want.get(&path.display().to_string())?["n"].as_array()?;
