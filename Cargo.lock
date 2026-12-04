@@ -5422,6 +5422,7 @@ dependencies = [
  "rerail-registry",
  "rerail-rr-syntax",
  "rerail-section",
+ "rerail-simd8",
  "rerail-store",
  "rerail-tape-format",
  "ruff_python_ast",
