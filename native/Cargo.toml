@@ -120,7 +120,7 @@ gix = { version = "=0.91.0", default-features = false, features = ["status", "pa
 globset = "=0.4.22"
 # Multi-literal search for the text layer (code_rule_dsl/text): already in the tree through `regex`.
 aho-corasick = "=1.1.5"
-model2vec-rs = { version = "0.4.0", default-features = false, features = ["fancy-regex", "local-only"] }
+model2vec-rs = { version = "0.5.1", default-features = false, features = ["fancy-regex", "local-only"] }
 napi = { version = "3.0", default-features = false, features = ["napi8", "dyn-symbols"] }
 napi-derive = "3.0"
 indexmap = "=2.14.2"
