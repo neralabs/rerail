@@ -316,7 +316,7 @@ const unnamedRuleViolationCount = (session: SQL, where: SQL = sql`1 = 1`) => sql
 /**
  * A session's violations as five columns, each a count of distinct violations: a rule and violation key once, however
  * many of the session's audits reported it, as `rules_activity` counts a rule's (#1426). An unfixed violation is
- * written again by every later audit, so a count of those sightings grows with the audits and disagrees with the rule's
+ * written again by every later audit, so a count of those reports grows with the audits and disagrees with the rule's
  * figures. The total and the steered ones are the session's rollup rows, the ones a rule's figures are counted from.
  */
 const sessionViolationCounts = (session: SQL) => sql`
@@ -334,7 +334,7 @@ const sessionViolationCounts = (session: SQL) => sql`
  * (an unfixed violation is reported again by every later audit), as `rules_activity` counts a rule's.
  */
 export interface SessionViolationCounts {
-  /** The session's distinct violations. Its history lists sightings, one for each audit that reported one (`violations_list`), so it can list more. */
+  /** The session's distinct violations. Its history lists each audit's report of one (`violations_list`), so it can list more. */
   violationCount: number;
   /** Of those, the ones some audit of the session recorded on Steer (or Block): not Log only. */
   steeredViolations: number;

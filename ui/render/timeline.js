@@ -363,7 +363,7 @@ function endLabel(st, sess) {
 
 /**
  * Load earlier, while the transcript or the session's violation cards reach less far back than the session's start.
- * It counts cards, one for each sighting (one audit's record of a violation): the header counts each violation once.
+ * It counts cards, one for each audit's report of a violation: the header counts each violation once.
  */
 function renderEarlier(earlier) {
   setAttr(t.earlier, "hidden", earlier === false);

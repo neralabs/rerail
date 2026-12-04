@@ -577,8 +577,8 @@ export const loadMoreSessions = () => loadNextPage("sessions", "sessions");
 
 /**
  * The selected session's violations, all time, newest first; selecting another session drops the previous one's.
- * The list holds sightings, one for each audit that reported a violation, so its total is not the session's violation
- * count: that comes with the session's head (`applySessionHead`), each violation once.
+ * The list holds each audit's report of a violation, so its total is not the session's violation count: that comes
+ * with the session's head (`applySessionHead`), each violation once.
  */
 export function loadSessionFindings(id) {
   return loadFirstPage("sessionFindings", "violations",

@@ -1,1 +1,0 @@
-For API and MCP callers, `sessions_list`'s `violationCount` and the counts beside it are now counts of distinct violations, each once however many of the session's checks reported it; they used to add one for every check that reported a violation. `sessions_get` returns the same counts as `violations`. `violations_list`'s `total` is unchanged.
