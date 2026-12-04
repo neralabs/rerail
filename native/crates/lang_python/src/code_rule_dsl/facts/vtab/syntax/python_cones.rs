@@ -241,8 +241,23 @@ const CAPTURE_PARENT: u64 = CASE_PAT | KW_PAT | UNION_PAT;
 const PAT_TAIL_PARENT: u64 = CASE_PAT | CLASS_PAT | DICT_PAT | KW_PAT | UNION_PAT;
 const TARGET_STMT: u64 = ASSIGN | AUG | FOR | FOR_IN | NAMED | WITH_ITEM | EXCEPT_CLAUSE | CASE_CLAUSE | TYPE_ALIAS;
 
-/// The fields the rules name, by index.
-const FIELDS: &[&str] = &["name", "left", "right", "attribute", "parameters", "return_type", "type_parameters", "alias", "module_name"];
+/// All 14 unique fields named by python/scopes and python/references, by bit index in `SharedTree::field` (`u16`).
+const ALL_FIELDS: &[&str] = &[
+    "name",            // 0
+    "left",            // 1
+    "right",           // 2
+    "attribute",       // 3
+    "parameters",      // 4
+    "return_type",     // 5
+    "type_parameters", // 6
+    "alias",           // 7
+    "module_name",     // 8
+    "body",            // 9
+    "function",        // 10
+    "object",          // 11
+    "type",            // 12
+    "superclasses",    // 13
+];
 const F_NAME: usize = 0;
 const F_LEFT: usize = 1;
 const F_RIGHT: usize = 2;
@@ -259,12 +274,13 @@ const FORMS: &[&str] = &["def", "class", "assign", "param", "import", "augassign
 /// A symbol of the batch: its text's index in `Value::syms`.
 pub type Sym = u32;
 
-/// The value of `python.scopes` for a batch: its symbols' texts (`syms`), and each document's exits' rows in its local
-/// ids, for the executors that call it and for the rows of the exits rules read (each node's cell placed then).
+/// The value of `python.scopes` for a batch: its symbols' texts (`syms`), each document's exits' rows in its local
+/// ids, and the flat `SharedTree` built once off format 17's SIMD sweep for reuse by `python.refs`.
 #[derive(Default)]
 pub struct Value {
     pub syms: Vec<String>,
     pub docs: Vec<DocScopes>,
+    pub trees: Vec<SharedTree>,
 }
 
 /// One document's rows of `python.scopes`' exits, its nodes by local id (`Projected::node`'s), sorted and each once.
@@ -349,46 +365,70 @@ impl Interner {
     }
 }
 
-/// The most fields a tree's rules name (`Tree::field`'s bits).
+/// The most fields a tree's rules name (`SharedTree::field`'s bits).
 const MAX_FIELDS: usize = 16;
 
-/// Kinds and fields asked by atom, each atom's answers kept: an executor's kinds (a bit each, at most 64) and fields
-/// (at most `MAX_FIELDS`).
-struct Names {
-    kinds: Vec<KindSet<'static>>,
-    masks: FxHashMap<u32, u64>,
+/// Unified kind and field lookup tables for both `python.scopes` and `python.refs`, keyed by atom and precomputed
+/// once per document's tape code table (~100-300 codes) so the per-node SIMD sweep does zero hash lookups.
+struct UnifiedNames {
+    s_kinds: Vec<KindSet<'static>>,
+    r_kinds: Vec<KindSet<'static>>,
+    masks: FxHashMap<u32, (u64, u64)>,
     fields: FieldSet<'static>,
     nfields: usize,
     codes: FxHashMap<u32, [u16; MAX_FIELDS]>,
 }
 
-impl Names {
-    fn new(kinds: &'static [&'static str], fields: &'static [&'static str]) -> Names {
-        assert!(kinds.len() <= 64 && fields.len() <= MAX_FIELDS);
-        Names { kinds: kinds.iter().map(std::slice::from_ref).map(KindSet::new).collect(), masks: FxHashMap::default(), fields: FieldSet::new(fields), nfields: fields.len(), codes: FxHashMap::default() }
+impl UnifiedNames {
+    fn new() -> UnifiedNames {
+        assert!(KINDS.len() <= 64 && R_KINDS.len() <= 64 && ALL_FIELDS.len() <= MAX_FIELDS);
+        UnifiedNames {
+            s_kinds: KINDS.iter().map(std::slice::from_ref).map(KindSet::new).collect(),
+            r_kinds: R_KINDS.iter().map(std::slice::from_ref).map(KindSet::new).collect(),
+            masks: FxHashMap::default(),
+            fields: FieldSet::new(ALL_FIELDS),
+            nfields: ALL_FIELDS.len(),
+            codes: FxHashMap::default(),
+        }
     }
-    fn mask(&mut self, atom: u32) -> u64 {
+    fn masks(&mut self, atom: u32) -> (u64, u64) {
         if let Some(&m) = self.masks.get(&atom) {
             return m;
         }
-        let mut m = 0u64;
-        for (i, k) in self.kinds.iter_mut().enumerate() {
+        let mut sm = 0u64;
+        for (i, k) in self.s_kinds.iter_mut().enumerate() {
             if k.has(atom) {
-                m |= 1 << i;
+                sm |= 1 << i;
             }
         }
-        self.masks.insert(atom, m);
-        m
-    }
-    /// The fields' codes in the dialect of a node of kind `atom` (0: none).
-    fn codes(&mut self, atom: u32) -> [u16; MAX_FIELDS] {
-        if let Some(&c) = self.codes.get(&atom) {
-            return c;
+        let mut rm = 0u64;
+        for (i, k) in self.r_kinds.iter_mut().enumerate() {
+            if k.has(atom) {
+                rm |= 1 << i;
+            }
         }
-        let got = self.fields.codes(atom);
-        let c: [u16; MAX_FIELDS] = std::array::from_fn(|i| if i < self.nfields { got[i].unwrap_or(0) } else { 0 });
-        self.codes.insert(atom, c);
-        c
+        self.masks.insert(atom, (sm, rm));
+        (sm, rm)
+    }
+    fn field_bit(&mut self, atom: u32, fc: u16) -> u16 {
+        if fc == 0 {
+            return 0;
+        }
+        let codes = if let Some(&c) = self.codes.get(&atom) {
+            c
+        } else {
+            let got = self.fields.codes(atom);
+            let c: [u16; MAX_FIELDS] = std::array::from_fn(|i| if i < self.nfields { got[i].unwrap_or(0) } else { 0 });
+            self.codes.insert(atom, c);
+            c
+        };
+        let mut bit = 0u16;
+        for (i, &k) in codes.iter().enumerate() {
+            if k == fc {
+                bit |= 1 << i;
+            }
+        }
+        bit
     }
 }
 
@@ -396,87 +436,180 @@ fn rows<const W: usize>(r: &Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) 
     (0..r.len()).map(|i| std::array::from_fn(|c| r.value(i, c))).collect()
 }
 
-/// One document's tape, read once: each local id's tape node, kind mask (a bit per `Names`' kind), parent, place, the
-/// field it hangs by (a bit per `Names`' field), and children.
-struct Tree<'p> {
-    p: &'p Projected,
-    x: Vec<u32>,
-    mask: Vec<u64>,
+/// One document's tape read ONCE via format 17's SIMD group sweep (`FactsIn::preorder_kept_visit`) and shared
+/// directly between `python.scopes` and `python.refs`: flat CSR children (zero per-node `Vec` allocations),
+/// cached byte spans (`start`/`stop`) and `subtree_end`, and both kind masks.
+#[derive(Default)]
+pub struct SharedTree {
+    pub x: Vec<u32>,
+    end: Vec<u32>,
+    start: Vec<u32>,
+    stop: Vec<u32>,
+    s_mask: Vec<u64>,
+    r_mask: Vec<u64>,
     par: Vec<u32>,
     idx: Vec<u32>,
     field: Vec<u16>,
-    children: Vec<Vec<u32>>,
+    child_off: Vec<u32>,
+    child_buf: Vec<u32>,
 }
 
-impl<'p> Tree<'p> {
-    fn read(p: &'p Projected, names: &mut Names) -> Tree<'p> {
+impl SharedTree {
+    fn read(p: &Projected, names: &mut UnifiedNames) -> SharedTree {
         let n = p.len() as usize;
         let f = p.f();
-        let mut d = Tree { p, x: Vec::with_capacity(n), mask: Vec::with_capacity(n), par: Vec::with_capacity(n), idx: Vec::with_capacity(n), field: vec![0; n], children: vec![Vec::new(); n] };
-        for l in 0..n {
-            let x = p.node(l as u32);
-            let atom = f.kind(x);
-            let par = p.parent(l);
-            d.x.push(x);
-            d.mask.push(names.mask(atom));
-            d.par.push(par);
-            d.idx.push(p.idx(l));
-            if par != NONE {
-                d.children[par as usize].push(l as u32);
+        let nc = f.code_count();
+        // Precompute (s_mask, r_mask, field_bit, is_named) once per tape code (~100-300 entries): zero hash lookups
+        // and zero `each_child_field` rescans during the per-node sweep.
+        let mut code_info: Vec<(u64, u64, u16, bool)> = Vec::with_capacity(nc);
+        for c in 0..nc as u32 {
+            let (atom, fc) = f.code_entry(c);
+            let (sm, rm) = names.masks(atom);
+            let fb = names.field_bit(atom, fc);
+            let named = f.code_flags(c) & 1 != 0;
+            code_info.push((sm, rm, fb, named));
+        }
+        let mut x = Vec::with_capacity(n);
+        let mut end = Vec::with_capacity(n);
+        let mut start = Vec::with_capacity(n);
+        let mut stop = Vec::with_capacity(n);
+        let mut s_mask = Vec::with_capacity(n);
+        let mut r_mask = Vec::with_capacity(n);
+        let mut par = Vec::with_capacity(n);
+        let mut idx = Vec::with_capacity(n);
+        let mut field = Vec::with_capacity(n);
+        let mut deg = vec![0u32; n];
+        let skip_comments = p.place_kind() == super::PlaceAmong::PastComments;
+        // Stack of open projected ancestors: `(local_id, tape_subtree_end, sibling_place_counter)`.
+        let mut open: Vec<(u32, u32, u32)> = Vec::with_capacity(64);
+        let mut proj = p.nodes().peekable();
+        f.preorder_kept_visit(|tid, code, tend, tstart, tstop| {
+            let Some(&(_, px)) = proj.peek() else { return };
+            if px != tid {
+                return;
             }
-            // Each child's field, as the rules name them.
-            let codes = names.codes(atom);
-            if codes.iter().any(|&c| c != 0) {
-                let field = &mut d.field;
-                f.each_child_field(x, |c, fc| {
-                    if fc == 0 {
-                        return;
+            let (l, _) = proj.next().unwrap();
+            while open.last().is_some_and(|&(_, oe, _)| oe <= tid) {
+                open.pop();
+            }
+            let (sm, rm, fb, named) = code_info[code as usize];
+            let p_id = open.last().map_or(NONE, |o| o.0);
+            let counts_in_place = named && (!skip_comments || (rm & R_COMMENT == 0));
+            let child_idx = match open.last_mut() {
+                None => 0,
+                Some(o) => {
+                    let cur = o.2;
+                    if counts_in_place {
+                        o.2 += 1;
                     }
-                    let cl = p.local_of_node(c);
-                    if cl == NONE || cl as usize >= n {
-                        return;
-                    }
-                    for (i, &k) in codes.iter().enumerate() {
-                        if k == fc {
-                            field[cl as usize] |= 1 << i;
-                        }
-                    }
-                });
+                    cur
+                }
+            };
+            if p_id != NONE {
+                deg[p_id as usize] += 1;
+            }
+            x.push(tid);
+            end.push(tend);
+            start.push(tstart);
+            stop.push(tstop);
+            s_mask.push(sm);
+            r_mask.push(rm);
+            par.push(p_id);
+            idx.push(child_idx);
+            field.push(fb);
+            open.push((l, tend, 0));
+        });
+        // Build flat CSR child index in two linear passes (one `Vec` per doc instead of `n` heap `Vec`s).
+        let actual = x.len();
+        let mut child_off = Vec::with_capacity(actual + 1);
+        let mut total = 0u32;
+        child_off.push(0);
+        for &d in &deg[..actual] {
+            total += d;
+            child_off.push(total);
+        }
+        let mut child_buf = vec![0u32; total as usize];
+        let mut cursor = child_off[..actual].to_vec();
+        for l in 0..actual {
+            let p_id = par[l];
+            if p_id != NONE {
+                let slot = cursor[p_id as usize];
+                child_buf[slot as usize] = l as u32;
+                cursor[p_id as usize] = slot + 1;
             }
         }
-        d
+        SharedTree { x, end, start, stop, s_mask, r_mask, par, idx, field, child_off, child_buf }
     }
+}
+
+/// Zero-cost borrowed view over a `SharedTree` for either `python.scopes` (`mask = &st.s_mask`) or `python.refs`
+/// (`mask = &st.r_mask`).
+struct Tree<'a> {
+    p: &'a Projected,
+    source: &'a str,
+    x: &'a [u32],
+    end: &'a [u32],
+    start: &'a [u32],
+    stop: &'a [u32],
+    mask: &'a [u64],
+    par: &'a [u32],
+    idx: &'a [u32],
+    field: &'a [u16],
+    child_off: &'a [u32],
+    child_buf: &'a [u32],
+}
+
+impl<'a> Tree<'a> {
+    fn for_scopes(p: &'a Projected, st: &'a SharedTree) -> Tree<'a> {
+        Tree { p, source: p.facts.source.as_str(), x: &st.x, end: &st.end, start: &st.start, stop: &st.stop, mask: &st.s_mask, par: &st.par, idx: &st.idx, field: &st.field, child_off: &st.child_off, child_buf: &st.child_buf }
+    }
+    fn for_refs(p: &'a Projected, st: &'a SharedTree) -> Tree<'a> {
+        Tree { p, source: p.facts.source.as_str(), x: &st.x, end: &st.end, start: &st.start, stop: &st.stop, mask: &st.r_mask, par: &st.par, idx: &st.idx, field: &st.field, child_off: &st.child_off, child_buf: &st.child_buf }
+    }
+    #[inline]
     fn len(&self) -> usize {
         self.x.len()
     }
+    #[inline]
     fn is(&self, l: u32, set: u64) -> bool {
         l != NONE && self.mask[l as usize] & set != 0
     }
+    #[inline]
     fn hangs(&self, l: u32, which: usize) -> bool {
         l != NONE && self.field[l as usize] & (1 << which) != 0
     }
+    #[inline]
     fn cell(&self, l: u32) -> i64 {
-        self.p.global(l)
+        self.p.global_node(l, self.x[l as usize])
     }
-    fn text(&self, l: u32) -> &str {
-        self.p.f().text(self.x[l as usize])
+    #[inline]
+    fn text(&self, l: u32) -> &'a str {
+        &self.source[self.start[l as usize] as usize..self.stop[l as usize] as usize]
     }
-    /// Node `l`'s start (`node`'s start column).
+    /// Node `l`'s start byte offset (cached from the SIMD sweep: zero tape reads).
+    #[inline]
     fn start(&self, l: u32) -> u32 {
-        self.p.f().start(self.x[l as usize])
+        self.start[l as usize]
+    }
+    /// All children of `l` in preorder (contiguous CSR slice).
+    #[inline]
+    fn children(&self, l: u32) -> &'a [u32] {
+        let li = l as usize;
+        &self.child_buf[self.child_off[li] as usize..self.child_off[li + 1] as usize]
     }
     /// The children of `l` at place `i`.
     fn child_at(&self, l: u32, i: u32) -> impl Iterator<Item = u32> + '_ {
-        self.children[l as usize].iter().copied().filter(move |&c| self.idx[c as usize] == i)
+        self.children(l).iter().copied().filter(move |&c| self.idx[c as usize] == i)
     }
     /// The children of `l` hanging by field `which`.
     fn child_by(&self, l: u32, which: usize) -> impl Iterator<Item = u32> + '_ {
-        self.children[l as usize].iter().copied().filter(move |&c| self.hangs(c, which))
+        self.children(l).iter().copied().filter(move |&c| self.hangs(c, which))
     }
-    /// `within(n, a)`: n strictly below a.
+    /// `within(n, a)`: n strictly below a (cached `subtree_end`: zero tape reads).
+    #[inline]
     fn within(&self, n: u32, a: u32) -> bool {
         let (xa, xn) = (self.x[a as usize], self.x[n as usize]);
-        xn > xa && xn < self.p.f().subtree_end(xa)
+        xn > xa && xn < self.end[a as usize]
     }
     /// The ancestors of `l`, nearest first.
     fn ancestors(&self, l: u32) -> impl Iterator<Item = u32> + '_ {
@@ -486,26 +619,11 @@ impl<'p> Tree<'p> {
     fn nearest(&self, l: u32, set: u64) -> u32 {
         self.ancestors(l).find(|&a| self.is(a, set)).unwrap_or(NONE)
     }
-    /// Each node's `nearest` of `set`, all at once (a parent before its children in local order).
-    fn nearest_all(&self, set: u64) -> Vec<u32> {
-        let mut out: Vec<u32> = Vec::with_capacity(self.len());
-        for l in 0..self.len() {
-            let par = self.par[l];
-            out.push(if par == NONE {
-                NONE
-            } else if self.is(par, set) {
-                par
-            } else {
-                out[par as usize]
-            });
-        }
-        out
-    }
 }
 
-/// python.scopes' document: its tree, and each node's nearest strict ancestor of scopes' kind sets.
-struct Doc<'p> {
-    t: Tree<'p>,
+/// python.scopes' document: its borrowed `Tree`, and each node's nearest strict ancestor of scopes' kind sets.
+struct Doc<'a> {
+    t: Tree<'a>,
     near_scope: Vec<u32>,
     near_fscope: Vec<u32>,
     near_lscope: Vec<u32>,
@@ -515,29 +633,44 @@ struct Doc<'p> {
     lscope_child: Vec<u32>,
 }
 
-impl<'p> std::ops::Deref for Doc<'p> {
-    type Target = Tree<'p>;
-    fn deref(&self) -> &Tree<'p> {
+impl<'a> std::ops::Deref for Doc<'a> {
+    type Target = Tree<'a>;
+    fn deref(&self) -> &Tree<'a> {
         &self.t
     }
 }
 
-impl<'p> Doc<'p> {
-    fn read(p: &'p Projected, names: &mut Names) -> Doc<'p> {
-        let t = Tree::read(p, names);
+impl<'a> Doc<'a> {
+    fn over(p: &'a Projected, st: &'a SharedTree) -> Doc<'a> {
+        let t = Tree::for_scopes(p, st);
         let n = t.len();
-        let mut lscope_child: Vec<u32> = Vec::with_capacity(n);
+        let mut near_scope = Vec::with_capacity(n);
+        let mut near_fscope = Vec::with_capacity(n);
+        let mut near_lscope = Vec::with_capacity(n);
+        let mut near_lfscope = Vec::with_capacity(n);
+        let mut near_tstmt = Vec::with_capacity(n);
+        let mut lscope_child = Vec::with_capacity(n);
         for l in 0..n {
             let par = t.par[l];
-            lscope_child.push(if par == NONE {
-                NONE
-            } else if t.is(par, LSCOPE) {
-                l as u32
+            if par == NONE {
+                near_scope.push(NONE);
+                near_fscope.push(NONE);
+                near_lscope.push(NONE);
+                near_lfscope.push(NONE);
+                near_tstmt.push(NONE);
+                lscope_child.push(NONE);
             } else {
-                lscope_child[par as usize]
-            });
+                let pi = par as usize;
+                let pm = t.mask[pi];
+                near_scope.push(if pm & SCOPE != 0 { par } else { near_scope[pi] });
+                near_fscope.push(if pm & FSCOPE != 0 { par } else { near_fscope[pi] });
+                near_lscope.push(if pm & LSCOPE != 0 { par } else { near_lscope[pi] });
+                near_lfscope.push(if pm & LFSCOPE != 0 { par } else { near_lfscope[pi] });
+                near_tstmt.push(if pm & TARGET_STMT != 0 { par } else { near_tstmt[pi] });
+                lscope_child.push(if pm & LSCOPE != 0 { l as u32 } else { lscope_child[pi] });
+            }
         }
-        Doc { near_scope: t.nearest_all(SCOPE), near_fscope: t.nearest_all(FSCOPE), near_lscope: t.nearest_all(LSCOPE), near_lfscope: t.nearest_all(LFSCOPE), near_tstmt: t.nearest_all(TARGET_STMT), lscope_child, t }
+        Doc { near_scope, near_fscope, near_lscope, near_lfscope, near_tstmt, lscope_child, t }
     }
 }
 
@@ -589,15 +722,16 @@ impl Executor for Scopes {
         let active: Vec<usize> = (0..batch.docs.len()).filter(|&di| !batch.docs.withheld(di) && batch.docs[di].len() > 0).collect();
         if active.len() >= 4 {
             use rayon::prelude::*;
-            let built: Vec<(DocScopes, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+            let built: Vec<(DocScopes, SharedTree, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 active
                     .par_iter()
                     .carried()
                     .map_init(
-                        || Names::new(KINDS, FIELDS),
+                        UnifiedNames::new,
                         |names, &di| {
                             let p = &batch.docs[di];
-                            let d = Doc::read(p, names);
+                            let st = SharedTree::read(p, names);
+                            let d = Doc::over(p, &st);
                             let mut local = Interner::default();
                             let local_magic = (local.sym("__qualname__"), local.sym("__module__"));
                             let mut out = DocScopes { doc: di, ..DocScopes::default() };
@@ -609,22 +743,27 @@ impl Executor for Scopes {
                             }
                             document(&d, &mut local, &with_module, &site_of, local_magic, &mut out);
                             out.finish();
-                            (out, local.syms)
+                            (out, st, local.syms)
                         },
                     )
                     .collect()
             });
             v.docs.reserve(built.len());
-            for (mut out, local_syms) in built {
+            v.trees.reserve(built.len());
+            for (mut out, st, local_syms) in built {
                 let map: Vec<Sym> = local_syms.iter().map(|s| syms.sym(s)).collect();
                 out.remap_syms(&map);
                 v.docs.push(out);
+                v.trees.push(st);
             }
         } else {
-            let mut names = Names::new(KINDS, FIELDS);
+            let mut names = UnifiedNames::new();
+            v.docs.reserve(active.len());
+            v.trees.reserve(active.len());
             for di in active {
                 let p = &batch.docs[di];
-                let d = Doc::read(p, &mut names);
+                let st = SharedTree::read(p, &mut names);
+                let d = Doc::over(p, &st);
                 let mut out = DocScopes { doc: di, ..DocScopes::default() };
                 // python/imports first: scopes reads what the imports bind (`impmod`'s statements, `import_site`'s names).
                 imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut syms, &mut out);
@@ -636,6 +775,7 @@ impl Executor for Scopes {
                 document(&d, &mut syms, &with_module, &site_of, magic, &mut out);
                 out.finish();
                 v.docs.push(out);
+                v.trees.push(st);
             }
         }
         v.syms = syms.syms;
@@ -647,9 +787,9 @@ impl Executor for Scopes {
         let mut texts: Vec<Option<i64>> = vec![None; v.syms.len()];
         let mut s = |x: Sym, out: &mut FormRows| -> i64 { *texts[x as usize].get_or_insert_with(|| out.text(v.syms[x as usize].clone())) };
         let forms: Vec<i64> = if EXITS.get(exit).is_some_and(|e| e.0 == "binding") { FORMS.iter().map(|f| out.text((*f).to_owned())).collect() } else { Vec::new() };
-        for d in &v.docs {
+        for (d, st) in v.docs.iter().zip(&v.trees) {
             let p = &batch.docs[d.doc];
-            let c = |l: u32| p.global(l);
+            let c = |l: u32| p.global_node(l, st.x[l as usize]);
             match EXITS.get(exit).map(|e| e.0) {
                 Some("nameref") => d.nameref.iter().for_each(|&(n, x)| {
                     let x = s(x, out);
@@ -831,7 +971,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         if m & (FUNC | LAMBDA) != 0 {
             for ps in d.child_by(l, F_PARAMETERS) {
                 param_list.push((l, ps));
-                for &pc in &d.children[ps as usize] {
+                for &pc in d.children(ps) {
                     let i = d.idx[pc as usize];
                     if d.is(pc, IDENT) {
                         param.push((l, syms.sym(d.text(pc)), i));
@@ -958,7 +1098,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         if s == NONE {
             continue;
         }
-        for &c in &d.children[g as usize] {
+        for &c in d.children(g) {
             let x = syms.sym(d.text(c));
             if gm & GLOBAL != 0 {
                 decl.entry((s, x)).or_default().extend(root_modules.iter().copied());
@@ -1017,7 +1157,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         if om & TYPE_ALIAS != 0 {
             for l in d.child_by(o, F_LEFT) {
                 for g in d.child_at(l, 0).filter(|&c| d.is(c, GENERIC)) {
-                    owners.extend(d.children[g as usize].iter().copied().filter(|&c| d.is(c, TYPE_PARAM)).map(|tp| (o, tp)));
+                    owners.extend(d.children(g).iter().copied().filter(|&c| d.is(c, TYPE_PARAM)).map(|tp| (o, tp)));
                 }
             }
         }
@@ -1026,7 +1166,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
     let mut tp_sites: FxHashMap<u32, FxHashSet<u32>> = FxHashMap::default();
     for &(o, tp) in &owners {
         let mut decls: Vec<u32> = Vec::new();
-        for &c in &d.children[tp as usize] {
+        for &c in d.children(tp) {
             if d.is(c, TYPE) {
                 decls.extend(d.child_at(c, 0));
             }
@@ -1042,7 +1182,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
                 ids.push(dn);
             }
             if d.is(dn, SPLAT_TYPE) {
-                ids.extend(d.children[dn as usize].iter().copied().filter(|&c| d.is(c, IDENT)));
+                ids.extend(d.children(dn).iter().copied().filter(|&c| d.is(c, IDENT)));
             }
             if d.is(dn, CONSTRAINED) {
                 for ty in d.child_at(dn, 0) {
@@ -1083,7 +1223,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
                 // A type alias's left side, but for a type parameter's bound or default (tp_alias_read).
                 let t = d.par[a as usize];
                 if d.hangs(a, F_LEFT) && d.is(t, TYPE_ALIAS) {
-                    let in_param = d.child_at(a, 0).filter(|&g| d.is(g, GENERIC)).any(|g| d.children[g as usize].iter().any(|&tp| d.is(tp, TYPE_PARAM) && d.within(l, tp)));
+                    let in_param = d.child_at(a, 0).filter(|&g| d.is(g, GENERIC)).any(|g| d.children(g).iter().any(|&tp| d.is(tp, TYPE_PARAM) && d.within(l, tp)));
                     let alias_read = in_param && !tp_sites.get(&t).is_some_and(|s| s.contains(&l));
                     if !alias_read {
                         b = true;
@@ -1095,7 +1235,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         bind_only[li] = b;
     }
     // ---- lookup starts: wstart (def_outside, in_first_iter, first_for).
-    let first_for = |c: u32| -> Option<u32> { d.children[c as usize].iter().copied().filter(|&fc| d.is(fc, FOR_IN)).min_by_key(|&fc| d.idx[fc as usize]) };
+    let first_for = |c: u32| -> Option<u32> { d.children(c).iter().copied().filter(|&fc| d.is(fc, FOR_IN)).min_by_key(|&fc| d.idx[fc as usize]) };
     let mut starts: Vec<(u32, u32)> = Vec::new();
     for &(nn, _) in &nameref {
         let ni = nn as usize;
@@ -1264,12 +1404,12 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
             continue;
         }
         let mut unbinds: Vec<u32> = Vec::new();
-        for &c in &d.children[st as usize] {
+        for &c in d.children(st) {
             if d.is(c, IDENT) {
                 unbinds.push(c);
             }
             if d.is(c, DEL_LIST) {
-                unbinds.extend(d.children[c as usize].iter().copied().filter(|&g| d.is(g, IDENT)));
+                unbinds.extend(d.children(c).iter().copied().filter(|&g| d.is(g, IDENT)));
             }
         }
         unbinds.sort_unstable();
@@ -1635,19 +1775,18 @@ const R_CONDSTOP: u64 = R_CONDK | R_SCOPE;
 const R_LOOPSTOP: u64 = R_FOR | R_WHILE | R_SCOPE;
 const R_STAR_KIND: u64 = R_KW_SEP | R_STAR_PAT;
 
-/// The fields python/references' per-file rules name.
-const R_FIELDS: &[&str] = &["name", "body", "function", "object", "attribute", "type", "return_type", "superclasses", "parameters", "left", "module_name"];
+/// Field bit indices in `ALL_FIELDS` (`SharedTree::field`) used by python/references' per-file rules.
 const RF_NAME: usize = 0;
-const RF_BODY: usize = 1;
-const RF_FUNCTION: usize = 2;
-const RF_OBJECT: usize = 3;
-const RF_ATTRIBUTE: usize = 4;
-const RF_TYPE: usize = 5;
-const RF_RETURN_TYPE: usize = 6;
-const RF_SUPERCLASSES: usize = 7;
-const RF_PARAMETERS: usize = 8;
-const RF_LEFT: usize = 9;
-const RF_MODULE_NAME: usize = 10;
+const RF_LEFT: usize = 1;
+const RF_ATTRIBUTE: usize = 3;
+const RF_PARAMETERS: usize = 4;
+const RF_RETURN_TYPE: usize = 5;
+const RF_MODULE_NAME: usize = 8;
+const RF_BODY: usize = 9;
+const RF_FUNCTION: usize = 10;
+const RF_OBJECT: usize = 11;
+const RF_TYPE: usize = 12;
+const RF_SUPERCLASSES: usize = 13;
 
 /// python.scopes' binding forms (`FORMS`' indexes), and rf_mbind's deletion.
 const F_DEF: u8 = 0;
@@ -1657,11 +1796,56 @@ const F_PARAM: u8 = 3;
 const F_IMPORT: u8 = 4;
 const F_DEL: u8 = 12;
 
-/// The value of `python.refs` for a batch: its symbols' texts, and each document's exits' rows.
+/// The value of `python.refs` for a batch: its symbols' texts, each document's exits' rows, and `python.scopes`'
+/// value (for its `SharedTree` tape positions when materializing global node IDs in `rows`).
 #[derive(Default)]
 pub struct RefsValue {
     pub syms: Vec<String>,
     pub docs: Vec<DocRefs>,
+    pub scopes: Arc<Value>,
+}
+
+/// Sort and deduplicate a flat array of fixed-width `u32` rows in place, without allocating a pointer table or
+/// concatenating into a second `Vec`.
+fn sort_dedup_flat(rows: &mut Vec<u32>, w: usize) {
+    fn sort_dedup_chunks<const W: usize>(rows: &mut Vec<u32>) {
+        let (chunks, rem) = rows.as_chunks_mut::<W>();
+        debug_assert!(rem.is_empty());
+        chunks.sort_unstable();
+        let mut keep = 0usize;
+        for i in 0..chunks.len() {
+            if keep == 0 || chunks[i] != chunks[keep - 1] {
+                if keep != i {
+                    chunks[keep] = chunks[i];
+                }
+                keep += 1;
+            }
+        }
+        rows.truncate(keep * W);
+    }
+    if w == 0 {
+        rows.clear();
+        return;
+    }
+    if rows.is_empty() {
+        return;
+    }
+    match w {
+        1 => {
+            rows.sort_unstable();
+            rows.dedup();
+        }
+        2 => sort_dedup_chunks::<2>(rows),
+        3 => sort_dedup_chunks::<3>(rows),
+        4 => sort_dedup_chunks::<4>(rows),
+        5 => sort_dedup_chunks::<5>(rows),
+        _ => {
+            let mut all: Vec<&[u32]> = rows.chunks(w).collect();
+            all.sort_unstable();
+            all.dedup();
+            *rows = all.concat();
+        }
+    }
 }
 
 /// One document's rows of `python.refs`' exits: `rows[e]` exit `e`'s, flat, its columns but `doc` each (a node by
@@ -1690,15 +1874,7 @@ impl DocRefs {
     }
     fn finish(&mut self) {
         for (e, rows) in self.rows.iter_mut().enumerate() {
-            let w = Self::width(e);
-            if w == 0 {
-                rows.clear();
-                continue;
-            }
-            let mut all: Vec<&[u32]> = rows.chunks(w).collect();
-            all.sort_unstable();
-            all.dedup();
-            *rows = all.concat();
+            sort_dedup_flat(rows, Self::width(e));
         }
     }
     fn remap_syms(&mut self, map: &[Sym]) {
@@ -1730,8 +1906,6 @@ struct RefsIn {
     tape_error: FxHashSet<i64>,
     guest_of: FxHashSet<i64>,
     builtin: FxHashSet<String>,
-    /// import_alias(i, a, m, y, l) by a: (i, m, y, l).
-    import_alias: FxHashMap<i64, Vec<(i64, String, String, String)>>,
     given: bool,
     include: Vec<String>,
     exclude: Vec<String>,
@@ -1744,6 +1918,64 @@ struct RefsIn {
 /// `@dot(m, x)`: `x` where `m` is empty, else `m.x`.
 pub(super) fn dot(m: &str, x: &str) -> String {
     if m.is_empty() { x.to_owned() } else { format!("{m}.{x}") }
+}
+
+/// ASCII Python identifier segment: `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_py_ident(s: &str) -> bool {
+    let mut bs = s.bytes();
+    let Some(first) = bs.next() else { return false };
+    (first.is_ascii_alphabetic() || first == b'_') && bs.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Exact zero-regex equivalent of `rf_path_module`'s four regex steps on a `.py`/`.pyi` path:
+/// strip `.py`/`.pyi`, strip trailing `/__init__`, extract the longest trailing `/`-separated ASCII Python
+/// identifier chain, replace `/` with `.`, and drop if equal to `module`.
+fn path_module_of(path: &str, module: &str) -> Option<String> {
+    let s = path.strip_suffix(".pyi").or_else(|| path.strip_suffix(".py")).unwrap_or(path);
+    let s = s.strip_suffix("/__init__").unwrap_or(s);
+    let mut start = None;
+    let mut end = s.len();
+    loop {
+        let slash = s[..end].rfind('/');
+        let seg_start = slash.map_or(0, |i| i + 1);
+        if !is_py_ident(&s[seg_start..end]) {
+            break;
+        }
+        start = Some(seg_start);
+        match slash {
+            Some(i) => end = i,
+            None => break,
+        }
+    }
+    let dotted = s[start?..].replace('/', ".");
+    (dotted != module).then_some(dotted)
+}
+
+/// Exact zero-regex equivalent of `@trim(@rx_replace(at, "(?s)\\s*[\\[|].*$", ""))`.
+fn fast_type_name(at: &str) -> &str {
+    let head = match at.find(['[', '|']) {
+        Some(i) => at[..i].trim_end(),
+        None => at,
+    };
+    head.trim_matches(' ')
+}
+
+/// Exact zero-regex equivalent of `rx.replace(raw, r"(?s)\[.*$", "")` then `rx.replace(s, r"^.*\.", "")` then
+/// `.trim_matches(' ')` (preserving single-line `^.*\.` behavior when `raw` contains `\n`).
+fn short_base_name(raw: &str) -> &str {
+    let s = match raw.find('[') {
+        Some(i) => &raw[..i],
+        None => raw,
+    };
+    let first_line = match s.find('\n') {
+        Some(i) => &s[..i],
+        None => s,
+    };
+    let tail = match first_line.rfind('.') {
+        Some(i) => &s[i + 1..],
+        None => s,
+    };
+    tail.trim_matches(' ')
 }
 
 /// The rule language's regex functions (`strings::functions`' `with_regex`): a pattern compiled once, none where it
@@ -1765,14 +1997,6 @@ impl Regexes {
     /// `@rx_replace(s, re, by)` (`@replace_all` too).
     pub(super) fn replace(&mut self, s: &str, re: &str, by: &str) -> Option<String> {
         self.get(re).map(|r| r.replace_all(s, by).into_owned())
-    }
-    /// `@rx_extract(s, re, g)`.
-    fn extract(&mut self, s: &str, re: &str, g: usize) -> Option<String> {
-        self.get(re).and_then(|r| r.captures(s)?.get(g).map(|m| m.as_str().to_owned()))
-    }
-    /// `@trim(@rx_replace(at, "(?s)\\s*[\\[|].*$", ""))`: an annotation's name before any `[` or `|`.
-    fn type_name(&mut self, at: &str) -> Option<String> {
-        self.replace(at, r"(?s)\s*[\[|].*$", "").map(|t| t.trim_matches(' ').to_owned())
     }
 }
 
@@ -1836,15 +2060,6 @@ impl Executor for Refs {
         let texts = (call.call.texts)(&atoms)?;
         let text: FxHashMap<i64, &str> = atoms.iter().copied().zip(texts.iter().map(String::as_str)).collect();
         let t = |a: i64| text.get(&a).copied().unwrap_or("").to_owned();
-        // python/imports' import_alias, by alias node, from python.scopes' value (it makes the imports).
-        let mut ia: FxHashMap<i64, Vec<(i64, String, String, String)>> = FxHashMap::default();
-        for s1 in &scopes.docs {
-            let p = &batch.docs[s1.doc];
-            let st = |x: Sym| scopes.syms[x as usize].clone();
-            for &(i, a, m, x, l) in &s1.import_alias {
-                ia.entry(p.global(a)).or_default().push((p.global(i), st(m), st(x), st(l)));
-            }
-        }
         let mut sib: Vec<(i64, String, String, String, String)> = sibling.iter().map(|r| (r[0], t(r[1]), t(r[2]), t(r[3]), t(r[4]))).collect();
         sib.sort();
         let ctx = RefsIn {
@@ -1853,7 +2068,6 @@ impl Executor for Refs {
             tape_error: read("tape_error", 1).iter().map(|r| r[0]).collect(),
             guest_of: read("guest_of", 2).iter().map(|r| r[0]).collect(),
             builtin: builtin.iter().map(|r| t(r[0])).collect(),
-            import_alias: ia,
             given: read("references_given", 1).iter().any(|r| r[0] == 1),
             include: include.iter().map(|r| t(r[0])).collect(),
             exclude: exclude.iter().map(|r| t(r[0])).collect(),
@@ -1862,49 +2076,45 @@ impl Executor for Refs {
         };
         phase("documents");
         let mut syms = Interner::default();
-        let mut v = RefsValue::default();
+        let mut docs: Vec<DocRefs> = Vec::with_capacity(scopes.docs.len());
         if scopes.docs.len() >= 4 {
             use rayon::prelude::*;
             let built: Vec<(DocRefs, Vec<String>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-                scopes
-                    .docs
-                    .par_iter()
+                (0..scopes.docs.len())
+                    .into_par_iter()
                     .carried()
-                    .map_init(
-                        || (Names::new(R_KINDS, R_FIELDS), Regexes::default()),
-                        |(names, rx), s1| {
-                            let p = &batch.docs[s1.doc];
-                            let key = i64::from(batch.file(s1.doc));
-                            let tree = Tree::read(p, names);
-                            let mut local = Interner::default();
-                            let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
-                            refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, rx, &mut out);
-                            out.finish();
-                            (out, local.syms)
-                        },
-                    )
+                    .map_init(Regexes::default, |rx, idx| {
+                        let s1 = &scopes.docs[idx];
+                        let st = &scopes.trees[idx];
+                        let p = &batch.docs[s1.doc];
+                        let key = i64::from(batch.file(s1.doc));
+                        let tree = Tree::for_refs(p, st);
+                        let mut local = Interner::default();
+                        let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
+                        refs_document(&tree, s1, &scopes.syms, &ctx, &mut local, rx, &mut out);
+                        out.finish();
+                        (out, local.syms)
+                    })
                     .collect()
             });
-            v.docs.reserve(built.len());
             for (mut out, local_syms) in built {
                 let map: Vec<Sym> = local_syms.iter().map(|s| syms.sym(s)).collect();
                 out.remap_syms(&map);
-                v.docs.push(out);
+                docs.push(out);
             }
         } else {
-            let mut names = Names::new(R_KINDS, R_FIELDS);
             let mut rx = Regexes::default();
-            for s1 in &scopes.docs {
+            for (s1, st) in scopes.docs.iter().zip(&scopes.trees) {
                 let p = &batch.docs[s1.doc];
                 let key = i64::from(batch.file(s1.doc));
-                let tree = Tree::read(p, &mut names);
+                let tree = Tree::for_refs(p, st);
                 let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
                 refs_document(&tree, s1, &scopes.syms, &ctx, &mut syms, &mut rx, &mut out);
                 out.finish();
-                v.docs.push(out);
+                docs.push(out);
             }
         }
-        v.syms = syms.syms;
+        let v = RefsValue { syms: syms.syms, docs, scopes };
         drop(span);
         Ok(Arc::new(v))
     }
@@ -1918,20 +2128,21 @@ impl Executor for Refs {
             }
             return Ok(());
         }
-        refs_rows(batch, &v.syms, v.docs.iter().map(|d| (d, d.rows[x].as_slice())), x, out);
+        refs_rows(batch, &v.syms, &v.scopes.trees, v.docs.iter().map(|d| (d, d.rows[x].as_slice())), x, out);
         Ok(())
     }
 }
 
 /// Exit `x`'s rows (`REFS_EXITS`' index), each document's given flat as `DocRefs::rows`, into `out`: its key in a keyed
 /// exit's column 0, its nodes in the batch, its symbols as texts (each once).
-fn refs_rows<'a>(batch: &Batch, syms: &[String], docs: impl Iterator<Item = (&'a DocRefs, &'a [u32])>, x: usize, out: &mut FormRows) {
+fn refs_rows<'a>(batch: &Batch, syms: &[String], trees: &[SharedTree], docs: impl Iterator<Item = (&'a DocRefs, &'a [u32])>, x: usize, out: &mut FormRows) {
     let cols = REFS_EXITS[x].1;
     let w = DocRefs::width(x);
     let mut texts: Vec<Option<i64>> = vec![None; syms.len()];
     let mut row: Vec<i64> = vec![0; cols.len()];
-    for (d, rows) in docs {
+    for (i, (d, rows)) in docs.enumerate() {
         let p = &batch.docs[d.doc];
+        let st = &trees[i];
         for r in rows.chunks(w) {
             let mut k = 0;
             for (c, ty) in cols.iter().enumerate() {
@@ -1941,7 +2152,7 @@ fn refs_rows<'a>(batch: &Batch, syms: &[String], docs: impl Iterator<Item = (&'a
                     let y = r[k];
                     k += 1;
                     match *ty {
-                        "node" => p.global(y),
+                        "node" => p.global_node(y, st.x[y as usize]),
                         "int" => i64::from(y),
                         _ => *texts[y as usize].get_or_insert_with(|| out.text(syms[y as usize].clone())),
                     }
@@ -2010,10 +2221,7 @@ impl Executor for Aliases {
                     }
                 }
                 let sorted = |mut v: Vec<u32>, w: usize| {
-                    let mut all: Vec<&[u32]> = v.chunks(w).collect();
-                    all.sort_unstable();
-                    all.dedup();
-                    v = all.concat();
+                    sort_dedup_flat(&mut v, w);
                     v
                 };
                 let a: Vec<u32> = keys.iter().copied().chain(d.rows[X_ALIASED].iter().copied()).collect();
@@ -2026,7 +2234,7 @@ impl Executor for Aliases {
     fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
         let v = value.downcast_ref::<AliasesValue>().ok_or("python.aliases: a value of another executor")?;
         let x = *ALIAS_X.get(exit).ok_or_else(|| format!("python.aliases: no exit {exit}"))?;
-        refs_rows(batch, &v.refs.syms, v.refs.docs.iter().zip(&v.rows).map(|(d, r)| (d, r[exit].as_slice())), x, out);
+        refs_rows(batch, &v.refs.syms, &v.refs.scopes.trees, v.refs.docs.iter().zip(&v.rows).map(|(d, r)| (d, r[exit].as_slice())), x, out);
         Ok(())
     }
 }
@@ -2045,25 +2253,21 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     // ---- references-defs: the document's module (rf_pydoc, rf_scope_out, rf_module), its path's (rf_path_module).
     let Some((path, doc_module)) = ctx.doc.get(&out.key) else { return };
     let scoped = !ctx.given || (ctx.include.iter().any(|g| path_glob(g, path)) && !ctx.exclude.iter().any(|g| path_glob(g, path)));
-    if !rx.matches(path, "[.]pyi?$") || !scoped {
+    if !(path.ends_with(".py") || path.ends_with(".pyi")) || !scoped {
         return;
     }
     let unpackaged = ctx.unpackaged.contains(&out.key);
     let module: String = if unpackaged {
-        let m = rx.replace(path, "^.*/", "").and_then(|b| rx.replace(&b, "[.][^.]*$", "")).unwrap_or_default();
+        let base = path.rsplit_once('/').map_or(path.as_str(), |(_, b)| b);
+        let m = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
         if m.is_empty() {
             return;
         }
-        m
+        m.to_owned()
     } else {
         doc_module.clone()
     };
-    let path_module: Option<String> = rx
-        .replace(path, "[.]pyi?$", "")
-        .and_then(|s| rx.replace(&s, "/__init__$", ""))
-        .and_then(|s| rx.extract(&s, "(?:^|/)((?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*)$", 1))
-        .and_then(|a| rx.replace(&a, "/", "."))
-        .filter(|a| *a != module);
+    let path_module: Option<String> = path_module_of(path, &module);
     let empty = syms.sym("");
     let m_sym = syms.sym(&module);
     let pm_sym = path_module.as_deref().map(|a| syms.sym(a));
@@ -2086,11 +2290,41 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         if q == module {
             return Some(a.to_owned());
         }
-        let lm = strlen(&module);
-        (substr(q, 0, lm + 1) == format!("{module}.")).then(|| format!("{a}{}", substr(q, lm, strlen(q))))
+        q.strip_prefix(module.as_str()).and_then(|rest| rest.strip_prefix('.')).map(|rest| format!("{a}.{rest}"))
     };
+    // One fused preorder pass for all ancestor/context arrays used below.
+    let mut near_dc = vec![NONE; n];
+    let mut near_f = vec![NONE; n];
+    let mut fchild = vec![NONE; n];
+    let mut near_fnl = vec![NONE; n];
+    let mut near_cs = vec![NONE; n];
+    let mut near_ls = vec![NONE; n];
+    let mut near_scope = vec![NONE; n];
+    let mut in_annot = vec![false; n];
+    for l in 0..n {
+        let par = t.par[l];
+        let l32 = l as u32;
+        if par != NONE {
+            let pi = par as usize;
+            let pm = t.mask[pi];
+            near_dc[l] = if pm & R_DC != 0 { par } else { near_dc[pi] };
+            if pm & R_FUNC != 0 {
+                near_f[l] = par;
+                fchild[l] = l32;
+            } else {
+                near_f[l] = near_f[pi];
+                fchild[l] = fchild[pi];
+            }
+            near_fnl[l] = if pm & R_FNL != 0 { par } else { near_fnl[pi] };
+            near_cs[l] = if pm & R_CONDSTOP != 0 { par } else { near_cs[pi] };
+            near_ls[l] = if pm & R_LOOPSTOP != 0 { par } else { near_ls[pi] };
+            near_scope[l] = if pm & R_SCOPE != 0 { par } else { near_scope[pi] };
+            let annot = (t.hangs(l32, RF_TYPE) && pm & (R_TYPED_PARAM | R_TYPED_DEFAULT | R_ASSIGN) != 0)
+                || (t.hangs(l32, RF_RETURN_TYPE) && pm & R_FUNC != 0);
+            in_annot[l] = annot || in_annot[pi];
+        }
+    }
     // rf_def, rf_qn (rf_nested), rf_sym, reference_def.
-    let near_dc = t.nearest_all(R_DC);
     let mut def_name: Vec<Option<Sym>> = vec![None; n];
     let mut defs: Vec<u32> = Vec::new();
     for l in all() {
@@ -2194,18 +2428,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             || (t.is(l, R_ATTR) && t.child_by(l, RF_OBJECT).any(|o| t.is(o, R_IDENT)) && !t.hangs(l, RF_FUNCTION))
             || (t.is(l, R_IDENT) && !t.hangs(l, RF_FUNCTION) && read(l) && !object(l))
     };
-    let near_f = t.nearest_all(R_FUNC);
-    let mut fchild = vec![NONE; n];
-    for l in 0..n {
-        let par = t.par[l];
-        fchild[l] = if par == NONE {
-            NONE
-        } else if t.is(par, R_FUNC) {
-            l as u32
-        } else {
-            fchild[par as usize]
-        };
-    }
     let in_body = |l: u32| near_f[l as usize] != NONE && t.hangs(fchild[l as usize], RF_BODY);
     let mut fn_in = vec![NONE; n];
     let mut top = vec![NONE; n];
@@ -2256,8 +2478,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         }
     }
     // ---- the module's bindings: rf_mbind (rf_bscope, rf_from_function), rf_cond, rf_mlast, rf_mlive, rf_mlatest.
-    let near_fnl = t.nearest_all(R_FNL);
-    let near_cs = t.nearest_all(R_CONDSTOP);
     let from_function = |m: u32, site: u32| {
         let f = near_fnl[site as usize];
         f != NONE && t.within(f, m)
@@ -2293,14 +2513,13 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         minfo.insert(k, MInfo { latest, last, live, live_other });
     }
     // ---- rf_annot, rf_in_annot, rf_future, rf_annot_head, rf_forward; rf_bind.
-    let mut in_annot = vec![false; n];
-    for l in all() {
-        let par = t.par[l as usize];
-        let annot = (t.hangs(l, RF_TYPE) && t.is(par, R_TYPED_PARAM | R_TYPED_DEFAULT | R_ASSIGN)) || (t.hangs(l, RF_RETURN_TYPE) && t.is(par, R_FUNC));
-        in_annot[l as usize] = annot || (par != NONE && in_annot[par as usize]);
-    }
-    let future = rx.matches(path, "[.]pyi$")
-        || all().filter(|&i| t.is(i, R_FUTURE)).any(|i| all().any(|l| t.is(l, R_DOTTED) && t.within(l, i) && t.text(l) == "annotations"));
+    let future = path.ends_with(".pyi")
+        || all().filter(|&i| t.is(i, R_FUTURE)).any(|i| {
+            let end_i = t.end[i as usize];
+            ((i + 1)..n as u32)
+                .take_while(|&l| t.x[l as usize] < end_i)
+                .any(|l| t.is(l, R_DOTTED) && t.text(l) == "annotations")
+        });
     let modules: Vec<u32> = all().filter(|&m| t.is(m, R_MODULE)).collect();
     let mut forward: FxHashMap<u32, Vec<(Sym, u32)>> = FxHashMap::default();
     if future {
@@ -2328,11 +2547,14 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     let has_param = |s: u32, x: Sym| params.contains_key(&(s, x));
     // ---- rf_dead_import, rf_import_target.
     let dead = |i: u32| t.is(i, R_IMPORT_FROM) && unpackaged && t.child_by(i, RF_MODULE_NAME).any(|r| t.is(r, R_RELATIVE));
-    // import_alias's rows of alias a, with its statement's local id.
-    let aliases = |a: u32| -> Vec<(u32, &str, &str, &str)> {
-        ctx.import_alias.get(&cell(a)).map_or_else(Vec::new, |rows| {
-            rows.iter().filter_map(|(ic, m, y, l)| t.ancestors(a).find(|&i| cell(i) == *ic).map(|i| (i, m.as_str(), y.as_str(), l.as_str()))).collect()
-        })
+    // Document-local index of python/imports' import_alias(i, a, m, y, l) by alias node a: avoids batch-wide string
+    // cloning and per-node ancestor walks (imports() only emits direct children a of statement i).
+    let mut alias_by_node: FxHashMap<u32, Vec<(u32, Sym, Sym, Sym)>> = FxHashMap::default();
+    for &(i, a, m, y, l) in &s1.import_alias {
+        alias_by_node.entry(a).or_default().push((i, m, y, l));
+    }
+    let aliases = |a: u32| -> &[(u32, Sym, Sym, Sym)] {
+        alias_by_node.get(&a).map_or(&[], Vec::as_slice)
     };
     let mut target_memo: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
     let mut import_target = |syms: &mut Interner, a: u32| -> Vec<Sym> {
@@ -2340,15 +2562,18 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             return q.clone();
         }
         let mut q: Vec<Sym> = Vec::new();
-        for (i, m, y, l) in aliases(a) {
+        for &(i, m, y, l) in aliases(a) {
+            let ms = &s1_syms[m as usize];
+            let ys = &s1_syms[y as usize];
+            let ls = &s1_syms[l as usize];
             if t.is(i, R_IMPORT_FROM) && !dead(i) {
-                q.push(syms.sym(&dot(m, y)));
+                q.push(syms.sym(&dot(ms, ys)));
             }
-            if t.is(i, R_IMPORT) && y.is_empty() && t.is(a, R_DOTTED) {
-                q.push(syms.sym(l));
+            if t.is(i, R_IMPORT) && ys.is_empty() && t.is(a, R_DOTTED) {
+                q.push(syms.sym(ls));
             }
-            if t.is(i, R_IMPORT) && y.is_empty() && t.is(a, R_ALIASED) {
-                q.push(syms.sym(m));
+            if t.is(i, R_IMPORT) && ys.is_empty() && t.is(a, R_ALIASED) {
+                q.push(syms.sym(ms));
             }
         }
         q.sort_unstable();
@@ -2372,7 +2597,6 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         v.sort_unstable();
         v.dedup();
     }
-    let near_ls = t.nearest_all(R_LOOPSTOP);
     let crossing = |i: u32, s: u32| {
         let f = near_fnl[i as usize];
         f != NONE && f != s && t.within(f, s)
@@ -2486,7 +2710,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     let f_super = syms.sym("super");
     let f_type = syms.sym("type");
     let mut refs: Vec<(u32, [Sym; 4])> = Vec::new();
-    let mut unq_bare: Vec<(u32, Sym, Sym)> = Vec::new();
+    let mut unq_bare: FxHashSet<(u32, Sym, Sym)> = FxHashSet::default();
     for &(e, tt) in &named {
         let x = text_sym(syms, e);
         let qs = names(syms, e);
@@ -2506,7 +2730,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                     refs.push((tt, [f_unq, c, x, empty]));
                 }
                 refs.extend(qs.iter().map(|&q| (tt, [f_unq, c, x, q])));
-                unq_bare.push((tt, c, x));
+                unq_bare.insert((tt, c, x));
             }
         }
     }
@@ -2525,9 +2749,9 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         ps_out
     };
     let param_splat = |p: u32| {
-        t.children[p as usize].iter().any(|&c| t.is(c, R_STAR_PAT)) || {
+        t.children(p).iter().any(|&c| t.is(c, R_STAR_PAT)) || {
             let ps = t.par[p as usize];
-            ps != NONE && t.hangs(ps, RF_PARAMETERS) && t.children[ps as usize].iter().any(|&s| t.idx[s as usize] > t.idx[p as usize] && t.is(s, R_POS_SEP))
+            ps != NONE && t.hangs(ps, RF_PARAMETERS) && t.children(ps).iter().any(|&s| t.idx[s as usize] > t.idx[p as usize] && t.is(s, R_POS_SEP))
         }
     };
     for &(_, e, tt) in &expr {
@@ -2557,8 +2781,9 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                     for &p in &sites {
                         if near_f[p as usize] == tt && t.is(p, R_TYPED_PARAM | R_TYPED_DEFAULT) && !module.is_empty() && !param_splat(p) {
                             for an in t.child_by(p, RF_TYPE) {
-                                if let Some(ty) = rx.type_name(t.text(an)).filter(|ty| !ty.contains('.')) {
-                                    let ty = syms.sym(&ty);
+                                let ty = fast_type_name(t.text(an));
+                                if !ty.contains('.') {
+                                    let ty = syms.sym(ty);
                                     refs.push((tt, [f_type, m_sym, ty, f]));
                                 }
                             }
@@ -2630,13 +2855,12 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
     }
     // rf_from_at, rf_imported.
     let mut from_at: FxHashMap<Sym, Vec<(u32, Sym)>> = FxHashMap::default();
-    for a in all() {
-        for (i, m, y, l) in aliases(a) {
-            if t.is(i, R_IMPORT_FROM) && !dead(i) && !y.is_empty() {
-                let q = syms.sym(&dot(m, y));
-                let x = syms.sym(l);
-                from_at.entry(x).or_default().push((start(a), q));
-            }
+    for &(i, a, m, y, l) in &s1.import_alias {
+        let ys = &s1_syms[y as usize];
+        if t.is(i, R_IMPORT_FROM) && !dead(i) && !ys.is_empty() {
+            let q = syms.sym(&dot(&s1_syms[m as usize], ys));
+            let x = syms.sym(&s1_syms[l as usize]);
+            from_at.entry(x).or_default().push((start(a), q));
         }
     }
     for (&x, at) in &from_at {
@@ -2708,15 +2932,13 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         for an in t.child_by(a, RF_TYPE) {
             for l in t.child_by(a, RF_LEFT).filter(|&l| t.is(l, R_IDENT)) {
                 let x = text_sym(syms, l);
-                if let Some(ty) = rx.type_name(t.text(an)) {
-                    let ty = syms.sym(&ty);
-                    out.put(X_FIELD_DECL, &[c, x, ty]);
-                    let key = format!("{}.{}", syms.syms[c as usize], syms.syms[x as usize]);
-                    let key = syms.sym(&key);
-                    out.put(X_FIELD_KEY, &[key]);
-                    out.put(X_ALIASED, &[key]);
-                    out.put(X_BINDER, &[key]);
-                }
+                let ty = syms.sym(fast_type_name(t.text(an)));
+                out.put(X_FIELD_DECL, &[c, x, ty]);
+                let key = format!("{}.{}", syms.syms[c as usize], syms.syms[x as usize]);
+                let key = syms.sym(&key);
+                out.put(X_FIELD_KEY, &[key]);
+                out.put(X_ALIASED, &[key]);
+                out.put(X_BINDER, &[key]);
             }
         }
     }
@@ -2727,20 +2949,16 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
         }
         let Some(c) = qn[k as usize] else { continue };
         for al in t.child_by(k, RF_SUPERCLASSES) {
-            for &e in &t.children[al as usize] {
+            for &e in t.children(al) {
                 if t.is(e, R_BASE_SKIP) {
                     continue;
                 }
-                let short = rx.replace(t.text(e), r"(?s)\[.*$", "").and_then(|s| rx.replace(&s, r"^.*\.", "")).map(|s| s.trim_matches(' ').to_owned());
-                if let Some(short) = short {
-                    let short = syms.sym(&short);
-                    out.put(X_BASE, &[c, t.idx[e as usize], short, m_sym]);
-                }
+                let short = syms.sym(short_base_name(t.text(e)));
+                out.put(X_BASE, &[c, t.idx[e as usize], short, m_sym]);
             }
         }
     }
     // rf_named_def (rf_shadowed: rf_same_qn, rf_redefines, rf_dcond), and what reads it.
-    let near_scope = t.nearest_all(R_SCOPE);
     for fs in by_qn.values() {
         for &f in fs {
             let shadowed = fs.iter().any(|&g| cell(g) > cell(f) && near_scope[f as usize] == near_scope[g as usize] && !t.is(near_cs[g as usize], R_CONDK));
@@ -2797,10 +3015,10 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 if fs.iter().any(|&g| cell(g) > cell(f)) {
                     continue;
                 }
-                let seps: Vec<u32> = t.child_by(f, RF_PARAMETERS).flat_map(|ps| t.children[ps as usize].iter().copied()).collect();
-                let mut args: Vec<(u32, Sym, Option<String>)> = Vec::new();
+                let seps: Vec<u32> = t.child_by(f, RF_PARAMETERS).flat_map(|ps| t.children(ps).iter().copied()).collect();
+                let mut args: Vec<(u32, Sym, Option<Sym>)> = Vec::new();
                 for &ps in param_list.get(&f).map_or(&[][..], Vec::as_slice) {
-                    for &p in &t.children[ps as usize] {
+                    for &p in t.children(ps) {
                         if t.is(p, R_IDENT) {
                             args.push((p, text_sym(syms, p), None));
                         }
@@ -2809,25 +3027,25 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                                 args.push((p, text_sym(syms, nm), None));
                             }
                         }
-                        let typed = |nm: u32, args: &mut Vec<(u32, Sym, Option<String>)>, syms: &mut Interner, rx: &mut Regexes| {
+                        let typed = |nm: u32, args: &mut Vec<(u32, Sym, Option<Sym>)>, syms: &mut Interner| {
                             for a in t.child_by(p, RF_TYPE) {
-                                if let Some(ty) = rx.type_name(t.text(a)) {
-                                    args.push((p, syms.sym(t.text(nm)), Some(ty)));
-                                }
+                                let ty = syms.sym(fast_type_name(t.text(a)));
+                                args.push((p, syms.sym(t.text(nm)), Some(ty)));
                             }
                         };
                         if t.is(p, R_TYPED_PARAM) {
                             for nm in t.child_at(p, 0).filter(|&nm| t.is(nm, R_IDENT)) {
-                                typed(nm, &mut args, syms, rx);
+                                typed(nm, &mut args, syms);
                             }
                         }
                         if t.is(p, R_TYPED_DEFAULT) {
                             for nm in t.child_by(p, RF_NAME).filter(|&nm| t.is(nm, R_IDENT)) {
-                                typed(nm, &mut args, syms, rx);
+                                typed(nm, &mut args, syms);
                             }
                         }
                     }
                 }
+                let unannotated = syms.sym("<unannotated>");
                 for (p, x, ty) in args {
                     let positional_only = seps.iter().any(|&s| t.is(s, R_POS_SEP) && cell(s) > cell(p));
                     let keyword_only = seps.iter().any(|&s| cell(s) < cell(p) && (t.is(s, R_STAR_KIND) || (t.is(s, R_TYPED_PARAM) && t.child_at(s, 0).any(|sp| t.is(sp, R_STAR_KIND)))));
@@ -2835,7 +3053,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                     if positional_only || receiver {
                         continue;
                     }
-                    let ty = syms.sym(ty.as_deref().unwrap_or("<unannotated>"));
+                    let ty = ty.unwrap_or(unannotated);
                     out.put(X_INIT_PARAM, &[c, x, ty]);
                     out.put(X_INIT_NAMED, &[c, x]);
                 }
@@ -2868,8 +3086,8 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
                 continue;
             }
             let mut dec_names: Vec<String> = Vec::new();
-            for &dec in t.children[dd as usize].iter().filter(|&&d| t.is(d, R_DECORATOR)) {
-                let kids: Vec<u32> = t.children[dec as usize].iter().copied().filter(|&e| !t.is(e, R_COMMENT)).collect();
+            for &dec in t.children(dd).iter().filter(|&&d| t.is(d, R_DECORATOR)) {
+                let kids: Vec<u32> = t.children(dec).iter().copied().filter(|&e| !t.is(e, R_COMMENT)).collect();
                 let Some(first) = kids.iter().map(|&e| t.idx[e as usize]).min() else { continue };
                 for &e in kids.iter().filter(|&&e| t.idx[e as usize] == first) {
                     for u in unparen(e) {
@@ -2907,7 +3125,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, s1_syms: &[String], ctx: &RefsIn, sym
             if t.is(a, R_ATTR) {
                 stack.extend(t.child_by(a, RF_OBJECT));
             } else if t.is(a, R_PAREN) {
-                stack.extend(t.children[a as usize].iter().copied().filter(|&h| !t.is(h, R_PAREN_TOKEN)));
+                stack.extend(t.children(a).iter().copied().filter(|&h| !t.is(h, R_PAREN_TOKEN)));
             } else {
                 lasts.push(a);
             }

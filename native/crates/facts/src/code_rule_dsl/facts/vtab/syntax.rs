@@ -2842,6 +2842,15 @@ impl Projected {
             None => rerail_blocks::node_id::NodeId::new(x).located(rerail_blocks::located::DocKey(self.key())).0,
         }
     }
+    /// `global` for a node whose tape position `x` is already known: no rank select.
+    #[inline]
+    pub fn global_node(&self, local: u32, x: u32) -> i64 {
+        if self.tape {
+            self.id_of_position(x)
+        } else {
+            rerail_blocks::located::Located::new(self.key(), local).0
+        }
+    }
     /// Node or span `local`'s id: `key << 32 |` its low bits, its tape position (a span's top slot), else its local
     /// id. Under tape ids a node's or a token's is its cell (`id_of_position`).
     pub fn global(&self, local: u32) -> i64 {
