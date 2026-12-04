@@ -1021,8 +1021,10 @@ describe("rerail scrub alongside running sessions", () => {
 });
 
 // Every release writes these records under the same keys, so a key the scrub does not know comes from one byte a damaged
-// file changed in a key's name, or from a hand edit that added a key.
+// file changed in a key's name, or from a hand edit that added a key. The added key's name is made for each run, so a
+// scrub that reads a list of names, however long, fails these cases.
 describe("rerail scrub under a key the record's writer does not use", () => {
+  const added = `note-${randomUUID().slice(0, 8)}`;
   /** `text` with each copy of `token` as the scrub redacts it. */
   const redacted = (text: string, token: string): string => text.replaceAll(token, `[redacted:github-token:${createHash("sha256").update(token).digest("hex").slice(0, 6)}]`);
 
@@ -1037,7 +1039,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const lists: Array<[string, unknown[], unknown[]]> = [
         ["b1", [{ ...violation, wariables: { note: `key ${token}` } }], []],
         ["b2", [{ ...violation, variables: {}, gix: { span, text: `// key ${token}` } }], []],
-        ["b3", [{ ...violation, variables: {}, note: `key ${token}` }], [{ clauseId: "read", code: "adapter-error", stage: "evaluate", message: "read failed", note: `key ${token}` }]],
+        ["b3", [{ ...violation, variables: {}, [added]: `key ${token}` }], [{ clauseId: "read", code: "adapter-error", stage: "evaluate", message: "read failed", [added]: `key ${token}` }]],
       ];
       const audit = live.$client.prepare(
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
@@ -1069,11 +1071,11 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const delivery = (texts: Record<string, string>) => ({ type: "delivery", delivery: { sessionId: "s1", requested: "steer", mechanism: "additional-context", ruleIds: [], ...texts } });
       const finding = { id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "steer", message: "x", path: "a.ts" };
       const span = { startByte: 0, endByte: 5, startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 };
-      const owed = { type: "owed", steers: [], findings: [{ violation: { ...finding, gix: { span, text: `// key ${token}` } }, source: null, scope: ["a.ts"], digests: {} }] };
+      const owed = { type: "owed", steers: [], findings: [{ violation: { ...finding, gix: { span, text: `// key ${token}` }, [added]: `key ${token}` }, source: null, scope: ["a.ts"], digests: {} }] };
       const rule = { type: "rule-mutation", mutation: { operation: "upsert", replace: false, rule: { id: "r1", title: `never paste ${token}` } } };
       const lines = [
-        sample({ uext: `key ${token}` }), sample({ text: "clean", note: `key ${token}` }),
-        delivery({ dontent: `key ${token}` }), delivery({ content: "clean", note: `key ${token}` }), owed, rule,
+        sample({ uext: `key ${token}` }), sample({ text: "clean", [added]: `key ${token}` }),
+        delivery({ dontent: `key ${token}` }), delivery({ content: "clean", [added]: `key ${token}` }), owed, rule,
       ].map(line => JSON.stringify(line));
       writeFileSync(ledger, lines.map(line => `${line}\n`).join(""));
 
@@ -1099,7 +1101,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const file = join(sessions, "claude-code-pending", `${createHash("sha256").update("s1").digest("hex")}.json`);
       mkdirSync(join(file, ".."), { recursive: true });
       const steer = { sessionId: "s1", requested: "steer", mechanism: "additional-context", ruleIds: [] };
-      const held = JSON.stringify([{ ...steer, dontent: `key ${token}` }, { ...steer, content: "clean", note: `key ${token}` }]);
+      const held = JSON.stringify([{ ...steer, dontent: `key ${token}` }, { ...steer, content: "clean", [added]: `key ${token}` }]);
       writeFileSync(file, held);
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
