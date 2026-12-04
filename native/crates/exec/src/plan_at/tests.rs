@@ -132,6 +132,9 @@ struct Run {
     views: Vec<(Source, ViewAt)>,
     ones: Vec<(Source, Vec<usize>)>,
     sw: Switches,
+    kept: Vec<(Source, KeptOrder)>,
+    sketches: Vec<(Source, usize, ColumnSketch)>,
+    dead: Vec<Source>,
 }
 
 impl Run {
@@ -141,7 +144,7 @@ impl Run {
             let parts = parts.iter().map(|&n| relation(Box::leak(Box::new(block())), n)).collect();
             (Source::Native(name.to_owned()), parts)
         }).collect();
-        Run { rels, atoms: Vec::new(), views: Vec::new(), ones: Vec::new(), sw: Switches { row_programs: true, view_tests: true, keyed: true, latest: true } }
+        Run { rels, atoms: Vec::new(), views: Vec::new(), ones: Vec::new(), sw: Switches { row_programs: true, view_tests: true, keyed: true, latest: true, by_value: false }, kept: Vec::new(), sketches: Vec::new(), dead: Vec::new() }
     }
 }
 
@@ -151,6 +154,19 @@ impl PlanAt for Run {
     }
     fn view(&self, s: &Source) -> Option<ViewAt> {
         self.views.iter().find(|(x, _)| x == s).map(|(_, v)| v.clone())
+    }
+    /// A view's rows lie as 7 in one run on its first column; a relation's, as its parts' blocks record them.
+    fn lying(&self, s: &Source) -> Option<crate::orders::Lying> {
+        match self.view(s) {
+            Some(_) => Some(crate::orders::Lying { runs: vec![(0, 7, vec![0])], len: 7 }),
+            None => self.relation(s).map(|parts| lying_of(&parts)),
+        }
+    }
+    fn dead(&self, s: &Source) -> bool {
+        self.dead.contains(s)
+    }
+    fn sketch(&self, s: &Source, c: usize) -> Option<ColumnSketch> {
+        self.sketches.iter().find(|(x, at, _)| x == s && *at == c).map(|&(_, _, k)| k)
     }
     fn atom(&mut self, x: &str) -> i64 {
         let at = self.atoms.iter().position(|a| a == x).unwrap_or_else(|| {
@@ -170,6 +186,9 @@ impl PlanAt for Run {
     }
     fn read_facts(&self, _: &Source, _: &[usize]) -> Option<ReadFacts> {
         None
+    }
+    fn kept(&self, s: &Source) -> Vec<KeptOrder> {
+        self.kept.iter().filter(|(x, _)| x == s).map(|(_, o)| o.clone()).collect()
     }
     fn recorded(&self, _: &str, _: usize, _: &[usize]) -> Option<Seen> {
         None
@@ -273,7 +292,7 @@ impl vtab::Source for Nodes {
 /// and a place its constant holds; whole with no constants or id list, a batch's read while its columns fit one.
 #[test]
 fn a_views_facts_are_its_sources() {
-    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false };
+    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false, keyed: None };
     assert!(v.whole() && v.own_batch() && v.reads_own(0) && !v.reads_own(1) && v.keys_rows(0) && !v.keys_rows(1));
     assert!(!v.names_one_row(&[(1, Key::Slot(0))]), "a parent alone");
     let placed = ViewAt { eqs: vec![(2, 0)], ..v.clone() };
@@ -297,26 +316,101 @@ fn single_rows_from_the_runs_record() {
     assert_eq!((a.one[1], a.lookups[1]), (true, true), "recorded: one row, a lookup");
 
     let mut run = Run::of(&[("edge", &[8])]);
-    run.views.push((Source::Native("gone".into()), ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false }));
+    run.views.push((Source::Native("gone".into()), ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false, keyed: None }));
     let a = analysed_over(&mut run, &text);
     assert!(a.one[1] && a.lookups[1], "a view read by its own id");
 }
 
-/// A ranged read of a derived input reads its key's order then the range's column where the plan reads it in an order
-/// its key leads (none planned yet here: the plan makes it), and no range where its key names one row.
+/// A ranged read of a derived input reads its key's order then the range's column where its open makes an order its
+/// key leads (`read_at`): with no read recorded, rows in several parts; not rows in one part (a block hash index made
+/// at its first probe). No range where its key names one row.
 #[test]
 fn a_ranged_read_in_its_keys_order() {
-    use rerail_logic_core::code_rule_dsl::logic::access::Form;
     let text = format!("pos {EDGE} v0 v1\npos {GONE} v0 v2\nlt v1 v2\nhead v0 v2");
-    let mut run = Run::of(&[("edge", &[8]), ("gone", &[8])]);
+    let mut run = Run::of(&[("edge", &[8]), ("gone", &[8, 4])]);
     let a = analysed_over(&mut run, &text);
     assert_eq!(a.ranges[1].map(|r| r.col), Some(1));
     assert_eq!(a.ordered, vec![(1, 1)], "its key then column 1");
+    let mut one = Run::of(&[("edge", &[8]), ("gone", &[8])]);
+    assert_eq!(analysed_over(&mut one, &text).ordered, Vec::new(), "a hash index: no order");
     run.ones.push((Source::Native("gone".into()), vec![0]));
     let a = analysed_over(&mut run, &text);
     assert_eq!(a.ranges[1], None, "one row: nothing to range");
-    assert!(super::key_led(None) && super::key_led(Some(Form::InPlace)) && super::key_led(Some(Form::Order)) && super::key_led(Some(Form::WaveOrder)));
-    assert!(!super::key_led(Some(Form::Block)) && !super::key_led(Some(Form::WaveHashOrder)) && !super::key_led(Some(Form::Bitmaps)), "hash-led or bitmaps");
+}
+
+/// A keyed read as its open makes it, in setfix's order: a block hash index on the key; a kept order answering it; a
+/// view's row a key by its keyed column, else its source's lookup; its rows in place; with no record, a block hash
+/// index over one part, an order over several, read by value for a one-column key where the run does so.
+#[test]
+fn a_reads_form_as_its_open_makes_it() {
+    use crate::orders::Listing;
+    let gone = Source::Native("gone".into());
+    let mut run = Run::of(&[("gone", &[64])]);
+    let r = |run: &Run, cols: &[usize], then| read_at(run, &gone, cols, then).map(|r| (r.form, r.listing));
+    assert_eq!(r(&run, &[0], None), Some((ReadForm::Hash, Listing::Rows)), "no record, one part");
+    assert_eq!(r(&run, &[], None), None, "no key");
+    run.kept.push((gone.clone(), KeptOrder { cols: vec![1, 0], hashed: 0, runs: 3, rows: 64 }));
+    assert_eq!(r(&run, &[1], None), Some((ReadForm::Kept(0), Listing::Led { cols: vec![0], runs: 3, past: false })));
+    assert_eq!(r(&run, &[0], None).map(|x| x.0), Some(ReadForm::Hash), "a kept order not led by the key");
+    run.kept.push((gone.clone(), KeptOrder { cols: vec![9, 0, 1], hashed: 1, runs: 1, rows: 64 }));
+    assert_eq!(r(&run, &[0], None).map(|x| x.0), Some(ReadForm::Hash), "a hash-led one whose hashed column the key lacks");
+    // Rows recorded in an order on [0, 1]: in place, led by the range's column after the key; by value with none.
+    let b: &'static Block = Box::leak(Box::new(block()));
+    let placed_rel = relation(b, 64);
+    // SAFETY: its descriptor is this test's alone.
+    assert!(unsafe { placed_rel.try_set_known(b, &[(0, 64, &[0, 1])]) });
+    let mut placed = Run::of(&[]);
+    placed.rels.push((gone.clone(), vec![placed_rel]));
+    assert_eq!(r(&placed, &[0], Some(1)), Some((ReadForm::InPlace, Listing::Led { cols: vec![1], runs: 1, past: false })));
+    placed.sw.by_value = true;
+    assert_eq!(r(&placed, &[0], None).map(|x| x.0), Some(ReadForm::InPlace), "no node index built: no read by value");
+    // SAFETY: its descriptor is this test's alone, its rows `0..64` written.
+    unsafe { placed_rel.try_add_node_index(b, 0, 64, true).expect("a node index on column 0") };
+    assert_eq!(r(&placed, &[0], None), Some((ReadForm::ByValue, Listing::Rows)));
+    placed.dead.push(gone.clone());
+    assert_eq!(r(&placed, &[0], None).map(|x| x.0), Some(ReadForm::InPlace), "dead rows: no read by value");
+    placed.dead.clear();
+    // A block hash index on the key, in its block, first.
+    // SAFETY: its descriptor is this test's alone, its rows `0..64` written.
+    unsafe {
+        let room = placed_rel.try_reserve_index_buckets(b, &[0], 64, 64).expect("an index's room");
+        placed_rel.build_index(&room);
+        placed_rel.index_built(&room);
+    }
+    assert_eq!(r(&placed, &[0], None), Some((ReadForm::Block, Listing::Rows)));
+    let mut two = Run::of(&[("gone", &[8, 4])]);
+    assert_eq!(r(&two, &[0], Some(1)), Some((ReadForm::Order, Listing::Led { cols: vec![1], runs: 1, past: false })), "rows in two parts: an order made");
+    two.sw.by_value = true;
+    assert_eq!(r(&two, &[0], None).map(|x| x.0), Some(ReadForm::Order), "by value only over one part");
+    run.views.push((Source::Native("seen".into()), ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false, keyed: Some(0) }));
+    let seen = Source::Native("seen".into());
+    assert_eq!(read_at(&run, &seen, &[0, 1], None).map(|r| r.listing), Some(Listing::One), "its keyed column");
+    let viewed = read_at(&run, &seen, &[1], None).expect("a view's read");
+    assert_eq!((viewed.form, viewed.listing), (ReadForm::View, Listing::Rows));
+    assert_eq!(viewed.lying, run.lying(&seen).expect("its lying"), "a view's rows lie as the run reads them through it");
+}
+
+/// A key of several columns over a kept order grouping the rows by one of them, whose probe gives few candidates (its
+/// values' mean rows and the mean a probe meets both at most 8): that order, led by its columns past the key's; a
+/// skewed column, or a key of one column, is no lead.
+#[test]
+fn a_key_led_by_a_selective_kept_order() {
+    use crate::orders::Listing;
+    let gone = Source::Native("gone".into());
+    let mut run = Run::of(&[("gone", &[64])]);
+    let r = |run: &Run, cols: &[usize]| read_at(run, &gone, cols, None).map(|r| (r.form, r.listing));
+    run.kept.push((gone.clone(), KeptOrder { cols: vec![0], hashed: 0, runs: 2, rows: 64 }));
+    assert_eq!(r(&run, &[0, 1]).map(|x| x.0), Some(ReadForm::Hash), "unmeasured: no lead");
+    // Column 0: 16 values of 4 rows each.
+    run.sketches.push((gone.clone(), 0, ColumnSketch { ndv: 16, sq: 16 * 16 }));
+    assert_eq!(r(&run, &[0, 1]), Some((ReadForm::KeptLead(0), Listing::Led { cols: vec![], runs: 2, past: false })));
+    assert_eq!(r(&run, &[0]).map(|x| x.0), Some(ReadForm::Kept(0)), "a key it answers");
+    // Skewed: probes falling as the rows do meet 40 rows.
+    run.sketches[0].2 = ColumnSketch { ndv: 16, sq: 40 * 64 };
+    assert_eq!(r(&run, &[0, 1]).map(|x| x.0), Some(ReadForm::Hash));
+    run.sketches[0].2 = ColumnSketch { ndv: 16, sq: 16 * 16 };
+    run.kept[0].1.rows = 32;
+    assert_eq!(r(&run, &[0, 1]).map(|x| x.0), Some(ReadForm::Hash), "an order holding some rows only");
 }
 
 /// A split whose second part a later test requires to hold no "." is at the last ".", the run's "." symbol; a test of
@@ -369,7 +463,7 @@ fn a_views_atom_a_plain_part() {
     use crate::rule::Kind;
     let text = format!("pos {EDGE} v0 v1\npos {GONE} v1 v2\nhead v0 v2");
     let mut run = Run::of(&[("edge", &[8])]);
-    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false };
+    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false, keyed: None };
     run.views.push((Source::Native("gone".into()), v.clone()));
     let Ok(c) = chained_over(&mut run, &text) else { panic!("a chain") };
     assert_eq!(c.kinds, Some(vec![Kind::Scan, Kind::Probe]), "no view part");

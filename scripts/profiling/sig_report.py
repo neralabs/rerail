@@ -9,7 +9,10 @@ Also counts its `compile-report` lines (`RERAIL_COMPILE_REPORT=1`, S4d2's report
 against setfix's, by kind; and its `analyse-report` lines (S4d3's): each spec's analyses over the run against
 setfix's, the specs that differ counted by analysis (a spec may differ in several); and its `chain-report` lines
 (S4d4's): each spec's chain over the run against setfix's, the same, a view's part alone (its kind as a plain one's),
-or differing, by what differs first.
+or differing, by what differs first; and its `read-report` lines (S4d5a's): each keyed read of an input at a
+component's open, setfix's listing against the run's, the reads that differ counted by setfix's path, its listing and
+the run's form and listing (a lying that differs alone is counted as such, by path and form; its line shows both
+sides' runs).
 
 Prints the steps that agree, by form; those that differ, by (today's -> planned); those the plan leaves unfit, by
 why; and with --show, up to N rules of each difference.
@@ -20,6 +23,7 @@ import re
 
 COMPILE = re.compile(r"^compile-report (.*?) :: (.*)$")
 ANALYSE = re.compile(r"^analyse-report (same|differs ([^:]*?)) :: (.*)$")
+READ = re.compile(r"^read-report (same|differs) (\S+) w\d+ s\d+ (\S+) cols (\[.*?\]) then (\S+) :: setfix (.*?) lies (\d+)/(\d+) path (\d+) / run (.*)$")
 CHAIN = re.compile(r"^chain-report (same|view|differs) ?(.*?) :: (.*)$")
 LINE = re.compile(r"^sig-report (same|differs) (\S+)(?: -> (unfit \((.*)\)|\S+))? step (\d+) (\S+) :: (.*)$")
 
@@ -54,9 +58,24 @@ def main():
     analysed = collections.Counter()
     analysed_specs = collections.defaultdict(list)
     analyses = 0
+    reads = collections.Counter()
+    read_specs = collections.defaultdict(list)
     chained = collections.Counter()
     chained_specs = collections.defaultdict(list)
     for line in open(a.log, errors="replace"):
+        if m := READ.match(line.rstrip("\n")):
+            agree, comp, rel, cols, then, theirs, truns, tlen, path, run = m.groups()
+            if agree == "same":
+                key = "same"
+            else:
+                form, _, rest = run.partition(" ")
+                listing = rest.rsplit(" lies ", 1)[0]
+                key = f"path {path} setfix {theirs.split(' ')[0].split('{')[0]} / run {form} {listing.split(' ')[0].split('{')[0]}"
+                if listing == theirs:
+                    key = f"lying only: path {path} {theirs.split(' ')[0].split('{')[0]} / run {form}"
+            reads[key] += 1
+            read_specs[key].append(f"{rel} cols {cols} then {then} :: setfix {theirs} / run {run}")
+            continue
         if m := CHAIN.match(line.rstrip("\n")):
             k = chain_kind(m.group(1), m.group(2))
             chained[k] += 1
@@ -116,6 +135,13 @@ def main():
             print(f"  {n:6} {name}")
             for spec in analysed_specs[name][: a.show]:
                 print(f"           {spec[:200]}")
+
+    if reads:
+        print(f"\n{sum(reads.values())} keyed reads at the opens, setfix's listing against the run's:")
+        for kind, n in reads.most_common():
+            print(f"  {n:6} {kind}")
+            for spec in read_specs[kind][: a.show]:
+                print(f"           {spec[:300]}")
 
     if chained:
         print(f"\n{sum(chained.values())} specs chained over the run, against setfix's:")

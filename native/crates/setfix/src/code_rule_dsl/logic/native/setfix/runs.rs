@@ -274,6 +274,14 @@ impl Sorted {
             return;
         }
         debug_assert!((lo + 1..hi).all(|id| cmp_ids(data, k, cols, id - 1, id).is_le()), "rows {lo}..{hi} said sorted on {cols:?} are not");
+        // Rows its block's record holds already in an order implying this one (a relation's rows stated as loaded,
+        // then noted sorted whole): nothing to add.
+        if self.own.is_empty()
+            && let Some(p) = &self.base
+            && p.rel().known().iter().any(|kn| kn.lo <= lo && hi <= kn.hi && implies(&kn.cols[..kn.ncols as usize].iter().map(|&c| usize::from(c)).collect::<Vec<_>>(), cols))
+        {
+            return;
+        }
         // Rows recorded already (pushed one at a time, each in the relation's order) whose writer now says their
         // order: its record replaces theirs.
         while let Some(last) = self.own.last_mut() {

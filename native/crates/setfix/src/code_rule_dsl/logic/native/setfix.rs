@@ -9454,7 +9454,7 @@ impl InRel {
         // whole row's where the key is every column in turn, else its leading columns'.
         if !key.is_empty() && n > 0 {
             let on: Vec<usize> = if lex { (0..k).collect() } else { key.iter().map(|&c| c as usize).collect() };
-            rel.sorted = runs::Sorted::whole(n as u32, &on);
+            rel.sorted = sorted_into_block(runs::Sorted::whole(n as u32, &on), &rel.rows, n);
         } else {
             // No sort key: its rows recorded as they lie (AD-015).
             rel.sorted = stated_sorted(&rel.rows, k, n);
@@ -10414,15 +10414,14 @@ impl InRel {
         drop(_span);
         let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its sorted ranges and dead rows into its block".into());
         // Its known-sorted ranges in its block too (decision 0478 step 5c).
-        let mut sorted = rel.sorted;
+        let sorted = rel.sorted;
         // Every row is in a range its writer noted (AD-015): a row in none is a writer that recorded no order. (A
         // relation of no columns has no order to state.)
         if rel.k > 0 && let Err((a, b)) = sorted.laid(rel.n as u32) {
             panic!("{}: its rows {a}..{b} of {} were written in no order recorded", rel.table, rel.n);
         }
-        if let Some(p) = rows.parts().last() {
-            run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
-        }
+        // Its rows one part: in that part's block. In several, the record (in the relation's row ids) stays here.
+        let sorted = sorted_into_block(sorted, &rows, rel.n);
         let dead = in_block_dead(rel.dead, &rows);
         InRel { vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: rel.n, rows, view: None, base: false, types: rel.types, syms: rel.syms, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains, sorted,
                 sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats }
@@ -11617,7 +11616,23 @@ fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
         return runs::Sorted::no_rows();
     }
     let laid = rerail_blocks::order::Laid::stated(n as u32, rerail_blocks::order::Order::every(k), &|r, c| rows.value(r, k, c));
-    runs::Sorted::of_laid(&laid)
+    sorted_into_block(runs::Sorted::of_laid(&laid), rows, n)
+}
+
+/// `sorted`, the record of rows `0..n` of `rows`, written in their block (decision 0478 step 5c) where they are one
+/// part, every row of its relation: read there from now on, as a moved relation's is, so a reader of the block (the
+/// planner's `plan_at::lies_on`, `lying_of`) finds how its rows lie (the Class Executor plan S4d5a). Rows in several
+/// parts keep it here.
+fn sorted_into_block(mut sorted: runs::Sorted, rows: &Rows, n: usize) -> runs::Sorted {
+    let mut parts = rows.parts();
+    if let (Some(p), None) = (parts.next(), parts.next())
+        && p.skip() == 0
+        && p.len() as usize == n
+        && p.rel().rows.len() as usize == n
+    {
+        run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
+    }
+    sorted
 }
 
 fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Result<Arc<InRel>> {
@@ -13078,10 +13093,11 @@ struct Compiling<'a, 's> {
 }
 
 /// The run as the planner reads it (`PlanAt`), over the inputs setfix's compile bound (the Class Executor plan S4d2's
-/// and S4d3's reports): each by its source, its relation (its rows' parts where they lie, or a view); setfix's symbols;
-/// the record and the device's forms as the planner reads them.
+/// and S4d3's reports): each by its source, its relation (its rows' parts where they lie, or a view); setfix's symbols
+/// where a spec is compiled over it (none for S4d5a's report of reads at the open, which interns nothing); the record
+/// and the device's forms as the planner reads them.
 struct OverInputs<'s> {
-    syms: &'s mut Interner,
+    syms: Option<&'s mut Interner>,
     rels: Vec<(spec::Source, Arc<InRel>)>,
 }
 
@@ -13108,16 +13124,30 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     fn view(&self, s: &spec::Source) -> Option<rerail_exec::plan_at::ViewAt> {
         let rel = &self.rels.iter().find(|(x, _)| x == s)?.1;
         let v = rel.view.as_ref()?;
-        Some(rerail_exec::plan_at::ViewAt { src: Arc::clone(&v.src), cols: v.cols.iter().copied().collect(), eqs: v.eqs.clone(), ids: v.ids.is_some(), dead: rel.ndead > 0 })
+        Some(rerail_exec::plan_at::ViewAt { src: Arc::clone(&v.src), cols: v.cols.iter().copied().collect(), eqs: v.eqs.clone(), ids: v.ids.is_some(), dead: rel.ndead > 0, keyed: rel.keyed.as_ref().map(|k| k.col) })
+    }
+    /// Its record (`InRel::runs`): a view's as it reads its source's (`View::laid`); a relation's as its writers noted
+    /// them (`runs::Sorted`: in its block, and beside it where its rows are in several parts).
+    fn lying(&self, s: &spec::Source) -> Option<rerail_exec::orders::Lying> {
+        let rel = &self.rels.iter().find(|(x, _)| x == s)?.1;
+        Some(rerail_exec::orders::Lying { runs: rel.runs(), len: rel.len() as u32 })
+    }
+    fn dead(&self, s: &spec::Source) -> bool {
+        self.held(s).is_some_and(|rel| rel.ndead > 0)
+    }
+    /// Its column's sketch, kept from the waves that made it (`InRel::sketches`).
+    fn sketch(&self, s: &spec::Source, c: usize) -> Option<rerail_exec::plan_at::ColumnSketch> {
+        self.held(s)?.sketches.get(c).map(|k| rerail_exec::plan_at::ColumnSketch { ndv: k.ndv(), sq: k.sq() })
     }
     fn atom(&mut self, x: &str) -> i64 {
-        self.syms.id(x)
+        self.syms.as_mut().expect("symbols: a spec compiled over the run").id(x)
     }
     fn text(&self, c: i64) -> String {
-        self.syms.name(c)
+        self.syms.as_ref().expect("symbols: a spec compiled over the run").name(c)
     }
     fn is_text(&self, c: i64, x: &str) -> bool {
-        Some(c) == self.syms.get(x) || (c >= DEFERRED && self.syms.with_name(c, |t| t == x))
+        let syms = self.syms.as_ref().expect("symbols: a spec compiled over the run");
+        Some(c) == syms.get(x) || (c >= DEFERRED && syms.with_name(c, |t| t == x))
     }
     /// A relation of one row or none; else the record of a key measured where its rows lie (`Rows::key_one_of`, every
     /// part's), or, its rows in one part, a key its maker checked, or a one-column key's node-keyed index of as many
@@ -13147,7 +13177,11 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     fn read_facts(&self, s: &spec::Source, cols: &[usize]) -> Option<rerail_exec::plan_at::ReadFacts> {
         let rel = self.held(s)?;
         let (distinct, _, produced) = rel.read_facts(cols);
-        Some(rerail_exec::plan_at::ReadFacts { name: rel.name.get()?.clone(), k: rel.k, distinct, produced })
+        Some(rerail_exec::plan_at::ReadFacts { name: rel.name.get()?.clone(), k: rel.k, distinct, produced, base: rel.base })
+    }
+    /// Its chains, kept from the waves that made it (`InRel::chains`).
+    fn kept(&self, s: &spec::Source) -> Vec<rerail_exec::plan_at::KeptOrder> {
+        self.held(s).map_or_else(Vec::new, |rel| rel.chains.iter().map(|ix| rerail_exec::plan_at::KeptOrder { cols: ix.key_cols().to_vec(), hashed: ix.hash_key().len(), runs: ix.runs_held(), rows: ix.rows() }).collect())
     }
     fn recorded(&self, name: &str, k: usize, cols: &[usize]) -> Option<rerail_exec::orders::Seen> {
         rerail_exec::orders::seen(name, k, cols)
@@ -13166,6 +13200,7 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
             view_tests: view_tests_on(),
             keyed: kinds::keyed_enabled(),
             latest: !std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off"),
+            by_value: access::on() && cands::by_value_on(),
         }
     }
 }
@@ -13186,7 +13221,7 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
     if !SEEN.lock().unwrap().get_or_insert_default().insert(text.clone()) {
         return;
     }
-    let mut over = OverInputs { syms, rels };
+    let mut over = OverInputs { syms: Some(syms), rels };
     let mut facts = rerail_exec::plan_at::Compiling::new(&mut over);
     let compiled = compile::compile(spec, &mut facts, pre, skip);
     let srcs = facts.srcs;
@@ -14467,6 +14502,7 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
         let store = &*store;
         let rels = order_rels(store);
         let writers: Vec<rerail_exec::orders::Writer<'_>> = js.iter().map(|&(j, h)| writer_of(j, store, h)).collect();
+        read_report(&js, store, name);
         // Each keyed read of a derived input, with the form its open made it by as the planner planned it.
         let mut reads: Vec<rerail_exec::ReadPlan> = Vec::new();
         // Each input read in row order or by its runs, as its rows lie.
@@ -14554,6 +14590,39 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
         _ => {}
     }
     plan
+}
+
+/// The Class Executor plan S4d5a's report (`RERAIL_COMPILE_REPORT`, information, not a gate): each keyed read of an
+/// input by the component's writers at its open, setfix's listing and lying (`listing_of`, its index as its open made
+/// it) against the run's (`plan_at::read_at`, over its relation's facts, its index's columns and range column), with
+/// the run's form and setfix's path (`made_index`).
+fn read_report(js: &[(&JoinRule, usize)], store: &Store, name: &str) {
+    if !rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_COMPILE_REPORT").is_some()) {
+        return;
+    }
+    for (w, &(j, _)) in js.iter().enumerate() {
+        for (k, s) in j.steps.iter().enumerate() {
+            let Step::Atom { src: Src::In(r, x), keys, neg: false, .. } = s else { continue };
+            if keys.is_empty() {
+                continue;
+            }
+            let (rel, ix) = j.src_in(r, x);
+            let Some((theirs, _, lying)) = listing_of(j, store, false, k) else { continue };
+            let input = rel.name.get().map_or("?", String::as_str);
+            let src = spec::Source::Native(input.to_owned());
+            let over = OverInputs { syms: None, rels: vec![(src.clone(), Arc::clone(rel))] };
+            let cols: Vec<usize> = ix.cols.iter().copied().collect();
+            // Where only the lyings differ, both sides' runs.
+            let (same, run) = match rerail_exec::plan_at::read_at(&over, &src, &cols, ix.then) {
+                Some(o) => {
+                    let runs = if o.listing == theirs && o.lying != lying { format!(" runs {:?} / {:?}", lying.runs, o.lying.runs) } else { String::new() };
+                    (o.listing == theirs && o.lying == lying, format!("{:?} {:?} lies {}/{}{runs}", o.form, o.listing, o.lying.runs.len(), o.lying.len))
+                }
+                None => (false, "none".to_owned()),
+            };
+            eprintln!("read-report {} {name} w{w} s{k} {input} cols {cols:?} then {:?} :: setfix {theirs:?} lies {}/{} path {} / run {run}", if same { "same" } else { "differs" }, ix.then, lying.runs.len(), lying.len, ix.took.0);
+        }
+    }
 }
 
 /// Writer `j` of relation `head` writes as its plan says (`WriterPlan::emit`): sorted by its writer where its rows
