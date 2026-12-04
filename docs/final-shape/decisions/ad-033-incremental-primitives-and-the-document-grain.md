@@ -33,7 +33,7 @@ This engine refuses aggregates, functions, arithmetic and disjunction, and reads
 - tape reads: views, axes and forms, made of three tree operations (`climb`, ranges, `descend`);
 - cones: single-file ones generated from their rules and run whole; cross-file ones with each internal relation
   held or unfolded, priced by the planner;
-- recursion: levels, or the reach index priced against them;
+- recursion: counts where support is acyclic, levels on cycles (the reach index dropped, below);
 - aggregates: `group` and `rank`;
 - functions and texts: `map`, and `intern` extended to made texts;
 - demand and requests: `ask`, answered by the host;
@@ -50,7 +50,34 @@ This engine refuses aggregates, functions, arithmetic and disjunction, and reads
 - The rungs come in the order of what each uses.
 
 **The ladder from R13:** R13 functions and texts, R14 aggregates, R15 tape axes and forms with `exit_diff`, R16
-single-file cones, R17 cross-file cones and fused terms, R18 the reach index, R19 demand and requests.
+single-file cones, R17 cross-file cones and fused terms, R18 closures under P1-rec, R19 demand and requests.
+
+## Complexity requirements (the page's §10)
+
+Each requirement is checked by C8 with its own measure:
+
+- **P1**, as built, for everything non-recursive across documents.
+- **P1-doc** inside a document: work ≤ K × (the changed documents' nodes + their cones' rows) + exits × log. Zero
+  cross-file work when the exits are equal.
+- **P1-rec** for recursion: P1 plus the rows whose level changes. Dynamic reachability has conditional lower bounds
+  (OMv; Henzinger, Krinninger, Nanongkai and Saranurak, 2015), so no engine meets P1 for every recursive program.
+
+How each primitive meets its requirement:
+
+- Views read by a key are O(1 + matches), through a per-document index of kind and text built in O(nodes). Today's
+  single-file wave walks every node for a step with no bound node or parent, which is quadratic.
+- `climb` uses pointer jumping, O(nodes × log depth). `descend` takes each node's steps once.
+- `intern` keeps its table at most half full, amortized as traces' folds are.
+- `group` and `rank` are P1, times a log where they probe.
+- An unfolded relation is priced with P1 against the program as written, as a constraint.
+
+**Two changes to the agreed design, found by this analysis:**
+
+- **The reach index is dropped.** Its delta costs n/64 words for each affected start, which grows with the state and
+  breaks C8's doubling.
+- **R18 adds counts where support is acyclic**, so that only rows on cycles carry levels. Today every recursive row
+  has a level, so removing a chain's shortcut raises every row behind it (AD-019) while δout is 0. C8's measure does
+  not count that work. R18 adds the case.
 
 ## Checked
 
