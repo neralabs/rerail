@@ -16,5 +16,7 @@ rerail-join-forms = { path = "../join_forms" }
 rerail-jp-rowprog = { path = "../jp_rowprog" }
 # The run's record of its reads (a filed record), its settings and its profile's decisions (the order planner's).
 rerail-prof = { path = "../prof" }
+# An analysis's decisions, as the profile records them (`rule::analyse`).
+serde_json = "1.0"
 # A run's errors, as the planner's (`Prepared::run`, `RunAt::done`).
 anyhow = "1"

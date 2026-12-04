@@ -5382,6 +5382,7 @@ dependencies = [
  "rerail-logic-core",
  "rerail-prof",
  "rerail-section",
+ "serde_json",
 ]
 
 [[package]]

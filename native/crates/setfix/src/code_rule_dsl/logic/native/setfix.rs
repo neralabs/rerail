@@ -11999,75 +11999,6 @@ fn stored_table(conn: &Connection, schema: &str, name: &str, need: &[&str]) -> O
 
 pub use steps::{ArchivedMulti as Multi, ArchivedPlan as Plan, ArchivedSrc as Src, ArchivedStep as Step, Edit, Key};
 
-/// t50 step 7: a split whose second part a later step requires to hold no "." (`split_dot`'s `!contains(x, ".")`) is
-/// the split at the last "." (`Step::Split::last`): one split a row in place of one at every ".", and the test, true
-/// by construction, is unused. The rows that go on are the same whoever else reads the part (`rf_via_import`'s
-/// `$q = @cat($m, $x), @contains($x, ".") = 0, rf_imported($m, $x, $t)`: 76 splits of 22 names, 22 passing) or holds
-/// it (the head). Where the part is read nowhere else it is not interned either (`probes`), so a walk up a dotted
-/// name's prefixes makes no symbol a step but the prefix its row holds. The edits, on the plan's view (`steps::Edit`).
-fn last_splits(steps: &[Step], is_dot: impl Fn(i64) -> bool) -> Vec<Edit> {
-    let mut edits = Vec::new();
-    for (i, st) in steps.iter().enumerate() {
-        let Step::Split { b: Some(sb), last: false, .. } = st else { continue };
-        let sb = *sb;
-        let test = (i + 1..steps.len()).find(|&j| matches!(&steps[j], Step::Test { op, s: Key::Slot(s), p: Key::Const(dot), want: false, .. }
-            if op.as_str() == "contains" && *s == sb && is_dot(*dot)));
-        let Some(j) = test else { continue };
-        edits.push(Edit::Last(i));
-        edits.push(Edit::Unused(j, crate::code_rule_dsl::logic::analysis::Decision::new(true, "a split at its last \".\" leaves none in its second part")));
-    }
-    edits
-}
-
-/// A text's parts as `str_concat` steps made it (`made`: each slot a concatenation bound or tested before), the empty
-/// constants (`is_empty`) left out: a slot no concatenation made is its own part.
-fn concat_parts_of(k: Key, made: &HashMap<usize, Vec<Key>>, is_empty: &impl Fn(i64) -> bool) -> Vec<Key> {
-    match k {
-        Key::Slot(x) => made.get(&x).cloned().unwrap_or_else(|| vec![k]),
-        Key::Const(c) if is_empty(c) => Vec::new(),
-        Key::Const(_) => vec![k],
-    }
-}
-
-/// The concatenation inverses (`simplify::ConcatInverses`) a plan reaches with their part bound: `$x =
-/// @str_between($v, before, after)` tested where `$v` is the concatenation of `before`, `$x` and `after`, as a
-/// `str_concat` step before it bound or tested it. It holds of every row there, by construction (the inverse is for
-/// the plan that reaches `$v` first), and is unused. Each one read the text it tests as a whole, two per dotted name:
-/// `rf_method`, `rf_super_method` and `reach_edges` had no device form for it, and the CPU walk spent about a quarter
-/// of its time a row on them (2026-11-29). The edits, on the plan's view (`steps::Edit`).
-fn implied_inverses(steps: &[Step], is_empty: impl Fn(i64) -> bool) -> Vec<Edit> {
-    let mut made: HashMap<usize, Vec<Key>> = HashMap::default();
-    let mut edits = Vec::new();
-    for (i, st) in steps.iter().enumerate() {
-        // A concatenation step of the plan's own (`Step::Cat`), as a `str_concat` call is.
-        if let Step::Cat { a, b, out, bind: true } = st {
-            let mut parts = concat_parts_of(*a, &made, &is_empty);
-            parts.extend(concat_parts_of(*b, &made, &is_empty));
-            made.insert(*out, parts);
-            continue;
-        }
-        let Step::Func { name, args, out, bind, .. } = st else { continue };
-        match (name.as_str(), &args[..]) {
-            ("str_concat", [a, b]) => {
-                let mut parts = concat_parts_of(*a, &made, &is_empty);
-                parts.extend(concat_parts_of(*b, &made, &is_empty));
-                made.insert(*out, parts);
-            }
-            ("str_between", [Key::Slot(v), before, after]) if !*bind => {
-                let Some(whole) = made.get(v) else { continue };
-                let mut parts = concat_parts_of(*before, &made, &is_empty);
-                parts.push(Key::Slot(*out));
-                parts.extend(concat_parts_of(*after, &made, &is_empty));
-                if parts == *whole {
-                    edits.push(Edit::Unused(i, crate::code_rule_dsl::logic::analysis::Decision::new(true, "a concatenation's inverse tested where the concatenation of its part made the text")));
-                }
-            }
-            _ => {}
-        }
-    }
-    edits
-}
-
 /// Whether every rule of `rules` (a head's) makes the same row of constants: a round's rows are then one row
 /// (`DedupFacts::at_most_one`, decision 0747 step 5).
 pub fn one_row_of_constants<'a>(mut rules: impl Iterator<Item = &'a JoinRule>) -> bool {
@@ -13067,66 +12998,11 @@ impl Step {
     }
 }
 
-pub const PROBE_OUT: u8 = 1;
-pub(crate) const PROBE_A: u8 = 2;
-pub(crate) const PROBE_B: u8 = 4;
-/// Read by nothing (`UNREAD_OUT`, `_A`, `_B`): the text must exist (a function's NULL ends the branch) but needs no
-/// atom, nor a lookup: the slot holds 0. `match("(?<m>…): *(?<rest>.*)", l)` binds `rest` for no reader.
-pub(crate) const UNREAD_OUT: u8 = 8;
-pub(crate) const UNREAD_A: u8 = 16;
-pub(crate) const UNREAD_B: u8 = 32;
-/// Read only as text (decision 0228): every later reader is a `cat`'s part or a text function's text argument, so
-/// the text is held in the join's scratch for its branch (`Ctx::texts`, a value `SCRATCH + i`), as the device holds
-/// one in its arena, and needs no atom. The findings' JSON is one text of thirty pieces: each piece was an atom.
-pub(crate) const TEXT_OUT: u8 = 64;
+/// What `probes` finds of a step's texts (`rule::analyse::probes`).
+pub use rerail_exec::rule::analyse::{PROBE_A, PROBE_B, PROBE_OUT, TEXT_OUT, UNREAD_A, UNREAD_B, UNREAD_OUT};
 
 /// The first value of a text held in a join's scratch (`TEXT_OUT`): below every atom and every integer a rule reads.
 const SCRATCH: i64 = i64::MIN / 2;
-
-/// Which texts the steps make only to look them up: a `@dot`, a text function's result or a split's part whose slot no
-/// head reads, and every later step reads only as a key of a positive atom. Such a text needs no atom of its own: one
-/// with no atom (`Interner::held`, found as interning finds one, none made) is in no row, and the join's branch ends
-/// there. Interned instead, every split of every qualified name and every `@dot` probe was a new atom (12.7 M
-/// over PostHog, 789 MB in the store). A step that tests its result against a bound slot (`bind: false`) probes
-/// whatever reads the slot: a text that is no atom is no bound slot's value.
-fn probes(steps: &[Step], out: &[Term]) -> Vec<u8> {
-    let in_head = |x: usize| out.iter().any(|t| match t { Term::Slot(s) => *s == x, Term::Cat(a, b) => *a == x || *b == x, Term::Const(_) => false });
-    // `unread`, `probe` or 0 by what reads slot `x` after step `from`. A positive atom reads a slot only as a key
-    // (`mentions`); any other reader (a test of its name, a negative atom, which must see a miss as "no row") needs it.
-    let use_of = |from: usize, x: usize, unread: u8, probe: u8| {
-        if in_head(x) {
-            return 0;
-        }
-        let mut readers = steps[from + 1..].iter().filter(|step| step.mentions(x)).peekable();
-        if readers.peek().is_none() {
-            return unread;
-        }
-        if readers.all(|step| matches!(step, Step::Atom { neg: false, .. })) { probe } else { 0 }
-    };
-    // Whether every reader of slot `x` after step `from` reads it as text alone (`TEXT_OUT`).
-    let as_text = |from: usize, x: usize| {
-        let me = |k: &Key| matches!(k, Key::Slot(s) if *s == x);
-        let mut readers = steps[from + 1..].iter().filter(|step| step.mentions(x)).peekable();
-        !in_head(x) && readers.peek().is_some() && readers.all(|step| match step {
-            Step::Cat { out, a, b, .. } => *out != x && (me(a) || me(b)),
-            Step::Func { kinds, args, out, .. } => {
-                *out != x && args.iter().zip(kinds.iter()).all(|(a, k)| !me(a) || matches!(k, crate::code_rule_dsl::logic::strings::functions::Kind::Text))
-            }
-            _ => false,
-        })
-    };
-    steps
-        .iter()
-        .enumerate()
-        .map(|(i, step)| match step {
-            Step::Cat { bind: false, .. } | Step::Func { bind: false, .. } => PROBE_OUT,
-            Step::Cat { out, bind: true, .. } | Step::Func { out, bind: true, .. } if as_text(i, *out) => TEXT_OUT,
-            Step::Cat { out, bind: true, .. } | Step::Func { out, bind: true, .. } => use_of(i, *out, UNREAD_OUT, PROBE_OUT),
-            Step::Split { a, b, .. } => a.map_or(0, |x| use_of(i, x, UNREAD_A, PROBE_A)) | b.map_or(0, |x| use_of(i, x, UNREAD_B, PROBE_B)),
-            _ => 0,
-        })
-        .collect()
-}
 
 /// A native join's steps from its spec: each slot bound by its first step, tested by later ones.
 fn join_rule(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner) -> Result<JoinRule> {
@@ -13447,53 +13323,71 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     Ok(j)
 }
 
-/// `plan`'s section, its analyses made on its view and their edits on its steps (`steps::Edit`): the splits at the
-/// last "." (`last_splits`, a constant `is_dot`), the concatenations' inverses tested where they hold
-/// (`implied_inverses`, `is_empty` the empty text's constant), the sums and copies no one reads elided (`liveness`), the scalars'
-/// bags (`scalars`), the ranged probes' orders (`ranges`), and then what is read by step: the texts only probed (`probes`) and, where `fuse`, the row programs (`rowcode`).
+/// `plan`'s section, its analyses (`rule::analyse`, over its steps as plain ones) made and their edits on its steps
+/// (`steps::Edit`, each index and bag bound): the splits at the last "." (`last_splits`, a constant `is_dot`), the
+/// concatenations' inverses tested where they hold (`implied_inverses`, `is_empty` the empty text's constant), the sums
+/// and copies no one reads elided (`sums`), the scalars' bags (`bags`), the ranged probes' orders (`ranges`,
+/// `ordered`), and then what is read by step: the texts only probed (`probes`), the keys that name one row
+/// (`at_most_one`) and, where `fuse`, the row programs (`rowcode`).
 fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_empty: impl Fn(i64) -> bool) -> Section<steps::Plan> {
+    use rerail_exec::rule::analyse;
+    // Each analysis reads the plan's steps as plain ones (`rowcode::plain`), its facts the plan's (`Analysing`), made
+    // again from the plan each edit made.
+    let (is_dot, is_empty): (&dyn Fn(i64) -> bool, &dyn Fn(i64) -> bool) = (&is_dot, &is_empty);
     let mut s = plan.encode();
-    let last = last_splits(&s.steps, is_dot);
+    let mut p = rowcode::plain(&s);
+    let last = {
+        let f = Analysing::of(&s, &p, is_dot, is_empty);
+        f.edits(analyse::last_splits(&p.steps, &f))
+    };
     if !last.is_empty() {
         plan.edit(last);
         s = plan.encode();
+        p = rowcode::plain(&s);
     }
-    let implied = implied_inverses(&s.steps, is_empty);
+    let implied = {
+        let f = Analysing::of(&s, &p, is_dot, is_empty);
+        f.edits(analyse::implied_inverses(&p.steps, &f))
+    };
     if !implied.is_empty() {
         plan.edit(implied);
         s = plan.encode();
+        p = rowcode::plain(&s);
     }
-    let unused = liveness::sums(&s.steps, &s.out);
+    let unused = Analysing::of(&s, &p, is_dot, is_empty).edits(analyse::sums(&p.steps, &s.out));
     if !unused.is_empty() {
         plan.edit(unused);
         s = plan.encode();
+        p = rowcode::plain(&s);
     }
-    let bags = scalars::plan(&s);
+    let bags = Analysing::of(&s, &p, is_dot, is_empty).edits(analyse::bags(&p.steps));
     if !bags.is_empty() {
         plan.edit(bags);
         s = plan.encode();
+        p = rowcode::plain(&s);
     }
-    plan.ranges = ranges(&s.steps);
+    plan.ranges = analyse::ranges(&p.steps);
     // A ranged probe of a derived input reads the order on its key then the range's column (`index_then`). Given
     // before the key is measured below: that order's groups by the key are its plain order's, so the measure reads the
     // one order the step reads (measured on the plain order, a ranged read made both).
-    let ordered: Vec<Edit> = s.steps.iter().zip(&plan.ranges).enumerate().filter_map(|(i, (st, r))| match (st, r) {
-        (Step::Atom { src: Src::In(rel, ix), .. } | Step::Scalar { src: Src::In(rel, ix), .. }, Some(r)) => {
-            let (rel, ix) = (s.bound(rel), s.bound(ix));
-            ((ix.ordered.is_some() || ix.cols.is_empty()) && ix.then.is_none()).then(|| Edit::Index(i, rel.index_then(&ix.cols, r.col)))
-        }
-        _ => None,
-    }).collect();
+    let ordered = {
+        let f = Analysing::of(&s, &p, is_dot, is_empty);
+        f.edits(analyse::ordered(&p.steps, &plan.ranges, &f))
+    };
     if !ordered.is_empty() {
         plan.edit(ordered);
         s = plan.encode();
+        p = rowcode::plain(&s);
     }
     // A key that names at most one row (`at_most_one`) has no candidates a range narrows: its step is a lookup
     // (`lookups`), its comparisons the row program's. Ranged, `rf_same_qn`'s `rf_qn($g, $q), $g > $f` was a probe of
     // 96 rows of its own, not one read a name in the seed's row program.
-    for (i, r) in plan.ranges.iter_mut().enumerate() {
-        if r.is_some() && at_most_one(&s, i).is_some() {
-            *r = None;
+    {
+        let f = Analysing::of(&s, &p, is_dot, is_empty);
+        for (i, r) in plan.ranges.iter_mut().enumerate() {
+            if r.is_some() && analyse::at_most_one(&p.steps, i, &f).is_some() {
+                *r = None;
+            }
         }
     }
     // A ranged read of a component relation with no key (a document's rows, `Ranged::doc`) reads an order that leads
@@ -13507,19 +13401,22 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_
         }
     }
     let s = plan.encode();
-    plan.probes = probes(&s.steps, &s.out);
-    plan.one = (0..s.steps.len()).map(|i| at_most_one(&s, i).is_some()).collect();
+    let p = rowcode::plain(&s);
+    plan.probes = analyse::probes(&p.steps, &s.out);
+    let f = Analysing::of(&s, &p, is_dot, is_empty);
+    plan.one = (0..p.steps.len()).map(|i| analyse::at_most_one(&p.steps, i, &f).is_some()).collect();
     fused_tail(plan, fuse)
 }
 
 /// A plan's lookups and fused row programs (`rowcode::fuse`) and their spanning forms, made from its steps as their
 /// sources are bound.
 fn fused_tail(mut plan: steps::Plan, fuse: bool) -> Section<steps::Plan> {
+    use rerail_exec::rule::analyse;
     let s = plan.encode();
-    plan.one = (0..s.steps.len()).map(|i| at_most_one(&s, i).is_some()).collect();
-    let s = plan.encode();
-    plan.lookups = lookups(&s, &plan.ranges);
     let plain = rowcode::plain(&s);
+    let f = Analysing::of(&s, &plain, &|_| false, &|_| false);
+    plan.one = (0..plain.steps.len()).map(|i| analyse::at_most_one(&plain.steps, i, &f).is_some()).collect();
+    plan.lookups = analyse::lookups(&plain.steps, &plan.ranges, &plan.one, &f);
     plan.fused = if fuse { rowcode::fuse(&plain.steps, &plan.lookups, &Views(&plain.ins)).into_iter().map(|f| f.map(|f| rerail_section::Bound(Arc::from(f)))).collect() } else { s.steps.iter().map(|_| None).collect() };
     // A fused probe's spanning form, for the walk's keyed batch: its candidates of many bindings in one chunk.
     plan.spans = s.steps.iter().enumerate().map(|(i, st)| match st {
@@ -13575,55 +13472,85 @@ fn names_one_row(v: &View, keys: &[(usize, Key)]) -> bool {
     v.src.names_one_row(&keyed) != crate::code_rule_dsl::facts::vtab::OneRow::No
 }
 
-/// Why step `i` of `s`'s key names at most one row, or `None` (a component's relation, or no such key known):
-/// - every column bound, or none bound in a negation (a test: one answer, whether its row is there);
-/// - a view's column whose rows the source reads by their own id (`reads_own`), or that it states has at most one row
-///   a value (`Source::keys_rows`: `docof(n, d)` by `n`), bound; or columns it states name one row together
-///   (`names_one_row`: `child(p, c, 0)` by `p` and the place);
-/// - a derived input's key whose every value has at most one live row, measured (`Csr::at_most_one`).
-fn at_most_one(s: &Section<steps::Plan>, i: usize) -> Option<&'static str> {
-    let Some(Step::Atom { src: Src::In(rel, ix), keys, binds, neg, .. }) = s.steps.get(i) else { return None };
-    if binds.is_empty() || *neg {
-        return Some("a test");
+/// The facts a plan's analyses read (`rule::analyse::PlanFacts`), of plan `s` and its inputs as its plain steps
+/// number them (`rowcode::Plained::ins`): the symbols "." and "" (`is_dot`, `is_empty`), each view's, and each step's
+/// index's.
+struct Analysing<'a> {
+    s: &'a Section<steps::Plan>,
+    ins: &'a [Arc<InRel>],
+    is_dot: &'a dyn Fn(i64) -> bool,
+    is_empty: &'a dyn Fn(i64) -> bool,
+}
+
+impl<'a> Analysing<'a> {
+    fn of(s: &'a Section<steps::Plan>, plain: &'a rowcode::Plained, is_dot: &'a dyn Fn(i64) -> bool, is_empty: &'a dyn Fn(i64) -> bool) -> Analysing<'a> {
+        Analysing { s, ins: &plain.ins, is_dot, is_empty }
     }
-    let rel = s.bound(rel);
-    match &rel.view {
-        Some(v) => ((v.eqs.is_empty() && v.ids.is_none()
-            && keys.iter().any(|&(c, k)| matches!(k, Key::Slot(_)) && (reads_own(v, c) || v.src.keys_rows(v.cols[c]))))
-            || (keys.iter().any(|&(_, k)| matches!(k, Key::Slot(_))) && names_one_row(v, keys)))
-            .then_some("a view's key"),
-        None => s.bound(ix).at_most_one(rel).then_some("measured"),
+
+    fn view(&self, n: usize) -> Option<&View> {
+        self.ins[n].view.as_ref()
+    }
+
+    /// The analyses' edits as the plan's (`steps::Edit`): each index (an order on a step's key then a column,
+    /// `index_then`) and bag bound.
+    fn edits(&self, edits: Vec<rerail_exec::rule::analyse::Edit>) -> Vec<Edit> {
+        use rerail_exec::rule::analyse::Edit as E;
+        edits.into_iter().map(|e| match e {
+            E::Unused(i, proof) => Edit::Unused(i, proof),
+            E::Last(i) => Edit::Last(i),
+            E::Bag(i, bag) => Edit::Bag(i, Arc::new(scalars::Bag::from(bag))),
+            E::Index(i, col) => {
+                let (Step::Atom { src: Src::In(rel, ix), .. } | Step::Scalar { src: Src::In(rel, ix), .. }) = &self.s.steps[i] else { unreachable!("an ordered read of an input") };
+                let (rel, ix) = (self.s.bound(rel), self.s.bound(ix));
+                Edit::Index(i, rel.index_then(&ix.cols, col))
+            }
+        }).collect()
     }
 }
 
-/// Per step, whether it is a lookup, not ranged: its rows are one row, a value computed from the key, not a loop over
-/// candidates. A fused chunk reads its rows' with the chunk's others as computed columns (`rowcode`), and no lookup
-/// starts a fused scan. `RERAIL_LOOKUPS=off` (a measurement aid, the run's setting) makes none. Two kinds:
-/// - an atom of a view whose source reads its rows by their own id in a column the step's keys bind (`reads_own`): a
-///   chunk reads them as one batch (`rowcode::ViewTest`), and the walk batches it as any node read (`kinds::OwnRead`);
-/// - an atom of a view whose keys name at most one row together (`Source::names_one_row`: `child(p, c, 0)` by its
-///   parent and place), one bound, that binds columns: a chunk asks it a row at a time (`cands::look`), the walk probes
-///   it;
-/// - an atom of a derived input whose key names at most one row (`Plan::one`, measured) and that binds columns: a
-///   chunk asks it at once by the key's value-keyed index (`cands::ask_chunk`), and the walk probes it.
-fn lookups(s: &Section<steps::Plan>, ranges: &[Option<Ranged>]) -> Vec<bool> {
-    let on = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LOOKUPS").map_or(true, |v| v != "off"));
-    s.steps.iter().enumerate().map(|(i, st)| {
-        let Step::Atom { src: Src::In(rel, _), keys, binds, neg, .. } = st else { return false };
-        on && ranges.get(i).is_none_or(Option::is_none) && match &s.bound(rel).view {
-            Some(v) => (v.read_by_own() && v.cols.len() + v.eqs.len() <= READ
-                && keys.iter().any(|&(c, k)| matches!(k, Key::Slot(_)) && reads_own(v, c)))
-                || (!binds.is_empty() && !*neg && keys.iter().any(|&(_, k)| matches!(k, Key::Slot(_))) && names_one_row(v, keys)),
-            None => !binds.is_empty() && !*neg && s.one.get(i).copied().unwrap_or(false),
+impl rerail_exec::rule::analyse::PlanFacts for Analysing<'_> {
+    fn is_dot(&self, c: i64) -> bool {
+        (self.is_dot)(c)
+    }
+    fn is_empty(&self, c: i64) -> bool {
+        (self.is_empty)(c)
+    }
+    fn view(&self, n: usize) -> Option<rerail_exec::rule::analyse::ViewFacts> {
+        let v = self.view(n)?;
+        Some(rerail_exec::rule::analyse::ViewFacts { whole: v.eqs.is_empty() && v.ids.is_none(), own_batch: v.read_by_own() && v.cols.len() + v.eqs.len() <= READ })
+    }
+    fn reads_own(&self, n: usize, c: usize) -> bool {
+        self.view(n).is_some_and(|v| reads_own(v, c))
+    }
+    fn keys_rows(&self, n: usize, c: usize) -> bool {
+        self.view(n).is_some_and(|v| v.src.keys_rows(v.cols[c]))
+    }
+    fn names_one_row(&self, n: usize, keys: &[(usize, Key)]) -> bool {
+        self.view(n).is_some_and(|v| names_one_row(v, keys))
+    }
+    fn measured_one(&self, i: usize) -> bool {
+        match self.s.steps.get(i) {
+            Some(Step::Atom { src: Src::In(rel, ix), .. }) => self.s.bound(ix).at_most_one(self.s.bound(rel)),
+            _ => false,
         }
-    }).collect()
+    }
+    fn orders_then(&self, i: usize) -> bool {
+        match self.s.steps.get(i) {
+            Some(Step::Atom { src: Src::In(_, ix), .. } | Step::Scalar { src: Src::In(_, ix), .. }) => {
+                let ix = self.s.bound(ix);
+                (ix.ordered.is_some() || ix.cols.is_empty()) && ix.then.is_none()
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Why step `i` of `s` is or is not a lookup (`lookups`), with the test's inputs: profiled, for `native_shapes.tsv`.
 fn lookup_why(s: &Section<steps::Plan>, i: usize) -> String {
     let Some(Step::Atom { src, keys, .. }) = s.steps.get(i) else { return String::new() };
     let Src::In(rel, _) = src else { return "[not a relation]".to_owned() };
-    let one = at_most_one(s, i).unwrap_or("many");
+    let plain = rowcode::plain(s);
+    let one = rerail_exec::rule::analyse::at_most_one(&plain.steps, i, &Analysing::of(s, &plain, &|_| false, &|_| false)).unwrap_or("many");
     let lookup = if s.lookups.get(i).copied().unwrap_or(false) { "LOOKUP" } else { "walk" };
     let Some(v) = &s.bound(rel).view else { return format!("[no view; {one}; {lookup}]") };
     let cols: Vec<String> = v.cols.iter().map(usize::to_string).collect();
@@ -15703,7 +15630,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     | tests.iter().fold(0u64, |m, &(c, c0)| m | 1 << c | 1 << c0)
                     | binds.iter().fold(0u64, |m, &(c, _)| m | 1 << c)
                     | j.fused_at(i).map_or(0, |f| f.gather.iter().fold(0u64, |m, &(_, c)| m | 1 << c));
-                let within: Within = j.ranges[i].and_then(|r| r.within(slots, j.cells.as_deref()));
+                let within: Within = j.ranges[i].and_then(|r| within(&r, slots, j.cells.as_deref()));
                 // The step's probe state, held apart from `cx` while the step runs: its probe is read into the join as
                 // found (`Cands::Stream`), inside which the steps after it use `cx`. Put back at the step's end.
                 let mut last = cx.last[i].take().expect("the step's probe state, put back after each entry");
@@ -16166,7 +16093,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 let Some(c) = *col else { return };
                 cx.tally[3] += 1;
                 // Its bound read as a range (`ranges`): only the group's rows on the bound's side are candidates.
-                let within: Within = j.ranges[i].and_then(|r| r.within(slots, j.cells.as_deref()));
+                let within: Within = j.ranges[i].and_then(|r| within(&r, slots, j.cells.as_deref()));
                 let (rows, cands) = candidates(j, src, store, &cx.key, keys, &mut cx.hints[i], cx.last[i].as_deref_mut().expect("the step's probe state"), 0, within, false);
                 let mut best: Option<i64> = None;
                 let mut inspected = 0;
@@ -16522,7 +16449,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let mut hints = [0; runs::HINTS];
         let (rows, cands) = candidates_of(j, src, store, &mut hints);
         let Cands::Range(lo, hi) = cands else { return false };
-        let within: Within = j.ranges[0].and_then(|r| r.within(slots, j.cells.as_deref()));
+        let within: Within = j.ranges[0].and_then(|r| within(&r, slots, j.cells.as_deref()));
         // A range of the scan's column read alone (`scan_within`): its rows in morsels where they are a range, else
         // walked as the one walk reads them.
         let (rows, cands) = self::cands::scan_within(rows, lo, hi, within);
@@ -16997,91 +16924,24 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
 /// A probe's range of one column, its ends' values (`Ranged` with its ends read).
 type Within = Option<(usize, runs::End, runs::End)>;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Ranged {
-    pub col: usize,
-    pub lo: Option<(Key, bool)>,
-    pub hi: Option<(Key, bool)>,
-    /// A document's nodes: both ends are its slot `d`, read as the range of its cells (`Cells::range`, decision 0724
-    /// §9), from a later `DocOf` test of the column against `d` (`ranges_from`).
-    pub doc: bool,
-}
+/// A probed atom's range (`rule::analyse::ranges`).
+pub use rerail_exec::rule::analyse::Ranged;
 
-impl Ranged {
-    /// Its ends' values, read from `slots` (`Within`).
-    fn within(&self, slots: &[i64], cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>) -> Within {
+/// Range `r`'s ends' values, read from `slots` (`Within`). A document's nodes (`Ranged::doc`): both ends its slot,
+/// read as the range of its cells (`Cells::range`, decision 0724 §9).
+fn within(r: &Ranged, slots: &[i64], cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>) -> Within {
         let val = |k: Key| match k { Key::Slot(s) => slots[s], Key::Const(c) => c };
-        if self.doc {
+        if r.doc {
             // Its document's cells, as the chunk's batch makes them (`Cells::range`); a cell's key above its low bits
             // where no chunk is bound.
-            let d = self.lo.map(|(k, _)| val(k))?;
+            let d = r.lo.map(|(k, _)| val(k))?;
             let [lo, past] = match cells {
                 Some(c) => c.range(d).unwrap_or([0, 0]),
                 None => [rerail_blocks::located::Located::of(d, 0).0, rerail_blocks::located::Located::of(d + 1, 0).0],
             };
-            return Some((self.col, Some((lo, true)), Some((past, false))));
+            return Some((r.col, Some((lo, true)), Some((past, false))));
         }
-        Some((self.col, self.lo.map(|(k, eq)| (val(k), eq)), self.hi.map(|(k, eq)| (val(k), eq))))
-    }
-}
-
-/// Per step, a positive probed atom's range (`Ranged`): `line($p, $l, _)` probed by `$p`, then `$l > $a, $l < $b`
-/// with `$a` and `$b` bound before it, reads only the rows of `$p` between them where an order of `line` holds `$l`
-/// after `$p` (`Found::within`). The comparisons stay as filters: a range read only narrows the candidates. A zero
-/// count's helper over the lines between a decorator and a later def read each pair's file's every line.
-fn ranges(steps: &[Step]) -> Vec<Option<Ranged>> {
-    ranges_from(steps, &[])
-}
-
-/// `ranges`, with the slots in `bound` bound before the first step (a rest whose first step was taken off, its row's).
-fn ranges_from(steps: &[Step], bound: &[usize]) -> Vec<Option<Ranged>> {
-    let mut before: Vector<usize> = bound.iter().copied().collect();
-    steps.iter().enumerate().map(|(i, st)| {
-        let r = match st {
-            // A first scan of an input (no key) too, where its rows are in the column's order (`scan_within`).
-            Step::Atom { neg: false, keys, binds, src, .. } if !keys.is_empty() || matches!(src, Src::In(..) | Src::Full(..) | Src::Delta(..)) => {
-                let known = |k: &Key| match *k { Key::Const(_) => true, Key::Slot(s) => before.contains(&s) };
-                let mut found: Option<Ranged> = None;
-                for later in &steps[i + 1..] {
-                    // `docof` of a column this atom binds, tested against a document bound before it: the column's
-                    // range is the document's nodes (`Ranged::doc`). A mode line's `docof($n, $d)`, `$d` bound, then
-                    // `qn($n, $q)`, read every node of `$d` to probe `qn` by each (433 of a move's 15 reach rows'
-                    // documents, for 50 of `qn`'s rows).
-                    if let Step::DocOf { out, n: Key::Slot(x), bind: false } = later
-                        && before.contains(out)
-                        && found.is_none()
-                        && let Some(&(col, _)) = binds.iter().find(|&&(_, s)| s == *x)
-                    {
-                        found = Some(Ranged { col, lo: Some((Key::Slot(*out), true)), hi: Some((Key::Slot(*out), false)), doc: true });
-                        continue;
-                    }
-                    let Step::Lt { a, b, or_eq } = later else { continue };
-                    // `a < b`: a bound slot below the column is its lower end, above it its upper end.
-                    let (col, end, upper) = match (a, b) {
-                        (Key::Slot(x), y) if known(y) => match binds.iter().find(|&&(_, s)| s == *x) { Some(&(c, _)) => (c, *y, true), None => continue },
-                        (y, Key::Slot(x)) if known(y) => match binds.iter().find(|&&(_, s)| s == *x) { Some(&(c, _)) => (c, *y, false), None => continue },
-                        _ => continue,
-                    };
-                    let r = found.get_or_insert(Ranged { col, lo: None, hi: None, doc: false });
-                    if r.col != col || r.doc { continue; }
-                    let slot = if upper { &mut r.hi } else { &mut r.lo };
-                    if slot.is_none() { *slot = Some((end, *or_eq)); }
-                }
-                found
-            }
-            // A bounded min or max (decision 0511) of a keyed group: its bound is the range of its value column, read
-            // as a ranged probe's (`Found::within`) where its index orders a key's rows by that column after the keys
-            // (`index_then`); its extreme is then at an end of each run (`extreme_at_ends`). rf_fn_seen's latest
-            // binding before a read folded its whole scope's bindings for each of 886,905 reads, 1.1 s.
-            Step::Scalar { keys, col: Some(c), kind, bound: Some((limit, strict)), .. } if !keys.is_empty() && matches!(kind, ScalarKind::Max | ScalarKind::Min) => {
-                let end = Some((*limit, !*strict));
-                Some(if *kind == ScalarKind::Max { Ranged { col: *c, lo: None, hi: end, doc: false } } else { Ranged { col: *c, lo: end, hi: None, doc: false } })
-            }
-            _ => None,
-        };
-        before.extend(bound_by(st));
-        r
-    }).collect()
+        Some((r.col, r.lo.map(|(k, eq)| (val(k), eq)), r.hi.map(|(k, eq)| (val(k), eq))))
 }
 
 fn bound_by(st: &Step) -> Vector<usize> {
@@ -18157,11 +18017,11 @@ pub mod probe_tests {
         let cats = plan(vec![cat(false), cat(true)]);
         assert!(cats.steps[0].mentions(2) && !cats.steps[1].mentions(2));
         let s = plan(vec![split(), tested(2)]);
-        let p = probes(&s.steps, &[]);
+        let p = rerail_exec::rule::analyse::probes(&rowcode::plain(&s).steps, &[]);
         assert_eq!(p[0] & (UNREAD_B | PROBE_B), 0, "the part a function tests is held as its text's atom");
         assert_eq!(p[0] & UNREAD_A, UNREAD_A, "the part nothing reads is unread");
         let s = plan(vec![split(), cat(false)]);
-        let p = probes(&s.steps, &[]);
+        let p = rerail_exec::rule::analyse::probes(&rowcode::plain(&s).steps, &[]);
         assert_eq!(p[0] & (UNREAD_B | PROBE_B), 0, "the part a `@cat` tests");
     }
 
@@ -18175,7 +18035,9 @@ pub mod probe_tests {
         let plan = |steps: Vec<Made>, out: Vec<Term>| {
             let mut plan = steps::Plan { steps, out, nslots: 4, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
             let s = plan.encode();
-            plan.edit(last_splits(&s.steps, |c| c == DOT));
+            let p = rowcode::plain(&s);
+            let f = Analysing::of(&s, &p, &|c| c == DOT, &|_| false);
+            plan.edit(f.edits(rerail_exec::rule::analyse::last_splits(&p.steps, &f)));
             plan.encode()
         };
         let split = || Made::Split { whole: Key::Slot(0), a: Some(1), b: Some(2), ka: Key::Slot(1), kb: Key::Slot(2), last: false };
@@ -18183,15 +18045,15 @@ pub mod probe_tests {
         let last = |steps: &[Step]| matches!(steps[0], Step::Split { last: true, .. });
         let s = plan(vec![split(), test(DOT)], vec![Term::Slot(0), Term::Slot(1)]);
         assert!(last(&s.steps) && matches!(s.steps[1], Step::Unused { .. }));
-        assert_eq!(probes(&s.steps, &s.out)[0] & UNREAD_B, UNREAD_B, "the second part is unread");
+        assert_eq!(rerail_exec::rule::analyse::probes(&rowcode::plain(&s).steps, &s.out)[0] & UNREAD_B, UNREAD_B, "the second part is unread");
         // Held by the head: the same split, the part made.
         let s = plan(vec![split(), test(DOT)], vec![Term::Slot(2)]);
         assert!(last(&s.steps) && matches!(s.steps[1], Step::Unused { .. }));
-        assert_eq!(probes(&s.steps, &s.out)[0] & UNREAD_B, 0, "the head reads the second part");
+        assert_eq!(rerail_exec::rule::analyse::probes(&rowcode::plain(&s).steps, &s.out)[0] & UNREAD_B, 0, "the head reads the second part");
         // Read again by another step, the test after it: the same split.
         let s = plan(vec![split(), Made::Eq { a: Key::Slot(2), b: Key::Slot(1) }, test(DOT)], Vec::new());
         assert!(last(&s.steps) && matches!(s.steps[2], Step::Unused { .. }));
-        assert_eq!(probes(&s.steps, &s.out)[0] & UNREAD_B, 0, "the equality reads the second part");
+        assert_eq!(rerail_exec::rule::analyse::probes(&rowcode::plain(&s).steps, &s.out)[0] & UNREAD_B, 0, "the equality reads the second part");
         // A test of another text.
         let s = plan(vec![split(), test(8)], Vec::new());
         assert!(!last(&s.steps));
@@ -18210,9 +18072,12 @@ pub mod probe_tests {
         let plan = |steps: Vec<Made>| {
             let mut plan = steps::Plan { steps, out: vec![Term::Slot(3)], nslots: 6, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
             let s = plan.encode();
-            plan.edit(implied_inverses(&s.steps, |c| c == EMPTY));
+            let p = rowcode::plain(&s);
+            let f = Analysing::of(&s, &p, &|_| false, &|c| c == EMPTY);
+            plan.edit(f.edits(rerail_exec::rule::analyse::implied_inverses(&p.steps, &f)));
             let s = plan.encode();
-            plan.edit(liveness::sums(&s.steps, &s.out));
+            let p = rowcode::plain(&s);
+            plan.edit(Analysing::of(&s, &p, &|_| false, &|_| false).edits(rerail_exec::rule::analyse::sums(&p.steps, &s.out)));
             plan.encode()
         };
         let (b, f, dot, empty) = (Key::Slot(0), Key::Slot(1), Key::Const(DOT), Key::Const(EMPTY));
@@ -18236,9 +18101,12 @@ pub mod probe_tests {
         let plan = |steps: Vec<Made>| {
             let mut plan = steps::Plan { steps, out: vec![Term::Slot(0), Term::Slot(1), Term::Slot(3)], nslots: 6, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
             let s = plan.encode();
-            plan.edit(implied_inverses(&s.steps, |c| c == EMPTY));
+            let p = rowcode::plain(&s);
+            let f = Analysing::of(&s, &p, &|_| false, &|c| c == EMPTY);
+            plan.edit(f.edits(rerail_exec::rule::analyse::implied_inverses(&p.steps, &f)));
             let s = plan.encode();
-            plan.edit(liveness::sums(&s.steps, &s.out));
+            let p = rowcode::plain(&s);
+            plan.edit(Analysing::of(&s, &p, &|_| false, &|_| false).edits(rerail_exec::rule::analyse::sums(&p.steps, &s.out)));
             plan.encode()
         };
         let cat = |a, b, out| Made::Func { name: "str_concat", kinds: &[Kind::Text, Kind::Text], args: vec![a, b], out, bind: true, texts: None, kept: None };
