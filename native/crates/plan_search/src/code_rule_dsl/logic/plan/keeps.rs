@@ -89,7 +89,14 @@ pub fn choose(base: &Placed, model: &mut Model) -> Result<Option<(Vec<String>, P
     let v: &Version = &base.v;
     let n = base.len();
     let rel_of = |a: super::super::program_image::AtomRef<'_>| v.rel_name(a.rel());
-    let off = std::env::var("RERAIL_INLINE").is_ok_and(|v| v == "off");
+    // The cone lab's capture (`RERAIL_CONE_CAPTURE`) stores every relation: a cone whose exits a reader inlined had no
+    // rows of the run's to check the lab's against (21 of the golden corpus's 88).
+    let captured = super::super::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty());
+    let off = captured || std::env::var("RERAIL_INLINE").is_ok_and(|v| v == "off");
+    if captured {
+        super::super::profile::decision("inline or store (decision 0099)", || "RERAIL_CONE_CAPTURE: every relation stored, the lab's to check".to_owned());
+        return Ok(None);
+    }
     if off {
         if !f.about.qualifiers.iter().any(|&(_, w)| v.text(w) == "inline") {
             return Ok(None);

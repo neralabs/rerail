@@ -86,9 +86,10 @@ pub(crate) fn counts(r: RuleRef<'_>) -> bool {
     r.body().any(|l| matches!(l.view(), Lit::Agg { op: AggRef::Count, over: None, atom, .. } if !atom.neg()))
 }
 
-/// Whether the form is looked for (`RERAIL_RANK_FORM=off`: not, a measurement aid).
+/// Whether the form is looked for (`RERAIL_RANK_FORM=off`: not, a measurement aid). Not in a run the cone lab
+/// captures (`RERAIL_CONE_CAPTURE`): its aggregates' helpers are made as relations, the lab's to check.
 pub fn on() -> bool {
-    !std::env::var("RERAIL_RANK_FORM").is_ok_and(|v| v == "off")
+    !std::env::var("RERAIL_RANK_FORM").is_ok_and(|v| v == "off") && !rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
 }
 
 /// The form over `v`'s readers (the rules with a count, `counts`), in the program's order.

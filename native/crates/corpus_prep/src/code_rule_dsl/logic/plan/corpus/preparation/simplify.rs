@@ -3108,11 +3108,16 @@ pub fn passes(p: &mut crate::code_rule_dsl::logic::program_image::manager::Pipel
         report.existence += e.0.0;
     }
     p.program(&mut JoinComplements);
-    let mut inline = InlineNodeTests::default();
-    p.program(&mut inline);
-    report.inlined = inline.0;
+    // A run the cone lab captures (`RERAIL_CONE_CAPTURE`) makes each relation its rules make, the lab's to check: no
+    // test or filter inlined into its readers, no column projected away (below).
+    let captured = crate::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty());
+    if !captured {
+        let mut inline = InlineNodeTests::default();
+        p.program(&mut inline);
+        report.inlined = inline.0;
+    }
     // `RERAIL_INLINE_FILTERS=off`: filters are built, for comparison.
-    if std::env::var("RERAIL_INLINE_FILTERS").map_or(true, |x| x != "off") {
+    if !captured && std::env::var("RERAIL_INLINE_FILTERS").map_or(true, |x| x != "off") {
         let mut filters = InlineFilters::default();
         p.program(&mut filters);
         report.inlined.extend(filters.0);
@@ -3179,7 +3184,7 @@ pub fn passes(p: &mut crate::code_rule_dsl::logic::program_image::manager::Pipel
     let mut unread = DropUnread::default();
     p.program(&mut unread);
     report.unread = unread.0;
-    if !std::env::var("RERAIL_PROJECT_COLUMNS").is_ok_and(|x| x == "off") {
+    if !captured && !std::env::var("RERAIL_PROJECT_COLUMNS").is_ok_and(|x| x == "off") {
         // Columns as each relation first had them, the ones it lost.
         let mut lost: BTreeMap<String, Vector<usize>> = BTreeMap::new();
         loop {

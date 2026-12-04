@@ -277,9 +277,9 @@ pub struct Capture {
     pub programs: Vec<Program>,
     pub sym_ids: HashMap<String, i64>,
     pub sym_texts: BTreeMap<i64, String>,
-    /// Each node's text (`fn.rr_node_text_any`), the run's reads and, where it read none, its span of its
-    /// document's source (`with_corpus`).
-    pub node_texts: Option<Vec<Vec<i64>>>,
+    /// Node reads made from the corpus (`with_corpus`), by file (`fn.rr_node_text_any`, `fn.text_len`): the run's
+    /// reads and, where it read none, the node's span of its document's source.
+    pub filled: HashMap<String, Vec<Vec<i64>>>,
 }
 
 /// Each `# program: ...` section of a file, by its order.
@@ -394,7 +394,7 @@ impl Capture {
         if clash > 0 {
             return Err(format!("{clash} symbols of the runs beside {} name other texts", dir.display()));
         }
-        Ok(Capture { dir: dir.to_owned(), dirs, programs, sym_ids, sym_texts, node_texts: None })
+        Ok(Capture { dir: dir.to_owned(), dirs, programs, sym_ids, sym_texts, filled: HashMap::new() })
     }
 
     /// Every node's text, from the corpus the run read (`corpus`, the folder its documents' paths are under): a
@@ -406,6 +406,9 @@ impl Capture {
         let (_, nodes) = self.file("main.node").ok_or("the capture holds no nodes (main.node)")?;
         let mut texts = self.file("fn.rr_node_text_any").map(|(_, r)| r).unwrap_or_default();
         let have: HashSet<i64> = texts.iter().map(|r| r[0]).collect();
+        // `@text_len`: the text's characters (`syntax::text_len`).
+        let mut lens = self.file("fn.text_len").map(|(_, r)| r).unwrap_or_default();
+        let have_len: HashSet<i64> = lens.iter().map(|r| r[0]).collect();
         let mut sources: HashMap<i64, Vec<u8>> = HashMap::new();
         for d in &docs {
             let path = self.sym_texts.get(&d[1]).ok_or_else(|| format!("document {}'s path, symbol {}, is not named", d[0], d[1]))?;
@@ -416,10 +419,16 @@ impl Capture {
         let mut added = 0;
         for n in &nodes {
             let [d, id, _, start, end] = n[..] else { continue };
-            if have.contains(&id) {
+            if have.contains(&id) && have_len.contains(&id) {
                 continue;
             }
             let Some(text) = sources.get(&d).and_then(|s| s.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)).and_then(|b| std::str::from_utf8(b).ok()) else { continue };
+            if !have_len.contains(&id) {
+                lens.push(vec![id, text.chars().count() as i64]);
+            }
+            if have.contains(&id) {
+                continue;
+            }
             let sym = match self.sym_ids.get(text) {
                 Some(&s) => s,
                 None => {
@@ -432,7 +441,8 @@ impl Capture {
             texts.push(vec![id, sym]);
             added += 1;
         }
-        self.node_texts = Some(texts);
+        self.filled.insert("fn.rr_node_text_any".into(), texts);
+        self.filled.insert("fn.text_len".into(), lens);
         Ok(added)
     }
 
@@ -444,10 +454,8 @@ impl Capture {
 
     /// The rows of relation `rel`'s file `name` (`rows/NAME.tsv`), a line of columns first.
     pub fn file(&self, name: &str) -> Option<(usize, Vec<Vec<i64>>)> {
-        if name == "fn.rr_node_text_any"
-            && let Some(texts) = &self.node_texts
-        {
-            return Some((2, texts.clone()));
+        if let Some(rows) = self.filled.get(name) {
+            return Some((2, rows.clone()));
         }
         let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
         let text = self.dirs.iter().find_map(|d| std::fs::read_to_string(d.join("rows").join(format!("{file}.tsv"))).ok())?;
@@ -462,12 +470,13 @@ impl Capture {
     pub fn rows(&self, rel: &str, k: usize) -> Option<(String, Vec<Vec<i64>>)> {
         let drop = |rows: Vec<Vec<i64>>| rows.into_iter().map(|r| r[1..].to_vec()).collect();
         for name in [rel.to_owned(), format!("main.{rel}")] {
-            if let Some((n, rows)) = self.file(&name).filter(|(n, _)| *n == k) {
-                let _ = n;
+            // An empty relation's file is its width's whatever its header says (one held empty is written as wide
+            // as its relation was made, not as its demand-keyed form): no row to read wrong.
+            if let Some((_, rows)) = self.file(&name).filter(|(n, rows)| *n == k || rows.is_empty()) {
                 return Some((name, rows));
             }
             let dk = format!("{name}_rr_dk");
-            if let Some((_, rows)) = self.file(&dk).filter(|(n, _)| *n == k + 1) {
+            if let Some((_, rows)) = self.file(&dk).filter(|(n, rows)| *n == k + 1 || rows.is_empty()) {
                 return Some((dk, drop(rows)));
             }
         }
@@ -1619,10 +1628,16 @@ pub fn run_sqlite(sql: &Sql, bases: &Bases, syms: &BTreeMap<i64, String>, want: 
             match s {
                 Step::Exec(x) => {
                     db.execute_batch(x).map_err(|er| format!("{er}: {x}"))?;
-                    // A table a step makes, analyzed as made (its time counted): SQLite plans the steps after it by
-                    // statistics, and a temporary table has none. Unanalyzed, `del_unbinds` read every identifier for
-                    // each `child` row (72 s of cone 87's 77 s; 16 ms planned on statistics).
+                    // A table a step makes, indexed and analyzed as made, as the base tables are (its time counted):
+                    // SQLite plans the steps after it by its indexes' statistics, and a temporary table has none.
+                    // Unanalyzed, `del_unbinds` read every identifier for each `child` row (72 s of golden cone 87's 77
+                    // s; 16 ms planned on statistics); analyzed but unindexed, its row count alone, `import_alias` took
+                    // every dotted name for each `module_text` row (422 s of the data_layer chunk's).
                     if let Some(made) = x.strip_prefix("CREATE TEMP TABLE ").and_then(|r| r.split_whitespace().next()) {
+                        let k: i64 = db.query_row(&format!("SELECT count(*) FROM pragma_table_info('{made}')"), [], |r| r.get(0)).map_err(e)?;
+                        for c in 0..k {
+                            db.execute_batch(&format!("CREATE INDEX {made}_{c} ON {made} (c{c})")).map_err(e)?;
+                        }
                         db.execute_batch(&format!("ANALYZE {made}")).map_err(e)?;
                     }
                     if times && at.elapsed().as_secs_f64() > 0.05 {
