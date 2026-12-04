@@ -241,6 +241,16 @@ fn same<'r, S: Syntax<'r>>(left: &S, right: Option<&S>) -> bool {
 
 /// Builds a Python file's table: Ruff's visit of the module, then its string type definitions.
 pub(crate) fn visit<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading: Reading) -> Visit {
+    visit_with(builder, root, reading, &mut crate::code_rule_dsl::scope::sweep::Nothing::default())
+}
+
+/// `visit`, `extra`'s handlers on the same sweep (Python's summary: `CallRules::summarize`).
+pub(crate) fn visit_with<'r, S: Syntax<'r>, H: crate::code_rule_dsl::scope::sweep::Sweep<'r, S, Error = BuildError>>(
+    builder: &mut Builder,
+    root: &S,
+    reading: Reading,
+    extra: &mut H,
+) -> Visit {
     // The check (`RERAIL_SWEEP_CHECK`): the table also built by the visit, the two compared.
     let visited = check::mode().map(|mode| {
         let mut twin = builder.twin();
@@ -252,7 +262,7 @@ pub(crate) fn visit<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading:
             .map(|()| check::dump(&twin.table));
         (mode, built)
     });
-    sweep::sweep_module(builder, root, reading)?;
+    sweep::sweep_module(builder, root, reading, extra)?;
     builder.table.sort_references();
     let built = string_type_definitions(builder, root, reading);
     if let Some((mode, visited)) = visited {
@@ -263,18 +273,18 @@ pub(crate) fn visit<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading:
 
 /// The sweep's check against the visit: both tables written out, scopes by their span and kind, each name's bindings
 /// in the order `finish` sorts them to.
-mod check {
+pub(crate) mod check {
     use super::*;
     use std::fmt::Write as _;
     use std::sync::OnceLock;
 
     #[derive(Clone, Copy, PartialEq)]
-    pub(super) enum Mode {
+    pub(crate) enum Mode {
         Panic,
         Log,
     }
 
-    pub(super) fn mode() -> Option<Mode> {
+    pub(crate) fn mode() -> Option<Mode> {
         static MODE: OnceLock<Option<Mode>> = OnceLock::new();
         *MODE.get_or_init(|| match std::env::var("RERAIL_SWEEP_CHECK").as_deref() {
             Ok("panic") | Ok("1") => Some(Mode::Panic),
@@ -350,7 +360,7 @@ mod check {
         report(mode, source, &first);
     }
 
-    fn report(mode: Mode, source: &str, what: &str) {
+    pub(crate) fn report(mode: Mode, source: &str, what: &str) {
         let head = source.chars().take(300).collect::<String>();
         match mode {
             Mode::Panic => panic!("SWEEP-CHECK {what}\n--- source head:\n{head}"),

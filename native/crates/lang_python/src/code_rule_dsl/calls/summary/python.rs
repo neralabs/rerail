@@ -25,6 +25,138 @@ pub fn extract<'r, S: Syntax<'r>>(
     summary
 }
 
+/// Extracts `root`'s summary from a sweep's events (`Recorder`) through the table the same sweep built (`extract`'s
+/// summary, its walk replaced by the events).
+pub fn extract_recorded<'r, S: Syntax<'r>>(
+    root: &S,
+    recorder: Recorder<S>,
+    table: Option<&ScopeTable>,
+    module: Option<&ModulePath>,
+    has_errors: bool,
+) -> Summary {
+    let mut extractor = Extractor::new(table, module);
+    extractor.replay(root, recorder);
+    if let Some(table) = table {
+        extractor.members(root, table);
+    }
+    extractor.stars(root);
+    let mut summary = extractor.finish(Family::Python);
+    summary.open |= has_errors || table.is_none();
+    summary
+}
+
+/// The kinds of node the summary reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Definition,
+    Call,
+    Identifier,
+    Attribute,
+    Other,
+}
+
+impl Kind {
+    fn of<'r, S: Syntax<'r>>(node: &S) -> Kind {
+        match node.kind().as_ref() {
+            "function_definition" | "class_definition" => Kind::Definition,
+            "call" => Kind::Call,
+            "identifier" => Kind::Identifier,
+            "attribute" => Kind::Attribute,
+            _ => Kind::Other,
+        }
+    }
+}
+
+/// What the walk carries from node to node: calls and references of local definitions, named at its end; the
+/// references' cursor (`reference_at`); the builtins.
+struct Walk {
+    local: Vec<(Option<u32>, u32, Vec<String>)>,
+    local_references: Vec<(Option<u32>, u32, Vec<String>, Option<String>)>,
+    cursor: usize,
+    builtins: PythonOptions,
+}
+
+impl Default for Walk {
+    fn default() -> Self {
+        Walk { local: Vec::new(), local_references: Vec::new(), cursor: 0, builtins: PythonOptions::new(DEFAULT_PYTHON_MINOR) }
+    }
+}
+
+/// A node the summary reads, as the sweep met it: its context slot (a definition's body opens a new one), and its
+/// place in its parent.
+pub(crate) enum Event<S> {
+    Definition { node: S, slot: u32, inner: u32 },
+    Node { node: S, kind: Kind, slot: u32, head_of_attribute: bool, call_target: bool },
+}
+
+/// The summary's handler on the sweep (`scope::sweep`): it records the nodes the summary reads, in node order, for
+/// `extract_recorded` to read once the table the same sweep builds is done (a callee may be bound later in the file).
+pub struct Recorder<S> {
+    events: Vec<Event<S>>,
+    slots: u32,
+}
+
+impl<S> Default for Recorder<S> {
+    fn default() -> Self {
+        Recorder { events: Vec::new(), slots: 1 }
+    }
+}
+
+/// An open node's facts for its children: their context slot, a definition's body (which opens `inner`), an
+/// attribute's object, a call's function.
+pub struct RecorderFrame {
+    slot: u32,
+    body: Option<usize>,
+    inner: u32,
+    object: Option<usize>,
+    function: Option<usize>,
+}
+
+impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Recorder<S> {
+    type Frame = RecorderFrame;
+    type Error = crate::code_rule_dsl::scope::BuildError;
+
+    fn open(&mut self, node: &S, parent: Option<&mut RecorderFrame>) -> Result<RecorderFrame, Self::Error> {
+        let id = node.node_id();
+        let (slot, object, function) = match parent {
+            Some(parent) => (if parent.body == Some(id) { parent.inner } else { parent.slot }, parent.object, parent.function),
+            None => (0, None, None),
+        };
+        let mut frame = RecorderFrame { slot, body: None, inner: 0, object: None, function: None };
+        let kind = Kind::of(node);
+        match kind {
+            Kind::Definition => {
+                let inner = self.slots;
+                self.slots += 1;
+                frame.body = node.child_by_field_id(fields().body).map(|body| body.node_id());
+                frame.inner = inner;
+                self.events.push(Event::Definition { node: node.clone(), slot, inner });
+            }
+            Kind::Call | Kind::Identifier | Kind::Attribute => {
+                if kind == Kind::Call {
+                    frame.function = node.child_by_field_id(fields().function).map(|function| function.node_id());
+                }
+                if kind == Kind::Attribute {
+                    frame.object = node.child_by_field_id(fields().object).map(|object| object.node_id());
+                }
+                self.events.push(Event::Node {
+                    node: node.clone(),
+                    kind,
+                    slot,
+                    head_of_attribute: kind == Kind::Identifier && object == Some(id),
+                    call_target: kind != Kind::Call && function == Some(id),
+                });
+            }
+            Kind::Other => {}
+        }
+        Ok(frame)
+    }
+
+    fn close(&mut self, _: &S, _: RecorderFrame, _: Option<&mut RecorderFrame>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 /// `table.reference(range)` for a walk in order of start: `cursor` moves past the references that start before
 /// `range`; where one reference starts there it is the answer, where several do the table's search decides, as it
 /// always has.
@@ -248,32 +380,29 @@ impl<'t> Extractor<'t> {
     /// Visits nodes in document order (pre-order), so definitions are made by node start. A
     /// lambda's calls are its enclosing definition's: it runs them when it runs the lambda, or
     /// passes the lambda on.
-    fn walk<'r, S: Syntax<'r>>(&mut self, root: &S) {
-        let top = Context {
+    /// The context the module's top level is read in.
+    fn top(&self) -> Context {
+        Context {
             owner: None,
             reference_owner: None,
             reference_receiver: None,
             reference_class: None,
-            prefix: self
-                .module
-                .as_ref()
-                .map_or_else(String::new, |m| format!("{m}.")),
+            prefix: self.module.as_ref().map_or_else(String::new, |m| format!("{m}.")),
             class: None,
             receiver: None,
-        };
-        let mut contexts = vec![top];
-        // Calls of a local definition, named once every definition is: `(owner, site, tail)`.
-        let mut local = Vec::new();
-        let mut local_references = Vec::new();
+        }
+    }
+
+    /// The summary's walk of `root` in node order, each node's place in its parent read from its parent (the check's
+    /// oracle for `replay`, which reads the same work from a sweep's events).
+    fn walk<'r, S: Syntax<'r>>(&mut self, root: &S) {
+        let mut contexts = vec![self.top()];
+        let mut walk = Walk::default();
         // Node order (`Syntax::preorder`): the contexts open at a node, each from the depth of the body that opened
         // it (the root's context under them all), and the bodies of the definitions open at it, whose children are at
         // the depth given: (depth, body's range, the body's context).
         let mut frames: Vec<(u32, usize)> = Vec::new();
         let mut bodies: Vec<(u32, std::ops::Range<usize>, usize)> = Vec::new();
-        let builtins = PythonOptions::new(DEFAULT_PYTHON_MINOR);
-        // The walk is in preorder, so in order of start: the references (sorted by start) are found by a cursor
-        // that only moves forward.
-        let mut cursor = 0usize;
         for (node, depth) in root.preorder() {
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryWalk, 1, 0);
             while frames.last().is_some_and(|&(at, _)| at >= depth) {
@@ -290,160 +419,169 @@ impl<'t> Extractor<'t> {
                 frames.push((depth, inner));
             }
             let context = frames.last().map_or(0, |&(_, context)| context);
-            let kind = node.kind();
-            let inner = match kind.as_ref() {
-                "function_definition" | "class_definition" => {
-                    self.definition(root, &node, &contexts[context])
-                }
-                _ => None,
-            };
-            if kind == "call"
-                && let Some(table) = self.table
-            {
-                let owner = contexts[context].owner;
-                let receiver = contexts[context].receiver.as_ref();
-                match callee(table, self.path, &node, receiver) {
-                    Some(Found::Name(name)) => {
-                        let name = self.intern(&name);
-                        self.call(owner, name);
-                    }
-                    Some(Found::Local(site, tail)) => local.push((owner, site, tail)),
-                    Some(Found::Open) => self.open(owner),
-                    None => {}
-                }
-            }
-            if let Some(table) = self.table {
-                // Read only for an identifier or an attribute, the only nodes the tests below take them for: the
-                // parent read and its field's range were made for every node (0477).
-                let is_identifier = kind == "identifier";
-                // An identifier's text and reference, read once for the tests below.
-                let name = is_identifier.then(|| identifier(&node));
-                let reference = if is_identifier { reference_at(table, &node.range(), &mut cursor) } else { None };
-                // Its binding, by one walk of the scope chain: Python's `resolve` is this index's binding.
-                let found = reference.and_then(|reference| {
-                    let name = name.as_deref().unwrap_or_default();
-                    table.resolve_python_index(reference, name).map(|found| (found, table.binding_at(found, name)))
+            let kind = Kind::of(&node);
+            let parent = if matches!(kind, Kind::Identifier | Kind::Attribute) { node.parent() } else { None };
+            let head_of_attribute = kind == Kind::Identifier
+                && parent.as_ref().is_some_and(|parent| {
+                    parent.kind() == "attribute"
+                        && parent.child_by_field_id(fields().object).is_some_and(|object| object.range() == node.range())
                 });
-                let named = is_identifier || kind == "attribute";
-                let parent = if named { node.parent() } else { None };
-                if named {
-                    rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryParentRead, 1, u64::from(parent.is_some()));
-                }
-                let head_of_attribute = kind == "identifier"
-                    && parent.as_ref().is_some_and(|parent| {
-                        parent.kind() == "attribute"
-                            && parent
-                                .child_by_field_id(fields().object)
-                                .is_some_and(|object| object.range() == node.range())
-                    });
-                let call_target = parent.as_ref().is_some_and(|parent| {
-                    parent.kind() == "call"
-                        && parent
-                            .child_by_field_id(fields().function)
-                            .is_some_and(|function| function.range() == node.range())
-                });
-                let parameter_value = is_identifier
-                    && reference.is_some() && found.map(|(_, binding)| binding)
-                            .is_some_and(|binding| {
-                                binding.site.form == Form::Parameter
-                                    && parameter_owner(binding, &node).is_some_and(|start| {
-                                        contexts[context].reference_owner.is_some_and(|owner| {
-                                            self.defs[owner as usize].start == start
-                                        })
-                                    })
-                            });
-                let expression = if kind == "call" {
-                    node.child_by_field_id(fields().function)
-                } else if (kind == "attribute"
-                    && !call_target
-                    && node
-                        .child_by_field_id(fields().object)
-                        .is_some_and(|object| object.kind() == "identifier"))
-                    || (kind == "identifier"
-                        && !head_of_attribute
-                        && !call_target
-                        && !parameter_value
-                        && reference.is_some_and(|reference| {
-                            matches!(reference.access, crate::code_rule_dsl::scope::Access::Load)
-                        }))
-                {
-                    Some(node.clone())
-                } else {
-                    None
-                };
-                if let Some(expression) = expression {
-                    let owner = contexts[context].reference_owner;
-                    // `expression` is the node itself but at a call, whose function child these tests skip.
-                    let local_value = kind != "call"
-                        && is_identifier
-                        && found.is_some_and(
-                                    |((scope, _), binding)| {
-                                        (scope != 0 || binding.deferred || binding.outer)
-                                            && !matches!(binding.site.form, Form::Definition)
-                                            && !(binding.site.form == Form::Parameter
-                                                && parameter_owner(binding, &expression)
-                                                    .is_some_and(|start| {
-                                                        owner.is_some_and(|owner| {
-                                                            self.defs[owner as usize].start != start
-                                                        })
-                                                    }))
-                                    },
-                                );
-                    let builtin_value = kind != "call"
-                        && is_identifier
-                        && builtins.declares(name.as_deref().unwrap_or_default());
-                    let unqualified =
-                        (expression.kind() == "identifier" && !local_value && !builtin_value)
-                            .then(|| {
-                                let short = identifier(&expression);
-                                let bare = self
-                                    .module
-                                    .as_ref()
-                                    .map(|module| format!("{module}.<bare>.{short}=>"))
-                                    .unwrap_or_default();
-                                contexts[context]
-                                    .reference_class
-                                    .as_ref()
-                                    .map(|class| format!("{class}.<unqualified>.{short}=>{bare}"))
-                                    .unwrap_or(bare)
-                            })
-                            .filter(|prefix| !prefix.is_empty());
-                    if !local_value && !builtin_value {
-                        match follow_reference(
-                            table,
-                            self.path,
-                            &expression,
-                            contexts[context].reference_receiver.as_ref(),
-                            contexts[context].reference_class.as_deref(),
-                            owner.map(|owner| self.defs[owner as usize].start),
-                        ) {
-                            Some(Found::Name(name)) => {
-                                let name = unqualified.as_ref().map_or_else(
-                                    || name.clone(),
-                                    |prefix| format!("{prefix}{name}"),
-                                );
-                                self.reference_named(owner, &name);
-                            }
-                            Some(Found::Local(site, tail)) => {
-                                local_references.push((owner, site, tail, unqualified))
-                            }
-                            _ => {
-                                if let Some(name) = unqualified {
-                                    self.reference_named(owner, &name);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(inner) = inner {
+            let call_target = parent.as_ref().is_some_and(|parent| {
+                parent.kind() == "call"
+                    && parent.child_by_field_id(fields().function).is_some_and(|function| function.range() == node.range())
+            });
+            if let Some(inner) = self.at(root, &node, kind, &contexts[context], head_of_attribute, call_target, &mut walk) {
                 contexts.push(inner);
                 if let Some(body) = node.child_by_field_id(fields().body) {
                     bodies.push((depth + 1, body.range(), contexts.len() - 1));
                 }
             }
         }
-        for (owner, site, tail) in local {
+        self.locals(walk);
+    }
+
+    /// The summary's work over a sweep's events (`Recorder`), in their order, once the table is built: each context
+    /// slot the sweep gave a definition's body made the definition's context, or its parent's where it made none.
+    fn replay<'r, S: Syntax<'r>>(&mut self, root: &S, recorder: Recorder<S>) {
+        let mut contexts = vec![self.top()];
+        let mut slots = vec![0usize; recorder.slots as usize];
+        let mut walk = Walk::default();
+        for event in &recorder.events {
+            match event {
+                Event::Definition { node, slot, inner } => {
+                    let context = slots[*slot as usize];
+                    slots[*inner as usize] = match self.at(root, node, Kind::Definition, &contexts[context], false, false, &mut walk) {
+                        Some(made) => {
+                            contexts.push(made);
+                            contexts.len() - 1
+                        }
+                        None => context,
+                    };
+                }
+                Event::Node { node, kind, slot, head_of_attribute, call_target } => {
+                    let context = slots[*slot as usize];
+                    self.at(root, node, *kind, &contexts[context], *head_of_attribute, *call_target, &mut walk);
+                }
+            }
+        }
+        self.locals(walk);
+    }
+
+    /// The walk's work at `node`, of `kind`, read in `context` (`walk`'s and `replay`'s): a definition made (its
+    /// body's context returned), a call's callee, a name's reference. `head_of_attribute`: an identifier is its
+    /// parent attribute's object; `call_target`: the node is its parent call's function.
+    #[allow(clippy::too_many_arguments)]
+    fn at<'r, S: Syntax<'r>>(
+        &mut self,
+        root: &S,
+        node: &S,
+        kind: Kind,
+        context: &Context,
+        head_of_attribute: bool,
+        call_target: bool,
+        walk: &mut Walk,
+    ) -> Option<Context> {
+        let inner = if kind == Kind::Definition { self.definition(root, node, context) } else { None };
+        if kind == Kind::Call
+            && let Some(table) = self.table
+        {
+            let owner = context.owner;
+            let receiver = context.receiver.as_ref();
+            match callee(table, self.path, node, receiver) {
+                Some(Found::Name(name)) => {
+                    let name = self.intern(&name);
+                    self.call(owner, name);
+                }
+                Some(Found::Local(site, tail)) => walk.local.push((owner, site, tail)),
+                Some(Found::Open) => self.open(owner),
+                None => {}
+            }
+        }
+        let Some(table) = self.table else { return inner };
+        let is_identifier = kind == Kind::Identifier;
+        // An identifier's text and reference, read once for the tests below.
+        let name = is_identifier.then(|| identifier(node));
+        let reference = if is_identifier { reference_at(table, &node.range(), &mut walk.cursor) } else { None };
+        // Its binding, by one walk of the scope chain: Python's `resolve` is this index's binding.
+        let found = reference.and_then(|reference| {
+            let name = name.as_deref().unwrap_or_default();
+            table.resolve_python_index(reference, name).map(|found| (found, table.binding_at(found, name)))
+        });
+        let parameter_value = is_identifier
+            && reference.is_some()
+            && found.map(|(_, binding)| binding).is_some_and(|binding| {
+                binding.site.form == Form::Parameter
+                    && parameter_owner(binding, node).is_some_and(|start| {
+                        context.reference_owner.is_some_and(|owner| self.defs[owner as usize].start == start)
+                    })
+            });
+        let expression = if kind == Kind::Call {
+            node.child_by_field_id(fields().function)
+        } else if (kind == Kind::Attribute
+            && !call_target
+            && node.child_by_field_id(fields().object).is_some_and(|object| object.kind() == "identifier"))
+            || (is_identifier
+                && !head_of_attribute
+                && !call_target
+                && !parameter_value
+                && reference.is_some_and(|reference| matches!(reference.access, crate::code_rule_dsl::scope::Access::Load)))
+        {
+            Some(node.clone())
+        } else {
+            None
+        };
+        let Some(expression) = expression else { return inner };
+        let owner = context.reference_owner;
+        // `expression` is the node itself but at a call, whose function child these tests skip.
+        let local_value = is_identifier
+            && found.is_some_and(|((scope, _), binding)| {
+                (scope != 0 || binding.deferred || binding.outer)
+                    && !matches!(binding.site.form, Form::Definition)
+                    && !(binding.site.form == Form::Parameter
+                        && parameter_owner(binding, &expression).is_some_and(|start| {
+                            owner.is_some_and(|owner| self.defs[owner as usize].start != start)
+                        }))
+            });
+        let builtin_value = is_identifier && walk.builtins.declares(name.as_deref().unwrap_or_default());
+        let unqualified = (expression.kind() == "identifier" && !local_value && !builtin_value)
+            .then(|| {
+                let short = identifier(&expression);
+                let bare =
+                    self.module.as_ref().map(|module| format!("{module}.<bare>.{short}=>")).unwrap_or_default();
+                context
+                    .reference_class
+                    .as_ref()
+                    .map(|class| format!("{class}.<unqualified>.{short}=>{bare}"))
+                    .unwrap_or(bare)
+            })
+            .filter(|prefix| !prefix.is_empty());
+        if !local_value && !builtin_value {
+            match follow_reference(
+                table,
+                self.path,
+                &expression,
+                context.reference_receiver.as_ref(),
+                context.reference_class.as_deref(),
+                owner.map(|owner| self.defs[owner as usize].start),
+            ) {
+                Some(Found::Name(name)) => {
+                    let name = unqualified.as_ref().map_or_else(|| name.clone(), |prefix| format!("{prefix}{name}"));
+                    self.reference_named(owner, &name);
+                }
+                Some(Found::Local(site, tail)) => walk.local_references.push((owner, site, tail, unqualified)),
+                _ => {
+                    if let Some(name) = unqualified {
+                        self.reference_named(owner, &name);
+                    }
+                }
+            }
+        }
+        inner
+    }
+
+    /// Calls and references of the file's own definitions, named once every definition is.
+    fn locals(&mut self, walk: Walk) {
+        for (owner, site, tail) in walk.local {
             let Some(def) = self.def_index(site) else {
                 // The binding's site is no definition this walk made: no callee is known.
                 self.open(owner);
@@ -453,12 +591,10 @@ impl<'t> Extractor<'t> {
             let name = self.intern(&name);
             self.call(owner, name);
         }
-        for (owner, site, tail, unqualified) in local_references {
+        for (owner, site, tail, unqualified) in walk.local_references {
             if let Some(def) = self.def_index(site) {
                 let name = self.def_name(def, &tail);
-                let name = unqualified
-                    .as_ref()
-                    .map_or_else(|| name.clone(), |prefix| format!("{prefix}{name}"));
+                let name = unqualified.as_ref().map_or_else(|| name.clone(), |prefix| format!("{prefix}{name}"));
                 self.reference_named(owner, &name);
             }
         }

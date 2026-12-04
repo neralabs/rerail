@@ -31,6 +31,23 @@ impl CallRules for Python {
         crate::code_rule_dsl::calls::summary::python::extract(root, table, module, has_errors)
     }
 
+    /// A tape's table and summary from one sweep (`scope::python::visit_with`, the summary's `Recorder` beside the
+    /// table's handlers).
+    fn summarize<D: Doc>(
+        root: &Node<'_, D>,
+        language: GrammarDialect,
+        _: &str,
+        module: Option<&ModulePath>,
+        has_errors: bool,
+        cap: usize,
+        deadline: &dyn Fn() -> bool,
+        reading: crate::code_rule_dsl::scope::Reading,
+    ) -> Option<(Summary, Option<ScopeTable>)> {
+        let doc: &dyn std::any::Any = root.get_doc();
+        let tape = doc.downcast_ref::<crate::code_rule_dsl::tape::TapeDoc>()?;
+        Some(tape.direct(DirectBoth { root, language, module, has_errors, cap, deadline, reading }))
+    }
+
     /// Python names the module, whose members may hide in it.
     fn unread(module: Option<&ModulePath>) -> Summary {
         crate::code_rule_dsl::calls::summary::python::extract(
@@ -82,6 +99,57 @@ impl CallRules for Python {
 
     fn link(graph: &Graph, name: LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
         graph.link_python(&name, hops, followed)
+    }
+}
+
+/// Python's scope table and summary of the subtree at `root`, over its tape read directly, by one sweep.
+struct DirectBoth<'a, 'n, D: Doc> {
+    root: &'a Node<'n, D>,
+    language: GrammarDialect,
+    module: Option<&'a ModulePath>,
+    has_errors: bool,
+    cap: usize,
+    deadline: &'a dyn Fn() -> bool,
+    reading: crate::code_rule_dsl::scope::Reading,
+}
+
+impl<D: Doc> rerail_lang::code_rule_dsl::tape::direct::OnDirect for DirectBoth<'_, '_, D> {
+    type Out = (Summary, Option<ScopeTable>);
+    fn on<T: rerail_lang::code_rule_dsl::tape::direct::Tape>(
+        self,
+        tape: rerail_lang::code_rule_dsl::tape::direct::TNode<'_, T>,
+    ) -> Self::Out {
+        use crate::code_rule_dsl::calls::summary::python::{Recorder, extract, extract_recorded};
+        use crate::code_rule_dsl::scope::python::{check, visit_with};
+        let root = tape.node(self.root.node_id() as u32);
+        let mut recorder = Recorder::default();
+        let mut swept = false;
+        let table = ScopeTable::build_by(
+            self.root.clone(),
+            self.language,
+            self.cap,
+            self.deadline,
+            self.reading,
+            self.module,
+            &mut |builder| {
+                swept = true;
+                visit_with(builder, &root, self.reading, &mut recorder)
+            },
+        )
+        .ok();
+        // A table not built (or a program's, read as its embedder says): the summary's handler swept alone.
+        if table.is_none() || !swept {
+            recorder = Recorder::default();
+            let _ = crate::code_rule_dsl::scope::sweep::sweep(&root, &mut recorder);
+        }
+        let summary = extract_recorded(&root, recorder, table.as_ref(), self.module, self.has_errors);
+        // The check (`RERAIL_SWEEP_CHECK`): the summary also by the walk.
+        if let Some(mode) = check::mode()
+            && extract(&root, table.as_ref(), self.module, self.has_errors) != summary
+        {
+            check::report(mode, &self.root.text(), "summary differs");
+        }
+        (summary, table)
     }
 }
 

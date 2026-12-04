@@ -7,7 +7,7 @@ use crate::code_rule_dsl::calls::link_names::{LinkId, LinkNames};
 use crate::code_rule_dsl::calls::summary::{Callee, SHADOWED, Summary};
 use crate::code_rule_dsl::language::{Family, GrammarDialect};
 use crate::code_rule_dsl::module_path::ModulePath;
-use crate::code_rule_dsl::scope::ScopeTable;
+use crate::code_rule_dsl::scope::{Reading, ScopeTable};
 use ast_grep_core::{Doc, Node};
 use ast_grep_language::LanguageExt;
 use std::borrow::Cow;
@@ -53,6 +53,23 @@ pub trait CallRules {
         table: Option<&ScopeTable>,
         has_errors: bool,
     ) -> Summary;
+
+    /// A file's summary and its scope table from one read of it (`calls::summarize`), the table built within `cap`
+    /// nodes and `deadline` as `ScopeTable::build_in` builds it (`None` where it could not be); `None` where the
+    /// language reads them apart (`ScopeTable::build_in`, then `summary`).
+    #[allow(clippy::too_many_arguments)]
+    fn summarize<D: Doc>(
+        _root: &Node<'_, D>,
+        _language: GrammarDialect,
+        _path: &str,
+        _module: Option<&ModulePath>,
+        _has_errors: bool,
+        _cap: usize,
+        _deadline: &dyn Fn() -> bool,
+        _reading: Reading,
+    ) -> Option<(Summary, Option<ScopeTable>)> {
+        None
+    }
 
     /// The open summary of a file that could not be read: what it names regardless.
     fn unread(module: Option<&ModulePath>) -> Summary;

@@ -98,6 +98,7 @@ CallRules	SEED_LANGUAGE	const	calls_seed_language
 CallRules	SUBCLASSES	const	calls_subclasses
 CallRules	feature	fn	calls_feature
 CallRules	summary	free	calls_summary
+CallRules	summarize	free	calls_summarize
 CallRules	unread	fn	calls_unread
 CallRules	tables	free	calls_tables
 CallRules	callee_at	free	calls_callee_at

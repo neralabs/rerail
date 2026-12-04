@@ -679,6 +679,34 @@ impl ScopeTable {
         module: Option<&ModulePath>,
         php_names: Option<NameTable>,
     ) -> Result<Self, BuildError> {
+        Self::build_from(root, language, cap, deadline, reading, module, php_names, None)
+    }
+
+    /// `build_in`, the language's visit `visit` (a pack's that runs other handlers on its sweep: Python's summary,
+    /// `CallRules::summarize`). A program a file embeds is still read as its embedder says, `visit` not run.
+    pub fn build_by<D: Doc>(
+        root: Node<'_, D>,
+        language: GrammarDialect,
+        cap: usize,
+        deadline: &dyn Fn() -> bool,
+        reading: Reading,
+        module: Option<&ModulePath>,
+        visit: &mut dyn FnMut(&mut Builder<'_>) -> Result<(), BuildError>,
+    ) -> Result<Self, BuildError> {
+        Self::build_from(root, language, cap, deadline, reading, module, None, Some(visit))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_from<D: Doc>(
+        root: Node<'_, D>,
+        language: GrammarDialect,
+        cap: usize,
+        deadline: &dyn Fn() -> bool,
+        reading: Reading,
+        module: Option<&ModulePath>,
+        php_names: Option<NameTable>,
+        visit: Option<&mut dyn FnMut(&mut Builder<'_>) -> Result<(), BuildError>>,
+    ) -> Result<Self, BuildError> {
         let family = Family::of(language);
         let source_len = root.range().len();
         let mut builder = Builder {
@@ -733,9 +761,12 @@ impl ScopeTable {
                 };
                 scope(&mut builder, root)?
             }
-            None => {
-                let pack = language_pack::pack(family);
-                language_pack::scope_visit(pack, &mut builder, &root, reading)
+            None => match visit {
+                Some(visit) => visit(&mut builder),
+                None => {
+                    let pack = language_pack::pack(family);
+                    language_pack::scope_visit(pack, &mut builder, &root, reading)
+                }
             }?,
         }
         let mut table = builder.table;

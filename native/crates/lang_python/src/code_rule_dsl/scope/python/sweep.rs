@@ -19,7 +19,7 @@
 //! type-parameter scope, open before the scopes of a first iterable's or a default's lambdas.
 
 use super::*;
-use crate::code_rule_dsl::scope::sweep::{Sweep, sweep};
+use crate::code_rule_dsl::scope::sweep::{Pair, Sweep, sweep};
 use std::collections::HashMap;
 
 /// What the visit held while it read a node.
@@ -177,7 +177,12 @@ pub(super) struct Sweeper<'v, 'b, 'd, S> {
 }
 
 /// Builds a module's table by the sweep (`visit_module`'s work).
-pub(super) fn sweep_module<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading: Reading) -> Visit {
+pub(super) fn sweep_module<'r, S: Syntax<'r>, H: Sweep<'r, S, Error = BuildError>>(
+    builder: &mut Builder,
+    root: &S,
+    reading: Reading,
+    extra: &mut H,
+) -> Visit {
     let mut visitor = Visitor::new(builder, reading);
     let mut sweeper = Sweeper {
         v: &mut visitor,
@@ -187,7 +192,7 @@ pub(super) fn sweep_module<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, r
         type_scopes: HashMap::new(),
         _node: std::marker::PhantomData,
     };
-    sweep(root, &mut sweeper)?;
+    sweep(root, &mut Pair(&mut sweeper, extra))?;
     // Declared in function bodies, which Ruff visits after the module (`visit_module`).
     for name in std::mem::take(&mut visitor.deferred_globals) {
         if !visitor.builder.table.bindings.of(0, name.as_str()).is_some_and(|bindings| {

@@ -166,6 +166,9 @@ pub trait LanguagePack: Send + Sync {
     fn calls_summary_tape(&self, root: &ast_grep_core::Node<'_, crate::code_rule_dsl::tape::TapeDoc>, path: &str, module: Option<&crate::code_rule_dsl::module_path::ModulePath>, table: Option<&crate::code_rule_dsl::scope::ScopeTable>, has_errors: bool) -> crate::code_rule_dsl::calls::summary::Summary;
     fn calls_summary_sub(&self, root: &ast_grep_core::Node<'_, crate::code_rule_dsl::literal::SubDoc>, path: &str, module: Option<&crate::code_rule_dsl::module_path::ModulePath>, table: Option<&crate::code_rule_dsl::scope::ScopeTable>, has_errors: bool) -> crate::code_rule_dsl::calls::summary::Summary;
     fn calls_summary_str(&self, root: &ast_grep_core::Node<'_, ast_grep_core::tree_sitter::StrDoc<crate::code_rule_dsl::language::GrammarDialect>>, path: &str, module: Option<&crate::code_rule_dsl::module_path::ModulePath>, table: Option<&crate::code_rule_dsl::scope::ScopeTable>, has_errors: bool) -> crate::code_rule_dsl::calls::summary::Summary;
+    fn calls_summarize_tape(&self, _root: &ast_grep_core::Node<'_, crate::code_rule_dsl::tape::TapeDoc>, _language: crate::code_rule_dsl::language::GrammarDialect, _path: &str, _module: Option<&crate::code_rule_dsl::module_path::ModulePath>, _has_errors: bool, _cap: usize, _deadline: &dyn Fn () -> bool, _reading: crate::code_rule_dsl::scope::Reading) -> Option<(crate::code_rule_dsl::calls::summary::Summary, Option<crate::code_rule_dsl::scope::ScopeTable>)>;
+    fn calls_summarize_sub(&self, _root: &ast_grep_core::Node<'_, crate::code_rule_dsl::literal::SubDoc>, _language: crate::code_rule_dsl::language::GrammarDialect, _path: &str, _module: Option<&crate::code_rule_dsl::module_path::ModulePath>, _has_errors: bool, _cap: usize, _deadline: &dyn Fn () -> bool, _reading: crate::code_rule_dsl::scope::Reading) -> Option<(crate::code_rule_dsl::calls::summary::Summary, Option<crate::code_rule_dsl::scope::ScopeTable>)>;
+    fn calls_summarize_str(&self, _root: &ast_grep_core::Node<'_, ast_grep_core::tree_sitter::StrDoc<crate::code_rule_dsl::language::GrammarDialect>>, _language: crate::code_rule_dsl::language::GrammarDialect, _path: &str, _module: Option<&crate::code_rule_dsl::module_path::ModulePath>, _has_errors: bool, _cap: usize, _deadline: &dyn Fn () -> bool, _reading: crate::code_rule_dsl::scope::Reading) -> Option<(crate::code_rule_dsl::calls::summary::Summary, Option<crate::code_rule_dsl::scope::ScopeTable>)>;
     fn calls_unread(&self, module: Option<&crate::code_rule_dsl::module_path::ModulePath>) -> crate::code_rule_dsl::calls::summary::Summary;
     fn calls_tables(&self, table: Box<dyn FnOnce () -> Option<std::sync::Arc<crate::code_rule_dsl::scope::ScopeTable>> + '_>, module: Box<dyn FnOnce () -> Option<std::sync::Arc<crate::code_rule_dsl::module_path::ModulePath>> + '_>, names: Box<dyn FnOnce () -> Option<crate::code_rule_dsl::scope::NameTable> + '_>) -> Option<crate::code_rule_dsl::calls::FileTables>;
     fn calls_callee_at_tape<'t>(&self, node: &ast_grep_core::Node<'t, crate::code_rule_dsl::tape::TapeDoc>, summary: &crate::code_rule_dsl::calls::summary::Summary, tables: Box<dyn FnOnce () -> Option<crate::code_rule_dsl::calls::FileTables> + '_>) -> Option<Option<crate::code_rule_dsl::calls::summary::Callee>>;
@@ -609,6 +612,15 @@ impl<A: Adapter + SyntaxRules> LanguagePack for Pack<A> {
     fn calls_summary_str(&self, root: &ast_grep_core::Node<'_, ast_grep_core::tree_sitter::StrDoc<crate::code_rule_dsl::language::GrammarDialect>>, path: &str, module: Option<&crate::code_rule_dsl::module_path::ModulePath>, table: Option<&crate::code_rule_dsl::scope::ScopeTable>, has_errors: bool) -> crate::code_rule_dsl::calls::summary::Summary {
         <<A as Adapter>::Calls as CallRules>::summary::<ast_grep_core::tree_sitter::StrDoc<crate::code_rule_dsl::language::GrammarDialect>>(root, path, module, table, has_errors)
     }
+    fn calls_summarize_tape(&self, _root: &ast_grep_core::Node<'_, crate::code_rule_dsl::tape::TapeDoc>, _language: crate::code_rule_dsl::language::GrammarDialect, _path: &str, _module: Option<&crate::code_rule_dsl::module_path::ModulePath>, _has_errors: bool, _cap: usize, _deadline: &dyn Fn () -> bool, _reading: crate::code_rule_dsl::scope::Reading) -> Option<(crate::code_rule_dsl::calls::summary::Summary, Option<crate::code_rule_dsl::scope::ScopeTable>)> {
+        <<A as Adapter>::Calls as CallRules>::summarize::<crate::code_rule_dsl::tape::TapeDoc>(_root, _language, _path, _module, _has_errors, _cap, _deadline, _reading)
+    }
+    fn calls_summarize_sub(&self, _root: &ast_grep_core::Node<'_, crate::code_rule_dsl::literal::SubDoc>, _language: crate::code_rule_dsl::language::GrammarDialect, _path: &str, _module: Option<&crate::code_rule_dsl::module_path::ModulePath>, _has_errors: bool, _cap: usize, _deadline: &dyn Fn () -> bool, _reading: crate::code_rule_dsl::scope::Reading) -> Option<(crate::code_rule_dsl::calls::summary::Summary, Option<crate::code_rule_dsl::scope::ScopeTable>)> {
+        <<A as Adapter>::Calls as CallRules>::summarize::<crate::code_rule_dsl::literal::SubDoc>(_root, _language, _path, _module, _has_errors, _cap, _deadline, _reading)
+    }
+    fn calls_summarize_str(&self, _root: &ast_grep_core::Node<'_, ast_grep_core::tree_sitter::StrDoc<crate::code_rule_dsl::language::GrammarDialect>>, _language: crate::code_rule_dsl::language::GrammarDialect, _path: &str, _module: Option<&crate::code_rule_dsl::module_path::ModulePath>, _has_errors: bool, _cap: usize, _deadline: &dyn Fn () -> bool, _reading: crate::code_rule_dsl::scope::Reading) -> Option<(crate::code_rule_dsl::calls::summary::Summary, Option<crate::code_rule_dsl::scope::ScopeTable>)> {
+        <<A as Adapter>::Calls as CallRules>::summarize::<ast_grep_core::tree_sitter::StrDoc<crate::code_rule_dsl::language::GrammarDialect>>(_root, _language, _path, _module, _has_errors, _cap, _deadline, _reading)
+    }
     fn calls_unread(&self, module: Option<&crate::code_rule_dsl::module_path::ModulePath>) -> crate::code_rule_dsl::calls::summary::Summary {
         <<A as Adapter>::Calls as CallRules>::unread(module)
     }
@@ -918,6 +930,20 @@ pub(crate) fn calls_summary<D: Doc>(pack: &dyn LanguagePack, root: &ast_grep_cor
         return unsafe { pack.calls_summary_str(same(root), path, module, table, has_errors) };
     }
     unreachable!("calls_summary: a document type no language pack takes: {}", std::any::type_name::<D>())
+}
+
+/// `CallRules::summarize` of `pack`, for `D`.
+pub(crate) fn calls_summarize<D: Doc>(pack: &dyn LanguagePack, _root: &ast_grep_core::Node<'_, D>, _language: crate::code_rule_dsl::language::GrammarDialect, _path: &str, _module: Option<&crate::code_rule_dsl::module_path::ModulePath>, _has_errors: bool, _cap: usize, _deadline: &dyn Fn () -> bool, _reading: crate::code_rule_dsl::scope::Reading) -> Option<(crate::code_rule_dsl::calls::summary::Summary, Option<crate::code_rule_dsl::scope::ScopeTable>)> {
+    if TypeId::of::<D>() == TypeId::of::<crate::code_rule_dsl::tape::TapeDoc>() {
+        return unsafe { pack.calls_summarize_tape(same(_root), _language, _path, _module, _has_errors, _cap, _deadline, _reading) };
+    }
+    if TypeId::of::<D>() == TypeId::of::<crate::code_rule_dsl::literal::SubDoc>() {
+        return unsafe { pack.calls_summarize_sub(same(_root), _language, _path, _module, _has_errors, _cap, _deadline, _reading) };
+    }
+    if TypeId::of::<D>() == TypeId::of::<ast_grep_core::tree_sitter::StrDoc<crate::code_rule_dsl::language::GrammarDialect>>() {
+        return unsafe { pack.calls_summarize_str(same(_root), _language, _path, _module, _has_errors, _cap, _deadline, _reading) };
+    }
+    unreachable!("calls_summarize: a document type no language pack takes: {}", std::any::type_name::<D>())
 }
 
 /// `CallRules::tables` of `pack`.

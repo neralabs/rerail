@@ -41,3 +41,52 @@ fn close_top<'r, S: Syntax<'r>, W: Sweep<'r, S>>(open: &mut Vec<(S, u32, W::Fram
     let (node, _, frame) = open.pop().expect("an open node");
     handlers.close(&node, frame, open.last_mut().map(|(_, _, frame)| frame))
 }
+
+/// Two jobs' handlers on one sweep (Python's scope table and its summary): each node opened by `A` then `B`, closed
+/// by `B` then `A`.
+pub struct Pair<'h, A, B>(pub &'h mut A, pub &'h mut B);
+
+impl<'r, S: Syntax<'r>, A: Sweep<'r, S>, B: Sweep<'r, S, Error = A::Error>> Sweep<'r, S> for Pair<'_, A, B> {
+    type Frame = (A::Frame, B::Frame);
+    type Error = A::Error;
+
+    fn open(&mut self, node: &S, parent: Option<&mut Self::Frame>) -> Result<Self::Frame, A::Error> {
+        let (a, b) = match parent {
+            Some((a, b)) => (Some(a), Some(b)),
+            None => (None, None),
+        };
+        let a = self.0.open(node, a)?;
+        Ok((a, self.1.open(node, b)?))
+    }
+
+    fn close(&mut self, node: &S, (a, b): Self::Frame, parent: Option<&mut Self::Frame>) -> Result<(), A::Error> {
+        let (pa, pb) = match parent {
+            Some((pa, pb)) => (Some(pa), Some(pb)),
+            None => (None, None),
+        };
+        self.1.close(node, b, pb)?;
+        self.0.close(node, a, pa)
+    }
+}
+
+/// No handler: a job swept alone.
+pub struct Nothing<E>(std::marker::PhantomData<E>);
+
+impl<E> Default for Nothing<E> {
+    fn default() -> Self {
+        Nothing(std::marker::PhantomData)
+    }
+}
+
+impl<'r, S: Syntax<'r>, E> Sweep<'r, S> for Nothing<E> {
+    type Frame = ();
+    type Error = E;
+
+    fn open(&mut self, _: &S, _: Option<&mut ()>) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn close(&mut self, _: &S, _: (), _: Option<&mut ()>) -> Result<(), E> {
+        Ok(())
+    }
+}
