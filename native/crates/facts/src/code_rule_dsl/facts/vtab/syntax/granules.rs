@@ -194,6 +194,56 @@ pub const NAME: u8 = 64;
 pub const VARIABLE: u8 = 128;
 const _: () = assert!(NAME == rerail_clif::view_reads::KIND_NAME && VARIABLE == rerail_clif::view_reads::KIND_VARIABLE);
 
+/// What a granule's name reads of a kind (`name`, `bound`), by kind code once per grammar (`Dialect::name_kind`):
+/// naming a granule compares no kind's name.
+pub fn name_flags(kind: &str) -> u32 {
+    let flags = [
+        (is_def(kind), N_DEF),
+        (is_wrapper(kind), N_WRAPPER),
+        (binds(kind), N_BINDS),
+        (is_import(kind), N_IMPORT),
+        (kind == "impl_item", N_IMPL),
+        (kind.starts_with("create_"), N_CREATE),
+        (kind == "object_reference", N_OBJECT_REF),
+        (kind.ends_with("_element"), N_ELEMENT),
+        (matches!(kind, "variable_declarator" | "const_element" | "property_element"), N_DECLARATOR),
+        (matches!(kind, "assignment" | "augmented_assignment"), N_ASSIGNMENT),
+        (kind.contains("field"), N_FIELDISH),
+        (matches!(kind, "property_identifier" | "private_property_identifier" | "identifier"), N_FIELD_NAME),
+        (kind == "variable_name", N_VARIABLE_NAME),
+        (kind == "property_declaration", N_PROPERTY_DECLARATION),
+        (matches!(kind, "pattern" | "identifier"), N_LET_NAME),
+        (kind == "let_declaration", N_LET),
+    ];
+    flags.iter().filter(|(on, _)| *on).fold(0, |a, (_, f)| a | f)
+}
+const N_DEF: u32 = 1;
+const N_WRAPPER: u32 = 1 << 1;
+const N_BINDS: u32 = 1 << 2;
+const N_IMPORT: u32 = 1 << 3;
+const N_IMPL: u32 = 1 << 4;
+const N_CREATE: u32 = 1 << 5;
+const N_OBJECT_REF: u32 = 1 << 6;
+const N_ELEMENT: u32 = 1 << 7;
+const N_DECLARATOR: u32 = 1 << 8;
+const N_ASSIGNMENT: u32 = 1 << 9;
+const N_FIELDISH: u32 = 1 << 10;
+const N_FIELD_NAME: u32 = 1 << 11;
+const N_VARIABLE_NAME: u32 = 1 << 12;
+const N_PROPERTY_DECLARATION: u32 = 1 << 13;
+const N_LET_NAME: u32 = 1 << 14;
+const N_LET: u32 = 1 << 15;
+
+/// The fields a granule's name reads, their ids found once a grammar (`Dialect::name_field_child`).
+#[derive(Clone, Copy)]
+pub enum NameField {
+    Name,
+    Trait,
+    Type,
+    Left,
+}
+pub const NAME_FIELDS: [&str; 4] = ["name", "trait", "type", "left"];
+
 /// Declarations named by what they bind.
 fn binds(kind: &str) -> bool {
     matches!(kind, "lexical_declaration" | "variable_declaration" | "expression_statement" | "const_declaration" | "property_declaration" | "field_definition" | "public_field_definition" | "let_declaration")
@@ -317,6 +367,12 @@ fn put_dec(out: &mut FrameVec<'_, u8>, n: u32) {
 /// `out[from..]` (UTF-8) with its whitespace runs made one space and none at either end, as
 /// `split_whitespace().join(" ")`; kept when that is 1 to 160 bytes, else removed. Whether it was kept.
 fn short_from(out: &mut FrameVec<'_, u8>, from: usize) -> bool {
+    // Nearly every name: no whitespace and nothing multibyte, 8 bytes a step (`swar::all_graphic`); kept as it is.
+    if rerail_simd8::swar::all_graphic(&out[from..]) {
+        let keep = (1..=160).contains(&(out.len() - from));
+        out.truncate(if keep { out.len() } else { from });
+        return keep;
+    }
     let s = &mut out[from..];
     let (mut r, mut w, mut space) = (0, 0, false);
     while r < s.len() {
@@ -706,41 +762,42 @@ fn cut<'f>(fr: &'f Frame, p: &Projected, dialect: &Dialect, fold: Fold) -> Cut<'
 /// or its own text's digest (`nested` gives each nested granule's start, in order, to cut out).
 fn name(p: &Projected, dialect: &Dialect, id: u32, nested: &mut dyn FnMut(&mut dyn FnMut(u32)), out: &mut FrameVec<'_, u8>) {
     let f = p.f();
-    let kind = dialect.name(f, id);
     // A wrapper is named by its definition, or by the declaration it exports.
-    let inner = |want: fn(&str) -> bool| f.children(id).iter().copied().find(|&c| f.named(c) && want(dialect.name(f, c)));
-    let def = if is_wrapper(kind) { inner(is_def).or_else(|| inner(binds)).unwrap_or(id) } else { id };
-    let text_of = |field: &str| dialect.field_child(f, def, field).map(|c| f.text(c));
+    let inner = |want: u32| f.children(id).iter().copied().find(|&c| f.named(c) && dialect.name_kind(f, c) & want != 0);
+    let def = if dialect.name_kind(f, id) & N_WRAPPER != 0 { inner(N_DEF).or_else(|| inner(N_BINDS)).unwrap_or(id) } else { id };
+    let text_of = |field: NameField| dialect.name_field_child(f, def, field).map(|c| f.text(c));
     let from = out.len();
-    let named = match dialect.name(f, def) {
-        "impl_item" => {
-            put(out, text_of("trait").unwrap_or(""));
-            put(out, " for ");
-            put(out, text_of("type").unwrap_or(""));
-            short_from(out, from)
-        }
-        k if k.starts_with("create_") => match f.children(def).iter().copied().find(|&c| dialect.name(f, c) == "object_reference") {
+    let k = dialect.name_kind(f, def);
+    let named = if k & N_IMPL != 0 {
+        put(out, text_of(NameField::Trait).unwrap_or(""));
+        put(out, " for ");
+        put(out, text_of(NameField::Type).unwrap_or(""));
+        short_from(out, from)
+    } else if k & N_CREATE != 0 {
+        match f.children(def).iter().copied().find(|&c| dialect.name_kind(f, c) & N_OBJECT_REF != 0) {
             Some(c) => {
                 put(out, f.text(c));
                 short_from(out, from)
             }
             None => false,
-        },
-        k if is_def(k) => match text_of("name") {
+        }
+    } else if k & N_DEF != 0 {
+        match text_of(NameField::Name) {
             Some(t) => {
                 put(out, t);
                 short_from(out, from)
             }
             None => false,
-        },
-        k if is_import(k) => {
-            put(out, f.text(def));
-            short_from(out, from)
         }
-        k if binds(k) => bound(f, dialect, def, out) && short_from(out, from),
-        _ => false,
+    } else if k & N_IMPORT != 0 {
+        put(out, f.text(def));
+        short_from(out, from)
+    } else if k & N_BINDS != 0 {
+        bound(f, dialect, def, out) && short_from(out, from)
+    } else {
+        false
     };
-    if named || dialect.name(f, def).ends_with("_element") {
+    if named || k & N_ELEMENT != 0 {
         // A Vue file's template, script and style: by kind and ordinal (no name).
         return;
     }
@@ -767,29 +824,27 @@ fn bound(f: FactsIn<'_>, dialect: &Dialect, id: u32, out: &mut FrameVec<'_, u8>)
             if !f.named(c) {
                 continue;
             }
-            match dialect.name(f, c) {
-                "variable_declarator" | "const_element" | "property_element" => {
-                    if let Some(n) = dialect.field_child(f, c, "name").or_else(|| f.children(c).iter().copied().find(|&k| f.named(k))) {
-                        name(out, f.text(n));
-                    }
+            let (k, up) = (dialect.name_kind(f, c), dialect.name_kind(f, x));
+            if k & N_DECLARATOR != 0 {
+                if let Some(n) = dialect.name_field_child(f, c, NameField::Name).or_else(|| f.children(c).iter().copied().find(|&k| f.named(k))) {
+                    name(out, f.text(n));
                 }
-                "assignment" | "augmented_assignment" => match dialect.field_child(f, c, "left") {
+            } else if k & N_ASSIGNMENT != 0 {
+                match dialect.name_field_child(f, c, NameField::Left) {
                     Some(left) => name(out, f.text(left)),
                     None => {
                         out.truncate(from);
                         return false;
                     }
-                },
-                "property_identifier" | "private_property_identifier" | "identifier" if dialect.name(f, x).contains("field") => {
-                    name(out, f.text(c));
-                    break;
                 }
-                "variable_name" if dialect.name(f, x) == "property_declaration" => name(out, f.text(c)),
-                "pattern" | "identifier" if dialect.name(f, x) == "let_declaration" => {
-                    name(out, f.text(c));
-                    break;
-                }
-                _ => {}
+            } else if k & N_FIELD_NAME != 0 && up & N_FIELDISH != 0 {
+                name(out, f.text(c));
+                break;
+            } else if k & N_VARIABLE_NAME != 0 && up & N_PROPERTY_DECLARATION != 0 {
+                name(out, f.text(c));
+            } else if k & N_LET_NAME != 0 && up & N_LET != 0 {
+                name(out, f.text(c));
+                break;
             }
         }
     }

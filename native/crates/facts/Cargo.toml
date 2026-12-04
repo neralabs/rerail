@@ -49,6 +49,8 @@ arc-swap = "=1.9.5"
 # block `Vector`s every platform holds rows in.
 rerail-blocks = { path = "../blocks" }
 rerail-section = { path = "../section" }
+# simdjson's byte tricks: a granule's name tested 8 bytes a step for whitespace to collapse (`swar::all_graphic`).
+rerail-simd8 = { path = "../simd8" }
 # `\\?\` free canonical paths on Windows (std's are verbatim, which `/`-joined text and text comparisons break).
 dunce = "=1.0.5"
 base64 = "=0.22.1"
