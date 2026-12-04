@@ -97,7 +97,54 @@ impl Arrives {
 /// `None`: the head's rows carry no order (no head, or none of its columns in the order's lead).
 pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
                regroup: &mut dyn FnMut(usize) -> Option<usize>) -> Option<Arrives> {
-    of_join_in(spec, pre, skip, input, regroup, false)
+    of_join_in(spec, pre, skip, input, regroup, false, None).head()
+}
+
+/// Whether the keyed read at item `item`, of an order whose key columns are `key` in turn (its planned order's), reads
+/// its keys in that order as its bindings arrive (`of_join`'s walk, stopped before the item): in one run (a run a wave:
+/// a class run reads one wave's), led by the slots the key's columns hold, in turn, a constant's column or a fixed
+/// slot's passed over (one value), one slot at least. A read so is `Merge<KeyLed>`: its order walked forward once,
+/// not searched a key at a time (the Class Executor plan, S4c-r2).
+pub fn merges(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
+              regroup: &mut dyn FnMut(usize) -> Option<usize>, item: usize, key: &[usize]) -> bool {
+    let Walked::Before { order, runs, fixed, same } = of_join_in(spec, pre, skip, input, regroup, false, Some(item)) else { return false };
+    if !matches!(runs, Some(Runs::One | Runs::PerWave)) {
+        return false;
+    }
+    let Some(JoinItem::Atom { args, .. }) = spec.items.get(item) else { return false };
+    let root = |mut s: usize| {
+        while let Some(&t) = same.get(&s) {
+            s = t;
+        }
+        s
+    };
+    let order: Vec<usize> = order.into_iter().filter(|s| !fixed.contains(s)).collect();
+    let mut at = 0;
+    for &c in key {
+        match args.get(c) {
+            Some(Arg::Tok(Tok::Int(_) | Tok::Sym(_))) => {}
+            Some(Arg::Tok(Tok::Slot(s))) if fixed.contains(&root(*s)) => {}
+            Some(Arg::Tok(Tok::Slot(s))) if order.get(at) == Some(&root(*s)) => at += 1,
+            _ => return false,
+        }
+    }
+    at > 0
+}
+
+/// Where a join's walk ended (`of_join_in`): its head's order, or, stopped before an item, the bindings' order then
+/// (slots, each a root of its copies `same`), their runs (`None`: no atom read yet) and the slots fixed.
+enum Walked {
+    Head(Option<Arrives>),
+    Before { order: Vec<usize>, runs: Option<Runs>, fixed: std::collections::HashSet<usize>, same: std::collections::HashMap<usize, usize> },
+}
+
+impl Walked {
+    fn head(self) -> Option<Arrives> {
+        match self {
+            Walked::Head(a) => a,
+            Walked::Before { .. } => unreachable!("a walk stopped before no item"),
+        }
+    }
 }
 
 /// `of_join` where each run of the first atom's rows is cut where the node its leading column holds passes to a document
@@ -119,11 +166,12 @@ pub fn of_join_documents(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, in
     if !spec.items.iter().any(docof) {
         return None;
     }
-    of_join_in(spec, pre, skip, input, regroup, true)
+    of_join_in(spec, pre, skip, input, regroup, true, None).head()
 }
 
+/// The walk of `of_join` (`documents`: `of_join_documents`'), stopped before item `stop` where one is given.
 fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
-              regroup: &mut dyn FnMut(usize) -> Option<usize>, documents: bool) -> Option<Arrives> {
+              regroup: &mut dyn FnMut(usize) -> Option<usize>, documents: bool, stop: Option<usize>) -> Walked {
     use std::collections::{HashMap, HashSet};
     let mut bound: HashSet<usize> = pre.iter().copied().collect();
     let fixed_slots: HashSet<usize> = pre.iter().copied().collect();
@@ -160,12 +208,15 @@ fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut d
         };
         if let Some(s) = regroup(at) {
             if documents {
-                return None;
+                return Walked::Head(None);
             }
             let s = root(&same, s);
             let kept = if runs.is_none_or(|r| r == Runs::One) { std::mem::take(&mut order) } else { Vec::new() };
             order = std::iter::once(s).chain(kept.into_iter().filter(|&x| x != s)).collect();
             runs = Some(Runs::Many);
+        }
+        if Some(at) == stop {
+            return Walked::Before { order, runs, fixed: fixed_slots, same };
         }
         let open = !closed && free.iter().all(|s| order.contains(s));
         // The document of the node the first atom's runs are cut by: one value in a run, bound so or tested equal to it.
@@ -272,7 +323,7 @@ fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut d
             _ => {}
         }
     }
-    let head = head?;
+    let Some(head) = head else { return Walked::Head(None) };
     let at_head = |s: usize| head.iter().position(|t| matches!(t, HeadTok::Tok(Tok::Slot(x)) if root(&same, *x) == s));
     let fixed: Vec<usize> = head.iter().enumerate().filter(|(_, t)| match t {
         HeadTok::Tok(Tok::Int(_) | Tok::Sym(_)) => true,
@@ -324,9 +375,9 @@ fn of_join_in(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut d
     let cols = carried(&order, at_head);
     if documents {
         let by_lead = head.iter().any(|t| matches!(t, HeadTok::Tok(Tok::Slot(s)) if of_lead.contains(&root(&same, *s))));
-        return (by_lead && !cols.is_empty()).then(|| Arrives { cols, runs: Runs::Documents, fixed, deps });
+        return Walked::Head((by_lead && !cols.is_empty()).then(|| Arrives { cols, runs: Runs::Documents, fixed, deps }));
     }
-    (!cols.is_empty()).then(|| Arrives { cols, runs: runs.unwrap_or(Runs::One), fixed, deps })
+    Walked::Head((!cols.is_empty()).then(|| Arrives { cols, runs: runs.unwrap_or(Runs::One), fixed, deps }))
 }
 
 /// The order a relation's rows arrive in from all its writers (its rules, a recursion's seed and its waves): each
@@ -404,6 +455,35 @@ mod tests {
     /// `derived_or`, where the head's rows carry an order.
     fn derived(text: &str, orders: &[Option<&[usize]>]) -> Arrives {
         derived_or(text, orders).expect("an order of the head's rows")
+    }
+
+    /// Whether a probe's keys come as its bindings arrive (`merges`), each atom's rows in the order `orders` gives:
+    /// led by its key's slots in its order's column order, one run.
+    fn merged(text: &str, orders: &[Option<&[usize]>], runs: Runs, item: usize, key: &[usize]) -> bool {
+        let spec = JoinSpec::parse(text).expect("a join's text");
+        merges(&spec, &[], None, &mut |at, _, _| orders.get(at).copied().flatten().and_then(Arrives::on).map(|a| Arrives { runs, ..a }), &mut |_| None, item, key)
+    }
+
+    /// A probe whose bindings arrive led by its key's slots, in its order's column order, one run (or a wave's), merges;
+    /// another order, several runs, a key slot not leading, or no order, does not. Constants and fixed slots pass.
+    #[test]
+    fn a_probe_merges_where_its_bindings_arrive_led_by_its_key() {
+        let probe = "pos d0 v0 v1\npos c1 v0 v2\nhead v0 v1 v2";
+        assert!(merged(probe, &[Some(&[0, 1])], Runs::One, 1, &[0]));
+        assert!(merged(probe, &[Some(&[0, 1])], Runs::PerWave, 1, &[0]));
+        assert!(!merged(probe, &[Some(&[0, 1])], Runs::Many, 1, &[0]));
+        assert!(!merged(probe, &[Some(&[1, 0])], Runs::One, 1, &[0]));
+        assert!(!merged(probe, &[None], Runs::One, 1, &[0]));
+        // A key of two slots: in the order's column order only.
+        let two = "pos d0 v0 v1\npos c1 v0 v1 v2\nhead v0 v1 v2";
+        assert!(merged(two, &[Some(&[0, 1])], Runs::One, 1, &[0, 1]));
+        assert!(!merged(two, &[Some(&[0, 1])], Runs::One, 1, &[1, 0]));
+        // A constant in the key passes.
+        let constant = "pos d0 v0 v1\npos c1 i:3 v0 v2\nhead v0 v1 v2";
+        assert!(merged(constant, &[Some(&[0, 1])], Runs::One, 1, &[0, 1]));
+        // A copy's slot is its source's.
+        let copy = "pos d0 v0 v1\neq v3 v0\npos c1 v3 v2\nhead v0 v1 v2";
+        assert!(merged(copy, &[Some(&[0, 1])], Runs::One, 2, &[0]));
     }
 
     /// A scan alone: its order through the head's columns, up to the first the head drops.

@@ -92,13 +92,15 @@ def main(argv):
             counts["not paired (a stratum named or opened otherwise)"] += len(xs)
             continue
         for (x, vx), (y, vy) in zip(xs, ys):
+            # Asked of the lines as written: a field set aside may hold the cut, and setting it aside, the rest.
+            cut = CUT.search(x) or CUT.search(y)
             for field in aside:
                 x, y = set_aside(x, field), set_aside(y, field)
             counts["paired"] += 1
             if x == y:
                 counts["equal"] += 1
                 continue
-            if CUT.search(x) or CUT.search(y):
+            if cut:
                 counts["a line cut by another process's output"] += 1
                 continue
             lx, ly = laid(x), laid(y)

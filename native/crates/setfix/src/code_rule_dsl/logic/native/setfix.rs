@@ -8438,46 +8438,6 @@ impl Csr {
             None => self.chain.map(|i| of(&rel.chains[i])),
         }
     }
-    /// The order a probe of it walks (`runs`) as the class's probe reads it (`class_site::key_led`), stated without
-    /// making it (`runs_stated`): its key columns, where one run of it holds every row of `rel` and leads with no
-    /// hash; `Err`, why no form reads it.
-    pub(super) fn key_led_stated(&self, rel: &InRel) -> std::result::Result<Vec<usize>, &'static str> {
-        const SEVERAL: &str = "an order of several runs, or hash-led: no Runs or HashLed form";
-        const OTHER_ROWS: &str = "an input's order holding other rows than the input's: no form";
-        let index = match self.ordered {
-            Some(_) => self.order.get(),
-            None => Some(&rel.chains[self.chain.ok_or("an input's probe by no order: no form")?]),
-        };
-        match index {
-            Some(ix) => {
-                let run = ix.key_led_run(None).ok_or(SEVERAL)?;
-                if run.ids.len() != rel.len() {
-                    return Err(OTHER_ROWS);
-                }
-                Ok(ix.key_cols().to_vec())
-            }
-            // Not made yet: as it will be made, on its columns and a range's after them.
-            None => match self.runs_stated(rel) {
-                Some((_, 1, true)) => Ok(self.cols.iter().copied().chain(self.then).collect()),
-                Some((_, 1, false)) => Err(OTHER_ROWS),
-                _ => Err(SEVERAL),
-            },
-        }
-    }
-    /// Whether a ranged scan of it on column `c` reads one run of its order (`class_site::scan_lay`, through `runs`),
-    /// stated without making it: `None` where its order is not on `c` alone after its key (`then`) or it has none.
-    pub(super) fn ranged_run_stated(&self, rel: &InRel, c: usize) -> Option<bool> {
-        if self.then != Some(c) {
-            return None;
-        }
-        match self.ordered {
-            Some(_) => Some(match self.order.get() {
-                Some(ix) => ix.key_led_run(None).is_some(),
-                None => self.runs_stated(rel).is_some_and(|(_, runs, _)| runs == 1),
-            }),
-            None => self.chain.map(|i| rel.chains[i].key_led_run(None).is_some()),
-        }
-    }
     /// Its value-keyed index (`by_value`'s), read in place: a reader of many keys resolves it once.
     pub(super) fn by_value_index<'a>(&'a self, rel: &InRel) -> Option<rerail_blocks::relation::NodeIndex<'a>> {
         if !self.by_value_kind() {
@@ -11376,6 +11336,24 @@ impl InRel {
         }
         let known: u64 = self.sorted.within(head, 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum();
         (known == u64::from(n)).then(|| head.iter().copied().collect())
+    }
+    /// The order its rows lie in that leads with `cols`' columns (`lies_on`), and the column after them where every row
+    /// is recorded to lie in that order too: a plan's order of a read in place, nothing made.
+    pub(super) fn lies_on_then(&self, cols: &[usize]) -> Option<(Vector<usize>, Option<usize>)> {
+        let head = self.lies_on(cols)?;
+        let n = self.n as u32;
+        let next = self.sorted.lying(0, n).and_then(|l| l.get(cols.len()).copied()).filter(|&c| {
+            let on: Vec<usize> = head.iter().copied().chain([c]).collect();
+            self.sorted.within(&on, 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum::<u64>() == u64::from(n)
+        });
+        Some((head, next))
+    }
+    /// The form the order planner plans for its read by `cols` (`planned_form`'s), as a plan states it: nothing counted
+    /// or said (`orders::planned_read`).
+    pub(super) fn planned_read(&self, cols: &[usize]) -> Option<crate::code_rule_dsl::logic::access::Form> {
+        let name = self.name.get()?;
+        let distinct = cols.iter().map(|&c| self.sketches.get(c).map_or(self.len() as f64, |s| s.ndv() as f64)).sum();
+        rerail_exec::orders::planned_read(name, self.k, cols, distinct, self.lies_on(cols).is_some(), !self.base)
     }
     fn index(&self, cols: &[usize]) -> Arc<Csr> {
         let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
@@ -14349,76 +14327,94 @@ pub(super) fn listing_of(j: &JoinRule, store: &Store, class: bool, step: usize) 
     }
 }
 
-/// Step `step`'s read as a join class's part reads it (`StepRead`, the Class Executor plan S4c), stated from the facts
-/// its listing is stated from (`listing_of`), nothing made: as `class_site`'s `rel_rows`, `by_value`, `key_led` and
-/// `scan_lay` find them at a run. `None`: the step reads no rows (an atom's or an aggregate's do).
+/// Step `step`'s read as the plan plans it (`StepRead`, the Class Executor plan S4c-r1, §5.2): the form a join class's
+/// part reads it by, stated from the plan's facts, nothing made and nothing about what is built yet. `None`: the step
+/// reads no rows (an atom's or an aggregate's do).
+/// - a derived input's keyed read: the form the order planner plans for it (`InRel::planned_read`): laid in place, an
+///   order made ahead, or one its producer wrote, led by its columns: `Search<KeyLed>`; its producer's hash-led order:
+///   `Search<HashLed>`; a block hash index: `Group`; value bitmaps, which no part reads, or no record of the read: none;
+/// - a base input's: by value where its open decided it (`Csr::by_value_found`), else an order its rows are recorded
+///   to lie in that leads with its key (`InRel::lies_on_then`): `Search<KeyLed>`; else none;
+/// - a view's: none (no form reads a view until the node forms, S7);
+/// - a component relation's: its planned order leading with the key (its first order, or one its readers asked of
+///   it, `Rel::want`): `Search<KeyLed>`.
+/// A first scan under a range: through the planned order led by its column (a component relation's, or an order its
+/// rows lie in).
 pub(super) fn layout_of(j: &JoinRule, store: &Store, step: usize) -> Option<rerail_exec::StepRead> {
+    use crate::code_rule_dsl::logic::access::Form as Planned;
+    use rerail_join_forms::Form;
+    const VIEW: &str = "a view's rows: no form reads a view until the node forms";
     let (Step::Atom { src, keys, .. } | Step::Scalar { src, keys, .. }) = j.steps.get(step)? else { return None };
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    let rows = match src {
-        Src::In(r, _) if j.bound(r).view.is_some() => Err("a view's rows: no form reads a view yet"),
-        _ => Ok(()),
+    let view = matches!(src, Src::In(r, _) if j.bound(r).view.is_some());
+    let rows = if view { Err(VIEW) } else { Ok(()) };
+    // A key-led order's: its key's columns as it leads with them, and its column after them, where it leads with every
+    // key column.
+    let led = |order: &[usize]| {
+        let lead = order.iter().take_while(|c| kcols.contains(c)).count();
+        if lead == kcols.len() { Ok((Form::SearchKeyLed, order.get(lead).copied(), order[..lead].to_vec())) } else { Err("keys its planned order leads with only some of: no form checks the rest") }
     };
-    // A one-column key read by value: the input's value-keyed index, as its open decided (`Csr::decide_by_value`).
-    let by_value = rows.is_ok() && kcols.len() == 1 && match src {
-        Src::In(r, x) => {
-            let (rel, ix) = j.src_in(r, x);
-            ix.by_value_kind() && ix.cols.first() == kcols.first() && ix.by_value_found(rel)
-        }
-        _ => false,
-    };
-    let key_led = rows.and_then(|()| {
-        if kcols.is_empty() {
-            return Err("a probe of no key: no form reads every row a binding");
-        }
-        let key_cols = match src {
-            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => {
-                let rel = &store.rels[*r];
-                let wave = matches!(src, Src::Delta(_)).then_some(rel.wave);
-                let (ix, _) = best_order(&rel.idx, &kcols).ok_or("a probe by no order: no form")?;
-                if wave.is_none() && rel.indexed < rel.n {
-                    return Err("rows no order holds yet: no Runs form");
-                }
-                ix.key_led_run(wave).ok_or("an order of several runs, or hash-led: no Runs or HashLed form")?;
-                ix.key_cols().to_vec()
-            }
-            Src::In(r, x) => {
-                let (rel, ix) = j.src_in(r, x);
-                ix.key_led_stated(rel)?
-            }
-        };
-        let lead = key_cols.iter().take_while(|c| kcols.contains(c)).count();
-        if lead != kcols.len() {
-            return Err("keys its order leads with only some of: no form checks the rest");
-        }
-        Ok(key_cols.get(lead).copied())
-    });
-    // A first scan under a later comparison's range of its column.
-    let ranged = j.ranges.get(step).copied().flatten().filter(|_| kcols.is_empty()).map(|g| {
-        let c = g.col;
+    let mut sorted = kcols.clone();
+    sorted.sort_unstable();
+    let planned: Result<(Form, Option<usize>, Vec<usize>), &'static str> = if view {
+        Err(VIEW)
+    } else if kcols.is_empty() {
+        Err("a read of no key: no form reads every row a binding")
+    } else {
         match src {
-            Src::Delta(r) | Src::Full(r) => {
-                let rel = &store.rels[*r];
-                let Some(ix) = rel.idx.iter().find(|ix| ix.cols.first() == Some(&c)) else { return Ok(false) };
-                let wave = matches!(src, Src::Delta(_)).then_some(rel.wave);
-                if wave.is_none() && rel.indexed < rel.n {
-                    return Err("a ranged scan's rows no order holds yet: no Runs form");
-                }
-                ix.key_led_run(wave).map(|_| true).ok_or("a ranged scan's order of several runs, or hash-led: no Runs or HashLed form")
-            }
             Src::In(r, x) => {
                 let (rel, ix) = j.src_in(r, x);
-                match ix.ranged_run_stated(rel, c) {
-                    Some(true) => Ok(true),
-                    Some(false) => Err("a ranged scan's order of several runs, or hash-led: no Runs or HashLed form"),
-                    // Its rows laid in the column's order, or every row.
-                    None => Ok(false),
+                if rel.base {
+                    if kcols.len() == 1 && ix.by_value_kind() && ix.cols.first() == kcols.first() && ix.by_value_found(rel) {
+                        Ok((Form::ByValue, None, kcols.clone()))
+                    } else {
+                        match rel.lies_on_then(&kcols) {
+                            Some((head, next)) => led(&head).map(|(f, _, key)| (f, next, key)),
+                            None => Err("a base input's read by no recorded order leading with its key: no form"),
+                        }
+                    }
+                } else {
+                    match rel.planned_read(&kcols) {
+                        Some(Planned::InPlace) => match rel.lies_on_then(&kcols) {
+                            Some((head, next)) => led(&head).map(|(f, _, key)| (f, next, key)),
+                            None => Err("a read planned in place over rows laid in no order leading with its key: no form"),
+                        },
+                        // Made ahead on the key's columns as its index takes them, then a range's (`index_then`).
+                        Some(Planned::Order) => Ok((Form::SearchKeyLed, j.ranges.get(step).copied().flatten().map(|g| g.col).filter(|c| !kcols.contains(c)), ix.cols.iter().copied().collect())),
+                        // Its producer's, on the key's set, its columns ascending (`orders::writes`).
+                        Some(Planned::WaveOrder) => Ok((Form::SearchKeyLed, None, sorted)),
+                        Some(Planned::WaveHashOrder) => Ok((Form::SearchHashLed, None, sorted)),
+                        Some(Planned::Block) => Ok((Form::Group, None, kcols.clone())),
+                        Some(Planned::Bitmaps) => Err("a read planned by value bitmaps, which no part reads: no form"),
+                        None => Err("a read with no planned form (no record of it): no form"),
+                    }
                 }
             }
-            Src::FullMulti(..) => Ok(false),
+            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => match best_order(&store.rels[*r].idx, &kcols) {
+                Some((ix, _)) => led(ix.key_cols()),
+                None => Err("a component relation's read by no planned order: no form"),
+            },
         }
+    };
+    let (form, next, key) = match planned {
+        Ok((f, n, key)) => (Ok(f), n, key),
+        Err(why) => (Err(why), None, Vec::new()),
+    };
+    // A first scan under a later comparison's range of its column.
+    let ranged = kcols.is_empty() && !view && j.ranges.get(step).copied().flatten().is_some_and(|g| match src {
+        Src::Delta(r) | Src::Full(r) => store.rels[*r].idx.iter().any(|ix| ix.cols.first() == Some(&g.col)),
+        Src::In(r, x) => j.src_in(r, x).0.lies_on(&[g.col]).is_some(),
+        Src::FullMulti(..) => false,
     });
-    Some(rerail_exec::StepRead { rows, by_value, key_led, ranged })
+    // Whether it merges is the order planner's (`orders::writer_plan`), from how its bindings arrive.
+    Some(rerail_exec::StepRead { rows, form, next, key, ranged, merge: false })
+}
+
+/// Writer `j` of relation `head`'s reads as the order planner plans them (`WriterPlan::layouts`, whether a key-led
+/// read merges set there), in its relations' first orders as they stand: what the class site's report reads.
+pub(super) fn planned_layouts(j: &JoinRule, store: &Store, head: usize) -> Vec<(usize, rerail_exec::StepRead)> {
+    let heads: Vec<Vec<usize>> = store.rels.iter().map(|r| r.idx[0].cols.to_vec()).collect();
+    rerail_exec::orders::writer_plan(&writer_of(j, store, head), &order_rels(store), &heads).layouts
 }
 
 /// The order step `step`'s read gives a key's rows in (`orders::read_order` over `listing_of`): `None` where it reads

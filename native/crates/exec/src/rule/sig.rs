@@ -1,7 +1,8 @@
-//! A join class's signature from the plan (the Class Executor plan, S4c): its chain of parts (`rule::chain`), each
-//! part's form from the read its writer's plan states (`WriterPlan::layouts`, `StepRead`), and the head's write from
-//! the writer's planned write (`WriterPlan::emit`). Setfix's `class_site::signature`'s rules, each layout read from the
-//! plan instead of the run; the class executor's `prepare` computes it, setfix not called.
+//! A join class's signature from the plan (the Class Executor plan, S4c, reworked S4c-r1): its chain of parts
+//! (`rule::chain`), each reading part's form the one its step's read is planned by (`WriterPlan::layouts`, `StepRead`,
+//! `part_form`), and the head's write from the writer's planned write (`WriterPlan::emit`). The class executor's
+//! `prepare` computes it, setfix not called; it is the plan's, not today's layouts' (`class_site::signature`'s), and
+//! where the two differ that is reported, not required away.
 
 use std::ops::Deref;
 
@@ -86,6 +87,23 @@ fn range_ends(r: &Ranged, preset_of: &dyn Fn(usize) -> Option<i64>) -> Result<()
     end(r.hi)
 }
 
+/// A reading part's form (§5.2) from its step's planned read `r`: a scan's every row (`OneRun`), or under its range
+/// through a planned order led by the range's column (`Ranged`); a keyed read's planned form, `Ranged` where `range`
+/// (the column a comparison ranges its rows on: a probe's range's, a bounded min or max's column) is its planned order's
+/// next, else `Merge<KeyLed>` where its bindings arrive led by its key (`StepRead::merge`) and are the walk's own
+/// (`walked`: a run once from its own scan, not a caller's bindings). `Err`: why no form reads it.
+pub fn part_form(kind: Kind, range: Option<usize>, r: &StepRead, walked: bool) -> Result<Form, &'static str> {
+    r.rows?;
+    if kind == Kind::Scan {
+        return Ok(if range.is_some() && r.ranged { Form::RangedScan } else { Form::OneRun });
+    }
+    Ok(match r.form? {
+        Form::SearchKeyLed if range.is_some() && range == r.next => Form::Ranged,
+        Form::SearchKeyLed if r.merge && walked && kind != Kind::Agg => Form::MergeKeyLed,
+        form => form,
+    })
+}
+
 /// The class signature of a run of `chain` (over `steps`, their ranges `ranges`), as writer plan `w` states its reads
 /// and its write, the run as `run` drives it; or the step whose layout no form of its part reads (`Unfit`).
 pub fn signature<F, V>(chain: &Chain<F>, steps: &[Step], ranges: &[Option<Ranged>], w: &WriterPlan, run: &SigRun<'_>) -> Result<Sig, Unfit>
@@ -110,6 +128,8 @@ where
         || (kinds[0] == Kind::Scan && (!run.once || matches!(&steps[spans[0].0], Step::Atom { neg, keys, .. } if *neg || !keys.is_empty())));
     let (mut parts, mut ks, mut ss) = (Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1));
     let mut scanned = false;
+    // The bindings each probe reads are the walk's own, in the order its plan derives: a run once from its own scan.
+    let walked = run.once && !bindings_first;
     for (q, &(i, span)) in spans.iter().enumerate() {
         let (mut kind, fused) = (kinds[q], chain.fused[q].as_deref());
         let step = &steps[i];
@@ -150,29 +170,24 @@ where
             Kind::Pass | Kind::MadeText | Kind::TextIs | Kind::TextOp => Vec::new(),
             Kind::Agg => {
                 let &Step::Scalar { col, kind: fold, bound, .. } = step else { unreachable!("an aggregate's part") };
-                let r = match stated() {
-                    Ok(r) => r,
+                let range = col.filter(|_| bound.is_some() && matches!(fold, ScalarKind::Min | ScalarKind::Max));
+                match stated().and_then(|r| part_form(kind, range, r, walked)) {
+                    Ok(f) => vec![f],
                     Err(why) => return no(i, "Agg", why),
-                };
-                if r.by_value {
-                    parts.push(PartSig { part: kind.name(), forms: vec![Form::ByValue] });
-                    continue;
                 }
-                let next = match r.key_led {
-                    Ok(next) => next,
-                    Err(why) => return no(i, "Agg", why),
-                };
-                let ranged = bound.is_some() && col.is_some_and(|c| next == Some(c)) && matches!(fold, ScalarKind::Min | ScalarKind::Max);
-                vec![if ranged { Form::Ranged } else { Form::SearchKeyLed }]
             }
             Kind::Witness => {
-                // Its probes, then its first atom: each through its key-led order's run.
+                // Its probes, then its first atom: each through an order planned leading with its key.
+                let key_led = |r: Option<&StepRead>| match r.ok_or("a step's read the plan does not state: no form").and_then(|r| r.rows.and(r.form))? {
+                    Form::SearchKeyLed => Ok(()),
+                    _ => Err("a witness's read by no key-led order: no form"),
+                };
                 for at in i + 1..steps.len() {
-                    if let Err(why) = read(at).ok_or("a step's read the plan does not state: no form").and_then(|r| r.key_led) {
+                    if let Err(why) = key_led(read(at)) {
                         return no(i, "Witness", why);
                     }
                 }
-                if let Err(why) = stated().and_then(|r| r.key_led) {
+                if let Err(why) = key_led(read(i)) {
                     return no(i, "Witness", why);
                 }
                 vec![Form::SearchKeyLed]
@@ -192,38 +207,18 @@ where
                     Err(why) => return no(i, kind.name(), why),
                 };
                 if kind == Kind::Scan {
-                    if let Err(why) = r.rows {
+                    scanned = true;
+                    if let Some(g) = &range
+                        && let Err(why) = range_ends(g, &preset_of)
+                    {
                         return no(i, "Scan", why);
                     }
-                    scanned = true;
-                    let run_led = match range {
-                        Some(g) => {
-                            if let Err(why) = range_ends(&g, &preset_of) {
-                                return no(i, "Scan", why);
-                            }
-                            match r.ranged {
-                                Some(Ok(led)) => led,
-                                Some(Err(why)) => return no(i, "Scan", why),
-                                None => false,
-                            }
-                        }
-                        None => false,
-                    };
-                    vec![match run_led {
-                        _ if run.cut_first || run.screened => Form::Ids,
-                        true => Form::RangedScan,
-                        false => Form::OneRun,
-                    }]
-                } else {
-                    if r.by_value {
-                        parts.push(PartSig { part: kind.name(), forms: vec![Form::ByValue] });
-                        continue;
-                    }
-                    let next = match r.key_led {
-                        Ok(next) => next,
-                        Err(why) => return no(i, kind.name(), why),
-                    };
-                    vec![if range.is_some_and(|g| next == Some(g.col)) { Form::Ranged } else { Form::SearchKeyLed }]
+                }
+                match part_form(kind, range.map(|g| g.col), r, walked) {
+                    // Rows a cut or the walk's screen lists: their ids, written sorted.
+                    Ok(_) if kind == Kind::Scan && (run.cut_first || run.screened) => vec![Form::Ids],
+                    Ok(f) => vec![f],
+                    Err(why) => return no(i, kind.name(), why),
                 }
             }
             other => return no(i, other.name(), "no form of its part"),

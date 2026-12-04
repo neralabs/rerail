@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::arrives::{Arrives, Runs, of_join, of_join_documents, together};
+use crate::arrives::{Arrives, Runs, merges, of_join, of_join_documents, together};
 use crate::spec::{self, JoinSpec};
 use crate::{OrderPlan, ProducerWrite};
 use rerail_join_forms::Emit;
@@ -163,6 +163,43 @@ impl Writer<'_> {
     /// later atom's for a key in its read's order. `Err`, why it derives none.
     pub fn arrives(&self, rels: &[Rel], firsts: &[Vec<usize>]) -> Result<Arrives, String> {
         let JoinPlan { spec, pre, skip, items } = self.plan.ok_or("no plan kept")?;
+        let (i, first) = self.first_read(rels, firsts)?;
+        let Step::Atom { keyed, .. } = &self.steps[i] else { unreachable!("the first atom") };
+        let at = items[i];
+        let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", &first.cols);
+        // A scan's runs cut by its leading node's document where that fixes a column of the head (`of_join_documents`).
+        if !*keyed && let Some(d) = of_join_documents(spec, pre, skip, &mut self.input(items, at, first.clone()), &mut |_| None) {
+            return Ok(d);
+        }
+        of_join(spec, pre, skip, &mut self.input(items, at, first), &mut |_| None).ok_or(why)
+    }
+
+    /// Whether step `step`, a keyed read of an order whose key columns are `key` in turn, reads its keys as its
+    /// bindings arrive (`arrives::merges`, the walk as `arrives` walks it): `Merge<KeyLed>`.
+    pub fn merges(&self, rels: &[Rel], firsts: &[Vec<usize>], step: usize, key: &[usize]) -> bool {
+        let Some(JoinPlan { spec, pre, skip, items }) = self.plan else { return false };
+        let Ok((i, first)) = self.first_read(rels, firsts) else { return false };
+        step > i && items.get(step).is_some_and(|&x| merges(spec, pre, skip, &mut self.input(items, items[i], first), &mut |_| None, x, key))
+    }
+
+    /// The order a later atom's rows come in for a key (its read's, `carried`), its first atom's (item `at`) `first`.
+    fn input<'s>(&'s self, items: &'s [usize], at: usize, first: Arrives) -> impl FnMut(usize, &spec::Source, &[usize]) -> Option<Arrives> + 's {
+        move |x: usize, _: &spec::Source, _: &[usize]| {
+            if x == at {
+                return Some(first.clone());
+            }
+            let step = items.iter().position(|&y| y == x)?;
+            match &self.steps[step] {
+                Step::Atom { order, .. } => carried(order.as_ref()),
+                _ => None,
+            }
+        }
+    }
+
+    /// Its first atom's step and the order its rows come in: a scan's as stored (a component relation's in its first
+    /// order `firsts`, or its order leading with a range's column), a probe's one run. `Err`, why none.
+    fn first_read(&self, rels: &[Rel], firsts: &[Vec<usize>]) -> Result<(usize, Arrives), String> {
+        let JoinPlan { items, .. } = self.plan.ok_or("no plan kept")?;
         let i = self.steps.iter().position(|s| matches!(s, Step::Atom { .. })).ok_or("no atom it reads")?;
         if self.steps[..i].iter().any(|s| matches!(s, Step::Reads)) {
             return Err(format!("a step before its scan (item {}) reads rows", items[i]));
@@ -184,26 +221,7 @@ impl Writer<'_> {
                 Scan::Input(a) => a.clone().map_err(|why| format!("its scan (item {at}) of an input {why}"))?,
             }
         };
-        let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", &first.cols);
-        let steps = &self.steps;
-        let input = || {
-            let first = first.clone();
-            move |x: usize, _: &spec::Source, _: &[usize]| {
-                if x == at {
-                    return Some(first.clone());
-                }
-                let step = items.iter().position(|&y| y == x)?;
-                match &steps[step] {
-                    Step::Atom { order, .. } => carried(order.as_ref()),
-                    _ => None,
-                }
-            }
-        };
-        // A scan's runs cut by its leading node's document where that fixes a column of the head (`of_join_documents`).
-        if !*keyed && let Some(d) = of_join_documents(spec, pre, skip, &mut input(), &mut |_| None) {
-            return Ok(d);
-        }
-        of_join(spec, pre, skip, &mut input(), &mut |_| None).ok_or(why)
+        Ok((i, first))
     }
 }
 
@@ -309,7 +327,11 @@ pub fn writer_plan(w: &Writer<'_>, rels: &[Rel], heads: &[Vec<usize>]) -> crate:
         arrives: arrives.as_ref().ok().cloned(),
         why: arrives.err(),
         emit,
-        layouts: w.layouts.clone(),
+        // A key-led read whose bindings arrive led by its key reads it merged (S4c-r2).
+        layouts: w.layouts.iter().map(|(i, r)| {
+            let merge = r.form == Ok(rerail_join_forms::Form::SearchKeyLed) && w.merges(rels, heads, *i, &r.key);
+            (*i, crate::StepRead { merge, ..r.clone() })
+        }).collect(),
     }
 }
 
@@ -639,21 +661,14 @@ pub fn count(what: &str) {
 /// and its price: `None` where the run's earlier chunks did not read it so, or the planner is off. `distinct`: the
 /// key's columns' distinct values; `lies`: its rows lie in an order the key leads.
 pub fn read_form(name: &str, k: usize, cols: &[usize], distinct: f64, lies: bool, produced: bool) -> Option<(Form, f64)> {
-    if !planner_on() {
-        return None;
-    }
-    if waves_unread() && unread(name, k, cols) {
-        return None;
-    }
-    let Some(seen) = recorded(name, k, cols) else {
-        count("no read recorded (today's shape)");
-        return None;
+    let (form, ns, read) = match planned(name, k, cols, distinct, lies, produced) {
+        Ok(Some(p)) => p,
+        Ok(None) => return None,
+        Err(()) => {
+            count("no read recorded (today's shape)");
+            return None;
+        }
     };
-    let read = read_of(seen, cols.len(), distinct, lies, produced);
-    let (mut form, ns) = access::cheapest(&read);
-    if form == Form::Order && matches!((orders_arm(), read.class >= 0.5), (3, false) | (4, true)) {
-        form = Form::Block;
-    }
     if profile::on() {
         profile::decision("a derived input's read: its form (relation: k, key, form, its price and today's, a chunk)", || {
             let today = access::form_ns(if read.lies { Form::InPlace } else { Form::Block }, &read).unwrap_or(f64::NAN);
@@ -661,6 +676,28 @@ pub fn read_form(name: &str, k: usize, cols: &[usize], distinct: f64, lies: bool
         });
     }
     Some((form, ns))
+}
+
+/// The form `read_form` plans for the read, its price and the read it priced, nothing counted or said: `Ok(None)`
+/// where the planner is off or the read is one no producer's write is read by, `Err` where the run's earlier chunks
+/// did not read it so.
+fn planned(name: &str, k: usize, cols: &[usize], distinct: f64, lies: bool, produced: bool) -> Result<Option<(Form, f64, access::Read)>, ()> {
+    if !planner_on() || (waves_unread() && unread(name, k, cols)) {
+        return Ok(None);
+    }
+    let seen = recorded(name, k, cols).ok_or(())?;
+    let read = read_of(seen, cols.len(), distinct, lies, produced);
+    let (mut form, ns) = access::cheapest(&read);
+    if form == Form::Order && matches!((orders_arm(), read.class >= 0.5), (3, false) | (4, true)) {
+        form = Form::Block;
+    }
+    Ok(Some((form, ns, read)))
+}
+
+/// The form planned for the read (`read_form`'s), as a plan states it: nothing counted or said, so a planner may ask
+/// it of each step that reads it.
+pub fn planned_read(name: &str, k: usize, cols: &[usize], distinct: f64, lies: bool, produced: bool) -> Option<Form> {
+    planned(name, k, cols, distinct, lies, produced).ok().flatten().map(|(f, _, _)| f)
 }
 
 /// A relation whose producer may write orders for its later readers (`writes`): its name and width, each column's

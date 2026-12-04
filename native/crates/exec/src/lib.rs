@@ -108,21 +108,28 @@ pub struct WriterPlan {
     pub layouts: Vec<(usize, StepRead)>,
 }
 
-/// A step's read as a join class's part reads it (the Class Executor plan, S4c): the layouts a part's form is chosen
-/// by, stated by the planner at the open from the facts its listing is stated from, nothing made (an order not made
-/// yet as it will be made). Each `Err` is why no form reads it.
+/// A step's read as the plan plans it (the Class Executor plan, S4c-r1, §5.2): the form a join class's part reads it
+/// by, the planner's choice from the facts at the open, nothing made (whether a form is built yet never enters it).
+/// Each `Err` is why no form reads it, counted with its step (§6, item 1).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StepRead {
-    /// Its rows read where they lie: `Err` for a view's.
+    /// Its rows read where they lie: `Err` for a view's (no form reads a view until the node forms, S7).
     pub rows: Result<(), &'static str>,
-    /// A one-column key read by value: its input's value-keyed index, as its open decided.
-    pub by_value: bool,
-    /// Its key's rows in one run of a key-led order led by every key column, every row of an input in it: the
-    /// order's column after the key's (a range's, where it is the step's).
-    pub key_led: Result<Option<usize>, &'static str>,
-    /// A first scan's rows under its range (where the step has one): through one run of an order led by the range's
-    /// column (`true`), or laid in its order, or every row (`false`).
-    pub ranged: Option<Result<bool, &'static str>>,
+    /// Its keyed read's planned form: `ByValue` (a base input's, where its open decided it), `Search<KeyLed>` (an
+    /// order planned leading with every key column: a component relation's, a derived input's made ahead, laid in
+    /// place or written by its producer, a base input's recorded one), `Search<HashLed>` (a producer's hash-led
+    /// order) or `Group` (a block hash index). `Err` for a read of no key, or one no planned form reads.
+    pub form: Result<rerail_join_forms::Form, &'static str>,
+    /// The planned order's column after the key's, where it has one (a range on it reads `Ranged`).
+    pub next: Option<usize>,
+    /// The key's columns as its planned order leads with them, in turn (a key-led read's: where its bindings arrive in
+    /// that order it merges).
+    pub key: Vec<usize>,
+    /// A key-led read whose bindings arrive led by its key, in `key`'s order, one run (`orders::Writer::merges`):
+    /// `Merge<KeyLed>` where its run walks its own bindings (the order planner sets it, S4c-r2).
+    pub merge: bool,
+    /// A first scan under its range: through a planned order led by the range's column (`Ranged`); else every row.
+    pub ranged: bool,
 }
 
 /// A keyed read of a derived input: the input (its name and width), its key set, and the form it is made by: the one

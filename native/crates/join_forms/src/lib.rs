@@ -30,6 +30,9 @@ pub enum Form {
     // A probe's.
     /// A key-led order of one run: a key's rows searched in it.
     SearchKeyLed,
+    /// A key-led order of one run walked forward once as the bindings' keys ascend (they arrive led by the key, in the
+    /// order's column order): a key's rows merged, not searched.
+    MergeKeyLed,
     /// A key-led order of several runs, or rows past it not yet in it: each run searched.
     RunsKeyLed,
     /// A hash-led order (the sorted hash, by its hashes' top bits): a key's rows by its hash.
@@ -75,6 +78,7 @@ impl Form {
             Form::RangedScan => "Ranged",
             Form::Keyed => "Keyed",
             Form::SearchKeyLed => "Search<KeyLed>",
+            Form::MergeKeyLed => "Merge<KeyLed>",
             Form::RunsKeyLed => "Runs<KeyLed>",
             Form::SearchHashLed => "Search<HashLed>",
             Form::Group => "Group",

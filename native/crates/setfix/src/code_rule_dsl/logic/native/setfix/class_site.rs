@@ -1178,6 +1178,38 @@ fn head_order(j: &JoinRule, store: &Store, head: usize, written: bool, first: Op
     }
 }
 
+/// `RERAIL_SIG_REPORT` (the Class Executor plan, S4c-r1's report, information, not a gate): each reading part of a
+/// class run, its form at the run (as today's layouts lie, `signature`) against its step's planned form (the writer's
+/// planned reads, `planned_layouts`, by `rule::sig::part_form`; `walked`: the run walks its own bindings), once a
+/// rule's step: `sig-report same <form>` or `sig-report differs <form> -> <planned>` (`unfit (<why>)` where no planned
+/// form reads it), then the step, its part and the rule.
+fn report_planned(j: &JoinRule, store: &Store, head: usize, walked: bool, sig: &ClassSig, kinds: &[Kind], spans: &[(usize, usize)]) {
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    let spec = super::spec_line(j, store);
+    let mut layouts: Option<Vec<(usize, rerail_exec::StepRead)>> = None;
+    for (p, part) in sig.parts.iter().enumerate() {
+        let (kind, (i, _)) = (kinds[p], spans[p]);
+        let Some(&site) = part.forms.first() else { continue };
+        if !matches!(kind, Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi | Kind::Agg) || matches!(site, Form::Bindings | Form::Ids) {
+            continue;
+        }
+        if !SEEN.lock().unwrap().get_or_insert_default().insert(format!("{i} {spec}")) {
+            continue;
+        }
+        let layouts = layouts.get_or_insert_with(|| super::planned_layouts(j, store, head));
+        let range = match &j.steps[i] {
+            Step::Scalar { col, kind: fold, bound, .. } => col.filter(|_| bound.is_some() && matches!(fold, ScalarKind::Min | ScalarKind::Max)),
+            _ => j.ranges.get(i).copied().flatten().filter(|g| !g.doc).map(|g| g.col),
+        };
+        let planned = layouts.iter().find(|(at, _)| *at == i).map(|(_, r)| r).ok_or("a step's read the plan does not state: no form").and_then(|r| rule::sig::part_form(kind, range, r, walked));
+        match planned {
+            Ok(f) if f == site => eprintln!("sig-report same {} step {i} {} :: {spec}", site.name(), kind.name()),
+            Ok(f) => eprintln!("sig-report differs {} -> {} step {i} {} :: {spec}", site.name(), f.name(), kind.name()),
+            Err(why) => eprintln!("sig-report differs {} -> unfit ({why}) step {i} {} :: {spec}", site.name(), kind.name()),
+        }
+    }
+}
+
 /// A class run's head write's form (`Emit`): from the order its rows arrive in (`head_order`).
 fn emit_of(order: Option<&HeadOrder>, collects: bool, lattice: bool) -> Emit {
     match order {
@@ -1208,6 +1240,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Ok(s) => s,
         Err(u) => return unfit(j, store, &u.to_string()),
     };
+    if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SIG_REPORT").is_some()) {
+        report_planned(j, store, head, matches!(drive, Drive::Once) && !bindings_first, &sig, &sig_kinds, &sig_spans);
+    }
     let setup = (!aside).then(|| crate::code_rule_dsl::logic::profile::span(|| "class: a run's parts made".to_owned()));
     // Whether a repeat of a binding makes nothing new (`KeyLedRead::repeating`): the head a set, nothing collected, no
     // step that folds or counts the rows it reads (an aggregate's, a string join's). A head that is no relation of the
