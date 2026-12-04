@@ -24,22 +24,28 @@ import sys
 LAID = re.compile(r"laid: \[(.*?)\], heads:")
 CONSTANT = re.compile(r"= \d+")
 CUT = re.compile(r"/\S+\.rs:\d+:\d+: E\d{4}: |relax: ")
+# The earlier chunks' record each derived input's keyed read is planned from (`order-record`): which chunks were filed
+# before an open is a fact of the run, as a by-value index's is.
+RECORD = re.compile(r"^order-record (\S+) (w\d+ s\d+) (.*)$")
 BY_VALUE = re.compile(r"^order-byvalue (\S+) (w\d+ s\d+) .* cols (\[[^]]*\]) .*decided (\w+) ")
 
 
 def plans(path):
-    """Each stratum's plans, in the order its opens printed them: the plan, and its open's by-value decisions (printed
-    after it; a stratum's opens run one after another)."""
+    """Each stratum's plans, in the order its opens printed them: the plan, its open's by-value decisions and the
+    records its reads were planned from (printed after it; a stratum's opens run one after another)."""
     by = collections.defaultdict(list)
     with open(path, errors="replace") as f:
         for line in f:
             if line.startswith("order-plan "):
                 parts = line.rstrip("\n").split(" ", 3)
                 if len(parts) == 4:
-                    by[parts[1]].append((parts[3], []))
+                    by[parts[1]].append((parts[3], [], []))
             elif m := BY_VALUE.match(line):
                 if by[m.group(1)]:
                     by[m.group(1)][-1][1].append(m.group(2, 3, 4))
+            elif m := RECORD.match(line):
+                if by[m.group(1)]:
+                    by[m.group(1)][-1][2].append(m.group(2, 3))
     return by
 
 
@@ -91,7 +97,7 @@ def main(argv):
         if len(xs) != len(ys):
             counts["not paired (a stratum named or opened otherwise)"] += len(xs)
             continue
-        for (x, vx), (y, vy) in zip(xs, ys):
+        for (x, vx, rx), (y, vy, ry) in zip(xs, ys):
             # Asked of the lines as written: a field set aside may hold the cut, and setting it aside, the rest.
             cut = CUT.search(x) or CUT.search(y)
             for field in aside:
@@ -110,10 +116,13 @@ def main(argv):
                 same_names = CONSTANT.sub("= K", lx) == CONSTANT.sub("= K", ly)
                 counts["facts differ: a constant in an input's name" if same_names else "facts differ: how an input lies"] += 1
             else:
+                if rx != ry:
+                    counts["facts differ: the earlier chunks' record of a read"] += 1
+                    continue
                 counts["FACTS EQUAL, PLANS DIFFER"] += 1
                 failed.append((stratum, x, y))
     for what in ("paired", "equal", "facts differ: how an input lies", "facts differ: a constant in an input's name",
-                 "facts differ: a by-value index (its symbol ids' spread)",
+                 "facts differ: a by-value index (its symbol ids' spread)", "facts differ: the earlier chunks' record of a read",
                  "not paired (a stratum named or opened otherwise)", "a line cut by another process's output",
                  "FACTS EQUAL, PLANS DIFFER"):
         print(f"{counts[what]:8} {what}")

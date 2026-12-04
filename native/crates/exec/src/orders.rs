@@ -694,6 +694,12 @@ fn planned(name: &str, k: usize, cols: &[usize], distinct: f64, lies: bool, prod
     Ok(Some((form, ns, read)))
 }
 
+/// The run's record of its earlier chunks' reads of relation `name` (`k` columns) by key set `cols`, as the planner
+/// prices a read from it (`planned_read`): a fact the plan is made from, said beside it (`order-record`).
+pub fn seen(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
+    recorded(name, k, cols)
+}
+
 /// The form planned for the read (`read_form`'s), as a plan states it: nothing counted or said, so a planner may ask
 /// it of each step that reads it.
 pub fn planned_read(name: &str, k: usize, cols: &[usize], distinct: f64, lies: bool, produced: bool) -> Option<Form> {

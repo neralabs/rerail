@@ -11337,16 +11337,19 @@ impl InRel {
         let known: u64 = self.sorted.within(head, 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum();
         (known == u64::from(n)).then(|| head.iter().copied().collect())
     }
-    /// The order its rows lie in that leads with `cols`' columns (`lies_on`), and the column after them where every row
-    /// is recorded to lie in that order too: a plan's order of a read in place, nothing made.
-    pub(super) fn lies_on_then(&self, cols: &[usize]) -> Option<(Vector<usize>, Option<usize>)> {
+    /// The order its rows lie in that leads with `cols`' columns (`lies_on`), the column after them where every row
+    /// is recorded to lie in that order too, and how many recorded runs of it the rows lie in: a plan's order of a read
+    /// in place, nothing made.
+    pub(super) fn lies_on_then(&self, cols: &[usize]) -> Option<(Vector<usize>, Option<usize>, usize)> {
         let head = self.lies_on(cols)?;
         let n = self.n as u32;
         let next = self.sorted.lying(0, n).and_then(|l| l.get(cols.len()).copied()).filter(|&c| {
             let on: Vec<usize> = head.iter().copied().chain([c]).collect();
             self.sorted.within(&on, 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum::<u64>() == u64::from(n)
         });
-        Some((head, next))
+        let head_cols: Vec<usize> = head.iter().copied().collect();
+        let runs = self.sorted.within(&head_cols, 0, n).iter().filter(|&&(a, b)| a < b).count();
+        Some((head, next, runs))
     }
     /// The form the order planner plans for its read by `cols` (`planned_form`'s), as a plan states it: nothing counted
     /// or said (`orders::planned_read`).
@@ -12443,17 +12446,11 @@ impl JoinRule {
     }
 }
 
-/// The id function `name`'s text is kept by in the store's rolling cache (decision 0478 step 2e): a text function the
-/// device makes too (`caps::device_fn`), of a text, its other arguments constants. The chain is one step, named as the
-/// device names it (`text::automata::text_functions`).
-fn kept_text(name: &str, kinds: &[crate::code_rule_dsl::logic::strings::functions::Kind], args: &[Key]) -> Option<u32> {
+/// Whether the device makes function `name`'s text from a text (`PlanAt::device_text`): a text function of one text or
+/// more, or a regex's replacement (`caps::device_fn`).
+pub(super) fn device_text(name: &str) -> bool {
     use crate::code_rule_dsl::logic::device::caps;
-    let text = matches!(caps::device_fn(name)?, caps::DeviceFn::Text { texts: 1.., .. } | caps::DeviceFn::RegexReplace);
-    if !text || !matches!(kinds.first(), Some(crate::code_rule_dsl::logic::strings::functions::Kind::Text)) || !matches!(args.first(), Some(Key::Slot(_))) {
-        return None;
-    }
-    let consts: Vector<i64> = args[1..].iter().map(|a| match *a { Key::Const(c) => Some(c), Key::Slot(_) => None }).collect::<Option<_>>()?;
-    crate::code_rule_dsl::text::automata::text_functions(&format!("/{name}{consts:?}"))
+    matches!(caps::device_fn(name), Some(caps::DeviceFn::Text { texts: 1.., .. } | caps::DeviceFn::RegexReplace))
 }
 
 /// Where a node read (`Step::Func`'s `texts`) finds the run's long-text nodes: the binding, when the join was made
@@ -13071,19 +13068,16 @@ impl rerail_exec::rule::compile::SpecFacts for Compiling<'_, '_> {
         on(self.conn).derived.read().get(table).is_some_and(|r| r.len() == 0)
     }
     fn signature(&self, name: &str) -> Option<Vec<rerail_exec::rule::Of>> {
-        use crate::code_rule_dsl::logic::strings::functions::{self, Kind};
-        let (_, kinds, _) = functions::signature(name)?;
-        Some(kinds.iter().map(|k| match k { Kind::Text => rerail_exec::rule::Of::Text, Kind::Number => rerail_exec::rule::Of::Number }).collect())
+        rerail_exec::plan_at::catalogue::signature(name)
     }
     fn test_op(&self, op: &str) -> bool {
-        crate::code_rule_dsl::logic::strings::TESTS.iter().any(|&t| t == op)
+        rerail_exec::plan_at::catalogue::test_op(op)
     }
     fn node_read(&self, name: &str) -> bool {
-        crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.iter().any(|&n| n == name)
+        rerail_exec::plan_at::catalogue::node_read(name)
     }
     fn kept(&self, name: &str, args: &[Key]) -> Option<u32> {
-        let (name, kinds, _) = crate::code_rule_dsl::logic::strings::functions::signature(name)?;
-        kept_text(name, kinds, args)
+        rerail_exec::plan_at::catalogue::kept(name, device_text(name), args)
     }
     fn input(&mut self, at: usize, src: &Source, cols: &[usize]) -> Result<Vec<usize>> {
         let rel = match src {
@@ -14218,6 +14212,20 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
                     eprintln!("order-byvalue {name} w{w} s{at} {} cols {:?} kind {} ordered {} decided {decided} bits {} node_rows {} path {} ahead {} planned {:?} lazy {} block {} base {}", rel.name.get().map_or("?", String::as_str), &ix.cols[..], ix.by_value_kind(), ix.ordered.is_some(), !ix.value_bits.is_empty(), rel.node_rows(ix.cols[0]).is_some(), ix.took.0, ix.took.1, ix.planned, ix.lazy, ix.block.is_some(), rel.base);
                 }
             }
+            // Each keyed read of a derived input, the record of the earlier chunks its planned form is priced from
+            // (`orders::seen`, `layout_of`): a fact of the run, as which chunks were filed before the open is.
+            for (w, &(j, _)) in js.iter().enumerate() {
+                for (at, s) in j.steps.iter().enumerate() {
+                    let (Step::Atom { src: Src::In(r, x), keys, .. } | Step::Scalar { src: Src::In(r, x), keys, .. }) = s else { continue };
+                    let (rel, _) = j.src_in(r, x);
+                    if keys.is_empty() || rel.base || rel.view.is_some() {
+                        continue;
+                    }
+                    let Some(input) = rel.name.get() else { continue };
+                    let cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                    eprintln!("order-record {name} w{w} s{at} {input} cols {cols:?} seen {:?}", rerail_exec::orders::seen(input, rel.k, &cols));
+                }
+            }
         }
         _ => {}
     }
@@ -14330,11 +14338,13 @@ pub(super) fn listing_of(j: &JoinRule, store: &Store, class: bool, step: usize) 
 /// Step `step`'s read as the plan plans it (`StepRead`, the Class Executor plan S4c-r1, §5.2): the form a join class's
 /// part reads it by, stated from the plan's facts, nothing made and nothing about what is built yet. `None`: the step
 /// reads no rows (an atom's or an aggregate's do).
-/// - a derived input's keyed read: the form the order planner plans for it (`InRel::planned_read`): laid in place, an
-///   order made ahead, or one its producer wrote, led by its columns: `Search<KeyLed>`; its producer's hash-led order:
+/// - a derived input's keyed read: the form the order planner plans for it (`InRel::planned_read`): laid in place (in
+///   several recorded runs: `Runs<KeyLed>`), an order made ahead, or one its producer wrote, led by its columns:
+///   `Search<KeyLed>`; its producer's hash-led order:
 ///   `Search<HashLed>`; a block hash index: `Group`; value bitmaps, which no part reads, or no record of the read: none;
 /// - a base input's: by value where its open decided it (`Csr::by_value_found`), else an order its rows are recorded
-///   to lie in that leads with its key (`InRel::lies_on_then`): `Search<KeyLed>`; else none;
+///   to lie in that leads with its key (`InRel::lies_on_then`): `Search<KeyLed>`, `Runs<KeyLed>` where its rows lie
+///   in several recorded runs of it; else none;
 /// - a view's: none (no form reads a view until the node forms, S7);
 /// - a component relation's: its planned order leading with the key (its first order, or one its readers asked of
 ///   it, `Rel::want`): `Search<KeyLed>`.
@@ -14369,14 +14379,14 @@ pub(super) fn layout_of(j: &JoinRule, store: &Store, step: usize) -> Option<rera
                         Ok((Form::ByValue, None, kcols.clone()))
                     } else {
                         match rel.lies_on_then(&kcols) {
-                            Some((head, next)) => led(&head).map(|(f, _, key)| (f, next, key)),
+                            Some((head, next, runs)) => led(&head).map(|(f, _, key)| (if runs > 1 { Form::RunsKeyLed } else { f }, next, key)),
                             None => Err("a base input's read by no recorded order leading with its key: no form"),
                         }
                     }
                 } else {
                     match rel.planned_read(&kcols) {
                         Some(Planned::InPlace) => match rel.lies_on_then(&kcols) {
-                            Some((head, next)) => led(&head).map(|(f, _, key)| (f, next, key)),
+                            Some((head, next, runs)) => led(&head).map(|(f, _, key)| (if runs > 1 { Form::RunsKeyLed } else { f }, next, key)),
                             None => Err("a read planned in place over rows laid in no order leading with its key: no form"),
                         },
                         // Made ahead on the key's columns as its index takes them, then a range's (`index_then`).

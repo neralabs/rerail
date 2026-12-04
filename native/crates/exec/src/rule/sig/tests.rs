@@ -54,10 +54,11 @@ fn a_planned_probe_reads_its_key_led_order() {
     assert_eq!(sig(&w, &[], &once()), Ok("Scan<OneRun> · Probe<Search<KeyLed>> · Emit<Planned>".to_owned()));
 }
 
-/// Each planned form is its part's: a by-value read, a producer's hash-led order, a block hash index (`Group`).
+/// Each planned form is its part's: a by-value read, an order its rows lie in as several recorded runs
+/// (`Runs<KeyLed>`), a producer's hash-led order, a block hash index (`Group`).
 #[test]
 fn each_planned_form_is_its_parts() {
-    for (form, name) in [(Form::ByValue, "ByValue"), (Form::SearchHashLed, "Search<HashLed>"), (Form::Group, "Group")] {
+    for (form, name) in [(Form::ByValue, "ByValue"), (Form::RunsKeyLed, "Runs<KeyLed>"), (Form::SearchHashLed, "Search<HashLed>"), (Form::Group, "Group")] {
         let w = writer(vec![(0, rows()), (1, read(Ok(form), None))]);
         assert_eq!(sig(&w, &[], &once()), Ok(format!("Scan<OneRun> · Probe<{name}> · Emit<Planned>")));
     }

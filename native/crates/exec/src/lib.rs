@@ -13,6 +13,8 @@ pub mod spec;
 pub mod arrives;
 /// The order planner: the component's orders planned from data (§4, S3).
 pub mod orders;
+/// The planning facts through the run (S4d1): `PlanAt`, a relation's facts read off its block, the functions' catalogue.
+pub mod plan_at;
 /// A rule's steps as plain data and the chain of parts a join class runs them as (S4b).
 pub mod rule;
 
