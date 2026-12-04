@@ -53,9 +53,9 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// By the scope visit's tag, which is one kind's for each of these.
-    fn of<'r, S: Syntax<'r>>(node: &S) -> Kind {
+    fn of_tag(tag: crate::code_rule_dsl::scope::python::Tag) -> Kind {
         use crate::code_rule_dsl::scope::python::Tag;
-        match crate::code_rule_dsl::scope::python::tag_of(node) {
+        match tag {
             Tag::FunctionDefinition | Tag::ClassDefinition => Kind::Definition,
             Tag::Call => Kind::Call,
             Tag::Identifier => Kind::Identifier,
@@ -66,17 +66,16 @@ impl Kind {
 }
 
 /// What the replay carries from event to event: calls and references of local definitions, named at its end; the
-/// references' cursor (`reference_at`); the builtins.
+/// references' cursor (`reference_at`).
 struct Walk {
     local: Vec<(Option<u32>, u32, Vec<String>)>,
     local_references: Vec<(Option<u32>, u32, Vec<String>, Option<String>)>,
     cursor: usize,
-    builtins: PythonOptions,
 }
 
 impl Default for Walk {
     fn default() -> Self {
-        Walk { local: Vec::new(), local_references: Vec::new(), cursor: 0, builtins: PythonOptions::new(DEFAULT_PYTHON_MINOR) }
+        Walk { local: Vec::new(), local_references: Vec::new(), cursor: 0 }
     }
 }
 
@@ -92,11 +91,19 @@ pub(crate) enum Event<S> {
 pub struct Recorder<S> {
     events: Vec<Event<S>>,
     slots: u32,
+    /// The starts of the function definitions open around the node being read, innermost last.
+    functions: Vec<u32>,
+    /// Each function's and lambda's parameter list, in node order: its span and the start of the innermost function
+    /// definition around it (`NO_OWNER`: none), a parameter's owner (`Extractor::parameter_owner`).
+    parameter_lists: Vec<(u32, u32, u32)>,
 }
+
+/// A parameter list no function definition holds (a lambda's at the top level).
+const NO_OWNER: u32 = u32::MAX;
 
 impl<S> Default for Recorder<S> {
     fn default() -> Self {
-        Recorder { events: Vec::new(), slots: 1 }
+        Recorder { events: Vec::new(), slots: 1, functions: Vec::new(), parameter_lists: Vec::new() }
     }
 }
 
@@ -108,6 +115,10 @@ pub struct RecorderFrame {
     inner: u32,
     object: Option<usize>,
     function: Option<usize>,
+    /// A function's or lambda's parameter list.
+    parameters: Option<usize>,
+    /// A function definition, whose start `functions` holds until it closes.
+    opens_function: bool,
 }
 
 impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Recorder<S> {
@@ -116,12 +127,31 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
 
     fn open(&mut self, node: &S, parent: Option<&mut RecorderFrame>) -> Result<RecorderFrame, Self::Error> {
         let id = node.node_id();
-        let (slot, object, function) = match parent {
-            Some(parent) => (if parent.body == Some(id) { parent.inner } else { parent.slot }, parent.object, parent.function),
-            None => (0, None, None),
+        let (slot, object, function, parameters) = match parent {
+            Some(parent) => (
+                if parent.body == Some(id) { parent.inner } else { parent.slot },
+                parent.object,
+                parent.function,
+                parent.parameters,
+            ),
+            None => (0, None, None, None),
         };
-        let mut frame = RecorderFrame { slot, body: None, inner: 0, object: None, function: None };
-        let kind = Kind::of(node);
+        if parameters == Some(id) {
+            let range = node.range();
+            let owner = self.functions.last().copied().unwrap_or(NO_OWNER);
+            self.parameter_lists.push((range.start as u32, range.end as u32, owner));
+        }
+        let mut frame =
+            RecorderFrame { slot, body: None, inner: 0, object: None, function: None, parameters: None, opens_function: false };
+        let tag = crate::code_rule_dsl::scope::python::tag_of(node);
+        if matches!(tag, crate::code_rule_dsl::scope::python::Tag::FunctionDefinition | crate::code_rule_dsl::scope::python::Tag::Lambda) {
+            frame.parameters = node.child_by_field_id(fields().parameters).map(|parameters| parameters.node_id());
+            if tag == crate::code_rule_dsl::scope::python::Tag::FunctionDefinition {
+                self.functions.push(node.range().start as u32);
+                frame.opens_function = true;
+            }
+        }
+        let kind = Kind::of_tag(tag);
         match kind {
             Kind::Definition => {
                 let inner = self.slots;
@@ -150,7 +180,10 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
         Ok(frame)
     }
 
-    fn close(&mut self, _: &S, _: RecorderFrame, _: Option<&mut RecorderFrame>) -> Result<(), Self::Error> {
+    fn close(&mut self, _: &S, frame: RecorderFrame, _: Option<&mut RecorderFrame>) -> Result<(), Self::Error> {
+        if frame.opens_function {
+            self.functions.pop();
+        }
         Ok(())
     }
 }
@@ -180,6 +213,8 @@ fn reference_at(table: &ScopeTable, range: &std::ops::Range<usize>, cursor: &mut
 pub(crate) struct Resolver<'t> {
     table: &'t ScopeTable,
     resolved: Vec<Option<(u32, u32)>>,
+    /// Whether each of the file's names (by id) is a builtin's (`PythonOptions::declares`); empty where `lazy`.
+    builtins: Vec<bool>,
 }
 
 impl std::ops::Deref for Resolver<'_> {
@@ -193,6 +228,8 @@ impl std::ops::Deref for Resolver<'_> {
 struct Read<'t> {
     name: std::borrow::Cow<'t, str>,
     found: Option<((u32, usize), &'t [Binding])>,
+    /// The name is a builtin's.
+    builtin: bool,
 }
 
 impl<'t> Read<'t> {
@@ -210,11 +247,14 @@ impl<'t> Resolver<'t> {
                 table.resolve_python_named(reference).flatten().map(|(scope, index)| (scope, index as u32))
             })
             .collect();
-        Resolver { table, resolved }
+        let options = PythonOptions::new(DEFAULT_PYTHON_MINOR);
+        let names = &table.bindings.names;
+        let builtins = (0..names.len() as u32).map(|id| options.declares(names.text(id))).collect();
+        Resolver { table, resolved, builtins }
     }
 
     pub(crate) fn lazy(table: &'t ScopeTable) -> Self {
-        Resolver { table, resolved: Vec::new() }
+        Resolver { table, resolved: Vec::new(), builtins: Vec::new() }
     }
 
     /// Reference `at`'s read; `text`, its name where the reference recorded none.
@@ -226,16 +266,23 @@ impl<'t> Resolver<'t> {
             let found = table.resolve_python_index(reference, &name).map(|found| {
                 (found, table.bindings.of(found.0, &name).expect("a bound name"))
             });
-            return Read { name: std::borrow::Cow::Owned(name), found };
+            let builtin = PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(&name);
+            return Read { name: std::borrow::Cow::Owned(name), found, builtin };
         }
         let found = if self.resolved.is_empty() {
             table.resolve_python_named(reference).flatten()
         } else {
             self.resolved[at].map(|(scope, index)| (scope, index as usize))
         };
+        let name = table.bindings.names.text(reference.name);
+        let builtin = match self.builtins.get(reference.name as usize) {
+            Some(&builtin) => builtin,
+            None => PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(name),
+        };
         Read {
-            name: std::borrow::Cow::Borrowed(table.bindings.names.text(reference.name)),
+            name: std::borrow::Cow::Borrowed(name),
             found: found.map(|found| (found, table.bindings.of_id(found.0, reference.name).expect("a bound name"))),
+            builtin,
         }
     }
 }
@@ -351,6 +398,8 @@ struct Extractor<'t> {
     stars: Vec<u32>,
     supers: Vec<(u32, u32, u8)>,
     open_sites: bool,
+    /// The parameter lists the sweep met (`Recorder::parameter_lists`).
+    parameter_lists: Vec<(u32, u32, u32)>,
 }
 
 impl<'t> Extractor<'t> {
@@ -373,6 +422,7 @@ impl<'t> Extractor<'t> {
             stars: Vec::new(),
             supers: Vec::new(),
             open_sites: false,
+            parameter_lists: Vec::new(),
         }
     }
 
@@ -459,7 +509,8 @@ impl<'t> Extractor<'t> {
 
     /// The summary's work over a sweep's events (`Recorder`), in their order, once the table is built: each context
     /// slot the sweep gave a definition's body made the definition's context, or its parent's where it made none.
-    fn replay<'r, S: Syntax<'r>>(&mut self, root: &S, recorder: Recorder<S>) {
+    fn replay<'r, S: Syntax<'r>>(&mut self, root: &S, mut recorder: Recorder<S>) {
+        self.parameter_lists = std::mem::take(&mut recorder.parameter_lists);
         let mut contexts = vec![self.top()];
         let mut slots = vec![0usize; recorder.slots as usize];
         let mut walk = Walk::default();
@@ -526,7 +577,7 @@ impl<'t> Extractor<'t> {
             && reference.is_some()
             && found.map(|(_, binding)| binding).is_some_and(|binding| {
                 binding.site.form == Form::Parameter
-                    && parameter_owner(binding, node).is_some_and(|start| {
+                    && self.parameter_owner(binding).is_some_and(|start| {
                         context.reference_owner.is_some_and(|owner| self.defs[owner as usize].start == start)
                     })
             });
@@ -553,11 +604,11 @@ impl<'t> Extractor<'t> {
                 (scope != 0 || binding.deferred || binding.outer)
                     && !matches!(binding.site.form, Form::Definition)
                     && !(binding.site.form == Form::Parameter
-                        && parameter_owner(binding, &expression).is_some_and(|start| {
+                        && self.parameter_owner(binding).is_some_and(|start| {
                             owner.is_some_and(|owner| self.defs[owner as usize].start != start)
                         }))
             });
-        let builtin_value = is_identifier && walk.builtins.declares(name.unwrap_or_default());
+        let builtin_value = is_identifier && read.as_ref().is_some_and(|read| read.builtin);
         let unqualified = (expression.kind() == "identifier" && !local_value && !builtin_value)
             .then(|| {
                 let short = identifier(&expression);
@@ -592,6 +643,23 @@ impl<'t> Extractor<'t> {
             }
         }
         inner
+    }
+
+    /// The start of the function definition a parameter `binding` belongs to (the innermost around its parameter
+    /// list), from the lists the sweep met: the innermost list holding the parameter is the last one starting at or
+    /// before it that ends after it.
+    fn parameter_owner(&self, binding: &Binding) -> Option<u32> {
+        let at = binding.site.node?.start;
+        let lists = &self.parameter_lists;
+        let mut index = lists.partition_point(|&(start, ..)| start <= at);
+        while index > 0 {
+            index -= 1;
+            let (start, end, owner) = lists[index];
+            if start <= at && at < end {
+                return (owner != NO_OWNER).then_some(owner);
+            }
+        }
+        None
     }
 
     /// Calls and references of the file's own definitions, named once every definition is.
@@ -1375,7 +1443,7 @@ fn follow<'r, S: Syntax<'r>>(
     let name = &*read.name;
     let Some(((scope, index), bindings)) = read.found.filter(|&((_, index), chain)| chain[index].shadows()) else {
         // A builtin is outside every workspace; an unbound name a star import may bind.
-        return (!PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(name)).then_some(Found::Open);
+        return (!read.builtin).then_some(Found::Open);
     };
     let binding = &bindings[index];
     if binding.is_deletion() {
@@ -1553,16 +1621,6 @@ fn declared_parameter_reference<'r, S: Syntax<'r>>(
         }
         Found::Open => Found::Open,
     })
-}
-
-fn parameter_owner<'r, S: Syntax<'r>>(binding: &Binding, node: &S) -> Option<u32> {
-    binding
-        .site
-        .node?
-        .locate(&node.document())?
-        .ancestors()
-        .find(|node| node.kind() == "function_definition")
-        .map(|node| node.range().start as u32)
 }
 
 fn annotation_reference(text: &str) -> String {
