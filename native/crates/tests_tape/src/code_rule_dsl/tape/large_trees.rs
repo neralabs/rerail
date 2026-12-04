@@ -39,7 +39,7 @@ fn program(lang: &str, expr: &str) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
     Wide(usize),
     Balanced(u32),
@@ -244,8 +244,56 @@ fn measure(
     ))
 }
 
-/// A small LLVM mutation can change an entire valid tree. The recipe describes
-/// structure; the full generated source never goes through the copying parity oracle.
+fn recipe_shape(label: &str, recipe: &[u8], tier: u32) -> Shape {
+    let mut bytes = [0; 5];
+    let used = recipe.len().min(bytes.len());
+    bytes[..used].copy_from_slice(&recipe[..used]);
+    let a = usize::from(u16::from_le_bytes([bytes[1], bytes[2]]));
+    let b = usize::from(u16::from_le_bytes([bytes[3], bytes[4]]));
+    let span = 256usize << tier.min(12);
+    let wide = if span > 65_536 {
+        a | (usize::from(bytes[0] >> 2) << 16)
+    } else {
+        a
+    };
+    let max_depth = match label {
+        "rr" => 192,
+        "json" => 32_768,
+        "python" | "java" | "rust" => 65_536,
+        _ => 16_384,
+    };
+    let depth = 1 + b % span.min(max_depth);
+    match bytes[0] % 4 {
+        0 => Shape::Wide(1 + wide % span),
+        1 => Shape::Balanced(1 + (a as u32 % (8 + tier.min(10)))),
+        2 => Shape::Branches(1, depth),
+        _ => Shape::Branches(1 + wide % (span / depth).max(1), depth),
+    }
+}
+
+#[test]
+fn tree_recipe_reaches_the_campaign_limits() {
+    assert_eq!(
+        recipe_shape("json", &[252, 255, 255], 12),
+        Shape::Wide(1_048_576)
+    );
+    for (lang, limit) in [("rr", 192u16), ("json", 32_768), ("go", 16_384)] {
+        let [lo, hi] = (limit - 1).to_le_bytes();
+        assert_eq!(
+            recipe_shape(lang, &[2, 0, 0, lo, hi], 12),
+            Shape::Branches(1, usize::from(limit))
+        );
+    }
+    for lang in ["python", "java", "rust"] {
+        assert_eq!(
+            recipe_shape(lang, &[2, 0, 0, 255, 255], 12),
+            Shape::Branches(1, 65_536)
+        );
+    }
+}
+
+/// A small LLVM mutation can change an entire valid tree. The generated source
+/// goes through the forward tape walk used for the large expression benchmarks.
 #[cfg(rerail_libfuzzer)]
 pub(super) fn check_recipe(
     grammar: &Arc<Grammar>,
@@ -253,23 +301,7 @@ pub(super) fn check_recipe(
     tier: u32,
 ) -> Result<(usize, usize), String> {
     let label = language::label(grammar.dialect()).unwrap();
-    let mut bytes = [0; 5];
-    let used = recipe.len().min(bytes.len());
-    bytes[..used].copy_from_slice(&recipe[..used]);
-    let a = usize::from(u16::from_le_bytes([bytes[1], bytes[2]]));
-    let b = usize::from(u16::from_le_bytes([bytes[3], bytes[4]]));
-    let span = 256usize << tier.min(8);
-    let depth = 1 + b % if label == "rr" {
-        span.min(192)
-    } else {
-        span.min(16_384)
-    };
-    let shape = match bytes[0] % 4 {
-        0 => Shape::Wide(1 + a % span),
-        1 => Shape::Balanced(1 + (a as u32 % (8 + tier.min(8)))),
-        2 => Shape::Branches(1, depth),
-        _ => Shape::Branches(1 + a % (span / depth).max(1), depth),
-    };
+    let shape = recipe_shape(label, recipe, tier);
     let (source, operands, width, depth) = shape.build(label);
     let mut records = Vec::new();
     let mut observed = (0, 0);

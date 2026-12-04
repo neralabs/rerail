@@ -31,7 +31,8 @@ LibFuzzer reconstructs its edge map from the corpus. Its in-memory mutation sequ
 
 The default schedule covers the file, fragment, literal, and tape targets. Seventeen expression grammars also have a `tree-LANGUAGE` target.
 These targets mutate five-byte recipes for valid wide, balanced, nested, and mixed trees.
-Each visit doubles the size limit, up to 65,536 children or 16,384 nested groups. Rerail nesting stops at 192 groups.
+Each visit doubles the size limit, up to 1,048,576 children.
+Python, Java, and Rust reach 65,536 nested groups. JSON reaches 32,768. Rerail stops at 192. The other expression targets reach 16,384.
 The status output gives the greatest measured depth and child count for each target.
 
 The tape target checks the Rust and Cranelift readers. Separate visits check newly retained tape inputs on the vector interpreter, vector JIT, Metal, and CUDA.

@@ -547,7 +547,7 @@ def run(args, load_seeds):
                 max_len=limit,
                 literals=any(t.startswith("literal-") for t in cfg["targets"]),
                 seconds=max(1, cfg["seconds"] - used),
-                tier=min(tier, 8),
+                tier=min(tier, 12),
             )
             print(
                 f"Turn {turn}, attempt {attempt}, {target}, {spec['seconds']} s, tier {spec['tier']}",
