@@ -71,16 +71,21 @@ impl ViewAt {
     }
 }
 
-/// A relation's own facts its read is priced from (`PlanAt::read_facts`, `orders::planned_read`): its name and width,
-/// the key's columns' distinct values (its statistics', else its rows), whether a producer of the run wrote it, and
-/// whether it is a base input (its reads are planned by no record).
+/// An input as the run holds it (`PlanAt::input`): the name it holds it by (`None`: a load no name was given), its
+/// width, and whether it is a base input (its reads are planned by no record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputAt {
+    pub name: Option<String>,
+    pub k: usize,
+    pub base: bool,
+}
+
+/// A relation's own facts its read is priced from (`PlanAt::read_facts`, `orders::planned_read`): the key's columns'
+/// distinct values (its statistics', else its rows), and whether a producer of the run wrote it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadFacts {
-    pub name: String,
-    pub k: usize,
     pub distinct: f64,
     pub produced: bool,
-    pub base: bool,
 }
 
 /// An order a relation keeps of its rows (`PlanAt::kept`: setfix's chains, kept from the waves that made it): its
@@ -161,7 +166,9 @@ pub trait PlanAt {
     /// they are now: a key its maker checked, or one measured where it lies (`Part::key_one`), or a key of an index in
     /// its block measured where it lies; a relation of one row or none. None measured: `false`.
     fn one_row(&self, s: &Source, cols: &[usize]) -> bool;
-    /// Relation `s`'s own facts its read by key `cols` is priced from: `None` for a view, or a relation with no name.
+    /// Input `s` as the run holds it, a view too: `None` where it holds none by `s`.
+    fn input(&self, s: &Source) -> Option<InputAt>;
+    /// Relation `s`'s own facts its read by key `cols` is priced from: `None` for a view.
     fn read_facts(&self, s: &Source, cols: &[usize]) -> Option<ReadFacts>;
     /// The orders relation `s` keeps of its rows (none for a view).
     fn kept(&self, s: &Source) -> Vec<KeptOrder>;
@@ -291,12 +298,15 @@ impl ReadForm {
     }
 }
 
-/// A keyed read as a reader's open makes it (`read_at`): its form, how it lists a key's rows, and how its rows lie.
+/// A keyed read as a reader's open makes it (`read_at`): its form, how it lists a key's rows, how its rows lie, and
+/// the planner's form for it where the open asks for one (`orders::planned_read`: a derived named input's read that
+/// no earlier form takes, as setfix's `made_index` asks `read_form`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadAt {
     pub form: ReadForm,
     pub listing: crate::orders::Listing,
     pub lying: crate::orders::Lying,
+    pub planned: Option<rerail_logic_core::code_rule_dsl::logic::access::Form>,
 }
 
 /// How rows `parts` lie (`orders::Lying`): each part's recorded runs within it, in row order over the parts.
@@ -328,17 +338,18 @@ pub fn read_at<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize], then: Opt
     }
     if let Some(v) = at.view(s) {
         if v.keyed.is_some_and(|k| cols.contains(&k)) {
-            return Some(ReadAt { form: ReadForm::KeyOne, listing: Listing::One, lying: Lies::default() });
+            return Some(ReadAt { form: ReadForm::KeyOne, listing: Listing::One, lying: Lies::default(), planned: None });
         }
-        return Some(ReadAt { form: ReadForm::View, listing: Listing::Rows, lying: at.lying(s).unwrap_or_default() });
+        return Some(ReadAt { form: ReadForm::View, listing: Listing::Rows, lying: at.lying(s).unwrap_or_default(), planned: None });
     }
     let parts = at.relation(s)?;
+    let input = at.input(s)?;
     let facts = at.read_facts(s, cols);
     let held: Vec<&Part> = parts.iter().filter(|p| p.len > 0).collect();
     // Its rows one part, every row of its relation: a block's own.
     let one_block = matches!(held.as_slice(), [p] if p.skip == 0 && p.len == p.rel.rows.len());
     let lying = at.lying(s).unwrap_or_default();
-    let rows = |form| ReadAt { form, listing: Listing::Rows, lying: lying.clone() };
+    let rows = |form| ReadAt { form, listing: Listing::Rows, lying: lying.clone(), planned: None };
     // An order the key leads, made over the key's columns (`key`) then `then`: its runs where recorded ones cover
     // every row, else one.
     let ordered = |form, key: &[usize]| {
@@ -352,14 +363,14 @@ pub fn read_at<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize], then: Opt
         if cols.len() == 1 && then.is_none() && one_block && at.switches().by_value && !at.dead(s) && by_value(&parts, cols[0]) {
             return rows(ReadForm::ByValue);
         }
-        ReadAt { form, listing: Listing::Led { cols: then.into_iter().collect(), runs, past: false }, lying: lying.clone() }
+        ReadAt { form, listing: Listing::Led { cols: then.into_iter().collect(), runs, past: false }, lying: lying.clone(), planned: None }
     };
     if one_block && hash_index(&parts, cols) {
         return Some(rows(ReadForm::Block));
     }
     let kept = at.kept(s);
-    let by_kept = |form, o: &KeptOrder| ReadAt { form, listing: Listing::Led { cols: o.cols[o.served(cols)..].to_vec(), runs: o.runs, past: false }, lying: lying.clone() };
-    let unread = facts.as_ref().is_some_and(|r| crate::orders::unread(&r.name, r.k, cols));
+    let by_kept = |form, o: &KeptOrder| ReadAt { form, listing: Listing::Led { cols: o.cols[o.served(cols)..].to_vec(), runs: o.runs, past: false }, lying: lying.clone(), planned: None };
+    let unread = input.name.as_deref().is_some_and(|name| crate::orders::unread(name, input.k, cols));
     if !unread && let Some((i, o)) = kept.iter().enumerate().find(|(_, o)| o.answers(cols)) {
         return Some(by_kept(ReadForm::Kept(i), o));
     }
@@ -369,18 +380,24 @@ pub fn read_at<P: PlanAt + ?Sized>(at: &P, s: &Source, cols: &[usize], then: Opt
     if let Some(l) = lies_in(&lying, cols) {
         return Some(ordered(ReadForm::InPlace, &l.key));
     }
-    if let Some(r) = facts.as_ref().filter(|r| !r.base) {
-        use rerail_logic_core::code_rule_dsl::logic::access::Form;
-        match crate::orders::planned_read(&r.name, r.k, cols, r.distinct, false, r.produced) {
-            Some(Form::Bitmaps) => return Some(rows(ReadForm::Bitmaps)),
-            Some(Form::Order) if crate::orders::orders_arm() == 0 => return Some(ordered(ReadForm::Order, cols)),
-            _ => {}
-        }
+    // A derived named input's read no earlier form takes: the planner's form, asked (its rows lie on no order the key
+    // leads).
+    use rerail_logic_core::code_rule_dsl::logic::access::Form;
+    let planned = match (&input.name, &facts) {
+        (Some(name), Some(r)) if !input.base => crate::orders::planned_read(name, input.k, cols, r.distinct, false, r.produced),
+        _ => None,
+    };
+    let asked = |r: ReadAt| Some(ReadAt { planned, ..r });
+    match planned {
+        Some(Form::Bitmaps) => return asked(rows(ReadForm::Bitmaps)),
+        Some(Form::Order) if crate::orders::orders_arm() == 0 => return asked(ordered(ReadForm::Order, cols)),
+        _ => {}
     }
     if one_block && cols.len() <= rerail_blocks::relation::MAX_KEY {
-        return Some(rows(ReadForm::Hash));
+        // Made at its first probe where no form or a block hash index was planned; else built at the open.
+        return asked(rows(if planned.is_none_or(|f| f == Form::Block) { ReadForm::Hash } else { ReadForm::Block }));
     }
-    Some(ordered(ReadForm::Order, cols))
+    asked(ordered(ReadForm::Order, cols))
 }
 
 /// For a key of several columns (`cols`) of relation `s` (`n` rows, orders `kept`), a kept order holding every row
@@ -828,6 +845,9 @@ pub mod catalogue {
         rerail_logic_core::code_rule_dsl::text::automata::text_functions(&format!("/{name}{consts:?}"))
     }
 }
+
+mod order;
+pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, writer_at};
 
 #[cfg(test)]
 mod tests;

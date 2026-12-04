@@ -12234,6 +12234,18 @@ pub struct JoinRule {
     /// derives its head rows' order from (`arrives::of_join`): its planned runs (AD-010), and debug builds' check of
     /// its rows (`OrderCheck`).
     planned: Option<Arc<Planned>>,
+    /// Its spec compiled and analysed over the run (`RERAIL_COMPILE_REPORT`, `report_planned`): what the order
+    /// report plans it from (the Class Executor plan S4d5b).
+    over_run: Option<Arc<OverRun>>,
+}
+
+/// A join's spec compiled and analysed over the run (`report_planned`), as the order report reads it
+/// (`plan_at::WriterAt`): its analyses, each input's source by its number, the inputs it read, and each step's item.
+pub(super) struct OverRun {
+    analysed: rerail_exec::plan_at::Analysed,
+    srcs: Vec<Option<spec::Source>>,
+    rels: Vec<(spec::Source, Arc<InRel>)>,
+    items: Vec<usize>,
 }
 
 /// Counts an order past a relation's first written (the run's profile): at a wave or at close, `rows` rows, `cpu` s.
@@ -12295,6 +12307,7 @@ impl JoinRule {
             cells: None,
             class: Default::default(),
             planned: None,
+            over_run: None,
         }
     }
     /// The document of node cell `v` (`Step::Doc`, `Step::DocOf`, a fused test's `doc` columns and parameters): the
@@ -13174,10 +13187,15 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
             h.values == h.rows && h.rows as usize == rel.n
         })
     }
+    /// Its name once the run holds it by one, its width, and whether it is a base input; a view's too.
+    fn input(&self, s: &spec::Source) -> Option<rerail_exec::plan_at::InputAt> {
+        let rel = &self.rels.iter().find(|(x, _)| x == s)?.1;
+        Some(rerail_exec::plan_at::InputAt { name: rel.name.get().cloned(), k: rel.k, base: rel.base })
+    }
     fn read_facts(&self, s: &spec::Source, cols: &[usize]) -> Option<rerail_exec::plan_at::ReadFacts> {
         let rel = self.held(s)?;
         let (distinct, _, produced) = rel.read_facts(cols);
-        Some(rerail_exec::plan_at::ReadFacts { name: rel.name.get()?.clone(), k: rel.k, distinct, produced, base: rel.base })
+        Some(rerail_exec::plan_at::ReadFacts { distinct, produced })
     }
     /// Its chains, kept from the waves that made it (`InRel::chains`).
     fn kept(&self, s: &spec::Source) -> Vec<rerail_exec::plan_at::KeptOrder> {
@@ -13214,17 +13232,23 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
 /// - where it compiled, `analyse-report same :: <spec>` or `analyse-report differs <analysis>@<step>... :: <spec>`, by
 ///   analysis: `steps` (an atom's input and keys compared as a set, the binding's matchers and tests set aside),
 ///   `ranges`, `ordered`, `multi`, `probes`, `one`, `lookups`.
-fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], skip: Option<usize>, ours: &rerail_exec::rule::compile::Compiled, rels: Vec<(spec::Source, Arc<InRel>)>, j: &JoinRule) {
+///
+/// Its compile and analyses over the run are given back for every join, the lines said once a spec: what the order
+/// report (S4d5b) plans the join's writer from.
+fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], skip: Option<usize>, ours: &rerail_exec::rule::compile::Compiled, rels: Vec<(spec::Source, Arc<InRel>)>, j: &JoinRule) -> Option<OverRun> {
     use rerail_exec::rule::{Src as R, Step as S, compile};
     static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
     let text = spec.to_text().replace('\n', " ; ");
-    if !SEEN.lock().unwrap().get_or_insert_default().insert(text.clone()) {
-        return;
-    }
+    let first = SEEN.lock().unwrap().get_or_insert_default().insert(text.clone());
     let mut over = OverInputs { syms: Some(syms), rels };
     let mut facts = rerail_exec::plan_at::Compiling::new(&mut over);
     let compiled = compile::compile(spec, &mut facts, pre, skip);
     let srcs = facts.srcs;
+    // The join's run as the order report reads it: each step's item, the spec's items less those dropped and its head.
+    let run = |a: rerail_exec::plan_at::Analysed, srcs: Vec<Option<spec::Source>>, rels: Vec<(spec::Source, Arc<InRel>)>, dropped: &[usize]| {
+        let items = (0..spec.items.len()).filter(|at| !dropped.contains(at) && !matches!(spec.items[*at], spec::ArchivedJoinItem::Head(_))).collect();
+        OverRun { analysed: a, srcs, rels, items }
+    };
     // An atom's or an aggregate's keys, by column: the same key set in another order.
     let by_col = |s: &S| {
         let mut s = s.clone();
@@ -13246,9 +13270,14 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
             }
         }
     };
-    eprintln!("compile-report {kind} :: {text}");
-    let Ok(theirs) = compiled else { return };
+    if first {
+        eprintln!("compile-report {kind} :: {text}");
+    }
+    let Ok(theirs) = compiled else { return None };
     let a = rerail_exec::plan_at::analysed(&theirs.steps, &theirs.out, &theirs.multi, &srcs, &over);
+    if !first {
+        return Some(run(a, srcs, over.rels, &theirs.dropped));
+    }
     // A step as both sides state it: its input numbered alike (setfix's numbers its relations, the run's its steps),
     // its keys as a set, the binding's matcher and test, and a function's texts, set aside.
     let plain = |s: &S| match by_col(s) {
@@ -13289,8 +13318,9 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
     if let Some(i) = (0..n).find(|&i| a.ordered.iter().find(|o| o.0 == i) != ordered.iter().find(|o| o.0 == i)) {
         let planned = read(i).and_then(|(s, cols)| {
             let r = rerail_exec::plan_at::PlanAt::read_facts(&over, &s, &cols)?;
-            let lies = rerail_exec::plan_at::PlanAt::relation(&over, &s).is_some_and(|parts| rerail_exec::plan_at::lies_on(&parts, &cols).is_some());
-            Some(rerail_exec::orders::planned_read(&r.name, r.k, &cols, r.distinct, lies, r.produced))
+            let input = rerail_exec::plan_at::PlanAt::input(&over, &s)?;
+            let lies = rerail_exec::plan_at::PlanAt::lying(&over, &s).is_some_and(|l| rerail_exec::plan_at::lies_in(&l, &cols).is_some());
+            Some(rerail_exec::orders::planned_read(input.name.as_deref()?, input.k, &cols, r.distinct, lies, r.produced))
         });
         let (theirs, ours) = (ordered.iter().find(|o| o.0 == i).map(|o| o.1), a.ordered.iter().find(|o| o.0 == i).map(|o| o.1));
         differs.push(format!("ordered@{i}={theirs:?}/{ours:?}(planned {planned:?}; {})", index(i)));
@@ -13317,6 +13347,7 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
     let limits = rerail_exec::plan_at::Limits { slots: rerail_join_classes::class::SLOTS, steps: rerail_join_classes::parts::STEPS_MOST, witness_probes: WITNESS_PROBES, stage_keys: STAGE_KEYS, stage_tests: STAGE_TESTS };
     let ours = rerail_exec::plan_at::chained(&a, &theirs.out, theirs.nslots, &srcs, &over, limits);
     eprintln!("chain-report {} :: {text}", chain_report(&class_site::chain_of(j), &ours));
+    Some(run(a, srcs, over.rels, &theirs.dropped))
 }
 
 /// A chain's parts as `chain_report` compares them: each part's kind (a view's as a plain one's where `plain`), its
@@ -13541,7 +13572,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     let is = |c: i64, atom: Option<i64>, text: &str| Some(c) == atom || (c >= DEFERRED && syms.with_name(c, |t| t == text));
     let mut j = JoinRule::encoded(analysed(plan, !rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()), |c| is(c, dot, "."), |c| is(c, empty, "")));
     if let Some((ours, rels)) = report {
-        report_planned(spec, syms, pre, skip, &ours, rels, &j);
+        j.over_run = report_planned(spec, syms, pre, skip, &ours, rels, &j).map(Arc::new);
     }
     let items: Vec<usize> = (0..spec.items.len()).filter(|at| !dropped.contains(at) && !matches!(spec.items[*at], spec::ArchivedJoinItem::Head(_))).collect();
     if items.len() == j.steps.len() {
@@ -14525,7 +14556,12 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
                 }
             }
         }
-        rerail_exec::orders::plan(&rels, &writers, reads, writes, laid)
+        let report = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_COMPILE_REPORT").is_some()).then(|| writes.clone());
+        let planned = rerail_exec::orders::plan(&rels, &writers, reads, writes, laid);
+        if let Some(writes) = report {
+            order_report(&js, store, &planned.0, writes, name);
+        }
+        planned
     };
     for (r, cost) in priced.into_iter().enumerate() {
         let Some(cost) = cost else { continue };
@@ -14590,6 +14626,89 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
         _ => {}
     }
     plan
+}
+
+/// The Class Executor plan S4d5b's report (`RERAIL_COMPILE_REPORT`, information, not a gate): the component's order
+/// plan over the run (`plan_at::order_plan`: its writers compiled and analysed over the run, `JoinRule::over_run`; its
+/// inputs read through `OverInputs`; its heads as the store holds them at its open) against setfix's (`theirs`), said
+/// as `order-report same <comp>`, or `order-report differs <comp> :: <field>=<setfix's>/<the run's> ...`: `heads`,
+/// `w<w>:steps@<step>`, `w<w>:arrives`, `w<w>:emit`, `w<w>:layouts@<step>` (a layout's key as a set: the run's compile
+/// takes keys in item order, setfix's in its index's), `reads`, `laid`. `order-report none` where a writer has no
+/// compile over the run.
+fn order_report(js: &[(&JoinRule, usize)], store: &Store, theirs: &rerail_exec::OrderPlan, writes: Vec<rerail_exec::ProducerWrite>, name: &str) {
+    use rerail_exec::plan_at::{HeadAt, HeadOrder, WriterAt};
+    if let Some(w) = js.iter().position(|(j, _)| j.over_run.is_none()) {
+        eprintln!("order-report none {name} :: w{w} not compiled over the run");
+        return;
+    }
+    let mut rels: Vec<(spec::Source, Arc<InRel>)> = Vec::new();
+    for (j, _) in js {
+        for (s, rel) in j.over_run.as_ref().map_or(&[][..], |r| &r.rels[..]) {
+            if !rels.iter().any(|(x, _)| x == s) {
+                rels.push((s.clone(), Arc::clone(rel)));
+            }
+        }
+    }
+    let over = OverInputs { syms: None, rels };
+    let heads: Vec<HeadAt> = store.rels.iter().map(|r| HeadAt {
+        k: r.k,
+        planned: !(r.n > 0 || r.lat.is_some() || r.ordered || r.k == 0),
+        orders: r.idx.iter().map(|ix| HeadOrder { cols: ix.cols.to_vec(), hashed: ix.hash_key().len(), runs: ix.runs_of(None), delta_runs: ix.runs_of(Some(r.wave)) }).collect(),
+        n: r.n as u32,
+        delta: (r.lo as u32, r.hi as u32),
+        past: r.indexed < r.n,
+        lying: rerail_exec::orders::Lying { runs: r.sorted.ranges(0, r.n as u32), len: r.n as u32 },
+    }).collect();
+    let writers: Vec<WriterAt<'_>> = js.iter().filter_map(|&(j, head)| {
+        let run = j.over_run.as_deref()?;
+        let plan = j.planned.as_deref().map(|p| rerail_exec::orders::JoinPlan { spec: &p.spec, pre: &p.pre, skip: p.skip, items: &run.items });
+        Some(WriterAt { plan, head, rows: j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0), analysed: &run.analysed, srcs: &run.srcs })
+    }).collect();
+    let (ours, _) = rerail_exec::plan_at::order_plan(&over, &heads, &writers, writes);
+    let cut = |s: String| if s.chars().count() > 240 { format!("{}…", s.chars().take(240).collect::<String>()) } else { s };
+    let mut differs: Vec<String> = Vec::new();
+    if theirs.heads != ours.heads {
+        differs.push(cut(format!("heads={:?}/{:?}", theirs.heads, ours.heads)));
+    }
+    for (w, (a, b)) in theirs.writers.iter().zip(&ours.writers).enumerate() {
+        if let Some((x, y)) = a.steps.iter().zip(&b.steps).find(|(x, y)| x != y) {
+            differs.push(cut(format!("w{w}:steps@{}={:?}/{:?}", x.0, x.1, y.1)));
+        } else if a.steps.len() != b.steps.len() {
+            differs.push(format!("w{w}:steps={}/{}", a.steps.len(), b.steps.len()));
+        }
+        if a.arrives != b.arrives || a.why != b.why {
+            differs.push(cut(format!("w{w}:arrives={:?}({:?})/{:?}({:?})", a.arrives, a.why, b.arrives, b.why)));
+        }
+        if a.emit != b.emit {
+            differs.push(format!("w{w}:emit={:?}/{:?}", a.emit, b.emit));
+        }
+        let set = |l: &rerail_exec::StepRead| {
+            let mut l = l.clone();
+            l.key.sort_unstable();
+            l
+        };
+        if let Some((x, y)) = a.layouts.iter().zip(&b.layouts).find(|(x, y)| x.0 != y.0 || set(&x.1) != set(&y.1)) {
+            differs.push(cut(format!("w{w}:layouts@{}={:?}/{:?}", x.0, x.1, y.1)));
+        } else if a.layouts.len() != b.layouts.len() {
+            differs.push(format!("w{w}:layouts={}/{}", a.layouts.len(), b.layouts.len()));
+        }
+    }
+    if theirs.writers.len() != ours.writers.len() {
+        differs.push(format!("writers={}/{}", theirs.writers.len(), ours.writers.len()));
+    }
+    if theirs.reads != ours.reads {
+        let only = |x: &[rerail_exec::ReadPlan], y: &[rerail_exec::ReadPlan]| x.iter().filter(|r| !y.contains(r)).map(|r| format!("{}{:?}:{:?}", r.input, r.cols, r.form)).collect::<Vec<_>>().join(",");
+        differs.push(cut(format!("reads=[{}]/[{}]", only(&theirs.reads, &ours.reads), only(&ours.reads, &theirs.reads))));
+    }
+    if theirs.laid != ours.laid {
+        let names = |l: &[(String, rerail_blocks::order::Laid)], m: &[(String, rerail_blocks::order::Laid)]| l.iter().filter(|x| !m.contains(x)).map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(",");
+        differs.push(cut(format!("laid=[{}]/[{}]", names(&theirs.laid, &ours.laid), names(&ours.laid, &theirs.laid))));
+    }
+    if differs.is_empty() {
+        eprintln!("order-report same {name}");
+    } else {
+        eprintln!("order-report differs {name} :: {}", differs.join(" "));
+    }
 }
 
 /// The Class Executor plan S4d5a's report (`RERAIL_COMPILE_REPORT`, information, not a gate): each keyed read of an

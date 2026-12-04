@@ -12,7 +12,8 @@ setfix's, the specs that differ counted by analysis (a spec may differ in severa
 or differing, by what differs first; and its `read-report` lines (S4d5a's): each keyed read of an input at a
 component's open, setfix's listing against the run's, the reads that differ counted by setfix's path, its listing and
 the run's form and listing (a lying that differs alone is counted as such, by path and form; its line shows both
-sides' runs).
+sides' runs); and its `order-report` lines (S4d5b's): each component's order plan over the run against setfix's, the
+components that differ counted by field (a writer's fields by name: steps, arrives, emit, layouts).
 
 Prints the steps that agree, by form; those that differ, by (today's -> planned); those the plan leaves unfit, by
 why; and with --show, up to N rules of each difference.
@@ -24,6 +25,7 @@ import re
 COMPILE = re.compile(r"^compile-report (.*?) :: (.*)$")
 ANALYSE = re.compile(r"^analyse-report (same|differs ([^:]*?)) :: (.*)$")
 READ = re.compile(r"^read-report (same|differs) (\S+) w\d+ s\d+ (\S+) cols (\[.*?\]) then (\S+) :: setfix (.*?) lies (\d+)/(\d+) path (\d+) / run (.*)$")
+ORDER = re.compile(r"^order-report (same|differs|none) (\S+)(?: :: (.*))?$")
 CHAIN = re.compile(r"^chain-report (same|view|differs) ?(.*?) :: (.*)$")
 LINE = re.compile(r"^sig-report (same|differs) (\S+)(?: -> (unfit \((.*)\)|\S+))? step (\d+) (\S+) :: (.*)$")
 
@@ -62,7 +64,17 @@ def main():
     read_specs = collections.defaultdict(list)
     chained = collections.Counter()
     chained_specs = collections.defaultdict(list)
+    ordered = collections.Counter()
+    ordered_comps = collections.defaultdict(list)
     for line in open(a.log, errors="replace"):
+        if m := ORDER.match(line.rstrip("\n")):
+            kind, comp, detail = m.groups()
+            # Each differing field by name (a writer's without its number or step).
+            fields = sorted({re.sub(r"^w\d+:", "", re.sub(r"@\d+", "", f.split("=", 1)[0])) for f in re.findall(r"(?:^| )((?:w\d+:)?\w+(?:@\d+)?=)", detail or "")}) if kind == "differs" else [kind]
+            for f in fields:
+                ordered[f] += 1
+                ordered_comps[f].append(f"{comp} :: {detail or ''}")
+            continue
         if m := READ.match(line.rstrip("\n")):
             agree, comp, rel, cols, then, theirs, truns, tlen, path, run = m.groups()
             if agree == "same":
@@ -142,6 +154,13 @@ def main():
             print(f"  {n:6} {kind}")
             for spec in read_specs[kind][: a.show]:
                 print(f"           {spec[:300]}")
+
+    if ordered:
+        print("\ncomponents' order plans over the run, against setfix's (by field; a component may differ in several):")
+        for kind, n in ordered.most_common():
+            print(f"  {n:6} {kind}")
+            for c in ordered_comps[kind][: a.show]:
+                print(f"           {c[:400]}")
 
     if chained:
         print(f"\n{sum(chained.values())} specs chained over the run, against setfix's:")

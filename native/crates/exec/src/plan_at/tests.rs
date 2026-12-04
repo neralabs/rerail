@@ -135,6 +135,7 @@ struct Run {
     kept: Vec<(Source, KeptOrder)>,
     sketches: Vec<(Source, usize, ColumnSketch)>,
     dead: Vec<Source>,
+    base: Vec<Source>,
 }
 
 impl Run {
@@ -144,7 +145,7 @@ impl Run {
             let parts = parts.iter().map(|&n| relation(Box::leak(Box::new(block())), n)).collect();
             (Source::Native(name.to_owned()), parts)
         }).collect();
-        Run { rels, atoms: Vec::new(), views: Vec::new(), ones: Vec::new(), sw: Switches { row_programs: true, view_tests: true, keyed: true, latest: true, by_value: false }, kept: Vec::new(), sketches: Vec::new(), dead: Vec::new() }
+        Run { rels, atoms: Vec::new(), views: Vec::new(), ones: Vec::new(), sw: Switches { row_programs: true, view_tests: true, keyed: true, latest: true, by_value: false }, kept: Vec::new(), sketches: Vec::new(), dead: Vec::new(), base: Vec::new() }
     }
 }
 
@@ -183,6 +184,19 @@ impl PlanAt for Run {
     }
     fn one_row(&self, s: &Source, cols: &[usize]) -> bool {
         self.ones.iter().any(|(x, k)| x == s && k.iter().all(|c| cols.contains(c)))
+    }
+    /// A native relation by its name, two columns wide (`relation`'s); a view of its columns; a base input where
+    /// named so.
+    fn input(&self, s: &Source) -> Option<InputAt> {
+        let name = match s {
+            Source::Native(t) => Some(t.clone()),
+            _ => None,
+        };
+        let k = match self.view(s) {
+            Some(v) => v.cols.len(),
+            None => self.relation(s).map(|_| 2)?,
+        };
+        Some(InputAt { name, k, base: self.base.contains(s) })
     }
     fn read_facts(&self, _: &Source, _: &[usize]) -> Option<ReadFacts> {
         None
@@ -494,4 +508,79 @@ fn a_least_joined_back_at_its_extreme() {
     assert_eq!(chained(&[edge.clone(), gone.clone(), gone.clone()], true), Some(("an aggregate joined back at its extreme", Some(1))));
     assert_eq!(chained(&[edge.clone(), gone.clone(), edge.clone()], true), None, "another input");
     assert_eq!(chained(&[edge, gone.clone(), gone], false), None, "the switch off");
+}
+
+/// Component relation 0 as it opens: 8 rows on one order `[0, 1]`, its delta rows 4..8 (a run each), every row
+/// recorded in that order.
+fn head8() -> HeadAt {
+    HeadAt {
+        k: 2,
+        planned: false,
+        orders: vec![HeadOrder { cols: vec![0, 1], hashed: 0, runs: 2, delta_runs: 1 }],
+        n: 8,
+        delta: (4, 8),
+        past: false,
+        lying: crate::orders::Lying { runs: vec![(0, 8, vec![0, 1])], len: 8 },
+    }
+}
+
+/// `text`'s spec compiled and analysed over `run`, as a writer of relation 0 (no join plan kept), planned over the
+/// heads `heads`.
+fn order_planned(run: &mut Run, text: &str, heads: &[HeadAt]) -> (crate::orders::Writer<'static>, crate::OrderPlan) {
+    let join = crate::spec::JoinSpec::parse(text).expect("a join's text").encode();
+    let mut facts = Compiling::new(run);
+    let Ok(c) = crate::rule::compile::compile(&join, &mut facts, &[], None) else { panic!("its steps") };
+    let srcs = facts.srcs;
+    let a = super::analysed(&c.steps, &c.out, &c.multi, &srcs, run);
+    let w = WriterAt { plan: None, head: 0, rows: 1.0, analysed: &a, srcs: &srcs };
+    let writer = writer_at(run, heads, &w);
+    let writer = crate::orders::Writer { plan: None, head: writer.head, rows: writer.rows, steps: writer.steps, layouts: writer.layouts };
+    let (plan, _) = order_plan(run, heads, &[w], Vec::new());
+    (writer, plan)
+}
+
+/// A writer's steps over the run: a component relation's delta scanned in its record's order, one run; an input
+/// probed as its open makes it (a block hash index made at its first probe: rows); a component relation probed
+/// through its order, led by its column past the key over its runs. Its layouts: none for a scan, a base input's in
+/// place where its rows lie on the key, a component relation's key-led. The plan's reads: the derived input's keyed
+/// read, no form planned (no record); its laid inputs: those read in row order with a record.
+#[test]
+fn a_writers_plan_over_the_run() {
+    use crate::arrives::{Arrives, Runs};
+    use crate::orders::{Listing, Scan, Step as Read};
+    use rerail_join_forms::Form;
+    let edge = Source::Native("edge".into());
+    let mut run = Run::of(&[("edge", &[8])]);
+    let heads = [head8()];
+    let (w, plan) = order_planned(&mut run, &format!("pos d0 v0 v1\npos {EDGE} v1 v2\npos c0 v2 v3\nhead v0 v3"), &heads);
+    let one = Arrives::on(&[0, 1]).expect("an order");
+    assert_eq!(w.steps[0], Read::Atom { keyed: false, listing: Listing::Rows, order: Some(one.clone()), scan: Scan::Rel { r: 0, delta: true, range: None } });
+    assert!(matches!(&w.steps[1], Read::Atom { keyed: true, listing: Listing::Rows, scan: Scan::Input(Err(_)), .. }), "{:?}", w.steps[1]);
+    assert_eq!(w.steps[2], Read::Atom { keyed: true, listing: Listing::Led { cols: vec![1], runs: 2, past: false }, order: Some(Arrives { runs: Runs::Many, ..Arrives::on(&[1, 0]).expect("an order") }), scan: Scan::Rel { r: 0, delta: false, range: None } });
+    let layout = |w: &crate::orders::Writer<'_>, k: usize| w.layouts.iter().find(|(s, _)| *s == k).map(|(_, l)| l.clone()).expect("a layout");
+    assert!(layout(&w, 0).form.is_err(), "a scan: no key");
+    assert_eq!(layout(&w, 1).form, Err("a read with no planned form (no record of it): no form"));
+    assert_eq!((layout(&w, 2).form, layout(&w, 2).next, layout(&w, 2).key), (Ok(Form::SearchKeyLed), Some(1), vec![0]));
+    assert_eq!(plan.reads, vec![crate::ReadPlan { input: "edge".into(), k: 2, cols: vec![0], form: None, planned: false }]);
+    assert!(plan.laid.is_empty(), "edge's rows recorded in no order");
+    assert_eq!(plan.writers.len(), 1);
+
+    // Rows of edge recorded in an order on [0, 1], a base input: in place, its laid runs stated, no read planned.
+    let b: &'static Block = Box::leak(Box::new(block()));
+    let placed = relation(b, 8);
+    // SAFETY: its descriptor is this test's alone.
+    assert!(unsafe { placed.try_set_known(b, &[(0, 8, &[0, 1])]) });
+    let mut run = Run::of(&[]);
+    run.rels.push((edge.clone(), vec![placed]));
+    run.base.push(edge.clone());
+    let (w, plan) = order_planned(&mut run, &format!("pos d0 v0 v1\npos {EDGE} v1 v2\nhead v0 v2"), &heads);
+    assert_eq!(w.steps[1], Read::Atom { keyed: true, listing: Listing::Led { cols: vec![], runs: 1, past: false }, order: Some(one), scan: Scan::Input(Err("probed by a key".into())) });
+    assert_eq!((layout(&w, 1).form, layout(&w, 1).next, layout(&w, 1).key), (Ok(Form::SearchKeyLed), Some(1), vec![0]));
+    assert!(plan.reads.is_empty(), "a base input's reads are planned by no record");
+    assert_eq!(plan.laid.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["edge"]);
+
+    // A first scan of an input under a range of its column 1: through an order on that column, one run.
+    let mut run = Run::of(&[("edge", &[8])]);
+    let (w, _) = order_planned(&mut run, &format!("pos {EDGE} v0 v1\nlt v1 i:3\nhead v0 v1"), &heads);
+    assert!(matches!(&w.steps[0], Read::Atom { keyed: false, listing: Listing::Led { cols, runs: 1, past: false }, .. } if *cols == vec![1]), "{:?}", w.steps[0]);
 }
