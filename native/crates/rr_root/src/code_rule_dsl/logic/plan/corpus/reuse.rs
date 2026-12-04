@@ -300,13 +300,15 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
     let owner = super::ThreadStore::owner(root).filter(|owner| owner.is_staged());
     let programs: &[&str] = given.map_or(&[], |g| g.programs);
     let checking = super::thread_usage();
-    let kept = super::phases::reading_store().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, read".into()); super::frame::get(&store, key) });
+    let store = super::phases::reading_store();
+    let kept = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, read".into()); super::frame::get_meta(store, key) });
     let Some(kept) = kept else {
         miss(&format!("no frame under the run's key {} (programs {}; {})", &crate::content_store::observe::hex(key)[..12], programs.len(), key_parts(programs, root, options, typing)));
         return Ok(None);
     };
     let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, its leaves checked".into());
     let plans = kept.plans;
+    let image_size = kept.size;
     let (graphs, consulted): (Vec<_>, Vec<_>) = kept.reads.into_iter().partition(|c| c.0 == GRAPHS);
     let Some(summary) = super::Summary::decode(&kept.summary) else {
         miss("the frame's summary does not decode");
@@ -364,11 +366,15 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
             return Ok(None);
         }
     }
+    let Some(bytes) = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, image read".into()); super::frame::get_image(store, key, image_size) }) else {
+        miss("the frame's image does not read");
+        return Ok(None);
+    };
     crate::code_rule_dsl::logic::profile::decision("the run's frame (t33 K4)", || "every read as it was: the kept outputs written, nothing evaluated".into());
     if captured.is_none() { crate::content_store::prepare_cache_directory(out).map_err(|e| Error::Plan(format!("{}: {e}", out.display())))?; }
     let mut report = Report { plans, ..Report::default() };
     let name = crate::code_rule_dsl::logic::plan::output::FILE;
-    let bytes = &kept.image;
+    let bytes = bytes.as_slice();
     if let Some(target) = captured {
         target.extend_from_slice(bytes);
     } else {

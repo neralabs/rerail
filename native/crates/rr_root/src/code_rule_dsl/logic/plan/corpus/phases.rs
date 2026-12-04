@@ -2837,7 +2837,7 @@ pub fn sources(
     }
     // Kept by an earlier process, and every read of its run as it was: its exports, the phase not run.
     let store = if super::keeps_store() { reading_store() } else { None };
-    if let Some(kept) = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "phase 1's frame, read".into()); super::frame::get(store, &identity) }) {
+    if let Some(kept) = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "phase 1's frame, read".into()); super::frame::get_meta(store, &identity) }) {
         let _s = crate::code_rule_dsl::logic::profile::span(|| "phase 1's frame, its reads checked".into());
         let summary = super::Summary::decode(&kept.summary);
         let changes = match summary {
@@ -2846,12 +2846,14 @@ pub fn sources(
         };
         match changes {
             Some(changed) if changed.is_empty() => {
-                crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("kept: every one of its run's {} reads as it was, its exports taken, not run (t33 K4)", kept.reads.len()));
-                // Its exports, read off the image its run wrote, as that run read them.
-                let rows = read_exports(NAME, &*program, &declared, &declared.exports, &kept.image)?;
-                let (one, exports) = one_of_rows(root, label, files, &declared, rows);
-                let report = Report { consulted: kept.reads, plans: kept.plans, ..Report::default() };
-                return Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame: Some((identity, None)), rounds: Vec::new(), keys: Vec::new(), beside: Vec::new(), prepared_ahead: false }));
+                if let Some(image) = store.as_deref().and_then(|store| super::frame::get_image(store, &identity, kept.size)) {
+                    crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("kept: every one of its run's {} reads as it was, its exports taken, not run (t33 K4)", kept.reads.len()));
+                    // Its exports, read off the image its run wrote, as that run read them.
+                    let rows = read_exports(NAME, &*program, &declared, &declared.exports, &image)?;
+                    let (one, exports) = one_of_rows(root, label, files, &declared, rows);
+                    let report = Report { consulted: kept.reads, plans: kept.plans, ..Report::default() };
+                    return Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame: Some((identity, None)), rounds: Vec::new(), keys: Vec::new(), beside: Vec::new(), prepared_ahead: false }));
+                }
             }
             Some(changed) => crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("its frame not taken: {} documents it read changed", changed.len())),
             None => crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || "its frame not taken: a read of its run changed".to_owned()),
