@@ -183,7 +183,8 @@ fn each_step_from_the_tapes_list_is_the_step_counted_among_its_siblings() {
         ("typescript", "src/a.ts", "export function A(x: number): string { if (x) { return `${x}`; } return ''; }\nexport class Z { f() { return 1; } g() {} }\n"),
         ("rust", "src/a.rs", "impl S { fn a(&self) -> u32 { match self.x { 1 => 2, _ => 3 } } }\nmod m { pub fn g() -> u32 { 1 } }\n"),
         ("php", "a.php", "<?php\nfunction f($a) { if ($a) { return 1; } else { return 2; } }\nclass K { public function m() { echo 'x'; } }\n"),
-        ("c", "a.c", "int f(int a) { if (a) { return 1; } return 0; }\nstruct S { int x; };\n"),
+        ("c", "a.c", "int f(int a) { if (a) { return 1; } return 0; }\nstruct S { int x; };\nvoid g(const volatile int a, const char *b);\n"),
+        ("swift", "a.swift", "struct P {\n    let a = 1, b = 2\n    var c: Int = 3\n    private static let d = 4\n}\n"),
         ("go", "a.go", "package main\nfunc f(a int) int { if a > 0 { return 1 }; return 0 }\n"),
         ("java", "A.java", "class A { int f(int a) { if (a > 0) { return 1; } return 0; } }\n"),
         ("sql", "a.sql", "SELECT a, b FROM t WHERE a = 1;\nCREATE TABLE u (x INT);\n"),
@@ -321,7 +322,8 @@ fn a_path_is_spelled_by_its_units_and_labelled_steps() {
 }
 
 /// Measured, not checked (decision 0722 §2, what a step costs; run by hand): over the `.py` files under
-/// `RERAIL_MEASURE_PATHS` (the first `RERAIL_MEASURE_FILES`, 2,000 unless set), every path node's path as `encode`
+/// `RERAIL_MEASURE_PATHS` (the first `RERAIL_MEASURE_FILES`, 2,000 unless set; `RERAIL_MEASURE_LANG` and
+/// `RERAIL_MEASURE_EXT` for another language's, python and py unless set), every path node's path as `encode`
 /// makes it (E, its steps from its parents' children, nothing kept but its bases), against the reads a step by its
 /// place would take (A: each chain node's field, place and kind); and, a step at a time, where E's ordinal is not the
 /// place the tape holds (what a column of E's ordinals would hold).
@@ -332,6 +334,8 @@ fn measure_e_steps() {
     use std::time::Instant;
     let Ok(root) = std::env::var("RERAIL_MEASURE_PATHS") else { return };
     let limit: usize = std::env::var("RERAIL_MEASURE_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+    let lang = std::env::var("RERAIL_MEASURE_LANG").unwrap_or_else(|_| "python".to_owned());
+    let ext = std::env::var("RERAIL_MEASURE_EXT").unwrap_or_else(|_| "py".to_owned());
     let mut files = Vec::new();
     let mut todo = vec![std::path::PathBuf::from(&root)];
     while let Some(d) = todo.pop() {
@@ -339,7 +343,7 @@ fn measure_e_steps() {
             let p = e.path();
             if p.is_dir() {
                 todo.push(p);
-            } else if p.extension().is_some_and(|x| x == "py") {
+            } else if p.extension().is_some_and(|x| *x == *ext) {
                 files.push(p);
             }
         }
@@ -384,13 +388,23 @@ fn measure_e_steps() {
         word_differs: u64,
         entries: u64,
         escaped_parents: u64,
+        // The tapes' bytes and their E lists' (16 bytes, two starts arrays of a u32 a 1,024 nodes and one, 8 bytes an
+        // entry); the steps that search the list (each coded step: no bit says which have an entry) and their time,
+        // against the held place read at the same steps.
+        tape_bytes: u64,
+        list_bytes: u64,
+        // Steps from the tape's list that are not the step counted among their siblings (`steps_unlike_counted`).
+        unlike: u64,
+        searched: u64,
+        ns_search: u128,
+        ns_search_place: u128,
     }
     let mut t = Tally::default();
     let mut worst: Vec<(u128, String, u64)> = Vec::new();
     for path in &files {
         let Ok(source) = std::fs::read_to_string(path) else { continue };
         let rel = path.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
-        let file = FileInput::new(rel.clone(), "python".to_owned(), Arc::new(source.into()), None, None, "core").unwrap();
+        let file = FileInput::new(rel.clone(), lang.clone(), Arc::new(source.into()), None, None, "core").unwrap();
         let Ok(Built::Facts(facts)) = core::build(&file) else { continue };
         let facts = Arc::new(facts);
         let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
@@ -429,6 +443,33 @@ fn measure_e_steps() {
         let (entries, esc) = fast.eords(&p, &dialect).sizes();
         t.entries += entries as u64;
         t.escaped_parents += esc as u64;
+        t.tape_bytes += facts.tape_bytes() as u64;
+        t.list_bytes += (16 + 2 * 4 * (f.len().div_ceil(1024) + 1) + 8 * (entries + esc)) as u64;
+        // The list's searches: each coded step's ordinal, against its place alone.
+        let eo = paths.eords(&p, &dialect);
+        let (bad, _) = super::steps_unlike_counted(&p, &dialect, eo);
+        if t.unlike == 0 && !bad.is_empty() {
+            eprintln!("unlike counted: {rel} {:?}", bad.iter().take(5).map(|&x| (x, dialect.name(f, x), f.parent(x).map(|q| dialect.name(f, q)), f.field(x))).collect::<Vec<_>>());
+        }
+        t.unlike += bad.len() as u64;
+        let coded: Vec<u32> = nodes.iter().copied().filter(|&c| f.parent(c).is_some_and(|q| {
+            let pc = dialect.path_parent(f, q);
+            let grouped = pc.and_then(|pc| pc.slot(f.field(c)).map(|s| pc.slots[s].grouped)).unwrap_or(false);
+            let mut same = 0;
+            path_children_of(f, q, |_, fd| same += u32::from(fd == f.field(c)));
+            grouped || same > 1
+        })).collect();
+        t.searched += coded.len() as u64;
+        let start = Instant::now();
+        for &c in &coded {
+            sink = sink.wrapping_add(u64::from(eo.ordinal_of(f, c).0));
+        }
+        t.ns_search += start.elapsed().as_nanos();
+        let start = Instant::now();
+        for &c in &coded {
+            sink = sink.wrapping_add(u64::from(f.place(c)));
+        }
+        t.ns_search_place += start.elapsed().as_nanos();
         let start = Instant::now();
         let words: Vec<Option<u64>> = nodes.iter().map(|&x| fast.encode(&p, &dialect, &atoms, x)).collect();
         t.ns_tape += start.elapsed().as_nanos();
@@ -533,6 +574,9 @@ fn measure_e_steps() {
     eprintln!("E encode     {:>8.1} ms total, {:>8.1} ns a node  (files whose tape holds the list: {})", t.ns_e as f64 / 1e6, per(t.ns_e, t.nodes), t.tape_lists);
     eprintln!("E (list made) {:>8.1} ms total, {:>8.1} ns a node  (words differing: {})", t.ns_tape as f64 / 1e6, per(t.ns_tape, t.nodes), t.word_differs);
     eprintln!("list made    {:>8.1} ms total, {:>8.1} ns a node of the files'; entries {} ({:.2}% of path nodes), escaped parents {}", t.ns_eords as f64 / 1e6, per(t.ns_eords, t.nodes), t.entries, 100.0 * t.entries as f64 / t.nodes.max(1) as f64, t.escaped_parents);
+    eprintln!("steps from the list not the counted step: {}", t.unlike);
+    eprintln!("tape bytes {}  E list bytes {} ({:.2}%)", t.tape_bytes, t.list_bytes, 100.0 * t.list_bytes as f64 / t.tape_bytes.max(1) as f64);
+    eprintln!("steps searching the list {} ({:.1}% of steps): {:.1} ns a search, the place alone {:.1} ns", t.searched, 100.0 * t.searched as f64 / t.steps.max(1) as f64, per(t.ns_search, t.searched), per(t.ns_search_place, t.searched));
     eprintln!("A reads      {:>8.1} ms total, {:>8.1} ns a node", t.ns_a as f64 / 1e6, per(t.ns_a, t.nodes));
     eprintln!("a read alone: place {:.1} ns, field {:.1} ns, parent {:.1} ns", per(t.ns_place, t.nodes), per(t.ns_field, t.nodes), per(t.ns_parent, t.nodes));
     eprintln!("E siblings read a step (its own step only) {:.1}", t.siblings_e as f64 / t.steps.max(1) as f64);

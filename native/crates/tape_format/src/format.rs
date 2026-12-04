@@ -20,8 +20,9 @@ pub enum Format {
 /// SIBLINGS of named children (version 2) and its NAMED section. Layout 10: its COUNTS' strays (version 2). Layout 11:
 /// its COMMENTS section, and every home with its index (a home without one is refused). Its format 16 key (1116) is a
 /// 16z home's of layout 1, which holds no index: refused, so read cold. Layout 12 (AD-024): a format 17 home's E list
-/// after its index, for node paths' steps.
-const F16_LAYOUT: u32 = 12;
+/// after its index, for node paths' steps. Layout 13: the list also holds a node whose slot holds more than one where
+/// its path siblings either side do not show it.
+const F16_LAYOUT: u32 = 13;
 
 impl Format {
     /// Every format a run may store, as the tests' matrix takes them: 17 with its places (17p) and with everything

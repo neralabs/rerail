@@ -757,7 +757,8 @@ fn e_find(b: &[u8], e: usize, k: usize, i: u32) -> Option<u32> {
 /// multiple of 8 past its end), or `None` for a language without an `EPlan`: its two lists' (starts, entries), then
 /// each list's starts a block of `SIDE_BLOCK` nodes and its entries, as the side lists are laid. One pass over its
 /// parents: each path child's E ordinal (decision 0722 §2: among its slot's children of its kind where the slot is
-/// kind-grouped, else among its slot's), listed where its step codes one and it is not its held place; each listed
+/// kind-grouped, else among its slot's), listed where its step codes one and it is not its held place, or its path
+/// siblings either side do not show that its slot holds more than one (its field's others past another's); each listed
 /// parent with a path child in a field its table lacks. A node path's step is then a few reads (`paths::step_at`):
 /// no sibling is counted, and nothing of a node is kept.
 pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, String> {
@@ -808,9 +809,12 @@ pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, St
         if esc {
             escaped.push((q as u32, 0));
         }
-        for &(c, ord, field, grouped) in &kids {
+        for (i, &(c, ord, field, grouped)) in kids.iter().enumerate() {
             let coded = grouped || in_field.iter().any(|x| x.0 == field && x.1 > 1);
-            if coded && Some(ord) != t.held_place(c as usize) {
+            // A reader sees a slot of more than one by the node's path siblings either side (`shown`); where they do
+            // not show it (its field's others past another field's child), the entry does.
+            let shown = grouped || kids.get(i + 1).is_some_and(|x| x.2 == field) || ord > 0 && i > 0 && kids[i - 1].2 == field;
+            if coded && (Some(ord) != t.held_place(c as usize) || !shown) {
                 differ.push((c, ord));
             }
         }

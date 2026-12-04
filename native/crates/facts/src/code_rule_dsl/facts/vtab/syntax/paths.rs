@@ -601,9 +601,12 @@ impl EOrds {
             if esc {
                 escaped.push(q);
             }
-            for &(c, e, field, grouped) in &kids {
+            for (i, &(c, e, field, grouped)) in kids.iter().enumerate() {
                 let coded = grouped || in_field.iter().any(|x| x.0 == field && x.1 > 1);
-                if coded && e != f.place(c) {
+                // As the writer's (`g17::e_list`): an entry where the node's path siblings either side do not show
+                // its slot holds more than one.
+                let shown = grouped || kids.get(i + 1).is_some_and(|x| x.2 == field) || e > 0 && i > 0 && kids[i - 1].2 == field;
+                if coded && (e != f.place(c) || !shown) {
                     differ.push((c, e));
                 }
             }
