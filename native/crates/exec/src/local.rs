@@ -14,7 +14,70 @@ use rerail_blocks::vector::Vector;
 use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Rows};
 
 use crate::plan_at::held::HeldRel;
-use crate::{HeadInfo, HeadRole};
+use crate::{HeadInfo, HeadRole, Lattice};
+
+/// Built-in lattice join operations (S8) supported in `LocalRel` without setfix code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LatticeOp {
+    Min,
+    Max,
+    BitOr,
+    BitAnd,
+    ShortlexMin,
+}
+
+impl LatticeOp {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "min" | "int_min" => Some(LatticeOp::Min),
+            "max" | "int_max" => Some(LatticeOp::Max),
+            "bitor" | "or" | "bit_or" => Some(LatticeOp::BitOr),
+            "bitand" | "and" | "bit_and" => Some(LatticeOp::BitAnd),
+            "shortlex_min" => Some(LatticeOp::ShortlexMin),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn join(self, old: i64, new: i64, text_of: &dyn Fn(i64) -> String) -> i64 {
+        match self {
+            LatticeOp::Min => old.min(new),
+            LatticeOp::Max => old.max(new),
+            LatticeOp::BitOr => old | new,
+            LatticeOp::BitAnd => old & new,
+            LatticeOp::ShortlexMin => {
+                let a = text_of(old);
+                let b = text_of(new);
+                match a.len().cmp(&b.len()).then_with(|| a.cmp(&b)) {
+                    Ordering::Greater => new,
+                    _ => old,
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn widen_val(self, val: i64) -> i64 {
+        match self {
+            LatticeOp::Min => i64::MIN,
+            LatticeOp::Max => i64::MAX,
+            LatticeOp::BitOr => -1,
+            LatticeOp::BitAnd => 0,
+            LatticeOp::ShortlexMin => val,
+        }
+    }
+}
+
+/// Per-key lattice state on a `LocalRel` (append-only: superseded rows are marked dead in `LocalRel::dead`).
+struct LatticeState {
+    keys: usize,
+    op: LatticeOp,
+    widen: Option<u32>,
+    /// Key hash -> active row ids (usually length 1).
+    by_key: std::collections::HashMap<u64, Vec<u32>>,
+    /// Per-row change count (indexed by row id) for widening.
+    changes: Vec<u32>,
+}
 
 /// Open-addressed deduplication table for a `LocalRel`, matching `join_site::head::Seen`'s 64-bit hash
 /// (`rerail_blocks::SEED` + `mix`).
@@ -267,6 +330,9 @@ pub struct LocalRel {
     pub role: HeadRole,
     pub rows: Rows,
     pub n: u32,
+    /// Dead-row bitset (used when lattice folding supersedes an earlier value for a key).
+    pub dead: Vector<u64>,
+    pub ndead: u32,
     /// Semi-naive round delta range `lo..hi` (rows added in the last completed round).
     pub delta: (u32, u32),
     /// Row count at the start of the current round (before new writes).
@@ -278,6 +344,7 @@ pub struct LocalRel {
     /// Consumer-demanded / producer-written orders over this relation.
     pub orders: Vec<LocalOrder>,
     dedup: Dedup,
+    lattice: Option<LatticeState>,
     /// Scratch row buffer reused by `push_batch_unique`.
     scratch: Vec<i64>,
 }
@@ -298,6 +365,10 @@ impl LocalRel {
                 }
             }
         }
+        let lattice = info.lattice.as_ref().and_then(|l: &Lattice| {
+            let op = LatticeOp::from_name(&l.name)?;
+            Some(LatticeState { keys: l.keys, op, widen: l.widen, by_key: std::collections::HashMap::new(), changes: Vec::new() })
+        });
         LocalRel {
             name: info.name.clone(),
             k,
@@ -305,13 +376,100 @@ impl LocalRel {
             role: info.role,
             rows: Rows::living(k, life),
             n: 0,
+            dead: Vector::new(),
+            ndead: 0,
             delta: (0, 0),
             round_start: 0,
             first_order: first,
             laid: Laid::no_rows(),
             orders,
             dedup: Dedup::default(),
+            lattice,
             scratch: vec![0; k],
+        }
+    }
+
+    #[inline]
+    pub fn is_lattice(&self) -> bool {
+        self.lattice.is_some()
+    }
+
+    #[inline]
+    pub fn is_dead(&self, id: u32) -> bool {
+        if self.ndead == 0 {
+            return false;
+        }
+        self.dead.get((id as usize) >> 6).is_some_and(|&w| (w >> (id & 63)) & 1 != 0)
+    }
+
+    #[inline]
+    fn mark_dead(&mut self, id: u32) {
+        let wi = (id as usize) >> 6;
+        if self.dead.len() <= wi {
+            self.dead.resize(wi + 1, 0);
+        }
+        let mask = 1u64 << (id & 63);
+        if self.dead[wi] & mask == 0 {
+            self.dead[wi] |= mask;
+            self.ndead += 1;
+        }
+    }
+
+    /// Inserts or folds `row` into a lattice head (S8): joins the value column (`k - 1`) for key `row[..keys]`,
+    /// superseding the old row (marked dead) and appending the improved row so `delta` carries it to the next round.
+    pub fn fold_row(&mut self, row: &[i64], text_of: &dyn Fn(i64) -> String) -> Option<u32> {
+        let Some(lat) = self.lattice.as_mut() else {
+            return self.push_unique(row);
+        };
+        debug_assert_eq!(row.len(), self.k);
+        debug_assert!(lat.keys < self.k);
+        let keys = lat.keys;
+        let vcol = self.k - 1;
+        let op = lat.op;
+        let widen = lat.widen;
+        let kh = Dedup::hash_row(&row[..keys]);
+        let rows = &self.rows;
+        let existing = lat.by_key.get(&kh).and_then(|bucket| {
+            bucket.iter().copied().find(|&id| (0..keys).all(|c| rows.get(id, c) == row[c]))
+        });
+        match existing {
+            None => {
+                let id = self.n;
+                self.rows.extend_from_slice(row);
+                self.n += 1;
+                let lat = self.lattice.as_mut().unwrap();
+                lat.by_key.entry(kh).or_default().push(id);
+                lat.changes.push(0);
+                Some(id)
+            }
+            Some(old_id) => {
+                let old_val = self.rows.get(old_id, vcol);
+                let mut joined = op.join(old_val, row[vcol], text_of);
+                if joined == old_val {
+                    return None;
+                }
+                let count = self.lattice.as_ref().unwrap().changes[old_id as usize] + 1;
+                if widen.is_some_and(|w| count >= w) {
+                    joined = op.widen_val(joined);
+                    if joined == old_val {
+                        return None;
+                    }
+                }
+                self.mark_dead(old_id);
+                let mut updated = row.to_vec();
+                updated[vcol] = joined;
+                let new_id = self.n;
+                self.rows.extend_from_slice(&updated);
+                self.n += 1;
+                let lat = self.lattice.as_mut().unwrap();
+                if let Some(bucket) = lat.by_key.get_mut(&kh) {
+                    if let Some(slot) = bucket.iter_mut().find(|id| **id == old_id) {
+                        *slot = new_id;
+                    }
+                }
+                lat.changes.push(count);
+                Some(new_id)
+            }
         }
     }
 
@@ -449,8 +607,8 @@ impl LocalRel {
             types: self.types,
             rows,
             n,
-            ndead: 0,
-            dead: Vector::new(),
+            ndead: self.ndead as usize,
+            dead: self.dead,
             lying,
             kept: Vec::new(),
             sketches: Vec::new(),

@@ -873,6 +873,42 @@ pub mod catalogue {
         NODE_READS.contains(&name)
     }
 
+    /// The value returned by evaluating a pure catalogue function (`eval_func`).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum EvalVal {
+        Int(i64),
+        Text(String),
+    }
+
+    /// Evaluates a pure catalogue function `name` on raw `i64` arguments (atoms for `Text` slots, integers for `Number`
+    /// slots), using the exact same `functions::eval` implementation as SQL and setfix.
+    pub fn eval_func<F: FnMut(i64) -> String>(name: &str, vals: &[i64], mut text_of: F) -> Option<EvalVal> {
+        let (canon, kinds, _) = functions::signature(name).or_else(|| functions::native_call(name))?;
+        if vals.len() != kinds.len() {
+            return None;
+        }
+        let mut texts = Vec::new();
+        let mut nums = Vec::new();
+        for (&v, &k) in vals.iter().zip(kinds.iter()) {
+            match k {
+                functions::Kind::Text => texts.push(text_of(v)),
+                functions::Kind::Number => nums.push(v),
+            }
+        }
+        let tref: Vec<&str> = texts.iter().map(String::as_str).collect();
+        match functions::eval(canon, &tref, &nums) {
+            rusqlite::types::Value::Integer(n) => Some(EvalVal::Int(n)),
+            rusqlite::types::Value::Text(s) => Some(EvalVal::Text(s)),
+            _ => None,
+        }
+    }
+
+    /// Evaluates a catalogue text test (`equals`, `prefix`, `suffix`, `contains`, `glob`, `word`, `rx`, and `i*`
+    /// variants), using `strings::test`'s shared compiled matcher cache.
+    pub fn eval_text_test(op: &str, s: &str, pattern: &str) -> bool {
+        strings::test(op, s, pattern)
+    }
+
     /// Function `name`'s text kept by its constants (`device_text`: the device makes its text from a text,
     /// `PlanAt::device_text`), where its first argument is a slot of text and the rest constants: the id it is kept by
     /// (`text::automata::text_functions`), given at its first ask.

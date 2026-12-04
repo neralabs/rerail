@@ -9024,6 +9024,53 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
 
 /// Holds `table` in `conn`'s run as `rel`, a relation it already holds under another name: a quiet stratum's
 /// relation is its kept one, unchanged (decision 0101 §1), shared with its indexes.
+/// Registers a finished `HeldRel` produced by a class or cone executor (`RunAt::publish_exit`) into setfix's derived
+/// map zero-copy so any downstream setfix fallback stratum sees its rows in place.
+pub fn hold_held(conn: impl Scoped, table: &str, rec: Arc<rerail_exec::plan_at::held::HeldRel>) {
+    let conn = conn.db();
+    let k = rec.k;
+    let n = rec.n;
+    let mut sorted = runs::Sorted::no_rows();
+    for (lo, hi, cols) in &rec.lying {
+        sorted.note(&rec.rows, k, cols, *lo, *hi);
+    }
+    let rel = Arc::new(InRel {
+        vers: Default::default(),
+        viewed: false,
+        keyed: rec.view.as_ref().and_then(|v| Keyed::of(&v.src, &v.cols)),
+        k,
+        n,
+        rows: rec.rows.clone(),
+        view: rec.view.as_ref().map(|v| View::of_held(Arc::clone(v))),
+        base: rec.base,
+        types: rec.types.clone(),
+        syms: Vec::new(),
+        stored: 0,
+        idx: Mutex::new(HashMap::default()),
+        chains: Vec::new(),
+        sorted,
+        sketches: Vec::new(),
+        serves: Vec::new(),
+        dead: rec.dead.clone(),
+        ndead: rec.ndead,
+        summaries: Default::default(),
+        measured: Default::default(),
+        ranges: Default::default(),
+        counted: Default::default(),
+        tables: Default::default(),
+        bitmaps: Default::default(),
+        ahead: Default::default(),
+        name: Default::default(),
+        from: None,
+        uid: Default::default(),
+        level: crate::code_rule_dsl::facts::rows::vector_in(None, 0),
+        stats: None,
+        record: Some(rec),
+    });
+    let _ = rel.name.set(table.to_owned());
+    hold_as(conn, table, rel);
+}
+
 pub fn hold_as(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     hold_maintained(conn, table, rel);

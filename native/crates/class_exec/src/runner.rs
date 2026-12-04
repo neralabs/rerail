@@ -19,9 +19,33 @@ use rerail_exec::pipeline::{
     ProbeSrc, RangePlan, ScanSrc, SinkPlan, TermPlan,
 };
 use rerail_exec::plan_at::held::{HeldRel, HeldView};
-use rerail_exec::{HeadRole, ReadSeen, RunAt};
+use rerail_exec::{HeadRole, Ran, ReadSeen, RunAt};
 use rerail_join_forms::Form;
 use rerail_logic_core::code_rule_dsl::facts::vtab::{NO_MEMO, ProbeCursor};
+
+/// Resumable execution state for `PreparedCone` across `Ran::Asking` request suspensions (S8).
+pub struct ConeState {
+    pub locals: LocalRels,
+    pub stage_idx: usize,
+    pub seeded: bool,
+    pub gates_fired: Vec<bool>,
+    pub posted_upto: Vec<u32>,
+    pub total_rounds: u64,
+}
+
+impl ConeState {
+    pub fn new(plan: &ConePlan) -> Self {
+        let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+        ConeState {
+            locals,
+            stage_idx: 0,
+            seeded: false,
+            gates_fired: vec![false; plan.gates.len()],
+            posted_upto: vec![0; plan.requests.len()],
+            total_rounds: 0,
+        }
+    }
+}
 
 /// C-ABI-visible runtime context passed to whole-cone JIT kernels (`ConeJitFn`) and owned by the generic chunk runner.
 #[repr(C)]
@@ -49,48 +73,103 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
 
 /// Runs `plan` over `at`, consulting `jit` for whole-cone and per-step native kernels.
 pub fn run_cone<R: RunAt + ?Sized>(plan: &ConePlan, at: &mut R, jit: &dyn JitRegistry) -> anyhow::Result<()> {
-    let t0 = Instant::now();
-    let mut ctx = ConeRuntimeCtx::new(plan, at)?;
+    let mut state = ConeState::new(plan);
+    match run_cone_state(plan, &mut state, at, jit)? {
+        Ran::Done => Ok(()),
+        Ran::Asking(_) => Err(anyhow::anyhow!("cone {} suspended on requests in synchronous run_cone", plan.name)),
+        Ran::Declined | Ran::Waiting => Ok(()),
+    }
+}
 
-    // Whole-cone JIT fast path (when a compiled native kernel is registered for this cone's digest).
-    if let Some((cone_fn, _jctx)) = jit.cone_kernel(plan.digest) {
-        let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
-        if rc != 0 {
-            return Err(anyhow::anyhow!("cone JIT kernel {} failed with status {rc}", plan.name));
+/// Resumable driver for `PreparedCone::run`: executes stages of `plan` using persistent `state`, suspending with
+/// `Ran::Asking(tickets)` whenever a request relation gains new rows, and publishing exits when complete.
+pub fn run_cone_state<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    state: &mut ConeState,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+) -> anyhow::Result<Ran> {
+    let t0 = Instant::now();
+    let mut inputs = Vec::with_capacity(plan.inputs.len());
+    for s in &plan.inputs {
+        let rel = at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?;
+        inputs.push(rel);
+    }
+    let input_orders = vec![Vec::new(); inputs.len()];
+    let locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
+    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, locals };
+
+    // Whole-cone JIT fast path (only when fresh, no gates/requests).
+    if state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
+        if let Some((cone_fn, _jctx)) = jit.cone_kernel(plan.digest) {
+            let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
+            if rc != 0 {
+                state.locals = ctx.locals;
+                return Err(anyhow::anyhow!("cone JIT kernel {} failed with status {rc}", plan.name));
+            }
+            let res = finish_exits(&mut ctx, 1, t0);
+            state.locals = ctx.locals;
+            res?;
+            return Ok(Ran::Done);
         }
-        return finish_exits(&mut ctx, 1, t0);
     }
 
-    let mut total_rounds = 0u64;
-    for stage in &plan.stages {
-        match stage {
+    while state.stage_idx < plan.stages.len() {
+        match &plan.stages[state.stage_idx] {
             ConeStage::Acyclic { roots } => {
-                total_rounds += 1;
+                state.total_rounds += 1;
                 for &pi in roots {
-                    run_root_pipeline(&mut ctx, pi, jit)?;
+                    if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                        state.locals = ctx.locals;
+                        return Err(e);
+                    }
                 }
-                // Sync any `Local` heads produced in this stage for downstream consumers / diamonds.
                 let _ = ctx.locals.advance_all();
+                state.stage_idx += 1;
             }
             ConeStage::Recursive { heads, seeds, steps } => {
-                total_rounds += 1;
-                for &pi in seeds {
-                    run_root_pipeline(&mut ctx, pi, jit)?;
-                }
-                let mut grew = false;
-                for &h in heads {
-                    if let Some(loc) = ctx.locals.get_mut(h) {
-                        if loc.advance_round() {
-                            grew = true;
+                if !state.seeded {
+                    state.total_rounds += 1;
+                    for &pi in seeds {
+                        if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                            state.locals = ctx.locals;
+                            return Err(e);
                         }
                     }
-                }
-                while grew {
-                    total_rounds += 1;
-                    for &pi in steps {
-                        run_root_pipeline(&mut ctx, pi, jit)?;
+                    for &h in heads {
+                        if let Some(loc) = ctx.locals.get_mut(h) {
+                            let _ = loc.advance_round();
+                        }
                     }
-                    grew = false;
+                    state.seeded = true;
+                    // Check if seeds produced any request rows to post before proceeding.
+                    if let Some(tickets) = check_requests(&mut ctx, &mut state.posted_upto)? {
+                        state.locals = ctx.locals;
+                        return Ok(Ran::Asking(tickets));
+                    }
+                }
+
+                loop {
+                    let mut ran_any = false;
+                    let any_delta = heads.iter().any(|&h| ctx.locals.get(h).is_some_and(|l| l.delta.1 > l.delta.0));
+                    if any_delta {
+                        state.total_rounds += 1;
+                        for &pi in steps {
+                            let head = plan.pipelines[pi].head;
+                            // Hold back pipelines gated by an unfired gate (`gate.after`).
+                            let blocked = plan.gates.iter().enumerate().any(|(gi, g)| !state.gates_fired[gi] && g.after.contains(&head));
+                            if blocked {
+                                continue;
+                            }
+                            if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                                state.locals = ctx.locals;
+                                return Err(e);
+                            }
+                            ran_any = true;
+                        }
+                    }
+
+                    let mut grew = false;
                     for &h in heads {
                         if let Some(loc) = ctx.locals.get_mut(h) {
                             if loc.advance_round() {
@@ -98,12 +177,97 @@ pub fn run_cone<R: RunAt + ?Sized>(plan: &ConePlan, at: &mut R, jit: &dyn JitReg
                             }
                         }
                     }
+
+                    // Check request heads for newly produced rows.
+                    if let Some(tickets) = check_requests(&mut ctx, &mut state.posted_upto)? {
+                        state.locals = ctx.locals;
+                        return Ok(Ran::Asking(tickets));
+                    }
+
+                    // If no delta grew, check whether any unfired gate whose `quiet` relations are quiet can fire now.
+                    if !grew {
+                        let mut gate_fired = false;
+                        for (gi, g) in plan.gates.iter().enumerate() {
+                            if state.gates_fired[gi] {
+                                continue;
+                            }
+                            let quiet_done = g.quiet.iter().all(|&q| ctx.locals.get(q).is_none_or(|l| l.delta.0 == l.delta.1));
+                            if quiet_done {
+                                state.gates_fired[gi] = true;
+                                gate_fired = true;
+                                // Copy rows from `g.src` into `g.done` (if present) so `g.after` rules see them.
+                                if let Some(src_h) = g.src {
+                                    let rows_to_copy: Vec<Vec<i64>> = ctx
+                                        .locals
+                                        .get(src_h)
+                                        .map(|s| {
+                                            (0..s.len())
+                                                .filter(|&id| !s.is_dead(id))
+                                                .map(|id| (0..s.k).map(|c| s.get(id, c)).collect())
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    if let Some(done_loc) = ctx.locals.get_mut(g.done) {
+                                        for row in rows_to_copy {
+                                            done_loc.push_unique(&row);
+                                        }
+                                        let _ = done_loc.advance_round();
+                                    }
+                                }
+                                // Run `after` rules now that this gate opened!
+                                state.total_rounds += 1;
+                                for &pi in steps {
+                                    if g.after.contains(&plan.pipelines[pi].head) {
+                                        if let Err(e) = run_root_pipeline(&mut ctx, pi, jit) {
+                                            state.locals = ctx.locals;
+                                            return Err(e);
+                                        }
+                                    }
+                                }
+                                for &h in heads {
+                                    if let Some(loc) = ctx.locals.get_mut(h) {
+                                        if loc.advance_round() {
+                                            grew = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !grew && (!gate_fired || !ran_any) {
+                            break;
+                        }
+                    }
                 }
+                state.stage_idx += 1;
+                state.seeded = false;
             }
         }
     }
 
-    finish_exits(&mut ctx, total_rounds, t0)
+    let res = finish_exits(&mut ctx, state.total_rounds, t0);
+    state.locals = ctx.locals;
+    res?;
+    Ok(Ran::Done)
+}
+
+fn check_requests<R: RunAt + ?Sized>(
+    ctx: &mut ConeRuntimeCtx<'_, R>,
+    posted_upto: &mut [u32],
+) -> anyhow::Result<Option<rerail_blocks::vector::Vector<u64>>> {
+    let mut tickets = rerail_blocks::vector::Vector::new();
+    for (ri, req) in ctx.plan.requests.iter().enumerate() {
+        let cur_n = ctx.locals.get(req.rel).map_or(0, LocalRel::len);
+        if cur_n > posted_upto[ri] {
+            posted_upto[ri] = cur_n;
+            if let Some(loc) = ctx.locals.get(req.rel) {
+                let more = ctx.at.post_requests(req.rel, loc)?;
+                for t in more {
+                    tickets.push(t);
+                }
+            }
+        }
+    }
+    Ok((!tickets.is_empty()).then_some(tickets))
 }
 
 fn finish_exits<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, rounds: u64, t0: Instant) -> anyhow::Result<()> {
@@ -389,7 +553,8 @@ fn scan_local_range<R: RunAt + ?Sized>(
         {
             let loc = ctx.locals.get(h).expect("materialized local head");
             while id < hi && lane < CHUNK {
-                let ok = consts.iter().all(|&(c, v)| loc.get(id, c) == v)
+                let ok = !loc.is_dead(id)
+                    && consts.iter().all(|&(c, v)| loc.get(id, c) == v)
                     && tests.iter().all(|&(a, b)| loc.get(id, a) == loc.get(id, b))
                     && range.is_none_or(|r| range_match(loc.get(id, r.col), r, None));
                 if ok {
@@ -601,6 +766,9 @@ fn probe_source<R: RunAt + ?Sized>(
                     };
                     loc.orders[oi].probe(&loc.rows, kv, None, matches);
                 }
+                if loc.ndead > 0 {
+                    matches.retain(|&id| !loc.is_dead(id));
+                }
             }
         }
         ProbeSrc::HeadDelta(h) => {
@@ -626,6 +794,9 @@ fn probe_source<R: RunAt + ?Sized>(
                         &reordered[..key_cols.len()]
                     };
                     loc.orders[oi].probe(&loc.rows, kv, Some(delta), matches);
+                }
+                if loc.ndead > 0 {
+                    matches.retain(|&id| !loc.is_dead(id));
                 }
             }
         }
@@ -730,26 +901,36 @@ fn probe_source<R: RunAt + ?Sized>(
     }
 }
 
-/// Probes a `HeldView` using `vtab::Source::lookup_read` / `read_own_batch` / linear scan with forward memo.
+/// Probes a `HeldView` using `vtab::Source::lookup` when indexed (avoiding linear scan), falling back to a forward
+/// memoized scan (`row_at_memo`).
 fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches: &mut Vec<u32>) {
     let Some(view) = &rel.view else { return };
     let ncols = view.cols.len();
     let src_cols: Vec<usize> = view.cols.iter().copied().collect();
-    // Fast path: 1-column key on a whole view whose source supports `read_own_batch` (e.g. tape node reads!).
-    if view.whole() && key_cols.len() == 1 && rel.ndead == 0 {
-        let mut out = vec![0i64; ncols];
-        let mut found = [0u8; 1];
-        let mut cursor = ProbeCursor::default();
-        if view.src.read_own_batch(src_cols[key_cols[0]], &[key_vals[0]], &src_cols, &mut out, &mut found, &mut cursor) {
-            if found[0] == 1 {
-                // `read_own_batch` returned the exact row directly; for full row-id mapping fall through to lookup.
+    let mut row = vec![0i64; ncols];
+    let mut memo = NO_MEMO;
+
+    // Fast path: whole view over an indexed source column -> use `vtab::Source::lookup`.
+    if view.whole() && !key_cols.is_empty() {
+        if let Some((ki, &vc)) = key_cols.iter().enumerate().find(|&(_, &c)| view.src.indexed(src_cols[c])) {
+            if let Some(cands) = view.src.lookup(src_cols[vc], &[key_vals[ki]]) {
+                for r in cands {
+                    let id = r as u32;
+                    if is_dead(rel, id) {
+                        continue;
+                    }
+                    view.src.row_at_memo(r, &src_cols, &mut row, &mut memo);
+                    if key_cols.iter().zip(key_vals).all(|(&c, &v)| row[c] == v) {
+                        matches.push(id);
+                    }
+                }
+                return;
             }
         }
     }
+    let _cursor = ProbeCursor::default();
     let ids_opt = view.ids();
     let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
-    let mut row = vec![0i64; ncols];
-    let mut memo = NO_MEMO;
     for idx in 0..count {
         if is_dead(rel, idx as u32) {
             continue;
@@ -1034,6 +1215,7 @@ fn exec_func<R: RunAt + ?Sized>(
     out: usize,
     bind: bool,
 ) -> anyhow::Result<()> {
+    use rerail_exec::plan_at::catalogue::{EvalVal, eval_func};
     for wi in 0..LIVE_WORDS {
         let mut m = chunk.live[wi];
         let mut out_mask = 0u64;
@@ -1043,43 +1225,10 @@ fn exec_func<R: RunAt + ?Sized>(
             m &= m - 1;
             let l = base + bit;
             let vals: Vec<i64> = args.iter().map(|&k| eval_key(chunk, l, k)).collect();
-            let res: Option<i64> = match name {
-                "add" | "+" => Some(vals[0].wrapping_add(vals[1])),
-                "sub" | "-" => Some(vals[0].wrapping_sub(vals[1])),
-                "mul" | "*" => Some(vals[0].wrapping_mul(vals[1])),
-                "div" | "/" => (vals[1] != 0).then(|| vals[0] / vals[1]),
-                "mod" | "%" => (vals[1] != 0).then(|| vals[0] % vals[1]),
-                "max" => Some(vals[0].max(vals[1])),
-                "min" => Some(vals[0].min(vals[1])),
-                "strlen" | "text_len" => Some(ctx.at.text(vals[0]).len() as i64),
-                "to_string" => Some(ctx.at.atom(&vals[0].to_string())),
-                "dot" => {
-                    let a = ctx.at.text(vals[0]);
-                    let b = ctx.at.text(vals[1]);
-                    let s = if a.is_empty() { b } else if b.is_empty() { a } else { format!("{a}.{b}") };
-                    Some(ctx.at.atom(&s))
-                }
-                "concat" => {
-                    let mut s = String::new();
-                    for &v in &vals {
-                        s.push_str(&ctx.at.text(v));
-                    }
-                    Some(ctx.at.atom(&s))
-                }
-                "replace" => {
-                    let s = ctx.at.text(vals[0]);
-                    let from = ctx.at.text(vals[1]);
-                    let to = ctx.at.text(vals[2]);
-                    Some(ctx.at.atom(&s.replace(&from, &to)))
-                }
-                "substr" => {
-                    let s = ctx.at.text(vals[0]);
-                    let start = vals[1].max(0) as usize;
-                    let len = vals.get(2).copied().unwrap_or(s.len() as i64).max(0) as usize;
-                    let sub: String = s.chars().skip(start).take(len).collect();
-                    Some(ctx.at.atom(&sub))
-                }
-                other => return Err(anyhow::anyhow!("class_exec: unsupported function @{other}")),
+            let res: Option<i64> = match eval_func(name, &vals, |a| ctx.at.text(a)) {
+                Some(EvalVal::Int(n)) => Some(n),
+                Some(EvalVal::Text(s)) => Some(ctx.at.atom(&s)),
+                None => None,
             };
             if let Some(v) = res {
                 if bind {
@@ -1113,14 +1262,7 @@ fn exec_text_test<R: RunAt + ?Sized>(
             let l = base + bit;
             let text = ctx.at.text(eval_key(chunk, l, s));
             let pat = ctx.at.text(eval_key(chunk, l, p));
-            let hit = match op {
-                "eq" | "streq" => text == pat,
-                "ne" | "strne" => text != pat,
-                "prefix" | "starts_with" => text.starts_with(&pat),
-                "suffix" | "ends_with" => text.ends_with(&pat),
-                "contains" => text.contains(&pat),
-                other => return Err(anyhow::anyhow!("class_exec: unsupported text test {other}")),
-            };
+            let hit = rerail_exec::plan_at::catalogue::eval_text_test(op, &text, &pat);
             if hit == want {
                 out_mask |= 1u64 << bit;
             }
@@ -1275,6 +1417,7 @@ fn emit_sink<R: RunAt + ?Sized>(
         SinkPlan::Head { head, out, emit } => {
             let k = out.len();
             let mut row = vec![0i64; k];
+            let is_lat = ctx.locals.get(*head).is_some_and(LocalRel::is_lattice);
             for wi in 0..LIVE_WORDS {
                 let mut m = chunk.live[wi];
                 let base = wi * 64;
@@ -1285,7 +1428,12 @@ fn emit_sink<R: RunAt + ?Sized>(
                     for (ci, term) in out.iter().enumerate() {
                         row[ci] = eval_term(ctx, chunk, lane, *term);
                     }
-                    if let Some(loc) = ctx.locals.get_mut(*head) {
+                    if is_lat {
+                        let at = &*ctx.at;
+                        if let Some(loc) = ctx.locals.get_mut(*head) {
+                            loc.fold_row(&row, &|c| at.text(c));
+                        }
+                    } else if let Some(loc) = ctx.locals.get_mut(*head) {
                         loc.push_unique(&row);
                     }
                 }

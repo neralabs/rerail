@@ -16,7 +16,7 @@ use rerail_logic_core::code_rule_dsl::logic::analysis::scalars::Kind as ScalarKi
 
 use crate::rule::{Key, Of, Src, Step, Term};
 use crate::spec::Source;
-use crate::{CompPlan, HeadInfo, HeadRole, ProducerWrite, Unfit};
+use crate::{CompPlan, Gate, HeadInfo, HeadRole, ProducerWrite, Request, Unfit};
 
 /// Chunk width (rows per batch), matching `rerail_join_chunk::CHUNK`.
 pub const CHUNK: usize = 256;
@@ -451,6 +451,8 @@ pub struct ConePlan {
     pub inputs: Vec<Source>,
     pub first_orders: Vec<Vec<usize>>,
     pub producer_writes: Vec<ProducerWrite>,
+    pub gates: Vec<Gate>,
+    pub requests: Vec<Request>,
     pub pipelines: Vec<PipelinePlan>,
     pub stages: Vec<ConeStage>,
     pub digest: u64,
@@ -732,8 +734,13 @@ impl ConePlan {
             }
         }
 
-        // Partition pipelines into `Acyclic` vs `Recursive` stages.
-        let rec_heads: Vec<usize> = (0..heads.len()).filter(|&h| cp.recursive.get(h).copied().unwrap_or(false)).collect();
+        // Partition pipelines into `Acyclic` vs `Recursive` stages. Components with gates or requests also run in the
+        // multi-wave recursive driver so gates fire when `quiet` converges and requests can suspend/resume.
+        let mut rec_heads: Vec<usize> = (0..heads.len()).filter(|&h| cp.recursive.get(h).copied().unwrap_or(false)).collect();
+        let has_control = !cp.gates.is_empty() || !cp.requests.is_empty();
+        if has_control && rec_heads.is_empty() {
+            rec_heads = (0..heads.len()).collect();
+        }
         let mut stages: Vec<ConeStage> = Vec::new();
         if rec_heads.is_empty() {
             let roots: Vec<usize> = (0..pipelines.len()).filter(|&i| !streamed_consumers[i]).collect();
@@ -749,7 +756,10 @@ impl ConePlan {
                 if streamed_consumers[i] {
                     continue;
                 }
-                if rec_heads.contains(&p.head) {
+                let gated_after = cp.gates.iter().any(|g| g.after.contains(&p.head));
+                if gated_after {
+                    steps.push(i);
+                } else if rec_heads.contains(&p.head) {
                     if p.delta.is_some() {
                         steps.push(i);
                     } else {
@@ -780,6 +790,8 @@ impl ConePlan {
             inputs,
             first_orders: cp.orders.heads.clone(),
             producer_writes: cp.orders.writes.clone(),
+            gates: cp.gates.to_vec(),
+            requests: cp.requests.to_vec(),
             pipelines,
             stages,
             digest,

@@ -348,6 +348,10 @@ pub trait RunAt {
     fn text(&self, c: i64) -> String;
     /// Publishes a finished `HeadRole::Exit` relation into the run under its name, zero-copy.
     fn publish_exit(&mut self, head: usize, rel: plan_at::held::HeldRel) -> anyhow::Result<()>;
+    /// Posts rows produced into request relation `rel` (`Line::Request`, S8) and returns the ticket ids to wait on.
+    fn post_requests(&mut self, _rel: usize, _rows: &local::LocalRel) -> anyhow::Result<Vector<u64>> {
+        Ok(Vector::new())
+    }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;

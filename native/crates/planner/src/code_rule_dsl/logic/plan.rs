@@ -361,8 +361,11 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
         let Some(name) = rel.name.clone() else {
             return Err(anyhow::anyhow!("class executor exit relation has no name"));
         };
+        let rec = Arc::new(rel);
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
-        held.publish_derived(&name, Arc::new(rel));
+        held.publish_derived(&name, Arc::clone(&rec));
+        // Expose zero-copy to any downstream setfix fallback stratum.
+        super::native::component::hold_held(self.db, &name, rec);
         self.native_rels.insert(name);
         Ok(())
     }
@@ -4349,10 +4352,22 @@ impl<'a> Run<'a, '_> {
         rerail_exec::plan_at::plan_component(spec, &mut facts, rerail_class_exec::CLASS_LIMITS).ok()
     }
 
-    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2, S4a, S4d6b, S4d6c):
-    /// class executor first (computing signatures & unfit/unbuilt counts, declining until S5), then setfix.
+    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2–S8):
+    /// class executor first (`RERAIL_CLASS_EXEC=on` executes strata directly; default declines after computing
+    /// signatures & unfit/unbuilt counts), then setfix.
     fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
-        let class_exec = rerail_class_exec::ClassExecutor::declining();
+        let exec_on = rerail_prof::code_rule_dsl::logic::profile::setting(|| {
+            matches!(std::env::var("RERAIL_CLASS_EXEC").as_deref(), Ok("on" | "1" | "true"))
+        });
+        let class_exec = if exec_on {
+            let mut ce = rerail_class_exec::ClassExecutor::executing(Arc::new(rerail_exec::pipeline::NoJit));
+            // `add_answers` in planner currently delivers request answers into setfix's component map; keep
+            // request-bearing strata on setfix until `add_answers` writes to `Held`.
+            ce.allow_requests = false;
+            ce
+        } else {
+            rerail_class_exec::ClassExecutor::declining()
+        };
         let setfix = Setfix { scc, rules };
         let executors: [&dyn rerail_exec::Executor<Self>; 2] = [&class_exec, &setfix];
         let empty_orders = rerail_exec::OrderPlan::default();

@@ -4620,6 +4620,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-class-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rerail-blocks",
+ "rerail-exec",
+ "rerail-join-chunk",
+ "rerail-join-classes",
+ "rerail-join-forms",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+]
+
+[[package]]
 name = "rerail-class-lab"
 version = "0.1.0"
 dependencies = [
@@ -7205,6 +7221,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-class-exec",
  "rerail-context",
  "rerail-exec",
  "rerail-facts",

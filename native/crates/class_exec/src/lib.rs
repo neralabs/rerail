@@ -66,6 +66,9 @@ pub struct ClassExecutor {
     /// When `true` (S5+ / non-specialized cones), rules and cones not in `BUILT` run via the JIT-compatible generic
     /// chunk-pipeline runner (`runner::run_cone`). When `false` (S4d6c), unbuilt signatures return `Err(Unfit::Unbuilt)`.
     pub allow_generic: bool,
+    /// When `false`, components with external `Request` lines return `Err(Unfit::Unbuilt)` (used when the host's
+    /// answer delivery still targets setfix's component map rather than `RunAt`'s `Held` relations).
+    pub allow_requests: bool,
     /// Optional JIT registry for step-level (`StepJitFn`) and whole-cone (`ConeJitFn`) native kernels.
     pub jit: Arc<dyn JitRegistry>,
 }
@@ -73,13 +76,13 @@ pub struct ClassExecutor {
 impl ClassExecutor {
     /// S4d6c mode: signs every rule, counts `class unfit` and `class unbuilt`, and declines every stratum.
     pub fn declining() -> Self {
-        ClassExecutor { execute: false, allow_generic: false, jit: Arc::new(NoJit) }
+        ClassExecutor { execute: false, allow_generic: false, allow_requests: false, jit: Arc::new(NoJit) }
     }
 
     /// S5+ / Cone execution mode: executes strata and non-specialized cones via the JIT-compatible chunk runner
     /// (with optional step-level and whole-cone JIT kernels from `jit`).
     pub fn executing(jit: Arc<dyn JitRegistry>) -> Self {
-        ClassExecutor { execute: true, allow_generic: true, jit }
+        ClassExecutor { execute: true, allow_generic: true, allow_requests: true, jit }
     }
 }
 
@@ -93,13 +96,16 @@ impl<R: RunAt + ?Sized> Prepared<R> for PreparedDecline {
 
 struct PreparedCone {
     plan: ConePlan,
+    state: runner::ConeState,
     jit: Arc<dyn JitRegistry>,
 }
 
+// SAFETY: `PreparedCone` is created on one thread and resumed on one thread at a time (matching `OnSetfix`).
+unsafe impl Send for PreparedCone {}
+
 impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
     fn run(&mut self, at: &mut R) -> anyhow::Result<Ran> {
-        runner::run_cone(&self.plan, at, &*self.jit)?;
-        Ok(Ran::Done)
+        runner::run_cone_state(&self.plan, &mut self.state, at, &*self.jit)
     }
 }
 
@@ -116,9 +122,16 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         if c.planned.is_empty() {
             return Err(Unfit::Unbuilt { rule: 0, names: "unplanned".to_owned() });
         }
-        // Reject lattices/gates/requests until S8 handles them.
-        if c.lattice.iter().any(Option::is_some) || !c.gates.is_empty() || !c.requests.is_empty() {
-            return Err(Unfit::Unbuilt { rule: 0, names: "lattice/gate/request".to_owned() });
+        if !self.allow_requests && !c.requests.is_empty() {
+            return Err(Unfit::Unbuilt { rule: 0, names: "requests".to_owned() });
+        }
+        // Check that any declared lattice has a built-in fold op.
+        for (h, lat) in c.lattice.iter().enumerate() {
+            if let Some(l) = lat {
+                if rerail_exec::local::LatticeOp::from_name(&l.name).is_none() {
+                    return Err(Unfit::Unbuilt { rule: h, names: format!("lattice:{}", l.name) });
+                }
+            }
         }
         if !self.allow_generic {
             for rp in c.planned {
@@ -137,7 +150,17 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         }
         let name = c.heads.first().map_or("cone", |h| h.name.as_str());
         let plan = ConePlan::from_comp_plan(name, c)?;
-        Ok(Box::new(PreparedCone { plan, jit: Arc::clone(&self.jit) }))
+        for pipe in &plan.pipelines {
+            for op in &pipe.ops {
+                if let rerail_exec::pipeline::OpPlan::Func { name, .. } = op
+                    && rerail_exec::plan_at::catalogue::node_read(name)
+                {
+                    return Err(Unfit::Unbuilt { rule: pipe.rule, names: format!("node_read:{name}") });
+                }
+            }
+        }
+        let state = runner::ConeState::new(&plan);
+        Ok(Box::new(PreparedCone { plan, state, jit: Arc::clone(&self.jit) }))
     }
 }
 

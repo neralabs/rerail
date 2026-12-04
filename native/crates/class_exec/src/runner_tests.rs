@@ -91,6 +91,9 @@ impl TestRun {
         let rel = self.exits.get(name).unwrap_or_else(|| panic!("missing exit {name}"));
         let mut out = BTreeSet::new();
         for id in 0..rel.n as u32 {
+            if rel.ndead > 0 && rel.dead.get((id as usize) >> 6).is_some_and(|&w| (w >> (id & 63)) & 1 != 0) {
+                continue;
+            }
             let row: Vec<i64> = (0..rel.k).map(|c| rel.rows.get(id, c)).collect();
             out.insert(row);
         }
@@ -459,4 +462,143 @@ fn s7_aggregates_text_ops_and_held_view() {
     assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
 
     assert_eq!(run.exit_rows("out"), [vec![foobar, 25]].into_iter().collect());
+}
+
+/// S8a: recursive `min` lattice (shortest path over weighted graph with a cycle) converges with superseded rows dead.
+#[test]
+fn s8_lattice_min_shortest_path_with_cycle() {
+    let mut run = TestRun::new();
+    // Weighted edges: (1->2, 10), (1->3, 2), (3->2, 3), (2->1, 1) (cycle!)
+    run.add_rel("wedge", 3, &[&[1, 2, 10], &[1, 3, 2], &[3, 2, 3], &[2, 1, 1]], vec![(0, 4, vec![0, 1, 2])], true);
+    run.add_rel("start", 2, &[&[1, 0]], vec![(0, 1, vec![0, 1])], true);
+
+    // dist(x, d) [lattice min, keys=1]:
+    //   dist(x, d) :- start(x, d).
+    //   dist(y, d2) :- delta(dist)(x, d), wedge(x, y, w), d2 = add(d, w).
+    let seed = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("start".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let step = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Atom { neg: false, src: Source::Native("wedge".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2)), Arg::Tok(Tok::Slot(3))] },
+        JoinItem::Func { name: "rr_add".into(), out: Tok::Slot(4), args: vec![Tok::Slot(1), Tok::Slot(3)] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(2)), HeadTok::Tok(Tok::Slot(4))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s8_lattice".into(),
+        lines: vec![
+            SLine::Rel { name: "dist".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Lattice { rel: 0, keys: 1, name: "min".into(), widen: None },
+            SLine::Seed { head: 0, join: seed.encode(), est: Est(rerail_blocks::vector![1.0]) },
+            SLine::Join { head: 0, delta: 0, join: step.encode(), whole: None, est: Est(rerail_blocks::vector![4.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    // Optimal distances from node 1: (1, 0), (3, 2), (2, 5) — (2, 10) was superseded by (2, 5)!
+    let want: BTreeSet<Vec<i64>> = [vec![1, 0], vec![2, 5], vec![3, 2]].into_iter().collect();
+    assert_eq!(run.exit_rows("dist"), want);
+}
+
+/// S8b: gated negation waits for `quiet` recursion to converge, copies `src` to `done`, then runs `after`.
+#[test]
+fn s8_gated_negation_fires_after_quiet_converges() {
+    let mut run = TestRun::new();
+    run.add_rel("nodes", 1, &[&[1], &[2], &[3], &[4]], vec![(0, 4, vec![0])], true);
+    run.add_rel("edge", 2, &[&[1, 2], &[2, 3]], vec![(0, 2, vec![0, 1])], true);
+    run.add_rel("root", 1, &[&[1]], vec![(0, 1, vec![0])], true);
+
+    // head 0: seen(x) :- root(x). ; seen(y) :- delta(seen)(x), edge(x, y).
+    // head 1: gate_done(x) [filled from head 0 when head 0 is quiet!]
+    // head 2: unreached(x) :- nodes(x), !seen(x) [gated by gate.after = [2]]
+    let r_seed = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("root".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+    ]);
+    let r_step = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Atom { neg: false, src: Source::Native("edge".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let r_after = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("nodes".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Atom { neg: true, src: Source::Full(1), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s8_gate".into(),
+        lines: vec![
+            SLine::Rel { name: "seen".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Rel { name: "gate_done".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Rel { name: "unreached".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Gate { done: 1, src: Some(0), quiet: rerail_blocks::vector![0], after: rerail_blocks::vector![2] },
+            SLine::Seed { head: 0, join: r_seed.encode(), est: Est(rerail_blocks::vector![1.0]) },
+            SLine::Join { head: 0, delta: 0, join: r_step.encode(), whole: None, est: Est(rerail_blocks::vector![3.0]) },
+            SLine::Seed { head: 2, join: r_after.encode(), est: Est(rerail_blocks::vector![1.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    assert_eq!(run.exit_rows("unreached"), [vec![4]].into_iter().collect());
+}
+
+/// S8c: request relation suspends with `Ran::Asking(tickets)` and resumes cleanly to `Ran::Done`.
+#[test]
+fn s8_request_suspends_with_asking_and_resumes() {
+    struct ReqRun {
+        inner: TestRun,
+        posted: Vec<Vec<i64>>,
+    }
+    impl RunAt for ReqRun {
+        fn held(&mut self, s: &Source) -> Result<Arc<HeldRel>, String> { self.inner.held(s) }
+        fn atom(&mut self, x: &str) -> i64 { RunAt::atom(&mut self.inner, x) }
+        fn text(&self, c: i64) -> String { RunAt::text(&self.inner, c) }
+        fn publish_exit(&mut self, head: usize, rel: HeldRel) -> anyhow::Result<()> { self.inner.publish_exit(head, rel) }
+        fn post_requests(&mut self, _rel: usize, rows: &rerail_exec::local::LocalRel) -> anyhow::Result<Vector<u64>> {
+            let mut tickets = Vector::new();
+            for id in 0..rows.len() {
+                self.posted.push((0..rows.k).map(|c| rows.get(id, c)).collect());
+                tickets.push(100 + u64::from(id));
+            }
+            Ok(tickets)
+        }
+        fn observe(&mut self, read: ReadSeen) { self.inner.observe(read) }
+        fn count(&self) -> Arc<Counts> { self.inner.count() }
+    }
+
+    let mut base = TestRun::new();
+    base.add_rel("want", 1, &[&[7], &[8]], vec![(0, 2, vec![0])], true);
+    let seed = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("want".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s8_req".into(),
+        lines: vec![
+            SLine::Rel { name: "req".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Request(0),
+            SLine::Seed { head: 0, join: seed.encode(), est: Est(rerail_blocks::vector![2.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut base, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    let mut rrun = ReqRun { inner: base, posted: Vec::new() };
+
+    match prep.run(&mut rrun).expect("first run") {
+        Ran::Asking(tickets) => assert_eq!(tickets.as_slice(), &[100, 101]),
+        _ => panic!("expected Ran::Asking"),
+    }
+    assert_eq!(rrun.posted, vec![vec![7], vec![8]]);
+
+    // Resume after answers arrive.
+    assert!(matches!(prep.run(&mut rrun).expect("resume"), Ran::Done));
+    assert_eq!(rrun.inner.exit_rows("req"), [vec![7], vec![8]].into_iter().collect());
 }
