@@ -1213,13 +1213,13 @@ impl Reserved {
     }
 
     /// Whether `map` grows it at its address: Metal's sparse buffer, the CPU backend's pages, CUDA's host memory at
-    /// the host's address, OpenCL's where its kernels follow the host's addresses. A wrapped reservation on Metal or
-    /// another OpenCL device grows at another address (each `map` a new wrap, whose address its own: OpenCL's read by a
-    /// kernel), so what holds its address must be re-pointed (a program's arena is, `Kit::rebase`).
+    /// the host's address. A wrapped reservation on Metal or an OpenCL device grows at another address (each `map` a
+    /// new wrap, whose address its own: OpenCL's read by a kernel), so what holds its address must be re-pointed (a
+    /// program's arena is, `Kit::rebase`).
     pub fn grows_in_place(&self) -> bool {
         match &self.kind {
             ReservedKind::Fixed(_) => false,
-            ReservedKind::Wrapped(_, Device::OpenCl(d), _) => d.host_addresses(),
+            ReservedKind::Wrapped(_, Device::OpenCl(_), _) => false,
             ReservedKind::Wrapped(..) => !cfg!(target_os = "macos"),
             _ => true,
         }
