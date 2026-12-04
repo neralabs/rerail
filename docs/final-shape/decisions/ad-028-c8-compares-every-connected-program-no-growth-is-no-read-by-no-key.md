@@ -1,6 +1,6 @@
 # AD-028: C8 compares every connected program; no growth is no read by no key, and k is 6.5
 
-Status: built (2026-12-04) on the CPU's twins and the CPU's vector device. P9 of the *Priced Chain Orders* page
+Status: built (2026-12-04) on the CPU's twins, the CPU's vector device and Metal. P9 of the *Priced Chain Orders* page
 (PZ5NZ9G72mFKWy7RzNRh2w), its second part: `Program::keyed` by connectivity. The user chose k 6.5 (2026-12-04).
 
 ## Keyed by connectivity
@@ -65,6 +65,18 @@ Neither program is q-hierarchical. Constant work an update is possible for exact
 and Schweikardt, PODS 2017; for the rest, not under the OMv conjecture, proved for queries without self-joins). So no
 fixed k holds for every connected program, and k stays a recorded number. The user raised `K_PER_ATOM` to 6.5.
 
+## Metal: a saturating multiply without a division
+
+The planner's kernels had not run on Metal since P3 (AD-024 to AD-027 ran the CPU's vector device). On this M5 the
+back end (AGXMetalG17X) crashed making `plan_order_order`'s and `plan_lines_fold`'s pipelines
+("XPC_ERROR_CONNECTION_INTERRUPTED ... after multiple retries"). Each kernel's pipeline was made alone from the
+module's Metal (`ukl-metal apple10`, `tmp/metal-pipes.swift`), with `pl_fold` cut part by part. The trigger was
+`sk_sat_mul` (`<ukl/delta/sketch.h>`) of two run-time operands: its overflow test `b > MAX / a`. A plain 64-bit
+division of the same values compiled. `sk_sat_mul` now multiplies by 32-bit halves: both high halves set saturate, the
+middle term (one product, the other high half being 0) past 32 bits saturates, then the low product plus the middle
+shifted, saturating on a carry. It is the exact saturating product, as the twins' `saturating_mul`, so no answer
+changes. Both pipelines compile (2.1 s and 0.9 s).
+
 ## Tests
 
 - `ladder::tests::keyed_programs_reach_every_atom_by_a_key`: the closure's two new cases.
@@ -76,4 +88,5 @@ fixed k holds for every connected program, and k stays a recorded number. The us
   among the candidates' facts).
 - `ladder::tests::r4_a_five_atom_body`: compared now, k 6.4.
 - Green on the CPU's twins: the engine library's whole suite (210), every grid R1 to R12 with every connected program
-  compared. Green on the CPU's vector device: C9, every order, R1 to R4, the whole ladder, P7's and P8's cases.
+  compared. Green on the CPU's vector device and on Metal (M5): C9 (`every_ukl_version_checks_against_its_twin`), C10
+  (`every_order_gives_the_same_answers_on_the_device_or_mixed`), R1 to R4, the whole ladder, P7's and P8's cases.

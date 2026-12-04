@@ -358,7 +358,17 @@ UKL_INLINE uint64_t sk_estimate(uint64_t sum, uint32_t zeros, uint64_t rows) {
 }
 
 UKL_INLINE uint64_t sk_sat_add(uint64_t a, uint64_t b) { return a + b < a ? 0xFFFFFFFFFFFFFFFFull : a + b; }
-UKL_INLINE uint64_t sk_sat_mul(uint64_t a, uint64_t b) { return a != 0u && b > 0xFFFFFFFFFFFFFFFFull / a ? 0xFFFFFFFFFFFFFFFFull : a * b; }
+// `a * b`, saturating, by 32-bit halves: no division. The M5's Metal back end (AGXMetalG17X) crashed compiling
+// `plan_order_order` and `plan_lines_fold` with the overflow test `b > MAX / a` of two run-time operands (AD-028).
+UKL_INLINE uint64_t sk_sat_mul(uint64_t a, uint64_t b) {
+    uint64_t ah = a >> 32, al = a & 0xFFFFFFFFull, bh = b >> 32, bl = b & 0xFFFFFFFFull;
+    if (ah != 0u && bh != 0u) return 0xFFFFFFFFFFFFFFFFull;
+    // One of `ah` and `bh` is 0: the middle term is one product of two 32-bit halves.
+    uint64_t mid = ah * bl + al * bh;
+    if (mid > 0xFFFFFFFFull) return 0xFFFFFFFFFFFFFFFFull;
+    uint64_t lo = al * bl, r = lo + (mid << 32);
+    return r < lo ? 0xFFFFFFFFFFFFFFFFull : r;
+}
 
 // The rows of value `v` the kept bytes `b[at..end]` count exactly (`sketch::count`): its few values', a page's or a
 // label set's (0 a value it does not hold); false when they keep rank counts alone, or are not a sketch's.

@@ -539,6 +539,47 @@ pub(super) unsafe fn i655c724776d1b671(l: &Launch, lid0: u32, k: R<1>, arg0: *co
 	return res;
 }
 
+/// `sk_sat_mul`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i656208bb0ca58c3e(l: &Launch, lid0: u32, k: R<1>, x0: u64, x1: u64) -> u64 {
+	let mut x2: u64 = 0;
+	let mut x3: u64 = 0;
+	let mut x4: u64 = 0;
+	let mut x5: u64 = 0;
+	let mut x6: u64 = 0;
+	let mut x7: u64 = 0;
+	let mut x8: u64 = 0;
+	let mut live = k;
+	let mut res: u64 = 0;
+	x2 = x0.wrapping_shr(32u64 as u32);
+	x3 = x0 & 4294967295u64;
+	x4 = x1.wrapping_shr(32u64 as u32);
+	x5 = x1 & 4294967295u64;
+	let mut t0: bool = x2 != 0u64;
+	if t0 {
+		t0 = x4 != 0u64;
+	}
+	if t0 {
+		res = 18446744073709551615u64;
+		return res;
+	}
+	x6 = x2.wrapping_mul(x5).wrapping_add(x3.wrapping_mul(x4));
+	if ((x6) > (4294967295u64)) {
+		res = 18446744073709551615u64;
+		return res;
+	}
+	x7 = x3.wrapping_mul(x5);
+	x8 = x7.wrapping_add(x6.wrapping_shl(32u64 as u32));
+	let t1: u64;
+	if ((x8) < (x7)) {
+		t1 = 18446744073709551615u64;
+	} else {
+		t1 = x8;
+	}
+	res = t1;
+	return res;
+}
+
 /// `i128_top`.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i657546445d0f8f16(l: &Launch, lid0: u32, k: R<1>) -> [u8; 16] {
@@ -2018,35 +2059,5 @@ pub(super) unsafe fn i6669f8c4aadafebc(l: &Launch, lid0: u32, arg0: *const u8, m
 			ia76c3198d4ef67f3(l, lid0, live, t315, (t316.wrapping_add(24usize) as *const u64).read_unaligned());
 		}
 	}
-}
-
-/// `probe_cmp_at`.
-#[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i668ef271f2701756(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: R<1>, x2: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	let t0 = x0 + splat64(16u64);
-	let t1 = i6f93f05bd9060bb2(l, lid0, live, x0, x1);
-	res = id34d0f5b86bfe8ee(l, lid0, live, x0, t0, t1, x2);
-	return res;
-}
-
-/// `ch_rules`.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i66cbcdea38c251b5(l: &Launch, lid0: u32, k: R<1>, arg0: *const u8, x1: *const u8) -> u32 {
-    let a0: u64 = (x1 as *const u64).read_unaligned();
-	let mut live = k;
-	let mut res: u32 = 0;
-	let t0 = if6753cef51633a2d(l, lid0, live, a0);
-	let t1: u32;
-	if ((t0) == (4294967295u32)) {
-		t1 = 0u32;
-	} else {
-		let t2 = if6753cef51633a2d(l, lid0, live, a0);
-		t1 = i79a67b89af92e6ed(l, lid0, live, arg0, t2);
-	}
-	res = t1;
-	return res;
 }
 

@@ -882,6 +882,25 @@ pub(super) unsafe fn i3b105768696aa451(l: &Launch, lid0: u32, arg0: *const u8, a
 	}
 }
 
+/// `layer_reading`.
+pub(super) unsafe fn i3b6dcec7d1957fdf(l: &Launch, lid0: u32, k: R<2>, x0b: *const u8, x0i: u32, x1: u32, x2: &mut [R<4>; 3]) -> R<2> {
+	let [mut x3, mut x4] = [Z2; 2];
+	let mut live = k;
+	let mut res = Z2;
+	let t0 = i95b7b1a4dba09098(l, lid0, live, x0b, x0i, x1, &mut x3, &mut x4);
+	let t1 = live & t0;
+	let mut t2: R<2> = t0;
+	if any(&t1) {
+		let t3 = iota(x0i);
+		let t4 = ix_on(t1, t3);
+		let t5 = ld_u64(x0b as *const u8, t4, 80);
+		let t6 = id13ce6e0f4713fcd(l, lid0, t1, t5, x3, x4, &mut (*x2));
+		t2 = bsl_r(t1, t6, t2);
+	}
+	res = t2;
+	return res;
+}
+
 /// `k0_pass_count_items_n`.
 pub(super) unsafe fn i3bca6440c2a97e09(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, x1: *const u8, x2: *const u8, x3: *const u8, x4: *const u8, x5: *const u8) -> u32 {
 	let mut x6: *const u8 = core::ptr::null();
@@ -3462,42 +3481,6 @@ pub(super) unsafe fn i41fc45fed15a0d11(l: &Launch, lid0: u32, k: R<2>, arg0: *co
 		t4 = i77d0fa05e70b412e(l, lid0, live, t10, t11.wrapping_mul(t13));
 	}
 	res = t4;
-	return res;
-}
-
-/// `sk_zigzag`.
-#[inline]
-pub(super) unsafe fn i421b93e78ad0d1d4(l: &Launch, lid0: u32, x0: i64) -> u64 {
-	let mut live = splat(u32::MAX);
-	let mut res: u64 = 0;
-	res = (x0.wrapping_shl(1i64 as u32) ^ x0.wrapping_shr(63i64 as u32)) as u64;
-	return res;
-}
-
-/// `one_chunk`.
-pub(super) unsafe fn i423a09ceaa830246(l: &Launch, lid0: u32, k: R<2>, x0: u32) -> u32 {
-	let mut x1: u32 = 0;
-	let mut live = k;
-	let mut res: u32 = 0;
-	x1 = 0u32;
-	loop {
-		let t0: u32;
-		if ((x0) > (1u32)) {
-			t0 = x0;
-		} else {
-			t0 = 1u32;
-		}
-		if !(1u32.wrapping_shl(x1 as u32) < t0) { break; }
-		let t1 = x1;
-		x1 = x1.wrapping_add(1u32);
-	}
-	let t2: u32;
-	if (((x1).wrapping_add(2u32)) > (4u32)) {
-		t2 = x1.wrapping_add(2u32);
-	} else {
-		t2 = 4u32;
-	}
-	res = t2;
 	return res;
 }
 

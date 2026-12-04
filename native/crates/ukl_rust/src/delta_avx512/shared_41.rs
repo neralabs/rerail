@@ -260,24 +260,6 @@ pub(super) unsafe fn id27b4dc403d27512(l: &Launch, lid0: u32, k: R<1>, x0: R<2>,
 	res
 }
 
-/// `po_added`.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn id2a885d1c1f1c9e6(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u64, x2: u64) -> u64 {
-    let a0: u64 = (x0 as *const u64).read_unaligned();
-    let a1: u64 = (x0.wrapping_add(16usize) as *const u64).read_unaligned();
-    let a2: u64 = (x0.wrapping_add(32usize) as *const u64).read_unaligned();
-	let mut live = k;
-	let mut res: u64 = 0;
-	if !any(&live) { return res; }
-	let t0 = i8ec19df3097561e0(l, lid0, live, a0, 65536u64);
-	let t1 = ic48619a771d6bc6f(l, lid0, live, t0, a1);
-	let t2 = i1f49ad4760a86899(l, lid0, live, x2, t1);
-	let t3 = ic48619a771d6bc6f(l, lid0, live, x1, t2);
-	let t4 = i8ec19df3097561e0(l, lid0, live, a2, 65536u64);
-	res = ic48619a771d6bc6f(l, lid0, live, t3, t4);
-	return res;
-}
-
 /// `semi_change_semi_items_n`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
@@ -2953,6 +2935,34 @@ pub(super) unsafe fn id81b0da1aaf04284(l: &Launch, lid0: u32, k: R<1>, x0b: *con
 			}
 			res = R(core::array::from_fn(|r| vbslq_u32(live[0], t38[r], res[r])));
 			live = R([vbicq_u32(live[0], live[0])]);
+		}
+	}
+	res
+}
+
+/// `text_same`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn id83049e4b6fbd206(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: *const u8) -> bool {
+	let mut x2: u32 = 0;
+	let mut x3: u32 = 0;
+	let mut x4: i32 = 0;
+	let mut x5: i32 = 0;
+	let mut live = k;
+	let mut res: bool = false;
+	if !any(&live) { return res; }
+	let t0 = ie66b65b1283b46b7(l, lid0, live, x0);
+	let t1 = ie66b65b1283b46b7(l, lid0, live, x1);
+	't2: loop {
+		if !true { break; }
+		x4 = i2f52beb2f64fcf7d(l, lid0, live, t0.as_ptr());
+		x5 = i2f52beb2f64fcf7d(l, lid0, live, t1.as_ptr());
+		if ((x4) != (x5)) {
+			res = 0i32 != 0;
+			return res;
+		}
+		if ((x4) < (0i32)) {
+			res = x4 == (-1i32);
+			return res;
 		}
 	}
 	res
