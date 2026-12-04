@@ -68,9 +68,9 @@ test.describe("mature", () => {
   test("Most violations logged ranks the range's rules and opens a rule's sheet", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature");
     const { manifest } = await rerail.scenario("mature");
-    const activity = await api<{ rules: Record<string, { distinctViolations: number }> }>(rerail, url,
+    const activity = await api<{ rules: Record<string, { violations: number }> }>(rerail, url,
       `/api/rules/activity?since=${sinceOf(7)}&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`);
-    const counts = Object.values(activity.rules).map(a => a.distinctViolations).filter(n => n > 0).sort((a, b) => b - a);
+    const counts = Object.values(activity.rules).map(a => a.violations).filter(n => n > 0).sort((a, b) => b - a);
 
     await page.goto(url);
     await expect(topRows(page)).toHaveCount(Math.min(10, counts.length));

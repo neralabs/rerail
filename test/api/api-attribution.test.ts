@@ -140,7 +140,7 @@ describe("attribution over the API", () => {
     const { rules } = await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000");
 
     // The rule is in no repository's rules here, so it lists as removed while it has violations in range.
-    expect(rules[RULE]).toMatchObject({ distinctViolations: 2, loggedViolations: 0, unattributedViolations: 1, audits: 2, removed: true });
+    expect(rules[RULE]).toMatchObject({ violations: 2, loggedViolations: 0, unattributedViolations: 1, audits: 2, removed: true });
   });
 
   it("lists a rule whose only violations in range are unattributed, for its history", async () => {
@@ -148,7 +148,7 @@ describe("attribution over the API", () => {
 
     const { rules } = await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000");
 
-    expect(rules[RULE]).toMatchObject({ distinctViolations: 0, unattributedViolations: 1, removed: true });
+    expect(rules[RULE]).toMatchObject({ violations: 0, unattributedViolations: 1, removed: true });
   });
 
   it("records a program's claims on files for an agent, each path once, from now on", async () => {

@@ -1,0 +1,1 @@
+For API and MCP callers, `rules_activity` reports each rule's `violations` in place of `distinctViolations`: one for each check that recorded the rule broken, so the figure is the length of the rule's `violations_list`. `loggedViolations`, `deliveredViolations` and `declinedViolations` count the same way. `unattributedViolations` still counts each place once.

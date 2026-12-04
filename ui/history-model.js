@@ -3,7 +3,7 @@
  * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
  */
 import { data, ui, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
-import { isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";
+import { isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes, violationsOf } from "./derive.js";
 
 /**
  * History by rule's chips: the `ui.histOutcome` value and its label. Every violation is logged; "logged" keeps its
@@ -12,7 +12,7 @@ import { isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } fr
 export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered", "Steered"], ["declined", "Declined"]];
 
 /**
- * Rule `id`'s distinct violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Zeros for a
+ * Rule `id`'s violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Zeros for a
  * rule the range has no activity for, or one not measured.
  * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
@@ -21,7 +21,7 @@ export function outcomesOf(id) {
   return a === undefined || a.measured === false ? { all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 } : violationOutcomes(a);
 }
 
-/** Rule `id`'s distinct violations in the range that `outcome` counts (`outcomesOf`); every one for "all". */
+/** Rule `id`'s violations in the range that `outcome` counts (`outcomesOf`); every one for "all". */
 export function inRange(id, outcome = "all") {
   return outcomesOf(id)[outcome];
 }
@@ -101,7 +101,7 @@ export function historyEmpty(ranked = rankedRules("all")) {
   if (ranked.length > 0) return null;
   const everLogged = (sessionsSinceInstall()?.withViolations ?? 0) > 0
     || Object.values(sinceFor() === 0 ? data.activity : data.activityAll)
-      .some(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0));
+      .some(a => a.measured !== false && (violationsOf(a) > 0 || (a.unattributedViolations ?? 0) > 0));
   if (everLogged) return { kind: "nothingInRange" };
   if (![...data.rules.values()].some(stored => stored.enabled)) return { kind: "noRules" };
   const sessions = sessionsSinceInstall()?.started ?? 0;

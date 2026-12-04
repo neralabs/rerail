@@ -256,17 +256,24 @@ const folderState = entry => ({
 });
 
 /**
- * A rule's distinct violations in a range (one `rules_activity` entry), each in exactly one outcome: Declined (a steer
- * the agent declined with `rerail feedback`), else Log only (recorded on Log by every audit that saw it, so the agent
- * was not told; one steered by any audit, though another logged it, is not), else Steered (a steer of it reached the
- * agent), else Not sent (on Steer, and no steer of it reached the agent). Unattributed violations are in none of them.
- * History by rule's chips and Overview's Violations steered both read it. An answer without the declined counts reads
- * none declined; one without `deliveredViolations` reads none not sent.
- * @param {{ distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number, declinedDeliveredViolations?: number }} a
+ * How many violations a rule has in a range (one `rules_activity` entry): one for each check that recorded the rule
+ * broken at a place, as a session's row counts them (#1426). A daemon older than that fix names the figure
+ * `distinctViolations`, and counts fewer: each place once, whichever checkout or session it was in.
+ * @param {{ violations?: number, distinctViolations?: number }} a
+ */
+export const violationsOf = a => a.violations ?? a.distinctViolations ?? 0;
+
+/**
+ * A rule's violations in a range (one `rules_activity` entry), each in exactly one outcome: Declined (a steer the
+ * agent declined with `rerail feedback`), else Log only (recorded on Log, so the agent was not told), else Steered (a
+ * steer of it reached the agent), else Not sent (on Steer, and no steer of it reached the agent). Unattributed
+ * violations are in none of them. History by rule's chips and Overview's Violations steered both read it. An answer
+ * without the declined counts reads none declined; one without `deliveredViolations` reads none not sent.
+ * @param {{ violations?: number, distinctViolations?: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number, declinedDeliveredViolations?: number }} a
  * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
 export function violationOutcomes(a) {
-  const all = a.distinctViolations;
+  const all = violationsOf(a);
   const declined = Math.min(a.declinedViolations ?? 0, all);
   const logged = Math.max(0, Math.min((a.loggedViolations ?? 0) - (a.declinedLoggedViolations ?? 0), all - declined));
   const onSteer = all - logged - declined;

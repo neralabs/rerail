@@ -3,8 +3,8 @@ import { data, ui } from "../../ui/state.js";
 import { filterRanked, findingsOwner, historyEmpty, historyRuleId, outcomesOf, rankedRules, unattributedOf } from "../../ui/history-model.js";
 import { parseRoute } from "../../ui/routes.js";
 
-const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
-const fired = (distinctViolations: number, extra: object = {}) => ({ ...NONE, distinctViolations, audits: 1, ...extra });
+const NONE = { measured: true, violations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
+const fired = (violations: number, extra: object = {}) => ({ ...NONE, violations, audits: 1, ...extra });
 
 const storedRule = (id: string, title: string, enabled = true) => ({
   kind: "file",
