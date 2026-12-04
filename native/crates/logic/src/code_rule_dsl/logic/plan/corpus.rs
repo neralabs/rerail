@@ -13998,6 +13998,22 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // stage's copy of it (`staged_…__NAME`), among the cones' inputs and bases. One no cone reaches is not read
         // (`ExecCall::read_opt`): what reads it is not made here.
         let mut reach: std::collections::BTreeSet<String> = cone.inputs.iter().chain(&cone.bases).map(|r| g.name(*r).to_owned()).collect();
+        // An input that is one of the executor's own relations (by content: a program that reads it outside the cone
+        // keeps its rules, `rf_link` and `rf_edge` where the reference stages' test reads them) it makes all the same,
+        // from its own reads: the relations that input's rules read, to their bases, are reached too. Else it is made
+        // with those reads missing (python.links with no `rf_named_sym`: no edge).
+        let mut up: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
+        let mut todo: Vec<RelId> = cone.inputs.iter().copied().filter(|r| table.iter().any(|(_, k)| *k == g.digest(*r))).collect();
+        while let Some(r) = todo.pop() {
+            for x in v.rules().filter(|x| x.head().rel() == r) {
+                for a in x.reads() {
+                    if up.insert(a.rel()) {
+                        todo.push(a.rel());
+                    }
+                }
+            }
+        }
+        reach.extend(up.iter().map(|r| v.rel_name(*r).to_owned()));
         let mut callees: Vec<&str> = e.calls().to_vec();
         while let Some(c) = callees.pop() {
             if let Some((ce, _, cr)) = matched.iter().find(|(m, _, _)| m.name() == c) {
