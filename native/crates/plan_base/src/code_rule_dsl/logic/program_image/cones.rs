@@ -72,7 +72,10 @@ pub struct Cones {
 }
 
 /// The read graph by component: each derived relation's component, the components dependencies first, what reads
-/// each, and what leaves the program.
+/// each, and what leaves the program. Held by a version (`manager::analysis::<Graph>`, its outputs leaving it, no
+/// module named): the stage cut's walks and its stages' cones read it (decision 0729 rule 4, the one-pass cut), and a
+/// caller adds what else leaves (`cone_leaving`).
+#[derive(Debug, PartialEq)]
 pub struct Graph {
     /// Each relation's component, `NONE` for a relation of no rule.
     comp: Vec<usize>,
@@ -83,6 +86,8 @@ pub struct Graph {
     reads: Vec<Vec<RelId>>,
     /// The component holds a relation that leaves the program.
     leaving: Vec<bool>,
+    /// Each relation leaves the program (an output, or `of`'s `leaves`).
+    leaves: Vec<bool>,
     /// The component reaches something that leaves the program (else nothing needs it).
     live: Vec<bool>,
     /// Each relation's module: the library file that declares it (`of`'s `module_of`).
@@ -91,6 +96,10 @@ pub struct Graph {
     rule_texts: Vec<Vec<String>>,
     /// Each relation's content digest (`digest`).
     contents: Vec<u64>,
+    /// Each relation's rules, in the version's order, and what they read, rule by rule in order: the read graph by
+    /// relation, which the stage cut walks (decision 0729 rule 4).
+    rules: Vec<Vec<super::RuleId>>,
+    rule_reads: Vec<Vec<RelId>>,
     names: Vec<String>,
 }
 
@@ -113,8 +122,13 @@ impl Graph {
     /// names alone (`digest`): an executor's reads, made outside its cone however the program makes them, are its inputs
     /// by name (`rf_module_alias`, made across files from what the stage before it handed on).
     pub fn taking_named(v: &Version, about: &About, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>, taken: &dyn Fn(RelId) -> bool, named: &dyn Fn(&str) -> bool) -> Result<Graph, crate::code_rule_dsl::logic::front::Error> {
-        let n = v.rel_end() as usize;
         let s = strata(v, about)?;
+        Ok(Self::over(v, about, &s, leaves, module_of, taken, named))
+    }
+
+    /// `taking_named`, over `v`'s strata `s`.
+    fn over(v: &Version, about: &About, s: &super::analyses::Strata, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>, taken: &dyn Fn(RelId) -> bool, named: &dyn Fn(&str) -> bool) -> Graph {
+        let n = v.rel_end() as usize;
         let mut comp = vec![NONE; n];
         let comps: Vec<Vec<RelId>> = s.sccs.iter().map(|c| c.iter().copied().filter(|r| !taken(*r)).collect::<Vec<_>>()).filter(|c: &Vec<RelId>| !c.is_empty()).collect();
         for (i, c) in comps.iter().enumerate() {
@@ -125,9 +139,12 @@ impl Graph {
         let m = comps.len();
         let mut reads: Vec<BTreeSet<RelId>> = vec![BTreeSet::new(); m];
         let mut rule_texts: Vec<Vec<String>> = vec![Vec::new(); n];
+        let (mut rules, mut rule_reads): (Vec<Vec<super::RuleId>>, Vec<Vec<RelId>>) = (vec![Vec::new(); n], vec![Vec::new(); n]);
         for r in v.rules() {
             let h = r.head().rel();
             rule_texts[h.index()].push(canonical(&v.show_rule(r)));
+            rules[h.index()].push(r.id());
+            rule_reads[h.index()].extend(r.reads().map(|a| a.rel()));
             if comp[h.index()] != NONE {
                 reads[comp[h.index()]].extend(r.reads().map(|a| a.rel()));
             }
@@ -157,7 +174,8 @@ impl Graph {
             }
         }
         let outputs: BTreeSet<RelId> = v.outputs().filter_map(|a| v.rel_of(a)).collect();
-        let leaving: Vec<bool> = comps.iter().map(|c| c.iter().any(|r| outputs.contains(r) || leaves(*r))).collect();
+        let leaves: Vec<bool> = (0..n as u32).map(|r| outputs.contains(&RelId(r)) || leaves(RelId(r))).collect();
+        let leaving: Vec<bool> = comps.iter().map(|c| c.iter().any(|r| leaves[r.index()])).collect();
         let readers: Vec<Vec<usize>> = readers.into_iter().map(|r| r.into_iter().collect()).collect();
         // Readers come after what they read (dependencies first): live from the last.
         let mut live = vec![false; m];
@@ -166,7 +184,7 @@ impl Graph {
         }
         let names: Vec<String> = (0..n as u32).map(|r| v.rel_name(RelId(r)).to_owned()).collect();
         let module = names.iter().map(|n| module_of(n)).collect();
-        Ok(Graph { comp, comps, readers, reads, leaving, live, module, rule_texts, contents, names })
+        Graph { comp, comps, readers, reads, leaving, leaves, live, module, rule_texts, contents, rules, rule_reads, names }
     }
 
     pub fn name(&self, r: RelId) -> &str {
@@ -188,6 +206,21 @@ impl Graph {
         self.names.iter().position(|n| n == name).map(|i| RelId(i as u32))
     }
 
+    /// `r`'s rules, in the version's order.
+    pub fn rules_of(&self, r: RelId) -> &[super::RuleId] {
+        self.rules.get(r.index()).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// What `r`'s rules read, rule by rule in order (natives' reads are `About`'s).
+    pub fn rule_reads_of(&self, r: RelId) -> &[RelId] {
+        self.rule_reads.get(r.index()).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The relations with rules, by id.
+    pub fn with_rules(&self) -> impl Iterator<Item = RelId> + '_ {
+        (0..self.rules.len() as u32).map(RelId).filter(|r| !self.rules[r.index()].is_empty())
+    }
+
     /// Whether `r` is made by rules (a component's), not an input or a fact.
     pub fn derived(&self, r: RelId) -> bool {
         self.comp.get(r.index()).is_some_and(|&c| c != NONE)
@@ -197,6 +230,25 @@ impl Graph {
     /// them; its exits are those of `exits` that something outside it reads, or that leave. `None` where it holds no
     /// relation.
     pub fn cone_of(&self, exits: &[RelId]) -> Option<Cone> {
+        self.cone_in(exits, &|r| self.leaves[r.index()], &self.leaving, &self.live)
+    }
+
+    /// `cone_of`, the relations `leaves` names leaving the program too (a stage's exports, read by the program as
+    /// the stage's, and what the run reads by name: decision 0729 rule 4).
+    pub fn cone_leaving(&self, exits: &[RelId], leaves: &dyn Fn(RelId) -> bool) -> Option<Cone> {
+        let m = self.comps.len();
+        let leaves = |r: RelId| self.leaves[r.index()] || leaves(r);
+        let leaving: Vec<bool> = (0..m).map(|c| self.comps[c].iter().any(|&r| leaves(r))).collect();
+        let mut live = vec![false; m];
+        for c in (0..m).rev() {
+            live[c] = leaving[c] || self.readers[c].iter().any(|&r| live[r]);
+        }
+        self.cone_in(exits, &leaves, &leaving, &live)
+    }
+
+    /// `cone_of` with what leaves the program `leaves` by relation and `leaving` by component, and what reaches it
+    /// `live`.
+    fn cone_in(&self, exits: &[RelId], leaves: &dyn Fn(RelId) -> bool, leaving: &[bool], live: &[bool]) -> Option<Cone> {
         let m = self.comps.len();
         let mut is_exit = vec![false; m];
         for r in exits {
@@ -207,18 +259,25 @@ impl Graph {
         // avoid[c]: c reaches what leaves the program without passing an exit; hits[c]: c reaches an exit.
         let (mut avoid, mut hits) = (vec![false; m], vec![false; m]);
         for c in (0..m).rev() {
-            if !self.live[c] {
+            if !live[c] {
                 continue;
             }
             hits[c] = is_exit[c] || self.readers[c].iter().any(|&r| hits[r]);
-            avoid[c] = !is_exit[c] && (self.leaving[c] || self.readers[c].iter().any(|&r| avoid[r]));
+            avoid[c] = !is_exit[c] && (leaving[c] || self.readers[c].iter().any(|&r| avoid[r]));
         }
-        let inside: Vec<usize> = (0..m).filter(|&c| self.live[c] && hits[c] && !avoid[c]).collect();
-        self.cone_from(&inside, Found::Named)
+        let inside: Vec<usize> = (0..m).filter(|&c| live[c] && hits[c] && !avoid[c]).collect();
+        self.cone_with(&inside, Found::Named, leaves, live)
     }
 
     /// The cone of components `inside`: its exits, inputs and bases read off the graph.
     fn cone_from(&self, inside: &[usize], found: Found) -> Option<Cone> {
+        self.cone_with(inside, found, &|r| self.leaves[r.index()], &self.live)
+    }
+
+    /// `cone_from`, with what leaves the program `leaves`, and what reaches it `live`. An exit is a relation, not its
+    /// component: of a component a cone holds, the relations that leave or that a live reader outside it reads (a stage
+    /// hands on some of points-to's 72 relations of one component, and holds the rest alone: decision 0747).
+    fn cone_with(&self, inside: &[usize], found: Found, leaves: &dyn Fn(RelId) -> bool, live: &[bool]) -> Option<Cone> {
         if inside.is_empty() {
             return None;
         }
@@ -228,10 +287,10 @@ impl Graph {
         }
         let mut relations: Vec<RelId> = inside.iter().flat_map(|&c| self.comps[c].iter().copied()).collect();
         relations.sort_unstable();
+        let held_ = &held;
         let mut exits: Vec<RelId> = inside
             .iter()
-            .filter(|&&c| self.leaving[c] || self.readers[c].iter().any(|&r| self.live[r] && !held[r]))
-            .flat_map(|&c| self.comps[c].iter().copied())
+            .flat_map(|&c| self.comps[c].iter().copied().filter(move |&r| leaves(r) || self.readers[c].iter().any(|&k| live[k] && !held_[k] && self.reads[k].binary_search(&r).is_ok())))
             .collect();
         exits.sort_unstable();
         let (mut inputs, mut bases) = (BTreeSet::new(), BTreeSet::new());
@@ -681,4 +740,15 @@ pub fn canonical(rule: &str) -> String {
     let mut kept: Vec<&str> = lits.into_iter().filter(|l| !l.is_empty() && !engine_test(l)).collect();
     kept.sort_unstable();
     format!("{head} :- {}", kept.join(", "))
+}
+
+
+impl super::manager::Analysis for Graph {
+    const NAME: &'static str = "the read graph by component";
+    const READS: super::manager::Reads = super::manager::Reads::RULES.or(super::manager::Reads::ABOUT);
+    fn compute(cx: &super::manager::Cx<'_>) -> Result<Graph, String> {
+        let about = cx.get::<About>()?;
+        let s = cx.get::<super::analyses::Strata>()?;
+        Ok(Graph::over(cx.v(), &about, &s, &|_| false, &|_| None, &|_| false, &|_| false))
+    }
 }

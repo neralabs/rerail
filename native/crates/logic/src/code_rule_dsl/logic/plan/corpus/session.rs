@@ -107,14 +107,25 @@ pub fn full<T>(run: impl FnOnce() -> T) -> T {
     value
 }
 
+/// The session a run here is a run of: none where `current` holds none.
+fn handle() -> Option<Handle> {
+    // Phase 0's runs (`phase0`) are never a session's, and may run inside one of the session's runs.
+    if super::phase0::active() || crate::code_rule_dsl::logic::profile::bound::<Full>().0 {
+        return None;
+    }
+    crate::code_rule_dsl::logic::profile::bound::<InSession>().0
+}
+
+/// Whether a run here is a session's, and `current` would hold it: a run whose phases run beside its preparation
+/// (`phases::start`) takes them first, as they are the session's runs too.
+pub(super) fn would_hold() -> bool {
+    handle().is_some()
+}
+
 /// The session, held for a run (`None`: none bound to this thread, or a full run). Only this session's runs wait
 /// for one another; a run of no session holds nothing.
 pub(super) fn current() -> Held {
-    // Phase 0's runs (`phase0`) are never a session's, and may run inside one of the session's runs.
-    if super::phase0::active() || crate::code_rule_dsl::logic::profile::bound::<Full>().0 {
-        return Held(None);
-    }
-    let Some(handle) = crate::code_rule_dsl::logic::profile::bound::<InSession>().0 else { return Held(None) };
+    let Some(handle) = handle() else { return Held(None) };
     // A run holds its session for all of it, so another run of the same session (a job's: the typing programs beside
     // phase 1, decision 0192) waits for it to end. On a pool thread the wait helps the pool (decision 0100 §12):
     // blocked, the thread held the stolen parts of the holder's own parallel work under it, and neither ended.

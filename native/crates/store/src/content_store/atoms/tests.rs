@@ -825,3 +825,33 @@ fn a_forked_processs_unnamed_atoms_queue_no_write() {
     drop(handle);
     assert_eq!(stored(&path), ["", "a", "b", "c"], "nothing stored at the close");
 }
+
+/// A run that gave its lease back to another process waiting for it (`committed`, decision 0104) still makes new
+/// atoms in its waves: provisional ids (decision 0160), with no lease taken again and so no read of the store's end there.
+#[test]
+fn a_run_whose_lease_another_process_took_makes_atoms_in_its_waves_without_sql() {
+    let path = path("lease-wanted");
+    let store = ContentStore::open(&path).unwrap();
+    let atoms = store.atoms_handle();
+    assert!(atoms.ready_for_run().unwrap());
+    assert!(atoms.leased_now(), "a run holds the lease from before its first wave");
+    store.intern_atoms(&["before"]).unwrap();
+    // Another process waits for the lease: its `acquire` holds the want file shared.
+    let want = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(super::super::atoms::suffixed(&path, "-atoms.want")).unwrap();
+    want.lock_shared().unwrap();
+    // Past the arena's last look at the want file (`WANT_CHECK`).
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    store.immediate_transaction(|_| Ok(())).unwrap();
+    assert!(!atoms.leased_now(), "the run gave its lease to the process waiting for it");
+    drop(want);
+    let waves = rerail_prof::code_rule_dsl::logic::profile::waves();
+    let made = store.intern_atoms(&["in the waves"]).unwrap();
+    assert!(!atoms.leased_now(), "the run took the lease again inside its waves, reading the store's end there");
+    drop(waves);
+    assert_eq!(store.atom_value(made[0]).unwrap().as_deref(), Some("in the waves"));
+    // Written behind the waves with the next commit, at the id the run gave out.
+    store.immediate_transaction(|_| Ok(())).unwrap();
+    atoms.run_over();
+    assert_eq!(stored(&path).get(made[0] as usize).map(String::as_str), Some("in the waves"));
+}

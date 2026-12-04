@@ -3730,7 +3730,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let Step::StrJoin { keys, .. } = step else { unreachable!("a string join's part is of a string join") };
                 let book = book.clone().expect("a text part's book");
                 let call = strjoin_call(j, store, step, Arc::clone(&syms.atoms));
-                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
+                // A slot bound before the first step (a recheck's head, `preset`) is a constant here, as `val` reads it: no
+                // column of the chunk holds it.
+                let into = if test { FuncInto::Eq(val(Key::Slot(to))) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(keys.iter().map(|&(_, k)| val(k)).collect(), call, into, book);
                 parts.push(Part::Func(if test { p.found(atoms, atom_hash) } else { p }));
                 super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3759,7 +3761,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         _ => rerail_join_classes::text::FuncOut::None,
                     }
                 });
-                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
+                // A slot bound before the first step (a recheck's head, `preset`) is a constant here, as `val` reads it: no
+                // column of the chunk holds it.
+                let into = if test { FuncInto::Eq(val(Key::Slot(to))) } else { FuncInto::Bind(to) };
                 let mut p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
                 // The chunk's nodes read together (`Source::node_reads_ahead`), as the walk's fused call reads them.
                 if let Some(s) = src {
@@ -3776,7 +3780,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 // Its text kept by its symbol argument's (`func_call`), as the walk's: not of a constant or a made text.
                 let kept = kept.filter(|_| made & 1 == 0 && matches!(args.first().map(|&a| val(a)), Some(Val::Slot(_))));
                 let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, kept, Arc::clone(&syms.atoms), book.clone());
-                let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
+                // A slot bound before the first step (a recheck's head, `preset`) is a constant here, as `val` reads it: no
+                // column of the chunk holds it.
+                let into = if test { FuncInto::Eq(val(Key::Slot(to))) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
                 parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
                 super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -5516,6 +5522,11 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             // A string join (`TextPart::StrJoin`, the walk's `Step::StrJoin`): its relation probed by the binding's keys
             // as an aggregate's is, its matches' (by..., x) distinct and in order, x's texts joined (`cp_strjoin`).
             Kind::Func if let Some(TextPart::StrJoin { to, test }) = plan.texts[q] => {
+                // The device's part compares its value with a slot's register: a slot bound before the first step (a
+                // recheck's head, `preset`) is a constant no register holds.
+                if test && preset_of(to).is_some() {
+                    return Err("a function's value compared with a slot bound before the first step");
+                }
                 use rerail_join_classes::text::Opnd;
                 let Step::StrJoin { src, keys, tests, x, by, sep, .. } = step else { return Err("a string join's part of no string join") };
                 let (mut cols, prog) = prog_of(keys, &[], tests);
@@ -5560,6 +5571,11 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             // Any other function (`TextPart::Func`): its device form (`caps::device_fn`), of the row's values, a made
             // text's its place in the arena.
             Kind::Func if let Some(TextPart::Func { to, found, test, made }) = plan.texts[q] => {
+                // The device's part compares its value with a slot's register: a slot bound before the first step (a
+                // recheck's head, `preset`) is a constant no register holds.
+                if test && preset_of(to).is_some() {
+                    return Err("a function's value compared with a slot bound before the first step");
+                }
                 use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, Names, TextFn as F};
                 use rerail_join_classes::device::{NumFn, TextFn};
                 use rerail_join_classes::text::Opnd;

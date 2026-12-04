@@ -922,7 +922,18 @@ impl Atoms {
     /// Every stored atom is held (`complete`), or this process maps its ids to the store's (decision 0170): forked, or
     /// over a store it does not hold whole, holding the atoms its stored rows name as they are read (`hold_named`).
     fn provisional(&self) -> bool {
-        lease_free() && self.runs.load(Ordering::Acquire) > 0 && (self.complete.load(Ordering::Acquire) || self.forked())
+        self.runs.load(Ordering::Acquire) > 0
+            && ((lease_free() && (self.complete.load(Ordering::Acquire) || self.forked())) || self.yielded_in_waves())
+    }
+
+    /// Whether this thread's run is inside its waves without the lease: its run gave the lease back to another process
+    /// waiting for it (`committed`). Taking it again reads the store's end, which no wave does (decision 0104); its new
+    /// ids are provisional as a lease-free run's (decision 0160), checked against the store's end as they are written
+    /// (`write_pending`), which forks where another process stored meanwhile (decision 0170).
+    fn yielded_in_waves(&self) -> bool {
+        !self.leased.load(Ordering::Acquire)
+            && !rerail_prof::code_rule_dsl::logic::profile::is_behind()
+            && !rerail_store_base::content_store::hazards::may_read_store()
     }
 
     /// Forks on this process's reader (outside a write): another process stored atoms past this one's pending ones.

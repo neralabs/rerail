@@ -138,7 +138,9 @@ fn domain<'v>(v: &'v Version, f: Fields<'v>, local: &BTreeSet<String>, of: &[Rul
 
 /// `push_with`'s `independent_node_groups`, each group's variables.
 fn node_groups(v: &Version, f: Fields<'_>, rule: RuleRef<'_>, atoms: &[AtomRef<'_>], equal: &[(String, String)], places: &BTreeMap<String, Vector<usize>>) -> Vec<BTreeSet<String>> {
-    let documents: BTreeSet<String> = atoms
+    // A variable equal to a document is that document: a staged relation's read at its document column
+    // (`import_binding_rr_dk($rr_dk, …), $rr_dk = $d`, decision 0729 RR326) names the document `docof(n, d)` names.
+    let mut documents: BTreeSet<String> = atoms
         .iter()
         .filter_map(|a| {
             let args: Vec<TermRef<'_>> = a.args().collect();
@@ -149,6 +151,7 @@ fn node_groups(v: &Version, f: Fields<'_>, rule: RuleRef<'_>, atoms: &[AtomRef<'
             }
         })
         .collect();
+    close_under(&mut documents, equal);
     let mut groups: Vec<BTreeSet<String>> = Vec::new();
     for (ai, atom) in atoms.iter().enumerate() {
         if f.columns(v.rel_name(atom.rel())).is_none() {
@@ -191,6 +194,9 @@ fn node_groups(v: &Version, f: Fields<'_>, rule: RuleRef<'_>, atoms: &[AtomRef<'
             reach[at].extend(own);
             docs[at].extend(all.into_iter().filter(|x| documents.contains(x)));
         }
+    }
+    for d in &mut docs {
+        close_under(d, equal);
     }
     let equalities: Vec<BTreeSet<String>> = rule
         .body()

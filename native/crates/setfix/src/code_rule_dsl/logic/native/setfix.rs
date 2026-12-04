@@ -5032,13 +5032,16 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
         // Each relation sealed before the run's relations are locked, then filed at once: sealed under the lock,
         // every other stratum's read of a relation (`held`) and close waited for it (the 50-file data layer's
         // third most contended lock, 616 samples blocked here and 600 in `held`).
-        let moved: Vec<(String, Arc<InRel>)> = rels
+        let moved: Vec<Arc<InRel>> = rels.into_iter().map(|rel| Arc::new(InRel::moved(rel))).collect();
+        // Freeze builds the forms its readers' recorded reads were planned (the design "The Order Planner", P4), before
+        // the relations are filed and outside the run's lock.
+        serving::build_at_freeze(&moved);
+        let moved: Vec<(String, Arc<InRel>)> = moved
             .into_iter()
-            .map(|rel| {
-                let moved = InRel::moved(rel);
+            .map(|moved| {
                 let table = moved.name.get().cloned().unwrap_or_default();
                 crate::code_rule_dsl::logic::profile::author_joins::observe(&table, || moved.rows());
-                (table, Arc::new(moved))
+                (table, moved)
             })
             .collect();
         // Freeze builds the forms its readers' recorded reads were planned (the design "The Order Planner", P4), before

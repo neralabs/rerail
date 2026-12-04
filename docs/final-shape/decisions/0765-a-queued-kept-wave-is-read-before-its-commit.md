@@ -74,3 +74,61 @@ again in 26 runs, so its cause was not seen. The stage taken by whoever needs it
 ways a wait on it could last for ever.
 
 Tests: the store's `kept_facts` and `write_back` tests, 34 pass.
+
+## The hang's cause, and three more races (2026-12-04)
+
+The hang above came back once in four to five runs when four runs of the 50-file data layer ran at once. A sample of
+one caught it: a phase thread in `settle` for a kept frame (`constants::fold`), and every writer idle. Four races, each
+fixed where it lies:
+
+- **A job joins its wave in the lock its keys are queued in** (`Writer::queue`). It was queued apart from them: a read's
+  `settle` between the two sealed the wave without the job (nothing sent), the job joined the wave after, and the read
+  waited for a key no seal would write. That was the hang.
+- **`settle` seals again** what joined an open wave after its seals: it waits until the key is written or is in a wave
+  still open, and seals that one too. A push into an open wave wakes it.
+- **A kept wave is readable before its keys are queued.** `Gather::reserve`, in `take_gathers` under the writer's lock,
+  registers a kept gather's pending waves. Registered as it closed, after, a read between the two found the space's
+  write queued and no wave to read, and waited for the commit (`settle`, a strict run's violation).
+- **A wave is let go of once its space is queued no more** (`ContentStore::when_written`, run by `finish`), not in its
+  job after its commit: a read between that and the job's finish found the same. A job's handle of the store has no
+  writer (`sibling`); the writer's thread names its own (`OWN_WRITER`).
+- **A kept write's replaced files are removed once the store has committed them** (`connection::after_commit`). In the
+  writer's batch a job's transaction is a savepoint: removed as it was released, before the batch's commit, a reader of
+  the store's last commit, which still named them, found them gone ("corrupt content store: a space's kept facts: …
+  No such file or directory").
+
+Measured, four runs at once, `RERAIL_SQL_STRICT`: the build before, 2 of 32 runs hung (one in 16 of another 16).
+After: 24 runs, none hung or refused, each 48 rows. Tests: `what_a_job_lets_go_of_runs_once_its_key_is_queued_no_more`,
+`what_a_batch_leaves_for_its_commit_runs_once_it_has_committed`; the store's `kept` and `write_back` tests, 38 pass.
+
+## Two more reads and writes inside the waves (2026-12-04)
+
+Found by the same stress, `RERAIL_SQL_STRICT`, four runs at once:
+
+- **A reader whose files a merge of this process's writer replaced** between its rows and their mapping (the cone of
+  requests' `Bound::of`, a run's waves) read the space's rows from the store, opening the thread's connection
+  (`PRAGMA page_count`). The process's rows already name the replacements: its writer updates them as its job ends,
+  before the batch commits and `after_commit` removes the files. `open_kept` asks them again (`kept_row`) and maps
+  those; the store is read only for a writer this process does not follow. Test:
+  `rows_this_processs_merge_replaced_open_by_the_rows_it_holds` (the store's chain rows deleted behind the process).
+- **A store handle with a writer, dropped while atoms were pending**, wrote them itself: its `Drop` asked whether any
+  were pending twice, and another thread's, pending an instant after the first, sent it down the branch of a handle
+  with no writer. Dropped last by a kept gather's job, the choices' handle (`choices::Durable`) wrote in another run's
+  waves; dropped by the constants' fold on a phase's preparing thread, outside them, not the writer's. A handle with a
+  writer now queues what is pending and leaves the rest to the writer's next batch or the next open (decision 0049
+  §4.3: nothing durable names them meanwhile).
+
+- **A run that gave its atoms' lease back mid-run took it again inside its waves.** A run keeps the lease to its end
+  unless another holder waits for it (`committed`: `runs == 0 || wanted()`); then it yields at its next commit. Its
+  next string new to it, inside the waves, took the lease again (`Atoms::acquire`), which reads where the store's ids
+  end: SQL in a wave. Seen once, the cone of requests interning a kept plan's strings, with a waiter on the lease at
+  that moment (its `-atoms.want` was made then); any second process on the store meets it by design. Such a run now
+  gives out provisional ids inside its waves (`Atoms::yielded_in_waves`, part of `provisional`), as a lease-free run
+  does (decision 0160): its misses are final there, and its ids are checked against the store's end as they are
+  written (`write_pending`), forking where another process stored meanwhile (decision 0170). Test:
+  `a_run_whose_lease_another_process_took_makes_atoms_in_its_waves_without_sql`.
+
+Measured: 2 of 4 runs refused before; after, 32 runs, none refused, each 48 rows. The waiter in the one run that took
+the lease inside its waves was not identified: no second `Atoms` for the store, no other process on it, and none of
+this process's lease takes held it; with the yield handled, a waiter of any kind no longer sends a run to SQL.
+

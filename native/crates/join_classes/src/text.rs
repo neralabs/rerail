@@ -728,12 +728,13 @@ impl<const S: usize> Step<S> for TextOp {
 /// (`FuncInto`). No value: no row. Rows of the same values as the row before share its value.
 pub struct Func;
 
-/// Where a function's value goes: bound into a slot, compared with one (the row kept where equal), or none (a test:
-/// the row kept where it has a value).
+/// Where a function's value goes: bound into a slot, compared with a value (the row kept where equal: a slot's, or
+/// the constant a slot bound before the first step holds, a recheck's head), or none (a test: the row kept where it
+/// has a value).
 #[derive(Clone, Copy, Debug)]
 pub enum FuncInto {
     Bind(usize),
-    Eq(usize),
+    Eq(Val),
     Keep,
 }
 
@@ -825,7 +826,7 @@ impl<const S: usize> Step<S> for Func {
             };
             match (v, s.into) {
                 (Some(v), FuncInto::Bind(to)) => c.cols[to][r] = v,
-                (Some(v), FuncInto::Eq(to)) if c.cols[to][r] == v => {}
+                (Some(v), FuncInto::Eq(to)) if val(to, c, r) == v => {}
                 (Some(_), FuncInto::Keep) => {}
                 _ => c.live[r / 64] &= !(1 << (r % 64)),
             }

@@ -648,6 +648,34 @@ fn a_held_partition_is_put_whole() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A reader whose rows a merge of this process's own writer replaced since it read them (between its rows and their
+/// files, in a run's waves) opens the space by the rows this process holds, which its writer updated: not from the
+/// store (SQL inside the waves, refused by `RERAIL_SQL_STRICT`). Here the store's chain rows are deleted behind the
+/// process, so only its own rows can open it.
+#[test]
+fn rows_this_processs_merge_replaced_open_by_the_rows_it_holds() {
+    let (path, c) = store("own-merge");
+    let store = crate::content_store::ContentStore::open(&path).unwrap();
+    store.queue_kept(SPACE, vec![put("a", 0, 1, flat(&[1, 1]))]);
+    store.written().unwrap();
+    store.preload_kept_state().unwrap();
+    let held = store.kept_row(&SPACE).unwrap().expect("held");
+    let names: Vec<String> = (0..=MAX_FILES).map(|i| format!("b{i}")).collect();
+    for (i, n) in names.iter().enumerate() {
+        store.queue_kept(SPACE, vec![put(n, 0, 2 + i as u64, flat(&[2, 2]))]);
+        store.written().unwrap();
+    }
+    assert!(held.iter().any(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "a merge removed a file the held rows name: {held:?}");
+    let now = store.kept_row(&SPACE).unwrap().expect("the rows this process holds");
+    assert_ne!(now, held);
+    c.execute("DELETE FROM main.facts_chain", []).unwrap();
+    let (opened, kept) = store.open_kept(&SPACE, held).unwrap().expect("opened by the rows this process holds");
+    assert_eq!(opened, now);
+    let rels: Vec<String> = kept.view().all().map(|k| k.key.rel.to_owned()).collect();
+    assert_eq!(rels, std::iter::once("a".to_owned()).chain(names).collect::<Vec<_>>(), "every entry");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// Rows this process holds of a space are kept current by its own writer alone: another writer (another shared
 /// object's in this process, or another process; here a connection of its own) commits, and its next write sweeps the
 /// files the held rows name. Opened by those rows, the space is the store's last commit's, and the rows held are its.

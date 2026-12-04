@@ -503,6 +503,28 @@ fn r5_a_ring_that_loses_its_entry_loses_every_row_it_held() {
     s.edit("the entry restored");
 }
 
+/// A recursive stratum whose recursive rule computes its head (`py_want` of python/modules: a module wanted, and each
+/// package above it): an import taken away takes its module's row with it. The recheck of the row gone runs the
+/// recursive rule with its head bound, and its `$m = @pkg_up($q, 1)` tests the bound `$m`.
+#[test]
+fn a_computed_recursive_head_loses_the_row_its_only_import_gave() {
+    const WANT: &str = r#"
+.decl imp_at(d: doc, q: symbol)
+imp_at(d, q) :- kind(n, "import_statement"), field(n, "name", t), text(t, q), docof(n, d).
+.decl want(q: symbol) cross_file
+want(q) :- imp_at(_, q).
+want(m) :- want(q), m = @pkg_up(q, 1), m != "".
+.output want
+"#;
+    let mut s = Session::new("want", WANT, &["want"], &[("main.py", "import a\nimport pkg.m\n"), ("m.py", "import b\n")]);
+    let first = s.run();
+    assert!(first.rows[0].contains(&vec!["b".to_owned()]), "b is wanted at first: {:?}", first.rows[0]);
+    s.write("m.py", "x = 1\n");
+    let ran = s.edit("b's import taken away");
+    let want: BTreeSet<Vec<String>> = ["a", "pkg", "pkg.m"].iter().map(|q| vec![(*q).to_owned()]).collect();
+    assert_eq!(ran.rows[0], want, "the import taken away takes b with it");
+}
+
 /// R2 past θ: with θ 0 the ring's stratum is derived again; its kept rows have levels and the derive's rows none
 /// (O125's `cls_q`). It is still made a version of its kept rows in place, its levels dropped as a derive resets them:
 /// no row is copied to state its change. A session's runs are its store's (t33 step 3), and a kept entry that keeps
