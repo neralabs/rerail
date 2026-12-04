@@ -476,7 +476,7 @@ impl ClDevice {
         check("clGetPlatformIDs", unsafe { (a.get_platform_ids)(0, std::ptr::null_mut(), &mut np) })?;
         let mut platforms = vec![std::ptr::null_mut(); np as usize];
         check("clGetPlatformIDs", unsafe { (a.get_platform_ids)(np, platforms.as_mut_ptr(), std::ptr::null_mut()) })?;
-        let mut gpus = Vec::new();
+        let (mut gpus, mut left_out) = (Vec::new(), Vec::new());
         for p in platforms {
             let mut nd = 0u32;
             if unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, 0, std::ptr::null_mut(), &mut nd) } != CL_SUCCESS {
@@ -484,10 +484,27 @@ impl ClDevice {
             }
             let mut ds = vec![std::ptr::null_mut(); nd as usize];
             unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, nd, ds.as_mut_ptr(), std::ptr::null_mut()) };
-            gpus.extend(ds.into_iter().filter(|&d| device_info_bytes(a, d, CL_DEVICE_VENDOR_ID).get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())) != Some(VENDOR_NVIDIA)).map(|d| (p, d)));
+            for d in ds {
+                if device_info_bytes(a, d, CL_DEVICE_VENDOR_ID).get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())) == Some(VENDOR_NVIDIA) {
+                    left_out.push(device_info_string(a, d, CL_DEVICE_NAME));
+                } else {
+                    gpus.push((p, d));
+                }
+            }
         }
         let k: usize = std::env::var("RERAIL_OPENCL_DEVICE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let (platform, device) = *gpus.get(k).ok_or_else(|| format!("no OpenCL GPU {k} ({} found; NVIDIA's run through CUDA)", gpus.len()))?;
+        let (platform, device) = *gpus.get(k).ok_or_else(|| {
+            let mut why = format!("no OpenCL GPU {k} ({} found)", gpus.len());
+            if !left_out.is_empty() {
+                why += &format!(
+                    "; NVIDIA's ({}) left out: NVIDIA's OpenCL compiler mis-compiles UKL's join program (its kernel faults \
+                     unless its optimization is off), so an NVIDIA GPU runs UKL through CUDA only: RERAIL_GPU=cuda \
+                     (decision UD-001)",
+                    left_out.join(", ")
+                );
+            }
+            why
+        })?;
         let name = format!("{} ({})", device_info_string(a, device, CL_DEVICE_NAME), device_info_string(a, device, CL_DEVICE_VERSION));
         let unified = device_info_bytes(a, device, CL_DEVICE_HOST_UNIFIED_MEMORY);
         let unified = unified.len() >= 4 && u32::from_ne_bytes(unified[..4].try_into().unwrap()) != 0;
