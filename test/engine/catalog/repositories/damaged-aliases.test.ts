@@ -29,7 +29,7 @@ async function threeRepositories(): Promise<RerailDatabase> {
   insert.run("remote:github.com/acme/web", "web", JSON.stringify(["remote:github.com/acme/old-web", "clone:git:web"]));
   insert.run("remote:github.com/acme/api", "api", "[]");
   insert.run("remote:github.com/acme/cli", "cli", "[]");
-  const checkout = database.$client.prepare("INSERT INTO checkouts (checkout_path, clone_id, repository_key, created_at, last_seen_at) VALUES (?, ?, ?, 1, 2)");
+  const checkout = database.$client.prepare("INSERT INTO checkouts (checkout_path, clone_id, repository_key, created_at, last_seen_at, accepted) VALUES (?, ?, ?, 1, 2, 1)");
   for (const name of ["web", "api", "cli"]) checkout.run(join(root, name), `git:${name}`, `remote:github.com/acme/${name}`);
   return database;
 }
@@ -52,7 +52,8 @@ function lines(): { log: { write: (line: string) => boolean }; written: string[]
 
 describe("the repository list with a repository whose stored aliases do not read", () => {
   it.each([
-    ["does not parse", '{"x":', "Unexpected end of JSON input"],
+    // The quote before an alias changed to `#`: the parser's message quotes the characters on each side of it.
+    ["does not parse", '["clone:git:api",#a-value-stored-beside-the-damage"]', "it is no JSON"],
     ["is another JSON value", '{"x":1}', "it parses to another JSON value"],
   ])("lists every repository, in order, when one's aliases_json %s: that one with no aliases, each other as stored, and the log names it once", async (_, text, why) => {
     const database = await threeRepositories();
@@ -147,7 +148,7 @@ describe("a checkout not recorded yet, while another repository's stored aliases
       const stderr = spyOnStderr();
       try {
         expect([clone, worktree].map(path => lookupCheckout(database, path)?.repositoryKey)).toEqual([CLI, CLI]);
-        expect(recordCheckout(database, worktree).repositoryKey).toBe(CLI);
+        expect(recordCheckout(database, worktree, "person").repositoryKey).toBe(CLI);
         listRepositories(database);
         expect(stderr.named()).toHaveLength(1);
       } finally {
@@ -204,7 +205,7 @@ describe("a repository whose aliases_json holds an item that is no string betwee
     const stderr = spyOnStderr(CLI);
     try {
       expect([clone, worktree].map(path => lookupCheckout(database, path)?.repositoryKey)).toEqual([CLI, CLI]);
-      expect(recordCheckout(database, worktree).repositoryKey).toBe(CLI);
+      expect(recordCheckout(database, worktree, "person").repositoryKey).toBe(CLI);
     } finally {
       stderr.restore();
     }
@@ -246,7 +247,7 @@ describe("a repository whose own stored aliases do not read", () => {
     const stderr = spyOnStderr(CLI);
     try {
       expect([clone, worktree].map(path => lookupCheckout(database, path)?.repositoryKey)).toEqual([CLI, CLI]);
-      expect(recordCheckout(database, worktree).repositoryKey).toBe(CLI);
+      expect(recordCheckout(database, worktree, "person").repositoryKey).toBe(CLI);
       expect(storedText(database, CLI)).toBe('["remote:github.com/acme/old-cli"');
       expect(stderr.named()).toHaveLength(1);
     } finally {
@@ -278,13 +279,13 @@ describe("a repository whose own stored aliases do not read", () => {
     async (whose, text) => {
       const database = await threeRepositories();
       const [clone] = newCloneOf(database);
-      const cloneKey = recordCheckout(database, clone).repositoryKey;
+      const cloneKey = recordCheckout(database, clone, "person").repositoryKey;
       const damaged = whose === "its own" ? cloneKey : CLI;
       damage(database, damaged, text);
       git(clone, "remote", "add", "origin", "https://github.com/acme/cli.git");
       const stderr = spyOnStderr(damaged);
       try {
-        expect(recordCheckout(database, clone).repositoryKey).toBe(cloneKey);
+        expect(recordCheckout(database, clone, "person").repositoryKey).toBe(cloneKey);
         expect([storedText(database, damaged), storedText(database, CLI) === undefined]).toEqual([text, false]);
       } finally {
         stderr.restore();

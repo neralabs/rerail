@@ -169,7 +169,7 @@ function busyHistory(world: Fixture, count: number): void {
     database.$client.transaction(() => {
       for (let index = 0; index < count; index += 1) {
         const checkoutPath = join(world.root, "worktrees", `feature-${index}`);
-        database.insert(checkouts).values({ checkoutPath, repositoryKey: world.repositoryKey, cloneId: `clone-${index}`, started: null, createdAt: 1, lastSeenAt: 1 }).run();
+        database.insert(checkouts).values({ checkoutPath, repositoryKey: world.repositoryKey, cloneId: `clone-${index}`, started: null, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
       }
       database.insert(sessions).values({ sessionId: SESSION, host: "claude-code", cwd: world.repo, repositoryId: world.repositoryKey, startedAt: 1 }).run();
       for (let index = 0; index < 1_000; index += 1) {

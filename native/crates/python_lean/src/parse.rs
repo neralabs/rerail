@@ -14,6 +14,7 @@
 
 use crate::lex::{Extra, Lexed, Refusal, T, Tok, soft};
 use crate::{K, f, key, unkey};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Widths, Writer};
 
 type R<X> = Result<X, Refusal>;
@@ -142,6 +143,8 @@ struct P<'a> {
     relex: Option<Relex>,
     /// The line ends joined, in order.
     joins: &'a [u32],
+    /// The parse's budget, read as tokens are taken.
+    guard: Guard<'a>,
 }
 
 /// How the text is to be lexed again, and parsed.
@@ -155,8 +158,14 @@ pub enum Relex {
 /// Line ends a text may join before it is refused.
 pub const MAX_JOINS: usize = 64;
 
-/// `src` parsed, `joins` joined; `Err(Ok(r))`, the text to be lexed again.
-pub fn parse<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> Result<Out, Result<Relex, Refusal>> {
+/// `src` parsed within `guard`, `joins` joined; `Err(Ok(r))`, the text to be lexed again.
+pub fn parse<Out>(
+    src: &[u8],
+    lexed: &Lexed,
+    joins: &[u32],
+    guard: Guard<'_>,
+    finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>,
+) -> Result<Out, Result<Relex, Refusal>> {
     let mut widths = Widths::guess(src.len());
     loop {
         let mut p = P {
@@ -170,8 +179,9 @@ pub fn parse<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], finish: &mut dyn FnM
             depth: 0,
             relex: None,
             joins,
+            guard,
         };
-        if let Err(r) = p.module() {
+        if let Err(r) = guard::run(|| p.module()).map_err(|why| Err::<Relex, _>(Refusal::Stopped(why)))? {
             return Err(p.relex.ok_or(r));
         }
         match finish(p.w) {
@@ -296,9 +306,11 @@ impl<'a> P<'a> {
         }
     }
 
-    /// The next token read, its extras before it written.
+    /// The next token read, its extras before it written. Every token taken passes here, so it is
+    /// the guard's step.
     #[inline(always)]
     fn bump(&mut self) -> Tok {
+        self.guard.step();
         let t = self.tok();
         self.flush(t.start);
         if t.kind != T::Eof {

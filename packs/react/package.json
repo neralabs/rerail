@@ -34,7 +34,7 @@
     }
   },
   "rerail": {
-    "core": "0.2.3"
+    "core": "0.2.4"
   },
   "publishConfig": {
     "access": "public"

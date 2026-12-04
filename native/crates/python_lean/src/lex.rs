@@ -20,6 +20,7 @@
 //! (`lex_joined`: the parser names those line ends; the scanner does not run at them).
 
 use crate::block;
+use rerail_tape_format::guard::Guard;
 
 /// Why the parser left a file to tree-sitter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,9 @@ pub enum Refusal {
     Lex(u32),
     /// The parser met what it does not read, at this byte.
     Parse(u32),
+    /// The lex or parse stopped at its guard's limit: more tokens than its cap (a token that does
+    /// not advance), or its budget spent.
+    Stopped(rerail_tape_format::guard::Stop),
 }
 
 /// A token's kind.
@@ -222,18 +226,29 @@ struct Lexer<'s> {
     inside_interpolated_string: bool,
     /// Where the scanner does not run (each a NEWLINE the parser did not take), in order.
     joins: &'s [u32],
+    /// The lex's token cap and budget, checked as tokens are buffered.
+    guard: Guard<'s>,
 }
 
 const MAX_NESTING: u32 = 64;
 
 pub fn lex(src: &[u8]) -> Result<Lexed, Refusal> {
-    lex_joined(src, &[])
+    lex_joined(src, &[], token_guard(src.len(), &|| false))
 }
 
-/// `src` lexed, the line ends at `joins` (where a NEWLINE was, in order) read as blanks.
-pub fn lex_joined(src: &[u8], joins: &[u32]) -> Result<Lexed, Refusal> {
-    let mut l = Lexer { src, b: block::Blocks::of(src), toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins };
-    l.module()?;
+/// The guard of a lex and parse of `len` bytes within `budget` (`true`: spent). A token other than
+/// a layout token spans a byte at least; a NEWLINE stands at a line end (or the file's end), and
+/// an INDENT (and its DEDENT) at a line whose blanks are past the indent before it. So a file holds
+/// no more tokens than twice its bytes, and `SLACK`.
+pub fn token_guard(len: usize, budget: &dyn Fn() -> bool) -> Guard<'_> {
+    Guard::with_cap(len.saturating_mul(2).saturating_add(rerail_tape_format::guard::SLACK), budget)
+}
+
+/// `src` lexed within `guard`, the line ends at `joins` (where a NEWLINE was, in order) read as
+/// blanks.
+pub fn lex_joined(src: &[u8], joins: &[u32], guard: Guard<'_>) -> Result<Lexed, Refusal> {
+    let mut l = Lexer { src, b: block::Blocks::of(src), toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, guard };
+    rerail_tape_format::guard::run(|| l.module()).map_err(Refusal::Stopped)??;
     Ok(Lexed { toks: l.toks, extras: l.extras })
 }
 
@@ -334,8 +349,16 @@ impl<'s> Lexer<'s> {
 
     #[inline(always)]
     fn push(&mut self, kind: T, start: usize, end: usize) {
-        self.toks.push(Tok { kind, soft: 0, start: start as u32, end: end as u32 });
+        self.buffer(Tok { kind, soft: 0, start: start as u32, end: end as u32 });
         self.p = end;
+    }
+
+    /// A token buffered: a step of the guard, past its cap stopped.
+    #[inline(always)]
+    fn buffer(&mut self, t: Tok) {
+        self.guard.tokens(self.toks.len());
+        self.guard.step();
+        self.toks.push(t);
     }
 
     #[inline(always)]
@@ -586,7 +609,7 @@ impl<'s> Lexer<'s> {
             }
             let end = self.name_end(i)?;
             let (kind, soft) = keyword(src, i, end);
-            self.toks.push(Tok { kind, soft, start: i as u32, end: end as u32 });
+            self.buffer(Tok { kind, soft, start: i as u32, end: end as u32 });
             self.p = end;
             return Ok(kind);
         }
@@ -616,6 +639,10 @@ impl<'s> Lexer<'s> {
                 break;
             }
             if self.odd_blank(j) > 0 {
+                // A blank ends a name; none starts at one (a token is never empty).
+                if j == i {
+                    return Err(self.refuse(j));
+                }
                 break;
             }
             let rest = std::str::from_utf8(&src[j..(j + 4).min(src.len())]).or_else(|e| std::str::from_utf8(&src[j..j + e.valid_up_to()])).map_err(|_| self.refuse(j))?;
@@ -915,11 +942,13 @@ impl<'s> Lexer<'s> {
             if self.dedent_in_brackets(i)? {
                 return Err(self.refuse(i));
             }
-            // Blanks and line ends (a triple-quoted string's interpolation may span lines).
+            // Blanks and line ends (a triple-quoted string's interpolation may span lines), the
+            // zero-width-space-like blanks too, as between tokens outside strings.
             loop {
                 match self.at(i) {
                     b' ' | b'\t' | 0x0c | b'\n' => i += 1,
                     b'\r' if self.at(i + 1) == b'\n' => i += 2,
+                    c if c >= 0x80 && self.odd_blank(i) > 0 => i += self.odd_blank(i),
                     _ => break,
                 }
             }
@@ -1035,5 +1064,39 @@ mod tests {
         assert_eq!(kinds("'\\n\\d'\n"), [StrStart, Escape, Backslash, Text, StrEnd, Newline, Eof]);
         assert_eq!(kinds("1..real\n"), [Float, Dot, Name, Newline, Eof]);
         assert_eq!(kinds("0x_ffL 1_0.0_1e1_0j .5\n"), [Int, Float, Float, Newline, Eof]);
+    }
+
+    /// `f()` on a thread of its own. A lexer that stops moving aborts the process after 2 s, so
+    /// it fails the test instead of running on (a few-byte file lexes in microseconds).
+    fn within<X: Send + 'static>(what: &str, f: impl FnOnce() -> X + Send + 'static) -> X {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(x) => x,
+            Err(RecvTimeoutError::Disconnected) => panic!("{what} panicked"),
+            Err(RecvTimeoutError::Timeout) => {
+                eprintln!("{what} did not end");
+                std::process::abort();
+            }
+        }
+    }
+
+    /// A zero-width-space-like blank in an interpolation is a blank, as between tokens: no
+    /// token starts at it, and an interpolation the file ends in is refused.
+    #[test]
+    fn odd_blanks_in_an_interpolation_are_blanks() {
+        use T::*;
+        for blank in ["\u{feff}", "\u{2060}", "\u{200b}"] {
+            let open = format!("f'{{{blank}");
+            let src = open.clone().into_bytes();
+            assert_eq!(within(&open, move || lex(&src).map(|l| l.toks.len())), Err(Refusal::Lex(6)), "{open:?}");
+            let src = format!("f'{{{blank}a{blank}}}'\n");
+            let what = src.clone();
+            assert_eq!(within(&what, move || kinds(&src)), [StrStart, IOpen, Name, IClose, StrEnd, Newline, Eof], "{what:?}");
+        }
+        assert!(within("tape", || crate::tape("f'{\u{feff}".as_bytes())).is_err());
     }
 }

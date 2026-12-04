@@ -591,7 +591,7 @@ describe("rule pack API", () => {
     const database = openRerailDatabase(databasePath);
     let repositoryKey: string;
     try {
-      repositoryKey = recordCheckout(database, checkout).repositoryKey;
+      repositoryKey = recordCheckout(database, checkout, "person").repositoryKey;
     } finally {
       database.$client.close();
     }
@@ -648,7 +648,7 @@ describe("rule pack API", () => {
     const database = openRerailDatabase(databasePath);
     let repositoryKey: string;
     try {
-      repositoryKey = recordCheckout(database, checkout).repositoryKey;
+      repositoryKey = recordCheckout(database, checkout, "person").repositoryKey;
     } finally {
       database.$client.close();
     }

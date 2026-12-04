@@ -11,7 +11,7 @@ import { parseArguments } from "../daemon/daemon.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import type { RepositoryKey } from "../engine/catalog/repository-model.js";
-import { lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { cliRecordedBy, lookupCheckout, recordCheckout, refuseUnacceptedForAgent } from "../engine/catalog/repository-registry.js";
 import { addAttachment, removeAttachment } from "../engine/catalog/rule-configuration.js";
 import { removeLibraryRule, storedLibraryRows, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
@@ -131,7 +131,10 @@ export function startShowMe(repo: string, databasePath = defaultRerailDatabasePa
     if (fileOwner(file) === "foreign") throw new ShowMeError(`${file} was not written by the demo, so the demo left it alone. Move it, then try again.`);
     if (ruleOwner(database) === "foreign") throw new ShowMeError(`Your library has a rule ${SHOW_ME_RULE_ID} the demo did not add, so the demo left it alone.`);
     removeDemoFile(file);
-    const { repositoryKey } = recordCheckout(database, workspace);
+    const by = cliRecordedBy();
+    const checkout = recordCheckout(database, workspace, by);
+    refuseUnacceptedForAgent(database, checkout, by);
+    const { repositoryKey } = checkout;
     upsertLibraryRule(database, loadRuleCatalog(), SHOW_ME_RULE, "code");
     addAttachment(database, { repositoryKey, sourceKind: "library_rule", sourceId: SHOW_ME_RULE_ID, folder: "" });
   } finally {

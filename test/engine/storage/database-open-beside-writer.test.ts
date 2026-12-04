@@ -1,9 +1,11 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { UNNAMED_SCHEMA_STATEMENTS, openRerailDatabase } from "../../../src/engine/storage/database.js";
+import { DatabaseUpgradeWaitError, UNNAMED_SCHEMA_STATEMENTS, openRerailDatabase } from "../../../src/engine/storage/database.js";
+import { schemaUpgradeFile } from "../../../src/engine/storage/schema-upgrade.js";
 import { RERAIL_MIGRATIONS, addColumn, type Migration } from "../../../src/engine/storage/migrations.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -119,10 +121,12 @@ describe("a writable open while another connection holds the database's write lo
     const holder = holdWriteLock(path);
     const runs = { count: 0 };
 
-    // SQLite's busy answer once the 5 s wait is over, as Drizzle's error for the query that took the lock.
-    expect(thrown(() => opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]))).toMatchObject({
-      message: expect.stringContaining("BEGIN IMMEDIATE"),
-      cause: { code: "SQLITE_BUSY" },
+    // After the 5 s wait: a readable message, not SQLite's bare busy error, which is kept as the cause (#1393).
+    const error = thrown(() => opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]));
+    expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
+    expect(error).toMatchObject({
+      message: "The database is locked by another process. Try again once it's done.",
+      cause: { cause: { code: "SQLITE_BUSY" } },
     });
     expect({ runs: runs.count, note: hasNote(path) }).toEqual({ runs: 0, note: false });
 
@@ -162,5 +166,104 @@ describe("two openers that both find the file new", () => {
       other: other(),
       ids: reader.prepare("SELECT id FROM schema_migrations ORDER BY rowid").pluck().all(),
     }).toEqual({ other: true, ids: RERAIL_MIGRATIONS.map(migration => migration.id) });
+  });
+});
+
+/** Records an upgrade of the file at `path` as another process's, `pid`, begun `agoMs` ago. */
+function recordUpgradeOf(path: string, pid: number, agoMs: number): void {
+  writeFileSync(schemaUpgradeFile(path), JSON.stringify({ pid, since: Date.now() - agoMs, what: "this Rerail's schema steps (audit-attribution)" }));
+}
+
+/** A step this build's file has not run that reads what the upgrade record says while it runs, then fails or not. */
+function readingStep(seen: { record?: unknown }, fails = false): Migration {
+  return {
+    id: "read-the-upgrade-record",
+    up(database) {
+      seen.record = JSON.parse(readFileSync(schemaUpgradeFile(database.$client.name), "utf8"));
+      if (fails) throw new Error("this step fails");
+    },
+  };
+}
+
+describe("an open that needs a step while another process upgrades the file (#1391, #1393)", () => {
+  // A running process that stands in for the upgrading daemon.
+  const upgrader = process.ppid;
+
+  // It still waits first: a stale record can name a reused pid.
+  it("fails once its 5 s wait for the lock is over, naming the process and how long it has upgraded", async () => {
+    const path = await currentFile();
+    holdWriteLock(path);
+    recordUpgradeOf(path, upgrader, 60_000);
+    const runs = { count: 0 };
+
+    const began = performance.now();
+    const error = thrown(() => opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]));
+
+    expect(performance.now() - began).toBeGreaterThanOrEqual(4_500);
+    expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
+    // The record is read after the wait, 65 s and the open's own time after it began; a slow runner rounds that up.
+    expect((error as Error).message.replace(/, 1 min [56] s so far\)/, ", 1 min 5 s so far)")).toBe(
+      `The database is being upgraded by another process (pid ${upgrader}, 1 min 5 s so far). Try again once it's done.`,
+    );
+    expect(runs.count).toBe(0);
+  }, 30_000);
+
+  // `rerail status` opens read-only, which runs pending steps in a writable open first.
+  it("fails the read-only open that would run the steps first the same way", async () => {
+    const path = await currentFile();
+    holdWriteLock(path);
+    recordUpgradeOf(path, upgrader, 3_000);
+    const runs = { count: 0 };
+
+    const error = thrown(() => openRerailDatabase(path, { readonly: true, migrations: [...RERAIL_MIGRATIONS, noteStep(runs)] }));
+
+    expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
+    expect(error).toMatchObject({ underway: { pid: upgrader }, message: expect.stringMatching(/, [89] s so far\)/) });
+  }, 30_000);
+
+  // A killed upgrader leaves its record behind, but the lock is free.
+  it("runs the steps when the lock is free, whatever process the record left behind names", async () => {
+    const path = await currentFile();
+    recordUpgradeOf(path, upgrader, 60_000);
+    const runs = { count: 0 };
+
+    opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]);
+
+    expect({ runs: runs.count, note: hasNote(path), record: existsSync(schemaUpgradeFile(path)) }).toEqual({ runs: 1, note: true, record: false });
+  });
+});
+
+describe("an open that runs this build's steps", () => {
+  it("records the upgrade while they run, says so on stderr first, and removes the record once they commit", async () => {
+    const path = await currentFile();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const seen: { record?: unknown } = {};
+
+    opened(path, [...RERAIL_MIGRATIONS, readingStep(seen)]);
+
+    expect(seen.record).toEqual({ pid: process.pid, since: expect.any(Number), what: "this Rerail's schema steps (read-the-upgrade-record)" });
+    expect(stderr).toHaveBeenCalledWith(
+      "rerail: upgrading the database (read-the-upgrade-record); this can take minutes.\n",
+    );
+    expect(existsSync(schemaUpgradeFile(path))).toBe(false);
+  });
+
+  it("removes the record when a step fails, as the transaction rolls back", async () => {
+    const path = await currentFile();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const seen: { record?: unknown } = {};
+
+    expect(thrown(() => opened(path, [...RERAIL_MIGRATIONS, readingStep(seen, true)]))).toMatchObject({ message: expect.stringContaining("this step fails") });
+
+    expect({ ran: seen.record !== undefined, record: existsSync(schemaUpgradeFile(path)) }).toEqual({ ran: true, record: false });
+  });
+
+  it("neither says nor records anything on a file already in this build's shape", async () => {
+    const path = await currentFile();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    opened(path);
+
+    expect({ said: stderr.mock.calls.length, record: existsSync(schemaUpgradeFile(path)) }).toEqual({ said: 0, record: false });
   });
 });

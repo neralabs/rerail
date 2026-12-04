@@ -238,6 +238,12 @@ declare module "*/ui/attachments.js" {
 declare module "*/ui/api.js" {
   /** One write to the daemon's API; a refusal rejects, a change made but not confirmed on the disk as `NotOnDisk`. */
   export function send(method: string, path: string, body: unknown, options?: { signal?: AbortSignal }): Promise<{ status: number; etag: string | undefined; body: unknown }>;
+  /** Where this origin's storage keeps the daemon's access capability. */
+  export const ACCESS_KEY: string;
+  /** Exchanges the opening link's one-time code for the capability and stores it; whether it did. */
+  export function adoptAccessCode(code: string | undefined): Promise<boolean>;
+  /** One read of the daemon's API; a 304 answers no body. */
+  export function get(path: string, options?: { etag?: string }): Promise<{ status: number; etag: string | undefined; body: unknown }>;
 }
 
 declare module "*/ui/format.js" {
@@ -259,6 +265,7 @@ declare module "*/ui/settings-writes.js" {
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
+    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
   };
 }
@@ -486,7 +493,8 @@ declare module "*/ui/render/rule-changes.js" {
 
 declare module "*/ui/render/enforcement.js" {
   type Stored = { rule: { mode: string }; enabled?: boolean; configError?: string | null; inactive?: { reason: string } | null };
-  export const MODE_READ_ONLY: string;
+  export const MODE_CHANGE_HINT: string;
+  export const MODE_CHOICES: Array<[mode: "steer" | "log", label: string]>;
   export function enforcementOf(stored: Stored): { kind: "log" | "steer" | "none"; glyph: string | null; label: string; tip: string };
   export function modeEnforcementOf(stored: Stored): { kind: "log" | "steer"; glyph: string; label: string; tip: string };
 }

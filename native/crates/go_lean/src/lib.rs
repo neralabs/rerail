@@ -64,10 +64,16 @@ pub const fn unkey(key: u32) -> (u16, u8, u8, bool) {
 /// The tape of `src`: tree-sitter-go's, as the engine encodes it. `Err` where the parser leaves
 /// the file to tree-sitter (a syntax error, a construct it does not read exactly).
 pub fn tape(src: &[u8]) -> Result<Tape, Refusal> {
+    tape_within(src, &|| false)
+}
+
+/// [`tape`] within `budget` (`true`: spent): a parse past its budget, or one buffering more tokens
+/// than the file has bytes, is refused (`Refusal::Stopped`).
+pub fn tape_within(src: &[u8], budget: &dyn Fn() -> bool) -> Result<Tape, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
-    parse::parse(src)
+    parse::parse(src, rerail_tape_format::guard::Guard::new(src.len(), budget))
 }
 
 /// The tokens of `src`, lexed alone (no parse), as the parser's buffer lexes them: their count,

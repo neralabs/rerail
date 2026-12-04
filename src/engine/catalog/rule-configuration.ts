@@ -25,6 +25,7 @@ import {
   type UnavailableReference,
 } from "./repository-model.js";
 import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "./rule-library.js";
+import { outsideSecretPaths, runningLibraryRule } from "./agent-rule-scope.js";
 import { stderrRowLog, storedObject, type StoredRowLog } from "./rule-quarantine.js";
 import type { CodeRuleDslValue } from "../code-rule/code-rule.js";
 import type { RuleMode } from "./rule-mode.js";
@@ -213,11 +214,11 @@ interface ConfigurationRows {
 }
 
 /** A library rule row as the configuration reads it: what the signature hashes, and the rule, none where it is quarantined. */
-type LibraryEntry = Pick<LibraryRow, "ruleId" | "revision" | "payloadHash"> & { readonly rule: LibraryRule | undefined };
+type LibraryEntry = Pick<LibraryRow, "ruleId" | "revision" | "payloadHash" | "changedByAgent"> & { readonly rule: LibraryRule | undefined };
 
 function libraryEntry(row: StoredLibraryRow, named: StoredRowLog): LibraryEntry {
   const read = readLibraryRow(row, named.file, named);
-  return { ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, rule: read.ok ? read.rule : undefined };
+  return { ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, changedByAgent: row.changedByAgent, rule: read.ok ? read.rule : undefined };
 }
 
 /**
@@ -262,7 +263,7 @@ interface SignatureRows {
   readonly attachments: readonly Pick<AttachmentRow, "folder" | "sourceKind" | "sourceId">[];
   // A setting's origin says who made it and decides no rule, so the signature leaves it out, as it leaves updatedAt.
   readonly settings: readonly Omit<ReadSetting, "updatedAt" | "origin">[];
-  readonly library: readonly Pick<LibraryRow, "ruleId" | "revision" | "payloadHash">[];
+  readonly library: readonly Pick<LibraryRow, "ruleId" | "revision" | "payloadHash" | "changedByAgent">[];
 }
 
 function signatureOf(catalogDigest: string, ownerCheckoutPaths: readonly string[], rows: SignatureRows): string {
@@ -277,8 +278,9 @@ function signatureOf(catalogDigest: string, ownerCheckoutPaths: readonly string[
         `${String(row.on)}\0${String(row.mode)}\0${String(row.suppressions)}\0${optionsText(row)}`,
       ].join("\0"))
       .sort(compareDeterministicStrings),
+    // Who last wrote a library rule decides where it runs (`runningLibraryRule`), so a change of it alone changes this.
     ...rows.library
-      .map(row => `library\0${row.ruleId}\0${row.revision}\0${row.payloadHash}`)
+      .map(row => `library\0${row.ruleId}\0${row.revision}\0${row.payloadHash}${row.changedByAgent ? "\0agent" : ""}`)
       .sort(compareDeterministicStrings),
   ];
   return `sha256:${createHash("sha256").update(lines.join("\n")).digest("hex")}`;
@@ -308,7 +310,7 @@ function signatureStatement(db: RerailDatabase) {
       ${ruleSettings.targetKind}, ${ruleSettings.targetId}, ${ruleSettings.on}, ${ruleSettings.mode}, ${ruleSettings.suppressions}, ${ruleSettings.config}))
       FROM ${ruleSettings} WHERE (${ruleSettings.ownerKind} = 'repository' AND ${ruleSettings.ownerId} = ${key})
       OR (${ruleSettings.ownerKind} = 'checkout' AND ${ruleSettings.ownerId} IN (SELECT value FROM json_each(${owners}))))`,
-    library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash})) FROM ${libraryRules})`,
+    library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash}, ${libraryRules.changedByAgent})) FROM ${libraryRules})`,
   }).from(sql`(SELECT 1)`).prepare();
 }
 
@@ -337,7 +339,8 @@ function signatureRowsOf(read: SignatureRead, ruleCatalog: RuleCatalog, reposito
     attachments,
     settings: tuples<Setting>(read.settings).map(([ownerKind, ownerId, folder, targetKind, targetId, on, mode, suppressions, config]) =>
       ({ ownerKind, ownerId, folder, targetKind, targetId, on: on === null ? null : on === 1, mode, suppressions, ...readConfig(configOfText(config)) })),
-    library: tuples<[string, number, string]>(read.library).filter(([ruleId]) => ids.has(ruleId)).map(([ruleId, revision, payloadHash]) => ({ ruleId, revision, payloadHash })),
+    library: tuples<[string, number, string, number]>(read.library).filter(([ruleId]) => ids.has(ruleId))
+      .map(([ruleId, revision, payloadHash, changedByAgent]) => ({ ruleId, revision, payloadHash, changedByAgent: changedByAgent === 1 })),
   };
 }
 
@@ -395,7 +398,7 @@ export function ruleConfigurationVersionReader(db: RerailDatabase): () => string
     settings: sql<string>`(SELECT json_group_array(json_array(${ruleSettings.ownerKind}, ${ruleSettings.ownerId}, ${ruleSettings.folder},
       ${ruleSettings.targetKind}, ${ruleSettings.targetId}, ${ruleSettings.on}, ${ruleSettings.mode}, ${ruleSettings.suppressions}, ${ruleSettings.config}))
       FROM ${ruleSettings})`,
-    library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash})) FROM ${libraryRules})`,
+    library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash}, ${libraryRules.changedByAgent})) FROM ${libraryRules})`,
   }).from(sql`(SELECT 1)`).prepare();
   return () => JSON.stringify(statement.get());
 }
@@ -472,7 +475,9 @@ class ConfigurationResolver {
   readonly #library = new Map<string, LibraryRule>();
   /** Library ids that exist at all (readable or not); a By Rerail rule with one of these ids is shadowed. */
   readonly #libraryIds: ReadonlySet<string>;
-  readonly #bundledFields = new Map<string, Pick<Presence, "revision" | "payloadHash">>();
+  readonly #bundledRules = new Map<string, { document: RuleDocument; fields: Pick<Presence, "revision" | "payloadHash"> }>();
+  /** The ids of the rules a checkout holds itself (`#checkoutHeld`), read at the first rule asked for. */
+  #checkoutHeldIds: ReadonlySet<string> | undefined;
 
   constructor(ruleCatalog: RuleCatalog, rows: ConfigurationRows, owners: readonly Owner[]) {
     this.#ruleCatalog = ruleCatalog;
@@ -482,7 +487,7 @@ class ConfigurationResolver {
     this.#settingsByOwner = settingsByOwner(rows.settings);
     this.#unreadOptions = unreadRuleOptions(rows.settings);
     this.#libraryIds = new Set(rows.library.map(row => row.ruleId));
-    for (const row of rows.library) if (row.rule !== undefined) this.#library.set(row.ruleId, row.rule);
+    for (const row of rows.library) if (row.rule !== undefined) this.#library.set(row.ruleId, runningLibraryRule(row.rule));
     this.unavailable = rows.attachments.flatMap((row): UnavailableReference[] => {
       const reference = { sourceKind: row.sourceKind, sourceId: row.sourceId, folder: row.folder };
       if (row.sourceKind === "pack") {
@@ -507,15 +512,27 @@ class ConfigurationResolver {
       .sort((left, right) => compareDeterministicStrings(left.document.rule.id, right.document.rule.id));
   }
 
+  /**
+   * A By Rerail rule, or a rule of a pack, as it runs: one the checkout holds itself (`#checkoutHeld`) on no secret-like
+   * file (`outsideSecretPaths`), as any edit in the checkout can write it.
+   */
   #bundled(id: string): { document: RuleDocument; fields: Pick<Presence, "revision" | "payloadHash"> } | undefined {
     const document = this.#ruleCatalog.documents.get(id);
     if (document === undefined || this.#libraryIds.has(id)) return undefined;
-    let fields = this.#bundledFields.get(id);
-    if (fields === undefined) {
-      fields = bundledPresenceFields(document);
-      this.#bundledFields.set(id, fields);
+    let bundled = this.#bundledRules.get(id);
+    if (bundled === undefined) {
+      bundled = { document: this.#checkoutHeld().has(id) ? outsideSecretPaths(document) : document, fields: bundledPresenceFields(document) };
+      this.#bundledRules.set(id, bundled);
     }
-    return { document, fields };
+    return bundled;
+  }
+
+  /** The ids of the rules of the checkout's own pack (`.rerail/rules/`) and of the packs its `.rerail/packs.json` lists. */
+  #checkoutHeld(): ReadonlySet<string> {
+    this.#checkoutHeldIds ??= new Set([...this.#ruleCatalog.packs.values()]
+      .filter(pack => isWorktreePack(pack) || pack.checkoutFolders !== undefined)
+      .flatMap(pack => pack.rules.map(rule => rule.id)));
+    return this.#checkoutHeldIds;
   }
 
   #presences(path: string): Map<string, Presence> {

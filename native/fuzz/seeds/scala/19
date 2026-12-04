@@ -1,0 +1,28 @@
+object A:
+  def a =
+    while !done && b do
+      c()
+    while
+      d = e
+      d > 0
+    do f()
+    do {
+      g()
+    } while (h)
+  def i(s: String): Int = macro M.j
+  def k =
+    x match
+      case 1 => 2
+    end match
+    if y then
+      z
+    end if
+  type ⊥ = Nothing
+  val cʹ = 1
+  val l = m(
+    "n" -> o:
+      p
+  )
+  val q = r { implicit s: T =>
+    u
+  }

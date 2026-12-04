@@ -1,0 +1,6 @@
+typealias X<T> = [T]
+let c = Foo<Int>(x: 1)
+let d = [Int](repeating: 0, count: 3)
+let e = Foo.Bar<Int>.self
+let f = some(x)
+func g() -> some View { Text("a") }

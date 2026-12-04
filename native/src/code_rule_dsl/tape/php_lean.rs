@@ -72,7 +72,7 @@ fn encode_input(grammar: &Grammar, input: &[u8], source: &str, budget: &dyn Fn()
         }
         Ok(code)
     };
-    rerail_php_lean::tape_into(input, &mut super::formats::lean(grammar, source, budget, &code_of))
+    rerail_php_lean::tape_into(input, budget, &mut super::formats::lean(grammar, source, budget, &code_of))
 }
 
 /// PHP's tree parser: the lean parser, standing in for tree-sitter-php where it reads the file.

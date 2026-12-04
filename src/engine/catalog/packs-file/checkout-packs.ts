@@ -9,11 +9,11 @@
  * reads this: it reads the file from the tree its rules come from (`scan-packs.ts`), and `--pack` sets it aside.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { compareDeterministicStrings } from "../../stable-json.js";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
+import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { fileStamp, folderStamps, worktreeRuleCatalog } from "../worktree-pack.js";
 import {
@@ -41,18 +41,33 @@ function pathStamp(path: string): string {
 /**
  * The stamp of what a pack in `directory` is read from: `pack.json`, `package.json`, the rule documents directly in it,
  * and everything in its `rules/` and `lib/`. Nothing else in the folder is walked, so a pack that is a folder of a
- * large tree costs no more than its rules.
+ * large tree costs no more than its rules. The folder and what is walked in it list at most a read's entries, past
+ * which it throws {@link TooManyRuleEntriesError}.
  */
 function packFolderStamp(directory: string): string {
-  let names: string[];
-  try {
-    names = readdirSync(directory).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "rules" || name === "lib");
-  } catch {
-    return "-";
-  }
-  return names.sort(compareDeterministicStrings).flatMap(name => name === "rules" || name === "lib"
-    ? [`${name}\0${pathStamp(join(directory, name))}`, ...folderStamps(join(directory, name)).map(entry => `${name}/${entry}`)]
+  const budget = entryBudget();
+  const entries = listRulesFolder(directory, budget);
+  if (entries === undefined) return "-";
+  const names = entries.map(entry => entry.name).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "rules" || name === "lib");
+  return names.flatMap(name => name === "rules" || name === "lib"
+    ? [`${name}\0${pathStamp(join(directory, name))}`, ...folderStamps(join(directory, name), "", budget).map(entry => `${name}/${entry}`)]
     : [`${name}\0${pathStamp(join(directory, name))}`]).join("\n");
+}
+
+/** Each of `listed` with its folder's stamp; one whose folder holds more entries than a read lists is left out into `skipped`, with why. */
+function stampedFolders(
+  listed: ReadonlyArray<{ pack: RepositoryPack; directory: string }>,
+  skipped: SkippedRulePack[],
+): Array<{ pack: RepositoryPack; directory: string; stamp: string }> {
+  return listed.flatMap(entry => {
+    try {
+      return [{ ...entry, stamp: packFolderStamp(entry.directory) }];
+    } catch (error) {
+      if (!(error instanceof TooManyRuleEntriesError)) throw error;
+      skipped.push({ path: entry.directory, packageName: null, version: null, reason: `${PACKS_FILE} lists ${entry.pack.path}, which ${error.message}` });
+      return [];
+    }
+  });
 }
 
 /** The repository packs `.rerail/packs.json` at `checkoutRoot` lists, each with its folder; or why the file was not read. */
@@ -134,10 +149,11 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string):
     return installed;
   }
   const { listed, skipped } = listedFolders(checkoutRoot);
-  const stamp = [fileStampNow, ...listed.map(({ directory }) => `${directory}\0${packFolderStamp(directory)}`)].join("\n");
+  const stamped = stampedFolders(listed, skipped);
+  const stamp = [fileStampNow, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
   const cached = checkoutCatalogs.get(checkoutRoot);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return cached.catalog;
-  const directories: DeclaredPackDirectory[] = listed.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
+  const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
   const declared = directories.length === 0 ? undefined : declaredPackCatalog(directories, { coreVersion: activeCoreVersion(), compile: true });
   const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
   const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
