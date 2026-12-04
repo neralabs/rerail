@@ -443,6 +443,14 @@ impl SummaryNames {
         Self { family, bytes: String::new(), ends: Vec::new(), given: 0, parents: Vec::new() }
     }
 
+    /// Names whose parents their maker knew (Python's extractor builds names by parent and segment): `ends` the
+    /// texts' ends in `bytes`, the first `given` the summary's names, the rest the prefixes no name gave, each name's
+    /// parent in `parents`. What `from_texts` makes of the given texts, the parents not found again.
+    pub fn from_parts(family: Family, bytes: String, ends: Vec<u32>, given: u32, parents: Vec<u32>) -> Self {
+        debug_assert_eq!(ends.len(), parents.len());
+        Self { family, bytes, ends, given, parents }
+    }
+
     /// `texts` (distinct), each with its parent.
     pub fn from_texts<'t>(family: Family, texts: impl IntoIterator<Item = &'t str>) -> Self {
         let mut names = Self::new(family);
