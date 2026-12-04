@@ -1,1 +1,0 @@
-Rules written in `.rerail` no longer read files named like ones holding secrets (`.env`, `secrets.yaml`, anything under `.ssh/`), so they report nothing in them. JSON rules a coding agent last wrote, and a checkout's own rules in `.rerail/`, skip those files too.

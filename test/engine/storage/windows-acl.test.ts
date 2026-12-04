@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withHomeLock } from "../../../src/engine/native/file-lock.js";
+import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { makeLedgerFolder } from "../../../src/engine/storage/ledger-paths.js";
 import { keepFolderPrivate, keepFoundFolderPrivate, makeRerailHome, openToOthers } from "../../../src/engine/storage/private-files.js";
 import {
@@ -111,6 +112,7 @@ async function temporaryRoot(): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.mocked(execFile).mockReset();
   vi.mocked(execFileSync).mockReset();
   vi.mocked(mkdir).mockReset();
@@ -239,6 +241,28 @@ describe("an owner-only ACL on Windows", () => {
     expect(acl.restricted).toEqual([[home, true]]);
     await withHomeLock(home, lock, async () => undefined);
     expect(acl.restricted).toHaveLength(1);
+  });
+
+  it("goes on a Rerail home a command's database open makes first, as `rerail rules add` with no home yet does", async () => {
+    const home = join(await temporaryRoot(), "rerail-home");
+    vi.stubEnv("RERAIL_HOME", home);
+    const acl = recordingAcl();
+    const machine = { acl, platform: "win32" as const, profile: ELSEWHERE };
+    openRerailDatabase(join(home, "rerail.sqlite"), { machine }).$client.close();
+    expect(acl.restricted).toEqual([[home, true]]);
+    openRerailDatabase(join(home, "rerail.sqlite"), { machine }).$client.close();
+    expect(acl.restricted).toHaveLength(1);
+  });
+
+  it("goes on a folder --database names that a command's database open makes, not on the missing folders it makes above it, and on none it finds", async () => {
+    const found = await temporaryRoot();
+    const made = join(found, "mnt", "volume", "team");
+    const acl = recordingAcl();
+    const machine = { acl, platform: "win32" as const, profile: ELSEWHERE };
+    openRerailDatabase(join(made, "rerail.sqlite"), { machine }).$client.close();
+    openRerailDatabase(join(found, "rerail.sqlite"), { machine }).$client.close();
+    // `mnt` and `volume` inherit the access list of the folder they are made in; the one `icacls` run sets the database's folder's.
+    expect(acl.restricted).toEqual([[made, true]]);
   });
 
   it("goes on a checkout's session records folder when it is made, which every record then inherits", async () => {

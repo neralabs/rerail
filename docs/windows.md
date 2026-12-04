@@ -610,8 +610,11 @@ fallback (`fallbackPipe`), and whether a listed pipe is an engine's (`isEnginePi
 <summary>The proof, and the fallback pipe</summary>
 
 - When the name is held (libuv reports `EACCES` or `EADDRINUSE`), the start sends the holder a random challenge on
-  `POST /proof` (`engineHoldsCapability` in `src/runtime/daemon/engine-proof.ts`). Only an engine holding this home's access
-  capability can answer: the answer is an HMAC-SHA256 of the challenge keyed by the capability, which tells the holder
+  `POST /proof` (`engineHoldsCapability` in `src/runtime/daemon/engine-proof.ts`). Every start mints its own access
+  capability, so the answer is checked against this start's and each one an earlier start of this home recorded (the
+  access-token file's and `daemon.json`'s): a daemon of this home still running, such as an older build's, which takes
+  no lock, proves itself with its own. Only an engine holding one of them can answer: the answer is an HMAC-SHA256 of
+  the challenge keyed by the capability it holds, which tells the holder
   nothing about it. The capability never leaves the daemon. An answer that is not a proof as the engine writes one
   (another type, another length, a character outside lowercase hex, such as a multibyte one) is refused before the
   comparison, and a comparison that throws counts as a refusal, so such a holder does not hold the capability.

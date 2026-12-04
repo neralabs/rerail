@@ -5,23 +5,27 @@
 // Release pull request adds; and no entry is written into CHANGELOG.md's first section, unreleased or dated, where every pull request would edit the same lines
 // (or a published release's notes). On the Release pull request, whose first section is a dated heading new against
 // the base and holds the entries it moved out of .changelog/ (checked when they were added), the section leads with a
-// paragraph for the people who upgrade, written under `## Unreleased` on main. ci.yml's lint job runs it.
+// paragraph for the people who upgrade, written under `## Unreleased` on main. ci.yml's lint job runs it, and so does
+// the release-prep run, from a trusted copy of this script, on the work tree it edits (ROOT).
 //
-//   node scripts/release/core-changelog-check.mjs BASE   (BASE: the base branch's tip, `origin/main`, fetched)
+//   node scripts/release/core-changelog-check.mjs BASE [ROOT]   (BASE: the base branch's tip, `origin/main`, fetched;
+//                                                                ROOT: the checkout to check, default this script's)
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CHANGELOG_ENTRIES, changelogEntryFileRefusal, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, firstChangelogSection, handWrittenChangelogEntries, readChangelogEntries, unreleasedChangelogEntries } from "./core.mjs";
 import { releaseNoteRefusal } from "./release-notes.mjs";
 import { ROOT } from "./packs.mjs";
 
-const base = process.argv[2];
-if (base === undefined) throw new Error("usage: core-changelog-check.mjs BASE");
+const [base, root = ROOT] = process.argv.slice(2);
+// A base that opens with a dash would reach git as an option, such as one that writes a file.
+if (base === undefined || base.startsWith("-")) throw new Error("usage: core-changelog-check.mjs BASE [ROOT], BASE a commit or ref");
+if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`core-changelog-check.mjs: ROOT ${root} is not a directory`);
 
 /** Repository file `path` as the base holds it, or null when it holds none. */
 function atBase(path) {
   try {
-    return execFileSync("git", ["show", `${base}:${path}`], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return execFileSync("git", ["show", `${base}:${path}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     return null;
   }
@@ -31,7 +35,7 @@ function atBase(path) {
 function baseEntryTexts() {
   let listed = "";
   try {
-    listed = execFileSync("git", ["ls-tree", "--name-only", base, `${CHANGELOG_ENTRIES}/`], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    listed = execFileSync("git", ["ls-tree", "--name-only", base, `${CHANGELOG_ENTRIES}/`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     // A base that holds no such folder holds no entries.
   }
@@ -40,7 +44,7 @@ function baseEntryTexts() {
 
 const quote = (entry) => `"${entry.replace(/\s+/gu, " ").slice(0, 60)}…"`;
 
-const after = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
+const after = readFileSync(join(root, "CHANGELOG.md"), "utf8");
 const before = atBase("CHANGELOG.md");
 if (before === null) console.log(`${base} has no CHANGELOG.md: every entry counts as new`);
 
@@ -64,7 +68,7 @@ if (section !== null) {
 // checked all the same: the Release pull request can't place an entry without one.
 const moved = unreleasedChangelogEntries(before);
 const held = baseEntryTexts();
-for (const { path, text, entry } of readChangelogEntries(ROOT)) {
+for (const { path, text, entry } of readChangelogEntries(root)) {
   const typeRefusal = changelogEntryTypeRefusal(path);
   if (typeRefusal !== null) failures.push({ file: path, title: "Changelog entry", text: `${path} ${typeRefusal}` });
   if (held.has(text)) continue;

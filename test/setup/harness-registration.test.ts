@@ -1750,7 +1750,7 @@ describe("Claude Code commands", () => {
     const cursorStart = await readFile(join(home, ".cursor", "commands", "rerail-start.md"), "utf8");
     const claudeStart = await readFile(join(home, ".claude", "commands", "rerail-start.md"), "utf8");
     expect(codexManage).toContain(`${powershell} manage`);
-    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser already connected to Rerail.");
+    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser connected to Rerail since its daemon last started.");
     expect(cursorStart).toContain(`${powershell} start --relay --powershell`);
     expect(claudeStart).toContain(`'${nodePath}' '${cli}' start --relay\n`);
     expect(claudeStart).not.toContain("--powershell");
