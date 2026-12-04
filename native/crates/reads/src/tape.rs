@@ -738,6 +738,134 @@ pub mod f17 {
         }
     }
 
+    /// A node as a reader in order has it whole (design "Reference Graph in One Sweep", V5): its id, code, the id past
+    /// its subtree, its start (held to the source) and end (the start and its length), and its parent (`NONE` at the
+    /// root), all from its group's line.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Read {
+        pub id: u32,
+        pub code: u32,
+        pub end: u32,
+        pub start: u32,
+        pub stop: u32,
+        pub parent: u32,
+    }
+
+    /// A subtree's nodes read a group at a time (design "Reference Graph in One Sweep", V1, V2, V5): of each line's
+    /// 12 or 15 nodes, the leaves whose code byte is in `pass` are passed over, found in vectors: the code bytes'
+    /// lanes looked up in `pass` (`B16::in_set`), the sizes' compared with 1; the rest are given in order, lowest lane
+    /// first, each whole (`Read`): its start the group's first plus the running sum of its gaps
+    /// (`B16::prefix_sums`), its end the start and its length, its parent its step back. Escaped codes, sizes, gaps
+    /// and lengths are read by forward cursors on their side lists. The first node is always given.
+    pub struct Kept<'a> {
+        s: S<'a>,
+        first: u32,
+        to: u32,
+        pass: [u8; 32],
+        /// The first node of the next group to load.
+        at: u32,
+        /// The loaded group's first node, its lanes still to give (bits), its code and size bytes, and its starts.
+        gb: u32,
+        lanes: u32,
+        codes: [u8; 16],
+        sizes: [u8; 16],
+        lengths: [u8; 16],
+        steps: [u8; 16],
+        starts: [u32; 16],
+        /// The codes', sizes', gaps', lengths' and steps' side lists' cursors.
+        cursors: [u32; 5],
+    }
+
+    impl Kept<'_> {
+        /// Loads the group of node `self.at`.
+        #[inline]
+        fn load(&mut self) {
+            let s = self.s;
+            let (g, r) = s.group(self.at);
+            let gb = self.at - r as u32;
+            let hi = (self.to - gb).min(s.v.stride);
+            let sizes = B16::load(g, s.at(SIZES));
+            let codes = B16::load_within(s.t, s.v.columns[2] as usize + gb as usize);
+            let leaves = !sizes.ge(2) & codes.in_set(&self.pass);
+            let mut lanes = span(r as u32, hi) & !leaves;
+            if self.at == self.first {
+                lanes |= 1 << r;
+            }
+            let first = u32::from_le_bytes(g[START..START + 4].try_into().unwrap());
+            let gaps = B16::load(g, s.at(GAPS));
+            if gaps.ge(ESCAPE) & span(1, hi) == 0 {
+                let sums = gaps.keep(0, 1, 15).prefix_sums();
+                for (start, sum) in self.starts.iter_mut().zip(sums) {
+                    *start = first.wrapping_add(u32::from(sum));
+                }
+            } else {
+                self.escaped_starts(g, gb, hi, first);
+            }
+            (self.gb, self.at, self.lanes, self.codes, self.sizes) = (gb, gb + hi, lanes, codes.lanes(), sizes.lanes());
+            (self.lengths, self.steps) = (B16::load(g, s.at(LENGTHS)).lanes(), s.lanes(g, STEPS).0.lanes());
+        }
+
+        /// A group's starts where a gap is escaped: one at a time.
+        #[cold]
+        #[inline(never)]
+        fn escaped_starts(&mut self, g: &[u8; LINE], gb: u32, hi: u32, first: u32) {
+            let s = self.s;
+            let mut start = first;
+            self.starts[0] = first;
+            for k in 1..hi as usize {
+                let b = g[s.at(GAPS) + k];
+                let gap = if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_GAPS, gb + k as u32, &mut self.cursors[2]) };
+                start = start.wrapping_add(gap);
+                self.starts[k] = start;
+            }
+        }
+    }
+
+    impl Iterator for Kept<'_> {
+        type Item = Read;
+
+        #[inline]
+        fn next(&mut self) -> Option<Read> {
+            while self.lanes == 0 {
+                if self.at >= self.to {
+                    return None;
+                }
+                self.load();
+            }
+            let k = self.lanes.trailing_zeros() as usize;
+            self.lanes &= self.lanes - 1;
+            let (s, i) = (self.s, self.gb + k as u32);
+            let v = s.v;
+            let byte = u32::from(self.codes[k]);
+            let code = if byte < v.cut {
+                byte
+            } else {
+                v.cut.wrapping_add((byte - v.cut).wrapping_mul(v.per)).wrapping_add(s.side_next(SIDE_CODES, i, &mut self.cursors[0]))
+            };
+            let b = self.sizes[k];
+            let size = if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_SIZES, i, &mut self.cursors[1]) }.max(1);
+            let b = self.lengths[k];
+            let length = if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_LENGTHS, i, &mut self.cursors[3]) };
+            let stated = self.starts[k];
+            let start = stated.min(v.source_len);
+            // As `Tape::end_with_start` gives it from the start held to the source (`TNode::range`'s).
+            let stop = start.wrapping_add(length);
+            // The steps' lanes, from the line's last 16 bytes where the field ends it (`lanes`). A step of 240 to 250
+            // names a node 1 to 11 before in the group whose parent this node shares: its step is in these lanes too.
+            let shift = s.at(STEPS) - s.at(STEPS).min(LINE - 16);
+            let b = self.steps[k + shift];
+            let (j, b) = if b < STEP_SAME || b == ESCAPE {
+                (i, b)
+            } else {
+                let back = usize::from(b - (STEP_SAME - 1));
+                (i - back as u32, self.steps[k - back + shift])
+            };
+            let step = if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_STEPS, j, &mut self.cursors[4]) };
+            let parent = if step == 0 || step > j { NONE } else { j - step };
+            Some(Read { id: i, code, end: i + size, start, stop, parent })
+        }
+    }
+
     #[inline(always)]
     fn u32le(t: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(t[at..at + 4].try_into().unwrap())
@@ -769,6 +897,31 @@ pub mod f17 {
             }
         }
 
+        /// Nodes `from..to` read a group at a time, the leaves whose code byte is in `pass` passed over (`Kept`).
+        pub fn kept(&self, from: u32, to: u32, pass: [u8; 32]) -> Kept<'a> {
+            Kept {
+                s: *self,
+                first: from,
+                to,
+                pass,
+                at: from,
+                gb: from,
+                lanes: 0,
+                codes: [0; 16],
+                sizes: [0; 16],
+                lengths: [0; 16],
+                steps: [0; 16],
+                starts: [0; 16],
+                cursors: [
+                    self.side_cursor(SIDE_CODES, from),
+                    self.side_cursor(SIDE_SIZES, from),
+                    self.side_cursor(SIDE_GAPS, from),
+                    self.side_cursor(SIDE_LENGTHS, from),
+                    self.side_cursor(SIDE_STEPS, from),
+                ],
+            }
+        }
+
         /// Where side list `f`'s entries for nodes from `i` on start: its block's entries searched once.
         fn side_cursor(&self, f: usize, i: u32) -> u32 {
             let t = self.t;
@@ -797,7 +950,8 @@ pub mod f17 {
                 c += 1;
             }
             if c < end && u32le(t, entries + 8 * c as usize) == i {
-                *cursor = c + 1;
+                // Left on the entry: a node's step is asked again for the siblings that share its parent (`Kept`).
+                *cursor = c;
                 return u32le(t, entries + 8 * c as usize + 4);
             }
             *cursor = c;

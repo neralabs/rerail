@@ -897,14 +897,19 @@ pub fn string_type_definitions<'r, S: Syntax<'r>>(
         if type_root.node.end <= walked_to {
             continue;
         }
-        let Some(node) = root.locate(type_root.node.start as usize, type_root.node.end as usize, type_root.node.kind) else {
+        // By its number where the document's numbers address nodes (T4, V4), else by its span.
+        let (at, end, kind) = (type_root.node.start as usize, type_root.node.end as usize, type_root.node.kind);
+        let Some(node) = type_root.node.by_number(root).or_else(|| root.locate(at, end, kind)) else {
             continue;
         };
         let definition = match &type_root.kind {
             RootKind::Definition => true,
             RootKind::Candidate => false,
             RootKind::AliasValue(annotation) => {
-                let Some(annotation) = root.locate(annotation.start as usize, annotation.end as usize, annotation.kind) else {
+                let found = annotation.by_number(root);
+                let Some(annotation) =
+                    found.or_else(|| root.locate(annotation.start as usize, annotation.end as usize, annotation.kind))
+                else {
                     continue;
                 };
                 qualified_name(&builder.table, builder.module.as_ref(), &annotation).is_some_and(

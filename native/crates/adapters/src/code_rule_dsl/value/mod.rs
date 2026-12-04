@@ -79,20 +79,22 @@ impl NodeRef {
             let range = root.range();
             return (range.start == start && range.end == end && root.kind_id() == self.kind).then(|| root.clone());
         }
-        // By its number, where it names the node `locate` finds: of this range and kind, in `root`'s subtree, and
-        // the outermost such (two nodes of one nonempty range nest).
-        if let Some(node) = root.node_at(self.id as usize) {
-            let range = node.range();
-            if range.start == start
-                && range.end == end
-                && node.kind_id() == self.kind
-                && (node.node_id() == root.node_id()
-                    || !node.parent().is_some_and(|parent| parent.range() == range && parent.kind_id() == self.kind))
-            {
-                return Some(node);
-            }
-        }
-        root.locate(start, end, self.kind)
+        self.by_number(root).or_else(|| root.locate(start, end, self.kind))
+    }
+
+    /// The node by its number, where it names the node `Syntax::locate` finds for a nonempty range: of this range
+    /// and kind, in `root`'s subtree, and the outermost such (two nodes of one nonempty range nest). `None` where the
+    /// document's numbers address no nodes, or the number does not check.
+    pub fn by_number<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(&self, root: &S) -> Option<S> {
+        let node = root.node_at(self.id as usize)?;
+        let range = node.range();
+        (self.start < self.end
+            && range.start == self.start as usize
+            && range.end == self.end as usize
+            && node.kind_id() == self.kind
+            && (node.node_id() == root.node_id()
+                || !node.parent().is_some_and(|parent| parent.range() == range && parent.kind_id() == self.kind)))
+            .then_some(node)
     }
 
     #[cfg(any(test, feature = "test-hooks"))]

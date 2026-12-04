@@ -14,6 +14,8 @@ use std::sync::OnceLock;
 
 pub mod typedefs;
 mod sweep;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use sweep::frame_sizes;
 
 use super::options::PythonTyping;
 use typedefs::{
@@ -224,8 +226,9 @@ fn python() -> &'static Python {
 type Visit = Result<(), BuildError>;
 
 /// The name a Python identifier node (or a dotted name's part, an attribute) denotes.
+/// An ASCII document's names are NFKC already (V3).
 pub(crate) fn identifier<'r, S: Syntax<'r>>(node: &S) -> std::borrow::Cow<'r, str> {
-    python_name(node.text())
+    if node.ascii() { node.text() } else { python_name(node.text()) }
 }
 
 pub(crate) fn fields() -> &'static Fields {

@@ -320,6 +320,12 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
         Ok(frame)
     }
 
+    /// An unnamed child's role is `Inert` in every `Kids` (a mark or a claimed field is a named node's), and an
+    /// inert leaf changes nothing.
+    fn unnamed_leaves(&self) -> bool {
+        false
+    }
+
     fn close(&mut self, node: &S, frame: Frame<S>, _: Option<&mut Frame<S>>) -> Result<(), BuildError> {
         self.apply(&frame.st);
         match frame.close {
@@ -1435,4 +1441,21 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
             }
         }
     }
+}
+
+/// Lab (V6): the bytes the sweep moves a node, for node type `S`: its handle, the scope frame (its kids, close and
+/// state), the recorder's frame, the stack's entry, and `open`'s result.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn frame_sizes<S>() -> [usize; 8] {
+    type Rec = crate::code_rule_dsl::calls::summary::python::RecorderFrame;
+    [
+        size_of::<S>(),
+        size_of::<Frame<S>>(),
+        size_of::<Kids<S>>(),
+        size_of::<Close<S>>(),
+        size_of::<State>(),
+        size_of::<Rec>(),
+        size_of::<(S, (Frame<S>, Rec))>(),
+        size_of::<Result<(Frame<S>, Rec), BuildError>>(),
+    ]
 }

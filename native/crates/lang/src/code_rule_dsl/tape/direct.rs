@@ -25,6 +25,11 @@ pub trait Syntax<'r>: Clone {
     fn text(&self) -> Cow<'r, str>;
     /// The node's number in its document: equal for the same node.
     fn node_id(&self) -> usize;
+    /// Whether the document's source is all ASCII, so any text of it is (design "Reference Graph in One Sweep", V3):
+    /// where a reader knows it; `false` where not.
+    fn ascii(&self) -> bool {
+        false
+    }
     fn parent(&self) -> Option<Self>;
     fn children(&self) -> impl Iterator<Item = Self> + '_;
     /// The named children (`tree::Tree::named`).
@@ -62,6 +67,18 @@ pub trait Syntax<'r>: Clone {
             stack.extend(node.children().map(|child| (child, depth + 1)));
             stack[before..].reverse();
             Some((node, depth))
+        })
+    }
+    /// The subtree in preorder, this node first, each node with its parent's number (`None` for this node), and
+    /// without the leaves that are not named unless `unnamed_leaves` (design "Reference Graph in One Sweep", V1, V5):
+    /// what a sweep reads, closing the open nodes down to a node's parent. Here from `preorder`, the parents by depth.
+    fn preorder_up(&self, unnamed_leaves: bool) -> impl Iterator<Item = (Self, Option<usize>)> + '_ {
+        let mut by_depth: Vec<usize> = Vec::new();
+        self.preorder().filter_map(move |(node, depth)| {
+            by_depth.truncate(depth as usize);
+            let up = by_depth.last().copied();
+            by_depth.push(node.node_id());
+            (depth == 0 || unnamed_leaves || node.is_named() || node.children().next().is_some()).then_some((node, up))
         })
     }
     /// The parent, its parent, and so on.
@@ -149,6 +166,8 @@ pub struct Direct<'a, T: Tape> {
     pub tape: &'a T,
     grammar: &'a Grammar,
     source: &'a str,
+    /// Whether `source` is all ASCII, checked in vectors the first time a node asks (`Syntax::ascii`).
+    ascii: std::cell::OnceCell<bool>,
 }
 
 /// What runs on a document's tape read directly (`TapeDoc::direct`): compiled for each format.
@@ -162,7 +181,7 @@ impl TapeDoc {
     pub fn direct<F: OnDirect>(&self, f: F) -> F::Out {
         let (grammar, source) = (&*self.grammar, &self.source[..]);
         rerail_tape_format::with_tape!(self.held.reader(), |t| {
-            let d = Direct { tape: t, grammar, source };
+            let d = Direct { tape: t, grammar, source, ascii: std::cell::OnceCell::new() };
             f.on(TNode::root(&d))
         })
     }
@@ -177,6 +196,8 @@ pub struct TNode<'a, T: Tape> {
     code: u32,
     /// Its start where the read that reached it had it (a preorder's, T1), else `NO_START`: the tape is asked.
     start: u32,
+    /// Its end where that read had it too (`preorder_up`'s, V5), else `NO_START`.
+    stop: u32,
 }
 
 const NO_START: u32 = u32::MAX;
@@ -192,11 +213,11 @@ const UNKNOWN: u32 = u32::MAX - 1;
 
 impl<'a, T: Tape> TNode<'a, T> {
     fn root(d: &'a Direct<'a, T>) -> Self {
-        Self { d, index: 0, up: NONE, code: d.tape.code(0), start: NO_START }
+        Self { d, index: 0, up: NONE, code: d.tape.code(0), start: NO_START, stop: NO_START }
     }
     #[inline]
     fn at(&self, index: u32, up: u32) -> Self {
-        Self { d: self.d, index, up, code: self.d.tape.code(index as usize), start: NO_START }
+        Self { d: self.d, index, up, code: self.d.tape.code(index as usize), start: NO_START, stop: NO_START }
     }
     /// The code's fact word (`CodeTable::facts`, T2).
     #[inline(always)]
@@ -254,12 +275,19 @@ impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
     }
     #[inline]
     fn range(&self) -> Range<usize> {
+        if self.stop != NO_START {
+            return self.start as usize..self.stop as usize;
+        }
         let t = self.d.tape;
         let start = if self.start != NO_START { u64::from(self.start) } else { t.start(self.index as usize) };
         start as usize..t.end_with_start(self.index as usize, start) as usize
     }
     fn text(&self) -> Cow<'a, str> {
         Cow::Borrowed(&self.d.source[self.range()])
+    }
+    #[inline]
+    fn ascii(&self) -> bool {
+        *self.d.ascii.get_or_init(|| rerail_tape_format::reads_bytes::ascii(self.d.source.as_bytes()))
     }
     fn node_id(&self) -> usize {
         self.index as usize
@@ -291,10 +319,37 @@ impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
                 open.pop();
             }
             let up = if i == first { me.up } else { open.last().map_or(NONE, |&(p, _)| p) };
-            let node = Self { d: me.d, index: i as u32, up, code, start: start as u32 };
+            let node = Self { d: me.d, index: i as u32, up, code, start: start as u32, stop: NO_START };
             let depth = open.len() as u32;
             open.push((i as u32, end));
             (node, depth)
+        })
+    }
+    /// The tape's reader gives each node whole, a group at a time (`Tape::preorder_kept`, in vectors on format 17):
+    /// its code, span and parent from its line, so no stack of open nodes is kept and `range` reads nothing more.
+    /// The unnamed leaves are passed over by the codes that are not named: the language's, made once on its code
+    /// table.
+    fn preorder_up(&self, unnamed_leaves: bool) -> impl Iterator<Item = (Self, Option<usize>)> + '_ {
+        static NOTHING: std::sync::OnceLock<rerail_tape_format::tape::CodeBits> = std::sync::OnceLock::new();
+        let (t, d) = (self.d.tape, self.d);
+        let pass = if unnamed_leaves {
+            NOTHING.get_or_init(|| rerail_tape_format::tape::CodeBits::new(0, |_| false))
+        } else {
+            t.table().unnamed(|code| {
+                let f = t.table().facts(code);
+                if f & FACT_ALIAS != 0 {
+                    return f & FACT_ALIAS_NAMED == 0;
+                }
+                let kind = if (f >> 32) as u8 & CODE_ERROR != 0 { ERROR_SYMBOL } else { f as u16 };
+                !d.grammar.kind_is_named(kind)
+            })
+        };
+        let first = self.index;
+        let me = *self;
+        t.preorder_kept(first as usize, pass).map(move |r| {
+            let up = if r.id == first { me.up } else { r.parent };
+            let node = Self { d: me.d, index: r.id, up, code: r.code, start: r.start, stop: r.stop };
+            (node, (r.id != first).then_some(r.parent as usize))
         })
     }
     fn parent(&self) -> Option<Self> {

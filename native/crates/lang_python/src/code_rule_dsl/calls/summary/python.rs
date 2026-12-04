@@ -267,6 +267,12 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
     }
 
     #[inline(always)]
+    /// An unnamed leaf is no shape the recorder reads (its shapes are named kinds', and a parenthesized expression
+    /// counts named parts), fills none of the fields it waits for, and records nothing.
+    fn unnamed_leaves(&self) -> bool {
+        false
+    }
+
     fn close(&mut self, node: &S, frame: RecorderFrame, parent: Option<&mut RecorderFrame>) -> Result<(), Self::Error> {
         if frame.opens_function {
             self.functions.pop();
