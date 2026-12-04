@@ -13747,6 +13747,18 @@ pub(super) fn order_violated(table: &str, on: &[usize], last: &[i64], row: &[i64
     crate::code_rule_dsl::prof::count_named_args(format_args!("order verify: rows out of their plan's order, of {table}"), 1);
 }
 
+/// An input's rows `a..b`, recorded in the order on `cols`, out of it at row `at` (`order_verify`): said once a
+/// relation, with its runs as recorded.
+pub(super) fn in_order_violated(r: &InRel, a: u32, b: u32, cols: &[usize], at: u32, before: &[i64], row: &[i64]) {
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    let name = r.name.get().map_or_else(|| "?".to_string(), |n| n.to_string());
+    if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(name.clone()) {
+        let runs = r.runs();
+        eprintln!("RERAIL_ORDER_VERIFY: input {name}: rows {a}..{b} recorded in order {cols:?}, row {at} {row:?} after {before:?}; its runs ({} of {} rows, {} recorded): {:?}", runs.len(), r.len(), if r.orders().in_block() { "in its block" } else { "its own" }, runs.iter().take(12).collect::<Vec<_>>());
+    }
+    crate::code_rule_dsl::prof::count_named_args(format_args!("order verify: an input's rows out of their recorded order, of {name}"), 1);
+}
+
 /// How a writer whose plan's order is `arrives` writes a head whose first order is `first` (AD-010, AD-013): in planned
 /// runs in that order (`Some(None)`), in runs led by its first `m` columns alone (`Some(Some(m))`: the longest leading
 /// part the order holds), or in none (`None`).
@@ -14464,6 +14476,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             Rows::Comp(r) => r.sorted.ranges(lo, hi),
             Rows::Source(_) => { why_unplanned("its scan a source's rows"); return None; }
         };
+        // Checked (`order_verify`): an input's rows lie in the orders recorded for them, which the scan carries to its
+        // head. A run recorded in an order its rows break is its writer's defect, named here by the relation it is in.
+        if order_verify() && let Rows::In(r) = rows {
+            for (a, b, cols) in &ranges {
+                let key = |id: u32| cols.iter().map(|&c| r.value(id as usize, c)).collect::<Vec<i64>>();
+                if let Some(at) = (*a + 1..*b).find(|&id| key(id - 1) > key(id)) {
+                    in_order_violated(r, *a, *b, cols, at, &key(at - 1), &key(at));
+                }
+            }
+        }
         let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups, unknown, first_order) {
             Ok(a) => a,
             Err(why) => {
@@ -14587,10 +14609,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     /// test past the tail or of a delta's step, a step the walker restricts), the step is entered and its batch
     /// regroups.
     fn regroups_of(cx: &Ctx<'_, '_>, j: &JoinRule) -> Vec<Option<usize>> {
+        regroups_from(cx, j, 0)
+    }
+    /// `regroups_of` a walk that enters at step `from`, the steps before it bound by other means (a level's pairs bind
+    /// the first two): their keyed batches never run, and a row program of theirs takes in no later step's.
+    fn regroups_from(cx: &Ctx<'_, '_>, j: &JoinRule, from: usize) -> Vec<Option<usize>> {
         let keyed = |k: usize| matches!(cx.batch.get(k), Some(Some((kinds::Batched::Keyed(_), _))));
-        let absorbed = |s: usize| (0..s).any(|k| fused_run(cx, j, k).or_else(|| span_run(cx, j, k).filter(|_| keyed(k))).is_some_and(|f| k + f.steps >= s));
+        let absorbed = |s: usize| (from..s).any(|k| fused_run(cx, j, k).or_else(|| span_run(cx, j, k).filter(|_| keyed(k))).is_some_and(|f| k + f.steps >= s));
         (0..j.steps.len()).map(|s| match cx.batch.get(s) {
-            Some(Some((kinds::Batched::Keyed(t), _))) if s <= cx.cut_from && !absorbed(s) => Some(t.slot()),
+            Some(Some((kinds::Batched::Keyed(t), _))) if s >= from && s <= cx.cut_from && !absorbed(s) => Some(t.slot()),
             _ => None,
         }).collect()
     }
@@ -16566,7 +16593,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             if cx.collect.is_none() && !p.lids.is_empty() && p.lids.is_sorted() {
                 let (lo, hi) = (p.lids[0], p.lids[p.lids.len() - 1] + 1);
                 cx.order_entered = true;
-                cx.order_check = order_check(j, cx.store, 0, rows0, lo, hi, &regroups_of(&cx, j), &cx.store.rels[cx.head].idx[0].cols, Some(1));
+                // The walk enters at step 2 (`go` below): step 1's keyed batch never runs, and its row program takes in
+                // none of step 2's. Counted from step 0, its program said step 2's keyed batch absorbed, and that batch
+                // regrouped the bindings by its key where the plan modelled none: `reach_edges` over `all`, its head
+                // rows out of the order recorded for them, and `flow0`'s walk searching it by fences missed rows
+                // (RERAIL_SETFIX_CLASS=check, RERAIL_ORDER_VERIFY).
+                cx.order_check = order_check(j, cx.store, 0, rows0, lo, hi, &regroups_from(&cx, j, 2), &cx.store.rels[cx.head].idx[0].cols, Some(1));
                 if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
                     let led = c.led;
                     cx.fresh[cx.head].plan_run_led(led);
