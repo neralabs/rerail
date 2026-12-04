@@ -11104,33 +11104,6 @@ impl InRel {
     }
     /// For a key of several columns over a view, the most selective column the source indexes (sorted, or by its
     /// lookup) with at most `LEAD_MATCHES` rows a value: its position in `cols`, and whether sorted.
-    /// For a key of several columns of a derived relation (no view), the chain (`chains`) of one of them whose
-    /// postings are short, as `lead` takes a source's own index: (the chain, the key column it is on). `None` when
-    /// no column's chain holds every row or each is long.
-    /// A key column whose own chain gives a probe few candidates, to be checked against the other keys: its values'
-    /// mean rows (`n / ndv`) and the mean a probe meets when probes fall as the rows do (`sq / n`, each value's rows
-    /// weighted by its rows) both at most `LEAD_MATCHES`. A skewed column fails the second: `bound_in(s, x)` led by
-    /// `s` gives about 8 a scope on average, but a module scope binds hundreds, and the probes that climb a scope chain
-    /// are the ones that reach it (t50 step 5). Such a key reads the sorted order over all its columns.
-    fn chain_lead(&self, cols: &[usize]) -> Option<(usize, usize)> {
-        const LEAD_MATCHES: usize = 8;
-        if self.view.is_some() || cols.len() < 2 || self.n == 0 {
-            return None;
-        }
-        cols.iter()
-            .enumerate()
-            .filter_map(|(j, &c)| {
-                let i = self.chains.iter().position(|ix| ix.groups_on(c))?;
-                let ix = &self.chains[i];
-                let sketch = self.sketches.get(c)?;
-                let ndv = sketch.ndv();
-                let met = (sketch.sq() as usize).div_ceil(self.n);
-                (ix.rows() >= self.n && ndv > 0).then(|| (self.n.div_ceil(ndv).max(met), i, j))
-            })
-            .filter(|&(m, _, _)| m <= LEAD_MATCHES)
-            .min()
-            .map(|(_, i, j)| (i, j))
-    }
     fn lead(&self, cols: &[usize]) -> Option<(usize, bool)> {
         const LEAD_MATCHES: usize = 8;
         let v = self.view.as_ref().filter(|_| cols.len() > 1)?;
@@ -11434,13 +11407,76 @@ impl InRel {
             let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None };
             let m = if cols.is_empty() {
                 path(0); empty(false, false)
-            } else if let Some(b) = self.block_index(cols, false) {
-                path(1);
-                // An index in the relation's block, which the device or an earlier probe built (decision 0478 R2).
-                Csr { block: Some(b), ..empty(false, false) }
-            } else if let Some(i) = self.chains.iter().position(|ix| ix.answers(cols)).filter(|_| !serving::unread(self, cols)) {
-                path(2);
-                Csr { chain: Some(i), ..empty(false, false) }
+            } else if self.view.is_none() {
+                // A derived relation's read by the form a reader's open makes of it (`plan_at::read_at`, the Class
+                // Executor plan S4d5c1), over its facts as the planner reads them (`OverInputs`).
+                use crate::code_rule_dsl::logic::access::Form;
+                use rerail_exec::plan_at::ReadForm as F;
+                // `RERAIL_KEY_PRINTS` (measurement aids): `off` probes the sorted order by its rows, `hash` the
+                // planner's forms and block hash indexes set aside (the hash tables before decision 0112's
+                // derived-input order are gone: an order). 0: prints (the default), 1: `off`, 2: `hash`.
+                let mode = rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_KEY_PRINTS").as_deref() { Ok("off") => 1, Ok("hash") => 2, _ => 0 });
+                let me = spec::Source::Native(String::new());
+                let r = rerail_exec::plan_at::read_at(&OverInputs { syms: None, rels: vec![(me.clone(), self)] }, &me, cols, None).expect("a relation's read by a key");
+                if r.asked && mode == 0 {
+                    // Asked as the read's form asked it (`planned_read`), counted and said (`read_form`).
+                    let p = planned_form().map(|p| p.0);
+                    debug_assert_eq!(p, r.planned, "the planner's form for {cols:?}, as the read's form reads it");
+                    planned.set(p);
+                }
+                // An order made on its first probe (`Csr::runs`), unless `RERAIL_LAZY_ORDERS=off` (a measurement aid):
+                // a sorted order on the key columns (dead rows are in it, as in a kept chain; readers skip them). Its
+                // probes give whole keys, so it keeps a print a row and a probe reads prints, not rows
+                // (`runs::print_span`).
+                let order = || {
+                    path(11); let csr = Csr { ordered: Some(mode != 1), ..empty(false, false) };
+                    run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
+                    if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LAZY_ORDERS").is_ok_and(|v| v == "off")) { csr.runs(self); }
+                    csr
+                };
+                match r.form {
+                    // A kept order answering the key (a wave's chain).
+                    F::Kept(i) => { path(2); Csr { chain: Some(i), ..empty(false, false) } }
+                    // One of its key columns' own chains, kept from the waves that made it, selective: its candidates,
+                    // checked against the other keys by the step, no composite index built.
+                    F::KeptLead(i, lead) => { path(9); Csr { chain: Some(i), lead, ..empty(false, false) } }
+                    // Its rows lie in an order on the key's columns, recorded where they were made (`Sorted`, its
+                    // block's known ranges): that order, its runs the rows in place (`Csr::runs`, `add_run_known`),
+                    // nothing sorted and no index built. The classes ordered them; a reader's open orders none.
+                    F::InPlace => { path(15); Csr { cols: r.key.iter().copied().collect(), ordered: Some(mode != 1), ..empty(false, false) } }
+                    // The form the order planner chose for this read, made from the frozen rows (`planned_form`): value
+                    // bitmaps of every key column, or an order built ahead of the walk (E5, `Csr::runs`).
+                    F::Bitmaps if mode == 0 => { path(16); self.bitmapped(cols, cols) }
+                    F::Order if mode == 0 && r.planned == Some(Form::Order) => {
+                        path(11); run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
+                        Csr { ordered: Some(true), ..empty(false, false) }
+                    }
+                    // A block hash index not built at freeze (no record of the read: an early chunk's; or planned so
+                    // for a read some chunks make), made at its first probe (`Csr::block_of`), not at its open (P4).
+                    F::Hash if mode == 0 && !access::is_ahead() && serving::planner_on() => { path(10); Csr { lazy: true, ..empty(false, false) } }
+                    F::Block | F::Hash | F::Bitmaps | F::Order => {
+                        let hashed = matches!(r.form, F::Block | F::Hash);
+                        if hashed && let Some(b) = self.block_index(cols, false) {
+                            // An index in the relation's block, which the device or an earlier probe built (decision
+                            // 0478 R2).
+                            path(1); Csr { block: Some(b), ..empty(false, false) }
+                        } else if hashed && mode == 0 && let Some(b) = self.block_index(cols, true) {
+                            // Its rows in their block: its index built there, the one the device finds (decision 0478
+                            // step 5), not an order or table of its own.
+                            if planned.get() == Some(Form::Order) && serving::orders_arm() == 2 {
+                                // `RERAIL_FORMS=orders-unread` (a measurement aid): the planned order built, as path 11
+                                // builds it, and dropped; the read by the block hash index.
+                                let mut order = Index::printed_on(cols.iter().copied().collect(), cols.len());
+                                order.add_run_known(&self.rows, self.k, 0, self.n, 0, &self.sorted);
+                                std::hint::black_box(&order);
+                            }
+                            path(10); Csr { block: Some(b), ..empty(false, false) }
+                        } else {
+                            order()
+                        }
+                    }
+                    F::KeyOne | F::View => unreachable!("a view's read, of a relation of rows"),
+                }
             } else if let Some(lead) = self.keyed.as_ref().and_then(|ky| cols.iter().position(|&x| x == ky.col)) {
                 path(3);
                 Csr { keyed: true, lead, ..empty(false, false) }
@@ -11463,25 +11499,15 @@ impl InRel {
                 // `inside_<set>`, `node`, `name`): its candidates, checked against the other keys by the step, not a
                 // hash table of every row.
                 path(8); Csr { lead, ..empty(!sorted, sorted) }
-            } else if let Some((chain, lead)) = self.chain_lead(cols) {
-                // The same for a derived relation: one of its key columns' own chains, kept from the waves that made
-                // it, is selective, so no composite index is built.
-                path(9); Csr { chain: Some(chain), lead, ..empty(false, false) }
             } else {
-                // `RERAIL_KEY_PRINTS` (measurement aids): `off` probes the sorted order by its rows, `hash` builds the hash
-                // table of before decision 0112's derived-input order.
-                // 0: prints (the default), 1: `off`, 2: `hash`.
+                // A view's read (a derived relation's took its form above). `RERAIL_KEY_PRINTS=hash` or `off` (measurement
+                // aids) set the planner's forms aside.
                 let mode = rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_KEY_PRINTS").as_deref() { Ok("off") => 1, Ok("hash") => 2, _ => 0 });
-                if let Some(order) = self.view.is_none().then(|| self.lies_on(cols)).flatten() {
-                    // Its rows lie in an order on the key's columns, recorded where they were made (`Sorted`, its
-                    // block's known ranges): that order, its runs the rows in place (`Csr::runs`, `add_run_known`),
-                    // nothing sorted and no index built. The classes ordered them; a reader's open orders none.
-                    path(15); Csr { cols: order, ordered: Some(mode != 1), ..empty(false, false) }
-                } else if mode == 0 && !self.base && let Some((form, _)) = { let p = planned_form(); planned.set(p.map(|p| p.0)); p }
+                if mode == 0 && !self.base && let Some((form, _)) = { let p = planned_form(); planned.set(p.map(|p| p.0)); p }
                     && matches!(form, crate::code_rule_dsl::logic::access::Form::Bitmaps | crate::code_rule_dsl::logic::access::Form::Order)
                     && (form != crate::code_rule_dsl::logic::access::Form::Order || serving::orders_arm() == 0)
                 {
-                    // The form the order planner chose for this read, made from the frozen rows (`planned_form`):
+                    // The form the order planner chose for a read of a view held by a name (a given input's versions):
                     // value bitmaps of every key column, or an order built ahead of the walk (E5, `Csr::runs`).
                     if form == crate::code_rule_dsl::logic::access::Form::Bitmaps {
                         path(16); self.bitmapped(cols, cols)
@@ -11489,32 +11515,6 @@ impl InRel {
                         path(11); run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
                         Csr { ordered: Some(true), ..empty(false, false) }
                     }
-                } else if mode == 0 && planned.get().is_none_or(|f| f == crate::code_rule_dsl::logic::access::Form::Block) && !access::is_ahead() && serving::planner_on() && cols.len() <= rerail_blocks::relation::MAX_KEY
-                    && self.rows.in_one_block_unlinked().is_some_and(|b| b.rows as usize == self.n)
-                {
-                    // A block hash index not built at freeze (no record of the read: an early chunk's; or planned so
-                    // for a read some chunks make), made at its first probe (`Csr::block_of`), not at its open (P4).
-                    path(10); Csr { lazy: true, ..empty(false, false) }
-                } else if let Some(b) = self.block_index(cols, true).filter(|_| mode == 0) {
-                    // A derived relation's rows in their block: its index built there, the one the device finds
-                    // (decision 0478 step 5), not an order or table of its own.
-                    if planned.get() == Some(crate::code_rule_dsl::logic::access::Form::Order) && serving::orders_arm() == 2 {
-                        // `RERAIL_FORMS=orders-unread` (a measurement aid): the planned order built, as path 11 builds
-                        // it, and dropped; the read by the block hash index.
-                        let mut order = Index::printed_on(cols.iter().copied().collect(), cols.len());
-                        order.add_run_known(&self.rows, self.k, 0, self.n, 0, &self.sorted);
-                        std::hint::black_box(&order);
-                    }
-                    path(10); Csr { block: Some(b), ..empty(false, false) }
-                } else if self.view.is_none() && mode != 2 {
-                    // A derived relation's rows are its own: a sorted order on the key columns (dead rows are in
-                    // it, as in a kept chain; readers skip them). Its probes give whole keys, so it keeps a print a
-                    // row and a probe reads prints, not rows (`runs::print_span`).
-                    // It is made on its first probe (`Csr::runs`), unless `RERAIL_LAZY_ORDERS=off` (a measurement aid).
-                    path(11); let csr = Csr { ordered: Some(mode != 1), ..empty(false, false) };
-                    run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
-                    if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LAZY_ORDERS").is_ok_and(|v| v == "off")) { csr.runs(self); }
-                    csr
                 } else if let Some(v) = self.view.as_ref().filter(|v| v.ids.is_none() && v.eqs.is_empty())
                     && let Some(ib) = v.src.in_block().filter(|ib| ib.rows as usize == v.src.len())
                     && let Some(i) = ib.own_index(&cols.iter().map(|&c| v.cols[c] as u16).collect::<Vec<_>>())
@@ -13111,13 +13111,13 @@ struct Compiling<'a, 's> {
 /// and the device's forms as the planner reads them.
 struct OverInputs<'s> {
     syms: Option<&'s mut Interner>,
-    rels: Vec<(spec::Source, Arc<InRel>)>,
+    rels: Vec<(spec::Source, &'s InRel)>,
 }
 
 impl OverInputs<'_> {
     /// Input `s`'s relation, where it is no view.
-    fn held(&self, s: &spec::Source) -> Option<&Arc<InRel>> {
-        self.rels.iter().find(|(x, r)| x == s && r.view.is_none()).map(|(_, r)| r)
+    fn held(&self, s: &spec::Source) -> Option<&InRel> {
+        self.rels.iter().find(|(x, r)| x == s && r.view.is_none()).map(|(_, r)| *r)
     }
 
     /// What `one_row` read of relation `s` by key `cols`, for the report: its rows and parts, and the record's answer.
@@ -13240,7 +13240,7 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
     static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
     let text = spec.to_text().replace('\n', " ; ");
     let first = SEEN.lock().unwrap().get_or_insert_default().insert(text.clone());
-    let mut over = OverInputs { syms: Some(syms), rels };
+    let mut over = OverInputs { syms: Some(syms), rels: rels.iter().map(|(s, r)| (s.clone(), &**r)).collect() };
     let mut facts = rerail_exec::plan_at::Compiling::new(&mut over);
     let compiled = compile::compile(spec, &mut facts, pre, skip);
     let srcs = facts.srcs;
@@ -13276,7 +13276,7 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
     let Ok(theirs) = compiled else { return None };
     let a = rerail_exec::plan_at::analysed(&theirs.steps, &theirs.out, &theirs.multi, &srcs, &over);
     if !first {
-        return Some(run(a, srcs, over.rels, &theirs.dropped));
+        return Some(run(a, srcs, rels, &theirs.dropped));
     }
     // A step as both sides state it: its input numbered alike (setfix's numbers its relations, the run's its steps),
     // its keys as a set, the binding's matcher and test, and a function's texts, set aside.
@@ -13347,7 +13347,7 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
     let limits = rerail_exec::plan_at::Limits { slots: rerail_join_classes::class::SLOTS, steps: rerail_join_classes::parts::STEPS_MOST, witness_probes: WITNESS_PROBES, stage_keys: STAGE_KEYS, stage_tests: STAGE_TESTS };
     let ours = rerail_exec::plan_at::chained(&a, &theirs.out, theirs.nslots, &srcs, &over, limits);
     eprintln!("chain-report {} :: {text}", chain_report(&class_site::chain_of(j), &ours));
-    Some(run(a, srcs, over.rels, &theirs.dropped))
+    Some(run(a, srcs, rels, &theirs.dropped))
 }
 
 /// A chain's parts as `chain_report` compares them: each part's kind (a view's as a plain one's where `plain`), its
@@ -14641,11 +14641,11 @@ fn order_report(js: &[(&JoinRule, usize)], store: &Store, theirs: &rerail_exec::
         eprintln!("order-report none {name} :: w{w} not compiled over the run");
         return;
     }
-    let mut rels: Vec<(spec::Source, Arc<InRel>)> = Vec::new();
+    let mut rels: Vec<(spec::Source, &InRel)> = Vec::new();
     for (j, _) in js {
         for (s, rel) in j.over_run.as_ref().map_or(&[][..], |r| &r.rels[..]) {
             if !rels.iter().any(|(x, _)| x == s) {
-                rels.push((s.clone(), Arc::clone(rel)));
+                rels.push((s.clone(), &**rel));
             }
         }
     }
@@ -14729,7 +14729,7 @@ fn read_report(js: &[(&JoinRule, usize)], store: &Store, name: &str) {
             let Some((theirs, _, lying)) = listing_of(j, store, false, k) else { continue };
             let input = rel.name.get().map_or("?", String::as_str);
             let src = spec::Source::Native(input.to_owned());
-            let over = OverInputs { syms: None, rels: vec![(src.clone(), Arc::clone(rel))] };
+            let over = OverInputs { syms: None, rels: vec![(src.clone(), &**rel)] };
             let cols: Vec<usize> = ix.cols.iter().copied().collect();
             // Where only the lyings differ, both sides' runs.
             let (same, run) = match rerail_exec::plan_at::read_at(&over, &src, &cols, ix.then) {

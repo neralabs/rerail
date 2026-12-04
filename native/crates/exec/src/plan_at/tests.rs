@@ -362,6 +362,11 @@ fn a_reads_form_as_its_open_makes_it() {
     let mut run = Run::of(&[("gone", &[64])]);
     let r = |run: &Run, cols: &[usize], then| read_at(run, &gone, cols, then).map(|r| (r.form, r.listing));
     assert_eq!(r(&run, &[0], None), Some((ReadForm::Hash, Listing::Rows)), "no record, one part");
+    let hashed = read_at(&run, &gone, &[0], None).expect("its read");
+    assert!(hashed.asked && hashed.planned.is_none(), "a derived input's read no earlier form takes asks the planner");
+    run.base.push(gone.clone());
+    assert!(!read_at(&run, &gone, &[0], None).expect("its read").asked, "a base input's read asks no planner");
+    run.base.clear();
     assert_eq!(r(&run, &[], None), None, "no key");
     run.kept.push((gone.clone(), KeptOrder { cols: vec![1, 0], hashed: 0, runs: 3, rows: 64 }));
     assert_eq!(r(&run, &[1], None), Some((ReadForm::Kept(0), Listing::Led { cols: vec![0], runs: 3, past: false })));
@@ -376,11 +381,13 @@ fn a_reads_form_as_its_open_makes_it() {
     let mut placed = Run::of(&[]);
     placed.rels.push((gone.clone(), vec![placed_rel]));
     assert_eq!(r(&placed, &[0], Some(1)), Some((ReadForm::InPlace, Listing::Led { cols: vec![1], runs: 1, past: false })));
+    let inplace = read_at(&placed, &gone, &[0], Some(1)).expect("its read");
+    assert_eq!((inplace.key, inplace.asked), (vec![0], false), "in place: its order's key, the planner not asked");
     placed.sw.by_value = true;
     assert_eq!(r(&placed, &[0], None).map(|x| x.0), Some(ReadForm::InPlace), "no node index built: no read by value");
     // SAFETY: its descriptor is this test's alone, its rows `0..64` written.
     unsafe { placed_rel.try_add_node_index(b, 0, 64, true).expect("a node index on column 0") };
-    assert_eq!(r(&placed, &[0], None), Some((ReadForm::ByValue, Listing::Rows)));
+    assert_eq!(read_at(&placed, &gone, &[0], None).map(|r| (r.form, r.by_value, r.listing)), Some((ReadForm::InPlace, true, Listing::Rows)), "by value over its order in place");
     placed.dead.push(gone.clone());
     assert_eq!(r(&placed, &[0], None).map(|x| x.0), Some(ReadForm::InPlace), "dead rows: no read by value");
     placed.dead.clear();
@@ -417,7 +424,7 @@ fn a_key_led_by_a_selective_kept_order() {
     assert_eq!(r(&run, &[0, 1]).map(|x| x.0), Some(ReadForm::Hash), "unmeasured: no lead");
     // Column 0: 16 values of 4 rows each.
     run.sketches.push((gone.clone(), 0, ColumnSketch { ndv: 16, sq: 16 * 16 }));
-    assert_eq!(r(&run, &[0, 1]), Some((ReadForm::KeptLead(0), Listing::Led { cols: vec![], runs: 2, past: false })));
+    assert_eq!(r(&run, &[0, 1]), Some((ReadForm::KeptLead(0, 0), Listing::Led { cols: vec![], runs: 2, past: false })));
     assert_eq!(r(&run, &[0]).map(|x| x.0), Some(ReadForm::Kept(0)), "a key it answers");
     // Skewed: probes falling as the rows do meet 40 rows.
     run.sketches[0].2 = ColumnSketch { ndv: 16, sq: 40 * 64 };

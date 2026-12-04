@@ -6,7 +6,7 @@ use rerail_blocks::order::{Laid, Order};
 use rerail_logic_core::code_rule_dsl::facts::vtab::RangeListing;
 use rerail_logic_core::code_rule_dsl::logic::access::Form as Planned;
 
-use super::{Analysed, PlanAt, ReadForm, lies_in, read_at};
+use super::{Analysed, PlanAt, lies_in, read_at};
 use crate::arrives::{Arrives, Runs};
 use crate::orders::{self, JoinPlan, Listing, Lying, Scan, Step as Read, Writer};
 use crate::rule::{Src, Step};
@@ -238,7 +238,7 @@ pub fn layout_at<P: PlanAt + ?Sized>(at: &P, heads: &[HeadAt], w: &WriterAt<'_>,
                 let input = at.input(s)?;
                 let lying = at.lying(s).unwrap_or_default();
                 if input.base {
-                    if kcols.len() == 1 && read_at(at, s, &kcols, w.then(k)).is_some_and(|r| r.form == ReadForm::ByValue) {
+                    if kcols.len() == 1 && read_at(at, s, &kcols, w.then(k)).is_some_and(|r| r.by_value) {
                         Ok((Form::ByValue, None, kcols.clone()))
                     } else {
                         in_place(&lying, "a base input's read by no recorded order leading with its key: no form")
