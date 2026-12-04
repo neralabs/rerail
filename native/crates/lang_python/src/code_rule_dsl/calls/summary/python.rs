@@ -302,6 +302,11 @@ impl<'t> Extractor<'t> {
                 // An identifier's text and reference, read once for the tests below.
                 let name = is_identifier.then(|| identifier(&node));
                 let reference = if is_identifier { reference_at(table, &node.range(), &mut cursor) } else { None };
+                // Its binding, by one walk of the scope chain: Python's `resolve` is this index's binding.
+                let found = reference.and_then(|reference| {
+                    let name = name.as_deref().unwrap_or_default();
+                    table.resolve_python_index(reference, name).map(|found| (found, table.binding_at(found, name)))
+                });
                 let named = is_identifier || kind == "attribute";
                 let parent = if named { node.parent() } else { None };
                 if named {
@@ -321,9 +326,7 @@ impl<'t> Extractor<'t> {
                             .is_some_and(|function| function.range() == node.range())
                 });
                 let parameter_value = is_identifier
-                    && reference.is_some_and(|reference| {
-                        table
-                            .resolve(reference, name.as_deref().unwrap_or_default())
+                    && reference.is_some() && found.map(|(_, binding)| binding)
                             .is_some_and(|binding| {
                                 binding.site.form == Form::Parameter
                                     && parameter_owner(binding, &node).is_some_and(|start| {
@@ -331,8 +334,7 @@ impl<'t> Extractor<'t> {
                                             self.defs[owner as usize].start == start
                                         })
                                     })
-                            })
-                    });
+                            });
                 let expression = if kind == "call" {
                     node.child_by_field_id(fields().function)
                 } else if (kind == "attribute"
@@ -357,12 +359,8 @@ impl<'t> Extractor<'t> {
                     // `expression` is the node itself but at a call, whose function child these tests skip.
                     let local_value = kind != "call"
                         && is_identifier
-                        && reference
-                            .is_some_and(|reference| {
-                                let name = name.as_deref().unwrap_or_default();
-                                table.resolve_python_index(reference, name).is_some_and(
-                                    |(scope, index)| {
-                                        let binding = table.binding_at((scope, index), name);
+                        && found.is_some_and(
+                                    |((scope, _), binding)| {
                                         (scope != 0 || binding.deferred || binding.outer)
                                             && !matches!(binding.site.form, Form::Definition)
                                             && !(binding.site.form == Form::Parameter
@@ -373,8 +371,7 @@ impl<'t> Extractor<'t> {
                                                         })
                                                     }))
                                     },
-                                )
-                            });
+                                );
                     let builtin_value = kind != "call"
                         && is_identifier
                         && builtins.declares(name.as_deref().unwrap_or_default());
