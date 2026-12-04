@@ -406,7 +406,7 @@ impl Sink for Len {
 }
 
 /// Parent `q`'s children and each one's step, written into `B`: the encoding of a step (`Steps::of`'s bits, read when
-/// a path is decoded), `step_to`'s for one child.
+/// a path is decoded), `step_at`'s for one child.
 fn steps_into<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32) -> (Children, Vec<B>) {
     let ch = children_of(f, dialect, q);
     let mut bits = Vec::new();
@@ -490,80 +490,11 @@ fn steps_of<B: Sink>(dialect: &super::Dialect, code: u16, ch: &Children, t: &mut
     }
 }
 
-/// The step from parent `q` to its path child `c`, written into `B` (`steps_into`'s, for that child alone), and whether
-/// `c` is `q`'s only child (`Steps::only`: its one path child, its step no bits). `None` where `c` is no path child of
-/// `q`. Two reads of `q`'s children, nothing kept: a path is made from its own chain (`chain_cuts`, `DocPaths::down`).
-fn step_to<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, q: u32, c: u32) -> Option<(B, bool)> {
-    let codes = &dialect.paths;
-    let parent = codes.parent(dialect.code(f, q));
-    let n = parent.map_or(0, |p| p.slots.len());
-    let code_of = |x: u32| {
-        let code = dialect.code(f, x);
-        if code == u16::MAX { dialect.names.len() as u16 } else { code }
-    };
-    // `c`'s field and kind; then its siblings in its field before it (and of its kind there), and all of them.
-    let (mut at, mut kids, mut escaped) = (None, 0u32, false);
-    path_children(f, q, |x, field| {
-        kids += 1;
-        escaped |= parent.and_then(|p| p.slot(field)).is_none();
-        if x == c {
-            at = Some((field, code_of(x)));
-        }
-    });
-    let (field, kind) = at?;
-    let (mut ordinal, mut ordinal_kind, mut held, mut past) = (0u32, 0u32, 0u32, false);
-    path_children(f, q, |x, fd| {
-        past |= x == c;
-        if fd == field {
-            held += 1;
-            if !past {
-                ordinal += 1;
-                ordinal_kind += u32::from(code_of(x) == kind);
-            }
-        }
-    });
-    let slot = parent.and_then(|p| p.slot(field));
-    let w = width(if escaped { n + 1 } else { n });
-    let mut b = B::default();
-    match slot {
-        Some(sl) => b.put(sl as u64, w),
-        None => {
-            b.put(n as u64, w);
-            b.put(u64::from(field), codes.field_bits);
-        }
-    }
-    match slot.and_then(|sl| parent.map(|p| &p.slots[sl])).filter(|sc| sc.grouped) {
-        Some(sc) => {
-            let name = dialect.code_name(if usize::from(kind) == dialect.names.len() { u16::MAX } else { kind });
-            match sc.rank.get(name) {
-                Some(&r) => b.gamma(r),
-                None => {
-                    b.gamma(sc.kinds.len() as u32);
-                    b.put(u64::from(kind), codes.kind_bits);
-                }
-            }
-            b.gamma(ordinal_kind);
-        }
-        None if held > 1 => b.gamma(ordinal),
-        None => {}
-    }
-    let empty = b.bits() == 0;
-    Some((b, kids == 1 && empty))
-}
-
-/// The anchors on a node's path, by their index in its `chain` (the nodes from the granule's `start` down to it;
-/// decision 0722 §5, amended): down the chain from the start, where a node's steps from its base would pass a word, its
+/// The anchors on a node's path, by their index in its chain (the nodes from the granule's start down to it; decision
+/// 0722 §5, amended), from each chain node's step (its length and bits, and whether it is its parent's only child;
+/// `None`, no path step): down the chain from the start, where a node's steps from its base would pass a word, its
 /// deepest ancestor within `ANCHOR_REACH` bits of that base becomes an anchor (the shallowest below the base where none
-/// is), again until its steps fit. Of the chain alone: no other node of the granule moves its base, so a path is made
-/// from its own chain, each parent's children read once, and nothing is kept.
-fn chain_cuts(f: FactsIn<'_>, dialect: &super::Dialect, start: u32, chain: &[u32]) -> Vec<usize> {
-    // Each chain node's step from its parent, as a length, and whether it is its parent's only child; its bits from
-    // its base.
-    let lens: Vec<Option<(Len, bool)>> = (0..chain.len()).map(|i| step_to::<Len>(f, dialect, if i == 0 { start } else { chain[i - 1] }, chain[i])).collect();
-    cuts_of(&lens)
-}
-
-/// `chain_cuts`, each chain node's step given (its length, and whether it is its parent's only child).
+/// is), again until its steps fit. Of the chain alone: no other node of the granule moves its base.
 fn cuts_of(lens: &[Option<(Len, bool)>]) -> Vec<usize> {
     let (mut cuts, mut downs): (Vec<usize>, Vec<Down>) = (Vec::new(), Vec::with_capacity(lens.len()));
     let base_of = |cuts: &[usize]| cuts.last().map_or(0, |&c| c + 1);
@@ -587,18 +518,21 @@ fn cuts_of(lens: &[Option<(Len, bool)>]) -> Vec<usize> {
     cuts
 }
 
-/// SPIKE (design "E steps from the tape"): what format 17 would hold of a document's E steps, made here by one pass
-/// over its parents as its writer would make it. The nodes whose E ordinal (within their kind in a kind-grouped slot,
-/// else within their field) is not their held place, with it; the parents with a path child in a field their table
-/// lacks (or no table).
+/// A document's E ordinals where they are not its nodes' held places (AD-024): format 17's list (`g17::e_list`, its
+/// writer's), read in place, or, for a tape without one (format 16's, or a writer given no plan), the same list made
+/// here by one pass over its parents. The nodes whose step codes an ordinal (in a kind-grouped slot, or a slot holding
+/// more than one child) and whose E ordinal (0722 §2: among their slot's children of their kind where the slot is
+/// kind-grouped, else among their slot's) is not their held place, with it; the parents with a path child in a field
+/// their table lacks.
 pub struct EOrds {
     differ: Vec<(u32, u32)>,
     escaped: Vec<u32>,
-    /// Read from the tape's E list (`g17::e_list`), its writer's: nothing made here.
+    /// Read from the tape's list: nothing made here.
     tape: bool,
 }
 
-/// SPIKE: language `tag`'s E plan for format 17's writer (`g17::EPlan`), from its node path tables (`Codes`).
+/// Language `tag`'s plan for format 17's writer (`g17::EPlan`, AD-024): each slot by its parent's kind and the child's
+/// field, from its node path tables (`Codes`). Registered by boot (`g17::set_e_planner`).
 pub fn e_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::EPlan> {
     let d = super::Dialect::new(tag).ok()?;
     let fields = d.catalog.field_count() + 1;
@@ -616,10 +550,11 @@ pub fn e_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::EPlan> {
 }
 
 impl EOrds {
-    /// The tape's E list, where its writer laid one.
+    /// The tape's list, where its writer laid one.
     pub fn from_tape(f: FactsIn<'_>) -> Option<EOrds> {
         f.held_e(0).map(|_| EOrds { differ: Vec::new(), escaped: Vec::new(), tape: true })
     }
+    /// The list made by one pass over the document's parents, as format 17's writer makes it.
     pub fn of(f: FactsIn<'_>, dialect: &super::Dialect) -> EOrds {
         let codes = &dialect.paths;
         let (mut differ, mut escaped) = (Vec::new(), Vec::new());
@@ -634,25 +569,38 @@ impl EOrds {
             let mut esc = false;
             path_children(f, q, |c, field| {
                 let slot = parent.and_then(|p| p.slot(field));
-                esc |= slot.is_none();
+                esc |= parent.is_some() && slot.is_none();
                 let grouped = slot.is_some_and(|sl| parent.is_some_and(|p| p.slots[sl].grouped));
                 let n = match in_field.iter_mut().find(|e| e.0 == field) {
-                    Some(e) => { e.1 += 1; e.1 - 1 }
-                    None => { in_field.push((field, 1)); 0 }
+                    Some(e) => {
+                        e.1 += 1;
+                        e.1 - 1
+                    }
+                    None => {
+                        in_field.push((field, 1));
+                        0
+                    }
                 };
                 let e = if grouped {
                     let code = dialect.code(f, c);
                     match in_kind.iter_mut().find(|e| e.0 == (field, code)) {
-                        Some(e) => { e.1 += 1; e.1 - 1 }
-                        None => { in_kind.push(((field, code), 1)); 0 }
+                        Some(e) => {
+                            e.1 += 1;
+                            e.1 - 1
+                        }
+                        None => {
+                            in_kind.push(((field, code), 1));
+                            0
+                        }
                     }
-                } else { n };
+                } else {
+                    n
+                };
                 kids.push((c, e, field, grouped));
             });
-            if esc && !kids.is_empty() {
+            if esc {
                 escaped.push(q);
             }
-            // Only a step that codes its ordinal: in a kind-grouped slot, or a slot holding more than one child.
             for &(c, e, field, grouped) in &kids {
                 let coded = grouped || in_field.iter().any(|x| x.0 == field && x.1 > 1);
                 if coded && e != f.place(c) {
@@ -663,26 +611,34 @@ impl EOrds {
         differ.sort_unstable();
         EOrds { differ, escaped, tape: false }
     }
-    /// The entries (nodes whose E ordinal is not their place) and the escaped parents.
+    /// Whether it is the tape's list.
+    pub fn is_tape(&self) -> bool {
+        self.tape
+    }
+    /// The entries (nodes whose E ordinal is not their place) and the escaped parents, of a list made here.
     pub fn sizes(&self) -> (usize, usize) {
         (self.differ.len(), self.escaped.len())
     }
-    /// A coded step's ordinal: its entry's, else its place.
+    /// Node `c`'s ordinal, where its step codes one: its entry's, else its place; and whether it has an entry.
     fn ordinal(&self, f: FactsIn<'_>, c: u32) -> (u32, bool) {
-        if self.tape {
-            return match f.held_e(c).flatten() {
-                Some(o) => (o, true),
-                None => (f.place(c), false),
-            };
+        let entry = if self.tape { f.held_e(c).flatten() } else { self.differ.binary_search_by_key(&c, |e| e.0).ok().map(|i| self.differ[i].1) };
+        match entry {
+            Some(o) => (o, true),
+            None => (f.place(c), false),
         }
-        match self.differ.binary_search_by_key(&c, |e| e.0) {
-            Ok(i) => (self.differ[i].1, true),
-            Err(_) => (f.place(c), false),
-        }
+    }
+    /// Node `c`'s ordinal and whether it has an entry (`ordinal`): a test's view.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn ordinal_of(&self, f: FactsIn<'_>, c: u32) -> (u32, bool) {
+        self.ordinal(f, c)
+    }
+    /// Whether parent `q` has a path child in a field its table lacks.
+    fn escaped(&self, f: FactsIn<'_>, q: u32) -> bool {
+        if self.tape { f.held_e_escaped(q) == Some(true) } else { self.escaped.binary_search(&q).is_ok() }
     }
 }
 
-/// SPIKE: the path child of `q` before `c`: the node before `c` in preorder, climbed to `q`'s child.
+/// The path child of `q` before `c`: the node before `c` in preorder, climbed to `q`'s child.
 fn prev_path_sibling(f: FactsIn<'_>, q: u32, mut c: u32) -> Option<u32> {
     loop {
         if c == q + 1 || c == 0 {
@@ -699,9 +655,11 @@ fn prev_path_sibling(f: FactsIn<'_>, q: u32, mut c: u32) -> Option<u32> {
     }
 }
 
-/// SPIKE: `step_to` from reads (`EOrds`): the child's field and slot, its kind and rank, its ordinal (its place, or
-/// the list's), whether its slot holds more than one (its ordinal, or its next path sibling's field), the parent's
-/// escape (the list). No sibling is read but the next.
+/// The step from parent `q` to its path child `c` (0722 §2's form E, `steps_of`'s for that child), written into `B`,
+/// and whether `c` is `q`'s only child (its step no bits). `None` where `c` is no path child of `q`. Reads, no sibling
+/// counted (AD-024): the child's field and slot, its kind and rank, its ordinal (its held place, or its entry in the
+/// document's `EOrds`), whether its slot holds more than one (an entry, or a path sibling next to it in its field),
+/// the parent's escape (`EOrds`).
 fn step_at<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, eo: &EOrds, q: u32, c: u32) -> Option<(B, bool)> {
     if !is_path_child(f, c) || f.parent(c) != Some(q) {
         return None;
@@ -710,9 +668,8 @@ fn step_at<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, eo: &EOrds, q: u32
     let parent = codes.parent(dialect.code(f, q));
     let n = parent.map_or(0, |p| p.slots.len());
     let field = f.field(c);
-    let escaped = if eo.tape { f.held_e_escaped(q) == Some(true) } else { eo.escaped.binary_search(&q).is_ok() };
     let slot = parent.and_then(|p| p.slot(field));
-    let w = width(if escaped { n + 1 } else { n });
+    let w = width(if eo.escaped(f, q) { n + 1 } else { n });
     let mut b = B::default();
     match slot {
         Some(sl) => b.put(sl as u64, w),
@@ -736,8 +693,6 @@ fn step_at<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, eo: &EOrds, q: u32
             b.gamma(eo.ordinal(f, c).0);
         }
         None => {
-            // More than one in its slot: an entry says so (only coded steps have one), else a path sibling next to it
-            // in its field.
             let (ord, entry) = eo.ordinal(f, c);
             let held = entry || {
                 let (end, mut x) = (f.subtree_end(q), f.subtree_end(c));
@@ -751,9 +706,50 @@ fn step_at<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, eo: &EOrds, q: u32
             }
         }
     }
-    // An only child: the step has no bits (no slot width, no ordinal, so no other child in a listed slot or out of one).
+    // An only child: its step has no bits (no slot width, no ordinal: no other child in a listed slot or out of one).
     let only = b.bits() == 0;
     Some((b, only))
+}
+
+/// The bits of a run of chain steps (`step_at`'s), where a run of only children is how many the path takes, less one,
+/// in gamma. `None` where a step is no path step.
+fn run_bits<B: Sink>(steps: &[Option<(Len, bool)>]) -> Option<B> {
+    let mut b = B::default();
+    let mut i = 0;
+    while i < steps.len() {
+        let (step, only) = steps[i]?;
+        if only {
+            let mut k = 0;
+            while i < steps.len() && steps[i].is_some_and(|s| s.1) {
+                i += 1;
+                k += 1;
+            }
+            b.gamma(k - 1);
+        } else {
+            b.put(step.1, step.0);
+            i += 1;
+        }
+    }
+    Some(b)
+}
+
+/// Each step's oracle (tests): the nodes of `p` whose step `step_at` makes is not the one `Steps::of` counts among its
+/// siblings, and how many steps were checked.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn steps_unlike_counted(p: &super::Projected, dialect: &super::Dialect, eo: &EOrds) -> (Vec<u32>, usize) {
+    let f = p.f();
+    let (mut bad, mut n) = (Vec::new(), 0);
+    for q in 0..f.len() as u32 {
+        let st = Steps::of(f, dialect, q);
+        for &c in &st.kids {
+            n += 1;
+            let at = step_at::<Bits>(f, dialect, eo, q, c).map(|(b, _)| b);
+            if at.as_ref() != st.to(c) {
+                bad.push(c);
+            }
+        }
+    }
+    (bad, n)
 }
 
 impl Steps {
@@ -802,15 +798,6 @@ pub trait Atoms {
     }
 }
 
-/// A base's key in a document's paths (`DocPaths::encode`): its granule, its deepest anchor, and the atoms.
-pub type BaseKey = (u32, u32, usize);
-
-/// A node's path, placed (`DocPaths::ahead`): its base's atom, or its text where it has none yet, and its low bits.
-pub enum Ahead {
-    Word(u64),
-    Base { key: BaseKey, text: String, low: u32 },
-}
-
 /// A base's text less its anchors' (`\t@<hex>.<bits>` each, after its granule's): its granule's base text.
 pub fn unit_of(text: &str) -> Option<&str> {
     Some(&text[..text.find("\t@").unwrap_or(text.len())])
@@ -845,27 +832,20 @@ pub fn root_of(text: &str) -> Option<&str> {
     unit_of(text)?.rsplit_once('\t').map(|(root, _)| root)
 }
 
-/// One document's node paths (decision 0722): its granules' keys, found by key. Made over a whole projection of the document (`Projected::new`), so
-/// its granules are the numbering's whatever a batch narrowed.
+/// One document's node paths (decision 0722, AD-024), held with its projection (`Projected::doc_paths`), which holds
+/// its granules and their keys (`path_keyed`): its root, its granules' base atoms, its keys found by key for a path
+/// read back, and its E ordinals where its tape holds none. Nothing of a node is kept: a path is made from the node's
+/// chain on each ask, each step a few reads.
 pub struct DocPaths {
     path: String,
-    keys: Vec<String>,
     /// Its granules by key: made the first time a path is read back or spelled, not by every document whose paths
     /// are only made.
     by_key: std::sync::OnceLock<HashMap<String, u32>>,
-    /// Each base's atom (`encode`), by its granule, its deepest anchor (the granule's start where none) and the atoms.
-    bases: std::sync::RwLock<FxHashMap<(u32, u32, usize), u32>>,
-    /// SPIKE: the document's E ordinals as format 17 would hold them (`RERAIL_E_TAPE=1`).
-    pub eords: Option<EOrds>,
-    /// SPIKE: each granule's base atom, by granule, interned in one batch on the document's first ask (with the
-    /// atoms' table they are of): a path with no anchor reads its base here.
+    /// Its E ordinals: the tape's list, else made the first time a path is placed (`EOrds`).
+    eords: std::sync::OnceLock<EOrds>,
+    /// Each granule's base atom, by granule, with the table they are of: the document's interned in one batch, the
+    /// first time one is asked (or a chunk of asks, `Batch::node_paths_ahead`).
     granule_atoms: std::sync::OnceLock<(usize, Vec<u32>)>,
-}
-
-/// SPIKE: whether node paths read their steps from `EOrds` and keep no words or bases (`RERAIL_E_TAPE=1`).
-pub fn e_tape() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RERAIL_E_TAPE").is_ok_and(|v| v == "1"))
 }
 
 /// A node placed in its document's paths (`DocPaths::place`).
@@ -873,55 +853,41 @@ struct Placed {
     g: usize,
     start: u32,
     chain: Vec<u32>,
+    /// Each chain node's step (`step_at`'s length and bits, and whether it is an only child).
+    steps: Vec<Option<(Len, bool)>>,
     /// The chain's anchors, by index.
     cuts: Vec<usize>,
-    /// The deepest anchor (the start where none): the base's last node.
-    from: u32,
     low: u64,
 }
 
 impl DocPaths {
     /// `p`'s paths, the document at `path`; `None` where it has no granules (`RERAIL_NODE_IDS=preorder`).
     pub fn new(p: &super::Projected, dialect: &super::Dialect, path: &str) -> Option<DocPaths> {
-        let keys = p.path_keyed(dialect)?.1.clone();
-        let eords = e_tape().then(|| {
-            EOrds::from_tape(p.f()).unwrap_or_else(|| {
-                let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: E ordinals made (the tape's, SPIKE)".into());
-                EOrds::of(p.f(), dialect)
-            })
-        });
-        Some(DocPaths { path: path.to_owned(), keys, by_key: Default::default(), bases: Default::default(), eords, granule_atoms: Default::default() })
+        p.path_keyed(dialect)?;
+        Some(DocPaths { path: path.to_owned(), by_key: Default::default(), eords: Default::default(), granule_atoms: Default::default() })
     }
 
-    /// SPIKE: these paths with `eords` made (tests: both ways over one document).
-    pub fn with_eords(mut self, p: &super::Projected, dialect: &super::Dialect, on: bool) -> DocPaths {
-        self.eords = on.then(|| EOrds::of(p.f(), dialect));
+    /// Its granules' keys (`Projected::path_keyed`).
+    fn keys<'p>(p: &'p super::Projected, dialect: &super::Dialect) -> Option<&'p [String]> {
+        Some(&p.path_keyed(dialect)?.1)
+    }
+
+    /// These paths with their E ordinals made here (`EOrds::of`) whatever the tape holds: a test's, to read the
+    /// writer's list against.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn with_made_eords(self, p: &super::Projected, dialect: &super::Dialect) -> DocPaths {
+        let _ = self.eords.set(EOrds::of(p.f(), dialect));
         self
     }
 
-    /// The steps from `from` down through `nodes` (each a path child of the one before): each node's step, but where a
-    /// node has an only child (`Steps::only`), how many nodes of that run the path takes, less one, in gamma.
-    pub fn down(&self, f: FactsIn<'_>, dialect: &super::Dialect, from: u32, nodes: &[u32]) -> Option<Bits> {
-        let mut b = Bits::default();
-        let (mut q, mut i) = (from, 0);
-        while i < nodes.len() {
-            let (step, only) = step_to::<Bits>(f, dialect, q, nodes[i])?;
-            if only {
-                // A run of only children: how many the path takes, less one.
-                let mut k = 0;
-                while i < nodes.len() && step_to::<Len>(f, dialect, q, nodes[i]).is_some_and(|(_, o)| o) {
-                    q = nodes[i];
-                    i += 1;
-                    k += 1;
-                }
-                b.gamma(k - 1);
-            } else {
-                b.0.extend_from_slice(&step.0);
-                q = nodes[i];
-                i += 1;
-            }
-        }
-        Some(b)
+    /// Its E ordinals: its tape's list, else made once (`EOrds::of`).
+    pub fn eords(&self, p: &super::Projected, dialect: &super::Dialect) -> &EOrds {
+        self.eords.get_or_init(|| {
+            EOrds::from_tape(p.f()).unwrap_or_else(|| {
+                let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: E ordinals made (a tape without its list)".into());
+                EOrds::of(p.f(), dialect)
+            })
+        })
     }
 
     /// The node `bits` name below `from` (`down`'s inverse): `None` where they name none.
@@ -941,86 +907,64 @@ impl DocPaths {
         Some(x)
     }
 
-    fn by_key(&self) -> &HashMap<String, u32> {
-        self.by_key.get_or_init(|| self.keys.iter().enumerate().map(|(g, k)| (k.clone(), g as u32)).collect())
+    fn by_key(&self, keys: &[String]) -> &HashMap<String, u32> {
+        self.by_key.get_or_init(|| keys.iter().enumerate().map(|(g, k)| (k.clone(), g as u32)).collect())
     }
 
     /// The text of granule `g`'s base atom: the document's path, a tab, its key.
-    fn base_text(&self, g: usize) -> String {
-        format!("{}\t{}", self.path, self.keys[g])
+    fn base_text(&self, keys: &[String], g: usize) -> String {
+        format!("{}\t{}", self.path, keys[g])
+    }
+
+    /// Its granules' base texts, by granule, where their atoms are not made yet (`Batch::node_paths_ahead` interns a
+    /// chunk's documents' together); `None` where they are.
+    pub fn granule_texts(&self, p: &super::Projected, dialect: &super::Dialect) -> Option<Vec<String>> {
+        if self.granule_atoms.get().is_some() {
+            return None;
+        }
+        let keys = Self::keys(p, dialect)?;
+        Some((0..keys.len()).map(|g| self.base_text(keys, g)).collect())
+    }
+
+    /// Its granules' base atoms, made together (`granule_texts`'), of the atoms' table `table`.
+    pub fn set_granule_atoms(&self, table: usize, atoms: Vec<u32>) {
+        let _ = self.granule_atoms.set((table, atoms));
+    }
+
+    /// Granule `g`'s base atom: the document's granules' made in one batch the first time one is asked.
+    fn granule_atom(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, g: usize) -> Option<u32> {
+        if self.granule_atoms.get().is_none() {
+            let texts = self.granule_texts(p, dialect)?;
+            self.set_granule_atoms(atoms.table(), atoms.atoms(&texts.iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+        let (table, made) = self.granule_atoms.get()?;
+        debug_assert_eq!(*table, atoms.table(), "a document's granule atoms are of the run's one table");
+        made.get(g).copied()
     }
 
     /// Node `x`'s path: its base's atom, then its stop bit and steps. `None` for a node no path reaches (an extra, an
-    /// anonymous node, one outside the document's granules).
+    /// anonymous node, one outside the document's granules). A base with no anchor is its granule's atom; an anchored
+    /// one's text is spelled from the chain's steps and found among the atoms.
     pub fn encode(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, x: u32) -> Option<u64> {
-        let (g, from, low) = self.placed(p, dialect, x)?;
-        // A base is its granule's and its deepest anchor's: every node below that anchor shares it. Spelled and
-        // interned once a base (by these atoms), not once a node: as text, every path was a string made and interned
-        // under the run's atoms' lock.
-        if e_tape() {
-            // SPIKE: a base with no anchor is its granule's atom, made with the document's others in one batch; an
-            // anchored base's text is found among the atoms on its ask.
-            let a = if p.path_table(dialect)?.start_up(g).0 == from {
-                let (table, made) = self.granule_atoms.get_or_init(|| {
-                    let texts: Vec<String> = (0..self.keys.len()).map(|g| self.base_text(g)).collect();
-                    (atoms.table(), atoms.atoms(&texts.iter().map(String::as_str).collect::<Vec<_>>()))
-                });
-                debug_assert_eq!(*table, atoms.table(), "a document's granule atoms are of the run's one table");
-                made[g]
-            } else {
-                atoms.atom(&self.base_at(p, dialect, x, g, from)?)
-            };
-            return Some(rerail_blocks::located::path(i64::from(a), low as u32) as u64);
-        }
-        let key = (g as u32, from, atoms.table());
-        let known = self.bases.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).copied();
-        let atom = match known {
-            Some(a) => a,
-            None => {
-                let a = atoms.atom(&self.base_at(p, dialect, x, g, from)?);
-                self.bases.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, a);
-                a
-            }
-        };
+        let at = self.place(p, dialect, x)?;
+        let atom = if at.cuts.is_empty() { self.granule_atom(p, dialect, atoms, at.g)? } else { atoms.atom(&self.base_of(p, dialect, &at)?) };
         // The one encoding of a node path (`located::path`, 0b23621012): no hand split of its bits.
-        Some(rerail_blocks::located::path(i64::from(atom), low as u32) as u64)
-    }
-
-    /// Node `x`'s granule, its base's last node and its low bits (`place`'s). `None` for a node no path reaches.
-    fn placed(&self, p: &super::Projected, dialect: &super::Dialect, x: u32) -> Option<(usize, u32, u64)> {
-        self.place(p, dialect, x).map(|at| (at.g, at.from, at.low))
-    }
-
-    /// Node `x` placed as `encode` places it: its word where its base has an atom, else its base's key and text, for
-    /// a batch of them to be interned at once (`keep_base`). `None` for a node no path reaches.
-    pub fn ahead(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, x: u32) -> Option<Ahead> {
-        let (g, from, low) = self.placed(p, dialect, x)?;
-        let key = (g as u32, from, atoms.table());
-        if let Some(&a) = self.bases.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
-            return Some(Ahead::Word(rerail_blocks::located::path(i64::from(a), low as u32) as u64));
-        }
-        Some(Ahead::Base { key, text: self.base_at(p, dialect, x, g, from)?, low: low as u32 })
-    }
-
-    /// A base's atom, made in a batch (`ahead`), kept as `encode` keeps one.
-    pub fn keep_base(&self, key: BaseKey, atom: u32) {
-        self.bases.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, atom);
+        Some(rerail_blocks::located::path(i64::from(atom), at.low as u32) as u64)
     }
 
     /// Node `x`'s path as its parts (`encode`'s, its base's text not yet an atom): the base's text, and the stop bit
     /// and steps. What names the node whatever the run's atoms, as a guest's key is hashed from (decision 0729 step 5).
     pub fn spelled(&self, p: &super::Projected, dialect: &super::Dialect, x: u32) -> Option<(String, u64)> {
         let at = self.place(p, dialect, x)?;
-        Some((self.base_of(p.f(), dialect, &at)?, at.low))
+        Some((self.base_of(p, dialect, &at)?, at.low))
     }
 
-    /// Node `x` placed: its granule, the chain from the granule's start down to it, the anchors on that chain, and its
-    /// stop bit and steps below the deepest.
+    /// Node `x` placed: its granule, the chain from the granule's start down to it and each one's step, read once, the
+    /// anchors on that chain, and its stop bit and steps below the deepest.
     fn place(&self, p: &super::Projected, dialect: &super::Dialect, x: u32) -> Option<Placed> {
         let (f, table) = (p.f(), p.path_table(dialect)?);
         let g = table.granule_of(x)?;
         let (start, _) = table.start_up(g);
-        // The chain from the granule's start down to x.
         let mut chain = Vec::new();
         let mut c = x;
         while c != start {
@@ -1031,68 +975,25 @@ impl DocPaths {
             c = f.parent(c)?;
         }
         chain.reverse();
-        let (cuts, steps) = match &self.eords {
-            Some(eo) => {
-                // Each chain node's step read once; the anchors by their lengths, the bits below the deepest.
-                // A step's bits are a number (`Len`): no step passes 64 bits where a path fits its word.
-                let lens: Vec<Option<(Len, bool)>> = (0..chain.len()).map(|i| step_at::<Len>(f, dialect, eo, if i == 0 { start } else { chain[i - 1] }, chain[i])).collect();
-                let cuts = cuts_of(&lens);
-                let at = cuts.last().map_or(0, |&i| i + 1);
-                let mut b = Len::default();
-                let mut i = at;
-                while i < chain.len() {
-                    let (step, only) = lens[i]?;
-                    if only {
-                        let mut k = 0;
-                        while i < chain.len() && lens[i].is_some_and(|s| s.1) {
-                            i += 1;
-                            k += 1;
-                        }
-                        b.gamma(k - 1);
-                    } else {
-                        b.put(step.1, step.0);
-                        i += 1;
-                    }
-                }
-                if b.0 > WORD_STEPS {
-                    return None;
-                }
-                let from = cuts.last().map_or(start, |&i| chain[i]);
-                return Some(Placed { g, start, chain, cuts, from, low: 1u64 << b.0 | b.1 });
-            }
-            None => {
-                let cuts = chain_cuts(f, dialect, start, &chain);
-                let at = cuts.last().map_or(0, |&i| i + 1);
-                let from = if at == 0 { start } else { chain[at - 1] };
-                (cuts, self.down(f, dialect, from, &chain[at..])?)
-            }
-        };
-        let from = cuts.last().map_or(start, |&i| chain[i]);
-        debug_assert!(steps.len() <= WORD_STEPS, "anchors keep a path's steps in its word");
-        let low = steps.0.iter().fold(1u64, |a, &b| a << 1 | u64::from(b));
-        Some(Placed { g, start, chain, cuts, from, low })
-    }
-
-    /// Node `x`'s base text, its granule `g` and its base's last node `from` (`placed`'s): the granule's where `from`
-    /// is its start (no anchor above `x`), else spelled from its chain (`place`, `base_of`).
-    fn base_at(&self, p: &super::Projected, dialect: &super::Dialect, x: u32, g: usize, from: u32) -> Option<String> {
-        if p.path_table(dialect)?.start_up(g).0 == from {
-            return Some(self.base_text(g));
-        }
-        let at = self.place(p, dialect, x)?;
-        debug_assert_eq!((at.g, at.from), (g, from));
-        self.base_of(p.f(), dialect, &at)
+        let eo = self.eords(p, dialect);
+        // A step's bits as a number (`Len`): no step passes 64 bits where a path fits its word.
+        let steps: Vec<Option<(Len, bool)>> = (0..chain.len()).map(|i| step_at::<Len>(f, dialect, eo, if i == 0 { start } else { chain[i - 1] }, chain[i])).collect();
+        let cuts = cuts_of(&steps);
+        let own = run_bits::<Len>(&steps[cuts.last().map_or(0, |&i| i + 1)..])?;
+        debug_assert!(own.0 <= WORD_STEPS, "anchors keep a path's steps in its word");
+        (own.0 <= WORD_STEPS).then(|| Placed { g, start, chain, steps, cuts, low: 1u64 << own.0 | own.1 })
     }
 
     /// A placed node's base text: the granule's, then each anchor's steps from the one above it.
-    fn base_of(&self, f: FactsIn<'_>, dialect: &super::Dialect, at: &Placed) -> Option<String> {
-        let mut base = self.base_text(at.g);
-        let (mut from, mut lo) = (at.start, 0);
+    fn base_of(&self, p: &super::Projected, dialect: &super::Dialect, at: &Placed) -> Option<String> {
+        let mut base = self.base_text(Self::keys(p, dialect)?, at.g);
+        let mut lo = 0;
         for &i in &at.cuts {
-            let steps = self.down(f, dialect, from, &at.chain[lo..=i])?;
+            let steps = run_bits::<Bits>(&at.steps[lo..=i])?;
             base = format!("{base}\t@{}.{}", steps.hex(), steps.len());
-            (from, lo) = (at.chain[i], i + 1);
+            lo = i + 1;
         }
+        debug_assert!(at.cuts.is_empty() || at.start != at.chain[at.cuts[0]], "an anchor below its granule's start");
         Some(base)
     }
 
@@ -1117,7 +1018,7 @@ impl DocPaths {
         if path != self.path {
             return None;
         }
-        let g = *self.by_key().get(key)? as usize;
+        let g = *self.by_key(Self::keys(p, dialect)?).get(key)? as usize;
         let (mut x, _) = table.start_up(g);
         let n = (u32::BITS - 1).checked_sub(low.leading_zeros())?;
         let mut own = Bits::default();
@@ -1134,7 +1035,7 @@ impl DocPaths {
     /// is kind-grouped. `#k` is the 0-based ordinal among siblings spelled the same, written only where there are
     /// several. A name holding `. / # :` or a space is backquoted. `None` where `x` has no path (`encode`'s).
     pub fn spell(&self, p: &super::Projected, dialect: &super::Dialect, x: u32) -> Option<String> {
-        let (f, table) = (p.f(), p.path_table(dialect)?);
+        let (f, table, keys) = (p.f(), p.path_table(dialect)?, Self::keys(p, dialect)?);
         let tables = dialect.path_tables();
         let quote = |s: &str| if s.is_empty() || s.contains(['.', '/', '#', ':', ' ', '`']) { format!("`{}`", s.replace('`', "``")) } else { s.to_owned() };
         let g = table.granule_of(x)?;
@@ -1142,13 +1043,13 @@ impl DocPaths {
         let mut units = Vec::new();
         let mut at = g;
         while let (_, Some(up)) = table.start_up(at) {
-            let (key, parent) = (&self.keys[at], &self.keys[up]);
+            let (key, parent) = (&keys[at], &keys[up]);
             let own = key.strip_prefix(parent.as_str())?.strip_prefix('/')?;
             let (base, ord) = own.rsplit_once('#')?;
             let (kind, name) = base.split_once(':')?;
             let kind = dialect.names.iter().copied().find(|k| *k == kind).unwrap_or("");
             let mut unit = if name.is_empty() { quote(rerail_lang::code_rule_dsl::path_tables::kind_label(tables, kind)) } else { quote(name) };
-            if self.by_key().contains_key(&format!("{parent}/{base}#1")) {
+            if self.by_key(keys).contains_key(&format!("{parent}/{base}#1")) {
                 unit = format!("{unit}#{ord}");
             }
             units.push(unit);
@@ -1198,20 +1099,19 @@ impl DocPaths {
         }
         Some(out)
     }
-
 }
 
-/// `DocPaths::down`'s bits from a base to a node, carried a step at a time (`chain_cuts`): the bits of the steps
-/// closed (their length and, while they fit 64, their value), and the run of only children open (written as its
-/// length less one, in gamma, when it closes). `None` where `down` makes none.
+/// The bits from a base down a chain to a node, carried a step at a time (`cuts_of`): the bits of the steps closed
+/// (their length and, while they fit 64, their value), and the run of only children open (written as its length less
+/// one, in gamma, when it closes). `None` where a step is no path step.
 #[derive(Clone, Copy)]
 struct Down(Option<(u32, u64, u32)>);
 
 impl Down {
     /// At the base: no bits.
     const START: Down = Down(Some((0, 0, 0)));
-    /// The bits `down` makes after this, one step further, by the step there (`step_to`'s: its length and bits, and
-    /// whether it is its parent's only child; `None`, no path step).
+    /// The bits after this, one step further, by the step there (`step_at`'s: its length and bits, and whether it is
+    /// its parent's only child; `None`, no path step).
     fn then(self, step: Option<(Len, bool)>) -> Down {
         match step {
             Some((_, true)) => self.step(true, None),

@@ -33,7 +33,7 @@ pub(crate) const BLOCKS: usize = 52;
 pub(crate) const CODES_AT: usize = 56;
 pub(crate) const PLACES_HELD: usize = 60;
 pub(crate) const LINE_GROUPS_AT: usize = 64;
-/// SPIKE (E steps from the tape): where the E list lies in the home, past its presence and index; 0 for none.
+/// Where its E list lies in its home, past its presence and index (`e_list`, AD-024); 0 for none.
 pub const E_AT: usize = 68;
 /// The view's format number.
 pub const FORMAT: u32 = rerail_reads::view::F17_FORMAT;
@@ -388,11 +388,11 @@ struct Head17 {
     at: [usize; 9],
     presence: usize,
     aux: usize,
-    /// SPIKE: its E list's start (`E_AT`), 0 for none.
+    /// Its E list's start (`E_AT`), 0 for none.
     e: usize,
 }
 
-/// SPIKE: where a format 17 home's presence and index end: its E list's start (`E_AT`), else its end.
+/// Where a format 17 home's presence and index end: its E list's start (`E_AT`), else its end.
 pub fn home_end(buf: &[u8]) -> usize {
     let e = if buf.len() >= HEAD && buf.starts_with(MAGIC17) { u32_at(buf, E_AT) as usize } else { 0 };
     if e != 0 && e <= buf.len() { e } else { buf.len() }
@@ -450,7 +450,7 @@ impl Head17 {
             }
         }
         let e_at = u32_at(bytes, E_AT) as usize;
-        if e_at != 0 && (e_at % 8 != 0 || e_at + 16 > bytes.len()) {
+        if e_at != 0 && (!e_at.is_multiple_of(8) || e_at + 16 > bytes.len()) {
             return Err(bad());
         }
         let (presence, aux) = presence::find(&bytes[..home_end(bytes)], end, blocks)?;
@@ -709,9 +709,9 @@ impl Tape for F17<'_> {
 }
 
 
-/// SPIKE (E steps from the tape, decision 0722 §2's form E): what a language's node path tables say of each slot, by
-/// its parent's kind code and the child's field: 0 the parent's table lacks the field, 1 listed, 2 listed and
-/// kind-grouped; a kind with no table has no row. Made by the engine from its path tables (`set_e_planner`).
+/// What a language's node path tables (decision 0722) say of each slot, by its parent's kind code and the child's
+/// field: 0 the parent's table lacks the field, 1 listed, 2 listed and kind-grouped; a kind with no table has no row.
+/// Made by the engine from its path tables (`set_e_planner`), read by the writer's E list (`e_list`, AD-024).
 pub struct EPlan {
     pub fields: usize,
     /// Each kind code's row in `slots`, `u32::MAX` for a kind with no table.
@@ -720,7 +720,7 @@ pub struct EPlan {
 }
 
 impl EPlan {
-    fn slot(&self, kind: u16, field: u16) -> Option<u8> {
+    pub fn slot(&self, kind: u16, field: u16) -> Option<u8> {
         let row = *self.rows.get(usize::from(kind))?;
         (row != u32::MAX).then(|| self.slots.get(row as usize * self.fields + usize::from(field)).copied().unwrap_or(0))
     }
@@ -728,24 +728,19 @@ impl EPlan {
 
 static E_PLANNER: std::sync::OnceLock<fn(u8) -> Option<EPlan>> = std::sync::OnceLock::new();
 
-/// SPIKE: the engine's maker of a language's `EPlan`, by tape tag (`boot`).
+/// The engine's maker of a language's `EPlan`, by tape tag (`boot`): a tape of a language without one holds no E
+/// list, and its node paths make the list themselves (`paths::EOrds::of`).
 pub fn set_e_planner(f: fn(u8) -> Option<EPlan>) {
     let _ = E_PLANNER.set(f);
 }
 
-/// SPIKE: language `tag`'s plan, made once (a fixed table of its grammar, as `f16::lang`'s).
+/// Language `tag`'s plan, made once: a fixed table of its grammar, as `f16::lang`'s.
 fn e_plan(tag: u8) -> Option<&'static EPlan> {
     static PLANS: [std::sync::OnceLock<Option<EPlan>>; 256] = [const { std::sync::OnceLock::new() }; 256];
     PLANS[usize::from(tag)].get_or_init(|| E_PLANNER.get().and_then(|f| f(tag))).as_ref()
 }
 
-/// SPIKE: whether format 17's writer lays the E list (`RERAIL_E_TAPE=1`).
-pub fn e_tape() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RERAIL_E_TAPE").is_ok_and(|v| v == "1"))
-}
-
-/// SPIKE: list `k` (0 the ordinals, 1 the escaped parents) of the E list at `e`: node `i`'s value, if it has one.
+/// List `k` (0 the ordinals, 1 the escaped parents) of the E list at `e`: node `i`'s value, if it has one.
 #[inline(always)]
 fn e_find(b: &[u8], e: usize, k: usize, i: u32) -> Option<u32> {
     let (starts, entries) = (u32_at(b, e + 8 * k) as usize, u32_at(b, e + 8 * k + 4) as usize);
@@ -758,17 +753,20 @@ fn e_find(b: &[u8], e: usize, k: usize, i: u32) -> Option<u32> {
     (lo < u32_at(b, starts + 4 * blk + 4) as usize && u32_at(b, entries + 8 * lo) == i).then(|| u32_at(b, entries + 8 * lo + 4))
 }
 
-/// SPIKE: the E list of the format 17 home `home` (its tape, presence and index, as written), laid at `at` (a
-/// multiple of 8 past its end): its two lists' (starts, entries), then each list's starts a block of `SIDE_BLOCK`
-/// nodes and its entries, as the side lists are laid. One pass over its parents: each path child's E ordinal (among
-/// its slot's children of its kind where the slot is kind-grouped, else among its slot's), listed where its step
-/// codes one and it is not its held place; each listed parent with a path child in a field its table lacks.
+/// The E list (AD-024) of the format 17 home `home` (its tape, presence and index, as written), laid at `at` (a
+/// multiple of 8 past its end), or `None` for a language without an `EPlan`: its two lists' (starts, entries), then
+/// each list's starts a block of `SIDE_BLOCK` nodes and its entries, as the side lists are laid. One pass over its
+/// parents: each path child's E ordinal (decision 0722 §2: among its slot's children of its kind where the slot is
+/// kind-grouped, else among its slot's), listed where its step codes one and it is not its held place; each listed
+/// parent with a path child in a field its table lacks. A node path's step is then a few reads (`paths::step_at`):
+/// no sibling is counted, and nothing of a node is kept.
 pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, String> {
     let Some(plan) = e_plan(home[head::LANGUAGE]) else { return Ok(None) };
     let t = read_in_place(home, lang)?;
     let (n, table, named) = (t.len(), t.table(), lang.named_codes());
     let is_named = |c: u32| named.get(c as usize / 64).is_some_and(|w| w >> (c % 64) & 1 != 0);
-    let (mut differ, mut escaped): (Vec<(u32, u32)>, Vec<(u32, u32)>) = (Vec::new(), Vec::new());
+    let mut differ: Vec<(u32, u32)> = Vec::new();
+    let mut escaped: Vec<(u32, u32)> = Vec::new();
     let mut in_field: Vec<(u16, u32)> = Vec::new();
     let mut in_kind: Vec<((u16, u16), u32)> = Vec::new();
     let mut kids: Vec<(u32, u32, u16, bool)> = Vec::new();
@@ -817,6 +815,8 @@ pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, St
             }
         }
     }
+    // By node: a parent's entries are its children's, so a later child's come before an earlier child's children's.
+    differ.sort_unstable();
     let blocks = n.div_ceil(SIDE_BLOCK as usize);
     let mut out = vec![0u8; 16];
     for (k, list) in [&differ, &escaped].into_iter().enumerate() {

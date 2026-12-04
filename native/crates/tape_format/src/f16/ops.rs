@@ -1232,8 +1232,8 @@ impl Writer {
             out[at..at + bytes.len()].copy_from_slice(&bytes);
             home = at + bytes.len();
         }
-        // SPIKE (E steps from the tape): the E list after them, its start in the header (`g17::e_list`).
-        if super::g17::e_tape() {
+        // The E list after them (AD-024), its start in the header (`g17::e_list`): node paths' steps read from it.
+        {
             let tag = self.state.tag as u8;
             if let Some(lang) = super::lang(tag) {
                 let at = home.next_multiple_of(8);

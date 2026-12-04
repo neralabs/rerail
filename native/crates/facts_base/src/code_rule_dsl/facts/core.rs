@@ -1052,12 +1052,12 @@ impl<'a> FactsIn<'a> {
         let index = self.index();
         on_tape!(self, |t| index.place(t, id))
     }
-    /// SPIKE (E steps from the tape): `Tape::held_e`.
+    /// `Tape::held_e` (AD-024).
     #[inline]
     pub fn held_e(&self, id: u32) -> Option<Option<u32>> {
         on_tape!(self, |t| t.held_e(id as usize))
     }
-    /// SPIKE: `Tape::held_e_escaped`.
+    /// `Tape::held_e_escaped` (AD-024).
     #[inline]
     pub fn held_e_escaped(&self, id: u32) -> Option<bool> {
         on_tape!(self, |t| t.held_e_escaped(id as usize))

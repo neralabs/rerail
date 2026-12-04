@@ -81,7 +81,7 @@ fn install_with(ids: Option<BuildIds>) {
 /// input's (`input_columns`) and cannot name the syntax table that registers the families.
 fn register_family_columns() {
     facts::core::FAMILY_COLUMNS.register("rerail-facts (the syntax table's families)", facts::vtab::syntax::family_columns);
-    // SPIKE (E steps from the tape): format 17's writer lays each tape's E list from its language's path tables.
+    // Format 17's writer lays each tape's E list from its language's node path tables (AD-024).
     rerail_tape_format::f16::g17::set_e_planner(facts::vtab::syntax::paths::e_plan);
 }
 

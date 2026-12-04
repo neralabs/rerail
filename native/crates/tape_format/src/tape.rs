@@ -529,13 +529,13 @@ pub trait Tape {
     fn held_place(&self, _i: usize) -> Option<u32> {
         None
     }
-    /// SPIKE (E steps from the tape): `None` where the tape holds no E list; else node `i`'s E ordinal where it is not
-    /// its place (`Some(Some)`), `Some(None)` where it is (`g17::e_list`).
+    /// `None` where the tape holds no E list (AD-024); else node `i`'s E ordinal where it is not its place and its
+    /// step codes one (`Some(Some)`), `Some(None)` otherwise (`g17::e_list`).
     #[inline(always)]
     fn held_e(&self, _i: usize) -> Option<Option<u32>> {
         None
     }
-    /// SPIKE: whether parent `i` has a path child in a field its table lacks, where the tape holds the E list.
+    /// Whether parent `i` has a path child in a field its table lacks, where the tape holds the E list (AD-024).
     #[inline(always)]
     fn held_e_escaped(&self, _i: usize) -> Option<bool> {
         None

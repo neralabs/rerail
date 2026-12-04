@@ -170,6 +170,51 @@ fn a_node_path_decodes_to_its_node_in_every_language() {
     }
 }
 
+/// Each step read from the tape (AD-024: format 17's E list, its held places, a node and its next sibling) is the
+/// step counted among its parent's children (`Steps::of`, what a path is decoded by), in each language, and so is
+/// each step read from the list made in the facts (`EOrds::of`, for a tape without one). A Python tape holds its
+/// writer's list. Of a 70,000-element list too: no step counts its siblings.
+#[test]
+fn each_step_from_the_tapes_list_is_the_step_counted_among_its_siblings() {
+    let long = format!("y = [{}]\n", (0..70_000).map(|i| i.to_string()).collect::<Vec<_>>().join(", "));
+    let cases: &[(&str, &str, &str)] = &[
+        ("python", "pkg/a.py", "import os\nclass C:\n    x = 1\n    y: int = 2\n    def m(self, a, b=2, *c, d, **e):\n        if a:\n            return b\n        elif b:\n            pass\n        else:\n            raise E()\n        # note\n        for i in a:\n            x = 1\n            y = 2\n        @dec\n        def g(): pass\n        class D: pass\n        return [i for i in a if i if not i]\n"),
+        ("python", "pkg/long.py", &long),
+        ("typescript", "src/a.ts", "export function A(x: number): string { if (x) { return `${x}`; } return ''; }\nexport class Z { f() { return 1; } g() {} }\n"),
+        ("rust", "src/a.rs", "impl S { fn a(&self) -> u32 { match self.x { 1 => 2, _ => 3 } } }\nmod m { pub fn g() -> u32 { 1 } }\n"),
+        ("php", "a.php", "<?php\nfunction f($a) { if ($a) { return 1; } else { return 2; } }\nclass K { public function m() { echo 'x'; } }\n"),
+        ("c", "a.c", "int f(int a) { if (a) { return 1; } return 0; }\nstruct S { int x; };\n"),
+        ("go", "a.go", "package main\nfunc f(a int) int { if a > 0 { return 1 }; return 0 }\n"),
+        ("java", "A.java", "class A { int f(int a) { if (a > 0) { return 1; } return 0; } }\n"),
+        ("sql", "a.sql", "SELECT a, b FROM t WHERE a = 1;\nCREATE TABLE u (x INT);\n"),
+        ("json", "a.json", "{\"a\": [1, 2, {\"b\": null}], \"c\": \"d\"}\n"),
+    ];
+    for &(label, path, source) in cases {
+        let facts = facts(label, path, source);
+        let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+        let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
+        let tape = DocPaths::new(&p, &dialect, path).expect("ids by definition");
+        let made = DocPaths::new(&p, &dialect, path).unwrap().with_made_eords(&p, &dialect);
+        if label == "python" {
+            assert!(tape.eords(&p, &dialect).is_tape(), "{label} {path}: the tape holds its writer's E list");
+        }
+        for (how, paths) in [("tape", &tape), ("made", &made)] {
+            let (bad, n) = super::steps_unlike_counted(&p, &dialect, paths.eords(&p, &dialect));
+            assert!(n > 5, "{label} {path}: {n} steps");
+            let f = p.f();
+            let plan = super::e_plan(core::facts_tag(&facts)).unwrap();
+            let lang = rerail_tape_format::f16::lang(core::facts_tag(&facts)).unwrap();
+            let named = |c: u32| lang.named_codes().get(c as usize / 64).is_some_and(|w| w >> (c % 64) & 1 != 0);
+            let shown: Vec<String> = bad.iter().take(8).map(|&x| {
+                let q = f.parent(x).unwrap();
+                let pe = lang.table().entry(f.tape_code(q));
+                format!("{x} {} in {} field {} place {} tape {:?} made {:?}; plan slot {:?} (parent tape kind {} dialect code {}), named {}", dialect.name(f, x), dialect.name(f, q), f.field(x), f.place(x), tape.eords(&p, &dialect).ordinal_of(f, x), made.eords(&p, &dialect).ordinal_of(f, x), plan.slot(pe.kind, f.field(x)), pe.kind, dialect.path_parent(f, q).is_some(), named(f.tape_code(x)))
+            }).collect();
+            assert!(bad.is_empty(), "{label} {path} ({how}): {} of {n} steps not the counted one:\n{}", bad.len(), shown.join("\n"));
+        }
+    }
+}
+
 /// A path's anchors are of its own chain (decision 0722 §5, amended): a path in a deep granule is made from its own
 /// chain alone, and a shallow node beside the deep ones keeps the granule's start as its base, whatever anchors
 /// the deep nodes below their common ancestors need. The granule's walk placed anchors from every node of it, so an
@@ -236,13 +281,11 @@ fn a_small_files_paths_need_no_anchor() {
     if anchored > 0 {
         let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
         let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
-        let paths = DocPaths::new(&p, &dialect, "a.py").unwrap();
         let f = p.f();
         let mut lines = Vec::new();
         for (&x, &w) in &words {
             if let Some(q) = f.parent(x) {
-                let bits = paths.down(f, &dialect, q, &[x]).map(|b| b.len());
-                lines.push(format!("{} > {}: step {bits:?}, base {:?}", dialect.name(f, q), dialect.name(f, x), atoms.text((w >> 32) as u32)));
+                lines.push(format!("{} > {}: low bits {:x}, base {:?}", dialect.name(f, q), dialect.name(f, x), w as u32, atoms.text((w >> 32) as u32)));
             }
         }
         lines.sort();
@@ -333,8 +376,9 @@ fn measure_e_steps() {
         // "Its slot holds more than one child" read from the node alone (its ordinal in its field is over 0, or its next
         // path sibling is in its field): wrong against the count of the slot's children.
         held_wrong: u64,
-        // SPIKE: E read from the document's `EOrds`: its words against E's as built, its time, the pass that makes
-        // the ordinals (the writer's work), and their entries.
+        // The files whose tapes hold the writer's E list; E from a list made here (no tape's): its words against the
+        // tape's, its time, the pass that makes the list (the writer's work), and the list's entries.
+        tape_lists: u64,
         ns_tape: u128,
         ns_eords: u128,
         word_differs: u64,
@@ -359,7 +403,7 @@ fn measure_e_steps() {
         let f = p.f();
         let table = p.path_table(&dialect).unwrap();
         // The path nodes: the root's, and nodes on path children all the way to a granule's start.
-        let nodes: Vec<u32> = (0..f.len() as u32).filter(|&x| table.granule_of(x).is_some() && paths.down(f, &dialect, table.start_up(table.granule_of(x).unwrap()).0, &[]).is_some() && {
+        let nodes: Vec<u32> = (0..f.len() as u32).filter(|&x| table.granule_of(x).is_some() && {
             let st = table.start_up(table.granule_of(x).unwrap()).0;
             let mut c = x;
             let mut ok = true;
@@ -369,7 +413,8 @@ fn measure_e_steps() {
             }
             ok
         }).collect();
-        // E as built.
+        // E from the tape's list.
+        t.tape_lists += u64::from(paths.eords(&p, &dialect).is_tape());
         let start = Instant::now();
         let mut sink = 0u64;
         for &x in &nodes {
@@ -377,11 +422,11 @@ fn measure_e_steps() {
         }
         let ns_e = start.elapsed().as_nanos();
         t.ns_e += ns_e;
-        // SPIKE: the same nodes, their steps read from the ordinals.
+        // The same nodes, their steps read from a list made here.
         let start = Instant::now();
-        let fast = DocPaths::new(&p, &dialect, &rel).unwrap().with_eords(&p, &dialect, true);
+        let fast = DocPaths::new(&p, &dialect, &rel).unwrap().with_made_eords(&p, &dialect);
         t.ns_eords += start.elapsed().as_nanos();
-        let (entries, esc) = fast.eords.as_ref().unwrap().sizes();
+        let (entries, esc) = fast.eords(&p, &dialect).sizes();
         t.entries += entries as u64;
         t.escaped_parents += esc as u64;
         let start = Instant::now();
@@ -485,9 +530,9 @@ fn measure_e_steps() {
     let per = |ns: u128, n: u64| ns as f64 / n.max(1) as f64;
     eprintln!("files {}  path nodes {}  steps {}", t.files, t.nodes, t.steps);
     eprintln!("doc setup    {:>8.1} ms total, {:>8.1} us a file", t.ns_doc as f64 / 1e6, per(t.ns_doc, t.files as u64) / 1e3);
-    eprintln!("E encode     {:>8.1} ms total, {:>8.1} ns a node", t.ns_e as f64 / 1e6, per(t.ns_e, t.nodes));
-    eprintln!("E from EOrds {:>8.1} ms total, {:>8.1} ns a node  (words differing: {})", t.ns_tape as f64 / 1e6, per(t.ns_tape, t.nodes), t.word_differs);
-    eprintln!("EOrds made   {:>8.1} ms total, {:>8.1} ns a node of the files'; entries {} ({:.2}% of path nodes), escaped parents {}", t.ns_eords as f64 / 1e6, per(t.ns_eords, t.nodes), t.entries, 100.0 * t.entries as f64 / t.nodes.max(1) as f64, t.escaped_parents);
+    eprintln!("E encode     {:>8.1} ms total, {:>8.1} ns a node  (files whose tape holds the list: {})", t.ns_e as f64 / 1e6, per(t.ns_e, t.nodes), t.tape_lists);
+    eprintln!("E (list made) {:>8.1} ms total, {:>8.1} ns a node  (words differing: {})", t.ns_tape as f64 / 1e6, per(t.ns_tape, t.nodes), t.word_differs);
+    eprintln!("list made    {:>8.1} ms total, {:>8.1} ns a node of the files'; entries {} ({:.2}% of path nodes), escaped parents {}", t.ns_eords as f64 / 1e6, per(t.ns_eords, t.nodes), t.entries, 100.0 * t.entries as f64 / t.nodes.max(1) as f64, t.escaped_parents);
     eprintln!("A reads      {:>8.1} ms total, {:>8.1} ns a node", t.ns_a as f64 / 1e6, per(t.ns_a, t.nodes));
     eprintln!("a read alone: place {:.1} ns, field {:.1} ns, parent {:.1} ns", per(t.ns_place, t.nodes), per(t.ns_field, t.nodes), per(t.ns_parent, t.nodes));
     eprintln!("E siblings read a step (its own step only) {:.1}", t.siblings_e as f64 / t.steps.max(1) as f64);
