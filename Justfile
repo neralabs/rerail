@@ -82,6 +82,10 @@ rerail-steer-strategy *args:
 fuzz-regressions filter="":
     @RERAIL_REGRESSION_FILTER={{ filter }} nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --memory 16 -- cargo test -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::fuzz_regressions::fuzz_regressions_pass --nocapture
 
+# Run adversarial linear-scaling and budget-cancellation parser security tests.
+fuzz-scaling:
+    @nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --memory 16 -- cargo test -p rerail-tests-tape --lib --features test-hooks -- code_rule_dsl::tape::corpus_parity::generated::fuzz_regressions:: --nocapture
+
 # Show continuous parser fuzzing campaign status.
 fuzz-status state="$HOME/.local/state/rerail/parser-fuzzing":
     @scripts/dev/fuzz-parsers --status --out "{{ state }}"
@@ -89,3 +93,11 @@ fuzz-status state="$HOME/.local/state/rerail/parser-fuzzing":
 # List deduplicated parser fuzzing findings and crash/oom/timeout artifacts ready for TDD promotion.
 fuzz-triage state="$HOME/.local/state/rerail/parser-fuzzing" *args="":
     @scripts/dev/fuzz-parsers --triage --out "{{ state }}" {{ args }}
+
+# Report lean-parser fallback rates and coverage velocity across campaign targets.
+fuzz-fallbacks state="$HOME/.local/state/rerail/parser-fuzzing" *args="":
+    @scripts/dev/fuzz-parsers --fallbacks --out "{{ state }}" {{ args }}
+
+# Replay all persisted fuzzing corpora and regressions under ASan + UBSan + overflow checks (pass --dry-run to inspect counts).
+fuzz-asan-replay state="$HOME/.local/state/rerail/parser-fuzzing" *args="":
+    @nice -n 19 PYTHONPATH=scripts/dev python3 -m parser_fuzz.asan_replay --out "{{ state }}" {{ args }}

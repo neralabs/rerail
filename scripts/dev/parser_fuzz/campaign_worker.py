@@ -77,9 +77,50 @@ def run(packet, work):
         "-artifact_prefix=findings/",
         f"-seed={spec['seed']}",
         f"-max_len={spec['max_len']}",
-        "corpus",
-        "seeds",
     ]
+    if (work / "dict.txt").is_file():
+        options.append("-dict=dict.txt")
+    # Periodic corpus distillation (-merge=1) keeps the smallest edge-covering inputs so
+    # INITED startup stays fast over multi-week campaigns.
+    if spec.get("distill") and any((work / "corpus").iterdir()):
+        merged = work / "merged"
+        merged.mkdir(exist_ok=True)
+        merge_opts = [
+            "fuzz-parsers",
+            "-merge=1",
+            f"-timeout={spec.get('input_timeout', INPUT_TIMEOUT_SECONDS)}",
+            f"-rss_limit_mb={spec.get('rss_limit_mb', RSS_LIMIT_MB)}",
+            f"-max_len={spec['max_len']}",
+            str(merged),
+            "corpus",
+            "seeds",
+        ]
+        merge_env = dict(
+            os.environ,
+            RERAIL_FUZZ_DIALECT=spec["target"],
+            RERAIL_FUZZ_FINDINGS=str(work / "findings"),
+            RERAIL_LIBFUZZER_ARGS=json.dumps(merge_opts),
+            RERAIL_FUZZ_TREE_TIER=str(spec["tier"]),
+            RERAIL_TEST_TIMEOUT="0",
+        )
+        res = subprocess.run(
+            ["nice", "-n", "19", str(binary), "--exact", TEST, "--ignored", "--nocapture"],
+            env=merge_env,
+            cwd=work,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if res.returncode == 0 and any(merged.iterdir()):
+            kept = {p.name for p in merged.iterdir() if p.is_file()}
+            for old in list((work / "corpus").iterdir()):
+                if old.is_file() and old.name not in kept:
+                    old.unlink()
+            for new in merged.iterdir():
+                dest = work / "corpus" / new.name
+                if new.is_file() and not dest.exists():
+                    dest.write_bytes(new.read_bytes())
+            emit("distilled", kept=len(kept))
+    options.extend(["corpus", "seeds"])
     env = dict(
         os.environ,
         RERAIL_FUZZ_DIALECT=spec["target"],

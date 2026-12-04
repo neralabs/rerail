@@ -261,3 +261,128 @@ def promote_finding(
         "--exact code_rule_dsl::tape::corpus_parity::generated::fuzz_regressions::fuzz_regressions_pass --nocapture"
     )
     return entry
+
+
+def ddmin_chunks(chunks, oracle):
+    """Delta-debugging (ddmin) over a sequence of chunks while `oracle(b''.join(chunks))` stays True."""
+    current = list(chunks)
+    if len(current) <= 1:
+        return current
+    n = 2
+    while len(current) >= 2:
+        chunk_size = max(1, (len(current) + n - 1) // n)
+        reduced = False
+        # First try keeping only one chunk (fast collapse when failure is localized).
+        for start in range(0, len(current), chunk_size):
+            subset = current[start : start + chunk_size]
+            if len(subset) < len(current) and oracle(b"".join(subset)):
+                current = subset
+                n = 2
+                reduced = True
+                break
+        if reduced:
+            continue
+        # Next try removing each chunk complement.
+        for start in range(0, len(current), chunk_size):
+            complement = current[:start] + current[start + chunk_size :]
+            if complement and oracle(b"".join(complement)):
+                current = complement
+                n = max(n - 1, 2)
+                reduced = True
+                break
+        if not reduced:
+            if n >= len(current):
+                break
+            n = min(len(current), n * 2)
+    return current
+
+
+def minimize_bytes(data: bytes, oracle) -> bytes:
+    """Progressively minimize `data` by lines -> tokens -> single bytes while `oracle` holds."""
+    if not data or not oracle(data):
+        return data
+    # Pass 1: lines
+    lines = data.splitlines(keepends=True)
+    if len(lines) > 1:
+        data = b"".join(ddmin_chunks(lines, oracle))
+    # Pass 2: whitespace/punctuation-delimited tokens
+    tokens = re.findall(rb"\s+|[A-Za-z0-9_]+|.", data, flags=re.DOTALL)
+    if len(tokens) > 1:
+        data = b"".join(ddmin_chunks(tokens, oracle))
+    # Pass 3: individual bytes (for short-enough inputs)
+    if 1 < len(data) <= 512:
+        data = b"".join(ddmin_chunks([bytes([b]) for b in data], oracle))
+    return data
+
+
+def fallback_report(out, *, dialects=None, as_json=False):
+    """Report lean-parser fallback rate and coverage velocity across targets in campaign.sqlite3."""
+    out = Path(out)
+    db_path = out / DB
+    if not db_path.is_file():
+        raise ValueError(f"No saved campaign database in {out}")
+    selected = set(dialects) if dialects else None
+    per_target = {}
+    with contextlib.closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute(
+            "SELECT target, state, stats FROM attempts WHERE state='done' ORDER BY id"
+        ).fetchall()
+    for target, _, raw_stats in rows:
+        if selected and target not in selected:
+            continue
+        if target.startswith(("tree-", "reader-", "literal-", "fragment-")) or target == "tape":
+            continue
+        stats = json.loads(raw_stats or "{}")
+        texts = stats.get("texts_checked", 0)
+        fallbacks = stats.get("tree_sitter_fallbacks", 0)
+        edges = stats.get("edges", 0)
+        item = per_target.setdefault(
+            target,
+            {
+                "target": target,
+                "turns": 0,
+                "texts_checked": 0,
+                "tree_sitter_fallbacks": 0,
+                "differences": 0,
+                "prev_edges": 0,
+                "edges": 0,
+            },
+        )
+        item["turns"] += 1
+        item["texts_checked"] += texts
+        item["tree_sitter_fallbacks"] += fallbacks
+        item["differences"] += stats.get("differences", 0)
+        item["prev_edges"] = item["edges"]
+        item["edges"] = max(item["edges"], edges)
+
+    report = []
+    for item in per_target.values():
+        texts = item["texts_checked"]
+        rate = (100.0 * item["tree_sitter_fallbacks"] / texts) if texts else 0.0
+        report.append(
+            {
+                "target": item["target"],
+                "turns": item["turns"],
+                "texts_checked": texts,
+                "tree_sitter_fallbacks": item["tree_sitter_fallbacks"],
+                "fallback_rate_pct": round(rate, 2),
+                "edges": item["edges"],
+                "delta_edges_last_turn": max(0, item["edges"] - item["prev_edges"]),
+                "differences": item["differences"],
+            }
+        )
+    report.sort(key=lambda r: (-r["fallback_rate_pct"], -r["differences"], r["target"]))
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return 0
+    if not report:
+        print("No completed file-parser turns recorded yet.")
+        return 0
+    print(f"{'Target':<14} {'Turns':>5} {'Texts':>10} {'Fallbacks':>10} {'Rate':>7} {'Edges':>7} {'dEdge':>6} {'Diffs':>6}")
+    for r in report:
+        print(
+            f"{r['target']:<14} {r['turns']:>5} {r['texts_checked']:>10} "
+            f"{r['tree_sitter_fallbacks']:>10} {r['fallback_rate_pct']:>6.1f}% "
+            f"{r['edges']:>7} {r['delta_edges_last_turn']:>6} {r['differences']:>6}"
+        )
+    return 0

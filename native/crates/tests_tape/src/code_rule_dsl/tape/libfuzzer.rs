@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_char, c_int};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 unsafe extern "C" {
@@ -125,7 +126,11 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
     } else {
         return -1;
     };
+    // Allow control bytes (`\0`, `\x0b`, `\x0c`, `\x1b`, ...) on file targets so lexer sentinel
+    // assumptions and control-char parity bugs are fuzzed; keep printable/whitespace filter for
+    // fragment/literal targets where grammars expect source slices.
     if !binary
+        && !matches!(state.target, Target::File(_))
         && bytes
             .iter()
             .any(|&b| b < 32 && !matches!(b, b'\t' | b'\r' | b'\n'))
@@ -142,17 +147,54 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
         }
         Target::File(grammar) => {
             let dialect = grammar.dialect();
-            if dialect.kinds().grammar().is_some()
-                && tree_parser(dialect)
-                    .is_some_and(|p| p.parse(&grammar, &text.into(), &|| false).is_none())
-            {
-                state.fallbacks += 1;
-            }
             // Replay the same interrupted-write location from the input alone.
             let case = bytes
                 .iter()
                 .fold(0u64, |v, &b| v.wrapping_mul(31).wrapping_add(u64::from(b)));
-            check_case(&grammar, text, case).map(|_| ())
+            // Linear-work oracle: count parser budget checks (each call = 4096 parser ticks).
+            // Trips immediately on quadratic/exponential backtracking long before -timeout=5.
+            let mut work_err = None;
+            if dialect.kinds().grammar().is_some()
+                && let Some(parser) = tree_parser(dialect)
+            {
+                let calls = AtomicU32::new(0);
+                let max_calls = ((bytes.len() / 64).max(16) * 4) as u32;
+                let budget = || calls.fetch_add(1, Ordering::Relaxed) >= max_calls;
+                let parsed = parser.parse(&grammar, &text.into(), &budget);
+                let used = calls.load(Ordering::Relaxed);
+                if used > max_calls {
+                    work_err = Some(format!(
+                        "superlinear work: {} budget calls (~{} ticks) for {} bytes (limit {})",
+                        used,
+                        u64::from(used) * 4096,
+                        bytes.len(),
+                        max_calls
+                    ));
+                } else if parsed.is_none() {
+                    state.fallbacks += 1;
+                }
+                // Exercise early budget cancellation on 1 in 64 inputs to verify clean refusal.
+                if case & 63 == 0 {
+                    let cancel_at = ((case >> 6) as u32 % 4) + 1;
+                    let cancel_calls = AtomicU32::new(0);
+                    let cancel = || cancel_calls.fetch_add(1, Ordering::Relaxed) >= cancel_at;
+                    let _ = parser.parse(&grammar, &text.into(), &cancel);
+                }
+            }
+            if let Some(err) = work_err {
+                Err(err)
+            } else {
+                // For `.rerail`, also exercise the full rule lowering pipeline (NE-3/NE-4 class).
+                if dialect == GrammarDialect::Rr
+                    && let Ok(file) = crate::code_rule_dsl::logic::rr::from_tape::RrFile::read(text)
+                {
+                    let _ = crate::code_rule_dsl::logic::rr::lower::lower_module_in_written(
+                        file.statements(),
+                        &[],
+                    );
+                }
+                check_case(&grammar, text, case).map(|_| ())
+            }
         }
         Target::Tape => tape_model::check(bytes),
         Target::Literal(grammar) => check_literal(grammar, text),

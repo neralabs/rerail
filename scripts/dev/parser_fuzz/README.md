@@ -11,25 +11,44 @@ Every bug discovered by fuzzing becomes a permanent regression testcase AND a mu
    scripts/dev/fuzz-parsers --triage --out "$HOME/.local/state/rerail/parser-fuzzing"
    # or: just fuzz-triage
    ```
-2. **Promote a reproducer** to `native/crates/tests_tape/src/code_rule_dsl/tape/fuzz_regressions.jsonl`:
+2. **Minimize a large reproducer** with delta-debugging (lines -> tokens -> bytes, preserving signature):
+   ```sh
+   scripts/dev/fuzz-parsers --minimize <finding-input> --dialect <lang>
+   ```
+3. **Promote the reproducer** to `native/crates/tests_tape/src/code_rule_dsl/tape/fuzz_regressions.jsonl`:
    ```sh
    scripts/dev/fuzz-parsers --promote <finding-input> --dialect <lang> --id <slug> --issue "<why>"
    ```
-3. **Run the failing test (red)** and **fix the parser (green)**:
+4. **Run the failing test (red)** and **fix the parser (green)**:
    ```sh
    just fuzz-regressions <slug>
+   just fuzz-scaling   # runs regressions + adversarial linear-scaling + budget/control-byte suites
    ```
-4. **Commit and keep fuzzing**:
+5. **Track performance & fallback rates** across the corpus:
+   ```sh
+   just fuzz-fallbacks
+   ```
+6. **Commit and keep fuzzing**:
    - The continuous campaign automatically syncs newly checked-in entries from `fuzz_regressions.jsonl` into each target's `seeds/` directory on the next turn so mutations explore around every fixed bug.
    - Committing moves `git rev-parse HEAD`, which automatically un-holds any targets that were held on the previous revision.
 
-## Hardening & resource bounds
+## Hardening, performance oracles, & nightly sanitizers
 
-- The instrumented fuzz build enables `-C overflow-checks=on` in every instrumented parser, tape, reader, and regex crate so integer underflows/overflows panic immediately as `crash-*` artifacts.
-- libFuzzer runs with `-timeout=5` and `-rss_limit_mb=2048`, catching exponential backtracking hangs (`timeout-*`) and unbounded allocation loops (`oom-*`).
-- The worker streams `crash-*`, `oom-*`, `timeout-*`, and `slow-unit-*` artifacts back into `<out>/<target>/findings/<attempt>/` alongside content-addressed diagnostic pairs (`<sha256>.input`/`.diagnostic`).
-- Each turn deduplicates diagnostic findings by normalized signature (up to 16 distinct signatures per turn) so one recurring bug cannot crowd out other findings.
-- The `literal-regex` target also exercises `rerail_facts_base::code_rule_dsl::text::check_regex_compile`, verifying Thompson NFA compilation stays within its 10 MiB size limit.
+- **Overflow checks (NE-5)**: the instrumented fuzz build enables `-C overflow-checks=on` in every instrumented parser, tape, reader, and regex crate so integer underflows/overflows panic immediately as `crash-*` artifacts.
+- **Time, memory, & linear-work oracles (NE-1..NE-4)**:
+  - libFuzzer runs with `-timeout=5` and `-rss_limit_mb=2048`, streaming `crash-*`, `oom-*`, `timeout-*`, and `slow-unit-*` artifacts back into `<out>/<target>/findings/<attempt>/`.
+  - Every `Target::File` callback enforces a **linear-work oracle** via counting `budget()` ticks (catching `O(n²)` and `O(2^d)` backtracking in milliseconds on small inputs) and randomly exercises early budget cancellation.
+  - File targets allow control bytes (`\0`, `\x0b`, `\x0c`, `\x1b`) to catch lexer sentinel bugs.
+  - The `rr` target also exercises full `.rerail` rule lowering (`RrFile::read` -> `lower_module_in_written`), and `literal-regex` exercises `rerail_facts_base::code_rule_dsl::text::check_regex_compile` (verifying the 10 MiB Thompson NFA limit).
+- **Per-language dictionaries & smart campaign scheduling**:
+  - `dictionaries.py` auto-generates a libFuzzer `-dict=dict.txt` per target from each `*_lean` crate's lexer tables plus shared Unicode/delimiter/backtracking tokens.
+  - After every target finishes its first pass, `campaign.py` weights target visits by recent coverage velocity (`delta_edges`) + staleness fairness, and runs `-merge=1` corpus distillation every 8 turns per target to keep corpus startup fast.
+  - Each turn deduplicates diagnostic findings by normalized signature (up to 16 distinct signatures per turn).
+- **Nightly ASan + UBSan corpus replay**:
+  ```sh
+  just fuzz-asan-replay               # replays all persisted corpora + regressions under ASan + UBSan
+  just fuzz-asan-replay --dry-run     # inspect input counts without building
+  ```
 
 ## Run a continuous campaign
 

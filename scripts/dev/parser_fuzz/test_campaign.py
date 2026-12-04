@@ -153,3 +153,22 @@ class CampaignTest(unittest.TestCase):
             self.assertEqual(added, 1)
             self.assertEqual((base / "seeds" / new_sha).read_bytes(), new_data)
             self.assertIn(new_sha, (base / "seeds.json").read_text())
+
+    def test_choose_target_prioritizes_first_pass_then_coverage_velocity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / campaign.DB
+            cfg = {"targets": ["java", "python", "rust"]}
+            with contextlib.closing(sqlite3.connect(db_path)) as db:
+                db.execute("""CREATE TABLE attempts
+                    (id INTEGER PRIMARY KEY, turn INTEGER, target TEXT, tier INTEGER, state TEXT,
+                     seconds INTEGER DEFAULT 0, stats TEXT DEFAULT '{}', updated INTEGER, revision TEXT, detail TEXT)""")
+                # First pass visits in order.
+                self.assertEqual(campaign.choose_target(db, cfg, set(), 0), "java")
+                with db:
+                    db.execute("INSERT INTO attempts VALUES (1,0,'java',0,'done',60,'{\"edges\":100}',1,'r1',NULL)")
+                    db.execute("INSERT INTO attempts VALUES (2,1,'python',0,'done',60,'{\"edges\":500}',2,'r1',NULL)")
+                    db.execute("INSERT INTO attempts VALUES (3,2,'rust',0,'done',60,'{\"edges\":120}',3,'r1',NULL)")
+                # All visited once: python gained 500 edges vs java 100 / rust 120 -> python wins.
+                self.assertEqual(campaign.choose_target(db, cfg, set(), 3), "python")
+                # Respects held set.
+                self.assertEqual(campaign.choose_target(db, cfg, {"python"}, 3), "rust")

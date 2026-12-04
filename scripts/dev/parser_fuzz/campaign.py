@@ -17,6 +17,7 @@ import time
 import zipfile
 
 from .build import ROOT
+from .dictionaries import build_dictionary
 
 PRIORITY = ["rr", "python", "json", "java", "rust"]
 TREES = PRIORITY + [
@@ -37,6 +38,7 @@ READERS = {"reader-vector": "vector", "reader-metal": "device", "reader-cuda": "
 PREFIX = "RERAIL_FUZZ_EVENT "
 DB = "campaign.sqlite3"
 LIBFUZZER_ARTIFACT = re.compile(r"^(crash|oom|timeout|slow-unit)-([a-f0-9]{40})$")
+MERGE_INTERVAL = 8
 
 
 def checkout_revision():
@@ -294,10 +296,47 @@ def sync_seeds(out, targets, load_seeds):
     return added
 
 
+def choose_target(db, cfg, held, turn):
+    """Pick the next target: first pass in priority order, then coverage-velocity + staleness weighted."""
+    targets = cfg["targets"]
+    eligible = [t for t in targets if t not in held]
+    if not eligible:
+        raise RuntimeError("All campaign targets are held. See --status for the last checkpoint.")
+    # First pass (tier 0): visit every target once in configured order.
+    rows = db.execute(
+        "SELECT target, turn, stats FROM attempts WHERE state IN ('done','failed','deferred') ORDER BY id"
+    ).fetchall()
+    visits = {}
+    for target, row_turn, raw_stats in rows:
+        stats = json.loads(raw_stats or "{}")
+        info = visits.setdefault(target, {"count": 0, "last_turn": -1, "prev_edges": 0, "edges": 0, "diffs": 0})
+        info["count"] += 1
+        info["last_turn"] = row_turn
+        if "edges" in stats:
+            info["prev_edges"] = info["edges"]
+            info["edges"] = max(info["edges"], stats["edges"])
+        info["diffs"] = stats.get("differences", 0)
+    unvisited = [t for t in eligible if t not in visits]
+    if unvisited:
+        return unvisited[0]
+    # After every target has at least one visit, prioritize targets with active edge velocity
+    # while guaranteeing fairness via staleness (turns since last visit).
+    def score(target):
+        info = visits[target]
+        staleness = max(1, turn - info["last_turn"])
+        delta_edges = max(0, info["edges"] - info["prev_edges"])
+        # High velocity or active findings boost priority; staleness ensures nothing starves.
+        return (delta_edges * 2.0) + (staleness * 10.0) + (25.0 if info["diffs"] > 0 else 0.0) - (info["count"] * 3.0)
+
+    return max(eligible, key=lambda t: (score(t), -targets.index(t)))
+
+
 def make_packet(tmp, out, spec):
     path = tmp / "turn.zip"
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         z.writestr("turn.json", json.dumps(spec))
+        if dict_text := build_dictionary(spec["target"]):
+            z.writestr("dict.txt", dict_text)
         for directory in ("corpus", "seeds"):
             for p in (out / spec["target"] / directory).iterdir():
                 if p.is_file() and not p.name.startswith("."):
@@ -563,11 +602,7 @@ def run(args, load_seeds):
                     "SELECT DISTINCT target FROM attempts WHERE state='failed' AND revision=?", (revision,)
                 )
             }
-            if len(held) == len(cfg["targets"]):
-                raise RuntimeError("All campaign targets are held. See --status for the last checkpoint.")
-            while cfg["targets"][turn % len(cfg["targets"])] in held:
-                turn += 1
-            target = cfg["targets"][turn % len(cfg["targets"])]
+            target = choose_target(db, cfg, held, turn)
             sync_seeds(out, [target], load_seeds)
             tier = db.execute(
                 "SELECT COUNT(*) FROM attempts WHERE target=? AND state='done'", (target,)
@@ -592,6 +627,7 @@ def run(args, load_seeds):
                 literals=any(t.startswith("literal-") for t in cfg["targets"]),
                 seconds=max(1, cfg["seconds"] - used),
                 tier=min(tier, 12),
+                distill=tier > 0 and tier % MERGE_INTERVAL == 0,
             )
             print(
                 f"Turn {turn}, attempt {attempt}, {target}, {spec['seconds']} s, tier {spec['tier']}",

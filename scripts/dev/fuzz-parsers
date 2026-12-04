@@ -13,6 +13,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from parser_fuzz.build import ROOT, TEST, build
+from parser_fuzz.dictionaries import build_dictionary
 from parser_fuzz import tape_seeds
 
 CATALOG = Path(__file__).resolve().parent / "parser_fuzz/seeds.jsonl"
@@ -136,11 +137,14 @@ def main():
     mode.add_argument("--status", action="store_true", help="show the saved campaign progress")
     mode.add_argument("--pause", action="store_true", help="stop the campaign after its next checkpoint")
     mode.add_argument("--triage", action="store_true", help="list deduplicated findings and crash/oom/timeout artifacts")
+    mode.add_argument("--fallbacks", action="store_true", help="report lean-parser fallback rates and coverage velocity")
+    mode.add_argument("--minimize", type=Path, help="delta-debug minimize a reproducer input file for one --dialect")
     mode.add_argument("--promote", type=Path, help="promote a reproducer input file into fuzz_regressions.jsonl")
     parser.add_argument("--id", dest="regression_id", help="regression id for --promote")
     parser.add_argument("--issue", help="short description of the bug for --promote")
-    parser.add_argument("--json", action="store_true", help="emit JSON output for --triage")
+    parser.add_argument("--json", action="store_true", help="emit JSON output for --triage / --fallbacks")
     parser.add_argument("--all", action="store_true", help="include findings already covered by fuzz_regressions.jsonl in --triage")
+    parser.add_argument("--output-file", type=Path, help="optional output path for --minimize")
     parser.add_argument("--turn-seconds", type=int, help="fuzzing time per target visit (default 600)")
     parser.add_argument("--turns", type=int, help="return after this many target visits")
     parser.add_argument("--import-corpus", type=Path, action="append", help="import a previous campaign's target corpora")
@@ -161,8 +165,66 @@ def main():
             issue=args.issue,
         )
         return 0
+    if args.minimize:
+        import tempfile
+        from parser_fuzz import triage
+        if not args.dialect or len(args.dialect) != 1:
+            parser.error("--minimize requires exactly one --dialect")
+        dialect = args.dialect[0]
+        src_path = args.minimize.resolve()
+        if not src_path.is_file():
+            parser.error(f"input file not found: {src_path}")
+        original = src_path.read_bytes()
+        exe, _ = build(literals=dialect.startswith("literal-"))
+        with tempfile.TemporaryDirectory(prefix="rerail-minimize-") as tmp:
+            tmp_dir = Path(tmp)
+            def probe(candidate: bytes):
+                cand = tmp_dir / "cand.input"
+                cand.write_bytes(candidate)
+                dest = tmp_dir / "out"
+                if dest.exists():
+                    for p in dest.iterdir():
+                        p.unlink()
+                else:
+                    dest.mkdir()
+                env = dict(
+                    os.environ,
+                    RERAIL_FUZZ_DIALECT=dialect,
+                    RERAIL_FUZZ_FINDINGS=str(dest),
+                    RERAIL_LIBFUZZER_ARGS=json.dumps(
+                        ["fuzz-parsers", f"-timeout={INPUT_TIMEOUT_SECONDS}", f"-rss_limit_mb={RSS_LIMIT_MB}", str(cand)]
+                    ),
+                )
+                res = subprocess.run(
+                    ["nice", "-n", "19", str(exe), "--exact", TEST, "--ignored", "--nocapture"],
+                    env=env,
+                    cwd=tmp_dir,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if res.returncode != 0:
+                    return ("exit", str(res.returncode))
+                diags = list(dest.glob("*.diagnostic"))
+                if diags:
+                    return triage.classify_and_signature(diags[0].read_text(encoding="utf-8", errors="replace"))
+                return None
+
+            baseline = probe(original)
+            if baseline is None:
+                print("Input does not currently reproduce a failure.", file=sys.stderr)
+                return 1
+            minimized = triage.minimize_bytes(original, lambda data: probe(data) == baseline)
+        dest_file = args.output_file or src_path.with_suffix(".min" + src_path.suffix)
+        dest_file.write_bytes(minimized)
+        print(f"Minimized {len(original)}B -> {len(minimized)}B ({baseline[0]}: {baseline[1]}) -> {dest_file}")
+        return 0
     if not args.out:
         parser.error("--out is required")
+    if args.fallbacks:
+        from parser_fuzz import triage
+        if not args.out.is_dir():
+            parser.error("campaign output directory does not exist")
+        return triage.fallback_report(args.out, dialects=args.dialect, as_json=args.json)
     if args.triage:
         from parser_fuzz import triage
         if not args.out.is_dir():
@@ -248,6 +310,9 @@ def run(args, parser):
         options = [f"-seed={args.seed}", f"-max_len={args.max_len}", "-shuffle=0", "-print_final_stats=1",
                    f"-timeout={INPUT_TIMEOUT_SECONDS}", f"-rss_limit_mb={RSS_LIMIT_MB}",
                    f"-artifact_prefix={run}/"]
+        if dict_text := build_dictionary(d):
+            (base / "dict.txt").write_text(dict_text, encoding="utf-8")
+            options.append("-dict=dict.txt")
         args_for_engine = [str(args.replay.resolve())] if args.replay else [f"-runs={budget}", "corpus", "seeds"]
         counts = invoke(exe, d, base, dest, options + args_for_engine)
         counts.update(starting_inputs=len(manifests[d]), corpus_files=len(list((base / "corpus").iterdir())),
