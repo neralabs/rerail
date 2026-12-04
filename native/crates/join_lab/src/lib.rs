@@ -70,7 +70,11 @@ pub struct Wave {
     /// The engine of the device that ran it (`device`: the CPU device's is the program): its working memory laid out
     /// for that one. None in a capture that does not name it.
     pub device: Option<Engine>,
-    /// The program's `ProgP`: its phases, its chain's dispatches, the phases its walk takes, 0.
+    /// Whether its device's groups shared plain data within a dispatch (`shares`; a capture that does not say did).
+    /// Where they did not, a phase's finisher ran in a dispatch of its own (`UKL_CHAIN_LATER`): its chain's own words
+    /// (`chain_words`) are not a sharing engine's.
+    pub shares: bool,
+    /// The program's `ProgP`: its phases, its chain's dispatches, the phases its walk takes, its chain's stamp.
     pub args: [u32; 4],
     /// Each dispatch's groups' three words, as byte offsets into its control words.
     pub offsets: Vec<u64>,
@@ -105,13 +109,14 @@ impl Wave {
     pub fn read(dir: &Path) -> io::Result<Wave> {
         let text = read_named(&dir.join("wave.txt")).and_then(|b| String::from_utf8(b).map_err(|e| bad(format!("wave.txt: {e}"))))?;
         let root = dir.parent().and_then(Path::parent).ok_or_else(|| bad(format!("{}: not in a capture's w/", dir.display())))?.to_path_buf();
-        let mut w = Wave { dir: dir.to_path_buf(), root, format: 0, device: None, args: [0; 4], offsets: Vec::new(), binds: Vec::new(), blocks: Vec::new(), labels: Vec::new(), regions: Vec::new(), after: Vec::new(), unresolved: 0, unbound: 0, done: false, codes: Vec::new() };
+        let mut w = Wave { dir: dir.to_path_buf(), root, format: 0, device: None, shares: true, args: [0; 4], offsets: Vec::new(), binds: Vec::new(), blocks: Vec::new(), labels: Vec::new(), regions: Vec::new(), after: Vec::new(), unresolved: 0, unbound: 0, done: false, codes: Vec::new() };
         let num = |s: &str| s.parse::<u64>().map_err(|e| bad(format!("{}: {s}: {e}", dir.display())));
         for line in text.lines() {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
             match key {
                 "capture" => {}
                 "format" => w.format = num(rest)? as u32,
+                "shares" => w.shares = rest.trim() != "0",
                 "device" => w.device = Some(Engine::named(match rest.trim() { "cpu" => "program", d => d }).map_err(bad)?),
                 "args" => {
                     for (i, a) in rest.split(' ').enumerate().take(4) {
@@ -603,6 +608,11 @@ impl Loaded {
             for &p in self.item_params.iter().filter(|&&p| m.base() <= p && p < m.base() + m.len()) {
                 ranges.push((p - m.base(), p - m.base() + size_of::<rerail_ukl_rust::join_program::ClassP>()));
             }
+            // A launch whose groups did not share within a dispatch took dispatches of their own to finish its phases:
+            // its chain's own words are its own (`chain_words`), what it made held all the same.
+            if !self.wave.shares && r.role == "ctl" {
+                ranges.extend(self.wave.chain_words());
+            }
             // A scan's lookups' rows, the program's scratch (`join_program::scan_scratch`): the launch's kernel finds
             // them again in its scatter, and leaves that room as it was.
             for &(p, n) in scratch.iter().filter(|&&(p, _)| m.base() <= p && p < m.base() + m.len()) {
@@ -1061,6 +1071,14 @@ impl Engine {
 }
 
 impl Wave {
+    /// Its control words' byte ranges that are its chain's own, not what it makes: the dispatch it is at (`ctl[1]`),
+    /// the dispatches its programs took (`ctl[8]`), and each dispatch's groups (from word `10 + 2 * phases`, `join_run`'s
+    /// `slot`). An engine that finishes a phase in the dispatch that ran it takes fewer (`shares`).
+    pub fn chain_words(&self) -> Vec<(usize, usize)> {
+        let slot = 4 * (10 + 2 * self.args[0] as usize);
+        vec![(4, 8), (32, 36), (slot, usize::MAX)]
+    }
+
     /// Its directory's name: the process and capture number (`<pid>-<id>`).
     pub fn name(&self) -> String {
         self.dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
