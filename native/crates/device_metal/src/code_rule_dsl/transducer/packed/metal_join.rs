@@ -4968,7 +4968,9 @@ impl Batch {
         }
         r.ctl.set(1, 0);
         self.done.launch_items = if self.done.launch_items == 0 { dispatches } else { self.done.launch_items.min(dispatches) };
-        let args: Vec<u8> = [nphases as u32, kit.dispatches, kit.end, chain_stamp(kit.dispatches)].iter().flat_map(|w| w.to_ne_bytes()).collect();
+        // `ProgP`: its phases, its chain's dispatches, its end, its chain's stamp (the capture's too).
+        let prog_args = [nphases as u32, kit.dispatches, kit.end, chain_stamp(kit.dispatches)];
+        let args: Vec<u8> = prog_args.iter().flat_map(|w| w.to_ne_bytes()).collect();
         let text = self.arena.as_ref().filter(|_| kit.text.is_some()).map(|a| a.buffer());
         let table = self.arena.as_ref().filter(|_| kit.table.is_some()).and_then(|a| a.canon_buffer());
         // Its own submission: what is open committed first, so the chain is one launch alone.
@@ -5001,7 +5003,7 @@ impl Batch {
                     table: table.as_ref(),
                     uses,
                     format: kit.format,
-                    args: [nphases as u32, kit.dispatches, kit.end, 0],
+                    args: prog_args,
                     offsets: offsets.clone(),
                 };
                 super::join_capture::before(cfg, &kit.labels, &reached)
