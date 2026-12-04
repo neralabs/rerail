@@ -138,6 +138,11 @@ impl<S> Default for Chains<S> {
 }
 
 impl<'r, S: Syntax<'r>> Chains<S> {
+    /// Room for `exprs` expressions.
+    pub(super) fn reserve(&mut self, exprs: usize) {
+        self.exprs.reserve(exprs);
+    }
+
     pub(super) fn get(&self, expr: u32) -> &Expr<S> {
         &self.exprs[expr as usize]
     }

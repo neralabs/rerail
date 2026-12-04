@@ -204,7 +204,8 @@ pub(super) struct Sweeper<'v, 'b, 'd, S> {
     type_scopes: HashMap<usize, u32>,
     /// A sub-document's root (`sweep_at`) is evaluated in this state; a module's root is not (`None`).
     start: Option<State>,
-    _node: std::marker::PhantomData<S>,
+    /// The open nodes' frames, innermost last: pushed and filled where they lie, never moved (V6).
+    frames: Vec<Frame<S>>,
 }
 
 /// Builds a module's table by the sweep, `extra`'s handlers beside the table's.
@@ -222,7 +223,7 @@ pub(super) fn sweep_module<'r, S: Syntax<'r>, H: Sweep<'r, S, Error = BuildError
         globals: Vec::new(),
         type_scopes: HashMap::default(),
         start: None,
-        _node: std::marker::PhantomData,
+        frames: Vec::new(),
     };
     sweep(root, &mut Pair(&mut sweeper, extra))?;
     // Declared in function bodies, which Ruff visits after the module.
@@ -258,7 +259,7 @@ pub(super) fn sweep_at<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, readi
         globals: Vec::new(),
         type_scopes: HashMap::default(),
         start: Some(start),
-        _node: std::marker::PhantomData,
+        frames: Vec::new(),
     };
     sweep(root, &mut sweeper)
 }
@@ -284,20 +285,48 @@ fn is<'r, S: Syntax<'r>>(node: &S, other: Option<usize>) -> bool {
 }
 
 impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
-    type Frame = Frame<S>;
     type Error = BuildError;
 
-    fn open(&mut self, node: &S, parent: Option<(&S, &mut Frame<S>)>) -> Result<Frame<S>, BuildError> {
-        let Some((up, parent)) = parent else {
+    /// The frames are taken from the sweeper for the call (the stack's three words), so the frame being filled and
+    /// the sweeper are borrowed apart.
+    #[inline(always)]
+    fn open(&mut self, node: &S, up: Option<&S>) -> Visit {
+        let mut frames = std::mem::take(&mut self.frames);
+        let opened = self.open_in(node, up, &mut frames);
+        self.frames = frames;
+        opened
+    }
+
+    /// An unnamed child's role is `Inert` in every `Kids` (a mark or a claimed field is a named node's), and an
+    /// inert leaf changes nothing.
+    fn unnamed_leaves(&self) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn close(&mut self, node: &S) -> Visit {
+        let mut frames = std::mem::take(&mut self.frames);
+        let closed = self.close_in(node, frames.last_mut().expect("an open node's frame"));
+        frames.pop();
+        self.frames = frames;
+        closed
+    }
+}
+
+impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
+    /// `node` opens: its frame pushed on `frames` and filled there.
+    fn open_in(&mut self, node: &S, up: Option<&S>, frames: &mut Vec<Frame<S>>) -> Visit {
+        let Some(up) = up else {
             if let Some(st) = self.start {
                 self.apply(&st);
-                let mut frame = Frame { st, kids: Kids::Inert, close: Close::None, entered: 0, globals: None };
-                self.read(node, Role::Visit, &mut frame)?;
-                return Ok(frame);
+                frames.push(Frame { st, kids: Kids::Inert, close: Close::None, entered: 0, globals: None });
+                return self.read(node, Role::Visit, frames.last_mut().expect("the frame just pushed"));
             }
             // The module: its named children evaluated, the module itself not.
-            return Ok(Frame { st: ROOT, kids: Kids::Named, close: Close::None, entered: 0, globals: None });
+            frames.push(Frame { st: ROOT, kids: Kids::Named, close: Close::None, entered: 0, globals: None });
+            return Ok(());
         };
+        let parent = frames.last_mut().expect("the parent's frame");
         claim(node, up, parent);
         let mut st = parent.st;
         let mut globals = self.globals_of(node, parent.globals);
@@ -315,20 +344,14 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
             None => self.kid(node, parent, &mut st),
         };
         self.apply(&st);
-        let mut frame = Frame { st, kids: Kids::Inert, close: Close::None, entered: 0, globals };
-        self.read(node, role, &mut frame)?;
-        Ok(frame)
+        frames.push(Frame { st, kids: Kids::Inert, close: Close::None, entered: 0, globals });
+        self.read(node, role, frames.last_mut().expect("the frame just pushed"))
     }
 
-    /// An unnamed child's role is `Inert` in every `Kids` (a mark or a claimed field is a named node's), and an
-    /// inert leaf changes nothing.
-    fn unnamed_leaves(&self) -> bool {
-        false
-    }
-
-    fn close(&mut self, node: &S, frame: Frame<S>, _: Option<&mut Frame<S>>) -> Result<(), BuildError> {
+    /// `node`'s subtree has been read: its frame, the top one, closed where it lies (its close and kids taken).
+    fn close_in(&mut self, node: &S, frame: &mut Frame<S>) -> Visit {
         self.apply(&frame.st);
-        match frame.close {
+        match std::mem::replace(&mut frame.close, Close::None) {
             Close::None => {}
             Close::Flush(pending) => self.flush(pending),
             Close::Named(name) => {
@@ -353,10 +376,10 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
                 self.v.bind_here(&left, node.range().end, None, site);
             }
         }
-        if let Kids::Def(def) = frame.kids {
-            self.close_definition(node, *def)?;
-        } else if let Kids::For { pending, .. } = frame.kids {
-            self.flush(pending);
+        match std::mem::replace(&mut frame.kids, Kids::Inert) {
+            Kids::Def(def) => self.close_definition(node, *def)?,
+            Kids::For { pending, .. } => self.flush(pending),
+            _ => {}
         }
         for _ in 0..frame.entered {
             self.v.builder.leave();

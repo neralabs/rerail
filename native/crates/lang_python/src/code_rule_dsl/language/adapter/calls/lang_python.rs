@@ -122,7 +122,7 @@ impl<D: Doc> rerail_lang::code_rule_dsl::tape::direct::OnDirect for DirectBoth<'
         use crate::code_rule_dsl::calls::summary::python::{Recorder, extract_recorded};
         use crate::code_rule_dsl::scope::python::visit_with;
         let root = tape.node(self.root.node_id() as u32);
-        let mut recorder = Recorder::default();
+        let mut recorder = Recorder::for_root(&root);
         let mut swept = false;
         let table = ScopeTable::build_by(
             self.root.clone(),
@@ -139,7 +139,7 @@ impl<D: Doc> rerail_lang::code_rule_dsl::tape::direct::OnDirect for DirectBoth<'
         .ok();
         // A table not built (or a program's, read as its embedder says): the summary's handler swept alone.
         if table.is_none() || !swept {
-            recorder = Recorder::default();
+            recorder = Recorder::for_root(&root);
             let _ = crate::code_rule_dsl::scope::sweep::sweep(&root, &mut recorder);
         }
         (extract_recorded(&root, recorder, table.as_ref(), self.module, self.has_errors), table)

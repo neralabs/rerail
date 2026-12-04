@@ -25,6 +25,11 @@ pub trait Syntax<'r>: Clone {
     fn text(&self) -> Cow<'r, str>;
     /// The node's number in its document: equal for the same node.
     fn node_id(&self) -> usize;
+    /// The nodes of this node's subtree, where a reader knows them without reading it (a tape's: its subtree's ids);
+    /// `None` where not. What a handler sizes its records by (design "Reference Graph in One Sweep", V6).
+    fn subtree_len(&self) -> Option<usize> {
+        None
+    }
     /// Whether the document's source is all ASCII, so any text of it is (design "Reference Graph in One Sweep", V3):
     /// where a reader knows it; `false` where not.
     fn ascii(&self) -> bool {
@@ -284,6 +289,10 @@ impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
     }
     fn text(&self) -> Cow<'a, str> {
         Cow::Borrowed(&self.d.source[self.range()])
+    }
+    #[inline]
+    fn subtree_len(&self) -> Option<usize> {
+        Some(self.d.tape.subtree_end(self.index as usize) - self.index as usize)
     }
     #[inline]
     fn ascii(&self) -> bool {

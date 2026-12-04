@@ -23,7 +23,7 @@ pub fn extract<'r, S: Syntax<'r>>(
     module: Option<&ModulePath>,
     has_errors: bool,
 ) -> Summary {
-    let mut recorder = Recorder::default();
+    let mut recorder = Recorder::for_root(root);
     let _ = crate::code_rule_dsl::scope::sweep::sweep(root, &mut recorder);
     extract_recorded(root, recorder, table, module, has_errors)
 }
@@ -112,6 +112,25 @@ pub struct Recorder<S> {
     /// The recorded nodes' expressions, made as their parts are swept.
     chains: Chains<S>,
     shapes: &'static crate::code_rule_dsl::scope::Grammar<Shape>,
+    /// The open nodes' frames, innermost last (V6).
+    frames: Vec<RecorderFrame>,
+}
+
+impl<S> Recorder<S> {
+    /// A recorder for `root`'s subtree: its events and expressions, at most one of each a node as the sweep makes
+    /// them, held from the start where the reader knows the subtree's nodes (`Syntax::subtree_len`), not grown as
+    /// they come (V6: growth was 48 samples under the sweep's loop).
+    pub fn for_root<'r>(root: &S) -> Self
+    where
+        S: Syntax<'r>,
+    {
+        let mut recorder = Recorder::default();
+        if let Some(nodes) = root.subtree_len() {
+            recorder.events.reserve(nodes);
+            recorder.chains.reserve(nodes);
+        }
+        recorder
+    }
 }
 
 /// A parameter list no function definition holds (a lambda's at the top level).
@@ -126,6 +145,7 @@ impl<S> Default for Recorder<S> {
             parameter_lists: Vec::new(),
             chains: Chains::default(),
             shapes: shapes(),
+            frames: Vec::new(),
         }
     }
 }
@@ -163,15 +183,14 @@ pub struct RecorderFrame {
 const NO_NODE: u32 = u32::MAX;
 
 impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Recorder<S> {
-    type Frame = RecorderFrame;
     type Error = crate::code_rule_dsl::scope::BuildError;
 
     #[inline(always)]
-    fn open(&mut self, node: &S, parent: Option<(&S, &mut RecorderFrame)>) -> Result<RecorderFrame, Self::Error> {
+    fn open(&mut self, node: &S, up: Option<&S>) -> Result<(), Self::Error> {
         let id = node.node_id() as u32;
         let shape = self.shapes.tag_of(node.kind_id());
         let mut wanted = false;
-        let (slot, object, function, parameters, in_loop) = match parent {
+        let (slot, object, function, parameters, in_loop) = match up.zip(self.frames.last_mut()) {
             Some((up, parent)) => {
                 // The parent's fields, each claimed by the first child that fills it (`child_by_field_id`'s), as the
                 // children open (T3).
@@ -263,17 +282,20 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
             }
             Kind::Other => {}
         }
-        Ok(frame)
+        self.frames.push(frame);
+        Ok(())
     }
 
-    #[inline(always)]
     /// An unnamed leaf is no shape the recorder reads (its shapes are named kinds', and a parenthesized expression
     /// counts named parts), fills none of the fields it waits for, and records nothing.
     fn unnamed_leaves(&self) -> bool {
         false
     }
 
-    fn close(&mut self, node: &S, frame: RecorderFrame, parent: Option<&mut RecorderFrame>) -> Result<(), Self::Error> {
+    #[inline(always)]
+    fn close(&mut self, node: &S) -> Result<(), Self::Error> {
+        let frame = self.frames.pop().expect("an open node's frame");
+        let parent = self.frames.last_mut();
         if frame.opens_function {
             self.functions.pop();
         }
