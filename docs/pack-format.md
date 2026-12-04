@@ -311,6 +311,14 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
 - **Includes.** `#include` finds core's `.rerail` library, which core ships, and then files beside the including
   file. A library file only the pack's rules use belongs to the pack: put it under `rules/` (`rules/lib/<name>.rerail`,
   included as `#include "lib/<name>.rerail"`), where it is published with the rules and takes no `pack.json` entry.
+- **Secret-like files.** A `.rerail` rule never reads a file named like one holding secrets (`.env`, `secrets.yaml`,
+  `id_rsa`, anything under `.ssh/`; `SENSITIVE_FILE_NAMES` and `SENSITIVE_FOLDER_NAMES` in
+  `src/engine/path-boundary.ts`), in a session, an audit or `rerail scan`: the run lists none, reads none as input or
+  through `.input` or a base revision. A path is judged by its real path, every link on the way followed, and one whose
+  real path lies outside the checkout is not read either; a walk of a folder outside Git enters no folder link that
+  leads out of it. A message and fix can quote any file a run reads, wherever the finding points, so none can quote
+  such a file; the rule also reports nothing in one.
+- **Captures.** Each value a message interpolates is cut to its first line and 80 characters.
 - **Several documents.** A `.rerail` file has one `.language`, so a rule that reads several languages is several
   files of one `.policy` id: `rules/<id>.rerail`, the rule's `document`, and its other documents, listed in order
   under `parts` as `rules/<id>.<part>.rerail`, the part named for what it reads (`rules/<id>.php.rerail`,
@@ -666,9 +674,9 @@ A code-rule document has text for two readers: people, and the coding agent.
 
 ```text
 Rerail found 2 problems in your last edit:
-- src/grade.js:1:8 — <message> [complexity-cyclomatic-javascript]
+- `src/grade.js:1:8` — <message> [complexity-cyclomatic-javascript]
   Suggested fix: delete 14:3–14:12
-- src/api.py:42:5 — <message> [bandit-b113-request-without-timeout]
+- `src/api.py:42:5` — <message> [bandit-b113-request-without-timeout]
 Fix these, or tell the user in one line why you won't and run `rerail feedback <rule-id> '<that line>'`.
 ```
 

@@ -514,7 +514,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, rule-approvals-retired, audit-attribution\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {
@@ -540,6 +540,29 @@ describe("the migration path", () => {
       database.$client.close();
     }
     expect(migrationState(path).recorded).toEqual(WITHOUT_NOTE);
+  });
+
+  it("takes an existing file's checkouts as a person's, and a checkout an older build records after it as no person's", async () => {
+    const path = await temporaryDatabase();
+    // A file from before the step: checkouts without `accepted` and `accepted_by_person`, the step not recorded.
+    stampedFile(path, `
+      INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
+      INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/before', 'repo', 'a', 0, 0);
+      ALTER TABLE checkouts DROP COLUMN accepted;
+      ALTER TABLE checkouts DROP COLUMN accepted_by_person;
+      DELETE FROM schema_migrations WHERE id = 'checkouts-accepted'`);
+    openRerailDatabase(path).$client.close();
+    // An older build sharing the file names neither column.
+    const older = new Database(path);
+    try {
+      older.exec("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/after', 'repo', 'b', 1, 1)");
+      expect(older.prepare("SELECT checkout_path AS path, accepted, accepted_by_person AS byPerson FROM checkouts ORDER BY checkout_path").all()).toEqual([
+        { path: "/after", accepted: 0, byPerson: 0 },
+        { path: "/before", accepted: 1, byPerson: 1 },
+      ]);
+    } finally {
+      older.close();
+    }
   });
 
   it("approves, at the content it has, every library rule a file held before approvals, and nothing added after", async () => {

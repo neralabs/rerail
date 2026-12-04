@@ -13,7 +13,7 @@ import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
 import { physicalPath } from "../engine/catalog/checkout-control.js";
 import { repositoryIdentityLocation, repositoryName, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout, refuseUnacceptedForAgent, type RecordedBy } from "../engine/catalog/repository-registry.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
@@ -491,11 +491,11 @@ function placeByFolder(database: RerailDatabase, packs: readonly NamedPack[], se
  * records it; undefined outside Git, without Git, where Git gave no answer, or in a linked worktree whose Git folder
  * is gone.
  */
-function recordedGitCheckout(database: RerailDatabase, cwd: string): CheckoutContext | undefined {
+function recordedGitCheckout(database: RerailDatabase, cwd: string, by: RecordedBy): CheckoutContext | undefined {
   if (!gitFound()) return undefined;
   const location = repositoryIdentityLocation(cwd);
   if (!location.git || location.unanswered !== undefined || location.gitFolderGone === true) return undefined;
-  return recordCheckout(database, cwd);
+  return recordCheckout(database, cwd, by);
 }
 
 /**
@@ -507,8 +507,17 @@ function recordedGitCheckout(database: RerailDatabase, cwd: string): CheckoutCon
 function addInDatabase(databasePath: string, packs: readonly NamedPack[], cwd: string, session: AgentSession | undefined): Placement[] {
   const database = openRerailDatabase(databasePath);
   try {
-    const checkout = lookupCheckout(database, cwd) ?? recordedGitCheckout(database, cwd);
+    // A coding agent's session records as a session's start does, and adds nothing where its checkout is not accepted
+    // into the repository it is filed under: a checkout its remote alone placed there is no checkout of that repository.
+    // Its checkout is recorded first, so a linked worktree an accepted checkout of its clone lists is accepted, as a
+    // session's start there accepts it; a person's run adds where the lookup places the folder, recording only one
+    // Rerail does not know.
+    const by: RecordedBy = session === undefined ? "person" : "automatic";
+    const checkout = by === "person"
+      ? lookupCheckout(database, cwd) ?? recordedGitCheckout(database, cwd, by)
+      : recordedGitCheckout(database, cwd, by) ?? lookupCheckout(database, cwd);
     if (checkout === undefined) return placeByFolder(database, packs, session);
+    refuseUnacceptedForAgent(database, checkout, by);
     return [{ checkouts: [checkout], added: addPacksTo(database, checkout, packs.map(pack => pack.id)) }];
   } finally {
     database.$client.close();

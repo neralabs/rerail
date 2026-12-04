@@ -38,14 +38,14 @@ describe("CheckoutOwners", () => {
     await writeFile(join(outer, "src", "a.py"), "x = 1\n");
     const catalogs = new CheckoutCatalogs(join(root, "rerail.sqlite"));
     cleanups.push(async () => catalogs.close());
-    recordCheckout(catalogs.database, outer);
+    recordCheckout(catalogs.database, outer, "person");
     const owners = new CheckoutOwners(() => catalogs.recordedCheckoutsVersion());
 
     expect(owners.ownerOf(join(outer, "src", "a.py"))).toEqual({ checkoutRoot: outer, path: "src/a.py" });
 
     // `src/` becomes its own checkout and Rerail records it (stopped or not, it now owns its files).
     const nested = await repository(join(outer, "src"));
-    recordCheckout(catalogs.database, nested);
+    recordCheckout(catalogs.database, nested, "person");
 
     expect(owners.ownerOf(join(outer, "src", "a.py"))).toEqual({ checkoutRoot: nested, path: "a.py" });
   });
@@ -61,7 +61,7 @@ describe("CheckoutOwners", () => {
 
     for (let lookup = 0; lookup < 50; lookup += 1) expect(catalogs.recordedCheckoutsVersion()).toBe(before);
     expect(prepare).not.toHaveBeenCalled();
-    recordCheckout(catalogs.database, outer);
+    recordCheckout(catalogs.database, outer, "person");
     const prepared = prepare.mock.calls.length;
     expect(catalogs.recordedCheckoutsVersion()).not.toBe(before);
     expect(prepare.mock.calls.length).toBe(prepared);

@@ -20,6 +20,9 @@ pub enum Refusal {
     Lex(u32),
     /// The parser met what it does not read, at this byte.
     Parse(u32),
+    /// The parse stopped at its guard's limit: more tokens than bytes (a token that does not
+    /// advance), or its budget spent.
+    Stopped(rerail_tape_format::guard::Stop),
 }
 
 pub type R<X> = Result<X, Refusal>;
@@ -251,6 +254,9 @@ impl<'s> Lexer<'s> {
     pub fn token(&self, at: usize, extras: &mut Vec<Extra>) -> R<Tok> {
         let s = self.skip(at, extras)?;
         let (kind, end, word) = self.token_at(s)?;
+        // A token is never empty but the end of file's: the parser's lookahead counts on the lexer
+        // moving forward.
+        debug_assert!(end > s || kind == T::Eof, "empty {kind:?} token at {s}");
         Ok(Tok { kind, word, start: s as u32, end: end as u32 })
     }
 
@@ -460,6 +466,7 @@ impl<'s> Lexer<'s> {
     }
 
     /// A number at `s` (a digit, or a `.` before one): the longest of the grammar's literals.
+    /// Refused where no literal starts there (`0x` with no hex digit): never an empty token.
     fn number(&self, s: usize) -> R<(T, usize, u8)> {
         let suffix = |i: usize, set: &[u8]| if set.contains(&self.at(i)) { i + 1 } else { i };
         let float_suffix = |i: usize| suffix(i, b"fFdD");
@@ -501,6 +508,9 @@ impl<'s> Lexer<'s> {
                 if let Some(x) = self.exponent(m, true) {
                     take(T::HexFloat, float_suffix(x));
                 }
+            }
+            if best.1 == s {
+                return Err(Refusal::Lex(s as u32));
             }
             return Ok((best.0, best.1, 0));
         }
@@ -637,5 +647,52 @@ impl<'s> Lexer<'s> {
             c if c >= 0x80 => Some(i + 1 + decode(self.src, i + 1)?.1),
             _ => Some(i + 2),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tokens of `src` read one after another, as the parser's lookahead does: each one
+    /// non-empty and past the last, the end of file within `src.len() + 1` tokens. The first
+    /// refusal is returned; a lexer that stops moving fails here instead of growing a buffer.
+    fn lex_all(src: &[u8]) -> R<usize> {
+        let lx = Lexer::new(src);
+        let mut extras = Vec::new();
+        let mut at = 0;
+        for n in 0..=src.len() {
+            let t = lx.token(at, &mut extras)?;
+            if t.kind == T::Eof {
+                return Ok(n);
+            }
+            assert!(t.start as usize >= at && t.end > t.start, "empty {:?} token at {}", t.kind, t.start);
+            at = t.end as usize;
+        }
+        panic!("no end of file within {} tokens", src.len() + 1);
+    }
+
+    #[test]
+    fn hex_prefix_without_digits_is_refused() {
+        for src in [&b"0x"[..], b"0X", b"0x.", b"0x_", b"0xg", b"0x.p1"] {
+            assert_eq!(lex_all(src), Err(Refusal::Lex(0)), "{:?}", String::from_utf8_lossy(src));
+        }
+        assert_eq!(lex_all(b"(0x"), Err(Refusal::Lex(1)));
+        // The parser refuses the file (the lexer is checked first, so a lexer that stops moving
+        // fails above rather than here).
+        assert!(crate::tape(b"(0x").is_err());
+    }
+
+    #[test]
+    fn hex_literals_still_lex() {
+        let lx = Lexer::new(b"0x1F 0x.8p1 0x1p-2f 0xFFL");
+        let mut extras = Vec::new();
+        let mut at = 0;
+        for (kind, len) in [(T::Hex, 4), (T::HexFloat, 6), (T::HexFloat, 7), (T::Hex, 5)] {
+            let t = lx.token(at, &mut extras).unwrap();
+            assert_eq!((t.kind, t.end - t.start), (kind, len));
+            at = t.end as usize;
+        }
+        assert_eq!(lx.token(at, &mut extras).unwrap().kind, T::Eof);
     }
 }

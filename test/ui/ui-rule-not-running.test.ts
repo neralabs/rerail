@@ -38,7 +38,7 @@ describe("a rule whose stored options no longer apply, on the page", () => {
       health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
       origin: () => "http://127.0.0.1:4737",
     });
-    const repositoryKey = recordCheckout(stores.database(), checkout).repositoryKey;
+    const repositoryKey = recordCheckout(stores.database(), checkout, "person").repositoryKey;
     setUpRepository(stores.database(), repositoryKey, { packs: [{ packId: "typescript", folder: "" }] });
     // A setting stored before the rule's document dropped the option (or imported from a dump): the API would refuse
     // it now, so it is written as the database holds it.

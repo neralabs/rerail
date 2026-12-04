@@ -6,8 +6,8 @@
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, type Dirent, type Stats } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
+import { lstatSync, readdirSync, type Dirent, type Stats } from "node:fs";
+import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
@@ -15,7 +15,16 @@ import { compareDeterministicStrings } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import { catalogDigest } from "./rule-catalog.js";
-import { parseRuleDocument, readJsonDocument } from "./rule-documents.js";
+import {
+  entryBudget,
+  listRulesFolder,
+  MAX_RULE_FILE_BYTES,
+  parseRuleDocument,
+  readJsonDocument,
+  readRuleFileText,
+  TooManyRuleEntriesError,
+  type EntryBudget,
+} from "./rule-documents.js";
 import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
 import { createdRerailRuleOf, describeKept } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
@@ -30,8 +39,6 @@ export const WORKTREE_PACK_ID = "worktree";
  * or a name starting `rerail-pack-` (`rulePackPublisher`).
  */
 export const WORKTREE_PUBLISHER = "worktree";
-/** A rule document larger than this is left out unread, as a dependency manifest that large is when matching packs. */
-const MAX_RULE_DOCUMENT_BYTES = 1024 * 1024;
 
 /** Whether `pack` is a checkout's own rules rather than an installed pack. */
 export function isWorktreePack(pack: Pick<RulePack, "publisher"> | undefined): boolean {
@@ -58,16 +65,16 @@ const ruleNames = (names: readonly string[]): string[] =>
   names.filter(name => name.endsWith(".json") || name.endsWith(RERAIL_DOCUMENT_EXTENSION)).sort(compareDeterministicStrings);
 
 /**
- * The `.json` and `.rerail` entries directly in the checkout's rules folder, by name; undefined when there is no such
- * folder. A symbolic link is never followed, for the folder or a file, so the rules a checkout runs are files inside it.
+ * The checkout's rules folder, or undefined when there is none. A symbolic link is never followed, for `.rerail` or the
+ * folder, so the rules a checkout runs are files inside it.
  */
-function ruleFiles(checkoutRoot: string): readonly RuleFile[] | undefined {
+function rulesFolder(checkoutRoot: string): string | undefined {
+  const directory = worktreeRulesDirectory(checkoutRoot);
   try {
-    if (!lstatSync(join(checkoutRoot, ".rerail")).isDirectory()) return undefined;
+    return lstatSync(join(checkoutRoot, ".rerail")).isDirectory() && lstatSync(directory).isDirectory() ? directory : undefined;
   } catch {
     return undefined;
   }
-  return ruleFilesIn(worktreeRulesDirectory(checkoutRoot));
 }
 
 /**
@@ -91,18 +98,14 @@ export function ruleFilesIn(directory: string): readonly RuleFile[] | undefined 
  * Each entry in the rules folder `directory` and below it, by its path relative to `directory` in `/` form, with its
  * stamp; `folder` is the subfolder walked. A `.rerail` rule includes files from beside it (`lib/`), and one it includes
  * that is missing leaves it out without naming the file, so every entry is stamped, not only the rule files: adding,
- * changing or removing any of them reads the rules again. A symbolic link is stamped, never followed.
+ * changing or removing any of them reads the rules again. A symbolic link is stamped, never followed. The walk lists at
+ * most `budget`'s entries and throws {@link TooManyRuleEntriesError} past them, so it costs at most that on the daemon's
+ * thread however large the folder is.
  */
-export function folderStamps(directory: string, folder = ""): string[] {
-  let entries: Dirent[];
-  try {
-    entries = readdirSync(join(directory, folder), { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  return entries.sort((a, b) => compareDeterministicStrings(a.name, b.name)).flatMap(entry => {
+export function folderStamps(directory: string, folder = "", budget: EntryBudget = entryBudget()): string[] {
+  return (listRulesFolder(join(directory, folder), budget) ?? []).flatMap(entry => {
     const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
-    if (entry.isDirectory()) return folderStamps(directory, path);
+    if (entry.isDirectory()) return folderStamps(directory, path, budget);
     try {
       return [`${path}\0${fileStamp(lstatSync(join(directory, path)))}`];
     } catch {
@@ -111,17 +114,22 @@ export function folderStamps(directory: string, folder = ""): string[] {
   });
 }
 
-/** {@link folderStamps}, read without blocking. */
-async function folderStampsAsync(directory: string, folder = ""): Promise<string[]> {
-  let entries: Dirent[];
+/** {@link folderStamps}, read without blocking: past `budget`'s entries it throws {@link TooManyRuleEntriesError}. */
+async function folderStampsAsync(directory: string, folder = "", budget: EntryBudget = entryBudget()): Promise<string[]> {
+  const entries: Dirent[] = [];
   try {
-    entries = await readdir(join(directory, folder), { withFileTypes: true });
-  } catch {
+    for await (const entry of await opendir(join(directory, folder))) {
+      budget.left -= 1;
+      if (budget.left < 0) throw new TooManyRuleEntriesError();
+      entries.push(entry);
+    }
+  } catch (error) {
+    if (error instanceof TooManyRuleEntriesError) throw error;
     return [];
   }
   const stamps = await Promise.all(entries.sort((a, b) => compareDeterministicStrings(a.name, b.name)).map(async entry => {
     const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
-    if (entry.isDirectory()) return folderStampsAsync(directory, path);
+    if (entry.isDirectory()) return folderStampsAsync(directory, path, budget);
     try {
       return [`${path}\0${fileStamp(await lstat(join(directory, path)))}`];
     } catch {
@@ -131,18 +139,22 @@ async function folderStampsAsync(directory: string, folder = ""): Promise<string
   return stamps.flat();
 }
 
+/** The stamp of a rules folder past the entries a read lists: it is refused, whatever else changes in it. */
+const TOO_MANY_ENTRIES_STAMP = "\0too many entries";
+
 /**
  * Each entry in the checkout's rules folder and below it by path and stamp ({@link folderStamps}), as
  * {@link worktreeRuleCatalog} reads them, read without blocking: it changes when that catalog would read the rules
- * again, but for an edit of core's library, which only a Rerail update makes. Empty when there is no rules folder.
+ * again, but for an edit of core's library, which only a Rerail update makes. Empty when there is no rules folder; one
+ * stamp, whatever is in it, for a folder past the entries a read lists, which that catalog refuses.
  */
 export async function worktreeRulesStamp(checkoutRoot: string): Promise<string> {
   const directory = worktreeRulesDirectory(checkoutRoot);
   try {
     if (!(await lstat(join(checkoutRoot, ".rerail"))).isDirectory() || !(await lstat(directory)).isDirectory()) return "";
     return (await folderStampsAsync(directory)).join("\n");
-  } catch {
-    return "";
+  } catch (error) {
+    return error instanceof TooManyRuleEntriesError ? TOO_MANY_ENTRIES_STAMP : "";
   }
 }
 
@@ -179,7 +191,7 @@ function readRuleFile(file: RuleFile, described: ReadonlyMap<string, RrDescripti
       const source = readJsonDocument(file.path);
       return { document: parseRuleDocument(source, file.path), source };
     }
-    const read = createdRerailRuleOf(described.get(file.path)!, readFileSync(file.path, "utf8"));
+    const read = createdRerailRuleOf(described.get(file.path)!, readRuleFileText(file.path));
     return read.ok ? { document: { kind: "rerail", rule: read.rule }, source: undefined } : { problem: read.reason };
   } catch (error) {
     return { problem: documentProblem(error) };
@@ -196,7 +208,7 @@ function describedRerailFiles(files: readonly RuleFile[], describe: RerailDescri
 /** Why a file in the rules folder is left out unread: it is not a regular file, or it is larger than 1 MiB. */
 function fileProblem(file: RuleFile): string | undefined {
   if (!file.regular) return "it is not a regular file";
-  return file.size > MAX_RULE_DOCUMENT_BYTES ? "it is larger than 1 MiB" : undefined;
+  return file.size > MAX_RULE_FILE_BYTES ? "it is larger than 1 MiB" : undefined;
 }
 
 /** Why `id` cannot be one of the worktree's rules: a file read before it in the folder (`fileOf`) has it, or an installed pack does. */
@@ -385,18 +397,28 @@ function includesStamp(catalog: RuleCatalog): string {
  * The catalog of the checkout whose top level is `checkoutRoot`: `installed` plus the checkout's own rules
  * (`.rerail/rules`), or `installed` itself when the checkout has no such folder. The same object is returned until
  * `installed` or a file in the folder or below it changes, so what is derived from a catalog (configured rules) is reused.
+ * A folder holding more entries than a read lists is stamped no further and read not at all: it is in `skipped`, with why.
  */
 export function worktreeRuleCatalog(installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept): RuleCatalog {
-  const files = ruleFiles(checkoutRoot);
-  if (files === undefined) {
+  const directory = rulesFolder(checkoutRoot);
+  if (directory === undefined) {
     worktreeCatalogs.delete(checkoutRoot);
     return installed;
   }
-  const directory = worktreeRulesDirectory(checkoutRoot);
-  const folderStamp = folderStamps(directory).join("\n");
+  let folderStamp: string;
+  let tooMany: string | undefined;
+  try {
+    folderStamp = folderStamps(directory).join("\n");
+  } catch (error) {
+    if (!(error instanceof TooManyRuleEntriesError)) throw error;
+    folderStamp = TOO_MANY_ENTRIES_STAMP;
+    tooMany = `it ${error.message}`;
+  }
   const cached = worktreeCatalogs.get(checkoutRoot);
   if (cached !== undefined && cached.installed === installed && cached.stamp === `${folderStamp}\n${includesStamp(cached.catalog)}`) return cached.catalog;
-  const { loaded, skipped } = readFolderPack(installed, directory, files, describe, WORKTREE_IDENTITY);
+  const { loaded, skipped } = tooMany === undefined
+    ? readFolderPack(installed, directory, ruleFilesIn(directory) ?? [], describe, WORKTREE_IDENTITY)
+    : { loaded: undefined, skipped: [{ path: directory, packageName: null, version: null, reason: tooMany }] };
   const catalog = withFolderPack(installed, loaded, skipped);
   worktreeCatalogs.set(checkoutRoot, { installed, stamp: `${folderStamp}\n${includesStamp(catalog)}`, catalog });
   return catalog;

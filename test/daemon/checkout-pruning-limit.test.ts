@@ -65,12 +65,12 @@ describe("the daemon's checkout pruning over a share that never answers", () => 
       const away = join(home, "share", name);
       mkdirSync(away, { recursive: true });
       execFileSync("git", ["init", "-q", "-b", "main", away], { stdio: "ignore" });
-      recordCheckout(database, away);
+      recordCheckout(database, away, "person");
     }
     const local = join(home, "local");
     mkdirSync(local, { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main", local], { stdio: "ignore" });
-    recordCheckout(database, local);
+    recordCheckout(database, local, "person");
     share.root = join(home, "share");
     share.local = local;
     const lines: string[] = [];

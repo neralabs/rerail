@@ -56,6 +56,11 @@ export interface SessionPresentation {
   repositoryState: RepositoryStartState | null;
   /** Counts behind an `on` footer; null in every other state. */
   counts: PresentationCounts | null;
+  /**
+   * False where the daemon reads the session's checkout as one a coding agent's session recorded by its remote alone,
+   * shown as not set up; absent anywhere else.
+   */
+  accepted?: false;
 }
 
 export interface PresentationRequest {
@@ -424,12 +429,17 @@ const NOT_ON_HERE = "not on here";
 const NOT_SET_UP = "not set up";
 const SET_UP_HINT = "rerail start";
 
-/** `R E R A I L ○ not set up · rerail start`: the rules link opens this repository's rules page to set it up. */
-function notSetUpPresentation(origin: URL, scope: RulesDashboardScope | null, presence: PresentationPresence): SessionPresentation {
-  return presentation({
+/**
+ * `R E R A I L ○ not set up · rerail start`: the rules link opens this repository's rules page to set it up. `accepted`
+ * false where the checkout is one a coding agent's session recorded by its remote alone, which the daemon reads as not
+ * set up: its session-start note says so ({@link presentedSessionNoteRules}).
+ */
+function notSetUpPresentation(origin: URL, scope: RulesDashboardScope | null, presence: PresentationPresence, accepted: false | undefined): SessionPresentation {
+  const shown = presentation({
     status: "not-set-up", items: [{ text: NOT_SET_UP, url: rulesDashboardUrl(origin, scope) }, { text: SET_UP_HINT, url: null }],
     presence, repositoryState: "not-set-up",
   });
+  return accepted === false ? { ...shown, accepted } : shown;
 }
 
 /** The footer in a session that has started where the daemon has not recorded the session's start yet. */
@@ -664,7 +674,7 @@ async function answeredPresentation(answer: LiveResponse, request: PresentationR
   // A session in a repository where Rerail is not started is never recorded, so this comes first.
   if (response.repositoryState === "stopped") return notOnHere(presence, request.onDemand === true);
   // A started checkout that is not set up records its sessions, but no rules run there until it is set up.
-  if (response.repositoryState === "not-set-up") return notSetUpPresentation(daemon.origin, response.scope ?? null, presence);
+  if (response.repositoryState === "not-set-up") return notSetUpPresentation(daemon.origin, response.scope ?? null, presence, response.accepted);
   const context = response.context!;
   // The session-start hook records the session; until it has, Rerail is still starting, not failing (#302).
   if (context.session === null) return unavailable("starting", STARTING, presence, "started");
@@ -761,5 +771,6 @@ function rulesPage(answer: LiveResponse | undefined): string | null {
 export async function presentedSessionNoteRules(session: AdapterSession, answered: EventAnswerFacts = {}): Promise<SessionNoteRules> {
   if (answered.sessionNote !== undefined) return answered.sessionNote;
   const presentation = await readPresentation({ sessionId: session.sessionId, host: session.host, cwd: session.cwd, onDemand: true });
-  return presentation.status === "not-set-up" ? { setUp: false } : { setUp: true, ruleCount: presentation.counts?.rules ?? null };
+  if (presentation.status !== "not-set-up") return { setUp: true, ruleCount: presentation.counts?.rules ?? null };
+  return presentation.accepted === false ? { setUp: false, accepted: false } : { setUp: false };
 }

@@ -132,7 +132,7 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     // What `rerail rules add` (and `/rerail-create`) does in a repository that is not set up: the rule sets it up.
     const writer = openRerailDatabase(setup.databasePath);
     try {
-      const { repositoryKey } = recordCheckout(writer, setup.repo);
+      const { repositoryKey } = recordCheckout(writer, setup.repo, "person");
       setUpRepository(writer, repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: "no-console-log", folder: "" }] });
     } finally {
       writer.$client.close();

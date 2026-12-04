@@ -125,7 +125,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect(library()).toContain("local-no-print");
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
-      const checkout = recordCheckout(database, repo);
+      const checkout = recordCheckout(database, repo, "person");
       expect(listRepositoryRules(database, loadRuleCatalog(), checkout.repositoryKey).rules.map(rule => ({ id: rule.source.id, kind: rule.source.kind, mode: rule.mode })))
         .toEqual([{ id: "local-no-print", kind: "library_rule", mode: "steer" }]);
       // The library keeps the file's text; the runner reads it from its file beside the database.

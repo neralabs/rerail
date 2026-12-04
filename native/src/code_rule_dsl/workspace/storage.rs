@@ -2,10 +2,10 @@
 //! backlog) and a workspace's storage context.
 
 use super::persisted::{grammar_set, grammar_version, tape_dialect};
-use super::secret_names::SecretNames;
 use crate::code_rule_dsl::json::invalid;
 use crate::code_rule_dsl::lines::{LineTable, Terminators};
 use crate::code_rule_dsl::tape;
+use crate::content_store::secret_names::SecretNames;
 use crate::content_store::{
     CapacityState, ContentStore, OperationDeadline, SnapshotId, StoreError, StoreResult,
     WorkspaceId, WorkspaceRegistration,

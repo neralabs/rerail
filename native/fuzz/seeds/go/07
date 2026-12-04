@@ -1,0 +1,6 @@
+package a
+
+var s = []string{"a\n\x41\u00e9", `raw
+`, ""}
+var r = 'x' + '\''
+var n = 0x1F + 0o17 + 0b1 + 1_000 + .5e-3 + 1i + 0x1p-2

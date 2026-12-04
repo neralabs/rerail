@@ -1,0 +1,10 @@
+#region R
+#if DEBUG
+class A { }
+#elif X
+class B { }
+#else
+class C { }
+#endif
+#endregion
+#pragma warning disable CS1591

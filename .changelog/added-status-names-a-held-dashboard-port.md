@@ -1,0 +1,1 @@
+`rerail status` and `rerail daemon start` now say when another program held the port the daemon tried first, since dashboard tabs open on that port then talk to that program: close them, and open the dashboard again with `rerail manage`.

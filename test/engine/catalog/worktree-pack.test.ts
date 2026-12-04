@@ -257,7 +257,7 @@ describe("a worktree's own rules", () => {
     const repositoryKey = setUpTestRepository(main, {}, databasePath);
     const database = openRerailDatabase(databasePath);
     cleanups.push(() => { database.$client.close(); });
-    recordCheckout(database, feature);
+    recordCheckout(database, feature, "person");
     writeRules(feature, { "no-print.rerail": printRule("worktree-no-print") });
     const catalogs = new CheckoutCatalogs(databasePath);
     cleanups.push(() => catalogs.close());
@@ -290,7 +290,7 @@ describe("a worktree's own rules", () => {
     // Set up with nothing added: only the worktree's own rules can run.
     setUpTestRepository(main, {}, databasePath);
     const database = openRerailDatabase(databasePath);
-    recordCheckout(database, feature);
+    recordCheckout(database, feature, "person");
     database.$client.close();
     writeRules(feature, { "needle.json": needle("worktree-needle", "NEEDLE") });
 

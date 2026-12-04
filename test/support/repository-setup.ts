@@ -125,7 +125,7 @@ export const TYPESCRIPT = repositoryPackVersions("typescript");
 export function offerReview(fixture: Fixture, repo = fixture.repo): { repositoryKey: string; checkoutPath: string } {
   const database = openRerailDatabase(fixture.databasePath);
   try {
-    const { repositoryKey, checkoutPath } = recordCheckout(database, repo);
+    const { repositoryKey, checkoutPath } = recordCheckout(database, repo, "person");
     offerSetupReview(database, repositoryKey);
     return { repositoryKey, checkoutPath };
   } finally {

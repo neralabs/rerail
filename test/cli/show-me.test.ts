@@ -71,7 +71,7 @@ function run(args: string[]): { exit: number; stdout: string; stderr: string } {
 function rulesOf(repo: string) {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    const checkout = recordCheckout(database, repo);
+    const checkout = recordCheckout(database, repo, "person");
     return {
       library: listLibraryRules(database).map(rule => rule.document.rule.id).sort(),
       setUp: checkoutStatus(database, checkout).setUp,
