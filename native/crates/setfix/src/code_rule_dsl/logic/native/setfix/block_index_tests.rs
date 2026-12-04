@@ -484,38 +484,41 @@ fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
     });
 }
 
-/// `serving::written` over a record in layers (decision 0742 §2: the run's as filed, then a stratum's layer of the
-/// writes it reads from), each relation's reads read where they lie: a key read only in the later layer is written,
-/// and a key whose layers each hold part (no probes in the first, the probes in the second) is folded across them as
-/// `Filed::absorb` folds it, its probes found. A key read only by another relation writes nothing here.
+/// `serving::read_form` over the run's filed reads (AD-018, `Reads::LAYERED = false`: chunks are absorbed into the
+/// run's single record on `file()`, never read across stratum layers): a key whose earlier chunk recorded no probes
+/// and whose later chunk recorded probes is folded by `Filed::absorb` into one record, so `read_form` plans its form
+/// from the folded counts (`Form::Order` for few probes, `Form::Block` for many), while another relation's reads do
+/// not affect `p`.
 #[test]
 fn written_reads_a_record_in_layers_as_one() {
+    use crate::code_rule_dsl::logic::access::Form;
     use rerail_prof::code_rule_dsl::logic::profile::filed;
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 3000u64;
     // The run's record: `p` by (1, 2) with no probes yet, and `q` (another relation) by (1, 2).
-    super::serving::note("p", 3, &[2, 1], 0, 0, n);
-    super::serving::note("q", 3, &[1, 2], n / 2, n / 2, n);
-    // A chunk's writes, filed over it as a stratum's layer: `p` by (1, 2) probed, and by (0, 1), its first order's lead.
+    super::serving::note("p", 3, &[2, 1], 0, 0, false, false, n);
+    super::serving::note("q", 3, &[1, 2], n / 2, n / 2, false, false, n);
+    // A chunk's writes, filed into the run: `p` by (1, 2) probed few times (planned as Order), and by (2, 0) many times (planned as Block).
     let chunk = filed::ChunkFiled::new(filed::snapshot());
     {
         let _bound = filed::bind(&chunk);
-        super::serving::note("p", 3, &[1, 2], n / 2, n / 2, n);
-        super::serving::note("p", 3, &[2, 0], n / 4, n / 4, n);
+        super::serving::note("p", 3, &[1, 2], n / 100, n / 100, false, false, n);
+        super::serving::note("p", 3, &[2, 0], 10 * n, 10 * n, false, false, n);
     }
-    let layered = filed::ChunkFiled::new(filed::snapshot().with(&[&*chunk]));
-    let _bound = filed::bind(&layered);
-    let layers = filed::read_filed(|layers: &[&super::serving::Reads]| layers.len());
-    assert_eq!(layers, 2, "the run's record and the chunk's layer");
-    let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
-    super::serving::written(&mut rels);
-    let mut rel = rels.pop().expect("p");
+    chunk.file();
+    let next = filed::ChunkFiled::new(filed::snapshot());
+    let _bound = filed::bind(&next);
+    let layers = filed::read_parts(|base: &[&super::serving::Reads], _own: Option<&super::serving::Reads>| base.len());
+    assert_eq!(layers, 1, "Reads::LAYERED = false: the run's single absorbed record");
+    let mut rel = super::Rel::new("p", b"iii", &[0, 1, 2]);
     for id in 0..n as i64 {
         rel.push(&[id % 7, id, id % 5]);
     }
     let rel = InRel::moved(rel);
-    assert!(rel.chains.iter().any(|c| c.answers(&[1, 2])), "the read by (1, 2), its probes in the later layer: an order written for it");
-    assert_eq!(rel.chains.iter().filter(|c| c.answers(&[1, 2])).count(), 1, "one order for the key, its layers folded");
+    let _ = rel.name.set("p".to_owned());
+    assert_eq!(super::serving::planned(&rel, &[1, 2]).map(|(f, _)| f), Some(Form::Order), "the read by (1, 2), its probes in the filed chunk: folded and planned as Order");
+    assert_eq!(super::serving::planned(&rel, &[2, 0]).map(|(f, _)| f), Some(Form::Block), "the read by (2, 0), many probes: planned as Block");
+    assert_eq!(super::serving::planned(&rel, &[1]), None, "a key never read by p has no record on p");
 }
 
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's
