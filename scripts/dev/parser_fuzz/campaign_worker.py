@@ -1,0 +1,126 @@
+"""Run one uninterrupted libFuzzer turn and stream corpus additions to the campaign."""
+
+import base64
+import collections
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+from build import TEST, build
+
+PREFIX = "RERAIL_FUZZ_EVENT "
+
+
+def emit(kind, **values):
+    print(PREFIX + json.dumps(dict(kind=kind, **values), separators=(",", ":")), flush=True)
+
+
+def snapshot(work, known, elapsed, coverage):
+    for directory in ("corpus", "findings"):
+        for path in (work / directory).iterdir():
+            key = (directory, path.name)
+            if key in known:
+                continue
+            if directory == "findings" and not re.fullmatch(r"[a-f0-9]{64}\.(input|diagnostic)", path.name):
+                continue
+            data = path.read_bytes()
+            if directory == "corpus" and hashlib.sha1(data).hexdigest() != path.name:
+                continue  # libFuzzer can still be writing this entry.
+            if directory == "findings" and not path.with_suffix(".input").is_file():
+                continue
+            emit("file", directory=directory, name=path.name, data=base64.b64encode(data).decode())
+            known.add(key)
+    summary = work / "findings/summary.json"
+    stats = json.loads(summary.read_bytes()) if summary.exists() else {}
+    emit("checkpoint", seconds=int(elapsed), stats={**coverage, **stats})
+    return stats
+
+
+def run(packet, work):
+    with zipfile.ZipFile(packet) as z:
+        z.extractall(work)  # The coordinator constructs this archive from content-addressed local files.
+    spec = json.loads((work / "turn.json").read_bytes())
+    for name in ("corpus", "seeds", "findings"):
+        (work / name).mkdir(exist_ok=True)
+    binary, meta = build(literals=spec["literals"])
+    emit("built", rustc=meta["rustc"], runtime_sha256=meta["runtime_sha256"])
+    known = {("corpus", p.name) for p in (work / "corpus").iterdir()}
+    options = [
+        "fuzz-parsers",
+        "-print_final_stats=1",
+        "-shuffle=0",
+        "-artifact_prefix=findings/",
+        f"-seed={spec['seed']}",
+        f"-max_len={spec['max_len']}",
+        "corpus",
+        "seeds",
+    ]
+    env = dict(
+        os.environ,
+        RERAIL_FUZZ_DIALECT=spec["target"],
+        RERAIL_FUZZ_FINDINGS=str(work / "findings"),
+        RERAIL_LIBFUZZER_ARGS=json.dumps(options),
+        RERAIL_FUZZ_HEARTBEAT="1",
+        RERAIL_FUZZ_TREE_TIER=str(spec["tier"]),
+    )
+    command = ["nice", "-n", "19", str(binary), "--exact", TEST, "--ignored", "--nocapture"]
+    log_path = work / "driver.log"
+    with log_path.open("wb") as output, log_path.open(errors="replace") as log:
+        proc = subprocess.Popen(command, env=env, cwd=work, stdout=output, stderr=subprocess.STDOUT)
+        started = None
+        tail = collections.deque(maxlen=12)
+        coverage = {}
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                for line in log:
+                    tail.append(line.rstrip()[:1024])
+                    match = re.search(r"cov:\s*(\d+)\s+ft:\s*(\d+)", line)
+                    if match:
+                        coverage.update(edges=int(match[1]), features=int(match[2]))
+                    if started is None and re.match(r"#\d+\s+INITED\b", line):
+                        started = time.monotonic()
+                        coverage["initial_callbacks"] = int(line[1:].split()[0])
+                elapsed = time.monotonic() - started if started is not None else 0
+                stats = snapshot(work, known, elapsed, coverage)
+                if elapsed >= spec["seconds"]:
+                    (work / "findings/turn-complete").touch()
+                if proc.poll() is not None:
+                    break
+            ok = (
+                proc.returncode == 0
+                and elapsed >= spec["seconds"]
+                and stats.get("callbacks", 0) > 0
+                and "edges" in coverage
+            )
+            emit("finished", ok=ok, exit=proc.returncode, detail=[] if ok else list(tail))
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+if __name__ == "__main__":
+
+    def stop(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    with tempfile.TemporaryDirectory(prefix="rerail-fuzz-turn-") as tmp:
+        run(Path(sys.argv[1]), Path(tmp))

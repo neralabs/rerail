@@ -103,25 +103,58 @@ def main():
     parser.add_argument("--dialect", action="append", help="one file dialect or tape per flag; default is all targets, priority dialects first")
     parser.add_argument("--runs", type=int, default=10000, help="executions per priority or explicitly selected dialect")
     parser.add_argument("--other-runs", type=int, default=2000, help="executions per remaining dialect in an all-dialect run")
-    parser.add_argument("--seed", type=int, default=19701, help="libFuzzer random seed")
-    parser.add_argument("--max-len", type=int, default=2048, help="maximum source bytes")
+    parser.add_argument("--seed", type=int, help="libFuzzer random seed (default 19701)")
+    parser.add_argument("--max-len", type=int, help="maximum source bytes (default 2048)")
     parser.add_argument("--additional-seeds", type=Path, help="additional corpus arranged as DIALECT/FILE")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse the saved coverage corpus; keep previous logs")
     mode.add_argument("--prepare-only", action="store_true", help="materialize seeds without building or running")
     mode.add_argument("--replay", type=Path, help="replay this input in one selected dialect")
+    mode.add_argument("--continuous", action="store_true", help="start or resume a checkpointed campaign")
+    mode.add_argument("--status", action="store_true", help="show the saved campaign progress")
+    mode.add_argument("--pause", action="store_true", help="stop the campaign after its next checkpoint")
+    parser.add_argument("--turn-seconds", type=int, help="fuzzing time per target visit (default 600)")
+    parser.add_argument("--turns", type=int, help="return after this many target visits")
+    parser.add_argument("--import-corpus", type=Path, action="append", help="import a previous campaign's target corpora")
+    parser.add_argument("--launchd", action="store_true", help="run this continuous campaign as a macOS user service")
     args = parser.parse_args()
-    if min(args.runs, args.other_runs, args.max_len, args.seed) < 1:
+    if any(n is not None and n < 1 for n in (args.runs, args.other_runs, args.max_len, args.seed, args.turn_seconds, args.turns)):
         parser.error("run counts, length and seed must be positive")
+    if not args.continuous and (args.turns or args.turn_seconds or args.import_corpus or args.launchd):
+        parser.error("campaign options require --continuous")
+    if args.launchd and (args.turns or sys.platform != "darwin"):
+        parser.error("--launchd requires macOS and an open-ended campaign")
+    if args.status or args.pause:
+        from parser_fuzz import campaign
+        if not (args.out / campaign.DB).is_file():
+            parser.error("no saved campaign in the output directory")
+        if args.status:
+            campaign.status(args.out)
+        else:
+            (args.out / "pause.request").touch()
+        return 0
     if args.resume and not args.out.is_dir():
         parser.error("the output directory for --resume does not exist")
     args.out.mkdir(parents=True, exist_ok=True)
     directory = os.open(args.out, os.O_RDONLY)
     try:
         try:
-            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            service = args.continuous and os.environ.get("RERAIL_CAMPAIGN_SERVICE") == "1"
+            fcntl.flock(directory, fcntl.LOCK_EX if service else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.error("another fuzz run is using the output directory")
+        if args.continuous:
+            import signal
+            from parser_fuzz import campaign
+            def stop(sig, frame):
+                raise KeyboardInterrupt
+            signal.signal(signal.SIGTERM, stop)
+            try:
+                return campaign.run(args, load_seeds)
+            except KeyboardInterrupt:
+                return 130
+        args.seed = args.seed or 19701
+        args.max_len = args.max_len or 2048
         return run(args, parser)
     finally:
         os.close(directory)
@@ -200,7 +233,7 @@ if __name__ == "__main__":
             raise
         print(error.code, file=sys.stderr)
         status = 2
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         status = 2
     raise SystemExit(status)

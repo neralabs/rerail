@@ -1,0 +1,118 @@
+"""Regression tests for campaign recovery. Run with python3 -m unittest parser_fuzz.test_campaign."""
+
+import base64
+import collections
+import contextlib
+import hashlib
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from . import campaign
+
+
+def options(out):
+    return SimpleNamespace(
+        out=out,
+        dialect=["tree-json", "tape"],
+        turn_seconds=31,
+        seed=10,
+        max_len=None,
+        farm=False,
+        farm_arch="arm64",
+        turns=1,
+        launchd=False,
+        import_corpus=[],
+        additional_seeds=None,
+    )
+
+
+def seeds(_):
+    return collections.defaultdict(dict, tape={})
+
+
+class CampaignTest(unittest.TestCase):
+    def test_interrupted_turn_keeps_time_corpus_and_depth_tier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            args = options(out)
+            data = b"retained"
+            name = hashlib.sha1(data).hexdigest()
+
+            def interrupt(db, directory, cfg, spec, attempt, farm):
+                self.assertEqual((spec["seconds"], spec["target"], spec["tier"]), (31, "tree-json", 0))
+                campaign.store_file(
+                    out / "tree-json",
+                    attempt,
+                    dict(directory="corpus", name=name, data=base64.b64encode(data)),
+                )
+                with db:
+                    db.execute("UPDATE attempts SET seconds=13 WHERE id=?", (attempt,))
+                raise KeyboardInterrupt
+
+            with patch.object(campaign, "run_turn", interrupt), self.assertRaises(KeyboardInterrupt):
+                campaign.run(args, seeds)
+            with contextlib.closing(sqlite3.connect(out / campaign.DB)) as db, db:
+                # SIGKILL leaves the row running. The new owner must recover it too.
+                db.execute("UPDATE attempts SET state='running'")
+            visits = []
+
+            def finish(db, directory, cfg, spec, attempt, farm):
+                visits.append((spec["target"], spec["tier"], spec["seconds"], spec["seed"]))
+                return "done", None
+
+            args.dialect = None
+            args.turn_seconds = None
+            args.turns = 3
+            with patch.object(campaign, "run_turn", finish):
+                self.assertEqual(campaign.run(args, seeds), 0)
+            self.assertEqual(
+                visits, [("tree-json", 0, 18, 11), ("tape", 0, 31, 12), ("tree-json", 1, 31, 13)]
+            )
+            self.assertEqual((out / "tree-json/corpus" / name).read_bytes(), data)
+            with contextlib.closing(sqlite3.connect(out / campaign.DB)) as db:
+                self.assertEqual(
+                    db.execute("SELECT state FROM attempts WHERE id=1").fetchone()[0], "interrupted"
+                )
+
+    def test_partial_import_resumes_from_the_original_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "state"
+            out.mkdir()
+            src = root / "old/tape/corpus"
+            src.mkdir(parents=True)
+            (src / "fixture").write_bytes(b"existing")
+            args = options(out)
+            args.import_corpus = [root / "old"]
+            digest = hashlib.sha1(b"existing").hexdigest()
+            original = campaign.atomic
+
+            def fail(path, data):
+                if path.name == digest:
+                    raise OSError("simulated interruption")
+                original(path, data)
+
+            with contextlib.closing(sqlite3.connect(out / campaign.DB)) as db:
+                with patch.object(campaign, "atomic", fail), self.assertRaises(OSError):
+                    campaign.initialize(db, out, args, seeds)
+                args.import_corpus = []
+                args.dialect = None
+                campaign.initialize(db, out, args, seeds)
+            self.assertEqual((out / "tape/corpus" / digest).read_bytes(), b"existing")
+            self.assertFalse((out / "initializing.json").exists())
+
+    def test_repeated_checkpoint_preserves_content_and_rejects_wrong_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            event = dict(
+                directory="corpus", name=hashlib.sha1(b"seed").hexdigest(), data=base64.b64encode(b"seed")
+            )
+            campaign.store_file(out, 1, event)
+            campaign.store_file(out, 2, event)
+            with self.assertRaises(ValueError):
+                campaign.store_file(out, 2, {**event, "data": base64.b64encode(b"different")})
+            self.assertEqual((out / "corpus" / event["name"]).read_bytes(), b"seed")

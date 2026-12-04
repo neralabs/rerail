@@ -1,6 +1,47 @@
 # Parser and tape fuzzing
 
-Run these commands from the repository root. Use a fresh output directory for each campaign.
+Run these commands from the repository root.
+
+## Run a continuous campaign
+
+Choose a directory on a persistent disk. On macOS, this command starts the campaign as a user service.
+
+```sh
+state="$HOME/.local/state/rerail/parser-fuzzing"
+nice -n 19 scripts/dev/fuzz-parsers --continuous --launchd --farm --out "$state"
+```
+
+The service starts at login and resumes after an unexpected exit. To run in a terminal on Linux or macOS, omit `--launchd`.
+On the first start, add `--import-corpus OLD_DIRECTORY` for each prior campaign. The import keeps one copy of each coverage input per target.
+
+```sh
+scripts/dev/fuzz-parsers --status --out "$state"
+scripts/dev/fuzz-parsers --pause --out "$state"
+nice -n 19 scripts/dev/fuzz-parsers --continuous --launchd --out "$state"
+```
+
+The last command resumes a paused service. The farm setting, target order, time budget, and seed stay in the campaign database.
+For a finite session, use `--turns N` in a terminal. To set the duration of each visit, supply `--turn-seconds N` at creation.
+
+LLVM libFuzzer spends ten minutes mutating inputs per target visit by default. The timer starts after libFuzzer loads the corpus.
+The worker sends new coverage inputs, findings, and counters to the coordinator about every five seconds.
+Each checkpoint leaves the fuzzer running. A farm disconnect can lose work since the last checkpoint.
+On recovery, the worker loads the saved corpus, uses a new random seed, and finishes the remaining time for that target.
+LibFuzzer reconstructs its edge map from the corpus. Its in-memory mutation sequence starts anew.
+
+The default schedule covers the file, fragment, literal, and tape targets. Seventeen expression grammars also have a `tree-LANGUAGE` target.
+These targets mutate five-byte recipes for valid wide, balanced, nested, and mixed trees.
+Each visit doubles the size limit, up to 65,536 children or 16,384 nested groups. Rerail nesting stops at 192 groups.
+The status output gives the greatest measured depth and child count for each target.
+
+The tape target checks the Rust and Cranelift readers. Separate visits check newly retained tape inputs on the vector interpreter, vector JIT, Metal, and CUDA.
+Each backend records the input hashes after a successful batch of up to 256 inputs. An unavailable device gets another visit on the next round.
+An interrupted batch can repeat. Each backend skips the hashes it already checked.
+
+`campaign.sqlite3` records each attempt, revision, target, time, and counters.
+Each target keeps its seeds, coverage corpus, and findings in its own directory.
+Findings use the attempt number to preserve the recipe tier and its diagnostic.
+A parser disagreement increments the findings count. A failed worker test holds that target for the current revision. Other targets continue.
 
 ## Run the fuzzer
 

@@ -22,6 +22,7 @@ unsafe extern "C" {
 #[derive(Clone)]
 enum Target {
     File(Arc<Grammar>),
+    Tree(Arc<Grammar>, u32),
     Fragment(Arc<Grammar>, &'static str),
     Literal(crate::code_rule_dsl::literal::Grammar),
     Tape,
@@ -36,18 +37,30 @@ struct Campaign {
     refused_fragments: usize,
     differences: usize,
     saved: BTreeSet<String>,
+    heartbeat: Option<Instant>,
+    max_depth: usize,
+    max_fanout: usize,
 }
 
 static CAMPAIGN: OnceLock<Mutex<Campaign>> = OnceLock::new();
 
 extern "C" fn save_summary() {
     if let Some(state) = CAMPAIGN.get().and_then(|state| state.lock().ok()) {
+        state.write_summary();
+    }
+}
+
+impl Campaign {
+    fn write_summary(&self) {
         let summary = serde_json::json!({
-            "callbacks": state.calls, "texts_checked": state.texts,
-            "tree_sitter_fallbacks": state.fallbacks, "differences": state.differences,
-            "saved_inputs": state.saved.len(), "refused_fragments": state.refused_fragments
+            "callbacks": self.calls, "texts_checked": self.texts,
+            "tree_sitter_fallbacks": self.fallbacks, "differences": self.differences,
+            "saved_inputs": self.saved.len(), "refused_fragments": self.refused_fragments,
+            "max_depth": self.max_depth, "max_fanout": self.max_fanout
         });
-        std::fs::write(state.out.join("summary.json"), summary.to_string()).unwrap();
+        let temp = self.out.join("summary.tmp");
+        std::fs::write(&temp, summary.to_string()).unwrap();
+        std::fs::rename(temp, self.out.join("summary.json")).unwrap();
     }
 }
 
@@ -59,18 +72,42 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
         unsafe { std::slice::from_raw_parts(data, len) }
     };
     let mut state = CAMPAIGN.get().unwrap().lock().unwrap();
+    if state
+        .heartbeat
+        .is_some_and(|at| at.elapsed().as_secs() >= 2)
+    {
+        if state.out.join("turn-complete").exists() {
+            // The exit hook writes the final counters and takes the same lock.
+            drop(state);
+            std::process::exit(0);
+        }
+        state.write_summary();
+        state.heartbeat = Some(Instant::now());
+    }
     state.calls += 1;
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let binary = matches!(state.target, Target::Tree(_, _));
+    let text = if binary {
+        ""
+    } else if let Ok(text) = std::str::from_utf8(bytes) {
+        text
+    } else {
         return -1;
     };
-    if bytes
-        .iter()
-        .any(|&b| b < 32 && !matches!(b, b'\t' | b'\r' | b'\n'))
+    if !binary
+        && bytes
+            .iter()
+            .any(|&b| b < 32 && !matches!(b, b'\t' | b'\r' | b'\n'))
     {
         return -1;
     }
     state.texts += 1;
     let result = match state.target.clone() {
+        Target::Tree(grammar, tier) => {
+            large_trees::check_recipe(&grammar, bytes, tier).map(|(depth, fanout)| {
+                state.max_depth = state.max_depth.max(depth);
+                state.max_fanout = state.max_fanout.max(fanout);
+            })
+        }
         Target::File(grammar) => {
             let dialect = grammar.dialect();
             if dialect.kinds().grammar().is_some()
@@ -96,8 +133,11 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
         if state.saved.len() < 8 {
             let id = crate::lower_hex(&Sha256::digest(bytes));
             if state.saved.insert(id.clone()) {
-                std::fs::write(state.out.join(format!("{id}.input")), bytes).unwrap();
-                std::fs::write(state.out.join(format!("{id}.diagnostic")), detail).unwrap();
+                let temp = state.out.join("finding.tmp");
+                std::fs::write(&temp, detail).unwrap();
+                std::fs::rename(&temp, state.out.join(format!("{id}.diagnostic"))).unwrap();
+                std::fs::write(&temp, bytes).unwrap();
+                std::fs::rename(temp, state.out.join(format!("{id}.input"))).unwrap();
             }
         }
     }
@@ -147,6 +187,16 @@ fn source_and_tape() {
     }
     let target = if label == "tape" {
         Target::Tape
+    } else if let Some(name) = label.strip_prefix("tree-") {
+        let dialect = *GrammarDialect::all()
+            .iter()
+            .find(|&&d| language::label(d) == Some(name))
+            .unwrap();
+        let tier = std::env::var("RERAIL_FUZZ_TREE_TIER")
+            .unwrap()
+            .parse()
+            .unwrap();
+        Target::Tree(Grammar::embedded(dialect).unwrap(), tier)
     } else if let Some(name) = label.strip_prefix("fragment-") {
         let (dialect, start) = language::fragment(name).expect("registered fragment");
         Target::Fragment(Grammar::embedded(dialect).unwrap(), start)
@@ -170,6 +220,9 @@ fn source_and_tape() {
         refused_fragments: 0,
         differences: 0,
         saved: BTreeSet::new(),
+        heartbeat: std::env::var_os("RERAIL_FUZZ_HEARTBEAT").map(|_| Instant::now()),
+        max_depth: 0,
+        max_fanout: 0,
     };
     assert!(CAMPAIGN.set(Mutex::new(state)).is_ok());
     let args: Vec<String> =

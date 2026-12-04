@@ -244,6 +244,49 @@ fn measure(
     ))
 }
 
+/// A small LLVM mutation can change an entire valid tree. The recipe describes
+/// structure; the full generated source never goes through the copying parity oracle.
+#[cfg(rerail_libfuzzer)]
+pub(super) fn check_recipe(
+    grammar: &Arc<Grammar>,
+    recipe: &[u8],
+    tier: u32,
+) -> Result<(usize, usize), String> {
+    let label = language::label(grammar.dialect()).unwrap();
+    let mut bytes = [0; 5];
+    let used = recipe.len().min(bytes.len());
+    bytes[..used].copy_from_slice(&recipe[..used]);
+    let a = usize::from(u16::from_le_bytes([bytes[1], bytes[2]]));
+    let b = usize::from(u16::from_le_bytes([bytes[3], bytes[4]]));
+    let span = 256usize << tier.min(8);
+    let depth = 1 + b % if label == "rr" {
+        span.min(192)
+    } else {
+        span.min(16_384)
+    };
+    let shape = match bytes[0] % 4 {
+        0 => Shape::Wide(1 + a % span),
+        1 => Shape::Balanced(1 + (a as u32 % (8 + tier.min(8)))),
+        2 => Shape::Branches(1, depth),
+        _ => Shape::Branches(1 + a % (span / depth).max(1), depth),
+    };
+    let (source, operands, width, depth) = shape.build(label);
+    let mut records = Vec::new();
+    let mut observed = (0, 0);
+    for (i, name) in FORMATS.iter().enumerate() {
+        let (stats, _) = formats::as_run(Format::parse(name)?, || {
+            measure(grammar, &source, name, &mut records, i != 0)
+        })?;
+        if stats.operands != operands || stats.fanout < width || stats.depth < depth {
+            return Err(format!(
+                "{label} {shape:?} layout {name}: source shape differs"
+            ));
+        }
+        observed = (stats.depth, stats.fanout);
+    }
+    Ok(observed)
+}
+
 #[test]
 #[ignore = "large expression parser and persisted reader benchmark"]
 fn large_expression_trees() {
