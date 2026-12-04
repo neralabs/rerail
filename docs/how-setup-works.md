@@ -687,8 +687,9 @@ whichever daemon is running and never brings its own version back.
 
 `rerail.sqlite` records its compatibility floor in `PRAGMA user_version`: the oldest schema version a Rerail must read to open it.
 
-Once a newer Rerail raises the floor, older versions refuse the file. To run an older version against it anyway, put
-back the copy `rerail update` took before that version change:
+Once a newer Rerail raises the floor, older versions refuse the file. An older daemon still running with a session open
+stops once its read of the scan settings fails on the file's new shape, and says why in `daemon.log`. To run an older
+version against it anyway, put back the copy `rerail update` took before that version change:
 
 1. Stop Rerail (`rerail daemon stop`) and close the coding agent sessions that have it open.
 2. Keep `rerail.sqlite` elsewhere if you need what changed since the update.

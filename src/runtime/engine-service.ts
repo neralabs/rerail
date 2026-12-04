@@ -527,15 +527,22 @@ function routedRuntimeOptions(
     return { ...serviceDefaults, storageRoot: resolvePath(options.storageRoot), databasePath: serviceDatabasePath, workspaceRoot: resolvePath(workspaceRoot) };
   }
   const databasePath = resolvePath(configuration.databasePath ?? serviceDatabasePath);
-  // The service's Merge Assist is over its own database; a runtime over another makes its own.
-  const mergeAssist = databasePath === serviceDatabasePath ? options.mergeAssist : undefined;
   return {
     storageRoot: resolvePath(configuration.storageRoot),
     modelPath: resolvePath(configuration.modelPath),
     databasePath,
     workspaceRoot: resolvePath(workspaceRoot),
-    ...(mergeAssist === undefined ? {} : { mergeAssist }),
+    ...(databasePath === serviceDatabasePath ? overServiceDatabase(options) : {}),
   };
+}
+
+/**
+ * What a runtime over the service's own database takes of the service: its Merge Assist, and what stops the service
+ * when the database becomes one this build can no longer open. A runtime over another database makes its own Merge
+ * Assist, and a refusal of that file leaves the service's own database as it was.
+ */
+function overServiceDatabase({ mergeAssist, onDatabaseRefused }: EngineServiceOptions): Pick<RerailRuntimeOptions, "mergeAssist" | "onDatabaseRefused"> {
+  return { ...(mergeAssist === undefined ? {} : { mergeAssist }), ...(onDatabaseRefused === undefined ? {} : { onDatabaseRefused }) };
 }
 
 async function routeEngineEvent(
@@ -751,6 +758,14 @@ async function closeIdleSessions(state: EngineRoutingState, idleMs: number, now:
 async function sweepIdle(state: EngineRoutingState, options: EngineServiceOptions, databasePath: string): Promise<void> {
   const idleMs = options.idleSessionMs ?? IDLE_SESSION_MS;
   await Promise.all([state.kept.sweep(), sweepSessions(state, idleMs, options.now ?? Date.now, databasePath)]);
+}
+
+/**
+ * Writes an idle sweep's failure that none of its steps reported to the daemon's log, with its stack: what comes this
+ * far is most likely a fault of this build, which the stack locates. The next sweep runs as ever.
+ */
+function reportIdleSweepFailure(error: unknown): void {
+  process.stderr.write(`rerail daemon: the sweep of idle sessions failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
 }
 
 /**
@@ -1577,8 +1592,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     },
   };
   server.requestTimeout = 30_000;
-  // Never keeps the process alive; `closeIdleSessions` reports its own failures.
-  const idleSweep = setInterval(() => void sweepIdleSessions(), IDLE_SWEEP_MS);
+  // Never keeps the process alive. Each step of a sweep reports its own failures; a rejection that still came out of one
+  // would reach Node unhandled from this timer and end the daemon, so it goes to the daemon's log.
+  const idleSweep = setInterval(() => void sweepIdleSessions().catch(reportIdleSweepFailure), IDLE_SWEEP_MS);
   idleSweep.unref();
   try {
     socketPath = await listenOnSocket(server, options.socketPath, options);

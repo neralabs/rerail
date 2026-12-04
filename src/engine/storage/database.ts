@@ -250,6 +250,20 @@ function checkedStamp(database: RerailDatabase, path: string, supported: number)
 }
 
 /**
+ * The refusal an open of this build would give the file `database` holds now ({@link schemaRefusal}), or undefined when
+ * it would open it, or when its stamp cannot be read either. For a process that keeps the file open: a newer Rerail can
+ * raise the file's floor meanwhile, after which this build would misread it.
+ */
+export function databaseRefusal(database: RerailDatabase, path: string): string | undefined {
+  try {
+    return schemaRefusal(path, schemaStamp(database), schemaVersionOf(RERAIL_MIGRATIONS));
+  } catch {
+    // A stamp that cannot be read says nothing of the file's version: the caller's own error stands.
+    return undefined;
+  }
+}
+
+/**
  * Open the Rerail database, creating the directory, file, and schema as needed.
  * Writers own the file mode (0600) and directory mode (0700) they create. A writable open keeps the Rerail home private
  * as a daemon start does (`makeRerailHome`), so every command that writes the home with no daemon running tightens a

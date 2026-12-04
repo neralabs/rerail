@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { queryObjects } from "node:v8";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { RerailDaemon } from "../../src/daemon/index.js";
@@ -13,7 +14,7 @@ import { DeliveryWait } from "../../src/daemon/delivery-wait.js";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import { NativeSessionClient } from "../../src/harness/index.js";
 import { RerailRuntime, SqliteSessionReader } from "../../src/runtime/index.js";
-import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditStore } from "../../src/engine/index.js";
+import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditControlStore, SqliteAuditStore } from "../../src/engine/index.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -546,6 +547,77 @@ describe("NativeSessionServer request boundary", () => {
     await server.handle({ ...session, operation: "ingest", event: { kind: "user-prompt", sessionId: "s", eventId: "p", text: "hi" } });
     await vi.waitFor(() => expect(of).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   });
+
+  // The daemon passes its way out's stop, which closes this server: a session here keeps it from running on a file a
+  // newer Rerail raised the floor of, and each session's end, which reads the settings on its own path, fails there.
+  it("hands a refusal of the daemon's database to onDatabaseRefused once a newer Rerail raised its floor, then closes every session and answers their held asks", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const databasePath = join(root, "rerail.sqlite");
+    startTestRepository(root, databasePath);
+    const refused = vi.fn<(refusal: string) => void>();
+    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath, onDatabaseRefused: refused });
+    server = opened;
+    const answered: string[] = [];
+    const held = await Promise.all(["s", "t"].map(async (sessionId) => {
+      const session = { workspaceRoot: root!, sessionId, host: "omp" as const };
+      await opened.handle({ ...session, operation: "initialize", entries: [] });
+      await opened.handle({ ...session, operation: "await-code-rules" });
+      await opened.handle({ ...session, operation: "poll" });
+      // Wrapped, so this map waits for the ask to be sent, not answered.
+      return { ask: opened.handle({ ...session, operation: "await-deliveries" }).then((reply) => {
+        answered.push(sessionId);
+        return reply;
+      }) };
+    }));
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const later = new Database(databasePath);
+    try {
+      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
+      await vi.waitFor(() => expect(refused).toHaveBeenCalledWith(expect.stringContaining("was written by a newer Rerail (schema v1000)")), { timeout: 15_000 });
+      expect(answered).toEqual([]);
+
+      await expect(opened.close()).resolves.toBeUndefined();
+      await expect(Promise.all(held.map(({ ask }) => ask))).resolves.toEqual([{ deliveries: [], entries: [] }, { deliveries: [], entries: [] }]);
+      const lines = said.mock.calls.map(([line]) => String(line));
+      for (const sessionId of ["s", "t"]) {
+        expect(lines.filter(line => line.startsWith(`Rerail native session ${sessionId} could not end as the server closed:`) && line.includes("no such column"))).toHaveLength(1);
+      }
+    } finally {
+      said.mockRestore();
+      later.close();
+    }
+  }, 30_000);
+
+  // Only a refusal of the daemon's own database stops it: a session whose start names another file runs over that file
+  // alone, and a newer Rerail that raised that file's floor leaves the daemon serving every other session.
+  it("leaves onDatabaseRefused alone when a newer Rerail raised the floor of another database a session names, and writes that session's failed read once", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const otherDatabase = join(root, "other.sqlite");
+    startTestRepository(root, otherDatabase);
+    const refused = vi.fn<(refusal: string) => void>();
+    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath: join(root, "rerail.sqlite"), onDatabaseRefused: refused });
+    server = opened;
+    const session = { workspaceRoot: root, sessionId: "s", host: "omp" as const };
+    await opened.handle({ ...session, operation: "initialize", entries: [], input: { databasePath: otherDatabase } });
+    await opened.handle({ ...session, operation: "await-code-rules" });
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const unread = () => said.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith("rerail daemon: could not read the scan settings for "));
+    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings");
+    const later = new Database(otherDatabase);
+    try {
+      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
+      // Each tick reads the session again after its read failed: the first failed read wrote the line, four more could not.
+      await vi.waitFor(() => expect(reads.mock.results.filter(({ type }) => type === "throw").length).toBeGreaterThanOrEqual(5), { timeout: 15_000 });
+      expect({ refused: refused.mock.calls, unread: unread() }).toEqual({ refused: [], unread: [expect.stringContaining("no such column")] });
+      await expect(opened.close()).resolves.toBeUndefined();
+    } finally {
+      said.mockRestore();
+      reads.mockRestore();
+      later.close();
+    }
+  }, 30_000);
 });
 
 describe("native sessions at rest", () => {

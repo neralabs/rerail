@@ -16,9 +16,11 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
  * `restart` (the heap ceiling) closes it, starts the next daemon and exits. The first to ask wins and the other does
  * nothing: a stop during a restart closes nothing twice, and a restart during a stop never starts a daemon that
  * `rerail daemon stop` was ending. A failed release or relaunch is said and exits 1 like a failed close: it used to
- * escape as an unhandled rejection, a crash that wrote neither why nor the exit code.
+ * escape as an unhandled rejection, a crash that wrote neither why nor the exit code. `refused` (a database this build
+ * can no longer open) is a stop that first writes the refusal to the log, once, when it is the first to ask: the next
+ * hook and `rerail status` then open the file themselves and say the same.
  */
-export function daemonExit(steps: DaemonExitSteps): { stop: () => void; restart: () => void } {
+export function daemonExit(steps: DaemonExitSteps): { stop: () => void; restart: () => void; refused: (refusal: string) => void } {
   let closing = false;
   const closeThen = (next: (() => void) | undefined, what: string): void => {
     if (closing) return;
@@ -38,5 +40,9 @@ export function daemonExit(steps: DaemonExitSteps): { stop: () => void; restart:
       steps.exit(0);
     }, fail);
   };
-  return { stop: () => closeThen(undefined, "shutdown"), restart: () => closeThen(steps.relaunch, "restart") };
+  const refused = (refusal: string): void => {
+    if (!closing) steps.log(`rerail daemon: stopping: ${refusal}\n`);
+    closeThen(undefined, "shutdown");
+  };
+  return { stop: () => closeThen(undefined, "shutdown"), restart: () => closeThen(steps.relaunch, "restart"), refused };
 }
