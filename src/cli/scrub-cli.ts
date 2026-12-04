@@ -13,6 +13,7 @@ import {
 } from "../engine/storage/database.js";
 import { openLedgerFile, readLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { isStoredItem, storedList } from "../engine/storage/stored-list.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { type HookHost, pendingPath, scrubbedPendingText, withPendingFileLock } from "../harness/hook-adapter.js";
@@ -154,12 +155,12 @@ const VIOLATIONS = { store: storedViolations, missing: violationMissingText };
 const FAILURES = { store: storedFailures, missing: failureMissingText };
 
 /**
- * The items of the findings list `text` holds, or why it does not read (`UnreadList`): for a text that is no JSON, a
- * fixed reason, since the parser's message quotes the text around where it stopped, which may be the secret scrubbed.
+ * The items of the findings list `text` holds, or why it does not read (`UnreadList`): `storedList`'s reason, a fixed
+ * one for a text that is no JSON, or the text an item lacks.
  */
 function findingsItems(text: string, missing: MissingText): unknown[] | string {
   const items = storedList(text, "object");
-  if (typeof items === "string") return jsonValue(text) === undefined ? "it is no JSON" : items;
+  if (typeof items === "string") return items;
   // Objects, as `storedList` checked.
   return items.map(item => missing(item as Readonly<Record<string, unknown>>)).find(why => why !== null) ?? items;
 }
@@ -892,7 +893,9 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
  * `rerail scrub`: redacts secrets from what earlier builds stored, with the scrubber writes now use (`secret-scrub`):
  * the Rerail database's events and audit text (then rewritten so the old text is gone from its bytes and WAL), the
  * copy `rerail update` keeps of it for a rollback, the session ledgers and held steers of every checkout it records,
- * and `daemon.log`. A running daemon and running sessions carry on: no line a session or the daemon appends to a
+ * and `daemon.log`; and it removes the `.rerail` children's folders a stopped Rerail process left in the home
+ * (`removeLeftoverChildFolders`), copies of source text and findings no rewrite could redact. A running daemon and
+ * running sessions carry on: no line a session or the daemon appends to a
  * ledger or `daemon.log` while it runs is lost or written over (`rewriteAppendedFile`), and a hook never loses a steer
  * it holds (`scrubPending`). A step that fails is reported and the others still run; the exit code is 1 when anything
  * was left for another run, or an audit's findings it cannot rewrite (`printUnreadAudits`). Running it again changes
@@ -911,19 +914,26 @@ export async function runScrubCommand(args: readonly string[], usage: () => stri
   if (existsSync(copy)) complete = scrubDatabaseFile(copy, () => openSqliteDatabase(copy)) && complete;
   const files = await scrubSessionFiles(scrubbed.recorded);
   const daemonLogLines = await scrubDaemonLog(home, files);
-  return reportScrub(files, daemonLogLines, complete);
+  const childFolders = removeLeftoverChildFolders(home);
+  return reportScrub(files, daemonLogLines, childFolders, complete);
 }
 
 /**
  * Prints what `rerail scrub` scrubbed and what it left, and gives its exit code: 1 when the databases were not all
- * scrubbed or a file was left for another run, 0 otherwise.
+ * scrubbed or a file or folder was left for another run, 0 otherwise. A child's folder a running Rerail process still
+ * uses is named, and fails nothing: it goes when that process's child ends, or at the next daemon's start.
  */
-function reportScrub(files: SessionFilesReport, daemonLogLines: number, databasesComplete: boolean): number {
+function reportScrub(files: SessionFilesReport, daemonLogLines: number, childFolders: LeftoverChildFolders, databasesComplete: boolean): number {
   process.stdout.write(
     `Scrubbed ${plural(files.lines, "line")} in ${plural(files.files, "session ledger")} and ${plural(files.pendingFiles, "held steer file")} `
     + `across ${plural(files.checkouts, "checkout")}; ${plural(daemonLogLines, "line")} of daemon.log.\n`,
   );
+  if (childFolders.removed.length > 0) {
+    process.stdout.write(`Removed ${plural(childFolders.removed.length, ".rerail child folder")} a stopped Rerail process left.\n`);
+  }
   for (const unlisted of files.unlisted) process.stdout.write(`Could not list ${unlisted}; a session it does not record is left.\n`);
   for (const skipped of files.skipped) process.stdout.write(`Left ${skipped}; run rerail scrub again.\n`);
-  return databasesComplete && files.skipped.length === 0 ? 0 : 1;
+  for (const { folder, error } of childFolders.failed) process.stdout.write(`Left ${folder} (${error}); run rerail scrub again.\n`);
+  for (const { folder, owner } of childFolders.inUse) process.stdout.write(`Left ${folder}: Rerail process ${owner} still uses it, and removes it when done.\n`);
+  return databasesComplete && files.skipped.length === 0 && childFolders.failed.length === 0 ? 0 : 1;
 }

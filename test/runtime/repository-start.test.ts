@@ -572,10 +572,10 @@ describe.runIf(process.platform === "win32")("On Windows, a folder outside Git t
     expect(earlierKey).not.toBe(stored);
     const database = openRerailDatabase(databasePath);
     try {
-      const { repositoryKey, cloneId } = recordCheckout(database, spelled);
+      const { repositoryKey, cloneId } = recordCheckout(database, spelled, "person");
       database.$client.prepare("UPDATE repositories SET started = 1, configured_at = 1 WHERE repository_key = ?").run(repositoryKey);
       if (!recordedHere) database.$client.prepare("DELETE FROM checkouts WHERE checkout_path = ?").run(stored);
-      database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, ?, 0, 1, 1)")
+      database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, ?, 0, 1, 1, 1)")
         .run(earlierKey, repositoryKey, cloneId);
     } finally {
       database.$client.close();

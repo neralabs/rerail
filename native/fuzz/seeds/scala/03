@@ -1,0 +1,8 @@
+object A {
+  val c = g
+    .d(x).w(
+      a.S { case y =>
+        h(y) // c
+      }("m"),
+    )
+}

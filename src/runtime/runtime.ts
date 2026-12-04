@@ -54,7 +54,7 @@ import { keepFolderPrivate } from "../engine/storage/private-files.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { callNamesSecretPath, WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
-import { mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { AutomaticRecordingRefused, mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { placeCheckout, placeReached } from "../engine/catalog/checkouts/checkout-placement.js";
 import { GitReads } from "../engine/git.js";
 import type { CheckoutContext } from "../engine/catalog/repository-model.js";
@@ -67,6 +67,7 @@ import { LiveConversationRules } from "../engine/catalog/conversation-rule-sync.
 import type { RuleMode } from "../engine/catalog/rule-mode.js";
 import { rerailToolCallFindings } from "../engine/rr/rr-tool-calls.js";
 import type { RrToolCall } from "../engine/rr/rr-runner.js";
+import { withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
@@ -1694,6 +1695,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #audits: SqliteAuditStore;
   /** The database's record writer, for the seen time of the checkout a session starts in (`#startingCheckout`). */
   readonly #checkoutRecords: RecordWriter;
+  /**
+   * The checkouts a session's start could not record, whose recorded row their clone id file no longer names
+   * ({@link AutomaticRecordingRefused}): no repository's rules run there, and the session's note says a person records
+   * it, until a later start records it.
+   */
+  readonly #refusedCheckouts = new Set<string>();
   readonly #steersInFlight = new Set<Promise<AdapterDelivery | undefined>>();
   /** The steer each answer's delivery came from, and its session, until the answer reaches its asker or comes back (`returnUndelivered`). */
   readonly #handedOut = new WeakMap<AdapterDelivery, HandedOut>();
@@ -1980,10 +1987,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   async #ingestInSession(state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
-    state.ruleSync?.refresh();
+    // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
+    await withRuleFilesRead(() => state.ruleSync?.refresh());
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
     const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event) : state.codeRuleBridge;
-    bridge?.refreshCodeRules();
+    // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
+    // checkout's rules asked for, and no other session waits with it.
+    await withRuleFilesRead(() => bridge?.refreshCodeRules());
     if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     await this.#noteTurnWindow(state, event);
     await this.#ingestEventWork(state, bridge, event, yields, signal);
@@ -2882,9 +2892,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * What the session-start note says of `state`'s rules, as the session's footer reads its coverage
    * (`SqliteSessionReader.hud`): its checkout is not set up; the rules it runs while they are current; or no count where
    * the checkout is stopped or the rules were loaded before the configuration last changed, which the session's next
-   * tool call loads again. Asked once the session's start is taken, when its coverage is recorded.
+   * tool call loads again. Asked once the session's start is taken, when its coverage is recorded. A checkout no person
+   * accepted into the repository its remote names runs none of its rules, and reads as not set up, as the status line
+   * shows it: Rerail checks nothing there until the person runs `rerail start` there.
    */
   #sessionNoteRules(state: RuntimeSessionState): SessionNoteRules {
+    if (this.#refusedCheckouts.has(state.checkout.root) || this.#catalogs.unaccepted(state.checkout.root)) return { setUp: false, accepted: false };
     const eligibility = this.#catalogs.eligibility(state.checkout.root);
     if (eligibility === "not-set-up") return { setUp: false };
     return { setUp: true, ruleCount: eligibility === "ok" ? this.#currentRuleCount(state) : null };
@@ -4353,7 +4366,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /** A session's start, which happened at `observedAt` when it reaches the runtime later (`IngestOptions.observedAt`). */
   async #ingestSessionStart(event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined): Promise<readonly AdapterDelivery[]> {
     const { session } = event;
-    this.#sessions.get(session.sessionId)?.ruleSync?.refresh();
+    await withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh());
     assertEventHost(session.host);
     if (this.#autostart) autostartDaemon();
     await this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event));
@@ -4383,10 +4396,21 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // A folder that does not exist fails here (ENOENT), before anything is recorded or created for it.
     const cwd = checkoutRealpath(session.cwd);
     // A checkout recorded already is only seen again, a record write that never waits here for another process's lock,
-    // but for the first adoption of a remote its clone-keyed repository gained (`recordCheckout`).
-    const known = recordCheckout(this.#catalogs.database, cwd, Date.now(), this.#checkoutRecords);
-    if (known !== undefined && !known.git) this.#owners.addPlainRoot(known.checkoutPath);
+    // but for the first adoption of a remote its clone-keyed repository gained (`recordCheckout`). No person asked for
+    // this recording, so it never moves a recorded path to another repository: refused, the session runs as in a
+    // checkout not recorded, its rules none, and the daemon's log and the session's note say why.
+    let refused = false;
+    try {
+      const known = recordCheckout(this.#catalogs.database, cwd, "automatic", Date.now(), this.#checkoutRecords);
+      if (!known.git) this.#owners.addPlainRoot(known.checkoutPath);
+    } catch (error) {
+      if (!(error instanceof AutomaticRecordingRefused)) throw error;
+      refused = true;
+      process.stderr.write(`rerail: session ${session.sessionId}: ${error.message}\n`);
+    }
     const start = startingCheckout(this.#owners, cwd);
+    if (refused) this.#refusedCheckouts.add(start.checkoutRoot);
+    else this.#refusedCheckouts.delete(start.checkoutRoot);
     // The session's rule coverage reads the checkout's catalog before its evaluator opens. Other sessions' lanes in the
     // checkout share that catalog and read it again only at their own use, so its rules are read here. A catalog not
     // built yet is built off the daemon's thread before the coverage reads it (`#sessionRulesBuilt`).
@@ -4405,7 +4429,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       return { registry, turn: 0, ruleSync: undefined };
     }
     const ruleSync = new LiveConversationRules(this.#catalogs.conversationRules(checkout.root, checkout.folder), registry);
-    ruleSync.prime();
+    // Its `.rerail` tool-call rules whose files the daemon is still reading load once those reads are done.
+    await withRuleFilesRead(() => ruleSync.prime());
     return {
       registry,
       turn: replayLedger(registry, ledger),

@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
-import { openRerailDatabase, recordCheckout, stableJsonText } from "../../src/engine/index.js";
+import { openRerailDatabase, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
@@ -135,7 +135,7 @@ describe("rerail scrub", () => {
     const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
     const live = openRerailDatabase(path);
     try {
-      const { repositoryKey } = recordCheckout(live, checkout);
+      const { repositoryKey } = recordCheckout(live, checkout, "person");
       const recordedCheckout = live.$client.prepare("SELECT checkout_path FROM checkouts").pluck().get() as string;
       live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES ('s1', 'omp', ?, ?, 1, 2)")
         .run(checkout, repositoryKey);
@@ -225,7 +225,7 @@ describe("rerail scrub", () => {
     linkFolder(elsewhere, join(checkout, ".rerail"));
     const database = openRerailDatabase(join(home, "rerail.sqlite"));
     try {
-      recordCheckout(database, checkout);
+      recordCheckout(database, checkout, "person");
     } finally {
       database.$client.close();
     }
@@ -284,6 +284,35 @@ describe("rerail scrub", () => {
       live.$client.close();
     }
   });
+
+  // A daemon killed outright leaves its `.rerail` children's folders: copies of source text and findings, unredacted.
+  it("removes the .rerail child folders a stopped Rerail process left in the home and the temporary folder, and keeps those of a running one", async () => {
+    const { root, home, live, printed } = await scrubFixture();
+    const temp = join(root, "temp");
+    mkdirSync(temp);
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, temp);
+    try {
+      const { pid: gone } = spawnSync(process.execPath, ["-e", ""]);
+      const started = Math.round(performance.timeOrigin);
+      const left = join(home, RR_CHILDREN_FOLDER, `session-${gone}-${started}-a1b2c3`);
+      const running = join(home, RR_CHILDREN_FOLDER, `run-${process.pid}-${started}-d4e5f6`);
+      // A command's, run with no home it could write.
+      const leftInTemp = join(temp, `${TEMP_CHILD_FOLDER_PREFIX}run-${gone}-${started}-g7h8i9`);
+      for (const folder of [left, running, leftInTemp]) {
+        mkdirSync(join(folder, "out"), { recursive: true });
+        writeFileSync(join(folder, "out", "outputs.rro"), "the source a run read");
+      }
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(readdirSync(join(home, RR_CHILDREN_FOLDER))).toEqual([`run-${process.pid}-${started}-d4e5f6`]);
+      expect(readdirSync(temp)).toEqual([]);
+      expect(printed()).toContain("Removed 2 .rerail child folders a stopped Rerail process left.");
+      expect(printed()).toContain(`Left ${running}: Rerail process ${process.pid} still uses it`);
+    } finally {
+      live.$client.close();
+    }
+  });
 });
 
 /** A Rerail home recording one checkout, with an event that holds a token earlier builds stored. */
@@ -296,7 +325,7 @@ async function scrubFixture() {
   mkdirSync(checkout);
   const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
   const live = openRerailDatabase(join(home, "rerail.sqlite"));
-  const { repositoryKey } = recordCheckout(live, checkout);
+  const { repositoryKey } = recordCheckout(live, checkout, "person");
   const recordedCheckout = live.$client.prepare("SELECT checkout_path FROM checkouts").pluck().get() as string;
   live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES ('s1', 'omp', ?, ?, 1, 2)")
     .run(checkout, repositoryKey);
@@ -955,8 +984,9 @@ describe("rerail scrub alongside running sessions", () => {
       event.run("as-key", stableJsonText(grant), serialize(grant));
       // Only a hand edit repeats a key, and an event's text is read only where its node:v8 copy is gone too.
       event.run("repeated", `{"kind":"call","toolName":"note","input":{"note":"${token}","note":"x"}}`, null);
-      // A number under a secret-like key: the text rule reads it as a value, and the store writes the row as it is.
-      const asStored = stableJsonText({ kind: "call", toolName: "pin", input: { token: 123456789012345 } })!;
+      // A quoted value only the text rule reads, from one string's quote to the next string (`token='` ... `'`): no
+      // string of the stored value holds a secret, so the store writes the row as it is.
+      const asStored = stableJsonText({ kind: "call", toolName: "pin", input: { a: "token='", b: "Zk9xQ2mP7vLw8s'" } })!;
       event.run("as-stored", asStored, null);
       const violations = JSON.stringify([{
         id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: "x", path: "src/a.ts", captures: {}, variables: {},
@@ -1156,7 +1186,7 @@ describe("rerail scrub over a value stored as another type than its column's", (
       // A second checkout, read after the first (`ORDER BY checkout_path`), with a ledger of its own.
       const next = join(root, "repo2");
       mkdirSync(next);
-      recordCheckout(live, next);
+      recordCheckout(live, next, "person");
       const nextSessions = join(live.$client.prepare("SELECT checkout_path FROM checkouts WHERE checkout_path <> ?").pluck().get(checkout) as string, ".rerail", "sessions");
       const nextLedger = join(nextSessions, createHash("sha256").update("s1").digest("hex"), "events.jsonl");
       mkdirSync(join(nextLedger, ".."), { recursive: true });

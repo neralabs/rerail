@@ -10,7 +10,7 @@ import { setRepositoryStarted, stopRerail } from "../../src/runtime/index.js";
 export function startTestRepository(workspace: string, databasePath = defaultRerailDatabasePath()): string {
   const database = openRerailDatabase(databasePath);
   try {
-    const { repositoryKey } = recordCheckout(database, workspace);
+    const { repositoryKey } = recordCheckout(database, workspace, "person");
     setRepositoryStarted(database, repositoryKey, true);
     return repositoryKey;
   } finally {

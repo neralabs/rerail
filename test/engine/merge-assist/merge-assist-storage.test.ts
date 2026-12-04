@@ -58,8 +58,8 @@ describe("Merge Assist storage", () => {
     git(main, "init", "-q", "-b", "main");
     git(main, "commit", "-q", "--allow-empty", "-m", "base");
     git(main, "worktree", "add", "-q", "-b", "feature", checkout);
-    recordCheckout(db, main);
-    recordCheckout(db, checkout);
+    recordCheckout(db, main, "person");
+    recordCheckout(db, checkout, "person");
     db.insert(mergeAssistState).values([`conflicts:${checkout}`, `scan:${checkout}`, `scanning:${checkout}`, `unheard:${checkout}`, `settings:${REPOSITORY}`]
       .map(key => ({ key, valueJson: "[]", updatedAt: 1 }))).run();
     git(main, "worktree", "remove", checkout);

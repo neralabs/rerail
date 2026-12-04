@@ -14,7 +14,7 @@
  * further pages the person loaded.
  */
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
-import { data, ui, sinceFor, setScope, pagedList, panelRuleId } from "./state.js";
+import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
 import { findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
@@ -232,9 +232,11 @@ export function attachedPacksOf(entries, unavailable) {
 }
 
 async function loadRules() {
+  const sentAt = Date.now();
   const body = await fetchFresh(`/api/repository/rules?${scopeQuery()}`, "rules");
   if (body === undefined) return false;
-  data.rules = toStoredRules(body.rules);
+  // A rule the toast's Undo put back keeps the date it was first added.
+  data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   return true;
 }

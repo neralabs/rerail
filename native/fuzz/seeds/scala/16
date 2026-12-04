@@ -1,0 +1,23 @@
+package a.b {
+  import c.D
+  object E
+}
+
+package f {
+  @Inject
+  private object G {
+    opaque type H = Int
+    private inline def i = 1
+    inline given j[T](using K): L[T] = M
+    val n = 10 seconds
+    val o = p(q, initialDelay = 0 seconds, r = 1)
+    val s = t map (u _)
+    val v = w.x(y.extension)
+    val z = Seq('a, 'b)
+    type T <: U
+    val a1, b1 = 1
+  }
+  case class X(a: Int) derives Codec
+  @Ann
+  case class Y(b: Int)
+}

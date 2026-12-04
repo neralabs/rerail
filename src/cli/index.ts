@@ -12,7 +12,7 @@ export {
 export { runRulesCommand } from "./project-cli.js";
 export { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
 export { AGENT_SESSION_VARIABLES, agentSession } from "../engine/agent-session.js";
-export { parseRuleDraft, testRuleDraftCases } from "./rule-draft.js";
+export { parseRuleDraft, showRule, testRuleDraftCases } from "./rule-draft.js";
 export {
   MOCK_CODE_RULES,
   MOCK_CONVERSATION_RULES,

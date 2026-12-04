@@ -71,7 +71,7 @@ packs/<id>/
 │                       are pack test data, not in git (see Pack data); publish/ while a pull request publishes data
 └── candidates/         ports still being evaluated: scored and reported, never gated, never shipped; README.md
                         says what each is waiting on and holds their rule details. An own `.rerail` rule left out of
-                        the pack keeps its file and cases here (`candidates/rules/`, `candidates/cases/`), unlisted
+                        the pack keeps its file here (`candidates/rules/`), unlisted; its cases stay in pack test data
 ```
 
 `<id>` is lowercase letters, digits and dashes. It is the directory name, the `id` in `pack.json` and the npm name
@@ -114,6 +114,8 @@ packs/<id>/
 - **`repository`**: this repository and the pack's directory. `publishConfig.access` is `public`, like core.
 - **`private`**: `true` makes a pack that is never published. It needs no `publishConfig`; `false` is refused (a
   published pack omits `private`).
+- **`license`**: check 5 requires it of every pack here. Core never reads it, so a pack kept outside this repository
+  and never published may leave it out ([a project's own pack](rule-packs.md#the-packs)).
 
 <details>
 <summary>Why these fields</summary>
@@ -309,6 +311,14 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
 - **Includes.** `#include` finds core's `.rerail` library, which core ships, and then files beside the including
   file. A library file only the pack's rules use belongs to the pack: put it under `rules/` (`rules/lib/<name>.rerail`,
   included as `#include "lib/<name>.rerail"`), where it is published with the rules and takes no `pack.json` entry.
+- **Secret-like files.** A `.rerail` rule never reads a file named like one holding secrets (`.env`, `secrets.yaml`,
+  `id_rsa`, anything under `.ssh/`; `SENSITIVE_FILE_NAMES` and `SENSITIVE_FOLDER_NAMES` in
+  `src/engine/path-boundary.ts`), in a session, an audit or `rerail scan`: the run lists none, reads none as input or
+  through `.input` or a base revision. A path is judged by its real path, every link on the way followed, and one whose
+  real path lies outside the checkout is not read either; a walk of a folder outside Git enters no folder link that
+  leads out of it. A message and fix can quote any file a run reads, wherever the finding points, so none can quote
+  such a file; the rule also reports nothing in one.
+- **Captures.** Each value a message interpolates is cut to its first line and 80 characters.
 - **Several documents.** A `.rerail` file has one `.language`, so a rule that reads several languages is several
   files of one `.policy` id: `rules/<id>.rerail`, the rule's `document`, and its other documents, listed in order
   under `parts` as `rules/<id>.<part>.rerail`, the part named for what it reads (`rules/<id>.php.rerail`,
@@ -332,11 +342,12 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   none of those arguments. An argument read by a variable key, or only under a negation, names none.
   Its examples are commands, as a JSON `tool:*` rule's are: `{ "text": "npm run fixtures:push" }`, with no `path`,
   each run as a Bash call whose `command` is the text.
-- **Tests.** The file's `.test` blocks are its own tests. Their fixtures may be written inline, read from files
-  outside `rules/` (`cases/<id>/…`) that `files` does not publish, or read from the pack's own test data, not in git:
-  a small repository per rule under `upstream/<tool>/authored/<id>/`, published to S3 like any pack data and fetched
-  with `npm run fixtures:pull` ([pack data](#pack-data)). A rule that ports no tool needs at least one; a port is
-  proven by its port entry, against its tool's findings, as a JSON port is (check 2).
+- **Tests.** The file's `.test` blocks are its own tests. Their fixtures may be written inline, or read from the pack's
+  own test data, not in git: a small repository per rule under `upstream/<tool>/authored/<id>/` (a candidate's too,
+  read as `../../upstream/…` from `candidates/rules/`), published to S3 like any pack data and fetched with
+  `npm run fixtures:pull` ([pack data](#pack-data)). A case repository holds manifests, lockfiles and code written to be
+  wrong, so it is never tracked in git, where security scanners would report it as Rerail's. A rule that ports no tool
+  needs at least one; a port is proven by its port entry, against its tool's findings, as a JSON port is (check 2).
 - **Digest.** A rule's digest covers its text and the bytes of every file it includes, core's library among them, so
   an edit to any of them, or a core update that changes the library, checks the pack with the engine again.
 - **A pack the engine refuses.** A file the engine cannot read or check leaves the whole pack out, with the engine's
@@ -663,9 +674,9 @@ A code-rule document has text for two readers: people, and the coding agent.
 
 ```text
 Rerail found 2 problems in your last edit:
-- src/grade.js:1:8 — <message> [complexity-cyclomatic-javascript]
+- `src/grade.js:1:8` — <message> [complexity-cyclomatic-javascript]
   Suggested fix: delete 14:3–14:12
-- src/api.py:42:5 — <message> [bandit-b113-request-without-timeout]
+- `src/api.py:42:5` — <message> [bandit-b113-request-without-timeout]
 Fix these, or tell the user in one line why you won't and run `rerail feedback <rule-id> '<that line>'`.
 ```
 

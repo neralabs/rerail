@@ -159,7 +159,7 @@ describe("a clone id file Rerail refuses", () => {
     const before = recorded(clone.databasePath);
     const database = openRerailDatabase(clone.databasePath);
     try {
-      expect(() => recordCheckout(database, clone.clone)).toThrow(words);
+      expect(() => recordCheckout(database, clone.clone, "person")).toThrow(words);
     } finally {
       database.$client.close();
     }

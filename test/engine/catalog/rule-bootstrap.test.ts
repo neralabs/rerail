@@ -12,6 +12,7 @@ import { codeRuleSchema, type CodeRule } from "../../../src/engine/code-rule/cod
 import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
 import { RERAIL_SCHEMA_VERSION } from "../../../src/engine/storage/migrations.js";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
+import { getLibraryRule, writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import { testBundle } from "../../support/rule-configuration-builders.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -217,6 +218,25 @@ describe("rules dump", () => {
         { target_id: "calibrated", origin: "lint-config" },
         { target_id: "mine", origin: null },
       ]);
+    } finally {
+      target.$client.close();
+    }
+  });
+
+  it("keeps a rule a coding agent wrote as the agent's through export and import, and a person's as theirs", async () => {
+    const source = openRerailDatabase(await temporaryDatabase());
+    let dump: unknown;
+    try {
+      writeLibraryRule(source, testBundle(), { kind: "code", rule: codeRule("acme:by-agent") }, { changedByAgent: true });
+      writeLibraryRule(source, testBundle(), { kind: "code", rule: codeRule("acme:by-person") });
+      dump = JSON.parse(JSON.stringify(exportRulesDump(source)));
+    } finally {
+      source.$client.close();
+    }
+    const target = openRerailDatabase(await temporaryDatabase());
+    try {
+      importRulesDump(target, testBundle(), dump);
+      expect(["acme:by-agent", "acme:by-person"].map(id => getLibraryRule(target, id)?.changedByAgent)).toEqual([true, false]);
     } finally {
       target.$client.close();
     }

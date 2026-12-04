@@ -797,7 +797,6 @@ impl ContentStore {
                     .unwrap_or_else(|p| std::panic::resume_unwind(p))
             })?;
             if let Some(path) = connection.path() {
-                super::atoms::forget_identity(path);
                 super::frames::forget_snapshot(path);
             }
         }
@@ -809,6 +808,9 @@ impl ContentStore {
             )
             .optional()?;
         if let Some(id) = id {
+            if let Some(path) = connection.path() {
+                super::atoms::opened_identity(path, id);
+            }
             return Ok(id);
         }
         // A copy of a store published without an identity (the tests' template, `corpus::test_store`): it becomes a
@@ -829,14 +831,15 @@ impl ContentStore {
                 .join()
                 .unwrap_or_else(|p| std::panic::resume_unwind(p))
         })?;
-        if let Some(path) = connection.path() {
-            super::atoms::forget_identity(path);
-        }
-        Ok(connection.query_row_cached(
+        let id = connection.query_row_cached(
             "SELECT id FROM store_identity WHERE singleton = 1",
             [],
             |row| row.get(0),
-        )?)
+        )?;
+        if let Some(path) = connection.path() {
+            super::atoms::opened_identity(path, id);
+        }
+        Ok(id)
     }
 }
 

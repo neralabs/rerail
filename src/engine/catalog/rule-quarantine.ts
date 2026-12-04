@@ -2,7 +2,7 @@ import { assertCodeRuleCompiles, CodeRuleCompileError, type InactiveCodeRule } f
 import { languageNotSupportedOf } from "../code-rule/code-rule-language-support.js";
 import { codeRuleSchema, type CodeRule } from "../code-rule/code-rule-schema.js";
 import { RULE_KINDS, type RuleKind } from "../storage/schema.js";
-import type { StoredListLog } from "../storage/stored-list.js";
+import { storedValue, type StoredListLog } from "../storage/stored-list.js";
 import { ruleDocumentDigest } from "../stable-json.js";
 
 /** Digest of a stored rule body exactly as it sits in the row, valid or not. */
@@ -63,18 +63,14 @@ export interface QuarantinedRule {
 }
 
 /**
- * The JSON object `text`, a rule's stored document or a setting's stored options, holds, or why it holds none. Rerail
- * writes only objects there, so only a damaged file or a hand edit leaves anything else, and the reader quarantines
- * that one row rather than failing every read that holds it.
+ * The JSON object `text`, a rule's stored document or a setting's stored options, holds, or why it holds none, for a
+ * text that is no JSON `storedValue`'s fixed reason. Rerail writes only objects there, so only a damaged file or a hand
+ * edit leaves anything else, and the reader quarantines that one row rather than failing every read that holds it.
  */
 export function storedObject(text: string): Record<string, unknown> | string {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    return (error as SyntaxError).message; // JSON.parse throws nothing else
-  }
-  return isJsonObject(value) ? value : "it parses to another JSON value";
+  const stored = storedValue(text);
+  if (typeof stored === "string") return stored;
+  return isJsonObject(stored.value) ? stored.value : "it parses to another JSON value";
 }
 
 /** Whether a parsed JSON value is an object: not null, not an array. */

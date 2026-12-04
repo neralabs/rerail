@@ -67,7 +67,7 @@ pub fn encode(dialect: Dialect, grammar: &Grammar, source: &str, budget: &dyn Fn
         }
         Ok(code)
     };
-    rerail_ecma_lean::tape_into(source.as_bytes(), dialect, &mut super::formats::lean(grammar, source, budget, &code_of))
+    rerail_ecma_lean::tape_into(source.as_bytes(), dialect, budget, &mut super::formats::lean(grammar, source, budget, &code_of))
 }
 
 /// A dialect's tree parser: the lean parser, standing in for tree-sitter where it reads the file.

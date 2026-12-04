@@ -7,8 +7,8 @@ import type { RuleMode } from "../catalog/rule-mode.js";
  * and the last line says how much latitude the agent has.
  *
  *     Rerail found 2 problems in your last edit:
- *     - src/useOrders.ts:1:33 — Use unknown or a real type in exported signatures. [typescript-eslint-no-explicit-any]
- *     - src/useOrders.ts:9:5 — Await the call or hand its promise on. [typescript-eslint-no-floating-promises]
+ *     - `src/useOrders.ts:1:33` — Use unknown or a real type in exported signatures. [typescript-eslint-no-explicit-any]
+ *     - `src/useOrders.ts:9:5` — Await the call or hand its promise on. [typescript-eslint-no-floating-promises]
  *       Suggested fix: replace 9:5–9:17 with `await load()`
  *     Fix these, or tell the user in one line why you won't and run `rerail feedback <rule-id> '<that line>'`.
  *
@@ -44,16 +44,32 @@ const problems = (count: number): string => (count === 1 ? "1 problem" : `${coun
 
 /** A line break other than `\n`: in steer text, a space, so text a repository holds cannot start a line of its own. */
 const LINE_BREAK = /[\v\f\r\u0085\u2028\u2029]/gu;
-/** A control or format character other than a line feed or tab: a bidi override, a zero-width space, a BOM, an escape. */
-const INVISIBLE = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
+/**
+ * A character that shows as nothing, or as blank space without being a space: a control or format character other
+ * than a line feed or tab (a bidi override, a zero-width space, a BOM, an escape, a tag letter), any other default
+ * ignorable one (a Hangul filler, the combining grapheme joiner, a variation selector), the braille blank and a
+ * private-use character. A text or emoji presentation selector (U+FE0E, U+FE0F) right after an emoji is kept: there,
+ * and only there, it changes what is drawn, and one per emoji carries no hidden text.
+ *
+ * Here and below, a property escape sits in a character class even alone: esbuild leaves a regex literal as written
+ * then, but turns one with a bare `\p{…}` into a `new RegExp` call when it bundles for Node 22, which the hook bundles
+ * must not differ from.
+ */
+const INVISIBLE = /(?<![\p{Emoji}])[\uFE0E\uFE0F]|(?![\uFE0E\uFE0F\n\t])[\p{Cc}\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+/** A space separator other than the plain space: a no-break, ideographic, thin or other width of space. */
+const WIDE_SPACE = /(?! )[\p{Zs}]/gu;
+
+/** `text` with no {@link INVISIBLE} character left and every space separator a plain space. */
+const visibleText = (text: string): string => text.replace(INVISIBLE, "").replace(WIDE_SPACE, " ");
 
 /**
- * `text` as a steer may carry it: `\r\n` is a line feed, any other line break (`\r`, U+2028) a space, and no other
- * control or format character is left (bidi overrides, zero-width and invisible characters, the byte-order mark,
- * terminal escapes), so what the agent reads is what the person sees. Rule text keeps its wording.
+ * `text` as a steer may carry it: `\r\n` is a line feed, any other line break (`\r`, U+2028) a space, every other
+ * space separator a plain space, and no other control, format or invisible character is left (bidi overrides,
+ * zero-width characters, Hangul fillers, the braille blank, stray variation selectors, private-use characters, the
+ * byte-order mark, terminal escapes), so what the agent reads is what the person sees. Rule text keeps its wording.
  */
 export function steerText(text: string): string {
-  return text.replace(/\r\n/gu, "\n").replace(LINE_BREAK, " ").replace(INVISIBLE, "");
+  return visibleText(text.replace(/\r\n/gu, "\n").replace(LINE_BREAK, " "));
 }
 
 /** {@link steerText} on one line: a line feed is a space too. */
@@ -180,19 +196,29 @@ function steerLatitude(trigger: SteerTrigger, findings: readonly SteerFinding[],
 }
 
 /**
- * `- <location> — <message> [<rule>]`, a multi-line message's later lines indented under the bullet, then any fix.
- * Every part is {@link steerText}; the place and rule are one line each, and every part is capped, so neither a
- * repository's file names nor the code a message quotes can add a line of its own or run on.
+ * Wording that opens a line of Rerail's own: a steer's lead, the notes put before a rewind's or a message's steer, and
+ * the latitude that ends a steer (also matched anywhere in a line by its closing words). Matched case-blind, after any
+ * leading punctuation or marks.
+ */
+const OWN_WORDING = /^[\p{P}\p{S}\s]*(?:rerail (?:found|re-checked|finished checking|checked the repository|has guidance|rolled back)\b|automated note from rerail\b|(?:fix|follow) (?:it|these), or tell the user\b|recorded only\b)|\bor tell the user in one line why you won.t\b/iu;
+
+/** What a message line worded as Rerail's own reads as instead. */
+const LEFT_OUT_LINE = "(a line worded as Rerail's own is left out)";
+
+/**
+ * `- <location> — <message> [<rule>]`, the location as inline code, a multi-line message's later lines indented under
+ * the bullet, then any fix. Every part is {@link steerText}; the place and rule are one line each, the message has no
+ * blank line and no line in Rerail's own wording, and every part is capped, so neither a repository's file names nor
+ * the code a message quotes can add a line of its own, pass for another finding or for Rerail's lead or last line, or
+ * run on.
  */
 function findingLines({ ruleId, message, location, fix }: SteerFinding): string {
   const [first = "", ...rest] = capped(steerText(message).trim(), STEER_MESSAGE_CHARS)
     .split("\n")
-    .map(line => capped(line.trimEnd(), STEER_LINE_CHARS));
-  const place = location === undefined ? "" : `${capped(oneLine(location), STEER_NAME_CHARS)} — `;
-  const lines = [
-    `- ${place}${first} [${capped(oneLine(ruleId), STEER_NAME_CHARS)}]`,
-    ...rest.map(line => (line.trim() === "" ? "" : `  ${line}`)),
-  ];
+    .filter(line => line.trim() !== "")
+    .map(line => capped(OWN_WORDING.test(line.replace(/\s+/gu, " ")) ? LEFT_OUT_LINE : line.trimEnd(), STEER_LINE_CHARS));
+  const place = location === undefined ? "" : `${inlineCode(capped(oneLine(location), STEER_NAME_CHARS))} — `;
+  const lines = [`- ${place}${first} [${capped(oneLine(ruleId), STEER_NAME_CHARS)}]`, ...rest.map(line => `  ${line}`)];
   if (fix !== undefined) lines.push(steerText(fix));
   return lines.join("\n");
 }
@@ -257,13 +283,28 @@ export interface SteerHeadline {
   readonly url: string | undefined;
 }
 
+/** Scripts whose letters pass for one another's; a letter of any other script counts as one more script (-1). */
+const LOOKALIKE_SCRIPTS = [/[\p{Script=Latin}]/u, /[\p{Script=Greek}]/u, /[\p{Script=Cyrillic}]/u, /[\p{Script=Armenian}]/u, /[\p{Script=Cherokee}]/u];
+
+/** Whether `id`'s letters come from more than one script, as a look-alike of another id's would. */
+const mixedScript = (id: string): boolean =>
+  new Set([...id.matchAll(/[\p{L}]/gu)].map(([letter]) => LOOKALIKE_SCRIPTS.findIndex(script => script.test(letter)))).size > 1;
+
+/** `id` with each character outside printable ASCII, and the backslash, written as its `\u` escape. */
+const escapedId = (id: string): string => id.replace(/[^\x20-\x5b\x5d-\x7e]/gu, char => {
+  const code = char.codePointAt(0)!.toString(16).toUpperCase();
+  return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
+});
+
 /**
- * The words a person's line names `rule` by: its title on one line, cut to {@link STEER_NAME_CHARS}, else its id. The
- * coding agent's steer names the id, which its `rerail feedback` command takes.
+ * The words a person's line names `rule` by: its title on one line, cut to {@link STEER_NAME_CHARS}, else its id, in
+ * escaped form when its letters mix scripts, so a look-alike id shows as what it is. The coding agent's steer names
+ * the id, which its `rerail feedback` command takes.
  */
 export function steerRuleName(rule: Pick<SteerRule, "id" | "title">): string {
   const title = rule.title === undefined ? "" : cappedLine(rule.title);
-  return title === "" ? rule.id : title;
+  if (title !== "") return title;
+  return mixedScript(rule.id) ? escapedId(rule.id) : rule.id;
 }
 
 /** The person's headline for each of `rules`, in order: `◆ Rerail · <rule>  steered`, with the rule's link once it has one. */
@@ -336,6 +377,7 @@ export function rewoundSteer(content: string, { restored, deleted }: RewoundPath
  */
 export type HeadlineLinkStyle = "hyperlink" | "markdown" | "plain";
 
+/** A control, format or line-separating character, which the person's one line never shows. */
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 /**
@@ -352,7 +394,7 @@ export function headlineText({ header, url }: SteerHeadline, style: HeadlineLink
  * of its own.
  */
 function linkedLine(header: string, url: string | undefined, word: string, style: HeadlineLinkStyle, mark?: string): string {
-  const plain = header.replace(CONTROL, "");
+  const plain = visibleText(header).replace(CONTROL, "");
   const marked = mark === undefined ? plain : plain.replace(/^([○◆]) Rerail · /u, (_, glyph: string) => `${glyph} ${mark} · `);
   const text = style === "markdown" ? inlineCode(marked) : marked;
   if (url === undefined) return text;
@@ -392,13 +434,22 @@ const rulesOn = (count: number): string => `${count} ${count === 1 ? "rule is" :
  * What the coding agent is told when a session starts in a repository where Rerail is started (design N1): that
  * Rerail is there, what a steer looks like, how to treat one (N5), how to answer "why?" (N6), and to ask before
  * turning a rule off (N7); or, where the repository is not set up yet, that no rules run until the person sets it
- * up. The person sees nothing.
+ * up; or, where what the folder holds alone (its remote, or its clone id file) names its repository and no person accepted
+ * it there (`accepted: false`), that none of that repository's rules run until the person runs `rerail start` in a
+ * terminal of their own, which no slash command does: one runs in the agent's session. The person sees nothing.
  */
 export function sessionStartNote(
   origin: string | undefined, host: RerailHost, sessionId: string, rules: SessionNoteRules, platform: NodeJS.Platform = process.platform,
 ): string {
   const sigil = ADAPTER_CAPABILITIES[host].commandSigil;
   const sessionLink = origin === undefined ? [] : [`This session in the Rerail dashboard: ${sessionPageUrl(origin, host, sessionId)}`];
+  if (!rules.setUp && rules.accepted === false) {
+    return [
+      "Rerail runs none of the rules of the repository this folder names: only what the folder holds (its remote, or its clone id file) names it, and no person accepted it there.",
+      "The user can accept it by running rerail start here, in a terminal of their own; run from this session, it changes nothing.",
+      ...sessionLink,
+    ].join("\n");
+  }
   if (!rules.setUp) {
     return [
       "Rerail is on here, but this repo is not set up yet, so no rules are checked.",

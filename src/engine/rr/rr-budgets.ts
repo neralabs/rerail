@@ -36,10 +36,11 @@ export interface RrBudgets {
 const DEADLINE_MS = 10 * 60_000;
 
 /**
- * 60 seconds, for reading rule files without running them (`describeRerailPolicies`). The catalog reads a pack's rules
- * in one synchronous call when it loads (`describeRerailPoliciesSync`), and the daemon answers nothing until it
- * returns (its sessions' hooks, the CLI's and the dashboard's requests wait), so an engine that hangs must not hold it
- * for a run's ten minutes. A pack is read cold once per pack version and engine build on a machine (decision 0724):
+ * 60 seconds, for reading rule files without running them (`describeRerailPolicies`). A command waits for the read
+ * (`describeRerailPoliciesOutcomeSync`, `rerail scan` and the rule commands among them), and a session's rules being built
+ * wait for theirs, while the daemon's thread never does (`rr-rule-reads.ts`), so an engine that hangs on a file must
+ * not hold either for a run's ten minutes; a file it was stopped on is not read again until it changes. A pack is read
+ * cold once per pack version and engine build on a machine (decision 0724):
  * read again with its descriptions kept, any shipped pack takes under 0.2 s. Cold, on a 4-core Linux machine, the
  * Python pack's 538 rules took 7.7 s on 2 threads and 5.0 s on 4, and three such reads beside each other about 13 s
  * each; every other shipped pack takes under 5 s. CI's Windows runners read it about two to three times slower than
@@ -100,8 +101,8 @@ export function rrBudgets(deadlineMs?: number, environment: NodeJS.ProcessEnv = 
 
 /**
  * The budgets of reading rule files (`describeRerailPolicies`): a run's memory and store, with the describe's own
- * deadline, and every core by default. The read is a burst of seconds that the daemon waits for, once per pack version
- * and engine build (`DESCRIBE_DEADLINE_MS`), not a run beside the person's work: the Python pack's cold read took 5.0 s
+ * deadline, and every core by default. The read is a burst of seconds, once per pack version and engine build
+ * (`DESCRIBE_DEADLINE_MS`), not a run beside the person's work: the Python pack's cold read took 5.0 s
  * on 4 threads against 7.7 s on 2. The runs' deadline is not read: a value it does not take fails runs, never the
  * catalog's reads.
  */
@@ -116,6 +117,17 @@ export function describeBudgets(environment: NodeJS.ProcessEnv = process.env): R
  */
 export function rrMemoryBytes(environment: NodeJS.ProcessEnv = process.env): number {
   const memoryMb = positive(environment, "RERAIL_RR_MEMORY_MB");
+  return memoryMb === undefined ? defaultMemoryBytes() : memoryMb * 1024 ** 2;
+}
+
+/**
+ * The daemon's own resident-memory ceiling (`daemon/memory-ceiling.ts`), `RERAIL_DAEMON_MEMORY_MB` where it is set,
+ * else half the physical memory, as a child's (`rrMemoryBytes`): the engine parses repository files in the daemon too,
+ * and a parse past it would push the person's own work into swap as a run past a child's would. Throws for a variable
+ * that holds no value it takes.
+ */
+export function daemonMemoryBytes(environment: NodeJS.ProcessEnv = process.env): number {
+  const memoryMb = positive(environment, "RERAIL_DAEMON_MEMORY_MB");
   return memoryMb === undefined ? defaultMemoryBytes() : memoryMb * 1024 ** 2;
 }
 
