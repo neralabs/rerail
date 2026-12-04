@@ -630,6 +630,16 @@ impl Tape for F17<'_> {
         (self.t.e != 0).then(|| e_find(self.b, self.t.e, 1, i as u32).is_some())
     }
     #[inline(always)]
+    fn held_g_len(&self) -> Option<usize> {
+        // A granule list's header is 24 bytes: the first list's starts lie past it.
+        (self.t.e != 0 && u32_at(self.b, self.t.e) as usize == self.t.e + 24).then(|| u32_at(self.b, self.t.e + 20) as usize)
+    }
+    #[inline(always)]
+    fn held_g(&self, k: usize) -> (u32, u32) {
+        let at = u32_at(self.b, self.t.e + 16) as usize + 8 * k;
+        (u32_at(self.b, at), u32_at(self.b, at + 4))
+    }
+    #[inline(always)]
     fn held_line(&self, i: usize) -> Option<u32> {
         self.s().line(i as u32)
     }
@@ -728,6 +738,108 @@ impl EPlan {
 
 static E_PLANNER: std::sync::OnceLock<fn(u8) -> Option<EPlan>> = std::sync::OnceLock::new();
 
+/// What each kind is to a document's granules (decision 0083 §3; facts' `granules::kind_flags`: 1 a definition, 2 a
+/// wrapper, 4 a body, 8 a container's owner), by kind code. Made by the engine (`set_g_planner`), read by the writer's
+/// granule list (spike, `RERAIL_G_TAPE=1`).
+pub struct GPlan {
+    pub flags: Vec<u8>,
+}
+
+static G_PLANNER: std::sync::OnceLock<fn(u8) -> Option<GPlan>> = std::sync::OnceLock::new();
+
+/// The engine's maker of a language's `GPlan`, by tape tag.
+pub fn set_g_planner(f: fn(u8) -> Option<GPlan>) {
+    let _ = G_PLANNER.set(f);
+}
+
+fn g_plan(tag: u8) -> Option<&'static GPlan> {
+    static PLANS: [std::sync::OnceLock<Option<GPlan>>; 256] = [const { std::sync::OnceLock::new() }; 256];
+    PLANS[usize::from(tag)].get_or_init(|| G_PLANNER.get().and_then(|f| f(tag))).as_ref()
+}
+
+/// Spike switch: the writer lays the granule list (`g_list`) after its E list.
+fn g_tape() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("RERAIL_G_TAPE").is_ok_and(|v| v == "1"))
+}
+
+/// The granules of tape `t` (decision 0083 §3, unfolded, as facts' `granules::cut` makes them over a whole document's
+/// named nodes): each start past the root, with its parent granule (0 the root's), in preorder. One walk.
+fn g_list<T: Tape>(t: &T, table: &CodeTable, is_named: &dyn Fn(u32) -> bool, plan: &GPlan) -> Vec<(u32, u32)> {
+    const DEF: u8 = 1;
+    const WRAPPER: u8 = 2;
+    const BODY: u8 = 4;
+    const OWNER: u8 = 8;
+    let n = t.len();
+    let flags = |x: usize| {
+        let e = table.entry(t.code(x));
+        if e.flags & crate::CODE_ERROR != 0 { 0 } else { plan.flags.get(usize::from(e.kind)).copied().unwrap_or(0) }
+    };
+    // Each named node's parent among the named, and whether it starts a granule or a wrapper claimed it; its granule.
+    let mut up = vec![u32::MAX; n];
+    let mut start = vec![false; n];
+    let mut claimed = vec![false; n];
+    let mut gran = vec![0u32; n];
+    let mut fl = vec![0u8; n];
+    let mut open: Vec<(u32, u32)> = Vec::new();
+    let mut out = Vec::new();
+    let mut root = u32::MAX;
+    for x in 0..n {
+        if !is_named(t.code(x)) {
+            continue;
+        }
+        while open.last().is_some_and(|&(_, end)| end as usize <= x) {
+            open.pop();
+        }
+        let q = open.last().map_or(u32::MAX, |o| o.0);
+        open.push((x as u32, t.subtree_end(x) as u32));
+        fl[x] = flags(x);
+        up[x] = q;
+        if q == u32::MAX {
+            if root == u32::MAX {
+                root = x as u32;
+            }
+            continue;
+        }
+        let qu = q as usize;
+        let is = |y: usize, f: u8| fl[y] & f != 0;
+        let owner = |q: usize| {
+            let o = up[q];
+            o != u32::MAX && is(o as usize, OWNER) && (start[o as usize] || claimed[o as usize])
+        };
+        let in_container = q == root || (is(qu, BODY) && up[qu] != u32::MAX && owner(qu));
+        if (is(x, DEF) && !claimed[x]) || in_container {
+            start[x] = true;
+        }
+        if is(x, WRAPPER) {
+            // Its first named child that is a definition: named descendants with no named node between.
+            let (end, mut c) = (t.subtree_end(x), x + 1);
+            while c < end {
+                if is_named(t.code(c)) {
+                    if flags(c) & DEF != 0 {
+                        claimed[c] = true;
+                        start[x] = true;
+                        break;
+                    }
+                    c = t.subtree_end(c);
+                } else {
+                    c += 1;
+                }
+            }
+        }
+        if claimed[x] {
+            start[x] = false;
+        }
+        gran[x] = if start[x] {
+            out.push((x as u32, gran[qu]));
+            out.len() as u32
+        } else {
+            gran[qu]
+        };
+    }
+    out
+}
+
 /// The engine's maker of a language's `EPlan`, by tape tag (`boot`): a tape of a language without one holds no E
 /// list, and its node paths make the list themselves (`paths::EOrds::of`).
 pub fn set_e_planner(f: fn(u8) -> Option<EPlan>) {
@@ -822,7 +934,8 @@ pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, St
     // By node: a parent's entries are its children's, so a later child's come before an earlier child's children's.
     differ.sort_unstable();
     let blocks = n.div_ceil(SIDE_BLOCK as usize);
-    let mut out = vec![0u8; 16];
+    let g = if g_tape() { g_plan(home[head::LANGUAGE]).map(|gp| g_list(&t, table, &is_named, gp)) } else { None };
+    let mut out = vec![0u8; if g.is_some() { 24 } else { 16 }];
     for (k, list) in [&differ, &escaped].into_iter().enumerate() {
         let starts = at + out.len();
         let mut j = 0;
@@ -839,6 +952,16 @@ pub fn e_list(home: &[u8], lang: &Lang, at: usize) -> Result<Option<Vec<u8>>, St
         }
         out[8 * k..8 * k + 4].copy_from_slice(&(starts as u32).to_le_bytes());
         out[8 * k + 4..8 * k + 8].copy_from_slice(&(entries as u32).to_le_bytes());
+    }
+    // The granule list (spike): its entries' start and count in the header's third pair, then (start, parent).
+    if let Some(g) = g {
+        let entries = at + out.len();
+        out[16..20].copy_from_slice(&(entries as u32).to_le_bytes());
+        out[20..24].copy_from_slice(&(g.len() as u32).to_le_bytes());
+        for (x, q) in g {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&q.to_le_bytes());
+        }
     }
     Ok(Some(out))
 }

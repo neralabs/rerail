@@ -83,6 +83,8 @@ fn register_family_columns() {
     facts::core::FAMILY_COLUMNS.register("rerail-facts (the syntax table's families)", facts::vtab::syntax::family_columns);
     // Format 17's writer lays each tape's E list from its language's node path tables (AD-024).
     rerail_tape_format::f16::g17::set_e_planner(facts::vtab::syntax::paths::e_plan);
+    // Spike: the granules' plan, for the writer's granule list (`RERAIL_G_TAPE=1`).
+    rerail_tape_format::f16::g17::set_g_planner(facts::vtab::syntax::granules::g_plan);
 }
 
 pub fn install_languages(tests: bool) {

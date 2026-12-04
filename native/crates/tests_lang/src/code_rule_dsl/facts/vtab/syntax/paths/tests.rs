@@ -216,6 +216,37 @@ fn each_step_from_the_tapes_list_is_the_step_counted_among_its_siblings() {
     }
 }
 
+/// A document's granules cut a granule at a time (`granules::granule_cut`: no node's id table) are the id table's
+/// cut (`number_keyed`): the same starts, ends, parents and keys; and so where the starts are the tape's granule list
+/// (a run with `RERAIL_G_TAPE=1`).
+#[test]
+fn a_documents_granules_cut_alone_are_the_tables() {
+    use crate::code_rule_dsl::facts::vtab::syntax::granules;
+    let cases: &[(&str, &str, &str)] = &[
+        ("python", "pkg/a.py", "import os\nX = 1\nclass C:\n    x = 1\n    @dec\n    def m(self):\n        def inner(): pass\n        return 1\n    class D:\n        def n(self): pass\n@other\ndef f(): pass\nprint(f())\nprint(f())\n"),
+        ("typescript", "src/a.ts", "export function A(x: number): string { return `${x}`; }\nexport class Z { f() { return 1; } g() {} }\nconst App = () => 1;\nexport const B = 2;\n"),
+        ("rust", "src/a.rs", "impl S { fn a(&self) -> u32 { 1 } }\nimpl T for S { fn b(&self) {} }\nmod m { pub fn g() -> u32 { 1 } }\nuse a::b;\n"),
+        ("php", "a.php", "<?php\nfunction f($a) { return 1; }\nclass K { public $p = 1; public function m() { echo 'x'; } }\n"),
+        ("c", "a.c", "int f(int a) { return 0; }\nstruct S { int x; };\nint g;\n"),
+        ("go", "a.go", "package main\nimport \"fmt\"\nfunc f(a int) int { return 0 }\ntype T struct{}\nfunc (t T) M() {}\n"),
+        ("java", "A.java", "class A { int x; int f(int a) { return 0; } class B { void g() {} } }\n"),
+        ("sql", "a.sql", "SELECT a FROM t;\nCREATE TABLE u (x INT);\nCREATE VIEW v AS SELECT 1;\n"),
+        ("json", "a.json", "{\"a\": [1, 2, {\"b\": null}], \"c\": \"d\"}\n"),
+        ("swift", "a.swift", "struct P {\n    let a = 1, b = 2\n    func m() {}\n}\nclass Q { func n() {} }\n"),
+    ];
+    for &(label, path, source) in cases {
+        let facts = facts(label, path, source);
+        let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+        let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
+        let want = granules::table_cut(&p, &dialect);
+        assert!(want.0.granules() > 1 || label == "json", "{label}: {} granules", want.0.granules());
+        for tape in [false, true] {
+            let got = granules::granule_cut(&p, &dialect, tape).expect("no fold");
+            assert_eq!(got, want, "{label} {path} (tape list {})", tape && p.f().held_g_len().is_some());
+        }
+    }
+}
+
 /// A path's anchors are of its own chain (decision 0722 §5, amended): a path in a deep granule is made from its own
 /// chain alone, and a shallow node beside the deep ones keeps the granule's start as its base, whatever anchors
 /// the deep nodes below their common ancestors need. The granule's walk placed anchors from every node of it, so an
@@ -395,6 +426,14 @@ fn measure_e_steps() {
         list_bytes: u64,
         // Steps from the tape's list that are not the step counted among their siblings (`steps_unlike_counted`).
         unlike: u64,
+        // The granule cut: the id table's (`table_cut`), a granule at a time from the walk and from the tape's list,
+        // their times; the files whose tape holds the list; the cuts not the table's.
+        ns_cut_table: u128,
+        ns_cut_walk: u128,
+        ns_cut_tape: u128,
+        g_lists: u64,
+        cut_unlike: u64,
+        granules: u64,
         searched: u64,
         ns_search: u128,
         ns_search_place: u128,
@@ -409,6 +448,28 @@ fn measure_e_steps() {
         let facts = Arc::new(facts);
         let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
         let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
+        {
+            use crate::code_rule_dsl::facts::vtab::syntax::granules;
+            let start = Instant::now();
+            let want = black_box(granules::table_cut(&p, &dialect));
+            t.ns_cut_table += start.elapsed().as_nanos();
+            t.granules += want.0.granules() as u64;
+            let start = Instant::now();
+            let walk = black_box(granules::granule_cut(&p, &dialect, false));
+            t.ns_cut_walk += start.elapsed().as_nanos();
+            let start = Instant::now();
+            let tape = black_box(granules::granule_cut(&p, &dialect, true));
+            t.ns_cut_tape += start.elapsed().as_nanos();
+            t.g_lists += u64::from(p.f().held_g_len().is_some());
+            for got in [walk, tape].into_iter().flatten() {
+                if got != want {
+                    t.cut_unlike += 1;
+                    if t.cut_unlike <= 3 {
+                        eprintln!("cut differs: {rel}: {} granules against {}", got.0.granules(), want.0.granules());
+                    }
+                }
+            }
+        }
         let start = Instant::now();
         let Some(paths) = DocPaths::new(&p, &dialect, &rel) else { continue };
         let _ = black_box(p.path_table(&dialect));
@@ -575,6 +636,7 @@ fn measure_e_steps() {
     eprintln!("E (list made) {:>8.1} ms total, {:>8.1} ns a node  (words differing: {})", t.ns_tape as f64 / 1e6, per(t.ns_tape, t.nodes), t.word_differs);
     eprintln!("list made    {:>8.1} ms total, {:>8.1} ns a node of the files'; entries {} ({:.2}% of path nodes), escaped parents {}", t.ns_eords as f64 / 1e6, per(t.ns_eords, t.nodes), t.entries, 100.0 * t.entries as f64 / t.nodes.max(1) as f64, t.escaped_parents);
     eprintln!("steps from the list not the counted step: {}", t.unlike);
+    eprintln!("granule cut: the table's {:.1} us a file, a granule at a time {:.1} us, from the tape's list {:.1} us (files with one {}); cuts not the table's {}; granules {} (a list of {} bytes, {:.2}% of the tapes')", per(t.ns_cut_table, t.files as u64) / 1e3, per(t.ns_cut_walk, t.files as u64) / 1e3, per(t.ns_cut_tape, t.files as u64) / 1e3, t.g_lists, t.cut_unlike, t.granules, 8 * t.granules, 800.0 * t.granules as f64 / t.tape_bytes.max(1) as f64);
     eprintln!("tape bytes {}  E list bytes {} ({:.2}%)", t.tape_bytes, t.list_bytes, 100.0 * t.list_bytes as f64 / t.tape_bytes.max(1) as f64);
     eprintln!("steps searching the list {} ({:.1}% of steps): {:.1} ns a search, the place alone {:.1} ns", t.searched, 100.0 * t.searched as f64 / t.steps.max(1) as f64, per(t.ns_search, t.searched), per(t.ns_search_place, t.searched));
     eprintln!("A reads      {:>8.1} ms total, {:>8.1} ns a node", t.ns_a as f64 / 1e6, per(t.ns_a, t.nodes));

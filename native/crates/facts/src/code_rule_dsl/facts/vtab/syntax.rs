@@ -1972,7 +1972,7 @@ pub struct Projected {
     tape: bool,
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
     /// asked for, never the ids'.
-    path_granules: OnceLock<(granules::Table, Vec<String>)>,
+    path_granules: OnceLock<(granules::PathCut, Vec<String>)>,
     /// Its node paths over those granules (`paths::DocPaths`, AD-024): made the first time a path is asked.
     doc_paths: OnceLock<Option<paths::DocPaths>>,
     /// Its nodes' cells' base in its growth plus one (decision 0724 §9: a node's or a token's cell is its document's
@@ -2725,12 +2725,12 @@ impl Projected {
     }
     /// The granules node paths are read by (decision 0722): numbered the first time a path is asked for (a derived
     /// fact, written once in the projection). `None` under preorder ids.
-    pub fn path_table(&self, dialect: &Dialect) -> Option<&granules::Table> {
+    pub fn path_table(&self, dialect: &Dialect) -> Option<&granules::PathCut> {
         self.path_keyed(dialect).map(|t| &t.0)
     }
     /// `path_table`, with its granules' keys (`Table::keys`), made of the one cut.
-    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::Table, Vec<String>)> {
-        self.tape.then(|| self.path_granules.get_or_init(|| granules::number_keyed(self, dialect)))
+    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::PathCut, Vec<String>)> {
+        self.tape.then(|| self.path_granules.get_or_init(|| granules::path_keyed(self, dialect)))
     }
     /// Its node paths (`paths::DocPaths`), the document's root text `root` (`Batch::path_root`): made the first time
     /// a path is asked. `None` under preorder ids.
