@@ -7,20 +7,31 @@ use super::{INPUTS, OUTPUTS};
 use crate::contract::Chain;
 use std::collections::BTreeSet;
 
-/// The values facts and constants take: small, so rows join, repeat and form cycles.
-pub const DOMAIN: i64 = 5;
+/// The fewest and most values a case's facts and constants take (§2: 8 to 32), drawn for each seed: small, so rows
+/// join, repeat and form cycles.
+pub const DOMAIN: (i64, i64) = (8, 32);
 
-/// A seeded stream of numbers.
-pub struct Rng(u64);
+/// A seeded stream of numbers, and the case's domain of values (`DOMAIN`), the stream's first draw.
+pub struct Rng {
+    state: u64,
+    domain: i64,
+}
 
 impl Rng {
     pub fn new(seed: u64) -> Rng {
-        Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1))
+        let mut r = Rng { state: seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1), domain: DOMAIN.0 };
+        r.domain = DOMAIN.0 + r.below((DOMAIN.1 - DOMAIN.0 + 1) as usize) as i64;
+        r
+    }
+
+    /// How many values the case's facts and constants take: `0..domain`.
+    pub fn domain(&self) -> i64 {
+        self.domain
     }
 
     pub fn word(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        rerail_blocks::layer::mix(self.0)
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        rerail_blocks::layer::mix(self.state)
     }
 
     /// A number below `n`.
@@ -34,14 +45,15 @@ impl Rng {
     }
 
     pub fn value(&mut self) -> i64 {
-        self.below(DOMAIN as usize) as i64
+        self.below(self.domain as usize) as i64
     }
 }
 
 /// What a rung's programs may use (the *Delta Join Ladder*, §5): each rung adds one.
 #[derive(Clone, Copy, Debug)]
 pub struct Features {
-    /// The most positive atoms that bind (R1: one; R2, R3: two; R4: four).
+    /// The most positive atoms that bind (R1: one; R2, R3: two; from R4: four, §2's most a body; R4's five-atom body is
+    /// a named case).
     pub atoms: usize,
     /// A relation read twice in a body (R4).
     pub self_join: bool,
@@ -233,7 +245,7 @@ fn rule(rng: &mut Rng, f: Features, head: usize, own: Option<(usize, bool)>) -> 
         }
     }
     let args = (0..OUTPUTS[head].1).map(|_| pick(rng, &bound)).collect();
-    Rule { head: OUTPUTS[head].0.into(), args, body }
+    Rule { head: OUTPUTS[head].0.into(), args, body, shapes: Vec::new() }
 }
 
 /// An edit's kind (the *Delta Join Ladder*, §4), named in a failure.
@@ -244,9 +256,33 @@ pub enum Kind {
     Remove,
     Both,
     Identity,
+    /// The identity by value (§4): every live row read again, each gone and added in one step, as a module read again
+    /// whole whose rows are equal; its layer cancels.
+    Again,
     ToEmpty,
     Rewrite,
     Undo,
+    /// A relation read twice, changed (R4): rows of one pair input that join one another in one step (`a → b`,
+    /// `b → c`, a loop `c → c`) and a live row of it gone, so a body that reads it twice meets the step's change on
+    /// both of its reads.
+    SelfJoin,
+    /// A head row derived twice, one derivation lost (R5): a live row of a pair input gone where the other pair input
+    /// holds it too (two rules of a union) or another row of its input shares its first column (a projection's two
+    /// derivations); where none does, the row added to the other pair input, a second derivation for a later step.
+    Twice,
+    /// A negation's match flipped (R7, D3's change term): a row of `e` or `f` taken as the key of another input (the
+    /// other pair input the whole row, `g` its first column). The key's match comes (added where that input lacks
+    /// it), goes (its last match taken), or comes on a value no input holds (a row of `e` or `f` and its key added in
+    /// one step: a key labelled anew). Drawn again, or undone, a match that came in one step goes in the next.
+    Flip,
+    /// The ring (R9, 0364's reason for levels), on a pair input as a graph: a live edge `(x, y)` into a cycle that
+    /// does not reach `x` taken (the ring's way in: none of its rows has support from below); where none is, a ring of
+    /// three added off a live node, for a later step to cut off.
+    Ring,
+    /// A deep cut (R9), on a pair input as a graph: the middle edge of its longest path (four edges or more) taken,
+    /// every row across the cut gone a level a round; where none is that long, a path of six edges added off a live
+    /// node. Undone, each row comes back, levelled again.
+    DeepCut,
     /// A row's support taken while another derivation holds (R10): a live row `(a, b)` of a pair input gone, and a way
     /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
     /// higher level.
@@ -260,26 +296,43 @@ pub enum Kind {
     Moves,
 }
 
-/// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from the rest; each a set
-/// change of the live rows.
+/// The edit kinds a rung's chains draw after their first (§4): R1's add, remove, identity (by value too), to ∅,
+/// rewrite and undo; both sides from R2's two atoms; a relation read twice from R4's self-joins; two derivations from
+/// R5's unions; a negation's flip from R7; the ring and a deep cut from R9's removals; another support from R10; the documents' from R12. R8's
+/// recursion only adds (Δfix's adds).
+pub fn kinds(f: Features) -> Vec<Kind> {
+    if f.recursion && !f.neg {
+        return vec![Kind::Add, Kind::Identity, Kind::Again];
+    }
+    let mut k = vec![Kind::Add, Kind::Remove, Kind::Identity, Kind::Again, Kind::ToEmpty, Kind::Rewrite, Kind::Undo];
+    if f.atoms >= 2 {
+        k.push(Kind::Both);
+    }
+    if f.self_join {
+        k.push(Kind::SelfJoin);
+    }
+    if f.unions {
+        k.push(Kind::Twice);
+    }
+    if f.neg {
+        k.push(Kind::Flip);
+    }
+    if f.recursion {
+        k.extend([Kind::Ring, Kind::DeepCut]);
+    }
+    if f.mutual {
+        k.push(Kind::Support);
+    }
+    if f.docs {
+        k.extend([Kind::Document, Kind::DocumentGone, Kind::Moves]);
+    }
+    k
+}
+
+/// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from R7's (`kinds`);
+/// each a set change of the live rows.
 pub fn chain(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo])
-}
-
-/// A chain whose edits add, remove and take a row's support while another derivation holds (R10).
-pub fn supported(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support])
-}
-
-/// A chain whose edits are R10's and the documents' (R12): one edited, one gone, a row moved from one to another.
-pub fn documents(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    let kinds = [Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support, Kind::Document, Kind::DocumentGone, Kind::Moves];
-    chain_of(rng, steps, &kinds)
-}
-
-/// A chain whose edits only add (R8: Δfix's adds), the first from ∅.
-pub fn adding(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    chain_of(rng, steps, &[Kind::Add, Kind::Identity])
+    chain_of(rng, steps, &kinds(Features::of(7)))
 }
 
 /// A chain whose steps after the first are of the kinds `draw`.
@@ -328,6 +381,11 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 add(rng, &mut live, &mut step, a, 1);
             }
             Kind::Identity => {}
+            Kind::Again => {
+                for (p, rows) in live.iter().enumerate() {
+                    step[p] = rows.iter().flat_map(|r| [(r.clone(), -1), (r.clone(), 1)]).collect();
+                }
+            }
             Kind::ToEmpty => {
                 let p = rng.below(INPUTS.len());
                 step[p] = live[p].iter().map(|r| (r.clone(), -1)).collect();
@@ -338,10 +396,90 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
                     let mut n = r.clone();
                     let last = n.len() - 1;
-                    n[last] = (n[last] + 1 + rng.value()) % DOMAIN;
+                    n[last] = (n[last] + 1 + rng.value()) % rng.domain();
                     step[p].push((r, -1));
                     if !live[p].contains(&n) {
                         step[p].push((n, 1));
+                    }
+                }
+            }
+            Kind::SelfJoin => {
+                let p = rng.below(2);
+                remove(rng, &live[p], &mut step[p], 1);
+                let (a, b, c) = (rng.value(), rng.value(), rng.value());
+                for n in [vec![a, b], vec![b, c], vec![c, c]] {
+                    if !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
+                        step[p].push((n, 1));
+                    }
+                }
+            }
+            Kind::Twice => {
+                let p = rng.below(2);
+                let q = 1 - p;
+                let twice: Vec<&Vec<i64>> = live[p].iter().filter(|r| live[q].contains(*r) || live[p].iter().any(|o| o != *r && o[0] == r[0])).collect();
+                if let Some(r) = twice.get(rng.below(twice.len().max(1))).map(|r| (*r).clone()) {
+                    step[p].push((r, -1));
+                } else if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    step[q].push((r, 1));
+                }
+            }
+            Kind::Flip => {
+                let (p, q) = [(0, 1), (1, 0), (0, 2), (1, 2)][rng.below(4)];
+                let key = |r: &Vec<i64>| if q == 2 { vec![r[0]] } else { r.clone() };
+                let matched: Vec<Vec<i64>> = live[q].iter().filter(|k| live[p].iter().any(|r| key(r) == **k)).cloned().collect();
+                // The drawn form first, then the others: a step is empty only where no form can flip.
+                let first = rng.below(3);
+                for form in (0..3).map(|i| (first + i) % 3) {
+                    if form == 0 && !matched.is_empty() {
+                        step[q].push((matched[rng.below(matched.len())].clone(), -1));
+                        break;
+                    }
+                    if form == 1 {
+                        let held: BTreeSet<i64> = live.iter().flatten().flatten().copied().collect();
+                        let d = rng.domain();
+                        if let Some(v) = (0..d).map(|i| (rng.value() + i) % d).find(|v| !held.contains(v)) {
+                            let r = vec![v, rng.value()];
+                            step[p].push((r.clone(), 1));
+                            step[q].push((key(&r), 1));
+                            break;
+                        }
+                    }
+                    if form == 2 {
+                        let lacking: Vec<Vec<i64>> = live[p].iter().map(&key).filter(|k| !live[q].contains(k)).collect();
+                        if let Some(k) = lacking.get(rng.below(lacking.len().max(1))).cloned() {
+                            step[q].push((k, 1));
+                            break;
+                        }
+                    }
+                }
+            }
+            Kind::Ring => {
+                let p = rng.below(2);
+                let g = &live[p];
+                let ways: Vec<Vec<i64>> = g.iter().filter(|r| on_cycle(g, r[1]) && !reaches(g, r[1], r[0])).cloned().collect();
+                if let Some(r) = ways.get(rng.below(ways.len().max(1))).cloned() {
+                    step[p].push((r, -1));
+                } else if let Some(a) = g.iter().nth(rng.below(g.len().max(1))).map(|r| r[1]) {
+                    let (b, c, d) = (rng.value(), rng.value(), rng.value());
+                    for n in [vec![a, b], vec![b, c], vec![c, d], vec![d, b]] {
+                        if !g.contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
+                            step[p].push((n, 1));
+                        }
+                    }
+                }
+            }
+            Kind::DeepCut => {
+                let p = rng.below(2);
+                let path = longest_path(&live[p]);
+                if path.len() >= 4 {
+                    step[p].push((path[path.len() / 2].clone(), -1));
+                } else if let Some(mut a) = live[p].iter().nth(rng.below(live[p].len().max(1))).map(|r| r[1]) {
+                    for _ in 0..6 {
+                        let n = vec![a, rng.value()];
+                        if !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
+                            step[p].push((n.clone(), 1));
+                        }
+                        a = n[1];
                     }
                 }
             }
@@ -382,7 +520,8 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 let p = rng.below(INPUTS.len());
                 if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
                     let mut n = r.clone();
-                    n[0] = (r[0] + 1 + rng.below(DOMAIN as usize - 1) as i64) % DOMAIN;
+                    let d = rng.domain();
+                    n[0] = (r[0] + 1 + rng.below(d as usize - 1) as i64) % d;
                     if !live[p].contains(&n) {
                         step[p].push((r, -1));
                         step[p].push((n, 1));
@@ -394,6 +533,10 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     step = last.iter().map(|rows| rows.iter().map(|(r, d)| (r.clone(), -d)).collect()).collect();
                 }
             }
+        }
+        // A set change: its rows gone, then its rows added (a row read again is both).
+        for rows in &mut step {
+            rows.sort_by_key(|(_, d)| *d);
         }
         for (p, rows) in step.iter().enumerate() {
             for (r, d) in rows {
@@ -430,9 +573,11 @@ pub fn states(chain: &Chain) -> Vec<Vec<BTreeSet<Vec<i64>>>> {
     out
 }
 
-/// `chain` with each pair of steps from the first composed into one (L8): a pair that undoes itself is the identity.
-pub fn coalesced(chain: &Chain) -> Chain {
-    chain
+/// `chain` with its first `alone` steps as they are, then each pair of steps composed into one (L8): a pair that
+/// undoes itself is the identity.
+pub fn coalesced(chain: &Chain, alone: usize) -> Chain {
+    let (first, rest) = chain.split_at(alone.min(chain.len()));
+    first.iter().cloned().chain(rest
         .chunks(2)
         .map(|pair| {
             (0..pair[0].len())
@@ -446,6 +591,110 @@ pub fn coalesced(chain: &Chain) -> Chain {
                     sum.into_iter().filter(|(_, d)| *d != 0).collect()
                 })
                 .collect()
-        })
+        }))
         .collect()
+}
+
+/// Whether a step changes its inputs by value: a pair whose row is not also gone and added again (a layer that does
+/// not cancel).
+pub fn changes(step: &[Vec<(Vec<i64>, i32)>]) -> bool {
+    step.iter().any(|rows| {
+        let mut sum: std::collections::BTreeMap<&[i64], i32> = std::collections::BTreeMap::new();
+        for (r, d) in rows {
+            *sum.entry(r).or_default() += d;
+        }
+        sum.values().any(|&d| d != 0)
+    })
+}
+
+/// Whether `to` is reached from `from` along the edges `g` (pairs `(from, to)`), in one edge or more.
+fn reaches(g: &BTreeSet<Vec<i64>>, from: i64, to: i64) -> bool {
+    let (mut seen, mut next) = (BTreeSet::new(), vec![from]);
+    while let Some(v) = next.pop() {
+        for r in g.iter().filter(|r| r[0] == v) {
+            if r[1] == to {
+                return true;
+            }
+            if seen.insert(r[1]) {
+                next.push(r[1]);
+            }
+        }
+    }
+    false
+}
+
+/// Whether node `v` lies on a cycle of the edges `g`.
+fn on_cycle(g: &BTreeSet<Vec<i64>>, v: i64) -> bool {
+    reaches(g, v, v)
+}
+
+/// The longest simple path along the edges `g`, its edges in order: a search from every node, at most 16 edges deep
+/// and 4,096 edges tried in all (a generator's, over a few dozen edges).
+fn longest_path(g: &BTreeSet<Vec<i64>>) -> Vec<Vec<i64>> {
+    fn walk(g: &BTreeSet<Vec<i64>>, v: i64, path: &mut Vec<Vec<i64>>, best: &mut Vec<Vec<i64>>, budget: &mut u32) {
+        if path.len() > best.len() {
+            *best = path.clone();
+        }
+        if path.len() >= 16 {
+            return;
+        }
+        for r in g.iter().filter(|r| r[0] == v) {
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            if r[1] == r[0] || path.iter().any(|e| e[0] == r[1]) || path.first().is_some_and(|e| e[0] == r[1]) {
+                continue;
+            }
+            path.push(r.clone());
+            walk(g, r[1], path, best, budget);
+            path.pop();
+        }
+    }
+    let (mut best, mut budget) = (Vec::new(), 4096u32);
+    for v in g.iter().map(|r| r[0]).collect::<BTreeSet<_>>() {
+        walk(g, v, &mut Vec::new(), &mut best, &mut budget);
+    }
+    best
+}
+
+/// A chain as text, a case's to paste (`parse_chain`): its steps split by `;`, each a pair `+rel(v, ...)` (added) or
+/// `-rel(v, ...)` (gone) of the schema's inputs; an empty step, the identity.
+pub fn chain_text(chain: &Chain) -> String {
+    let step = |s: &Vec<Vec<(Vec<i64>, i32)>>| -> String {
+        let pairs: Vec<String> = s.iter().enumerate().flat_map(|(p, rows)| rows.iter().map(move |(r, d)| format!("{}{}({})", if *d > 0 { '+' } else { '-' }, INPUTS[p].0, r.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")))).collect();
+        pairs.join(" ")
+    };
+    chain.iter().map(step).collect::<Vec<_>>().join("; ")
+}
+
+/// The chain `chain_text` wrote: its steps by `;`, each pair `+rel(v, ...)` or `-rel(v, ...)`, a step's rows gone
+/// before its rows added.
+pub fn parse_chain(text: &str) -> Result<Chain, String> {
+    let mut chain: Chain = Vec::new();
+    for st in text.split(';') {
+        let mut step: Vec<Vec<(Vec<i64>, i32)>> = vec![Vec::new(); INPUTS.len()];
+        let mut rest = st.trim();
+        while !rest.is_empty() {
+            let d = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return Err(format!("a pair starts with + or -: {rest}")),
+            };
+            let (head, tail) = rest[1..].split_once(')').ok_or_else(|| format!("a pair ends with ): {rest}"))?;
+            let (rel, vals) = head.split_once('(').ok_or_else(|| format!("a pair is rel(values): {head}"))?;
+            let p = INPUTS.iter().position(|i| i.0 == rel.trim()).ok_or_else(|| format!("{rel}: no input of the schema"))?;
+            let row: Vec<i64> = vals.split(',').map(|v| v.trim().parse::<i64>().map_err(|e| format!("{v}: {e}"))).collect::<Result<_, _>>()?;
+            if row.len() != INPUTS[p].1 {
+                return Err(format!("{rel} has {} columns: {head})", INPUTS[p].1));
+            }
+            step[p].push((row, d));
+            rest = tail.trim_start();
+        }
+        for rows in &mut step {
+            rows.sort_by_key(|(_, d)| *d);
+        }
+        chain.push(step);
+    }
+    Ok(chain)
 }

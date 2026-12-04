@@ -8,15 +8,15 @@ use crate::trace::Trace;
 use rerail_delta_twins::chains::*;
 
 /// The K-form of the documents `docs` (each a module, numbered from 1), read by L1, as eight traces' heads.
-fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; 8], String> {
-    let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; crate::kform::RELATIONS.len()], String> {
+    let mut rows: [Vec<Vec<i64>>; crate::kform::RELATIONS.len()] = Default::default();
     for (k, (path, src)) in docs.iter().enumerate() {
         let d = fx.doc(src, path);
         for (r, got) in fx.rows(&d, k as i64 + 1).map_err(|e| format!("{path}: {e}"))?.into_iter().enumerate() {
             rows[r].extend(got);
         }
     }
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in rows.iter().enumerate() {
         if rs.is_empty() {
             continue;
@@ -29,7 +29,7 @@ fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; 8
 }
 
 /// `chains`' launch over `heads`, its block kept to read.
-fn launch(fx: &mut Fx, heads: &[Option<BlockId>; 8]) -> BlockId {
+fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()]) -> BlockId {
     let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
     let ch = fx.dir.make_capped(kind::CONTROL, first_room(), 0, CHAINS_RESERVE);
     let (slots, p, empties) = launch_of(&mut fx.dir, heads, fx.atoms.0, lang, ch);
@@ -257,4 +257,41 @@ pub(crate) fn real_programs() -> Vec<(String, String)> {
         (format!("{}.rerail", f.replace('/', "-")), kept)
     })
     .collect()
+}
+
+/// An order drawn for a chain moves its joins and nothing else (the *Priced Chain Orders* page, P1): a term's source
+/// stays first and each step reads the side its place in key order gives, whatever the order. Over a body whose term
+/// order differs from its key order, some drawn order moves a join.
+#[test]
+fn a_drawn_order_moves_joins_and_keeps_each_steps_side() {
+    let src = "r(x, w) :- e(x, y), h(x, y, w), f(x, w).\n";
+    let keyed = {
+        let mut fx = Fx::new();
+        let heads = program(&mut fx, &[("drawn.rerail".into(), src.into())]).unwrap();
+        let ch = launch(&mut fx, &heads);
+        rendered(&fx, ch)
+    };
+    let side = |chain: &str, rel: &str| chain.split(';').find(|s| s.contains(&format!(" {rel}("))).map(|s| [" after", " change", " signed", " kept"].into_iter().find(|w| s.contains(w)).unwrap_or("").to_string());
+    let mut moved = 0;
+    for seed in 1..=12u64 {
+        let drawn = crate::chains::with_drawn_orders(seed, || {
+            let mut fx = Fx::new();
+            let heads = program(&mut fx, &[("drawn.rerail".into(), src.into())]).unwrap();
+            // Through `chains`, whose `plan_order` draws each line's order.
+            let ch = crate::chains::chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap().block;
+            rendered(&fx, ch)
+        });
+        moved += usize::from(drawn != keyed);
+        for (a, b) in keyed.iter().zip(&drawn) {
+            let head = |c: &str| c.split(':').next().unwrap().to_string();
+            assert_eq!(head(a), head(b), "seed {seed}: the same chains");
+            for rel in ["e", "h", "f"] {
+                assert_eq!(side(a, rel), side(b, rel), "seed {seed}: {rel}'s side in {a} against {b}");
+            }
+            if a.contains(" term ") {
+                assert_eq!(a.split(':').nth(1).unwrap().split(';').next().unwrap().split('(').next(), b.split(':').nth(1).unwrap().split(';').next().unwrap().split('(').next(), "seed {seed}: a term's source first");
+            }
+        }
+    }
+    assert!(moved > 0, "no drawn order moved a join");
 }

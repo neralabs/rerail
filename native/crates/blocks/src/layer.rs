@@ -599,6 +599,12 @@ impl<'a> View<'a> {
         self.state().matching(cols, key)
     }
 
+    /// An upper bound on the rows `Read::matching(cols, key)` gives, from the indexes alone (`State::matching_bound`;
+    /// a relation that is no trace's state: its rows, the scan it is probed by).
+    pub fn matching_bound(&self, cols: &[ColumnIndex], key: &[i64]) -> u32 {
+        if self.is_chain() { self.state().matching_bound(cols, key) } else { self.total() }
+    }
+
     pub(crate) fn chain_scan(&self) -> Scan<'a> {
         self.state().scan()
     }

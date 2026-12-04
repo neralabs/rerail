@@ -27,7 +27,7 @@ pub unsafe fn room_of_room_of_w8(argv: *const *const u8, l: &Launch) {
 	thread_local! {
 		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
 	}
-	let need = n.div_ceil(8) as usize * 0 + 71680;
+	let need = n.div_ceil(8) as usize * 0 + 72192;
 	let frames: *mut u8 = SCRATCH.with(|s| {
 		let mut s = s.borrow_mut();
 		s.reserve(need);
@@ -38,6 +38,6 @@ pub unsafe fn room_of_room_of_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(8), fp.add(2560 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ibb85e0c49cc05293(cx);
+		ifa5d2217d7f4b8e5(cx);
 	}
 }

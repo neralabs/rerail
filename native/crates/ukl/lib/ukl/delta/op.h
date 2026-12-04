@@ -330,15 +330,32 @@ UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
     return (CLIF_BLOCK_SPACE uint32_t*)(UKL_BLOCK_OF(t.B, (uint32_t)(last->ref >> 32)) + (uint32_t)last->ref + BODY_AT);
 }
 
-// The validation mode's word zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`).
+// The validation mode's words zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`): its state reads,
+// its walked rows, then its reads of versions no fold has removed.
 UKL_INLINE void delta_work_reset(DT t) {
     CLIF_BLOCK_SPACE uint32_t* w = delta_work(t);
-    if (w != 0) *w = 0u;
+    if (w != 0) {
+        w[0] = 0u;
+        w[1] = 0u;
+        w[2] = 0u;
+    }
 }
 
 // `n` state reads counted, where the launch counts them (the twins' `State::touch`).
 UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
     if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work, n);
+}
+
+// `n` rows walked (a probe's candidates, a walk of a change's ids or a round's runs: P1's touched rows), where the
+// launch counts them (the twins' `State::walk`, `Table::walk`): the validation mode's second word.
+UKL_INLINE void delta_walk(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 1, n);
+}
+
+// `n` versions read that no fold has removed yet (a probe's candidate of the key killed above), where the launch
+// counts them (the twins' `State::unfold`): the trace's log-structured work, the validation mode's third word.
+UKL_INLINE void delta_unfold(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 2, n);
 }
 #define SLOT(k) blk(t, slots[k])
 

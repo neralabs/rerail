@@ -26,7 +26,7 @@ pub unsafe fn chains_count_items_w16(argv: *const *const u8, l: &Launch) {
 	thread_local! {
 		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
 	}
-	let need = n.div_ceil(16) as usize * 0 + 81920;
+	let need = n.div_ceil(16) as usize * 0 + 82432;
 	let frames: *mut u8 = SCRATCH.with(|s| {
 		let mut s = s.borrow_mut();
 		s.reserve(need);
@@ -37,6 +37,6 @@ pub unsafe fn chains_count_items_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(21), fp.add(5888 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(22), fp.add(6144 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(28), fp.add(7680 + lane * 4), 4); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i3128847f321929f2(cx);
+		i5dfb52a7a467f23a(cx);
 	}
 }

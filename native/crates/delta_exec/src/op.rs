@@ -1416,7 +1416,7 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                 let ns = sig.slots.len();
                 let (pins, table) = launch.parts();
                 // The validation mode: every state the twin reads through the table counts its reads.
-                let table = if dir.validating() { table.counting(dir.state_reads()) } else { table };
+                let table = if dir.validating() { table.counting(dir.state_reads()).walking(dir.state_walked()).unfolding(dir.state_unfolded()) } else { table };
                 let held: Vec<std::sync::Arc<rerail_blocks::block::Block>> = pins.iter().map(|p| std::sync::Arc::clone(p.block())).collect();
                 let blocks: Vec<&rerail_blocks::block::Block> = held.iter().map(|b| &**b).collect();
                 let mut out = Vec::with_capacity(run.len());
@@ -1430,6 +1430,7 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                         charge_header(sig, dir, reran == 0)?;
                         twin_header(sig, &mut ctx);
                     }
+                    crate::dir::turn_params(params);
                     let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
                     let drove = drive(sig, v, tiling, dir, slots, &mut runs, reran == 0)?;
                     // Each written slot's used body bytes, as the operation said them (AD-003 A4: `Ctx::seal`).
@@ -1458,7 +1459,11 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                 // The launch's state reads, every phase's (a kernel counts into one word), in the ledger beside its
                 // phases' items and turns.
                 if let Some(w) = work {
-                    dir.account(sig.name, "reads", true, 0, dir.work_word_reads(w)?);
+                    let (reads, walked, unfolded) = dir.work_word_reads(w)?;
+                    // A launch run again at the capacity it needed: its rows walked the run's that completes (`drive`).
+                    let rerun = drove.as_ref().is_ok_and(|d| d.iter().any(|d| matches!(d, Drove::Rerun(_))));
+                    dir.account(sig.name, "reads", true, 0, reads, if rerun { 0 } else { walked }, false);
+                    dir.account_unfolded(sig.name, "reads", if rerun { 0 } else { unfolded });
                 }
                 drove?
             }
@@ -1718,7 +1723,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
         let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
         let mut err: Option<String> = answer.as_ref().err().cloned();
         if let (Ok(a), true) = (&answer, dir.validating()) {
-            dir.account("batch", "launches", false, u64::from(a.launches), 0);
+            dir.account("batch", "launches", false, u64::from(a.launches), 0, 0, false);
         }
         // The launch whose refusal is the flush's (its checks, and those before, say why): its read-back's. The
         // answer's refusal word names the launch that stopped the batch, a fault or an overflow (a rerun, not a
@@ -1829,11 +1834,13 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
         let n = if sig.runs.is_empty() { 1 } else { 2 };
         (&turns[n..], &items[n..])
     };
+    // A launch that stopped at a slot's capacity runs again: its phases' items are its stopped runs' (`drive`).
+    let stopped = rooms.iter().any(|r| r.fault.is_none() && !r.no_needs());
     for ((p, &n), &m) in v.shape.iter().zip(turns).zip(items) {
         for t in 0..n.max(1) {
             dir.charge(sig.name, p.name)?;
             if dir.validating() {
-                dir.account(sig.name, p.name, first && t == 0, if t == 0 { m } else { 0 }, 0);
+                dir.account(sig.name, p.name, first && t == 0, if t == 0 && !stopped { m } else { 0 }, 0, 0, stopped && t == 0);
             }
         }
     }
@@ -1894,7 +1901,7 @@ pub const CLEAR: &str = "clear";
 fn charge_header(sig: &Signature, dir: &Directory, first: bool) -> Result<(), String> {
     dir.charge(sig.name, HEADER)?;
     if dir.validating() {
-        dir.account(sig.name, HEADER, first, 1, 0);
+        dir.account(sig.name, HEADER, first, 1, 0, 0, false);
     }
     Ok(())
 }
@@ -2015,6 +2022,8 @@ enum Drove {
 ///   refused, grown within its reservation and the phase run again, or the launch run again, as its capacity bound
 ///   says; a phase that runs again stops at its bound on turns, past which the launch fails.
 fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &[BlockId], r: &mut dyn Runs, first: bool) -> Result<Drove, String> {
+    // Each phase's items and rows walked in this run, moved to its stopped runs when it runs again from its first phase.
+    let mut walked_here: Vec<(&'static str, u64, u64, u64)> = Vec::new();
     let mut fixed = Vec::with_capacity(v.shape.len());
     for (k, p) in v.shape.iter().enumerate() {
         fixed.push(if p.found == Found::Fixed { Some(r.items(k)?) } else { None });
@@ -2044,6 +2053,8 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             let any_order = matches!(phase.across, Across::Nothing | Across::Combine | Across::Rounds);
             let order = if tiling.seed == 0 || !any_order { (0..tiles).collect() } else { shuffled(tiles, tiling.seed ^ turn as u64) };
             let read0 = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed);
+            let walked0 = dir.state_walked().load(std::sync::atomic::Ordering::Relaxed);
+            let unfolded0 = dir.state_unfolded().load(std::sync::atomic::Ordering::Relaxed);
             for k2 in order {
                 let lo = k2 * t;
                 r.run(k, Tile { lo: lo as u32, hi: (lo + t).min(n) as u32 })?;
@@ -2056,7 +2067,16 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             }
             if dir.validating() {
                 let reads = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed) - read0;
-                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, n as u64, reads);
+                // The items and rows walked are the run's that completes: a turn stopped at a slot's capacity, and run
+                // again over it grown (or the launch from its first phase), ran for the room's size (what the runs
+                // before it needed), not the program's work; the ledger counts it apart (`PhaseWork::stopped`). A
+                // device runs its launch again where a twin grows in place: the count alike wherever it runs.
+                let stopped = r.meter().is_some_and(|m| !m.no_needs());
+                let (items, walked) = if stopped { (0, 0) } else { (n as u64, dir.state_walked().load(std::sync::atomic::Ordering::Relaxed) - walked0) };
+                let unfolded = if stopped { 0 } else { dir.state_unfolded().load(std::sync::atomic::Ordering::Relaxed) - unfolded0 };
+                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, items, reads, walked, stopped);
+                dir.account_unfolded(sig.name, phase.name, unfolded);
+                walked_here.push((phase.name, items, walked, unfolded));
             }
             if let Some(m) = r.meter()
                 && !m.no_needs()
@@ -2077,7 +2097,12 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
                         turn -= 1;
                         continue;
                     }
-                    Some(Over::Rerun) => return Ok(Drove::Rerun(needs)),
+                    Some(Over::Rerun) => {
+                        for &(p, items, w, u) in &walked_here {
+                            dir.stopped(sig.name, p, items, w, u);
+                        }
+                        return Ok(Drove::Rerun(needs));
+                    }
                     Some(Over::Refuse) | None => {
                         return Err(format!(
                             "{}: phase {}: slot {s} ({}) needs a capacity of {need} bytes, and has {}: refused",

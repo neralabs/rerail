@@ -26,7 +26,7 @@ pub unsafe fn wave_retract_scan_w8(argv: *const *const u8, l: &Launch) {
 	thread_local! {
 		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
 	}
-	let need = n.div_ceil(8) as usize * 0 + 70656;
+	let need = n.div_ceil(8) as usize * 0 + 71680;
 	let frames: *mut u8 = SCRATCH.with(|s| {
 		let mut s = s.borrow_mut();
 		s.reserve(need);
@@ -37,6 +37,6 @@ pub unsafe fn wave_retract_scan_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ie2754f1a2e2f69d9(cx);
+		i6ab75f4a9775288f(cx);
 	}
 }

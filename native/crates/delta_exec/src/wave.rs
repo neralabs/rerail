@@ -86,8 +86,8 @@ fn frame_rows(bytes: &[u8], tags: bool, sorted: bool) -> Vec<Vec<i64>> {
 /// A candidates block's header: its count and refusal, the run's work so far, and its rounds' words (the round, their
 /// end, the map's entries, Δfix's phase, the level it decides and the lowest pending, each output's source).
 fn cands_head(bytes: &[u8]) -> Vec<i64> {
-    let [read, probes, written] = twin::work_of(bytes);
-    let mut h = vec![twin::cands_len(bytes) as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT)), read as i64, probes as i64, written as i64];
+    let [read, probes, written, scanned] = twin::work_of(bytes);
+    let mut h = vec![twin::cands_len(bytes) as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT)), read as i64, probes as i64, written as i64, scanned as i64];
     h.extend([twin::CD_ROUND_AT, twin::CD_DONE_AT, twin::CD_MAPCAP_AT, twin::CD_PHASE_AT, twin::CD_LEVEL_AT, twin::CD_LOWEST_AT].map(|at| i64::from(word::<u32>(bytes, at))));
     h.extend((0..2 * OUTS).map(|k| i64::from(word::<u32>(bytes, twin::CD_FIX_AT + 4 * k))));
     h
@@ -126,6 +126,7 @@ pub fn seed_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) ->
 pub fn frame_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::F_CANDS => vec![cands_head(bytes)],
+        twin::F_MEMO => crate::chains::memo_facts(bytes),
         _ => frame_rows(bytes, true, slot == twin::F_OUT || slot == twin::F_ENDS),
     }
 }
@@ -190,7 +191,11 @@ pub fn frame_room() -> usize {
 }
 
 /// A wave's scratch blocks, made empty within their reservations: its two frames, its ends frame, the head's set, the
-/// candidates and the recursive component's map.
+/// candidates and the recursive component's map. A run takes the directory's (`kept`) and gives them back (`keep`):
+/// made once, at their first rooms, each grown within its reservation to what a run needed, so the next run starts at
+/// the capacity the runs before it needed (the joins design pass §4.7), not mapped and unmapped a run. A run empties
+/// what it reads itself (its `open` seed, the set's and map's sizing).
+#[derive(Clone, Copy)]
 pub struct Scratch {
     pub frames: [BlockId; 2],
     pub ends: BlockId,
@@ -210,11 +215,24 @@ impl Scratch {
         Self { frames: [a, b], ends, set, cands, map, pick }
     }
 
+    /// The directory's kept scratch blocks, taken for a run; made on the first.
+    pub(crate) fn kept(dir: &mut Directory) -> Self {
+        match dir.wave_scratch.take() {
+            Some(s) => s,
+            None => Self::new(dir),
+        }
+    }
+
+    /// Given back to the directory at a run's end, at the capacity the run grew them to.
+    fn keep(self, dir: &mut Directory) {
+        dir.wave_scratch = Some(self);
+    }
+
     /// The wave's blocks by its program's parameters' names: the chain block, the docs block, the language's table,
     /// these scratch blocks, the relations bound, and the outputs' runs (`r<group>-<k>`, `OUTS` a group).
-    pub(crate) fn named(&self, chains: BlockId, docs: BlockId, lang: BlockId, rels: BlockId, runs: &[BlockId]) -> Vec<(String, BlockId)> {
+    pub(crate) fn named(&self, chains: &crate::chains::Chains, docs: BlockId, lang: BlockId, rels: BlockId, runs: &[BlockId]) -> Vec<(String, BlockId)> {
         let mut named: Vec<(String, BlockId)> =
-            [("chains", chains), ("docs", docs), ("lang", lang), ("f0", self.frames[0]), ("f1", self.frames[1]), ("ends", self.ends), ("set", self.set), ("rels", rels), ("cands", self.cands), ("map", self.map), ("pick", self.pick)]
+            [("chains", chains.block), ("memo", chains.memo), ("docs", docs), ("lang", lang), ("f0", self.frames[0]), ("f1", self.frames[1]), ("ends", self.ends), ("set", self.set), ("rels", rels), ("cands", self.cands), ("map", self.map), ("pick", self.pick)]
                 .into_iter()
                 .map(|(n, b)| (n.to_string(), b))
                 .collect();
@@ -222,11 +240,6 @@ impl Scratch {
         named
     }
 
-    fn release(self, dir: &mut Directory) {
-        for b in self.frames.into_iter().chain([self.ends, self.set, self.cands, self.map, self.pick]) {
-            dir.release(b);
-        }
-    }
 }
 
 /// A relation a cross-file wave binds: its name's symbol, its trace's arity, its two heads (`None`: the empty state),
@@ -289,20 +302,22 @@ pub fn rels_block(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW], stratum
 /// The single-file wave of the program whose chain block is `chains` over the documents of the docs block `docs`:
 /// its heads' rows (+1, each once) into the K-form relations' δ runs `runs` (in `kform::RELATIONS`' order), every
 /// chain and document in each launch (`launches`). A program with a single-file head no K-form relation names is
-/// refused.
+/// refused. Its ports are the relations a rule derives (`chains::KFORM`, the first eight): `k_shape`, a hint's, is
+/// `k0_pass`'s alone, and its runs are left as they are.
 pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockId, lang: BlockId, runs: &[BlockId; RELATIONS.len()]) -> Result<(), String> {
     if chains.answer.unported != 0 {
         return Err(format!("the single-file wave: {} chains' heads are no K-form relation", chains.answer.unported));
     }
-    let shapes: Vec<ShapeW> = (0..RELATIONS.len()).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
+    let ports = rerail_delta_twins::chains::KFORM;
+    let shapes: Vec<ShapeW> = (0..ports).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
     let rels = rels_block(dir, &[], &shapes, None)?;
-    let s = Scratch::new(dir);
-    let ran = program(chains.answer.longest, RELATIONS.len().div_ceil(OUTS), None, Pass::Single).and_then(|p| {
-        let named = s.named(chains.block, docs, lang, rels, runs);
+    let s = Scratch::kept(dir);
+    let ran = program(chains.answer.longest, ports.div_ceil(OUTS), None, Pass::Single).and_then(|p| {
+        let named = s.named(chains, docs, lang, rels, &runs[..ports]);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
     });
-    s.release(dir);
+    s.keep(dir);
     dir.release(rels);
     ran.map(|_| ())
 }
@@ -317,27 +332,30 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     let fix = fix_group(shapes)?;
     let rels_id = rels_block(dir, rels, shapes, stratum)?;
     let docs = crate::k0::empty_docs(dir)?;
-    let s = Scratch::new(dir);
+    let s = Scratch::kept(dir);
     let cands = s.cands;
     // Each group's outputs: the run's, then a facts block of none's for the slots past them.
     let groups = shapes.len().div_ceil(OUTS).max(1);
     let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
     let ran = program(chains.answer.longest, groups, fix, if cold { Pass::Cold } else { Pass::Delta }).and_then(|p| {
         let all: Vec<BlockId> = runs.iter().chain(&spare).copied().collect();
-        let named = s.named(chains.block, docs, lang, rels_id, &all);
+        let named = s.named(chains, docs, lang, rels_id, &all);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
     });
     // The candidates' header, the host's one read after the run: its refusal, and the run's work.
-    let head = dir.words::<5>("a wave's candidates", cands, twin::CD_N_AT);
-    s.release(dir);
+    let head = dir.words::<8>("a wave's candidates", cands, twin::CD_N_AT);
+    s.keep(dir);
     for b in [rels_id, docs].into_iter().chain(spare) {
         dir.release(b);
     }
     match (ran, head) {
         (Err(_), Ok([w, ..])) if w >> 32 != 0 => Err(format!("the cross-file wave refused: {}", twin::WHY[(w >> 32) as usize])),
         (Err(e), _) => Err(e),
-        (Ok(_), Ok([_, read, probes, written, _])) => Ok(crate::contract::Work { rows_read: read, probes, rows_written: written, excess: Vec::new() }),
+        (Ok(_), Ok([_, read, probes, written, _, _, _, scanned])) => {
+            let excess = if scanned > 0 { vec![(crate::contract::SCANNED, scanned)] } else { Vec::new() };
+            Ok(crate::contract::Work { rows_read: read, probes, rows_written: written, excess })
+        }
         (Ok(_), Err(e)) => Err(e),
     }
 }
@@ -406,7 +424,7 @@ fn call(out: &mut String, indent: usize, sig: &Signature, slots: &[&str], params
 pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass) -> String {
     let cold = run == Pass::Cold;
     let runs = |g: usize| -> Vec<String> { (0..OUTS).map(|k| format!("r{g}-{k}")).collect() };
-    let mut params: Vec<String> = ["chains", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick"].map(String::from).into();
+    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick"].map(String::from).into();
     params.extend((0..groups).flat_map(runs));
     let mut t = format!("(define (wave {})\n", params.join(" "));
     if fix.is_some() {
@@ -427,7 +445,7 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass) -> String 
         let frame = |t: &mut String, sig: &Signature, fin: &str, fout: &str, p: u32, open: bool| {
             let mut slots: Vec<&str> = vec!["chains", fin, "docs", "lang", fout, "rels", "cands", "ends"];
             slots.extend(rg.iter().map(String::as_str));
-            slots.push("map");
+            slots.extend(["map", "memo"]);
             call(t, indent, sig, &slots, &wave(p, open, mode, g as u32));
         };
         let (mut fin, mut fout) = ("f0", "f1");
@@ -541,16 +559,36 @@ pub struct Cross<P> {
     pub ports: core::marker::PhantomData<fn() -> P>,
 }
 
+/// A program's planning at a step's end, for the next (the *Priced Chain Orders* page; decided 2026-12-04: plan after
+/// the wave, whose probes read the before states too): its lines' measures folded and those due listed
+/// (`chains::plan_lines`), each listed line priced and put in its cheapest order and the patterns' table rebuilt
+/// (`chains::plan_order`), over `rels`, each relation the program's waves read or write (its symbol, arity, and its
+/// heads before and after the step). The relations to fold whole, by symbol: those a pattern of the table finds a
+/// member of their state no index answers it by, so the next step's line probes none by a scan.
+pub fn plan_step(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[(u32, usize, Option<BlockId>, Option<BlockId>)]) -> Result<Vec<u32>, String> {
+    use rerail_delta_twins::chains as ch;
+    let binds: Vec<Bind> = rels.iter().map(|&(sym, arity, before, after)| Bind { sym, arity, before, after, out: None, docs: None, counts: None }).collect();
+    let id = rels_block(dir, &binds, &[], None)?;
+    let ran = crate::chains::plan_lines(ops, dir, chains, id, false).and_then(|()| crate::chains::plan_order(ops, dir, chains, id, 0, true));
+    dir.release(id);
+    ran?;
+    let l = dir.read("the fold list", &[chains.block, chains.memo])?;
+    let (b, memo) = (l.block(0), l.block(1));
+    let at = ch::memo_folds_at(ch::answer(b).chains as usize);
+    Ok((0..word::<u32>(memo, ch::MH_FOLDS_AT) as usize).map(|i| word::<u32>(memo, at + 4 * i)).collect())
+}
+
 impl<P: crate::contract::PortSet> Cross<P> {
     /// Input port `p` bound between `before` and `after`.
     fn input(&self, cx: &crate::contract::Cx<'_>, p: usize, before: Option<BlockId>, after: Option<BlockId>) -> Bind {
-        let shape = &P::ports().ins[p].shape;
+        let ports = crate::contract::DeltaOp::ports(self);
+        let shape = &ports.ins[p].shape;
         Bind { sym: self.ins[p], arity: shape.columns.len(), before, after, out: None, docs: (self.docs == Some(p)).then(|| cx.blobs.head()).flatten(), counts: None }
     }
 
     /// The outputs bound after the inputs, each from its kept state, and their shapes.
     fn outputs(&self, kept: impl Fn(usize) -> Option<BlockId>) -> Result<(Vec<Bind>, Vec<ShapeW>), String> {
-        let ports = P::ports();
+        let ports = crate::contract::DeltaOp::ports(self);
         let mut binds = Vec::new();
         let mut shapes = Vec::new();
         for (k, port) in ports.outs.iter().enumerate() {
@@ -566,6 +604,13 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
     type Ports = P;
     type Cache = ();
     const READS_STATES: bool = false;
+
+    /// Its traces' patterns: its chain block's table, each port's relation by its symbol (the document set's port its
+    /// own shape: its columns are not the rule's). Each fold of a trace builds the orders its lines probe it by.
+    fn patterns(&self) -> Option<crate::contract::Patterns> {
+        let ins = self.ins.iter().enumerate().map(|(k, &s)| (self.docs != Some(k)).then_some(s)).collect();
+        Some(crate::contract::Patterns { table: self.chains.block, ins, outs: self.outs.iter().map(|&s| Some(s)).collect() })
+    }
 
     fn delta(
         &self,

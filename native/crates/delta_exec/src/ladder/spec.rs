@@ -66,6 +66,9 @@ pub struct Rule {
     pub head: String,
     pub args: Vec<Term>,
     pub body: Vec<Lit>,
+    /// Its join shape hints (decision 0137), each a `.shape` line's text after the word: `c bound y`, `c after b`.
+    /// They narrow the engine's search for an order and change no answer: the oracle reads none.
+    pub shapes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,15 +103,23 @@ impl fmt::Display for Program {
                 })
                 .collect();
             writeln!(f, "{}({}) :- {}.", r.head, args_text(&r.args), body.join(", "))?;
+            for s in &r.shapes {
+                writeln!(f, ".shape {s}")?;
+            }
         }
         Ok(())
     }
 }
 
-/// The rules of `text`, one a line: `h(a, b) :- r(x, y), !s(y, _), x != 3.` Numbers, variables and `_` as terms.
+/// The rules of `text`, one a line: `h(a, b) :- r(x, y), !s(y, _), x != 3.` Numbers, variables and `_` as terms. A
+/// `.shape` line is a hint of the rule above it.
 pub fn parse(text: &str) -> Result<Program, String> {
-    let mut rules = Vec::new();
+    let mut rules: Vec<Rule> = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(s) = line.strip_prefix(".shape ") {
+            rules.last_mut().ok_or_else(|| format!("{line:?}: a hint above every rule"))?.shapes.push(s.trim().to_string());
+            continue;
+        }
         let line = line.strip_suffix('.').ok_or_else(|| format!("{line:?}: a rule ends with a full stop"))?;
         let (head, body) = line.split_once(":-").ok_or_else(|| format!("{line:?}: no `:-`"))?;
         let (h, args) = atom(head.trim())?;
@@ -128,7 +139,7 @@ pub fn parse(text: &str) -> Result<Program, String> {
                 lits.push(Lit::Atom { rel, args, neg });
             }
         }
-        rules.push(Rule { head: h, args, body: lits });
+        rules.push(Rule { head: h, args, body: lits, shapes: Vec::new() });
     }
     Ok(Program { rules })
 }
@@ -198,18 +209,27 @@ impl Program {
         self.rules.iter().flat_map(|r| &r.body).filter(|l| matches!(l, Lit::Atom { .. })).count()
     }
 
-    /// Whether `rel` is counted: one of its rules binds a body variable its head does not read ("Changes in their
-    /// size" §A), and it is not recursive (a recursive head is levelled, never counted).
+    /// The most atoms one body holds, positive and negated: the program's body length (the ladder's R4 records C8's k for
+    /// each).
+    pub fn longest(&self) -> usize {
+        self.rules.iter().map(|r| r.body.iter().filter(|l| matches!(l, Lit::Atom { .. })).count()).max().unwrap_or(0)
+    }
+
+    /// Whether `rel` is counted: one of its rules projects a body column away, a variable its head does not read or a
+    /// `_` of a positive atom ("Changes in their size" §A; the ladder's R1: `h(x) :- e(x, _)` counted), and it is not
+    /// recursive (a recursive head is levelled, never counted).
     pub fn counted(&self, rel: &str) -> bool {
         !self.recursive(rel) && self.rules.iter().filter(|r| r.head == rel).any(|r| {
             let read: BTreeSet<&str> = r.args.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.as_str()) } else { None }).collect();
-            r.body.iter().any(|l| matches!(l, Lit::Atom { args, neg: false, .. } if args.iter().any(|t| matches!(t, Term::Var(v) if !read.contains(v.as_str())))))
+            r.body.iter().any(|l| matches!(l, Lit::Atom { args, neg: false, .. } if args.iter().any(|t| matches!(t, Term::Wild) || matches!(t, Term::Var(v) if !read.contains(v.as_str())))))
         })
     }
 
-    /// Whether every term of every rule reaches each of its positive atoms by a key, as the engine walks it (a term
-    /// is its source atom's change, positive or negated, then the other positive atoms in body order): each next one
-    /// has a constant or a variable bound before it. A program that is not reads some atom whole (a cross product, or
+    /// Whether every term of every rule reaches each of its positive atoms by a key in some order (a term is its source
+    /// atom's change, positive or negated, then the other positive atoms in an order the planner chooses, the *Priced
+    /// Chain Orders* page): each next one has a constant or a variable bound before it. Binding only grows, so the
+    /// atoms reachable so are those of a closure, whatever order it takes them in. A program that is not reads some
+    /// atom whole (a cross product, or
     /// every derivation a negation's flip changes), so what an edit touches grows with that relation, and C8 compares
     /// work over a doubled state only where it is keyed. A recursive head's rules are walked from the head too (its
     /// candidates' rechecks: the head given, then the positive atoms in body order). And a head with a constant that a
@@ -222,11 +242,11 @@ impl Program {
             let atoms: Vec<(&Vec<Term>, bool)> = r.body.iter().filter_map(|l| if let Lit::Atom { args, neg, .. } = l { Some((args, *neg)) } else { None }).collect();
             let walk = |seed: Option<usize>| {
                 let mut bound: BTreeSet<String> = vars(seed.map_or(&r.args, |s| atoms[s].0)).into_iter().collect();
-                atoms.iter().enumerate().filter(|&(i, (_, neg))| Some(i) != seed && !neg).all(|(_, (args, _))| {
-                    let key = args.iter().any(|t| matches!(t, Term::Num(_)) || matches!(t, Term::Var(v) if bound.contains(v)));
-                    bound.extend(vars(args));
-                    key
-                })
+                let mut left: Vec<&Vec<Term>> = atoms.iter().enumerate().filter(|&(i, (_, neg))| Some(i) != seed && !neg).map(|(_, (args, _))| *args).collect();
+                while let Some(at) = left.iter().position(|args| args.iter().any(|t| matches!(t, Term::Num(_)) || matches!(t, Term::Var(v) if bound.contains(v)))) {
+                    bound.extend(vars(left.swap_remove(at)));
+                }
+                left.is_empty()
             };
             let shared = read.contains(r.head.as_str()) && r.args.iter().any(|t| matches!(t, Term::Num(_)));
             // A negation of `_` alone asks whether its relation is empty: a question of the whole relation, which the

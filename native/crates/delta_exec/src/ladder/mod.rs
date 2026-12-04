@@ -6,11 +6,13 @@
 pub mod check;
 pub mod draw;
 pub mod spec;
+pub mod trace;
 
 #[cfg(test)]
 mod tests;
 
 use crate::contract::{Bench, Port, PortSet, Ports};
+use crate::dir::BlockId;
 use crate::sym::Atoms;
 use crate::trace::Trace;
 use crate::wave::Cross;
@@ -92,7 +94,7 @@ pub fn lower(bench: &mut Bench, atoms: Atoms, docs: &[(String, Option<i64>)]) ->
     // Each document's stratum, as the bootstrap's `k_order(d, k)` gives it.
     let order = crate::kform::RELATIONS.iter().position(|r| r.0 == "k_order").expect("k_order");
     kform[order] = docs.iter().enumerate().filter_map(|(i, (_, k))| k.map(|k| vec![i as i64 + 1, k])).collect();
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in kform.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut tr = Trace::new(&crate::kform::shape(k))?;
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
@@ -142,6 +144,11 @@ pub struct Strata<const LV: bool = false> {
     pub wires: Vec<Vec<crate::contract::Wire>>,
     /// Each output's stage (`None`: no rule derives it).
     pub producer: [Option<usize>; OUTPUTS.len()],
+    /// The pipeline's input shapes (`staged_shapes`).
+    pub shapes: Vec<Shape>,
+    /// Each pipeline input's patterns (`contract::in_patterns`): the chain block's table and the relation's symbol,
+    /// for each input the program names; its folds build the orders its lines probe it by.
+    pub patterns: Vec<Option<(BlockId, u32)>>,
 }
 
 /// The pipeline's input shapes: `INPUTS`, then an empty input of each of `Layered`'s input shapes.
@@ -195,8 +202,10 @@ pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Prog
         let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::<LV>::INS + j) }).collect();
         outs.extend([UNNAMED; 4]);
         let counts = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| (mine(j) && prog.counted(name)).then_some(OUTPUTS.len() + j)).collect();
-        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
+        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer, patterns: chains.patterns.clone(), kform: chains.kform, atoms: chains.atoms, memo: chains.memo }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
         wires.push(w);
     }
-    Ok(Strata { waves, wires, producer })
+    let shapes = staged_shapes::<LV>();
+    let patterns = (0..shapes.len()).map(|i| INPUTS.get(i).and_then(|&(name, _)| sym(name)).map(|s| (chains.block, s))).collect();
+    Ok(Strata { waves, wires, producer, shapes, patterns })
 }

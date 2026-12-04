@@ -26,7 +26,7 @@ pub unsafe fn wave_head_size_w16(argv: *const *const u8, l: &Launch) {
 	thread_local! {
 		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
 	}
-	let need = n.div_ceil(16) as usize * 0 + 69120;
+	let need = n.div_ceil(16) as usize * 0 + 69632;
 	let frames: *mut u8 = SCRATCH.with(|s| {
 		let mut s = s.borrow_mut();
 		s.reserve(need);
@@ -37,6 +37,6 @@ pub unsafe fn wave_head_size_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ic2b085cc9e601c73(cx);
+		i41a3f88a9c3c1707(cx);
 	}
 }

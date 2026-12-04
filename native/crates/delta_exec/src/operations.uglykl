@@ -70,6 +70,7 @@ DECLARE_KERNEL2(delta_exec, k0_pass,
     WOBUFFER, ukl_facts_block, k_num, "[block]",
     WOBUFFER, ukl_facts_block, k_wild, "[block]",
     WOBUFFER, ukl_facts_block, k_order, "[block]",
+    WOBUFFER, ukl_facts_block, k_shape, "[block]",
     RWBUFFER, ukl_cache_block, cache, "[block]",
     ROBUFFER, ukl_control_block, lang, "[block]",
     RUNS, k_rule, shape, "kform 0",
@@ -80,6 +81,7 @@ DECLARE_KERNEL2(delta_exec, k0_pass,
     RUNS, k_num, shape, "kform 5",
     RUNS, k_wild, shape, "kform 6",
     RUNS, k_order, shape, "kform 7",
+    RUNS, k_shape, shape, "kform 8",
     ARGS, K0P, p, )
 
 // rerail_delta_exec::k0
@@ -155,6 +157,7 @@ DECLARE_KERNEL2(delta_exec, consolidate,
     WOBUFFER, ukl_facts_block, facts, "[block]",
     RWBUFFER, ukl_control_block, control, "[block]",
     RWBUFFER, ukl_scratch_block, scratch, "[block]",
+    ROBUFFER, ukl_control_block, patterns, "[block]",
     REFERS, facts, below, "1",
     ARGS, ConsolidateP, p, )
 
@@ -163,6 +166,7 @@ DECLARE_KERNEL2(delta_exec, merge,
     ROBUFFER, ukl_facts_block, newest, "[block]",
     WOBUFFER, ukl_facts_block, facts, "[block]",
     RWBUFFER, ukl_scratch_block, scratch, "[block]",
+    ROBUFFER, ukl_control_block, patterns, "[block]",
     REFERS, facts, below, "1",
     ARGS, MergeP, p, )
 
@@ -184,10 +188,48 @@ DECLARE_KERNEL2(delta_exec, chains,
     ROBUFFER, ukl_facts_block, k_num, "[block]",
     ROBUFFER, ukl_facts_block, k_wild, "[block]",
     ROBUFFER, ukl_facts_block, k_order, "[block]",
+    ROBUFFER, ukl_facts_block, k_shape, "[block]",
     ROBUFFER, ukl_atoms_block, atoms, "[block]",
     ROBUFFER, ukl_control_block, lang, "[block]",
     RWBUFFER, ukl_control_block, chains, "[block]",
     ARGS, ChainsP, p, )
+// rerail_delta_exec::chains: each line's joins in their priced order (the *Priced Chain Orders* page, §3): chains'
+// slots, the relations a wave binds and the memo.
+DECLARE_KERNEL2(delta_exec, plan_order,
+    ROBUFFER, ukl_facts_block, k_rule, "[block]",
+    ROBUFFER, ukl_facts_block, k_step, "[block]",
+    ROBUFFER, ukl_facts_block, k_arg, "[block]",
+    ROBUFFER, ukl_facts_block, k_var, "[block]",
+    ROBUFFER, ukl_facts_block, k_str, "[block]",
+    ROBUFFER, ukl_facts_block, k_num, "[block]",
+    ROBUFFER, ukl_facts_block, k_wild, "[block]",
+    ROBUFFER, ukl_facts_block, k_order, "[block]",
+    ROBUFFER, ukl_facts_block, k_shape, "[block]",
+    ROBUFFER, ukl_atoms_block, atoms, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, chains, "[block]",
+    ROBUFFER, ukl_control_block, rels, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
+    RWBUFFER, ukl_control_block, scratch, "[block]",
+    ARGS, PlanP, p, )
+// rerail_delta_exec::chains: each line's measures folded into the memo, and the lines due to be planned listed (the
+// *Priced Chain Orders* page, §3): chains' slots, the relations a wave binds and the memo.
+DECLARE_KERNEL2(delta_exec, plan_lines,
+    ROBUFFER, ukl_facts_block, k_rule, "[block]",
+    ROBUFFER, ukl_facts_block, k_step, "[block]",
+    ROBUFFER, ukl_facts_block, k_arg, "[block]",
+    ROBUFFER, ukl_facts_block, k_var, "[block]",
+    ROBUFFER, ukl_facts_block, k_str, "[block]",
+    ROBUFFER, ukl_facts_block, k_num, "[block]",
+    ROBUFFER, ukl_facts_block, k_wild, "[block]",
+    ROBUFFER, ukl_facts_block, k_order, "[block]",
+    ROBUFFER, ukl_facts_block, k_shape, "[block]",
+    ROBUFFER, ukl_atoms_block, atoms, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    ROBUFFER, ukl_control_block, chains, "[block]",
+    ROBUFFER, ukl_control_block, rels, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
+    ARGS, LinesP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_seed,
     ROBUFFER, ukl_control_block, chain, "[block]",
@@ -216,6 +258,7 @@ DECLARE_KERNEL2(delta_exec, wave_source,
     ROBUFFER, ukl_facts_block, run6, "[block]",
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_join,
@@ -236,6 +279,7 @@ DECLARE_KERNEL2(delta_exec, wave_join,
     ROBUFFER, ukl_facts_block, run6, "[block]",
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_semi,
@@ -256,6 +300,7 @@ DECLARE_KERNEL2(delta_exec, wave_semi,
     ROBUFFER, ukl_facts_block, run6, "[block]",
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_filter,
@@ -276,6 +321,7 @@ DECLARE_KERNEL2(delta_exec, wave_filter,
     ROBUFFER, ukl_facts_block, run6, "[block]",
     ROBUFFER, ukl_facts_block, run7, "[block]",
     ROBUFFER, ukl_control_block, map, "[block]",
+    RWBUFFER, ukl_control_block, memo, "[block]",
     ARGS, WaveP, p, )
 // rerail_delta_exec::wave
 DECLARE_KERNEL2(delta_exec, wave_head,
