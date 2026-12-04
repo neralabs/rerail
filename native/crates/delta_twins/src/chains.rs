@@ -50,6 +50,9 @@ crate::params! {
         pub k_num: u64,
         pub k_wild: u64,
         pub k_order: u64,
+        /// A test of the lowering (0: none): each chain's joins in an order drawn from it (`drawn_order`), so every
+        /// order is held to give the same answers.
+        pub seed: u64,
     }
 }
 
@@ -535,11 +538,43 @@ fn is_test(k: &Kf<'_>, names: &[i64; NAMES], w: &W<'_>, s: usize, m: i64, rule: 
     }
 }
 
+/// A chain's order (the *Priced Chain Orders* page, §3): its steps' places in key order, the joins' in the order they
+/// run. `lower` takes each next join as the first left in it; a place past the chain's steps is none of them.
+pub type Order = [u8; MAX_STEPS];
+
+/// Key order: each place its own.
+pub const fn key_order() -> Order {
+    let mut o = [0u8; MAX_STEPS];
+    let mut x = 0;
+    while x < MAX_STEPS {
+        o[x] = x as u8;
+        x += 1;
+    }
+    o
+}
+
+/// The order drawn for chain `chain` of `n` steps from `seed` (a test of the lowering): key order shuffled, a
+/// splitmix64 draw a place (the UKL's `ch_drawn_order`).
+pub fn drawn_order(seed: u64, chain: u32, n: usize) -> Order {
+    let mut o = key_order();
+    let mut x = seed ^ u64::from(chain).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for i in (1..n.min(MAX_STEPS)).rev() {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        o.swap(i, (z % (i as u64 + 1)) as usize);
+    }
+    o
+}
+
 /// Chain `c` of rule item `item` written at byte `o` of `b` (its words `measure` counted): its steps, the term's first
 /// when it is one (`c > 0`: the `c`-th step in key order that reads a relation), each test as soon as its variables are
-/// bound (`is_test`). Why it is refused (0: not).
+/// bound (`is_test`), each next join the first left in `ord` (`None`: key order). A comparison or negation first left
+/// in key order and no test is taken there, as key order takes it (its refusal). Why it is refused (0: not).
 #[allow(clippy::too_many_lines)]
-fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o: usize) -> u32 {
+fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o: usize, ord: Option<&Order>) -> u32 {
     let Some((m, rule, head)) = rule_of(k, item) else { return 0 };
     let single = single_file(k, names, m, rule);
     let mut w = W { b, o };
@@ -614,7 +649,16 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             term_at as usize
         } else {
             let lead = p > 0 || term.is_some() || recheck;
-            (0..n as usize).filter(left).find(|&x| lead && is_test(k, names, &w, s, m, rule, keys[x], single, recheck, head)).or_else(|| (0..n as usize).find(left)).expect("a step left")
+            let test = (0..n as usize).filter(left).find(|&x| lead && is_test(k, names, &w, s, m, rule, keys[x], single, recheck, head));
+            test.or_else(|| {
+                let kq = (0..n as usize).find(left)?;
+                let joins = |x: usize| ![names[N_CMP], names[N_NOT]].contains(&k.get(STEP, keys[x], 4));
+                match ord {
+                    Some(ord) if joins(kq) => ord.iter().map(|&x| x as usize).find(|&x| x < n as usize && left(&x) && joins(x)),
+                    _ => Some(kq),
+                }
+            })
+            .expect("a step left")
         };
         placed |= 1 << q;
         let id = keys[q];
@@ -895,7 +939,8 @@ fn place(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let (first, n) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4));
         for x in 0..n {
             let o = word::<u32>(ch, dir + 4 * (first + x as usize)) as usize;
-            let why = lower(&k, &names, item, x, ch, o);
+            let ord = (p.seed != 0).then(|| drawn_order(p.seed, (first + x as usize) as u32, MAX_STEPS));
+            let why = lower(&k, &names, item, x, ch, o, ord.as_ref());
             if why != 0 {
                 set_word::<u32>(ch, at + 12, why);
                 break;

@@ -702,6 +702,30 @@ fn rung_on_the_device_or_mixed(rung: u32) {
     }
 }
 
+/// The *Priced Chain Orders* page's P1 on the device and a mixed runner: chains lowered in drawn orders (the device's
+/// `chains` drawing each order as the twin's does) give the oracle's answers.
+#[test]
+fn every_order_gives_the_same_answers_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{answers, drawn_case};
+    use rerail_delta_exec::sym::Atoms;
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    for (name, mut bench) in benches {
+        let atoms = Atoms::new(&mut bench.dir);
+        for rung in [4, 9, 10] {
+            for seed in 0..3u64 {
+                let (prog, chain, _, _) = drawn_case(rung, seed);
+                let order = 1 + seed * 7919 + u64::from(rung);
+                rerail_delta_exec::chains::with_drawn_orders(order, || answers(&mut bench, atoms, &prog, &chain)).unwrap_or_else(|b| panic!("R{rung} seed {seed}, {name}, order {order}: {} broken: {}", b.id, b.what));
+            }
+        }
+    }
+}
+
 /// C10 at R1.
 #[test]
 fn r1_holds_on_the_device_or_mixed() {

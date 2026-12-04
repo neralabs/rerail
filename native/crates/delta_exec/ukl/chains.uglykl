@@ -243,12 +243,33 @@ UKL_INLINE bool ch_is_test(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int6
     return kind == ch_name(ch, CH_N_NOT) || !((wild && !single && !recheck) || (!single && (rel == head || ch_derived(k, rel))));
 }
 
+// The order drawn for chain `chain` from `seed` (a test of the lowering; the twin's `drawn_order`): key order
+// shuffled, a splitmix64 draw a place.
+UKL_INLINE void ch_drawn_order(uint64_t seed, uint32_t chain, UKL_PRIVATE uint8_t* ord) {
+    for (uint32_t x = 0u; x < CH_MAX_STEPS; x++) ord[x] = (uint8_t)x;
+    uint64_t v = seed ^ (uint64_t)chain * 0x9E3779B97F4A7C15ull;
+    for (uint32_t i = CH_MAX_STEPS - 1u; i >= 1u; i--) {
+        v += 0x9E3779B97F4A7C15ull;
+        uint64_t z = v;
+        z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
+        z ^= z >> 31u;
+        uint32_t j = (uint32_t)(z % (uint64_t)(i + 1u));
+        uint8_t t = ord[i];
+        ord[i] = ord[j];
+        ord[j] = t;
+    }
+}
+
 // Rule item `item`'s chain `c` written at byte `o` of the chain block (its words `ch_measure` counted): its steps, the
 // term's first when it is one (`c > 0`: the `c`-th step in key order that reads a relation), each test as soon as its
 // variables are bound (`ch_is_test`; the joins design pass's §4.2 and §4.8); a cross-file rule's last chain its recheck
 // chain (the head given, then the body over the after side). A step's side is its place in key order's. Why it is
 // refused (0: not).
-UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o) {
+// A chain's order (the twin's `Order`): its steps' places in key order, the joins' in the order they run; each next
+// join the first left in it (`ordered` false: key order). A comparison or negation first left in key order and no test is
+// taken there, as key order takes it (its refusal).
+UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o, UKL_PRIVATE const uint8_t* ord, bool ordered) {
     if (ch_rule_row(k, item) == NONE) return 0u;
     int64_t m = state_get(k.t, k.rule, item, 0u), rule = state_get(k.t, k.rule, item, 1u), head = state_get(k.t, k.rule, item, 2u);
     bool single = ch_single(k, ch, m, rule);
@@ -336,6 +357,17 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
                 if ((placed >> x & 1u) == 0u && ch_is_test(k, ch, o, s, m, rule, ch_key_step(k, m, rule, x), single, recheck, head)) q = x;
             for (uint32_t x = 0u; x < n && q == NONE; x++)
                 if ((placed >> x & 1u) == 0u) q = x;
+            if (q != NONE && ordered) {
+                int64_t kq = state_get(k.t, k.step, ch_key_step(k, m, rule, q), 4u);
+                if (kq != cmp && kq != not_) {
+                    q = NONE;
+                    for (uint32_t y = 0u; y < CH_MAX_STEPS && q == NONE; y++) {
+                        uint32_t x = ord[y];
+                        int64_t kx = x < n ? state_get(k.t, k.step, ch_key_step(k, m, rule, x), 4u) : cmp;
+                        if (x < n && (placed >> x & 1u) == 0u && kx != cmp && kx != not_) q = x;
+                    }
+                }
+            }
         }
         placed |= (uint64_t)1u << q;
         uint32_t id = ch_key_step(k, m, rule, q);
@@ -588,8 +620,11 @@ DELTA_LANES(chains_place)
     Kf k = ch_kf(t, PARAMS(ChainsP));
     Blk ch = SLOT(CH_SLOT_BLOCK);
     uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, first = U32(ch, at), n = U32(ch, at + 4u), dir = U32(ch, CH_DIR_AT);
+    uint64_t seed = PARAMS(ChainsP).seed;
+    uint8_t ord[CH_MAX_STEPS];
     for (uint32_t x = 0u; x < n; x++) {
-        uint32_t why = ch_lower(k, ch, i, x, U32(ch, dir + 4u * (first + x)));
+        if (seed != 0u) ch_drawn_order(seed, first + x, ord);
+        uint32_t why = ch_lower(k, ch, i, x, U32(ch, dir + 4u * (first + x)), ord, seed != 0u);
         if (why != 0u) {
             U32(ch, at + 12u) = why;
             return;

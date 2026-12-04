@@ -121,8 +121,27 @@ pub fn launch_of(dir: &mut Directory, heads: &[Option<BlockId>; RELATIONS.len()]
     slots.extend([atoms, lang, ch]);
     let id = |k: usize| heads[k].map_or(twin::NONE, |b| u64::from(b.0));
     let mut p = [0u8; ChainsP::SIZE];
-    ChainsP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7) }.write(&mut p);
+    ChainsP { k_rule: id(0), k_step: id(1), k_arg: id(2), k_var: id(3), k_str: id(4), k_num: id(5), k_wild: id(6), k_order: id(7), seed: order_seed() }.write(&mut p);
     (slots, p, empties)
+}
+
+thread_local! {
+    /// A test of the lowering (`ChainsP::seed`; 0: none): each chain's joins lowered in an order drawn from it, set for
+    /// the test's own thread (`with_drawn_orders`).
+    static ORDER_SEED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn order_seed() -> u64 {
+    ORDER_SEED.with(std::cell::Cell::get)
+}
+
+/// `f` run with every chain this thread lowers in an order drawn from `seed` (0: key order): every order must give
+/// the same answers.
+pub fn with_drawn_orders<R>(seed: u64, f: impl FnOnce() -> R) -> R {
+    let was = ORDER_SEED.with(|s| s.replace(seed));
+    let r = f();
+    ORDER_SEED.with(|s| s.set(was));
+    r
 }
 
 /// The chain block of the program whose K-form relations' heads are `heads` (`None`: empty, in `kform::RELATIONS`'

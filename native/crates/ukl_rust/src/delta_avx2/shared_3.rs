@@ -129,6 +129,41 @@ pub(super) unsafe fn i0ccbb6aa19eaf48c(l: &Launch, lid0: u32, k: R<1>, x0: R<1>,
 	return res;
 }
 
+/// `ch_drawn_order`.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i0d1e28a2bb57683e(l: &Launch, lid0: u32, x0: u64, x1: u32, x2: *const u8) {
+	let mut x3: u32 = 0;
+	let mut x4: u64 = 0;
+	let mut x5: u32 = 0;
+	let mut x6: u64 = 0;
+	let mut x7: u32 = 0;
+	let mut x8: u8 = 0;
+	let mut live = splat(u32::MAX);
+	x3 = 0u32;
+	loop {
+		if !(x3 < 64u32) { break; }
+		(x2.wrapping_add((x3 as u64) as usize) as *mut u8).write_unaligned(x3 as u8);
+		let t0 = x3;
+		x3 = x3.wrapping_add(1u32);
+	}
+	x4 = x0 ^ (x1 as u64).wrapping_mul(11400714819323198485u64);
+	x5 = 63u32;
+	loop {
+		if !(x5 >= 1u32) { break; }
+		x4 = x4.wrapping_add(11400714819323198485u64);
+		x6 = x4;
+		x6 = (x6 ^ x6.wrapping_shr(30u64 as u32)).wrapping_mul(13787848793156543929u64);
+		x6 = (x6 ^ x6.wrapping_shr(27u64 as u32)).wrapping_mul(10723151780598845931u64);
+		x6 = x6 ^ x6.wrapping_shr(31u64 as u32);
+		x7 = x6.checked_rem(x5.wrapping_add(1u32) as u64).unwrap_or(0) as u32;
+		x8 = (x2.wrapping_add((x5 as u64) as usize) as *const u8).read_unaligned();
+		(x2.wrapping_add((x5 as u64) as usize) as *mut u8).write_unaligned((x2.wrapping_add((x7 as u64) as usize) as *const u8).read_unaligned());
+		(x2.wrapping_add((x7 as u64) as usize) as *mut u8).write_unaligned(x8);
+		let t1 = x5;
+		x5 = x5.wrapping_sub(1u32);
+	}
+}
+
 /// `rr_tape_u32`.
 #[inline]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
@@ -2974,19 +3009,6 @@ pub(super) unsafe fn i146fdf561b41165f(l: &Launch, lid0: u32, k: R<1>, x0: u64) 
 		x1 = x1.wrapping_mul(2u64);
 	}
 	res = x1;
-	return res;
-}
-
-/// `rr_field`.
-#[inline]
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i14b461351522eb6d(l: &Launch, lid0: u32, k: R<1>, x0: &mut [R<2>; 25], x1: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	let t0 = ia893664ddfd44c29(l, lid0, live, &mut (*x0), x1);
-	let t1 = splat(!2147483648u32);
-	let t2: R<1> = R([vandq_u32(t0[0], t1[0])]);
-	res = R([vshlq_u32(t2[0], vnegq_s32(vdupq_n_s32((16u32 & 31) as i32)))]);
 	return res;
 }
 

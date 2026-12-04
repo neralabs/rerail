@@ -300,6 +300,14 @@ pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, St
 /// compared, C8's k (0 where the program is not keyed), the program's atoms and its longest body. Its failure is the
 /// case printed whole, ready to be a named case.
 pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Result<(bool, f64, usize, usize), String> {
+    let (prog, chain, edits, kinds) = drawn_case(rung, seed);
+    let label = format!("R{rung} seed {seed}");
+    let (compared, k) = case(bench, atoms, &prog, &chain, &edits, &label).map_err(|b| format!("{label}: {} broken: {}\nkinds: {kinds:?}\n{}", b.id, b.what, pasted(&prog, &chain, &edits)))?;
+    Ok((compared, k, prog.atoms(), prog.longest()))
+}
+
+/// Grid case `seed` of rung `rung`, drawn: its program, its chain, the edits doubled for C8, and the chain's kinds.
+pub fn drawn_case(rung: u32, seed: u64) -> (Program, Chain, Chain, Vec<super::draw::Kind>) {
     let mut rng = Rng::new(seed ^ (u64::from(rung) << 32));
     let f = super::draw::Features::of(rung);
     // Every other seed draws until its program is keyed, so C8 compares one case in eight at least at every rung (a
@@ -315,9 +323,20 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
     let draw = super::draw::kinds(f);
     let (chain, kinds) = super::draw::chain_of(&mut rng, steps, &draw);
     let (edits, _) = super::draw::chain_of(&mut rng, 5, &draw);
-    let label = format!("R{rung} seed {seed}");
-    let (compared, k) = case(bench, atoms, &prog, &chain, &edits, &label).map_err(|b| format!("{label}: {} broken: {}\nkinds: {kinds:?}\n{}", b.id, b.what, pasted(&prog, &chain, &edits)))?;
-    Ok((compared, k, prog.atoms(), prog.longest()))
+    (prog, chain, edits, kinds)
+}
+
+/// The checkers of answers alone over `prog` and `chain` (the oracle, the laws, C6's pairs; no C8): what every order a
+/// chain's joins run in must give (the *Priced Chain Orders* page, P1).
+pub fn answers(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain) -> Result<(), Broken> {
+    if super::spec::reads_heads(prog) {
+        strata_run(bench, atoms, prog, chain)?;
+        for alone in [0, 1] {
+            strata_run(bench, atoms, prog, &super::draw::coalesced(chain, alone)).map_err(|b| broken("C6", format!("{}: {}", b.id, b.what)))?;
+        }
+        return Ok(());
+    }
+    laws(bench, atoms, prog, chain)
 }
 
 /// A case as a named test's call (`named`), to paste.

@@ -258,3 +258,39 @@ pub(crate) fn real_programs() -> Vec<(String, String)> {
     })
     .collect()
 }
+
+/// An order drawn for a chain moves its joins and nothing else (the *Priced Chain Orders* page, P1): a term's source
+/// stays first and each step reads the side its place in key order gives, whatever the order. Over a body whose term
+/// order differs from its key order, some drawn order moves a join.
+#[test]
+fn a_drawn_order_moves_joins_and_keeps_each_steps_side() {
+    let src = "r(x, w) :- e(x, y), h(x, y, w), f(x, w).\n";
+    let keyed = {
+        let mut fx = Fx::new();
+        let heads = program(&mut fx, &[("drawn.rerail".into(), src.into())]).unwrap();
+        let ch = launch(&mut fx, &heads);
+        rendered(&fx, ch)
+    };
+    let side = |chain: &str, rel: &str| chain.split(';').find(|s| s.contains(&format!(" {rel}("))).map(|s| [" after", " change", " signed", " kept"].into_iter().find(|w| s.contains(w)).unwrap_or("").to_string());
+    let mut moved = 0;
+    for seed in 1..=12u64 {
+        let drawn = crate::chains::with_drawn_orders(seed, || {
+            let mut fx = Fx::new();
+            let heads = program(&mut fx, &[("drawn.rerail".into(), src.into())]).unwrap();
+            let ch = launch(&mut fx, &heads);
+            rendered(&fx, ch)
+        });
+        moved += usize::from(drawn != keyed);
+        for (a, b) in keyed.iter().zip(&drawn) {
+            let head = |c: &str| c.split(':').next().unwrap().to_string();
+            assert_eq!(head(a), head(b), "seed {seed}: the same chains");
+            for rel in ["e", "h", "f"] {
+                assert_eq!(side(a, rel), side(b, rel), "seed {seed}: {rel}'s side in {a} against {b}");
+            }
+            if a.contains(" term ") {
+                assert_eq!(a.split(':').nth(1).unwrap().split(';').next().unwrap().split('(').next(), b.split(':').nth(1).unwrap().split(';').next().unwrap().split('(').next(), "seed {seed}: a term's source first");
+            }
+        }
+    }
+    assert!(moved > 0, "no drawn order moved a join");
+}
