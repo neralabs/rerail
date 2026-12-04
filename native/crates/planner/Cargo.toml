@@ -97,6 +97,7 @@ rerail-logic-core = { path = "../logic_core", default-features = false }
 rerail-setfix = { path = "../setfix", default-features = false }
 # The executors' interface (the Class Executor plan, S2): setfix behind it, the run's errors through its `anyhow`.
 rerail-exec = { path = "../exec" }
+rerail-class-exec = { path = "../class_exec" }
 anyhow = "1"
 # The planner's search, over its base: the model and the search the run reads (`rerail-plan-search`).
 rerail-plan-search = { path = "../plan_search", default-features = false }

@@ -290,6 +290,12 @@ impl Held {
     pub fn refile<T>(&self, table: &str, rel: &Arc<T>, record: impl Fn(&T) -> Arc<HeldRel>) {
         self.derived.write().unwrap_or_else(|e| e.into_inner()).insert(table.to_owned(), (Arc::as_ptr(rel) as *const () as usize, record(rel)));
     }
+
+    /// Publishes an exit relation produced directly by a class or cone executor (no setfix `InRel` wrapper).
+    pub fn publish_derived(&self, table: &str, rel: Arc<HeldRel>) {
+        let id = Arc::as_ptr(&rel) as *const () as usize;
+        self.derived.write().unwrap_or_else(|e| e.into_inner()).insert(table.to_owned(), (id, rel));
+    }
 }
 
 fn sync<K: Eq + Hash + Clone, T, S: BuildHasher>(held: &mut HashMap<K, (usize, Arc<HeldRel>)>, now: &HashMap<K, Arc<T>, S>, record: impl Fn(&T) -> Arc<HeldRel>) {

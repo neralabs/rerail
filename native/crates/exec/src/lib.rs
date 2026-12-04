@@ -348,5 +348,5 @@ pub trait RunAt {
     fn publish_exit(&mut self, head: usize, rel: plan_at::held::HeldRel) -> anyhow::Result<()>;
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
-    fn count(&self) -> &Counts;
+    fn count(&self) -> Arc<Counts>;
 }

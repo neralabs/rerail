@@ -344,6 +344,36 @@ impl rerail_exec::plan_at::held::RunCtx for PlannerCtx {
     }
 }
 
+impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
+    fn held(&mut self, s: &rerail_exec::spec::Source) -> std::result::Result<Arc<rerail_exec::plan_at::held::HeldRel>, String> {
+        let atoms = self.run_atoms().ok_or_else(|| "no atom arena on connection".to_owned())?;
+        let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+        held.bind(Some(self.db), s, &mut |x| atoms.intern(x).map(i64::from).unwrap_or(-1))
+    }
+    fn atom(&mut self, x: &str) -> i64 {
+        self.run_atoms().and_then(|a| a.intern(x).ok()).map(i64::from).unwrap_or(-1)
+    }
+    fn text(&self, c: i64) -> String {
+        let Some(atoms) = self.run_atoms() else { return String::new() };
+        u32::try_from(c).ok().and_then(|id| atoms.value(id).ok().flatten()).unwrap_or_default()
+    }
+    fn publish_exit(&mut self, _head: usize, rel: rerail_exec::plan_at::held::HeldRel) -> anyhow::Result<()> {
+        let Some(name) = rel.name.clone() else {
+            return Err(anyhow::anyhow!("class executor exit relation has no name"));
+        };
+        let held = rerail_exec::plan_at::held::Held::of(self.db.data());
+        held.publish_derived(&name, Arc::new(rel));
+        self.native_rels.insert(name);
+        Ok(())
+    }
+    fn observe(&mut self, read: rerail_exec::ReadSeen) {
+        rerail_exec::orders::note(read.rel, read.k, read.cols, read.probes, read.found, read.test, read.class, read.rows);
+    }
+    fn count(&self) -> Arc<rerail_exec::Counts> {
+        crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>()
+    }
+}
+
 /// Setfix behind the executors' interface (the Class Executor plan, S2), asked of one stratum: its components and
 /// rules. It plans the stratum's orders in its run (`native_stratum_`), so it prepares every stratum, and declines
 /// one in its run (`Ran::Declined`).
@@ -4293,37 +4323,38 @@ impl<'a> Run<'a, '_> {
         out
     }
 
+    /// Cached atom arena on this connection (`RunAtoms`), resolved once with no setfix code.
+    fn run_atoms(&self) -> Option<Arc<crate::content_store::atoms::Atoms>> {
+        let slot = self.db.data().get::<RunAtoms>();
+        let mut g = slot.0.lock();
+        if let Some(a) = g.as_ref() {
+            return Some(Arc::clone(a));
+        }
+        let sql = self.db.sql().ok()?;
+        let a = crate::content_store::atoms::Atoms::for_connection(sql);
+        let _ = a.read_stored();
+        *g = Some(Arc::clone(&a));
+        Some(a)
+    }
+
     /// Plans component `spec` before asking executors (S4d6b), over `Held` and `Atoms` with no setfix code.
     fn plan_before_ask(&self, spec: &super::native::component::spec::Spec) -> Option<rerail_exec::plan_at::PlannedComp> {
         if !self.fx().direct {
             return None;
         }
-        let slot = self.db.data().get::<RunAtoms>();
-        let atoms = {
-            let mut g = slot.0.lock();
-            if let Some(a) = g.as_ref() {
-                Arc::clone(a)
-            } else {
-                let sql = self.db.sql().ok()?;
-                let a = crate::content_store::atoms::Atoms::for_connection(sql);
-                let _ = a.read_stored();
-                *g = Some(Arc::clone(&a));
-                a
-            }
-        };
+        let atoms = self.run_atoms()?;
         let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
         let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
-        let limits = rerail_exec::plan_at::Limits { slots: 24, steps: 32, witness_probes: 3, stage_keys: 8, stage_tests: 8 };
-        rerail_exec::plan_at::plan_component(spec, &mut facts, limits).ok()
+        rerail_exec::plan_at::plan_component(spec, &mut facts, rerail_class_exec::CLASS_LIMITS).ok()
     }
 
-    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2, S4a, S4d6b): setfix alone
-    /// until S4d6c adds the class executor ahead of it. The first that prepares the stratum runs it; one that declines
-    /// in its run passes it on.
+    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2, S4a, S4d6b, S4d6c):
+    /// class executor first (computing signatures & unfit/unbuilt counts, declining until S5), then setfix.
     fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool) -> Result<Native<Self>> {
+        let class_exec = rerail_class_exec::ClassExecutor::declining();
         let setfix = Setfix { scc, rules };
-        let executors: [&dyn rerail_exec::Executor<Self>; 1] = [&setfix];
+        let executors: [&dyn rerail_exec::Executor<Self>; 2] = [&class_exec, &setfix];
         let empty_orders = rerail_exec::OrderPlan::default();
         let mut out = Ok(Native::Declined);
         for x in executors {
