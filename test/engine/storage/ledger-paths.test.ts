@@ -2,12 +2,12 @@
 // record's place: without the sync, a power cut or system crash just after the rename can leave the record empty or cut
 // short, as the rename may reach the disk before the text.
 import type { BigIntStats } from "node:fs";
-import { mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeLedgerFile } from "../../../src/engine/storage/ledger-paths.js";
-import { POSIX_MODES } from "../../support/platform/file-mode.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../../support/platform/file-mode.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
@@ -66,6 +66,22 @@ describe("writeLedgerFile", () => {
     const placed = await stat(record, { bigint: true });
     expect(seen).toEqual([{ ino: placed.ino, size: BigInt(Buffer.byteLength(steers)), record: "[]" }]);
     expect(await readFile(record, "utf8")).toBe(steers);
-    if (POSIX_MODES) expect(Number(placed.mode) & 0o777).toBe(0o600);
+  });
+
+  it("keeps a session record 0600 under a umask that clears the owner's read bit, so Rerail can still read it", async ({ skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const root = await scratch();
+    const folder = join(root, "sessions", "claude-code-pending");
+    const record = join(folder, "held-steers.json");
+    // The folder first, under the usual umask: one made under 0477 would refuse its own listing at the cleanup.
+    await mkdir(folder, { recursive: true });
+    const umask = process.umask(0o477);
+    try {
+      await writeLedgerFile(record, folder, "[]");
+    } finally {
+      process.umask(umask);
+    }
+
+    expect((await stat(record)).mode & 0o777).toBe(0o600);
   });
 });
