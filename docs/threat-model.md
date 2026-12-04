@@ -1253,8 +1253,9 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
 - **Pinned references.** Every `uses:` under `.github`, including first-party actions, the reviewer workflow and
   composite actions, is pinned to a commit SHA with a version comment; Dependabot updates them. `npm run check:pins`
   parses each workflow and composite action as YAML and fails on any `uses` key, in any YAML form, that names neither
-  a full 40-hex commit SHA nor a local `./` path, and on a file it cannot parse; it also keeps the reviewer's
-  `reviewer_ref` equal to its `uses:` SHA (`scripts/deps/sync-pins.mjs`).
+  a full 40-hex commit SHA nor a local `./` path, and on a file it cannot parse; it also keeps each reviewer caller's
+  `reviewer_ref` equal to its `uses:` SHA (`scripts/deps/sync-pins.mjs`). `reviewer-check.yml` pins a commit on the
+  reviewer's main with no version comment until a reviewer release has its check workflow.
 - **Fuzzing tools pinned.** The fuzz jobs (T12) install cargo-fuzz from crates.io at one exact version with its own
   lockfile, on the dated nightly toolchain `native/fuzz/rust-toolchain.toml` names, with a read-only token
   (`.github/actions/cargo-fuzz`). They hold no secret. They run nightly on main, on a manual run, and on a pull
@@ -1270,6 +1271,12 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
   outside those paths reaches a person only when the model escalates it (REVIEW.md, "User-facing changes"), a judgement,
   not a path rule. Only contributors push branches here, so a prompt injection in a pull request's text needs a
   contributor to open it.
+- **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
+  `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
+  branch. The reviewer's check workflow scans the pull request as data in a job with a read-only token and no app key;
+  a second job mints a neralabs-reviewer token with `checks: write` only and posts the check from the scan's results,
+  which it validates first. No model runs, and nothing goes to the Rerail remote. The check is report-only: main's
+  ruleset does not require it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
