@@ -209,7 +209,7 @@ declare module "*/ui/state.js" {
   };
   export function setScope(scope: { repository?: string; checkout?: string } | null): void;
   export const ui: {
-    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
+    query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
@@ -219,7 +219,6 @@ declare module "*/ui/state.js" {
   export function keepRestoredDates<T extends { addedAt: number | null }>(rules: Map<string, T>, repositoryKey: string, readAt: number): Map<string, T>;
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
-  export function matches(stored: object): boolean;
   export function editIsCopy(stored: object): boolean;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
@@ -294,10 +293,7 @@ declare module "*/ui/pack-model.js" {
     id: string; name: string; category: string; covers: string; publisher: string; packageName: string; version: string;
     ruleCount: number; installedVersion: string | null; reason?: string; folder?: string;
   };
-  export const PAGE_FILTERS: ReadonlyArray<readonly [string, string]>;
   export const PAGE_SORTS: ReadonlyArray<readonly [string, string]>;
-  export function pageRiskFilters(rules: readonly Stored[]): Array<[string, string]>;
-  export function pageWhereFilters(rules: readonly Stored[]): Array<[string, string]>;
   export function pageKey(view: string, packId: string | null): string;
   export function pageRules(key: string): Stored[] | null;
   export function sortPageRules<R extends Stored>(rules: readonly R[], sort: string): R[];
@@ -323,8 +319,49 @@ declare module "*/ui/pack-model.js" {
   export function suggestedAddition<T extends { id: string; published?: boolean }>(suggested: readonly T[]): { packs: T[]; label: string } | null;
 }
 
+declare module "*/ui/rule-search.js" {
+  /** A rule as the page stores it; only what finding it reads. */
+  type Stored = { rule: { id: string } };
+  /** One filter's choices: groups of `[value, label, count]` under each group's label. */
+  type Choices = Array<[string, Array<[string, string, number]>]>;
+  type Sets = Record<"pack" | "risk" | "tag" | "source" | "state", Set<string>>;
+  export const criteria: Sets;
+  export const draft: Sets;
+  export function onSearch(): boolean;
+  export function pageShown(): void;
+  export function tick(what: string, on?: boolean, sets?: Sets): void;
+  export function clearCriteria(): void;
+  export function carryToSearch(packId?: string | null): void;
+  export function showDraft(): void;
+  export function clearDraft(): void;
+  export function draftCount(rules: readonly Stored[]): number;
+  export function criteriaOn(): boolean;
+  export function filtering(): boolean;
+  export function starting(): boolean;
+  export function matches(stored: object): boolean;
+  export function choices(base: readonly Stored[], sets?: Sets): Record<"pack" | "risk" | "tag" | "source" | "state", Choices>;
+  export function applied(): Array<[string, string, string?]>;
+  export function homeOf(stored: object): { key: string; label: string; hash: string; kind: string };
+  export function languagesOf(stored: object): string[];
+  export function tagsOf(stored: object): string[];
+  export function sourceOf(stored: object): string;
+  export function sourceName(source: string): string;
+  export function stateOf(stored: object): "steer" | "log" | "off";
+  export function recentSearches(): string[];
+  export function rememberSearch(word: string): void;
+  export function searchCount(all: readonly Stored[]): string;
+  export function tableRows<R extends Stored>(shown: readonly R[]): Array<R | { extra: "group" | "start" | "elsewhere"; rule: { id: string }; [field: string]: unknown }>;
+  export function alsoRules(pack: { id: string; category: string }): Stored[];
+  type MenuItem = { label: string; pack: { id: string; name: string; category: string; publisher: string } };
+  export function menuGroups<I extends MenuItem>(items: readonly I[]): Array<{ label: string | null; items: I[] }>;
+  export function menuCustomPacks<I extends MenuItem>(items: readonly I[]): I[];
+  export function customPackLabel(pack: { name: string }): string;
+  export function customPackTip(pack: { name: string }): string;
+  export const CUSTOM_PACKS_FOLD_OVER: number;
+}
+
 declare module "*/ui/routes.js" {
-  export type ViewName = "overview" | "pack" | "created" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge";
+  export type ViewName = "overview" | "pack" | "created" | "search" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge";
   export interface Route {
     view: ViewName | null; pack?: string; filterRule?: string; outcome?: "all" | "logged" | "steered" | "declined";
     attribution?: "unattributed"; sessionFilter?: "all" | "corr" | "declined"; rule?: string; session?: string; jump?: boolean;
@@ -443,9 +480,9 @@ declare module "*/ui/first-open.js" {
   export function steeredTally(activity: Record<string, { measured?: boolean; distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number; rerails?: number }>): { steered: number; total: number };
   export const TOP_RULES: number;
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
-  export function rulesOnSource(packCount: number, mineCount: number): string;
-  export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; repoRules: boolean };
-  export function welcomeButton(sources: { packs: readonly { id: string; name: string }[]; repoRules: boolean }): { to: string; label: string };
+  export function rulesOnSource(packCount: number, mineCount: number, customPackCount?: number): string;
+  export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; customPacks: P[]; repoRules: boolean };
+  export function welcomeButton(sources: { packs: readonly { id: string; name: string }[]; customPacks?: readonly { id: string }[]; repoRules: boolean }): { to: string; label: string };
   export const LIVE_MINUTES: number;
   export function liveState(session: { endedAt: number | null; startedAt: number; lastEventAt: number | null }, now: number): "live" | "stale" | null;
 }

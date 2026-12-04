@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeScope, toStoredRules, type StoredRule } from "../../ui/poll.js";
 import { data, ui } from "../../ui/state.js";
-import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRiskFilters, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
+import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
+import { choices, clearCriteria, pageShown, tick } from "../../ui/rule-search.js";
 import { packSwitchWrites, settingWrites } from "../../ui/settings-writes.js";
 import { isFromPack, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
 import { RULE_RISKS } from "../../src/engine/index.js";
@@ -37,7 +38,15 @@ const pack = (id: string, name: string, category: string, ruleIds: string[] = []
 });
 
 const stored = (id: string) => (data.rules as Map<string, StoredRule>).get(id)!;
-const ui2 = ui as unknown as { filter: string; query: string; sort: string };
+const ui2 = ui as unknown as { query: string; sort: string };
+/** The ids `rules` shows A to Z under `ticks` (`<filter>:<value>`, as a tick box names them) and the typed `query`. */
+const shownUnder = (rules: Array<{ rule: { id: string }; enabled: boolean }>, ticks: string[], query = "") => {
+  pageShown();
+  clearCriteria();
+  for (const what of ticks) tick(what);
+  Object.assign(ui2, { query, sort: "az" });
+  return shownRules(rules).map(r => r.rule.id);
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -45,7 +54,8 @@ afterEach(() => {
   data.attachedPacks = new Map();
   data.packs = [];
   data.activity = {};
-  Object.assign(ui2, { filter: "all", query: "", sort: "violations" });
+  clearCriteria();
+  Object.assign(ui2, { query: "", sort: "violations" });
 });
 
 describe("the whole-pack switch", () => {
@@ -256,15 +266,15 @@ describe("a pack page's rules", () => {
     expect(ids("az")).toEqual(["ts:a", "ts:b", "ts:c"]);
   });
 
-  it("filters by on, off, violations and the search", () => {
+  it("filters by state, several ticks at once, and the search", () => {
     const all = pageRules("pack:typescript")!;
-    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all).map(r => r.rule.id); };
+    const shown = (ticks: string[], query = "") => shownUnder(all, ticks, query);
 
-    expect(shown("on")).toEqual(["ts:a", "ts:c"]);
-    expect(shown("off")).toEqual(["ts:b"]);
-    expect(shown("fired")).toEqual(["ts:a", "ts:c"]);
-    expect(shown("all", "ts:b")).toEqual(["ts:b"]);
-    expect(shown("on", "ts:b")).toEqual([]);
+    expect(shown(["state:steer", "state:log"])).toEqual(["ts:a", "ts:c"]);
+    expect(shown(["state:off"])).toEqual(["ts:b"]);
+    expect(shown(["state:steer", "state:log", "state:off"])).toEqual(["ts:a", "ts:b", "ts:c"]);
+    expect(shown([], "ts:b")).toEqual(["ts:b"]);
+    expect(shown(["state:steer", "state:log"], "ts:b")).toEqual([]);
   });
 
   it("offers the risks its rules have, in the risks' order with counts, and filters and searches by them", () => {
@@ -273,18 +283,20 @@ describe("a pack page's rules", () => {
     typescript!.rules[2]!.dimensions = { risk: "security", layer: "server", severity: "high", hazard: "auth.mutation-without-auth" };
     data.packs = [...data.packs];
     const all = pageRules("pack:typescript")!;
-    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all).map(r => r.rule.id); };
+    const shown = (ticks: string[], query = "") => shownUnder(all, ticks, query);
 
-    expect(pageRiskFilters(all)).toEqual([["risk:security", "Security (1)"], ["risk:data-safety", "Data safety (1)"]]);
-    expect(pageRiskFilters(pageRules("pack:next")!)).toEqual([]);
-    expect(shown("risk:security")).toEqual(["ts:c"]);
-    expect(shown("risk:data-safety")).toEqual(["ts:a"]);
-    expect(shown("risk:performance")).toEqual([]);
+    pageShown();
+    expect(choices(all).risk).toEqual([["", [["security", "Security", 1], ["data-safety", "Data safety", 1]]]]);
+    expect(choices(pageRules("pack:next")!).risk).toEqual([["", []]]);
+    expect(shown(["risk:security"])).toEqual(["ts:c"]);
+    expect(shown(["risk:data-safety"])).toEqual(["ts:a"]);
+    expect(shown(["risk:security", "risk:data-safety"])).toEqual(["ts:a", "ts:c"]);
+    expect(shown(["risk:performance"])).toEqual([]);
     // A risk is found by its label and by its id as pack.json and the API write it.
-    expect(shown("all", "data safety")).toEqual(["ts:a"]);
-    expect(shown("all", "data-safety")).toEqual(["ts:a"]);
-    expect(shown("all", "critical")).toEqual(["ts:a"]);
-    expect(shown("all", "mutation-without-auth")).toEqual(["ts:c"]);
+    expect(shown([], "data safety")).toEqual(["ts:a"]);
+    expect(shown([], "data-safety")).toEqual(["ts:a"]);
+    expect(shown([], "critical")).toEqual(["ts:a"]);
+    expect(shown([], "mutation-without-auth")).toEqual(["ts:c"]);
   });
 
   it("names every risk a pack may give", () => {

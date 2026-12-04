@@ -94,8 +94,14 @@ describe("the packs the welcome names", () => {
     expect(sources.repoRules).toBe(true);
   });
 
+  it("keeps the repo's custom packs apart from the rule packs, since the menu lists them under Custom", () => {
+    const sources = welcomeSources([pack("TypeScript"), pack("billing/.rerail", "folder"), pack("api/.rerail", "folder")]);
+    expect(sources.packs.map(p => p.name)).toEqual(["TypeScript"]);
+    expect(sources.customPacks.map(p => p.name)).toEqual(["api/.rerail", "billing/.rerail"]);
+  });
+
   it("names no pack when the repo's own rules are all there is", () => {
-    expect(welcomeSources([pack("This repository's own rules", "worktree")])).toEqual({ packs: [], repoRules: true });
+    expect(welcomeSources([pack("This repository's own rules", "worktree")])).toEqual({ packs: [], customPacks: [], repoRules: true });
     expect(welcomeSources([pack("TypeScript")]).repoRules).toBe(false);
   });
 });
@@ -112,6 +118,14 @@ describe("the welcome's button", () => {
   it("opens Custom rules when the repo's own rules are all there is, else Add rule packs", () => {
     expect(welcomeButton({ packs: [], repoRules: true })).toEqual({ to: "created", label: "See Custom rules" });
     expect(welcomeButton({ packs: [], repoRules: false })).toEqual({ to: "packs", label: "See your rule packs" });
+  });
+
+  it("opens a custom pack when custom packs are all there is", () => {
+    const custom = (id: string) => ({ id, name: id });
+    expect(welcomeButton({ packs: [], customPacks: [custom("api-rerail")], repoRules: false })).toEqual({ to: "pack/api-rerail", label: "View the custom pack" });
+    expect(welcomeButton({ packs: [], customPacks: [custom("api-rerail"), custom("billing-rerail")], repoRules: false }))
+      .toEqual({ to: "pack/api-rerail", label: "View one of the custom packs" });
+    expect(welcomeButton({ packs: [], customPacks: [custom("api-rerail")], repoRules: true })).toEqual({ to: "created", label: "See Custom rules" });
   });
 });
 
@@ -161,6 +175,10 @@ describe("Rules on tile line", () => {
     expect(rulesOnSource(3, 2)).toBe("in 3 rule packs and Custom rules");
     expect(rulesOnSource(0, 2)).toBe("all in Custom rules");
     expect(rulesOnSource(0, 0)).toBe("no rules added yet");
+    // Custom packs are counted apart from rule packs, as the menu lists them.
+    expect(rulesOnSource(13, 8, 2)).toBe("in 13 rule packs, 2 custom packs and Custom rules");
+    expect(rulesOnSource(1, 0, 1)).toBe("in 1 rule pack and 1 custom pack");
+    expect(rulesOnSource(0, 0, 3)).toBe("in 3 custom packs");
   });
 });
 

@@ -1,19 +1,25 @@
 /**
- * A pack page's rule table (`#pack/<id>`, `#created`): the column labels Rule · Enforcement · Violations · On/off, then one row per
- * rule, reconciled in place on every poll. A row opens the rule's sheet; its switch turns the rule on or off.
+ * A rule list's table (`#pack/<id>`, `#created`, `#search`): the column labels Rule · Enforcement · Violations · On/off, then one row per
+ * rule, reconciled in place on every poll. A row opens the rule's sheet; its switch turns the rule on or off. Under
+ * the rule's name, one line: its labels first (Internal testing, Not running, Edited, then its risk), then its id,
+ * kept to one line and cut with "…" when there is no room, then the folders it is added at. Nothing on that line is a
+ * control. When the rule last logged a violation is in the hover on its name and on its count. Search rules and a
+ * narrowed page add rows that are not rules (`search-rows.js`).
  */
 import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
 import { fmt, plural, whenLabel } from "../format.js";
-import { INTERNAL_TESTING, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, riskLabel, violationOutcomes } from "../derive.js";
-import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray } from "../state.js";
+import { INTERNAL_TESTING, isInternalTesting, isLog, isRunning, notRunningReason, violationOutcomes } from "../derive.js";
+import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, rulesArray } from "../state.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
+import { extraRow, rowLabels, updateExtraRow } from "./search-rows.js";
 
 export const CREATE_COMMAND = "/rerail-create";
 
 /* ---------- rows ---------- */
 
 function createRow(stored) {
+  if (stored.extra) return extraRow(stored);
   const id = stored.rule.id;
   const title = h("button.t", { "data-act": "detail", "data-i": id });
   const count = h("span.count.num", null, h("b"));
@@ -23,15 +29,12 @@ function createRow(stored) {
   // A rule that is off while its edited copy runs in its place, from Custom rules.
   const edited = h("span.badge", { hidden: true, title: "Your edited copy of this rule runs from Custom rules. Open the rule to see it." }, "Edited");
   const internal = h("span.badge", { hidden: true, title: "Not in this release." }, INTERNAL_TESTING);
-  // On Custom rules, a rule that is not in the repo: usually the few among many, and the ones nobody else gets.
-  const local = h("span.badge", { hidden: true }, ON_COMPUTER);
   const folder = h("span.mono", { title: "Added at" });
-  const risk = h("span", { hidden: true });
-  const last = h("span");
+  const labels = h("span.rlabels", { hidden: true });
   const row = h("div.row", { "data-act": "detail", "data-i": id },
     h("div.rmain", null, h("div.rtitle", null, title), h("div.rside", null, enforcement, count, sw),
-      h("div.rmeta", null, local, internal, stopped, edited, h("span.mono", null, id), risk, folder, last)));
-  row._r = { title, count, sw, enforcement, local, internal, stopped, edited, folder, risk, last };
+      h("div.rmeta", null, internal, stopped, edited, labels, h("span.mono.rid", { title: id }, id), folder)));
+  row._r = { title, count, sw, enforcement, internal, stopped, edited, folder, labels };
   return row;
 }
 
@@ -61,30 +64,23 @@ function updateStopped(badge, stored) {
   setAttr(badge, "title", notRunningReason(stored));
 }
 
-/** The rule's risk and severity, as its pack gives them; its layer and hazard, the id it shares with other packs, on hover. */
-function updateRisk(span, stored) {
-  const dimensions = dimensionsOf(stored);
-  setAttr(span, "hidden", dimensions === undefined);
-  if (dimensions === undefined) return;
-  setText(span, `${riskLabel(dimensions.risk)} · ${dimensions.severity}`);
-  setAttr(span, "title", [`Layer: ${dimensions.layer}`, ...(dimensions.hazard ? [`Hazard: ${dimensions.hazard}`] : [])].join(" · "));
-}
-
 function updateRow(row, stored) {
+  if (stored.extra) { updateExtraRow(row, stored); return; }
   const id = stored.rule.id, r = row._r, title = titleOf(stored);
   setClass(row, "off", !isRunning(stored));
   updateStopped(r.stopped, stored);
-  // Only a rule of the library comes from no pack at all: the checkout's own rules are in the repo.
-  setAttr(r.local, "hidden", isFromPack(stored));
   setAttr(r.edited, "hidden", stored.enabled || !table.copies.has(id));
   setAttr(row, "aria-selected", panelRuleId() === id ? "true" : null);
+  // When the rule last logged a violation: in the hover on its name, and under the count's own sentence.
+  const lastSeen = activityAllOf(id).lastSeenAt;
+  const last = allFires(id) && lastSeen ? `Last logged ${whenLabel(lastSeen)}` : null;
   setText(r.title, title);
-  setAttr(r.title, "title", title);
+  setAttr(r.title, "title", last);
   const count = countContent(stored);
   const b = r.count.firstChild;
   setText(b, count.text);
   setClass(b, "zero", count.zero);
-  setAttr(r.count, "title", count.tip);
+  setAttr(r.count, "title", last === null ? count.tip : `${count.tip}\n${last}`);
   updateEnforcementTag(r.enforcement, stored);
   setAttr(r.sw, "aria-checked", String(stored.enabled));
   setAttr(r.sw, "aria-label", `Turn ${title} ${stored.enabled ? "off" : "on"}`);
@@ -92,11 +88,7 @@ function updateRow(row, stored) {
   // The folders the rule is added at, when it is not the whole repository.
   setText(r.folder, stored.folders.filter(f => f !== "").join(", "));
   setAttr(r.folder, "hidden", stored.folders.every(f => f === ""));
-  updateRisk(r.risk, stored);
-  const lastSeen = activityAllOf(id).lastSeenAt;
-  const lastText = allFires(id) && lastSeen ? `last logged ${whenLabel(lastSeen)}` : "";
-  setText(r.last, lastText);
-  setAttr(r.last, "hidden", lastText === "");
+  rowLabels(r.labels, stored);
 }
 
 /* ---------- the table ---------- */

@@ -11,6 +11,7 @@ import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNO
 import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
+import { tagsOf } from "../rule-search.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
 import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, deleteConsequences, splitPath } from "./rule-sheet-model.js";
@@ -153,9 +154,12 @@ function renderSource(stored, id) {
   const where = !isCustomRule(stored) ? null : isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
   // A third party's pack names its publisher beside it: Rerail has not reviewed it.
   const from = where !== null ? null : pack ? ["Rule pack", packOriginName(pack)] : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
-  setContent(p.source, JSON.stringify([id, where, from, editRowsKey(stored)]), () => kv([
+  // A rule's tags are listed here, since its row does not show them.
+  const tags = [...tagsOf(stored)].sort((a, b) => a.localeCompare(b));
+  setContent(p.source, JSON.stringify([id, where, from, tags, editRowsKey(stored)]), () => kv([
     from ?? ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where],
     ["Rule id", id, "mono"],
+    ...(tags.length > 0 ? [["Tags", tags.join(", ")]] : []),
     ...editRows(stored, fmtDay),
   ]));
 }

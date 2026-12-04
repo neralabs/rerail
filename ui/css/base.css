@@ -193,10 +193,20 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
 
 /* ---- sidebar ---- */
 #sidenav{position:sticky;top:calc(var(--tb) + var(--sat) + 8px);max-height:calc(100vh - var(--tb) - var(--sat) - 24px);overflow:auto;overscroll-behavior:contain;padding:8px 4px 24px 0}
-.sn-h{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted-foreground);margin:18px 10px 6px}
+/* Labels, one system for the menu, the filters' menus and Search's start, without capitals. A section's title
+ * (Custom, Rule packs, History; a filter's name on Search's start): 13px, semibold, the text colour. A group's label
+ * inside a section (Languages, Frameworks; the same in a filter): 12px, medium, grey. Space tells the levels apart
+ * too: 22px over a section, 12px over a group; a section's first group sits as far under the title as an item would. */
+.sn-h{margin:22px 10px 6px;font-size:13px;font-weight:600;line-height:20px;color:var(--foreground)}
 .sn-h:first-child{margin-top:0}
-/* The space under Overview, over Custom rules and Create a rule: as large as a heading's space above it. */
-.sn-gap{height:18px}
+.sn-sub{margin:12px 10px 4px;font-size:12px;font-weight:500;line-height:16px;color:var(--muted-foreground);user-select:none}
+.sn-h + .sn-sub{margin-top:14px}
+.sn-break{display:none}
+/* More than six custom packs fold into one line, set as a menu item; a fold's own border and room above do not belong in the menu. */
+details.sn-fold{margin:0;border:0;border-radius:0}
+details.sn-fold > summary{gap:9px;padding:6px 10px;border-radius:var(--radius-lg);font-size:13.5px;font-weight:400;line-height:20px;color:var(--foreground);user-select:none}
+details.sn-fold > summary:hover{background:var(--subtle)}
+details.sn-fold > summary::before{flex:none;margin:0 7px}
 /* A long pack name wraps to a second line; its icon and on-count stay on the first. */
 .sn-item{display:flex;align-items:flex-start;gap:9px;width:100%;text-align:left;padding:6px 10px;border-radius:var(--radius-lg);font-size:13.5px;line-height:20px;color:var(--foreground);min-width:0}
 .sn-item:hover{background:var(--subtle)}
@@ -216,7 +226,10 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
   .cwrap{display:block}
   #sidenav{position:static;max-height:none;padding:12px 0 0;display:flex;flex-wrap:wrap;gap:2px 4px;align-items:center}
   #sidenav .sn-h{width:100%;margin:10px 10px 2px}
-  #sidenav .sn-gap{display:none}
+  #sidenav .sn-sub{width:100%;margin:6px 10px 0}
+  #sidenav .sn-break{display:block;width:100%;height:0}
+  #sidenav details.sn-fold{display:contents}
+  #sidenav details.sn-fold > summary{width:auto}
   #sidenav .sn-item{width:auto}
   #sidenav .sn-foot{margin:8px 0 0;padding:0;border:0}
 }
@@ -283,6 +296,8 @@ body[data-panel="open"] .panel{display:flex}
 .welcome{display:flex;align-items:flex-start;gap:12px;margin:16px 0 0;padding:14px 16px;background:var(--info-subtle);border-radius:var(--radius-xl);color:var(--info-foreground)}
 .welcome .ico{margin-top:1px}
 .welcome b{font-size:14px}
+/* A banner's text keeps to the width a page's description has, three quarters, so a long message does not run the banner's whole width. */
+.welcome > div{max-width:max(75%,60ch);text-wrap:pretty}
 .welcome p{margin:4px 0 0;font-size:13px;line-height:1.5;color:var(--info-foreground);opacity:.9}
 /* A banner's lines of text: 18px lines, 2px apart. Its row of buttons keeps its own spacing. */
 .welcome p:not(.acts){margin-top:2px;line-height:1.4}
@@ -329,6 +344,13 @@ section.group{margin-bottom:24px}
 .search{flex:1 1 240px;display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-lg);padding:7px 10px}
 .search input{flex:1;border:0;background:none;font:inherit;color:inherit;min-width:0}
 .search input::placeholder{color:var(--muted-foreground)}
+/* The box's X, while it holds a word; the browser's own faint X is hidden, so there are not two. The magnifier takes
+ * the brand colour while the box holds a word. */
+.search input::-webkit-search-cancel-button{-webkit-appearance:none;display:none}
+.search .wordx{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;margin:-3px -4px -3px 0;padding:0;border:0;border-radius:var(--radius-md);background:none;color:var(--muted-foreground);cursor:pointer}
+.search .wordx:hover{background:var(--subtle);color:var(--foreground)}
+.search .wordx[hidden]{display:none}
+.search.hasword > svg:first-child{color:var(--brand-foreground)}
 .row{border-top:1px solid var(--border)}
 .list > .row:first-child{border-top:0}
 .rmain{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:center;padding:11px 14px}
@@ -336,8 +358,16 @@ section.group{margin-bottom:24px}
 .rtitle button.t{font-size:14px;font-weight:500;text-align:left}
 .rtitle button.t:hover{text-decoration:underline;text-underline-offset:3px}
 .row.off .rtitle button.t{color:var(--muted-foreground)}
-.rmeta{grid-column:1;display:flex;flex-wrap:wrap;gap:4px 10px;font-size:12px;color:var(--muted-foreground);align-items:center}
-.rmeta > .mono + span::before{content:"·";margin-right:10px}
+/* A rule's second line: its labels first, then its id, then the folders it is added at. It stays one line: the id is
+ * cut with "…" when there is no room, and its hover gives it whole. */
+.rmeta{grid-column:1;display:flex;flex-wrap:nowrap;gap:4px 10px;min-width:0;font-size:12px;color:var(--muted-foreground);align-items:center}
+.rmeta > *{flex:none}
+.rmeta > .rid{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rlabels{display:inline-flex;gap:4px;align-items:center}
+/* A risk's glyph in its chip: the chip's own colour, a little quieter than the word. */
+.rchip .ico{opacity:.75;flex:none}
+/* The tag a typed word found a rule by, when nothing else in the rule has the word: quiet text, not a chip. */
+.foundby{font-size:12px;color:var(--muted-foreground);white-space:nowrap}
 /* The enforcement, count and switch tracks; the column labels above (.colhead) declare the same ones, so a label and
  * its column share an edge: 92px enforcement tag, 76px count (just wider than "Violations"), and a 40px track with the
  * 34px switch at its right end, so "On/off" centres on the switch and the labels sit an equal 32px apart. Under 1100px

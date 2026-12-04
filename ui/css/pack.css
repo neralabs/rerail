@@ -27,9 +27,6 @@
 .btn.danger.quiet:hover,.btn.danger.quiet:focus-visible{background:var(--danger-subtle);color:var(--danger-foreground);filter:none}
 
 /* Filter tinted while it narrows the list, so the pill says so without a banner. */
-.filterctl{display:inline-flex;align-items:center;gap:6px}
-.sortctl.on select{background:var(--brand-subtle);color:var(--brand-foreground);font-weight:500}
-.sortctl.on::after{border-color:var(--brand-foreground)}
 .ctlslot{display:inline-flex}
 /* The search takes half the content width: a search box does not need the whole line. */
 .ppage .search{flex:0 1 50%;max-width:50%}
@@ -44,3 +41,100 @@
 /* Under the heading: the notice for rules that are off while their edited copy runs in their place. */
 .ppage > .banners:empty{display:none}
 .ppage > .banners .welcome{margin:0 0 18px}
+
+/* ---------- a language pack's page: the rules for its language that live elsewhere ---------- */
+/* Set as the line above it (what the pack covers). */
+.ppage .ghead.pk p.also{margin:4px 0 0;max-width:max(75%,60ch);text-wrap:pretty;font-size:13.5px;line-height:20px;color:var(--muted-foreground)}
+.rslink{margin:0;padding:0;border:0;background:none;font:inherit;color:var(--brand-foreground);cursor:pointer}
+.rslink:hover{text-decoration:underline;text-underline-offset:3px}
+/* Grey filled labels in a page's head and on Search's start are one height, 24px, as the applied pills are. */
+.ppage .ghead.pk p.sub .n2{height:24px;padding:0 9px;font-size:12px;line-height:1}
+
+/* ---------- the filters: menus of tick boxes (render/rule-controls.js) ---------- */
+.fmenus{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}
+/* A fold's own border and room above would make a second box around the menu and push it below the row's other controls. */
+.fmenu{position:relative;font-size:12px;margin:0;border:0;border-radius:0}
+.fmenu > summary{list-style:none;display:flex;align-items:center;gap:0;height:31px;padding:0 30px 0 10px;font-size:12px;font-weight:400;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);color:var(--foreground);cursor:pointer;position:relative;white-space:nowrap;user-select:none}
+/* A fold's mark sits before its summary; a menu has its own caret at the right, as the Sort has. */
+.fmenu > summary::before{content:none}
+.fmenu > summary::after{content:"";position:absolute;right:13px;top:50%;width:6px;height:6px;border-right:1.5px solid var(--muted-foreground);border-bottom:1.5px solid var(--muted-foreground);transform:translateY(-70%) rotate(45deg);pointer-events:none}
+/* A menu with ticks stays a plain box, with how many in a small round badge: filled, it would read as one of the
+ * applied pills under it. */
+.fmenu > summary .n{font-variant-numeric:tabular-nums}
+.fmenu > summary .n:not(:empty){display:inline-grid;place-items:center;min-width:16px;height:16px;margin-left:7px;padding:0 4px;border-radius:999px;background:var(--brand);color:var(--primary-foreground);font-size:10px;font-weight:700;line-height:1}
+/* The menu and its rows follow the design system's dropdown menu: 4px of padding, a hairline ring in place of a
+ * border, rows with a soft hover and a count at the right, and a group's label as the menu's group label. */
+.fpop{position:absolute;top:36px;left:0;z-index:20;min-width:236px;max-height:340px;overflow:auto;padding:4px;background:var(--popover);color:var(--popover-foreground);border:0;border-radius:var(--radius-lg);box-shadow:0 0 0 1px color-mix(in srgb,var(--foreground) 10%,transparent),var(--shadow-lg);font-size:13px}
+.fpoph{margin:0;padding:10px 8px 4px;font-size:12px;font-weight:500;line-height:16px;color:var(--muted-foreground)}
+.fpoph:first-child{padding-top:6px}
+.fopt{display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:var(--radius-md);cursor:pointer;white-space:nowrap}
+.fopt:hover{background:var(--hover)}
+/* A choice that would leave nothing, given the other ticks, is quieter; it can still be ticked. */
+.fopt.zero .t,.fopt.zero .c{opacity:.55}
+/* The tick box is the design system's checkbox: 16px, a 1px border, 4px corners, the primary fill and a bold check
+ * when ticked, and a soft ring on keyboard focus. Its border is the system's stronger one, so a box is easy to find on
+ * a page of thirty. It is drawn here because the browser's own follows the computer's light or dark, not the
+ * dashboard's theme. */
+.fopt input{appearance:none;-webkit-appearance:none;flex:none;display:inline-grid;place-content:center;width:16px;height:16px;margin:0;border:1px solid var(--border-strong);border-radius:4px;background:var(--card);cursor:pointer;transition:border-color .1s,background-color .1s}
+.fopt:hover input:not(:checked){border-color:var(--muted-foreground)}
+.fopt input:checked{background:var(--primary);border-color:var(--primary)}
+.fopt input:checked::after{content:"";width:12px;height:12px;background:var(--primary-foreground);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z'/%3E%3C/svg%3E") center/contain no-repeat}
+.fopt input:focus-visible{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 50%,transparent)}
+.fopt .t{flex:1;display:inline-flex;align-items:center;gap:5px}
+.fopt .t .ico{opacity:.75;flex:none}
+.fopt .c{font-size:12px;color:var(--subtle-foreground);font-variant-numeric:tabular-nums}
+/* What is applied, in one line set apart from the menus: how many rules are shown, then the typed word and each tick
+ * as a pill that removes it, then Clear all. A pill is round and filled; a menu is a box with a caret, so the two do
+ * not read alike. */
+.fapplied{gap:6px;margin-top:8px;font-size:12.5px}
+.fresult{margin-right:6px;color:var(--foreground);font-weight:500;font-variant-numeric:tabular-nums}
+.fpicked{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px 0 11px;border:0;border-radius:999px;background:var(--brand-subtle);color:var(--brand-foreground);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer}
+.fpicked .ico{flex:none;opacity:.75}
+.fpicked .ico:last-child{opacity:.6}
+.fpicked:hover .ico:last-child{opacity:1}
+.fapplied .fclear{margin-left:10px}
+
+/* ---------- Search rules (`.ppage.find`) and the rule table's rows that are not rules (render/search-rows.js) ---------- */
+/* The page is for the search box, so the box runs the full width, with more room above it. */
+.find .controls .crow:first-child{margin-top:14px}
+.find .controls .search{width:100%;max-width:none;flex:1}
+/* A place's heading before its results; its name is the way to it. */
+.grouprow{display:flex;align-items:baseline;gap:10px;padding:10px 22px 8px;background:var(--subtle);border-bottom:1px solid var(--border);font-size:13px}
+.grouprow:not(:first-child){border-top:1px solid var(--border)}
+.grouprow span{color:var(--muted-foreground);font-size:12px}
+.grouplink{display:inline-flex;align-items:center;gap:5px;font-weight:600;color:var(--foreground)}
+.grouplink .ico{opacity:0;transition:opacity .1s}
+.grouplink:hover{color:var(--brand-foreground)}
+.grouplink:hover .ico,.grouplink:focus-visible .ico{opacity:1}
+/* Under a narrowed page: the matches the other places hold. */
+.morerow{padding:12px 22px;border-top:1px solid var(--border);background:var(--subtle);font-size:13px;color:var(--muted-foreground)}
+.morerow:first-child{border-top:0}
+/* Search's start, before anything is asked: no rule is listed, so the table's column labels wait too. */
+.rtable:has(.sstart) .colhead{display:none}
+.sstart{padding:26px 22px 0}
+.sstart > b{font-size:15px;font-weight:600;color:var(--foreground)}
+.sstart p{margin:8px 0 0;font-size:13px;color:var(--muted-foreground)}
+.sstartwords{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.sstartwords > span{margin-right:2px}
+.sstart .chiplink{display:inline-flex;align-items:center;height:24px;padding:0 10px;border:0;font-family:inherit;font-size:12px;cursor:pointer}
+.sstart .chiplink:hover{background:var(--brand-subtle);color:var(--brand-foreground)}
+/* One filter a column, in the menus' order, so a count sits near its name: up to four columns, each at least 196px.
+ * In a narrower window the filters flow down fewer columns of even height, in the same order. A filter's name is a
+ * section's title and its groups are group labels, as in the menu. */
+.sstartcols{columns:4 196px;column-gap:36px;margin-top:18px;padding-top:20px;border-top:1px solid var(--border)}
+.sstartcol{break-inside:avoid;min-width:0;margin:0 0 22px}
+.sstartcol h4{margin:0 8px 8px;font-size:13px;font-weight:600;line-height:20px;color:var(--foreground)}
+.sstartcol h4:not(:first-child){margin-top:22px}
+.sstartcol .fopt{font-size:13px;padding:4px 8px;white-space:normal;color:var(--foreground)}
+.sstartcol .fopt .t{min-width:0;flex-wrap:wrap}
+.sstartcol .fpoph{padding:12px 8px 4px}
+.sstartcol .fpoph:first-child{padding-top:0}
+/* How many rules have a risk, under Risk. */
+.sstart .freach{margin:8px 8px 0;font-size:12px}
+.sstartcol .freach + h4{margin-top:18px}
+/* The button stays in view under a long list of packs: the table's card stops clipping while the start shows, so the
+ * foot can hold to the window's edge, and the foot takes the card's lower corners. */
+.rtable .list:has(> .sstart){overflow:visible}
+.sstartfoot{position:sticky;bottom:0;display:flex;align-items:center;gap:12px;margin:24px -22px 0;padding:14px 22px;border-top:1px solid var(--border);border-radius:0 0 var(--radius-xl) var(--radius-xl);background:var(--card)}
+.sstartfoot .btn[disabled]{opacity:.45;cursor:default}
+.sstartnote{font-size:12.5px;color:var(--muted-foreground)}
