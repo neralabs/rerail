@@ -29,8 +29,8 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-/// `join-lab cones <capture> [--program N] [--cone N|exit,exit | --all] [--engines sqlite,pg,pg-spike] [--repeat N]
-/// [--pg SOCKETDIR:PORT] [--sql] [--counts] [--keep FILE] [--corpus DIR] [--engine-cpu PROFILE]`: without `--cone`, the program's cones; with it, the cone
+/// `join-lab cones <capture> [--program N] [--cone N|exit,exit | --all] [--engines sqlite,pg,pg-jit,pg-spike,pg-steps] [--repeat N]
+/// [--pg HOST:PORT (a socket's directory or a host; PGUSER, PGPASSWORD)] [--pg-db NAME] [--jobs N] [--sql] [--counts] [--keep FILE] [--corpus DIR] [--engine-cpu PROFILE]`: without `--cone`, the program's cones; with it, the cone
 /// run by each engine, its rows checked against the run's, best of `--repeat`; with `--all`, every cone of the
 /// program so, a line each (what the lab cannot run, why). Its SQL, plans and results under `<capture>/lab/`.
 fn cones_main(args: &[String]) -> Result<(), String> {
@@ -45,24 +45,62 @@ fn cones_main(args: &[String]) -> Result<(), String> {
     let program = flag(args, "--program").map(|s| s.parse::<usize>().map_err(|e| e.to_string())).transpose()?;
     if args.iter().any(|a| a == "--all") {
         let p = program.unwrap_or(0);
-        let mut all = String::from("cone\tfound\trelations\texits\trerail_ms\tengine\tcpu_ms\twall_ms\trows\tcheck\n");
+        let mut all = String::from("cone\tfound\trelations\texits\trerail_ms\tengine\tfirst_ms\tcpu_ms\twall_ms\trows\tcheck\n");
         let rerail = flag(args, "--engine-cpu").map(engine_cpu).transpose()?.unwrap_or_default();
-        let cones: Vec<(usize, String, Vec<String>, Vec<String>)> = cap.programs.get(p).ok_or("no such program")?.cones.clone();
-        for (n, found, exits, rels) in cones {
-            // The engine's CPU making the cone's relations (`--engine-cpu`), its joins' by head.
-            let mine: f64 = rels.iter().filter_map(|r| rerail.get(r.as_str())).sum();
-            let ms = if rerail.is_empty() { "-".to_owned() } else { format!("{:.2}", mine * 1e3) };
-            let head = format!("{n}\t{found}\t{}\t{}\t{ms}", rels.len(), exits.join(" "));
-            match one_cone(args, &cap, &dir, p, &n.to_string(), false) {
-                Ok(lines) => {
-                    for l in lines {
-                        all.push_str(&format!("{head}\t{l}\n"));
-                    }
-                }
-                Err(e) => all.push_str(&format!("{head}\t-\t-\t-\t-\tnot run: {}\n", e.chars().take(200).collect::<String>())),
+        let mut cones: Vec<(usize, String, Vec<String>, Vec<String>)> = cap.programs.get(p).ok_or("no such program")?.cones.clone();
+        // `--skip TSV`: the cones an earlier table holds lines of (a run stopped part way), not run again.
+        if let Some(f) = flag(args, "--skip") {
+            let done: std::collections::HashSet<usize> = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?.lines().filter_map(|l| l.split('\t').next()?.parse().ok()).collect();
+            cones.retain(|c| !done.contains(&c.0));
+        }
+        // `--jobs N`: N cones at once, each worker on a Postgres database of its own (`{--pg-db or lab}_{worker}`, made
+        // here where missing), each cone's lines printed as it finishes (`cone` first: the order is the finishing order).
+        let jobs: usize = flag(args, "--jobs").map_or(Ok(1), str::parse::<usize>).map_err(|e| e.to_string())?.max(1);
+        let base_db = flag(args, "--pg-db").unwrap_or("lab").to_owned();
+        if let Some((host, port)) = flag(args, "--pg").and_then(|x| x.rsplit_once(':')) {
+            for w in 0..jobs {
+                let _ = std::process::Command::new("psql").args(["-X", "-q", "-h", host, "-p", port, "-d", "postgres", "-c", &format!("CREATE DATABASE {base_db}_{w}")]).output();
             }
         }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let lines = std::sync::Mutex::new(Vec::<(usize, String)>::new());
         print!("{all}");
+        std::thread::scope(|s| {
+            for w in 0..jobs {
+                let (cones, next, lines, cap, dir, rerail, base_db) = (&cones, &next, &lines, &cap, &dir, &rerail, &base_db);
+                let mut mine: Vec<String> = args.to_vec();
+                match mine.iter().position(|a| a == "--pg-db") {
+                    Some(i) => mine[i + 1] = format!("{base_db}_{w}"),
+                    None => mine.extend(["--pg-db".to_owned(), format!("{base_db}_{w}")]),
+                }
+                s.spawn(move || loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((n, found, exits, rels)) = cones.get(k) else { break };
+                    // The engine's CPU making the cone's relations (`--engine-cpu`), its joins' by head.
+                    let ms: f64 = rels.iter().filter_map(|r| rerail.get(r.as_str())).sum();
+                    let ms = if rerail.is_empty() { "-".to_owned() } else { format!("{:.2}", ms * 1e3) };
+                    let head = format!("{n}\t{found}\t{}\t{}\t{ms}", rels.len(), exits.join(" "));
+                    let out: Vec<String> = match one_cone(&mine, cap, dir, p, &n.to_string(), false) {
+                        Ok(ls) => ls.into_iter().map(|l| format!("{head}\t{l}\n")).collect(),
+                        Err(e) => vec![format!("{head}\t-\t-\t-\t-\t-\tnot run: {}\n", e.chars().take(200).collect::<String>())],
+                    };
+                    {
+                        use std::io::Write as _;
+                        let mut o = std::io::stdout().lock();
+                        for l in &out {
+                            let _ = o.write_all(l.as_bytes());
+                        }
+                        let _ = o.flush();
+                    }
+                    lines.lock().unwrap().extend(out.into_iter().map(|l| (*n, l)));
+                });
+            }
+        });
+        let mut got = lines.into_inner().unwrap();
+        got.sort_by_key(|(n, _)| *n);
+        for (_, l) in got {
+            all.push_str(&l);
+        }
         return std::fs::write(dir.join("lab").join(format!("all-{p}.tsv")), &all).map_err(|e| e.to_string());
     }
     let Some(cone) = flag(args, "--cone") else {
@@ -82,7 +120,7 @@ fn cones_main(args: &[String]) -> Result<(), String> {
         None => (0..cap.programs.len()).find(|&p| cap.plan(p, cone).is_ok()).ok_or_else(|| format!("no program holds cone {cone}"))?,
     };
     let lines = one_cone(args, &cap, &dir, p, cone, true)?;
-    println!("engine\tcpu_ms\twall_ms\trows\tcheck");
+    println!("engine\tfirst_ms\tcpu_ms\twall_ms\trows\tcheck");
     for l in lines {
         println!("{l}");
     }
@@ -152,12 +190,14 @@ fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::p
         println!("  components: {}", comps.join(", "));
     }
     let mut lines = Vec::new();
-    let mut table = String::from("engine\tcpu_ms\twall_ms\trows\tcheck\n");
+    let mut table = String::from("engine\tfirst_ms\tcpu_ms\twall_ms\trows\tcheck\n");
     for e in engines {
         let d = if e == "sqlite" { Dialect::Sqlite } else { Dialect::Postgres };
         let counting = args.iter().any(|a| a == "--counts") && e == "sqlite";
         let mut unchecked = Vec::new();
-        let mut steps = counting;
+        // `pg-steps`: each component a table, indexed and analyzed as made, so Postgres plans each step on its inputs'
+        // statistics, where in one statement it plans on its estimates of them.
+        let mut steps = counting || e.starts_with("pg-steps");
         let mut ran = Err(String::new());
         for _ in 0..2 {
         ran = (|| -> Result<cones::Ran, String> {
@@ -181,10 +221,21 @@ fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::p
                 cones::run_sqlite(&sql, &bases, syms, &want, repeat, &tables, flag(args, "--keep").map(std::path::Path::new))
             } else {
                 let (host, port) = flag(args, "--pg").ok_or("--pg SOCKETDIR:PORT")?.rsplit_once(':').ok_or("--pg SOCKETDIR:PORT")?;
-                let pg = cones::Pg { host: host.into(), port: port.into(), db: "postgres".into(), work: work.join("pg") };
+                // `--pg-db NAME`: a database of the run's own, so runs side by side never load into each other's schema.
+                let pg = cones::Pg { host: host.into(), port: port.into(), db: flag(args, "--pg-db").unwrap_or("postgres").into(), work: work.join("pg") };
                 pg.load(&bases, syms)?;
-                let settings = if e == "pg-spike" { "SET enable_nestloop = off; SET enable_mergejoin = off;" } else { "" };
-                pg.run(e, settings, &sql, &want, repeat)
+                // JIT on everywhere, at Postgres's own costs, which few cones reach; `pg-jit` compiles every statement.
+                // `pg-spike`: as ast-index-spike shipped it, no nested loop or merge join.
+                // `…-nojit`: the setting with JIT off.
+                let (base, nojit) = e.strip_suffix("-nojit").map_or((e, false), |b| (b, true));
+                let settings = match base {
+                    "pg" | "pg-steps" => "SET jit = on;",
+                    "pg-jit" => "SET jit = on; SET jit_above_cost = 0; SET jit_inline_above_cost = 0; SET jit_optimize_above_cost = 0;",
+                    "pg-spike" => "SET jit = on; SET enable_nestloop = off; SET enable_mergejoin = off;",
+                    _ => return Err(format!("no engine {e}: sqlite, pg, pg-jit, pg-spike, pg-steps, each Postgres one also -nojit")),
+                };
+                let settings = if nojit { settings.replace("SET jit = on;", "SET jit = off;") } else { settings.to_owned() };
+                pg.run(e, &settings, &sql, &want, repeat)
             }
         })();
         // SQLite expands each reference to a CTE in place: a cone whose expansion passes its compile-time bounds (1000
@@ -204,14 +255,18 @@ fn one_cone(args: &[String], cap: &rerail_join_lab::cones::Capture, dir: &std::p
                         println!("  {t}: {n} rows; the run's {run}");
                     }
                 }
-                std::fs::write(work.join(format!("{e}.plan")), &r.plan).map_err(|x| x.to_string())?;
+                std::fs::write(work.join(format!("{e}.plan.json")), &r.plan).map_err(|x| x.to_string())?;
                 let mut not = if unchecked.is_empty() { String::new() } else { format!(" (unchecked, never held: {})", unchecked.join(" ")) };
-                if steps && !counting {
+                if steps && !counting && e == "sqlite" {
                     not.push_str(" (as steps: too deep for one statement)");
                 }
-                format!("{e}\t{:.2}\t{:.2}\t{}\t{}{not}", r.cpu * 1e3, r.wall * 1e3, r.rows, r.wrong.as_deref().unwrap_or("ok"))
+                if r.jit {
+                    not.push_str(" (jit)");
+                }
+                format!("{e}\t{:.3}\t{:.3}\t{:.3}\t{}\t{}{not}", r.first * 1e3, r.cpu * 1e3, r.wall * 1e3, r.rows, r.wrong.as_deref().unwrap_or("ok"))
             }
-            Err(x) => format!("{e}\t-\t-\t-\tfailed: {}", x.chars().take(300).collect::<String>()),
+            // One line, whatever the error held (psql's run over lines).
+            Err(x) => format!("{e}\t-\t-\t-\t-\tfailed: {}", x.replace(['\t', '\n', '\r'], " ").chars().take(300).collect::<String>()),
         };
         table.push_str(&line);
         table.push('\n');

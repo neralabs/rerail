@@ -11267,7 +11267,8 @@ pub mod cone_capture {
     use std::io::Write as _;
     use std::sync::Mutex;
 
-    static DONE: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+    /// Each relation written, by run folder and name: the live rows written of it.
+    static DONE: Mutex<Option<std::collections::HashMap<(String, String), usize>>> = Mutex::new(None);
     /// The run's atoms, to name the symbols a capture holds; and the symbols named already, by folder.
     /// Each run's atoms, by its folder: a run's store has its own, and a run inside it (a phase's) reads its own.
     static ATOMS: Mutex<Option<std::collections::HashMap<String, std::sync::Arc<crate::content_store::atoms::Atoms>>>> = Mutex::new(None);
@@ -11346,7 +11347,7 @@ pub mod cone_capture {
             .collect();
         for (name, pairs) in all {
             let key = (dir.clone(), format!("fn.{name}"));
-            DONE.lock().unwrap().get_or_insert_with(HashSet::new).remove(&key);
+            DONE.lock().unwrap().get_or_insert_with(Default::default).remove(&key);
             rows(&key.1, &["n".to_owned(), "v".to_owned()], &|c| c == 1, pairs.len(), &|r, c| Some(if c == 0 { pairs[r].0 } else { pairs[r].1 }));
         }
     }
@@ -11404,11 +11405,19 @@ pub mod cone_capture {
     pub(super) fn rows(name: &str, columns: &[String], symbol: &dyn Fn(usize) -> bool, n: usize, value: &dyn Fn(usize, usize) -> Option<i64>) {
         let Some(dir) = dir() else { return };
         ON.store(true, std::sync::atomic::Ordering::Relaxed);
-        // Every sighting, its live rows counted: a relation's first is the one written.
+        // Every sighting, its live rows counted: a relation's largest is the one written. Its first was not its
+        // state where the run grows it after (a fact table's rows and then its rules', `py_want`: 1, 35, 1; phase 0's
+        // relations, each rule library's run adding to the store's: `p0_names` 2 … 15).
         let live = (0..n).filter(|&r| columns.is_empty() || value(r, 0).is_some()).count();
         let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("sightings.tsv"))).and_then(|mut f| f.write_all(format!("{name}\t{live}\n").as_bytes()));
-        if !DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert((dir.clone(), name.to_owned())) {
-            return;
+        {
+            let mut done = DONE.lock().unwrap();
+            let done = done.get_or_insert_with(Default::default);
+            let key = (dir.clone(), name.to_owned());
+            if done.get(&key).is_some_and(|&w| w >= live) {
+                return;
+            }
+            done.insert(key, live);
         }
         let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
         let folder = std::path::Path::new(&dir).join("rows");
