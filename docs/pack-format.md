@@ -1109,9 +1109,17 @@ requests touching packs run only the changeset check, since CI's unit tests alre
 <details>
 <summary>Step 3: promotion and holds</summary>
 
-The first job lists in the run summary what will move. After a reviewer approves the `release` environment, the
-promote job points `latest` at each version, and the **Promoted GitHub Releases** job makes each one's Release a full
-release.
+The first job lists in the run summary what will move. The release journeys then run on the candidate set: core's
+`latest`, the core a promoted pack meets, and each published pack's `next` that runs on it; a pack that needs a core
+still only on `next` is left out, so its promotion is refused until core's is approved
+([release.md](release.md#promoting)). After a reviewer approves the
+`release` environment, the promote job refuses unless the journeys passed on the set npm holds then, points `latest`
+at each version, and the **Promoted GitHub Releases** job makes each one's Release a full release. The passing set
+must hold each version the job moves. A put-back to a version at or below the pack's `latest` runs no journeys and needs
+no pass; a named version newer than `latest` is a promotion, and needs both. A promote job refused for want of a pass
+names the set and the run that tests it: run it (`gh workflow run journeys.yml --ref main -f core=latest`), and once it
+passes, re-run the refused job. A pack merged before its first publish is not in the set ("not on npm yet") until it is
+on npm.
 
 - A release's own promotion (the `released` input, set by its **Start the promotion to latest** job) moves exactly the
   versions that release published, less any held. Its run is in a concurrency group of its own, so waiting for

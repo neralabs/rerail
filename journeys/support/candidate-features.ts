@@ -1,0 +1,75 @@
+/**
+ * What a candidate does by its core version. A journey decides which behaviour to expect from the version alone, never
+ * by probing for the behaviour, so a release that loses it fails instead of being skipped. Each feature names the first
+ * core release that has it; a prerelease of that release counts as that release, since it is cut from main once the
+ * feature is there (0.2.3-next.1 is 0.2.3 here).
+ *
+ * A hand-written journey of a feature that main has and no release yet does gates its checks on a `FIRST_CORE_*`
+ * constant here (journeys/README.md, "A journey for a feature not released yet").
+ */
+import { lt, parse } from "semver";
+import type { Sandbox } from "./sandbox.js";
+
+/**
+ * Whether core `version` is older than `first`, comparing only the release (major.minor.patch): a prerelease of `first`
+ * is not older, and a prerelease of an earlier release is.
+ */
+export function predatesRelease(version: string, first: string): boolean {
+  const parsed = parse(version);
+  if (parsed === null) throw new Error(`${version} is not a core version`);
+  return lt(`${parsed.major}.${parsed.minor}.${parsed.patch}`, first);
+}
+
+/** The core version of the candidate installed in the sandbox (`rerail version` prints `rerail <version>`). */
+export async function candidateCoreVersion(sandbox: Pick<Sandbox, "rerail">): Promise<string> {
+  const printed = await sandbox.rerail(["version"]);
+  const version = /^rerail (\S+)/u.exec(printed.stdout.trim())?.[1];
+  if (printed.status !== 0 || version === undefined) throw new Error(`rerail version printed ${JSON.stringify(printed.stdout.trim())} (exit ${printed.status})\n${printed.stderr}`);
+  return version;
+}
+
+/**
+ * The first core release whose engine ships in its own npm packages, one per system and processor, which core pins as
+ * optional dependencies (PR #1009, 9574674c5f; v0.2.0 lacks it, and 0.2.0 never reached npm). An older core bundles
+ * every system's engine in its own `native/` folder.
+ */
+export const FIRST_CORE_WITH_ENGINE_PACKAGES = "0.2.1";
+
+/** The first core release whose rule draft takes a `title` (PR #879, 1ec0f0b01e, first tagged in v0.2.0); an older one rejects the key. */
+export const FIRST_CORE_WITH_RULE_TITLE = "0.2.0";
+
+// TODO(PR 1174): set to the first core release that contains 6b2fc78906 (PR #1174, #1157) once one is tagged.
+/**
+ * The first core release whose upgrade of a database from 0.1.4 or earlier survives one damaged scan request or audit:
+ * it leaves the damaged row out and names it, where an older release stops every open of the database.
+ */
+export const FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS = "0.2.3";
+
+// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.
+/** The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers; an older core answers 404. */
+export const FIRST_CORE_WITH_PUBLISHED_PACKS = "0.2.3";
+
+// TODO(PR 1298): set to the first core release that contains c7a6039437 (PR 1298, the approval guard's removal) once one is tagged.
+/** The first core release without the approval guard: nothing asks for an approval, and every rule and pack runs as set. */
+export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
+
+// TODO(PR 1376): set to the first core release that contains 757d95f219 (PR 1376, #1324) once one is tagged.
+/** The first core release whose `--delete-data` also deletes the coding agents' recovery records in `~/.rerail` when `RERAIL_HOME` is elsewhere. */
+export const FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS = "0.2.3";
+
+// TODO(PR 1295): set to the first core release that contains 348c37acfc (PR 1295) once one is tagged.
+/**
+ * The first core release that reads each change once and gives it to the agent that made it: a write in another
+ * worktree, by a Cursor session running there (#1325) or a `cd <worktree> && …` command (#1030), is its writer's; a
+ * write during another session's shell call is not that session's too (#1028); and `git stash pop` steers no one (#1326).
+ * It also reads Codex's edit tool (`apply_patch`) and has `rerail provenance claim` and `dispatch`.
+ */
+export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
+
+// TODO(PR 1232): set to the first core release that contains cee2bdc297 (PR 1232) once one is tagged.
+/** The first core release whose `rerail rules add` takes a `.rerail` rule; an older one takes a draft's JSON alone. */
+export const FIRST_CORE_ADDING_RERAIL_RULES = "0.2.3";
+
+// TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
+/** The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. */
+export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";

@@ -169,6 +169,11 @@ jobs:
           npm run check:ui-tokens
           npm run check:reference
 
+      # The unit tests of journeys/ (the inventories and the coverage check). The journeys themselves, `*.journey.ts`,
+      # run in the release workflow.
+      - name: Unit-test the release journeys' support
+        run: npm run test:journeys:unit
+
   # Known vulnerabilities in the dependencies the package ships: npm's advisories for the root package's production
   # dependencies (moderate and up; development dependencies are Dependabot alerts' to report, not a gate), and RustSec's
   # for the engine's crates (vulnerabilities; unmaintained and unsound advisories are the warnings cargo-audit allows).
