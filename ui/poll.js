@@ -577,12 +577,15 @@ export const loadMoreSessions = () => loadNextPage("sessions", "sessions");
 
 /**
  * The selected session's violations, all time, newest first; selecting another session drops the previous one's.
- * The list holds each audit's report of a violation, so its total is not the session's violation count: that comes
- * with the session's head (`applySessionHead`), each violation once.
+ * Their total goes into the session's list row too, so its count, the With violations filter and its day agree
+ * however old the page the row came with.
  */
-export function loadSessionFindings(id) {
-  return loadFirstPage("sessionFindings", "violations",
+export async function loadSessionFindings(id) {
+  const changed = await loadFirstPage("sessionFindings", "violations",
     `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${repositoryFilter()}`, id);
+  const slot = data.sessionFindings;
+  if (slot.owner === id && slot.pages > 0) patchSessionRow({ sessionId: id, violationCount: slot.total });
+  return changed;
 }
 
 /** One page of a session's transcript, `query` saying where (`after=…` or `before=…`). */
@@ -650,18 +653,14 @@ async function sessionHead(id, detail) {
   }
 }
 
-/**
- * Stores the head with the session's violation counts, its gaps and its declined steers, patches its list row, and
- * says whether any of them changed. The counts go into the row too, so its count, the With violations filter and its
- * day agree with the header however old the page the row came with. An older daemon's answer has no `violations`.
- */
+/** Stores the head, its gaps and its declined steers, patches its list row, and says whether any of them changed. */
 function applySessionHead(detail, body) {
-  const before = JSON.stringify([detail.head, detail.gaps, detail.declined]);
-  detail.head = { ...body.session, ...body.violations, declinedViolations: body.declined.violations };
+  const before = [detail.head?.eventCount, detail.head?.endedAt, detail.gaps, detail.declined];
+  detail.head = body.session;
   detail.gaps = body.gaps;
   detail.declined = body.declined;
-  patchSessionRow(detail.head);
-  return before !== JSON.stringify([detail.head, detail.gaps, detail.declined]);
+  patchSessionRow({ ...body.session, declinedViolations: body.declined.violations });
+  return JSON.stringify(before) !== JSON.stringify([body.session.eventCount, body.session.endedAt, body.gaps, body.declined]);
 }
 
 /** The newest transcript page on a first load, else the events after the last loaded one; whether any arrived. */

@@ -61,8 +61,7 @@ export const data = {
   recentSessions: null,
   /**
    * sessionId → { head, events, nextAfter, loaded, earlier, loading }: `head` is the session's summary from
-   * `GET /api/sessions/{id}` with its violation counts, as a list row carries them, `events` the transcript loaded so
-   * far (the newest page first), `earlier` while older ones may be left.
+   * `GET /api/sessions/{id}`, `events` the transcript loaded so far (the newest page first), `earlier` while older ones may be left.
    */
   sessionDetail: new Map(),
   /** sessionId → first useful user prompt (null while unknown). */

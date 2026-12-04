@@ -244,11 +244,7 @@ export function sessionDeclinedTotal(s) {
   return data.sessionDetail.get(s.sessionId)?.declined?.violations ?? violationCounts(s).declined;
 }
 
-/**
- * How many cards the session's timeline has in all, once the first page of them is in; `null` before. One card for
- * each audit's report of a violation: a violation several audits reported has several, and counts once
- * (`violationCounts`).
- */
+/** Every violation logged in the session, once the first page of them is in; `null` before. */
 export function sessionViolationTotal(sessionId) {
   const slot = data.sessionFindings;
   return slot.owner === sessionId && slot.pages > 0 ? slot.total : null;
@@ -313,9 +309,8 @@ export function lastEventAt(s) {
 }
 
 /**
- * A session's violations, from its list row or its head: logged in the session, each once however many of its audits
- * reported it, as a rule's are counted; of those the ones steered, as their cards read Steered (`reachedAgent`; an
- * older daemon's row gives only those recorded in Steer mode); and of those the ones whose steer the coding agent
+ * A list row's violations: logged in the session; of those the ones steered, as their cards read Steered (`reachedAgent`;
+ * an older daemon's row gives only those recorded in Steer mode); and of those the ones whose steer the coding agent
  * declined (`rerail feedback`), as the header counts them.
  */
 export function violationCounts(s) {

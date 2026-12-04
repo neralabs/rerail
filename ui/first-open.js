@@ -4,7 +4,6 @@
  * Nothing here reads `data` or `ui`; `views/overview.js` passes in what it needs.
  */
 import { violationOutcomes } from "./derive.js";
-import { fmt } from "./format.js";
 
 /**
  * @typedef {"no-repo" | "missing" | "not-set-up" | "stopped" | "no-packs" | "packs-no-session" | "mature"} FirstOpenState
@@ -76,34 +75,6 @@ export function steeredTally(activity) {
     steered += violationOutcomes(a).steered;
   }
   return { steered, total };
-}
-
-/**
- * The violations in range of rules no longer in the repository (`has` says which rules are in it): Violations steered
- * counts them, and Most violations logged, which lists the repository's rules, cannot (#1426).
- * @param {Record<string, { measured?: boolean, distinctViolations: number }>} activity
- * @param {(id: string) => boolean} has
- * @returns {{ rules: number, violations: number }}
- */
-export function removedRuleTally(activity, has) {
-  let rules = 0, violations = 0;
-  for (const [id, a] of Object.entries(activity)) {
-    if (a.measured === false || a.distinctViolations === 0 || has(id)) continue;
-    rules += 1;
-    violations += a.distinctViolations;
-  }
-  return { rules, violations };
-}
-
-/**
- * What Most violations logged says of the violations it leaves out (`removedRuleTally`), so its counts and Violations
- * steered's total are not read as disagreeing; empty when it leaves none out. History by rule lists those rules.
- * @param {{ rules: number, violations: number }} tally
- */
-export function removedRulesNote({ rules, violations }) {
-  if (violations === 0) return "";
-  const from = rules === 1 ? "a rule" : `${fmt(rules)} rules`;
-  return `${fmt(violations)} more ${violations === 1 ? "is" : "are"} from ${from} no longer in this repo: View all lists ${rules === 1 ? "it" : "them"}.`;
 }
 
 /** How many rules Most violations logged lists. */

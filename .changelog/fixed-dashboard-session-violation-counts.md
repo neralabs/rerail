@@ -1,1 +1,0 @@
-The dashboard counts a session's violations as it counts a rule's: each violation once, however many checks reported it. A session's row in History by session and in the Overview's Recent sessions no longer reads higher than the Overview's Violations steered. Most violations logged says when rules since removed have violations it leaves out.

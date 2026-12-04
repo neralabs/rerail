@@ -207,26 +207,13 @@ const DECLINED_AUDIT = sql`(
 const declinedSteersOf = (session: SQL) => sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE note.session_id = ${session}`;
 
 /**
- * How many distinct violations (rule and key, as a rule's figures count them) the audits of `steers` (`auditId`,
- * `ruleId`) reported steered for their rule: each once, however many of those audits reported it. An audit belongs to
- * one session, so `(audit_id, rule_id)` alone finds its violations. The steers come first, read once, and then their
- * violations, an `audit_violations_audit_key` probe per steer: `CROSS JOIN` keeps that order. An IN list of the steers
- * on the violations instead lets SQLite start from every violation of the rule, in any session, and build the list
- * again for each one, as a list that reads `session` from the page's row is correlated (#1394).
+ * How many steered violations of `session` a note declined: those its audit reported for its rule. An audit belongs to
+ * one session, so `(audit_id, rule_id)` alone finds them, an `audit_violations_audit_key` probe per note. Notes are
+ * few and only `rerail feedback` writes them, so reading them by session needs no index of its own.
  */
-const steeredViolationCount = (steers: SQL) => sql`(
-  SELECT count(*) FROM (
-    SELECT DISTINCT sighting.rule_id, sighting.violation_key
-    FROM (${steers}) steer
-    CROSS JOIN ${auditViolations} sighting ON sighting.audit_id = steer.auditId AND sighting.rule_id = steer.ruleId
-    WHERE sighting.logged = 0))`;
-
-/**
- * How many violations of `session` a note declined: those its audit reported steered for its rule
- * (`steeredViolationCount`). Notes are few and only `rerail feedback` writes them, so reading them by session needs no
- * index of its own.
- */
-const declinedViolationCount = (session: SQL) => steeredViolationCount(declinedSteersOf(session));
+const declinedViolationCount = (session: SQL) => sql`(
+  SELECT count(*) FROM ${auditViolations} declined
+  WHERE declined.logged = 0 AND (declined.audit_id, declined.rule_id) IN (${declinedSteersOf(session)}))`;
 
 /**
  * The `declined_steers` and `declined_keys` tables of a read: each rule and distinct violation key in range of a steer a
@@ -292,59 +279,26 @@ const deliveredSteersOf = (session: SQL) => deliveredAudits(
   sql`${events.sessionId} = ${session} AND ${events.kind} = 'steering-delivered'`, sql`json_valid(${events.payloadJson})`);
 
 /**
- * How many violations of `session` a steer reached the coding agent for: those of each audit and rule the session's
- * receipts delivered (`deliveredAudits`, `steeredViolationCount`). A receipt whose text is no JSON names no rule here.
+ * How many steered violations of `session` a steer reached the coding agent for: those of each audit and rule the
+ * session's receipts delivered (`deliveredAudits`). An audit belongs to one session, so `(audit_id, rule_id)` alone finds
+ * them, as `declinedViolationCount` finds a note's. A receipt whose text is no JSON names no rule here.
  */
-const deliveredViolationCount = (session: SQL) => steeredViolationCount(deliveredSteersOf(session));
+const deliveredViolationCount = (session: SQL) => sql`(
+  SELECT count(*) FROM ${auditViolations} delivered
+  WHERE delivered.logged = 0 AND (delivered.audit_id, delivered.rule_id) IN (${deliveredSteersOf(session)}))`;
 
 /**
- * How many violations of `session` both counts above hold: a note declined their steer and a receipt delivered it. A
- * note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one.
+ * How many steered violations of `session` both counts above hold: a note declined their steer and a receipt delivered
+ * it. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one.
+ * The steers both sets hold come first, each set read once, and then their violations, an `audit_violations_audit_key`
+ * probe per steer. Two IN lists on the violations would read one set again for each violation the other finds: a set
+ * that reads `session` from the page's row is correlated, and SQLite builds a correlated IN list afresh each time it
+ * tests a row with it (#1394).
  */
-const declinedDeliveredViolationCount = (session: SQL) =>
-  steeredViolationCount(sql`${declinedSteersOf(session)} INTERSECT ${deliveredSteersOf(session)}`);
-
-/**
- * The distinct violations of `session` that name no rule, where `where` holds. The rollup keeps no row for one
- * (`audit-history.ts`), so they are counted from `audit_violations`: few, and none from a Rerail that names every
- * violation's rule.
- */
-const unnamedRuleViolationCount = (session: SQL, where: SQL = sql`1 = 1`) => sql`(
-  SELECT count(DISTINCT ${auditViolations.violationKey}) FROM ${auditViolations}
-  WHERE ${auditViolations.sessionId} = ${session} AND ${auditViolations.ruleId} IS NULL AND ${where})`;
-
-/**
- * A session's violations as five columns, each a count of distinct violations: a rule and violation key once, however
- * many of the session's audits reported it, as `rules_activity` counts a rule's (#1426). An unfixed violation is
- * written again by every later audit, so a count of those reports grows with the audits and disagrees with the rule's
- * figures. The total and the steered ones are the session's rollup rows, the ones a rule's figures are counted from.
- */
-const sessionViolationCounts = (session: SQL) => sql`
-  (SELECT count(*) FROM ${ruleViolationRollup} WHERE ${ruleViolationRollup.sessionId} = ${session})
-    + ${unnamedRuleViolationCount(session)} AS violationCount,
-  (SELECT count(*) FROM ${ruleViolationRollup}
-    WHERE ${ruleViolationRollup.sessionId} = ${session} AND ${ruleViolationRollup.lastSteeredAt} IS NOT NULL)
-    + ${unnamedRuleViolationCount(session, sql`${auditViolations.logged} = 0`)} AS steeredViolations,
-  ${deliveredViolationCount(session)} AS deliveredViolations,
-  ${declinedViolationCount(session)} AS declinedViolations,
-  ${declinedDeliveredViolationCount(session)} AS declinedDeliveredViolations`;
-
-/**
- * A session's distinct violations: each rule and violation key once, however many of the session's audits reported it
- * (an unfixed violation is reported again by every later audit), as `rules_activity` counts a rule's.
- */
-export interface SessionViolationCounts {
-  /** The session's distinct violations. Its history lists each audit's report of one (`violations_list`), so it can list more. */
-  violationCount: number;
-  /** Of those, the ones some audit of the session recorded on Steer (or Block): not Log only. */
-  steeredViolations: number;
-  /** Of the steered, the ones a steer reached the coding agent for (`deliveredViolationCount`). */
-  deliveredViolations: number;
-  /** Of the steered, those of a steer the coding agent declined (`SessionDeclines.violations`). */
-  declinedViolations: number;
-  /** Of the declined, the ones among the delivered (`declinedDeliveredViolationCount`). */
-  declinedDeliveredViolations: number;
-}
+const declinedDeliveredViolationCount = (session: SQL) => sql`(
+  SELECT count(*) FROM (${declinedSteersOf(session)} INTERSECT ${deliveredSteersOf(session)}) steer
+  CROSS JOIN ${auditViolations} overlap ON overlap.audit_id = steer.auditId AND overlap.rule_id = steer.ruleId
+  WHERE overlap.logged = 0)`;
 
 export interface SessionPageQuery {
   /** Only sessions started at or after this instant. */
@@ -354,8 +308,18 @@ export interface SessionPageQuery {
   cursor?: string;
 }
 
-/** Per page row: its violation counts and when it last recorded an event. */
-export interface SessionPageRow extends StoredSessionSummary, SessionViolationCounts {
+/** Per page row: its history counts and when it last recorded an event. */
+export interface SessionPageRow extends StoredSessionSummary {
+  /** Violations in the session's history (as `/api/violations?sessionId=` totals it). */
+  violationCount: number;
+  /** Of those, the ones no audit recorded in Log mode: steered (or blocked). */
+  steeredViolations: number;
+  /** Of the steered, the ones a steer reached the coding agent for (`deliveredViolationCount`). */
+  deliveredViolations: number;
+  /** Of the steered, those of a steer the coding agent declined (`SessionDeclines.violations`). */
+  declinedViolations: number;
+  /** Of the declined, the ones among the delivered (`declinedDeliveredViolationCount`). */
+  declinedDeliveredViolations: number;
   /** `observed_at` of the session's newest event; null when it has none. */
   lastEventAt: number | null;
 }
@@ -459,7 +423,15 @@ function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit
           (SELECT count(*) FROM ${events} WHERE ${events.sessionId} = page.session_id) AS eventCount,
           (SELECT ${events.observedAt} FROM ${events} WHERE ${events.sessionId} = page.session_id
             ORDER BY ${events.sequence} DESC LIMIT 1) AS lastEventAt,
-          ${sessionViolationCounts(sql`page.session_id`)}
+          (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id) AS violationCount,
+          -- Steered is everything not logged: counted as total minus logged, both index-only (the logged count reads the
+          -- partial index audit_violations_key_logged); "logged = 0" would read every violation row of the session.
+          (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id)
+            - (SELECT count(*) FROM ${auditViolations}
+              WHERE ${auditViolations.sessionId} = page.session_id AND ${auditViolations.logged} = 1) AS steeredViolations,
+          ${deliveredViolationCount(sql`page.session_id`)} AS deliveredViolations,
+          ${declinedViolationCount(sql`page.session_id`)} AS declinedViolations,
+          ${declinedDeliveredViolationCount(sql`page.session_id`)} AS declinedDeliveredViolations
         FROM (
           SELECT * FROM ${sessions}
           WHERE ${where ?? sql`1 = 1`}
@@ -1280,14 +1252,6 @@ export class SqliteSessionReader {
   discoveryGaps(sessionId: string, limit: number): readonly DiscoveryGapRecord[] {
     const database = this.#database.open();
     return database === undefined ? [] : listDiscoveryGaps(database, sessionId, limit, false);
-  }
-
-  /** The session's distinct violations, as its row in `sessionPage` counts them; zeros for a session with none, or unknown. */
-  violationCounts(sessionId: string): SessionViolationCounts {
-    const database = this.#database.open();
-    const none = { violationCount: 0, steeredViolations: 0, deliveredViolations: 0, declinedViolations: 0, declinedDeliveredViolations: 0 };
-    if (database === undefined) return none;
-    return database.all<SessionViolationCounts>(sql`SELECT ${sessionViolationCounts(sql`${sessionId}`)}`)[0] ?? none;
   }
 
   /**
