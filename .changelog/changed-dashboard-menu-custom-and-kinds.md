@@ -1,0 +1,1 @@
+The dashboard's menu lists Custom rules and the repo's custom packs under Custom, and the installed rule packs under a label per kind. A custom pack is no longer listed on Add rule packs, and its page has no Remove pack.

@@ -1,13 +1,16 @@
 /**
- * The sidebar (`#sidenav`): Overview; Custom rules once the repository has a rule that comes from no pack, and Create
- * a rule; under Rule packs, one item per rule pack added here with how many of its rules are on, and Add rule packs;
+ * The sidebar (`#sidenav`): Overview and Search rules; under Custom, Custom rules once the repository has a rule that
+ * comes from no pack, the repo's custom packs (folders of rules its `.rerail/packs.json` lists; named by folder, and
+ * more than six fold into one line) and Create a rule; under Rule packs, one item per installed pack added here with
+ * how many of its rules are on, under a label per kind (Languages, Frameworks, Repository), and Add rule packs;
  * History by rule and by session; Merge Assist, with how many of its conflicts are open, once the daemon answered that it runs Merge
  * Assist's experiment (none while that is unknown or off); Settings. Each item is a `nav` action to its view's hash
  * (`routes.js`).
  */
-import { h, setContent, icon } from "../dom.js";
+import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
-import { CUSTOM_RULES, isRunning } from "../derive.js";
+import { CUSTOM_RULES, isCustomPack, isRunning } from "../derive.js";
+import { CUSTOM_PACKS_FOLD_OVER, customPackLabel, customPackTip, menuCustomPacks, menuGroups, pageShown } from "../models/rule-search.js";
 import { data, ui, ruleSections, repoName, onCustomRules } from "../state.js";
 import { packIcon } from "../render/pack-panel.js";
 import { openConflictCount } from "../merge-model.js";
@@ -80,21 +83,54 @@ function packsNote(scoped, setUp, packs) {
 
 const isScoped = () => ui.scope !== null && !data.missing && data.repository !== null;
 
+/* Whether the person opened or closed the fold of custom packs; null until they do, when it is open only on a custom pack's page. */
+let foldOpen = null;
+/**
+ * The repo's custom packs, right under Custom rules, each drawn by `draw`; more than six fold into one line that
+ * opens. It opens by itself on a custom pack's page, and otherwise stays as the person left it.
+ */
+function customPackItems(packs, draw) {
+  const custom = menuCustomPacks(packs);
+  if (custom.length <= CUSTOM_PACKS_FOLD_OVER) return custom.map(draw);
+  const fold = h("details.sn-fold", null,
+    h("summary", { title: "Folders of rules kept in the repo, which .rerail/packs.json lists" }, h("span.t", null, `${fmt(custom.length)} custom packs`)), ...custom.map(draw));
+  fold.open = foldOpen ?? custom.some(i => i.current);
+  // A click on the line is the person's choice; the fold opening by itself is not.
+  fold.firstChild.addEventListener("click", () => { foldOpen = !fold.open; });
+  return [fold];
+}
+
+/** The search box's magnifier, sized as the menu's other icons. */
+function searchGlyph() {
+  const svg = searchIcon(14);
+  svg.setAttribute("class", "ico");
+  return svg;
+}
+
 export function renderSidenav(root) {
+  // The menu is drawn with every page, so this is where a rule list learns that the person left it (its filters are its own).
+  pageShown();
   const scoped = isScoped();
   const setUp = scoped && data.repository.setUp;
   const { custom, packs } = setUp ? repositoryItems() : { custom: null, packs: [] };
-  const note = packsNote(scoped, setUp, packs);
+  const note = packsNote(scoped, setUp, packs.filter(i => !isCustomPack(i.pack)));
   const experimental = experimentalSection(scoped);
   const signature = JSON.stringify([ui.view, ui.pack, setUp, scoped, note, experimental.key, [custom, ...packs].filter(Boolean).map(i => [i.hash, i.label, i.n?.short, i.current])]);
   setContent(root, signature, () => [
     item("overview", "Overview", icon("overview", 14)),
-    // Custom rules are no pack's, so they and Create a rule sit above Rule packs, a heading's space under Overview.
-    setUp ? h("div.sn-gap", { "aria-hidden": "true" }) : null,
+    // Search rules covers custom rules and rule packs alike, so it sits beside Overview.
+    setUp ? item("search", "Search rules", searchGlyph(), { title: "Find a rule in the custom rules or in any rule pack added here" }) : null,
+    // What is kept in the repo, above what is installed: Custom rules, the custom packs and Create a rule.
+    setUp ? h("div.sn-h", null, "Custom") : null,
     custom === null ? null : item(custom.hash, custom.label, icon("pencil", 14), { current: custom.current, n: custom.n, title: CUSTOM_TIP }),
+    // A custom pack is named by its folder, with a folder icon where a rule pack has its two letters.
+    customPackItems(packs, i => item(i.hash, customPackLabel(i.pack), icon("folder", 14), { current: i.current, n: i.n, title: customPackTip(i.pack) })),
     setUp ? item("create", "Create a rule", icon("plus", 14), { cls: ".add", title: "Rules are written with your coding agent. Shows the command to type." }) : null,
     h("div.sn-h", null, "Rule packs"),
-    packs.map(i => item(i.hash, i.label, packIcon(i.pack), { current: i.current, n: i.n })),
+    // A kind's label is text only: no page, no switch.
+    menuGroups(packs).map(g => [g.label === null ? null : h("div.sn-sub", null, g.label), g.items.map(i => item(i.hash, i.label, packIcon(i.pack), { current: i.current, n: i.n }))]),
+    // In a narrow window, where the items run in rows, Add rule packs starts a row of its own.
+    h("div.sn-break", { "aria-hidden": "true" }),
     note === null ? null : h("div.sn-empty", null, note),
     item("packs", "Add rule packs", icon("plus", 14), { cls: ".add" }),
     h("div.sn-h", null, "History"),

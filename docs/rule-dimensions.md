@@ -74,8 +74,10 @@ without `CONCURRENTLY` is the same hazard in a Prisma `migration.sql`, an Alembi
 
 ## Where they show
 
-- **Dashboard.** A pack's page offers each risk its rules have under Risk in the Filter, with how many rules have it,
-  and each row shows the rule's risk and severity; its layer and hazard show on hover. Search finds a rule by its risk
+- **Dashboard.** A pack's page and Search rules offer each risk their rules have in the Risk filter, with how many
+  rules have it; several can be ticked at once. Each row shows the rule's risk as a label; what the risk means and
+  the rule's severity, layer and hazard show on hover. A rule's details show the same label first under Source. Add rule packs shows which risks a pack's rules have. The
+  search box finds a rule by its risk
   (its name or its value: `data safety` or `data-safety`), severity, layer or hazard.
 - **API.** `GET /api/rule-packs` (`rule_packs_list`) returns each rule's `dimensions` where its pack gives them.
 - **Packs.** Rerail's own rules give them: the `django`, `rerail`, `next`, `prisma`, `tanstack-query`,

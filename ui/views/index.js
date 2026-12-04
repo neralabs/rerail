@@ -26,12 +26,12 @@ import * as noRepo from "./no-repo.js";
 import * as missing from "./missing.js";
 import * as notSetUp from "./not-set-up.js";
 
-export const VIEWS = { overview, pack, created: pack, packs, review: packs, create, history, sessions, settings, merge };
+export const VIEWS = { overview, pack, created: pack, search: pack, packs, review: packs, create, history, sessions, settings, merge };
 
 const PAGES = { access, "no-repo": noRepo, missing, "not-set-up": notSetUp };
 
 /** Views a repository that is not set up shows its Not set up page in place of: they list rules, and it has none. */
-const NEED_SET_UP = new Set(["overview", "pack", "created"]);
+const NEED_SET_UP = new Set(["overview", "pack", "created", "search"]);
 
 /**
  * What `#content` shows: the view, or the page in its place. A browser the daemon refuses (no access capability) has

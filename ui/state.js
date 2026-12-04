@@ -3,7 +3,7 @@
  * `sheet.js`, the frame and each view's own actions) write `ui` and optimistic `data`, and `poll.js` writes fetches.
  * Rules are keyed by id so a poll can patch the row that changed and nothing else.
  */
-import { CUSTOM_RULES, isFromPack, isLog, isRunning, isWorktreePack, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
+import { CUSTOM_RULES, isFromPack, isRunning, isWorktreePack, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
 import { startOfDay } from "./format.js";
 
 /**
@@ -128,7 +128,7 @@ export const ui = {
   view: "overview",
   pack: null,
   range: 7,
-  filter: "all",
+  /** The word typed in a rule list's search box, lower case; the list's filters are `criteria` (models/rule-search.js). */
   query: "",
   sort: "violations",
   /** The sheet: `{ kind: "rule", id }`, `{ kind: "pack", id }`, or null. */
@@ -276,7 +276,7 @@ const haystacks = new WeakMap();
 const dimensionWords = d => (d === undefined ? [] : [riskLabel(d.risk), d.risk, d.severity, d.layer, d.hazard ?? ""]);
 
 /** Text the search box runs over: title, id, description, scope, pack, group, and the dimensions the pack gives. */
-function searchText(stored) {
+export function searchText(stored) {
   let hay = haystacks.get(stored);
   if (hay === undefined) {
     const entry = packRuleOf(stored.rule.id);
@@ -286,31 +286,6 @@ function searchText(stored) {
   }
   return hay;
 }
-
-/** What each Filter choice keeps (`PAGE_FILTERS`); "all", and any value not here, keeps every rule. */
-const FILTER_KEEPS = {
-  __proto__: null,
-  on: stored => isRunning(stored),
-  off: stored => !isRunning(stored),
-  steer: stored => isRunning(stored) && !isLog(stored),
-  log: stored => isRunning(stored) && isLog(stored),
-  fired: stored => fires(stored.rule.id) !== 0,
-};
-/** A Filter choice for one risk (`pageRiskFilters`): `risk:<risk>` keeps the rules its pack gives that risk. */
-export const RISK_FILTER = "risk:";
-/** The Filter's choices for where a custom rule lives (`pageWhereFilters`): the checkout's own rules, or the ones on this computer. */
-export const WHERE_FILTER = "where:";
-export const WHERE_REPO = `${WHERE_FILTER}repo`;
-export const WHERE_COMPUTER = `${WHERE_FILTER}computer`;
-
-export function matches(stored) {
-  const kept = ui.filter.startsWith(RISK_FILTER)
-    ? dimensionsOf(stored)?.risk === ui.filter.slice(RISK_FILTER.length)
-    : ui.filter.startsWith(WHERE_FILTER) ? (ui.filter === WHERE_REPO) === isRepoRule(stored)
-    : FILTER_KEEPS[ui.filter]?.(stored) ?? true;
-  return kept && (!ui.query || searchText(stored).includes(ui.query));
-}
-export const filtering = () => ui.filter !== "all" || ui.query !== "";
 
 /**
  * The rule list's sections, in order: Custom rules (the checkout's own and the ones kept on this computer), one per

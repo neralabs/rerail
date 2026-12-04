@@ -55,10 +55,16 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await expect(packSwitch(page, "TypeScript")).toHaveAttribute("role", "checkbox");
     await expect(page.locator("#content .packall")).toHaveText(`All · ${on} of ${rules.length} on`);
 
-    await page.getByLabel("Filter rules").selectOption("off");
+    // The State filter: a tick in its menu narrows the list, one line says how many it shows, and Clear all brings the rest back.
+    await page.locator("#content details.fmenu", { hasText: "State" }).locator("summary").click();
+    await page.locator('#content [data-f="state:off"]').check();
     await expect(ruleSwitches(page)).toHaveCount(rules.length - on);
-    await expect(page.locator("#content")).toContainText(`${rules.length - on} of ${rules.length} shown`);
-    await page.getByLabel("Filter rules").selectOption("all");
+    await expect(page.locator("#content .fresult")).toHaveText(`Showing ${rules.length - on} of ${rules.length} rules`);
+    // The open menu lies over the line below it: Esc closes it.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#content details.fmenu[open]")).toHaveCount(0);
+    await page.locator('#content [data-act="fclear"]').click();
+    await expect(ruleSwitches(page)).toHaveCount(rules.length);
   });
 
   test("the whole-pack switch turns the rest of a partly-on pack on, then all off, and both survive a reload", async ({ page, rerail }) => {
