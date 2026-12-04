@@ -4,7 +4,7 @@
  * a pack's `.rerail` rule, which keeps the files the rule includes from beside it; and a worktree's own `.rerail` rule.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +22,7 @@ import {
 } from "../../../src/engine/index.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../../support/platform/file-mode.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 
@@ -265,6 +266,27 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect(readdirSync(createdRules).sort()).toEqual(before);
   });
 
+  it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it, and writes the rule there 0600 in folders 0700", async ({ skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const repo = repository();
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, printRule("home-no-print"));
+    const home = join(folder("rerail-rr-made-home-"), "home");
+    mkdirSync(home);
+    chmodSync(home, 0o755);
+    vi.stubEnv("RERAIL_HOME", home);
+    try {
+      expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const createdRules = join(home, "created-rules");
+    const [ruleFolder] = readdirSync(createdRules).map(name => join(createdRules, name));
+    const modeOf = (path: string): number => statSync(path).mode & 0o777;
+    expect([home, createdRules, ruleFolder!].map(modeOf)).toEqual([0o700, 0o700, 0o700]);
+    expect(modeOf(join(ruleFolder!, "rule.rerail"))).toBe(0o600);
+  });
 });
 
 describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, () => {
@@ -509,6 +531,6 @@ describe("rerail rules show of a worktree's own .rerail rule", { timeout: CHILD_
 
     expect(shown.exit).toBe(0);
     expect(shown.stdout).toBe(printRule("worktree-no-print"));
-    expect(shown.stderr).toContain(`worktree-no-print is this worktree's own rule, ${join(repo, ".rerail", "rules", "no-print.rerail")}: edit that file`);
+    expect(shown.stderr).toContain(`worktree-no-print is this repository's own rule, ${join(repo, ".rerail", "rules", "no-print.rerail")}: edit that file`);
   });
 });

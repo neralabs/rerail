@@ -4,7 +4,7 @@
  */
 import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
 import { fmt, plural, whenLabel } from "../format.js";
-import { INTERNAL_TESTING, isInternalTesting, isLog, isRunning, notRunningReason, riskLabel, violationOutcomes } from "../derive.js";
+import { INTERNAL_TESTING, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, riskLabel, violationOutcomes } from "../derive.js";
 import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray } from "../state.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
@@ -20,16 +20,18 @@ function createRow(stored) {
   const sw = h("button.sw", { role: "switch", "aria-checked": "false", "data-act": "toggle", "data-i": id });
   const enforcement = enforcementTag();
   const stopped = h("span.badge", { hidden: true }, "Not running");
-  // A rule that is off while its edited copy runs in its place, from Created by you.
-  const edited = h("span.badge", { hidden: true, title: "Your edited copy of this rule runs from Created by you. Open the rule to see it." }, "Edited");
+  // A rule that is off while its edited copy runs in its place, from Custom rules.
+  const edited = h("span.badge", { hidden: true, title: "Your edited copy of this rule runs from Custom rules. Open the rule to see it." }, "Edited");
   const internal = h("span.badge", { hidden: true, title: "Not in this release." }, INTERNAL_TESTING);
+  // On Custom rules, a rule that is not in the repo: usually the few among many, and the ones nobody else gets.
+  const local = h("span.badge", { hidden: true }, ON_COMPUTER);
   const folder = h("span.mono", { title: "Added at" });
   const risk = h("span", { hidden: true });
   const last = h("span");
   const row = h("div.row", { "data-act": "detail", "data-i": id },
     h("div.rmain", null, h("div.rtitle", null, title), h("div.rside", null, enforcement, count, sw),
-      h("div.rmeta", null, internal, stopped, edited, h("span.mono", null, id), risk, folder, last)));
-  row._r = { title, count, sw, enforcement, internal, stopped, edited, folder, risk, last };
+      h("div.rmeta", null, local, internal, stopped, edited, h("span.mono", null, id), risk, folder, last)));
+  row._r = { title, count, sw, enforcement, local, internal, stopped, edited, folder, risk, last };
   return row;
 }
 
@@ -72,6 +74,8 @@ function updateRow(row, stored) {
   const id = stored.rule.id, r = row._r, title = titleOf(stored);
   setClass(row, "off", !isRunning(stored));
   updateStopped(r.stopped, stored);
+  // Only a rule of the library comes from no pack at all: the checkout's own rules are in the repo.
+  setAttr(r.local, "hidden", isFromPack(stored));
   setAttr(r.edited, "hidden", stored.enabled || !table.copies.has(id));
   setAttr(row, "aria-selected", panelRuleId() === id ? "true" : null);
   setText(r.title, title);

@@ -8,6 +8,8 @@ export function defaultRerailHome(environment: NodeJS.ProcessEnv = process.env):
 
 /** The one Rerail database: rules and every repository's history, in the Rerail home. */
 export const RERAIL_DATABASE_FILE = "rerail.sqlite";
+/** Beside the database: the files of each rule created by you written in `.rerail`, one folder per content. */
+export const CREATED_RULES_FOLDER = "created-rules";
 /** The daemon's files in the Rerail home: its state, its log, and the capability a loopback daemon keeps across restarts. */
 export const DAEMON_STATE_FILE = "daemon.json";
 export const DAEMON_LOG_FILE = "daemon.log";

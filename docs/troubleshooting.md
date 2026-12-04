@@ -672,8 +672,9 @@ repository, the agent's MCP tools answer `403 agent-not-permitted` (`a coding ag
 recorded and a person accepted`), and `rerail start`, `rerail stop`, set-up or `rerail rules add` run from the
 agent's session fail, saying a person must run `rerail start` there.
 
-Run `rerail start` in that checkout in a terminal of your own, not through your coding agent: `/rerail-start` runs
-in the agent's session and accepts nothing. The repository's rules then run there, and the agent's tools reach it.
+Run `rerail start` in that checkout in a terminal of your own, not through your coding agent: in Claude Code, Cursor and Codex
+`/rerail-start` runs in the agent's session and accepts nothing. In OMP and Pi, `/rerail-start` is your own command and
+accepts it. The repository's rules then run there, and the agent's tools reach it.
 
 ### `rerail status` says `Hooks run but nothing was recorded`
 
@@ -1018,8 +1019,8 @@ than 5 minutes old, or a link pasted from an agent's session has none.
 
 - **After every daemon start** the capability is new, on loopback too, so a browser that held the last one asks
   again: open a new link. Each link `rerail manage` or `rerail daemon start` gives is new too.
-- **Piped output** (as a coding agent's shell runs commands) prints no link and opens no browser: run the command in
-  a terminal.
+- **Piped output** (as a coding agent's shell runs commands) prints no link: `rerail manage` and
+  `rerail daemon start --open` have the daemon open the dashboard, so the code never reaches the output.
 - **`curl` and scripts** send it as the `x-rerail-access` header, read from `accessToken` in `daemon.json`. Without
   it they get `401 {"error":"access-required"}`.
 
