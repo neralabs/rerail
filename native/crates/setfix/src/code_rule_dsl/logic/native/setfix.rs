@@ -2285,12 +2285,9 @@ impl Rel {
                 }
                 debug_assert!(runs.is_empty() || r0 == at + m, "a lot's runs its rows");
             } else {
-                // A lot written in no order (its launch sorted nothing): recorded as it lies (AD-015), a run in the
-                // first order until a row falls below the one before it.
-                let cols = self.idx[0].cols.clone();
-                for id in at..at + m {
-                    self.sorted.note(&self.data, k, &cols, id, id + 1);
-                }
+                // A lot its writer put in no order (a head the device could not sort: a key past its sort's bits, or
+                // the store asked to sort it): recorded as it lies, its runs where a row falls below the one before.
+                self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, at, at + m);
             }
             at += m;
         }
@@ -18507,6 +18504,23 @@ pub mod probe_tests {
         // The inverse of another part than the one it binds: kept, and its parts read.
         let s = plan(vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(b, dot, 5), between(3, Key::Slot(5), empty, 0)]);
         assert!(s.steps.iter().all(|st| !matches!(st, Step::Unused { .. })), "a test that need not hold kept");
+        // The part it tests made by a concatenation itself (`inventory`'s `$q = $c ++ "." ++ $name`, `$id = $m ++ "::"
+        // ++ $q`, then `$q = @str_between($id, $m ++ "::", "")`): the same parts grouped otherwise, unused.
+        let mut p = steps::Plan { steps: vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(Key::Slot(4), dot, 6), concat(Key::Slot(6), Key::Slot(3), 7), concat(Key::Slot(4), dot, 8), between(7, Key::Slot(8), empty, 3)], out: vec![Term::Slot(3), Term::Slot(7)], nslots: 9, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
+        let s = p.encode();
+        let rc = rowcode::plain(&s);
+        let facts = Analysing::of(&s, &rc, &|_| false, &|c| c == EMPTY);
+        p.edit(facts.edits(rerail_exec::rule::analyse::implied_inverses(&rc.steps, &facts)));
+        let s = p.encode();
+        assert!(matches!(s.steps[5], Step::Unused { .. }), "the inverse of a made part holds");
+        // A made part the whole does not hold so (`$m ++ "." ++ $q` tested against `$m ++ "::"`): kept.
+        let mut p = steps::Plan { steps: vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(Key::Slot(4), dot, 6), concat(Key::Slot(6), Key::Slot(3), 7), concat(Key::Slot(4), Key::Const(8), 8), between(7, Key::Slot(8), empty, 3)], out: vec![Term::Slot(3), Term::Slot(7)], nslots: 9, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
+        let s = p.encode();
+        let rc = rowcode::plain(&s);
+        let facts = Analysing::of(&s, &rc, &|_| false, &|c| c == EMPTY);
+        p.edit(facts.edits(rerail_exec::rule::analyse::implied_inverses(&rc.steps, &facts)));
+        let s = p.encode();
+        assert!(!matches!(s.steps[5], Step::Unused { .. }), "an inverse that need not hold kept");
     }
 
     /// `rf_method`'s `$q = @concat(@concat($b, "."), $f)` with its inverses (`concat_inverses`) after it: `$b` and `$f`

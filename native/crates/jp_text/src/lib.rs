@@ -432,6 +432,9 @@ pub enum Make {
     /// `sql_replace`: Y's every place in X (left to right, none overlapping) by Z.
     LitReplace { y: Opnd, z: Opnd },
     Digits { n: Val, width: Option<Val> },
+    /// A part of X split at its last "." (`split_dot`'s, the walk's `last_split`): before it (`after` false; "" where X
+    /// has none) or after it (X whole where it has none); no row where X's first byte is its last ".".
+    LastDot { after: bool },
 }
 
 /// A made text's value where it is no atom (`MadeTextSetup::or_none`, `NodeTextSetup::or_none`, the device's
@@ -578,6 +581,17 @@ impl<const S: usize> Step<S> for MadeText {
                     buf.clear();
                     buf.extend_from_slice(&made);
                 }
+                Make::LastDot { after } => match buf.iter().rposition(|&b| b == b'.') {
+                    // An unheld X is no text here: it has no "." (below, flagged).
+                    Some(0) => {
+                        c.live[r / 64] &= !(1 << (r % 64));
+                        continue;
+                    }
+                    Some(p) if after => drop(buf.drain(..=p)),
+                    Some(p) => buf.truncate(p),
+                    None if after => {}
+                    None => buf.clear(),
+                },
                 Make::Between { y, z } => {
                     yz.clear();
                     held &= s.put(y, c, r, &mut yz);

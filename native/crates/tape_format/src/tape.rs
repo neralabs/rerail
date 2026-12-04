@@ -529,18 +529,18 @@ pub trait Tape {
     fn held_place(&self, _i: usize) -> Option<u32> {
         None
     }
-    /// `None` where the tape holds no E list (AD-024); else node `i`'s E ordinal where it is not its place and its
+    /// `None` where the tape holds no E list (TS-001); else node `i`'s E ordinal where it is not its place and its
     /// step codes one (`Some(Some)`), `Some(None)` otherwise (`g17::e_list`).
     #[inline(always)]
     fn held_e(&self, _i: usize) -> Option<Option<u32>> {
         None
     }
-    /// Whether parent `i` has a path child in a field its table lacks, where the tape holds the E list (AD-024).
+    /// Whether parent `i` has a path child in a field its table lacks, where the tape holds the E list (TS-001).
     #[inline(always)]
     fn held_e_escaped(&self, _i: usize) -> Option<bool> {
         None
     }
-    /// The granules its writer listed after its E list (spike, `g17::g_list`): their count, past the root's.
+    /// The granules its writer listed after its E list (TS-002, `g17::e_list`): their count, past the root's.
     #[inline(always)]
     fn held_g_len(&self) -> Option<usize> {
         None

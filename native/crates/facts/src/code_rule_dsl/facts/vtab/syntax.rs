@@ -1979,8 +1979,8 @@ pub struct Projected {
     tape: bool,
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
     /// asked for, never the ids'.
-    path_granules: OnceLock<(granules::PathCut, Vec<String>)>,
-    /// Its node paths over those granules (`paths::DocPaths`, AD-024): made the first time a path is asked.
+    path_granules: OnceLock<(granules::PathCut, granules::Texts)>,
+    /// Its node paths over those granules (`paths::DocPaths`, TS-001): made the first time a path is asked.
     doc_paths: OnceLock<Option<paths::DocPaths>>,
     /// Its nodes' cells' base in its growth plus one (decision 0724 §9: a node's or a token's cell is its document's
     /// base and its tape position, `global`), set where its batch's cells are based (`set_cells`); 0: its ids keyed.
@@ -2740,7 +2740,7 @@ impl Projected {
         self.path_keyed(dialect).map(|t| &t.0)
     }
     /// `path_table`, with its granules' keys (`Table::keys`), made of the one cut.
-    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::PathCut, Vec<String>)> {
+    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::PathCut, granules::Texts)> {
         self.tape.then(|| self.path_granules.get_or_init(|| granules::path_keyed(self, dialect)))
     }
     /// Its node paths (`paths::DocPaths`), the document's root text `root` (`Batch::path_root`): made the first time
@@ -3314,7 +3314,7 @@ impl Batch {
         }
     }
 
-    /// Document `i`'s node paths (AD-024) and the projection they are over: its own where that is core.rerail's whole
+    /// Document `i`'s node paths (TS-001) and the projection they are over: its own where that is core.rerail's whole
     /// tree numbered by definition, else the document projected so (`made::Docs::whole`), so a path is the same
     /// whatever a batch narrowed. Each made the first time a path of the document is asked, held with the projection.
     /// `None` where ids are not by definition.
@@ -3332,7 +3332,7 @@ impl Batch {
     }
 
     /// Node `n`'s path (`@node_path`, decision 0722): its granule's key atom, then its steps, made from its chain on
-    /// each ask, each step a few reads of its tape (AD-024). None for a span, an extra or a node of a document not in
+    /// each ask, each step a few reads of its tape (TS-001). None for a span, an extra or a node of a document not in
     /// the batch.
     pub fn node_path(&self, n: i64) -> Option<i64> {
         let (i, low) = self.cell_at(n, &mut 0)?;
@@ -3350,7 +3350,7 @@ impl Batch {
         let mut docs: Vec<usize> = ns.iter().filter_map(|&n| self.cell_at(n, &mut 0).map(|(i, _)| i)).collect();
         docs.sort_unstable();
         docs.dedup();
-        let mut todo: Vec<(&paths::DocPaths, Vec<String>)> = Vec::new();
+        let mut todo: Vec<(&paths::DocPaths, granules::Texts)> = Vec::new();
         for i in docs {
             let Some((q, paths, d)) = self.node_paths(i) else { continue };
             if let Some(texts) = paths.granule_texts(q, d) {
@@ -3364,7 +3364,7 @@ impl Batch {
         }
         let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: a chunk's granule atoms made ahead".into());
         let atoms = RunAtoms(&*self.atoms);
-        let texts: Vec<&str> = todo.iter().flat_map(|(_, t)| t.iter().map(String::as_str)).collect();
+        let texts: Vec<&str> = todo.iter().flat_map(|(_, t)| t.iter()).collect();
         let made = paths::Atoms::atoms(&atoms, &texts);
         let mut at = 0;
         for (paths, t) in todo {

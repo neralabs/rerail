@@ -420,6 +420,9 @@ impl rule::RuleFacts for Facts<'_> {
     fn finds(&self, i: usize) -> bool {
         self.j.probes.get(i).is_some_and(|p| p & super::PROBE_OUT != 0)
     }
+    fn probe(&self, i: usize) -> u8 {
+        self.j.probes.get(i).copied().unwrap_or(0)
+    }
     fn fused_at(&self, i: usize) -> bool {
         self.j.fused_at(i).is_some()
     }
@@ -1366,6 +1369,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                            TMake::LastDot { after } => Make::LastDot { after },
                         };
                         let m = MadeTextSetup::new(atoms, book, op(x), make, to);
                         Part::MadeText(match (found, none) {
@@ -2655,6 +2659,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                             TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                            TMake::LastDot { after } => Make::LastDot { after },
                         };
                         let p = ClassPart::made_text(op(x), make, to, found)?;
                         if none { p.or_none() } else { p }

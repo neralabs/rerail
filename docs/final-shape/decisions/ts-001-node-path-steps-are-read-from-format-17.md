@@ -1,6 +1,6 @@
-# AD-024: Node paths' steps are read from format 17, and nothing of a node is kept
+# TS-001: Node paths' steps are read from format 17, and nothing of a node is kept
 
-Status: built (2026-12-03). Design page "E Steps from the Tape" (https://claude.ai/artifact/V5nNsrJUP1gur6eaguT1X7).
+Status: built (2026-12-03). Design page "E Steps from the Tape" (https://claude.ai/artifact/BHc3op6koZxt9b3UWeHFGp).
 
 ## Intro
 

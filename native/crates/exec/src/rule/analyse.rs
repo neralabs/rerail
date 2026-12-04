@@ -120,8 +120,11 @@ pub fn implied_inverses(steps: &[Step], f: &impl PlanFacts) -> Vec<Edit> {
             }
             ("str_between", [Key::Slot(v), before, after]) if !*bind => {
                 let Some(whole) = made.get(v) else { continue };
+                // The part it tests by its own parts too where a concatenation made it (`inventory`'s `$q = $c ++ "." ++
+                // $name`, then `$id = $m ++ "::" ++ $q`): concatenation is associative, so the same parts are the same
+                // text whichever way they were grouped.
                 let mut parts = concat_parts_of(*before, &made, f);
-                parts.push(Key::Slot(*out));
+                parts.extend(concat_parts_of(Key::Slot(*out), &made, f));
                 parts.extend(concat_parts_of(*after, &made, f));
                 if parts == *whole {
                     edits.push(Edit::Unused(i, Decision::new(true, "a concatenation's inverse tested where the concatenation of its part made the text")));

@@ -170,7 +170,7 @@ fn a_node_path_decodes_to_its_node_in_every_language() {
     }
 }
 
-/// Each step read from the tape (AD-024: format 17's E list, its held places, a node and its next sibling) is the
+/// Each step read from the tape (TS-001: format 17's E list, its held places, a node and its next sibling) is the
 /// step counted among its parent's children (`Steps::of`, what a path is decoded by), in each language, and so is
 /// each step read from the list made in the facts (`EOrds::of`, for a tape without one). A Python tape holds its
 /// writer's list. Of a 70,000-element list too: no step counts its siblings.
@@ -217,8 +217,8 @@ fn each_step_from_the_tapes_list_is_the_step_counted_among_its_siblings() {
 }
 
 /// A document's granules cut a granule at a time (`granules::granule_cut`: no node's id table) are the id table's
-/// cut (`number_keyed`): the same starts, ends, parents and keys; and so where the starts are the tape's granule list
-/// (a run with `RERAIL_G_TAPE=1`).
+/// cut (`number_keyed`): the same starts, ends, parents and keys, from the tape's granule list (TS-002), in every
+/// grammar.
 #[test]
 fn a_documents_granules_cut_alone_are_the_tables() {
     use crate::code_rule_dsl::facts::vtab::syntax::granules;
@@ -240,10 +240,9 @@ fn a_documents_granules_cut_alone_are_the_tables() {
         let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
         let want = granules::table_cut(&p, &dialect);
         assert!(want.0.granules() > 1 || label == "json", "{label}: {} granules", want.0.granules());
-        for tape in [false, true] {
-            let got = granules::granule_cut(&p, &dialect, tape).expect("no fold");
-            assert_eq!(got, want, "{label} {path} (tape list {})", tape && p.f().held_g_len().is_some());
-        }
+        assert!(p.f().held_g_len().is_some(), "{label} {path}: the tape holds its writer's granule list");
+        let got = granules::granule_cut(&p, &dialect).expect("the tape's list, no fold");
+        assert_eq!(got, want, "{label} {path}");
     }
 }
 
@@ -429,7 +428,9 @@ fn measure_e_steps() {
         // The granule cut: the id table's (`table_cut`), a granule at a time from the walk and from the tape's list,
         // their times; the files whose tape holds the list; the cuts not the table's.
         ns_cut_table: u128,
-        ns_cut_walk: u128,
+        ns_writer_e: u128,
+        ns_writer_both: u128,
+        writer_nodes: u64,
         ns_cut_tape: u128,
         g_lists: u64,
         cut_unlike: u64,
@@ -455,13 +456,31 @@ fn measure_e_steps() {
             t.ns_cut_table += start.elapsed().as_nanos();
             t.granules += want.0.granules() as u64;
             let start = Instant::now();
-            let walk = black_box(granules::granule_cut(&p, &dialect, false));
-            t.ns_cut_walk += start.elapsed().as_nanos();
-            let start = Instant::now();
-            let tape = black_box(granules::granule_cut(&p, &dialect, true));
+            let tape = black_box(granules::granule_cut(&p, &dialect));
             t.ns_cut_tape += start.elapsed().as_nanos();
             t.g_lists += u64::from(p.f().held_g_len().is_some());
-            for got in [walk, tape].into_iter().flatten() {
+            // The writer's pass over the stored home: the E list alone, and with the granule list.
+            if let Some((home, lang)) = facts.tape.as_ref().and_then(|d| d.in_place().ok()).zip(rerail_tape_format::f16::lang(core::facts_tag(&facts))) {
+                use rerail_tape_format::f16::g17;
+                // As the writer sees it: before the lists, its header naming none.
+                let stored = home.0[g17::home_end(home.0).next_multiple_of(8)..].to_vec();
+                let mut home = home.0[..g17::home_end(home.0)].to_vec();
+                home[g17::E_AT..g17::E_AT + 4].fill(0);
+                let home = &home[..];
+                let at = home.len().next_multiple_of(8);
+                let start = Instant::now();
+                let alone = black_box(g17::e_list_alone(home, lang, at));
+                let mid = Instant::now();
+                let both = black_box(g17::e_list(home, lang, at));
+                assert!(alone.is_ok() && both.is_ok(), "{rel}: the writer's pass over its home: {:?}", alone.as_ref().err());
+                assert_eq!(both.as_ref().ok().cloned().flatten().as_deref(), Some(&stored[..]), "{rel}: the pass makes the lists stored");
+                {
+                    t.ns_writer_e += (mid - start).as_nanos();
+                    t.ns_writer_both += mid.elapsed().as_nanos();
+                    t.writer_nodes += p.f().len() as u64;
+                }
+            }
+            for got in [tape].into_iter().flatten() {
                 if got != want {
                     t.cut_unlike += 1;
                     if t.cut_unlike <= 3 {
@@ -636,7 +655,8 @@ fn measure_e_steps() {
     eprintln!("E (list made) {:>8.1} ms total, {:>8.1} ns a node  (words differing: {})", t.ns_tape as f64 / 1e6, per(t.ns_tape, t.nodes), t.word_differs);
     eprintln!("list made    {:>8.1} ms total, {:>8.1} ns a node of the files'; entries {} ({:.2}% of path nodes), escaped parents {}", t.ns_eords as f64 / 1e6, per(t.ns_eords, t.nodes), t.entries, 100.0 * t.entries as f64 / t.nodes.max(1) as f64, t.escaped_parents);
     eprintln!("steps from the list not the counted step: {}", t.unlike);
-    eprintln!("granule cut: the table's {:.1} us a file, a granule at a time {:.1} us, from the tape's list {:.1} us (files with one {}); cuts not the table's {}; granules {} (a list of {} bytes, {:.2}% of the tapes')", per(t.ns_cut_table, t.files as u64) / 1e3, per(t.ns_cut_walk, t.files as u64) / 1e3, per(t.ns_cut_tape, t.files as u64) / 1e3, t.g_lists, t.cut_unlike, t.granules, 8 * t.granules, 800.0 * t.granules as f64 / t.tape_bytes.max(1) as f64);
+    eprintln!("writer's pass: the E list alone {:.2} ns a node, with the granule list {:.2} ns a node ({} nodes)", per(t.ns_writer_e, t.writer_nodes), per(t.ns_writer_both, t.writer_nodes), t.writer_nodes);
+    eprintln!("granule cut: the table's {:.1} us a file, from the tape's list {:.1} us (files with one {}); cuts not the table's {}; granules {} (a list of {} bytes, {:.2}% of the tapes')", per(t.ns_cut_table, t.files as u64) / 1e3, per(t.ns_cut_tape, t.files as u64) / 1e3, t.g_lists, t.cut_unlike, t.granules, 8 * t.granules, 800.0 * t.granules as f64 / t.tape_bytes.max(1) as f64);
     eprintln!("tape bytes {}  E list bytes {} ({:.2}%)", t.tape_bytes, t.list_bytes, 100.0 * t.list_bytes as f64 / t.tape_bytes.max(1) as f64);
     eprintln!("steps searching the list {} ({:.1}% of steps): {:.1} ns a search, the place alone {:.1} ns", t.searched, 100.0 * t.searched as f64 / t.steps.max(1) as f64, per(t.ns_search, t.searched), per(t.ns_search_place, t.searched));
     eprintln!("A reads      {:>8.1} ms total, {:>8.1} ns a node", t.ns_a as f64 / 1e6, per(t.ns_a, t.nodes));
