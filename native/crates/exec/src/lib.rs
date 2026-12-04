@@ -13,6 +13,8 @@ pub mod spec;
 pub mod arrives;
 /// The order planner: the component's orders planned from data (§4, S3).
 pub mod orders;
+/// A rule's steps as plain data and the chain of parts a join class runs them as (S4b).
+pub mod rule;
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 

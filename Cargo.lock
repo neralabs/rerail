@@ -5630,7 +5630,9 @@ dependencies = [
  "rerail-jc-scan-keyed-5",
  "rerail-jc-scan-keyed-6",
  "rerail-jc-scan-keyed-7",
+ "rerail-jc-scan-keyed-8",
  "rerail-jc-scan-keyed-agg-1",
+ "rerail-jc-scan-keyed-nodes-1",
  "rerail-jc-scan-keyed-text-1",
  "rerail-jc-scan-keyed-text-2",
  "rerail-jc-scan-keyed-text-3",
@@ -5746,6 +5748,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jc-scan-keyed-8"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
 name = "rerail-jc-scan-keyed-agg-1"
 version = "0.1.0"
 dependencies = [
@@ -5754,6 +5768,19 @@ dependencies = [
  "rerail-jp-chain",
  "rerail-jp-emit",
  "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
  "rerail-jp-part",
  "rerail-jp-scan",
 ]

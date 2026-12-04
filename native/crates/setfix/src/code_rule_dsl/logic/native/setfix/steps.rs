@@ -16,14 +16,10 @@ use crate::code_rule_dsl::logic::analysis::Decision;
 use crate::code_rule_dsl::logic::analysis::scalars::Kind as ScalarKind;
 use crate::code_rule_dsl::logic::strings::{Matcher, functions::Kind};
 
-/// A step's value: a slot's or a constant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Slot(usize),
-    Const(i64),
-}
+/// A step's value (`rule::Key`, archived as itself there).
+pub use rerail_exec::rule::Key;
 
-rerail_section::plain_archive!(Key, Term, Ranged);
+rerail_section::plain_archive!(Ranged);
 
 /// Where an atom's rows come from: the component's relation's delta or whole, or a derived relation read through
 /// one of its indexes.

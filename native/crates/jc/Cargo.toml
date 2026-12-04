@@ -16,7 +16,9 @@ rerail-jc-scan-keyed-4 = { path = "jc_scan_keyed_4" }
 rerail-jc-scan-keyed-5 = { path = "jc_scan_keyed_5" }
 rerail-jc-scan-keyed-6 = { path = "jc_scan_keyed_6" }
 rerail-jc-scan-keyed-7 = { path = "jc_scan_keyed_7" }
+rerail-jc-scan-keyed-8 = { path = "jc_scan_keyed_8" }
 rerail-jc-scan-keyed-agg-1 = { path = "jc_scan_keyed_agg_1" }
+rerail-jc-scan-keyed-nodes-1 = { path = "jc_scan_keyed_nodes_1" }
 rerail-jc-scan-keyed-text-1 = { path = "jc_scan_keyed_text_1" }
 rerail-jc-scan-keyed-text-2 = { path = "jc_scan_keyed_text_2" }
 rerail-jc-scan-keyed-text-3 = { path = "jc_scan_keyed_text_3" }

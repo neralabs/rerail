@@ -517,7 +517,7 @@ pub struct Run<'a> {
     pub printed: usize,
 }
 
-/// A repeat pass's buffers (`KeyLedRead::pass_repeats`): a chunk's candidates, their keys' places, a column's values
+/// A repeat pass's buffers (`RepeatPass::pass`): a chunk's candidates, their keys' places, a column's values
 /// at them, and which repeat their key's candidate before them.
 #[derive(Default)]
 struct Passing {
@@ -525,6 +525,68 @@ struct Passing {
     keys: Vec<u16>,
     vals: Vec<i64>,
     dup: Vec<bool>,
+}
+
+/// A probe's pass over repeats (`repeating`): the relation's columns a rule reads of a match (`cols`), a candidate
+/// equal on them to its key's candidate before it making the same bindings, passed over; the pass's buffers, and the
+/// candidates passed over. No columns: every candidate taken.
+#[derive(Default)]
+struct RepeatPass {
+    cols: Vec<usize>,
+    passing: core::cell::RefCell<Passing>,
+    repeats: Cell<u64>,
+}
+
+impl RepeatPass {
+    fn on(&self) -> bool {
+        !self.cols.is_empty()
+    }
+
+    /// Passes over the candidates found from `from` on that repeat their key's candidate before them on the columns
+    /// the rule reads (`cols`, of `segs`): a column at a time over them all, each compared with the one just before it
+    /// (equal on every column to it, it is equal to the one kept before it); the spans made again of those kept, in
+    /// order.
+    #[inline(never)]
+    fn pass(&self, segs: &Segs<'_>, spans: &mut Vec<(u16, u32, u32)>, from: usize) {
+        let Passing { ids, keys, vals, dup } = &mut *self.passing.borrow_mut();
+        ids.clear();
+        keys.clear();
+        for &(j, lo, hi) in &spans[from..] {
+            for id in lo..hi {
+                ids.push(id);
+                keys.push(j);
+            }
+        }
+        let n = ids.len();
+        if n < 2 {
+            return;
+        }
+        dup.clear();
+        dup.extend((0..n).map(|t| t > 0 && keys[t] == keys[t - 1]));
+        vals.resize(n, 0);
+        for &c in &self.cols {
+            for (v, &id) in vals.iter_mut().zip(ids.iter()) {
+                *v = segs.get(id, c);
+            }
+            for t in 1..n {
+                dup[t] &= vals[t] == vals[t - 1];
+            }
+        }
+        let passed = dup.iter().filter(|&&d| d).count();
+        if passed == 0 {
+            return;
+        }
+        spans.truncate(from);
+        for t in (0..n).filter(|&t| !dup[t]) {
+            let (j, id) = (keys[t], ids[t]);
+            let ours = spans.len() > from;
+            match spans.last_mut() {
+                Some(l) if ours && l.0 == j && l.2 == id => l.2 = id + 1,
+                _ => spans.push((j, id, id + 1)),
+            }
+        }
+        self.repeats.set(self.repeats.get() + passed as u64);
+    }
 }
 
 /// A probe of a key-led order's run: its order's columns (`order`, the relation's), each of its leading columns'
@@ -538,13 +600,8 @@ pub struct KeyLedRead<'a> {
     segs: Segs<'a>,
     dead: Dead<'a>,
     some_dead: bool,
-    /// The relation's columns a rule reads of a match (`repeating`): a candidate equal on them to its key's candidate
-    /// before it makes the same bindings, and is passed over. Empty: every candidate taken.
-    repeat: Vec<usize>,
-    /// The pass's buffers (`pass_repeats`).
-    passing: core::cell::RefCell<Passing>,
-    /// The candidates passed over as repeats.
-    repeats: Cell<u64>,
+    /// Its pass over repeats (`repeating`).
+    repeat: RepeatPass,
     /// Read as a view's reader (`ViewRead`, a witness's): the atom's tests, each two of its columns (places of `cols`)
     /// a row holds equal.
     tests: Vec<(usize, usize)>,
@@ -554,7 +611,7 @@ impl<'a> KeyLedRead<'a> {
     pub fn new(run: Run<'a>, order: Vec<usize>, perm: Vec<usize>, cols: Vec<usize>, segs: Segs<'a>, dead: Dead<'a>) -> Self {
         assert!(!perm.is_empty() && perm.len() <= order.len(), "a key-led probe's keys lead its order");
         let some_dead = dead.any();
-        KeyLedRead { run, order, perm, cols, segs, dead, some_dead, repeat: Vec::new(), passing: Default::default(), repeats: Cell::new(0), tests: Vec::new() }
+        KeyLedRead { run, order, perm, cols, segs, dead, some_dead, repeat: RepeatPass::default(), tests: Vec::new() }
     }
 
     /// It, read as a view's reader (`ViewRead`), its rows those that hold `tests` (each two places of its columns
@@ -583,58 +640,13 @@ impl<'a> KeyLedRead<'a> {
     /// It, passing over a candidate equal to its key's candidate before it on the relation's columns `cols` (those its
     /// rule reads of a match: its keys', its binds' read later, its tests').
     pub fn repeating(mut self, cols: Vec<usize>) -> Self {
-        self.repeat = cols;
+        self.repeat.cols = cols;
         self
     }
 
     /// The candidates it passed over as repeats.
     pub fn repeats(&self) -> u64 {
-        self.repeats.get()
-    }
-
-    /// Passes over the candidates found from `from` on that repeat their key's candidate before them on the columns
-    /// the rule reads (`repeat`): a column at a time over them all, each compared with the one just before it (equal
-    /// on every column to it, it is equal to the one kept before it); the spans made again of those kept, in order.
-    #[inline(never)]
-    fn pass_repeats(&self, spans: &mut Vec<(u16, u32, u32)>, from: usize) {
-        let Passing { ids, keys, vals, dup } = &mut *self.passing.borrow_mut();
-        ids.clear();
-        keys.clear();
-        for &(j, lo, hi) in &spans[from..] {
-            for id in lo..hi {
-                ids.push(id);
-                keys.push(j);
-            }
-        }
-        let n = ids.len();
-        if n < 2 {
-            return;
-        }
-        dup.clear();
-        dup.extend((0..n).map(|t| t > 0 && keys[t] == keys[t - 1]));
-        vals.resize(n, 0);
-        for &c in &self.repeat {
-            for (v, &id) in vals.iter_mut().zip(ids.iter()) {
-                *v = self.segs.get(id, c);
-            }
-            for t in 1..n {
-                dup[t] &= vals[t] == vals[t - 1];
-            }
-        }
-        let passed = dup.iter().filter(|&&d| d).count();
-        if passed == 0 {
-            return;
-        }
-        spans.truncate(from);
-        for t in (0..n).filter(|&t| !dup[t]) {
-            let (j, id) = (keys[t], ids[t]);
-            let ours = spans.len() > from;
-            match spans.last_mut() {
-                Some(l) if ours && l.0 == j && l.2 == id => l.2 = id + 1,
-                _ => spans.push((j, id, id + 1)),
-            }
-        }
-        self.repeats.set(self.repeats.get() + passed as u64);
+        self.repeat.repeats.get()
     }
 
     #[inline(always)]
@@ -732,8 +744,8 @@ impl Probed for KeyLedSearch<'_> {
             let (s, e) = find(len, r.run.fences, r.run.prints, r.run.printed, &key[..m], |i, q| r.cmp(i, &key, q));
             r.push(j as u16, s, e, spans);
         }
-        if !r.repeat.is_empty() {
-            r.pass_repeats(spans, from);
+        if r.repeat.on() {
+            r.repeat.pass(&r.segs, spans, from);
         }
     }
 }
@@ -919,8 +931,8 @@ impl Probed for KeyLedMerge<'_> {
             r.push(j as u16, s, e, spans);
         }
         self.hint.set(hint as u32);
-        if !r.repeat.is_empty() {
-            r.pass_repeats(spans, from);
+        if r.repeat.on() {
+            r.repeat.pass(&r.segs, spans, from);
         }
     }
 }
@@ -1004,11 +1016,25 @@ pub struct ByValueRead<'a> {
     cols: Vec<usize>,
     segs: Segs<'a>,
     hint: Cell<u32>,
+    /// Its pass over repeats (`repeating`), a key's rows in their ids' order.
+    repeat: RepeatPass,
 }
 
 impl<'a> ByValueRead<'a> {
     pub fn new(index: rerail_blocks::relation::NodeIndex<'a>, cols: Vec<usize>, segs: Segs<'a>) -> Self {
-        ByValueRead { index, cols, segs, hint: Cell::new(0) }
+        ByValueRead { index, cols, segs, hint: Cell::new(0), repeat: RepeatPass::default() }
+    }
+
+    /// It, passing over a candidate equal to its key's candidate before it on the relation's columns `cols`, as
+    /// `KeyLedRead::repeating`.
+    pub fn repeating(mut self, cols: Vec<usize>) -> Self {
+        self.repeat.cols = cols;
+        self
+    }
+
+    /// The candidates it passed over as repeats.
+    pub fn repeats(&self) -> u64 {
+        self.repeat.repeats.get()
     }
 }
 
@@ -1029,6 +1055,7 @@ impl Probed for ByValueRead<'_> {
     }
     #[inline(never)]
     fn spans(&self, _nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        let from = spans.len();
         let mut hint = self.hint.get();
         for j in 0..n {
             let ids = self.index.rows(kv[j], &mut hint);
@@ -1046,5 +1073,8 @@ impl Probed for ByValueRead<'_> {
             }
         }
         self.hint.set(hint);
+        if self.repeat.on() {
+            self.repeat.pass(&self.segs, spans, from);
+        }
     }
 }

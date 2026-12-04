@@ -960,8 +960,8 @@ pub fn flush_symbols(conn: &Connection) -> Result<()> {
 }
 
 enum Pat { Any, Slot(usize), Int(i64), Sym(i64) }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Term { Slot(usize), Const(i64), Cat(usize, usize) }
+/// A head term (`rule::Term`).
+pub use rerail_exec::rule::Term;
 
 fn hash_vals(vals: impl Iterator<Item = i64>) -> u64 {
     let mut h = FxHasher::default();

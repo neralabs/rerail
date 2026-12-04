@@ -222,23 +222,23 @@ fn a_class_runs_chain_line_names_each_parts_form() {
             assert_eq!(part.contains('<'), reads, "{part} in {line}");
         }
     }
-    // Each rule's, as today's layouts lie: `edge` and `reach` each probed through its one key-led run
-    // (`Search<KeyLed>`); `node` and `blocked`, one column each, through their value-keyed index in their block, as
-    // the walk reads them (`ByValue`); a probe whose column after its keys a later comparison ranges narrowed to the
+    // Each rule's, as today's layouts lie: `edge`, `node` and `blocked`, each probed by one column, through their
+    // value-keyed index in their block, as the walk reads them (`ByValue`: decided at the component's open, S3, where
+    // the order a probe holds is built); `reach`, the component's, through its one key-led run (`Search<KeyLed>`); a probe whose column after its keys a later comparison ranges narrowed to the
     // range (`Ranged`); rule 4's first scan reads its run whole, its comparisons fused into it. The head's write as its plan
     // opens it (AD-015: each relation's first order fixed when made): led by its first column where the rows arrive
     // so, written sorted where they lead with none of it.
     let want = [
-        "Scan<OneRun> · Probe<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<ByValue> · Emit<Led<1>>",
         "Scan<OneRun> · Semi<ByValue> · Anti<ByValue> · Emit<Planned>",
-        "Scan<OneRun> · Probe<Search<KeyLed>> · Probe<Search<KeyLed>> · Emit<Led<1>>",
-        "Scan<OneRun> · Probe<Search<KeyLed>> · Semi<ByValue> · Emit<Led<1>>",
-        "Scan<OneRun> · Probe<Search<KeyLed>> · Emit<Led<1>>",
-        "Scan<OneRun> · Probe<Search<KeyLed>> · Anti<ByValue> · Emit<WriterSorted>",
+        "Scan<OneRun> · Probe<ByValue> · Probe<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<ByValue> · Semi<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<ByValue> · Anti<ByValue> · Emit<WriterSorted>",
         "Scan<OneRun> · Map · Semi<ByValue> · Probe<Ranged> · Emit<Led<1>>",
-        "Scan<OneRun> · Agg<Search<KeyLed>> · Emit<Led<1>>",
-        "Scan<OneRun> · Agg<Search<KeyLed>> · Emit<WriterSorted>",
-        "Scan<OneRun> · Agg<Search<KeyLed>> · Emit<Led<1>>",
+        "Scan<OneRun> · Agg<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Agg<ByValue> · Emit<WriterSorted>",
+        "Scan<OneRun> · Agg<ByValue> · Emit<Led<1>>",
         "Scan<OneRun> · Semi<Search<KeyLed>> · Emit<Planned>",
         "Scan<OneRun> · Semi<Ranged> · Emit<Planned>",
     ];
