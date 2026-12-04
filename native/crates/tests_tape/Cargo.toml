@@ -8,6 +8,9 @@ edition = "2024"
 publish = false
 description = "The engine's tests of the tape: its documents, tokens, residency and parity with the corpus."
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rerail_libfuzzer)'] }
+
 [features]
 # Every registry language (`languages/<id>.json`) is built by default. A build without `lang-<id>` keeps the
 # language's tables but no grammar: its files are routed to no parser and nothing embeds it (`build.rs`,

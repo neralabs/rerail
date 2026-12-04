@@ -3,7 +3,7 @@
 //! RERAIL_FUZZ_FIRST sets the first case number. RERAIL_FUZZ_DIALECT selects one dialect by label.
 //! Set RERAIL_FUZZ_ALL_FAILURES to print every failing case and layout.
 
-#[allow(unexpected_cfgs)]
+#[cfg(rerail_libfuzzer)]
 #[path = "libfuzzer.rs"]
 mod libfuzzer;
 

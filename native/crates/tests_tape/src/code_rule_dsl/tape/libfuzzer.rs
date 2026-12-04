@@ -1,6 +1,4 @@
 //! In-process libFuzzer driver for source and the persisted tapes produced from it.
-#![allow(unexpected_cfgs)]
-#![cfg(rerail_libfuzzer)]
 
 #[path = "libfuzzer_tape.rs"]
 mod tape_model;

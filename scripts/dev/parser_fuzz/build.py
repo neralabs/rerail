@@ -63,7 +63,7 @@ def build(*, literals=False):
         command.extend(["--config", f"profile.test.package.{package}.rustflags=" + json.dumps(FLAGS + link)])
     # Its build script links the instrumented tape writer through rerail-ukl.
     command.extend(["--config", "profile.test.package.rerail-forest.rustflags=" + json.dumps(link)])
-    final_flags = ["--cfg=rerail_libfuzzer", "--check-cfg=cfg(rerail_libfuzzer)"] + link
+    final_flags = ["--cfg=rerail_libfuzzer"] + link
     if sys.platform.startswith("linux"):
         # The instrumented test binary needs branch-range thunks on arm64.
         host = next(x[6:] for x in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
