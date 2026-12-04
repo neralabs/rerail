@@ -560,6 +560,47 @@ fn r4_grid() {
     grid(4, 16);
 }
 
+/// R5: a row derived by two rules, one lost: its count drops by one and the row stays. `p` is counted, one of its
+/// rules projecting (`e(x, _)`); a derivation lost from each rule in turn, one swapped across them in one step.
+#[test]
+fn r5_a_row_derived_by_two_rules_one_lost() {
+    named_case(
+        "p(x) :- e(x, _).\np(x) :- g(x).\n",
+        "+e(1, 2) +g(1) +g(3); -g(1); +g(1) -e(1, 2); -g(1)",
+        "+e(5, 5) +g(5); -e(5, 5); -g(3)",
+        &[
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 2], &[3, 1]])],
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 1], &[3, 1]])],
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 1], &[3, 1]])],
+            &[("p", &[&[3]]), ("p#counts", &[&[3, 1]])],
+        ],
+    );
+}
+
+/// R5: a set head's recheck finds the other rule: `q`'s rules keep every variable, so its row lost from one rule is
+/// rechecked (0328) and kept by the other's; lost from both, it goes.
+#[test]
+fn r5_a_set_heads_recheck_finds_the_other_rule() {
+    named_case(
+        "q(x, y) :- e(x, y).\nq(x, y) :- f(x, y).\n",
+        "+e(1, 2) +e(2, 3) +f(2, 3); -e(2, 3); -f(2, 3); -e(1, 2)",
+        "+e(4, 4) +f(4, 4); -f(4, 4); -e(4, 4)",
+        &[&[("q", &[&[1, 2], &[2, 3]])], &[("q", &[&[1, 2], &[2, 3]])], &[("q", &[&[1, 2]])], &[]],
+    );
+}
+
+/// R5: a set head's row lost and found again in one step (0328's gain rule: a candidate that is also a gain is kept,
+/// with no recheck): its derivation moves from one rule to the other, then both rows swap rules at once.
+#[test]
+fn r5_a_set_heads_row_lost_and_found_in_one_step() {
+    named_case(
+        "q(x, y) :- e(x, y).\nq(x, y) :- f(x, y).\n",
+        "+e(1, 2) +e(3, 4); -e(1, 2) +f(1, 2); -f(1, 2) +e(1, 2) -e(3, 4) +f(3, 4); -e(1, 2) -f(3, 4)",
+        "+e(5, 6); -e(5, 6) +f(5, 6); -f(5, 6)",
+        &[&[("q", &[&[1, 2], &[3, 4]])], &[("q", &[&[1, 2], &[3, 4]])], &[("q", &[&[1, 2], &[3, 4]])], &[]],
+    );
+}
+
 /// R5's grid: several rules of one head.
 #[test]
 fn r5_grid() {

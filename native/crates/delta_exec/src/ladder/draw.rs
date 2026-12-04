@@ -266,6 +266,10 @@ pub enum Kind {
     /// `b → c`, a loop `c → c`) and a live row of it gone, so a body that reads it twice meets the step's change on
     /// both of its reads.
     SelfJoin,
+    /// A head row derived twice, one derivation lost (R5): a live row of a pair input gone where the other pair input
+    /// holds it too (two rules of a union) or another row of its input shares its first column (a projection's two
+    /// derivations); where none does, the row added to the other pair input, a second derivation for a later step.
+    Twice,
     /// A row's support taken while another derivation holds (R10): a live row `(a, b)` of a pair input gone, and a way
     /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
     /// higher level.
@@ -280,8 +284,8 @@ pub enum Kind {
 }
 
 /// The edit kinds a rung's chains draw after their first (§4): R1's add, remove, identity (by value too), to ∅,
-/// rewrite and undo; both sides from R2's two atoms; a relation read twice from R4's self-joins; another support from
-/// R10; the documents' from R12. R8's
+/// rewrite and undo; both sides from R2's two atoms; a relation read twice from R4's self-joins; two derivations from
+/// R5's unions; another support from R10; the documents' from R12. R8's
 /// recursion only adds (Δfix's adds).
 pub fn kinds(f: Features) -> Vec<Kind> {
     if f.recursion && !f.neg {
@@ -293,6 +297,9 @@ pub fn kinds(f: Features) -> Vec<Kind> {
     }
     if f.self_join {
         k.push(Kind::SelfJoin);
+    }
+    if f.unions {
+        k.push(Kind::Twice);
     }
     if f.mutual {
         k.push(Kind::Support);
@@ -385,6 +392,16 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     if !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
                         step[p].push((n, 1));
                     }
+                }
+            }
+            Kind::Twice => {
+                let p = rng.below(2);
+                let q = 1 - p;
+                let twice: Vec<&Vec<i64>> = live[p].iter().filter(|r| live[q].contains(*r) || live[p].iter().any(|o| o != *r && o[0] == r[0])).collect();
+                if let Some(r) = twice.get(rng.below(twice.len().max(1))).map(|r| (*r).clone()) {
+                    step[p].push((r, -1));
+                } else if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    step[q].push((r, 1));
                 }
             }
             Kind::Support => {
