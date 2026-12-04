@@ -613,8 +613,7 @@ fn r6_grid() {
     grid(6, 16);
 }
 
-/// R6: an edit that changes stratum 0 and cancels in stratum 1, so stratum 2 is cut off (no work); a counted head read
-/// by a set head.
+/// R6: an edit that changes stratum 0 and cancels in stratum 1, so stratum 2 is cut off (no work).
 #[test]
 fn r6_a_change_that_cancels_cuts_the_next_stratum_off() {
     let prog = parse(super::check::R6_PROGRAM).unwrap();
@@ -633,6 +632,24 @@ fn r6_a_change_that_cancels_cuts_the_next_stratum_off() {
     assert!(rows(&steps[1][0]) > 0 && rows(&steps[1][1]) > 0, "q's and r's strata work");
     assert_eq!(rows(&steps[1][2]), 0, "s's stratum is cut off: {:?}", steps[1][2]);
     assert!(rows(&steps[2][2]) > 0, "e(1, 1) gone: r loses (1, 1), so s's stratum works");
+}
+
+/// R6: a counted head read by a set head. `p` projects `e` (counted); `q(x, x) :- p(x)` keeps every variable (a set
+/// head) in the next stratum. `p(1)`'s count rises and falls with `q` unchanged (its stratum reads the identity), then
+/// its last derivation goes and `q(1, 1)` with it.
+#[test]
+fn r6_a_counted_head_read_by_a_set_head() {
+    named_case(
+        "p(x) :- e(x, _).\nq(x, x) :- p(x).\n",
+        "+e(1, 2) +e(2, 2); +e(1, 3); -e(1, 2); -e(1, 3)",
+        "+e(5, 5); +e(5, 6); -e(5, 5); -e(5, 6)",
+        &[
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]]), ("q", &[&[1, 1], &[2, 2]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 2], &[2, 1]]), ("q", &[&[1, 1], &[2, 2]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]]), ("q", &[&[1, 1], &[2, 2]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]]), ("q", &[&[2, 2]])],
+        ],
+    );
 }
 
 /// R6's program over random chains, every checker.
