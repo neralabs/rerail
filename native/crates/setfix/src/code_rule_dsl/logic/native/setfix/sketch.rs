@@ -102,7 +102,7 @@ pub fn hll_distinct(registers: impl Iterator<Item = u8>) -> usize {
     for (x, v) in r.iter_mut().zip(registers) {
         *x = v;
     }
-    rerail_blocks::sketch::kept_form::estimate(&r, u64::MAX) as usize
+    rerail_blocks::sketch::kept_form::estimate(r, u64::MAX) as usize
 }
 
 /// A key's rank in its column's sample: by its text's hash where the column counts so (`Sample::offer_ranked`).
