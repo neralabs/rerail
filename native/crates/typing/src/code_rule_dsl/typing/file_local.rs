@@ -265,6 +265,17 @@ pub fn setting_key_hop(rel: &str) -> Option<usize> {
     }
 }
 
+/// The columns declared `doc` (decision 0729) of each relation a Rust form makes (`.form R FORM …`), by relation: a
+/// cone's exit made by its executor (decision 0765) holds its document's key there, as its rules' relation did, and
+/// is placed by it. The run's relations (`document_rules::the_runs`) are no document's.
+pub fn formed_docs(v: &crate::code_rule_dsl::logic::program_image::Version) -> std::collections::BTreeMap<String, std::collections::BTreeSet<usize>> {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
+    let formed: std::collections::BTreeSet<String> = ProgramFields::setting_values(v, "form").iter().filter_map(|t| t.split_whitespace().next().map(|w| w.trim_matches('"').to_owned())).collect();
+    let mut docs = ProgramFields::docs(v);
+    docs.retain(|r, _| formed.contains(r) && !rerail_rr::code_rule_dsl::logic::rr::document_rules::the_runs(r));
+    docs
+}
+
 /// The column of a base relation that holds a file's path (decision 0665): `doc`'s. A path names one document (a guest
 /// shares its host's, and its chunk), and a chunk holds its own documents' `doc` rows alone, so a variable bound there
 /// places the rule's document as the document's id does, and a join by it stays in one file. It is no location: a

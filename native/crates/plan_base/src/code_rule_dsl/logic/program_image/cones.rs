@@ -247,6 +247,22 @@ impl Graph {
         h.finalize().into()
     }
 
+    /// Relation `r`'s digest: its name and its rules' canonical texts (`canonical`), as `key` digests each, 64 bits. An
+    /// executor names the relations whose rules it makes by these (`cones::Executor::relations`): any cone made of them
+    /// alone is its to make, whichever of them a program or a stage cut from it holds (decision 0765).
+    pub fn digest(&self, r: RelId) -> u64 {
+        use sha2::Digest as _;
+        let mut h = sha2::Sha256::new();
+        h.update(self.name(r).as_bytes());
+        h.update([0]);
+        for k in &self.rule_texts[r.index()] {
+            h.update(k.as_bytes());
+            h.update([0]);
+        }
+        let d: [u8; 32] = h.finalize().into();
+        u64::from_le_bytes(d[..8].try_into().unwrap_or_default())
+    }
+
     /// Every cone the three proposals find (module docs), each once by its relations, with parents and calls.
     pub fn cones(&self) -> Cones {
         let m = self.comps.len();

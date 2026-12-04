@@ -1676,7 +1676,7 @@ pub fn kind_name(f: FactsIn<'_>, id: u32) -> &'static str {
 /// `src/a.rs` are `crate.a`).
 /// A file's `doc` row's module (core.rerail): the one the corpus names, else its path's dotted name for a Python or
 /// Rust file, and "" for any other in the core shape.
-pub(super) fn doc_module(path: &str, named: Option<&str>, core: bool) -> String {
+pub fn doc_module(path: &str, named: Option<&str>, core: bool) -> String {
     let dotted = path.ends_with(".py") || path.ends_with(".pyi") || path.ends_with(".rs");
     match named {
         Some(m) => m.to_owned(),
@@ -3045,7 +3045,7 @@ pub struct Batch {
     pub spike: OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     /// Each cone executor's value over the batch (`cones::Executor::run`), by its name: made once, at the first read
     /// of one of its exits or by a cone that calls it.
-    cone_values: std::sync::Mutex<Vec<(&'static str, Arc<std::sync::OnceLock<Result<Arc<dyn std::any::Any + Send + Sync>, String>>>)>>,
+    cone_values: std::sync::Mutex<Vec<(String, Arc<std::sync::OnceLock<Result<Arc<dyn std::any::Any + Send + Sync>, String>>>)>>,
 }
 
 /// What a batch's groups share, and the batches it grows into (decision 0431 §6): its vocabulary, and the producers of
@@ -3268,16 +3268,16 @@ fn in_block<T: cells::Cell>(block: &Arc<Block>, items: &[T]) -> Cells<T> {
 }
 
 impl Batch {
-    /// Cone executor `name`'s value over the batch, made by `make` once (`cones`): the first caller makes it, any other
-    /// waits for it.
-    pub fn cone_value(&self, name: &'static str, make: impl FnOnce() -> Result<Arc<dyn std::any::Any + Send + Sync>, String>) -> Result<Arc<dyn std::any::Any + Send + Sync>, String> {
+    /// A cone executor's value over the batch, by `key` (its name and the reads it is given), made by `make` once
+    /// (`cones`): the first caller makes it, any other waits for it.
+    pub fn cone_value(&self, key: &str, make: impl FnOnce() -> Result<Arc<dyn std::any::Any + Send + Sync>, String>) -> Result<Arc<dyn std::any::Any + Send + Sync>, String> {
         let cell = {
             let mut all = self.cone_values.lock().unwrap_or_else(|p| p.into_inner());
-            match all.iter().find(|(n, _)| *n == name) {
+            match all.iter().find(|(n, _)| n == key) {
                 Some((_, c)) => c.clone(),
                 None => {
                     let c = Arc::new(std::sync::OnceLock::new());
-                    all.push((name, c.clone()));
+                    all.push((key.to_owned(), c.clone()));
                     c
                 }
             }
@@ -4634,7 +4634,7 @@ impl Batch {
 
     /// Document `doc`'s file (decision 0431 §4): a program's is its file's, any other document's its own key. Read
     /// from its input, so no document is made for it.
-    fn file(&self, doc: usize) -> u32 {
+    pub fn file(&self, doc: usize) -> u32 {
         Guest::file_key(self.docs.guest(doc).filter(|_| self.shape == Shape::Core), self.docs.key(doc))
     }
 

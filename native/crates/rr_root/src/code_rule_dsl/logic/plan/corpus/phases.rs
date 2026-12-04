@@ -1626,7 +1626,9 @@ pub fn cut(v: &mut std::sync::Arc<Version>, options: &serde_json::Value, texts: 
         hash.update(format!("\0RERAIL_CONES={}", crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").unwrap_or_default()).as_bytes());
         for e in crate::code_rule_dsl::facts::vtab::syntax::cones::executors() {
             hash.update(format!("\0cone {} {}\0", e.name(), e.version()).as_bytes());
-            hash.update(e.key());
+            for (r, d) in e.relations() {
+                hash.update(format!("{r}\0{d:016x}\0").as_bytes());
+            }
         }
         hash.finalize().into()
     };

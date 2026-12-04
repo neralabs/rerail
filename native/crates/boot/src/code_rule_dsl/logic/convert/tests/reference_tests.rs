@@ -502,11 +502,11 @@ fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
 /// text) whose key is the cone's. The run reads `fn_name` as its form's rows, `fn_node` (and the core's `kind`, read
 /// by it alone) is not made, no rule of it left, and the outputs are the rules' run's (`RERAIL_CONES=rules`).
 #[test]
-fn a_cone_with_an_executors_key_is_made_by_the_executor() {
+fn a_cone_of_an_executors_relations_is_made_by_the_executor() {
     use crate::code_rule_dsl::facts::vtab::syntax::{cones as exec, forms};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct FnNames {
-        key: [u8; 32],
+        relations: &'static [(&'static str, u64)],
         runs: AtomicUsize,
     }
     impl exec::Executor for FnNames {
@@ -516,8 +516,8 @@ fn a_cone_with_an_executors_key_is_made_by_the_executor() {
         fn version(&self) -> u32 {
             1
         }
-        fn key(&self) -> [u8; 32] {
-            self.key
+        fn relations(&self) -> &'static [(&'static str, u64)] {
+            self.relations
         }
         fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
             &[("fn_name", &["node", "sym"])]
@@ -534,7 +534,7 @@ fn a_cone_with_an_executors_key_is_made_by_the_executor() {
             field_text.rows(&sub, 0, &mut rows)?;
             Ok(std::sync::Arc::new(std::sync::Mutex::new(Some(rows))))
         }
-        fn rows(&self, value: &(dyn std::any::Any + Send + Sync), _exit: usize, out: &mut forms::FormRows) -> Result<(), String> {
+        fn rows(&self, _batch: &crate::code_rule_dsl::facts::vtab::syntax::Batch, value: &(dyn std::any::Any + Send + Sync), _exit: usize, out: &mut forms::FormRows) -> Result<(), String> {
             let made = value.downcast_ref::<std::sync::Mutex<Option<forms::FormRows>>>().ok_or("a value of another executor")?;
             let rows = made.lock().unwrap().take().ok_or("fn_name read twice")?;
             *out = rows;
@@ -550,7 +550,7 @@ fn a_cone_with_an_executors_key_is_made_by_the_executor() {
         ".decl fn_name(n: node, s: symbol)\nfn_name(n, s) :- fn_node(n), field(n, \"name\", c), text(c, s).\n",
         ".decl named(s: symbol)\n.output named\nnamed(s) :- fn_name(_, s).\n",
     );
-    // The cone's key, as the program holds it.
+    // The cone's relations and their digests, as the program holds them.
     let v = crate::code_rule_dsl::logic::plan::corpus::combine_texts(&[program]).unwrap();
     let about = crate::code_rule_dsl::logic::program_image::About::of(&v);
     let g = crate::code_rule_dsl::logic::program_image::cones::Graph::of(&v, &about, &|_| false, &|_| None).unwrap();
@@ -558,7 +558,8 @@ fn a_cone_with_an_executors_key_is_made_by_the_executor() {
     // fn_node, fn_name, and what only they read of the core (its `kind`, derived from `node`).
     let held: BTreeSet<String> = cone.relations.iter().map(|r| g.name(*r).to_owned()).collect();
     assert!(held.contains("fn_node") && held.contains("fn_name"), "{held:?}");
-    let e: &'static FnNames = Box::leak(Box::new(FnNames { key: cone.key, runs: AtomicUsize::new(0) }));
+    let relations: Vec<(&'static str, u64)> = cone.relations.iter().map(|r| (&*Box::leak(g.name(*r).to_owned().into_boxed_str()), g.digest(*r))).collect();
+    let e: &'static FnNames = Box::leak(Box::new(FnNames { relations: Box::leak(relations.into_boxed_slice()), runs: AtomicUsize::new(0) }));
     exec::register(e);
     let (swapped, what) = crate::code_rule_dsl::logic::plan::corpus::swap_cones(&v).unwrap().expect("the cone is swapped");
     assert_eq!(what[0].rows, ["fn_name"]);
@@ -673,6 +674,24 @@ def later_del():
 "#,
         ),
         ("pkg/b.py", "from pkg.a import C, bump\n\n\nclass D(C):\n    def m(self):\n        return super().m()\n\n\ndef main():\n    return bump() + D().m()\n"),
+        (
+            "pkg/e.py",
+            r#"from pkg.b import D
+from pkg import a as amod
+class E(D, metaclass=type):
+    size: int = 0
+    label: "list[str]"
+    def __init__(self, a, /, b: int = 1, *, c: str = "", **kw):
+        self.size = a
+        self.size.bit_length()
+    def use(self, other: D):
+        other.m()
+        return missing(self.size), amod.bump()
+def top():
+    return E(1).use(D())
+"#,
+        ),
+        ("pkg/broken.py", "def fine():\n    return 1\ndef broken(:\n    pass\n"),
     ];
     for (path, text) in files {
         let at = dir.path().join("src/data_layer").join(path);
@@ -693,6 +712,39 @@ def later_del():
         ("binding", &["node", "symbol", "node", "symbol"]),
         ("del_site", &["node", "node", "node"]),
         ("del_unbinds", &["node", "node"]),
+        ("reference_def", &["node", "symbol"]),
+        // python.refs' (P3).
+        ("rf_ref_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),
+        ("rf_unq_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),
+        ("rf_sib_sym", &["doc", "symbol", "symbol"]),
+        ("rf_named_sym", &["doc", "symbol", "symbol"]),
+        ("rf_named_fn", &["doc", "symbol", "symbol"]),
+        ("rf_named_class", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_class_own", &["doc", "symbol", "symbol"]),
+        ("rf_class_name", &["doc", "symbol"]),
+        ("rf_nonclass_name", &["doc", "symbol"]),
+        ("rf_class_named", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_imported", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_base", &["doc", "symbol", "number", "symbol", "symbol"]),
+        ("rf_any_named", &["doc", "symbol"]),
+        ("rf_member_import", &["doc", "symbol", "symbol"]),
+        ("rf_member_key", &["doc", "symbol"]),
+        ("rf_alias_target", &["doc", "symbol", "symbol"]),
+        ("rf_aliased", &["doc", "symbol"]),
+        ("rf_binder", &["doc", "symbol"]),
+        ("rf_module_name", &["doc", "symbol"]),
+        ("rf_field_key", &["doc", "symbol"]),
+        ("rf_field_decl", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_init_param", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_init_named", &["doc", "symbol", "symbol"]),
+        ("rf_declared", &["doc", "symbol", "symbol", "symbol"]),
+        ("rf_bare_declared", &["doc", "symbol", "symbol"]),
+        ("rf_doc_name", &["doc", "symbol"]),
+        ("rf_opaque", &["doc", "symbol"]),
+        ("rf_sym_open", &["doc", "symbol"]),
+        ("rf_file_open", &["doc"]),
+        // Made by rules from python.refs' exits, across files, and read by it (staged).
+        ("rf_module_alias", &["doc", "symbol"]),
         ("reference_edge", &["symbol", "symbol", "symbol"]),
         ("reference_open", &["symbol"]),
     ];
@@ -714,13 +766,16 @@ def later_del():
     let report = dir.path().join("cones.tsv");
     let runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::SCOPES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
     let before = runs();
+    let refs_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::REFS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let refs_before = refs_runs();
     let by_executor = {
         let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
         run(&dir.path().join("out-exec"))
     };
-    assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
     let reported = std::fs::read_to_string(&report).unwrap_or_default();
-    assert!(!reported.contains("# executor python.scopes:"), "the executor's cone has another key:\n{}", reported.split("# executor python.scopes:").nth(1).unwrap_or_default());
+    assert!(!reported.contains("# executor "), "an executor's cone has another key:\n{}", reported.split("# executor ").skip(1).map(|e| e.split("\n# program:").next().unwrap_or_default()).collect::<Vec<_>>().join("\n# executor "));
+    assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
+    assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");
     let by_rules = {
         let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
         run(&dir.path().join("out-rules"))
@@ -728,7 +783,9 @@ def later_del():
     let mut wrong = String::new();
     for &(n, _) in exits {
         let (e, r) = (&by_executor[n], &by_rules[n]);
-        assert!(!r.is_empty() || matches!(n, "tp_ref" | "reference_open"), "{n}: no rows by the rules");
+        if r.is_empty() && !matches!(n, "tp_ref" | "reference_open" | "rf_sib_sym" | "rf_init_param" | "rf_init_named") {
+            wrong.push_str(&format!("{n}: no rows by the rules\n"));
+        }
         if e != r {
             wrong.push_str(&format!("{n}: executor only {:?}\n  rules only {:?}\n", e.difference(r).take(12).collect::<Vec<_>>(), r.difference(e).take(12).collect::<Vec<_>>()));
         }

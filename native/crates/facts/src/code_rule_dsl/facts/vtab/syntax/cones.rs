@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// executor it calls (`all_reads`, by name).
 pub struct ExecCall<'a> {
     pub call: &'a FormCall<'a>,
-    names: &'a [&'static str],
+    names: &'a [&'a str],
 }
 
 impl ExecCall<'_> {
@@ -26,8 +26,13 @@ impl ExecCall<'_> {
     }
     /// Relation `name` of the executor's `reads`.
     pub fn read(&self, name: &str) -> Result<&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, String> {
-        let at = self.names.iter().position(|n| *n == name).ok_or_else(|| format!("a cone executor reads no {name}"))?;
-        self.call.reads.get(at).ok_or_else(|| format!("{name}: read {at} of {} given", self.call.reads.len()))
+        self.read_opt(name).ok_or_else(|| format!("a cone executor's cone reads no {name} here"))
+    }
+    /// Relation `name` of the executor's `reads`, where its cone in this program reads it: a stage cut from a program
+    /// holds a part of the cone, which reads only some (`corpus::swap_cones`). What no exit made here reads.
+    pub fn read_opt(&self, name: &str) -> Option<&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
+        let at = self.names.iter().position(|n| *n == name)?;
+        self.call.reads.get(at)
     }
     /// The value of executor `name` (one this executor `calls`) over this batch, made now if none of its exits was
     /// read before: a cone that calls another reads it so, typed. `None` for a value of another type.
@@ -43,9 +48,10 @@ pub trait Executor: Send + Sync {
     fn name(&self) -> &'static str;
     /// Its rows' version, in its exits' identities (`Form::version`): raised when its Rust makes other rows.
     fn version(&self) -> u32;
-    /// The key of the cone it makes (`cones::Graph::key`: its relations' rules): a program's cone of its exits with
-    /// another key is run by its rules.
-    fn key(&self) -> [u8; 32];
+    /// The relations whose rules it makes, each with its digest (`cones::Graph::digest`: its name and rules): a
+    /// program's cone of its exits holding any other relation, or one of these with other rules, is run by its rules.
+    /// Any cone of these alone it makes: a stage cut from a program holds some of them.
+    fn relations(&self) -> &'static [(&'static str, u64)];
     /// The exits it can make, each with its columns' types in the engine's names (`node`, `int`, `sym`). A program's
     /// cone of them exits by those its other rules read, or that leave it: only those are made as rows.
     fn exits(&self) -> &'static [(&'static str, &'static [&'static str])];
@@ -63,8 +69,9 @@ pub trait Executor: Send + Sync {
     }
     /// The batch's value.
     fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String>;
-    /// Exit `exit`'s rows (its index in `exits`), read off the batch's value.
-    fn rows(&self, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String>;
+    /// Exit `exit`'s rows (its index in `exits`), read off the batch's value: a value held per document, in its local
+    /// ids, places its nodes' cells in the batch here.
+    fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String>;
 }
 
 static EXECUTORS: std::sync::Mutex<Vec<(&'static dyn Executor, &'static [&'static dyn Form])>> = std::sync::Mutex::new(Vec::new());
@@ -126,15 +133,22 @@ pub fn all_reads(e: &dyn Executor) -> Result<Vec<&'static str>, String> {
     Ok(out)
 }
 
-/// `e`'s value over `call`'s batch, `call`'s reads named `names`: made once a batch, given its own reads and its
-/// callees'.
-fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&'static str]) -> Result<Arc<dyn Any + Send + Sync>, String> {
-    call.batch.cone_value(e.name(), || {
-        let mine = all_reads(e)?;
-        let reads = mine
-            .iter()
-            .map(|n| names.iter().position(|x| x == n).and_then(|at| call.reads.get(at).cloned()).ok_or_else(|| format!("cone executor {}: {n} is not read", e.name())))
-            .collect::<Result<Vec<_>, String>>()?;
+/// `e`'s value over `call`'s batch, `call`'s reads named `names` (the form's `args`: the executor's names of them):
+/// made once a batch, given those of its own reads and its callees' the form reads.
+fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str]) -> Result<Arc<dyn Any + Send + Sync>, String> {
+    // The reads this program gives it: a stage cut from a program gives some (`ExecCall::read_opt`), and a value made
+    // without one is another value. A stage that makes a staged relation the executor reads (`rf_module_alias`) runs it
+    // without that read; a later stage reading the staged copy, on the same batch, runs it again with it.
+    let mut mine: Vec<&str> = Vec::new();
+    let mut reads = Vec::new();
+    for n in all_reads(e)? {
+        if let Some(at) = names.iter().position(|x| *x == n) {
+            mine.push(n);
+            reads.push(call.reads.get(at).cloned().ok_or_else(|| format!("cone executor {}: read {at} ({n}) of {} given", e.name(), call.reads.len()))?);
+        }
+    }
+    let key = format!("{} {}", e.name(), mine.join(" "));
+    call.batch.cone_value(&key, || {
         let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
         e.run(&ExecCall { call: &sub, names: &mine })
     })
@@ -161,8 +175,7 @@ impl Form for Exit {
         &[]
     }
     fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
-        let names = all_reads(self.e)?;
-        let value = value_in(self.e, call, &names)?;
-        self.e.rows(&*value, self.exit, out)
+        let value = value_in(self.e, call, call.args)?;
+        self.e.rows(call.batch, &*value, self.exit, out)
     }
 }

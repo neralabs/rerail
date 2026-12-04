@@ -7,6 +7,7 @@
 //! typed, for the executors that call it; the exits a rule still reads are emitted as rows from it.
 
 use super::Projected;
+use super::Batch;
 use super::cones::{ExecCall, Executor};
 use super::forms::{FieldSet, FormRows, KindSet};
 use crate::code_rule_dsl::facts::core::NONE;
@@ -15,14 +16,76 @@ use std::any::Any;
 use std::sync::Arc;
 
 /// Python's executors.
-pub const EXECUTORS: &[&dyn Executor] = &[&Scopes];
+pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs];
 
-/// The key of python/scopes' cone in a program that reads the exits below (`program_image::cones::Graph::key`), with
-/// the imports' `impmod` and `import_alias` and the string annotations' `ann_host` read as rows: the rules as
-/// python/scopes, python/imports and python/annotation have them.
-pub const SCOPES_KEY: [u8; 32] = [
-    0x5d, 0xc9, 0x55, 0xc6, 0xef, 0x99, 0xc7, 0x4f, 0xe1, 0x08, 0xd8, 0x88, 0xef, 0x93, 0x9a, 0x3a,
-    0xbc, 0x01, 0xb5, 0x4c, 0xdb, 0xf1, 0xc2, 0x6f, 0x92, 0x6d, 0x70, 0xd1, 0x49, 0xe4, 0x3e, 0x6a,
+/// The relations of python/scopes' cone `python.scopes` makes, each with its rules' digest (`cones::Graph::digest`):
+/// python/scopes' layers 1 to 4, with the imports' `impmod` and `import_alias` and the string annotations' `ann_host`
+/// read as rows. Pinned from a run's report (`RERAIL_CONES_REPORT`'s `pin` lines).
+pub const SCOPES_RELATIONS: &[(&str, u64)] = &[
+    ("ann_start", 0x0351bbdeec4a8a4e),
+    ("asg", 0x5ac100edaec4d8dd),
+    ("aug_target", 0x7a449884793d4bea),
+    ("bind_only", 0xa734d38aefac8477),
+    ("binding", 0x24907024223f4602),
+    ("bound_in", 0x3e642066be4750a5),
+    ("capture_parent", 0xb13dcab7f70d5176),
+    ("cls_early", 0x2c338ac07c0dcb06),
+    ("cls_late", 0xe51f12f006a5a179),
+    ("cls_read", 0x325d18320686f348),
+    ("decl", 0xdb0dacb0f73ec54a),
+    ("def_outside", 0x3deb625d833293f1),
+    ("defn", 0xde4a2a0ed1d6c169),
+    ("del_conditional", 0x809c22666ce16a3a),
+    ("del_site", 0x2336860774694171),
+    ("del_unbinds", 0x90986d878ad603c1),
+    ("first_for", 0xa7e6faf660fb9779),
+    ("gbefore", 0x88143e3479e59924),
+    ("gbind", 0x054d6330f42a309a),
+    ("home", 0x6766f870cdb1af7b),
+    ("ibind", 0x75ec201bca7e8e06),
+    ("import_site", 0xa9ad70a371c105fd),
+    ("in_first_iter", 0x0fb7101a95add627),
+    ("irel_open", 0xd80d77e94f69f662),
+    ("kwpat_key", 0x50176e0a3c216134),
+    ("look", 0x3042ca1c1232f3bc),
+    ("lscope", 0x770afce5b193e7d5),
+    ("modnode", 0x70f6b891b17d7ebb),
+    ("nameref", 0x2d2bf8eb266c3246),
+    ("nl_owns", 0x8e3e55e5425623b7),
+    ("nl_try", 0x46e026d9f180d15a),
+    ("otgt", 0xafade28463b048db),
+    ("param", 0x319f09436f8ebc98),
+    ("param_list", 0x4a3a0a1ead42c6e0),
+    ("pat_tail", 0xaca39aa7b97f6c2e),
+    ("rasg", 0xfe9fb98cb4bb95a9),
+    ("rbound", 0x3bfa02b4c312e7f0),
+    ("rdefn", 0xbf69ef63beea152d),
+    ("ribind", 0x2e46ae358a2881cc),
+    ("rifrom", 0x47af8f7a9be8b144),
+    ("rnl", 0x2a5fd4d9935c251e),
+    ("rotgt", 0x25e4ed3a431a3a6e),
+    ("rr_h_agg_708067816498553b74f8bb07ce5ddbfd", 0xaf153b755be38339),
+    ("rr_h_agg_76d22989a15e4509dda055f22c750476", 0xca3c77eb813093ce),
+    ("rr_h_ctx_2ec10180b9575d600b3ae0c2c86dd52b", 0x6abcf269c7429867),
+    ("rr_h_ctx_4baf9b211c0731f4846c276c1ec42ea1", 0xa946861c9157fa30),
+    ("scope_up", 0x46f5b9a9ce21d618),
+    ("target_form", 0xa4afcb44b1aab669),
+    ("tgt", 0xca0144e02cc1b38b),
+    ("tp_alias_read", 0xc336add2f95e9097),
+    ("tp_decl", 0xa1442aa172bc2608),
+    ("tp_decl_id", 0xea114332cc928d6e),
+    ("tp_doc", 0x01e5a580fa56bcaf),
+    ("tp_ident", 0xedcc02a85048910d),
+    ("tp_list", 0xfcdc23b282c7a839),
+    ("tp_name", 0x32e298fbe8130c6a),
+    ("tp_owner", 0x73c4856b5926c88b),
+    ("tp_ref", 0x1edfa820d5a5e7db),
+    ("tp_site", 0x86cb8bdac78d31a0),
+    ("tscope", 0x7bd88cc115b24c1e),
+    ("walk", 0xa1734b49c6f5de13),
+    ("walrus_tgt", 0x1a820987655f7547),
+    ("wstart", 0x8abd50b02b6e5ff1),
+    ("wstart_tape", 0x3e5f4575977e2601),
 ];
 
 /// `python.scopes`: python/scopes' layers 1 to 4 and its binding interface, per document, off the tape.
@@ -30,6 +93,8 @@ pub struct Scopes;
 
 /// The batches `python.scopes` has run (its tests' evidence that the swap took its cone).
 pub static SCOPES_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many times `python.refs` has run (its tests' check that the swap took it).
+pub static REFS_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const READS: &[&str] = &["impmod", "import_alias", "ann_host"];
 
@@ -184,22 +249,54 @@ const FORMS: &[&str] = &["def", "class", "assign", "param", "import", "augassign
 /// A symbol of the batch: its text's index in `Value::syms`.
 pub type Sym = u32;
 
-/// The value of `python.scopes` for a batch: each exit's rows, node cells and symbols (`syms`), for the executors that
-/// call it and for the rows of the exits rules read.
+/// The value of `python.scopes` for a batch: its symbols' texts (`syms`), and each document's exits' rows in its local
+/// ids, for the executors that call it and for the rows of the exits rules read (each node's cell placed then).
 #[derive(Default)]
 pub struct Value {
     pub syms: Vec<String>,
-    pub nameref: Vec<(i64, Sym)>,
-    pub param: Vec<(i64, Sym, i64)>,
-    pub param_list: Vec<(i64, i64)>,
-    pub defn: Vec<(i64, Sym, i64)>,
-    pub asg: Vec<(i64, Sym, i64, i64)>,
-    pub tp_ref: Vec<(i64, Sym)>,
-    pub bind_only: Vec<i64>,
-    pub look: Vec<(i64, Sym, i64)>,
-    pub binding: Vec<(i64, Sym, i64, u8)>,
-    pub del_site: Vec<(i64, i64, i64)>,
-    pub del_unbinds: Vec<(i64, i64)>,
+    pub docs: Vec<DocScopes>,
+}
+
+/// One document's rows of `python.scopes`' exits, its nodes by local id (`Projected::node`'s), sorted and each once.
+#[derive(Default)]
+pub struct DocScopes {
+    /// The document's index in the batch.
+    pub doc: usize,
+    pub nameref: Vec<(u32, Sym)>,
+    pub param: Vec<(u32, Sym, u32)>,
+    pub param_list: Vec<(u32, u32)>,
+    pub defn: Vec<(u32, Sym, u32)>,
+    pub asg: Vec<(u32, Sym, u32, u32)>,
+    pub tp_ref: Vec<(u32, Sym)>,
+    pub bind_only: Vec<u32>,
+    pub look: Vec<(u32, Sym, u32)>,
+    /// (scope, name, site, form: `FORMS`' index).
+    pub binding: Vec<(u32, Sym, u32, u8)>,
+    pub del_site: Vec<(u32, u32, u32)>,
+    pub del_unbinds: Vec<(u32, u32)>,
+}
+
+/// `binding`'s forms, by `DocScopes::binding`'s index.
+pub const BINDING_FORMS: &[&str] = FORMS;
+
+impl DocScopes {
+    fn finish(&mut self) {
+        fn tidy<T: Ord>(v: &mut Vec<T>) {
+            v.sort_unstable();
+            v.dedup();
+        }
+        tidy(&mut self.nameref);
+        tidy(&mut self.param);
+        tidy(&mut self.param_list);
+        tidy(&mut self.defn);
+        tidy(&mut self.asg);
+        tidy(&mut self.tp_ref);
+        tidy(&mut self.bind_only);
+        tidy(&mut self.look);
+        tidy(&mut self.binding);
+        tidy(&mut self.del_site);
+        tidy(&mut self.del_unbinds);
+    }
 }
 
 /// The batch's symbols: each text once.
@@ -221,17 +318,23 @@ impl Interner {
     }
 }
 
-/// Kinds and fields asked by atom, each atom's answers kept.
+/// The most fields a tree's rules name (`Tree::field`'s bits).
+const MAX_FIELDS: usize = 16;
+
+/// Kinds and fields asked by atom, each atom's answers kept: an executor's kinds (a bit each, at most 64) and fields
+/// (at most `MAX_FIELDS`).
 struct Names {
     kinds: Vec<KindSet<'static>>,
     masks: FxHashMap<u32, u64>,
     fields: FieldSet<'static>,
-    codes: FxHashMap<u32, [u16; FIELDS.len()]>,
+    nfields: usize,
+    codes: FxHashMap<u32, [u16; MAX_FIELDS]>,
 }
 
 impl Names {
-    fn new() -> Names {
-        Names { kinds: KINDS.iter().map(std::slice::from_ref).map(KindSet::new).collect(), masks: FxHashMap::default(), fields: FieldSet::new(FIELDS), codes: FxHashMap::default() }
+    fn new(kinds: &'static [&'static str], fields: &'static [&'static str]) -> Names {
+        assert!(kinds.len() <= 64 && fields.len() <= MAX_FIELDS);
+        Names { kinds: kinds.iter().map(std::slice::from_ref).map(KindSet::new).collect(), masks: FxHashMap::default(), fields: FieldSet::new(fields), nfields: fields.len(), codes: FxHashMap::default() }
     }
     fn mask(&mut self, atom: u32) -> u64 {
         if let Some(&m) = self.masks.get(&atom) {
@@ -246,13 +349,13 @@ impl Names {
         self.masks.insert(atom, m);
         m
     }
-    /// The rules' fields' codes in the dialect of a node of kind `atom` (0: none).
-    fn codes(&mut self, atom: u32) -> [u16; FIELDS.len()] {
+    /// The fields' codes in the dialect of a node of kind `atom` (0: none).
+    fn codes(&mut self, atom: u32) -> [u16; MAX_FIELDS] {
         if let Some(&c) = self.codes.get(&atom) {
             return c;
         }
         let got = self.fields.codes(atom);
-        let c: [u16; FIELDS.len()] = std::array::from_fn(|i| got[i].unwrap_or(0));
+        let c: [u16; MAX_FIELDS] = std::array::from_fn(|i| if i < self.nfields { got[i].unwrap_or(0) } else { 0 });
         self.codes.insert(atom, c);
         c
     }
@@ -262,9 +365,9 @@ fn rows<const W: usize>(r: &Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) 
     (0..r.len()).map(|i| std::array::from_fn(|c| r.value(i, c))).collect()
 }
 
-/// One document's tape, read once: each local id's tape node, kind mask, parent, place, the field it hangs by (a bit
-/// per `FIELDS`), children, and nearest strict ancestor of each kind set.
-struct Doc<'p> {
+/// One document's tape, read once: each local id's tape node, kind mask (a bit per `Names`' kind), parent, place, the
+/// field it hangs by (a bit per `Names`' field), and children.
+struct Tree<'p> {
     p: &'p Projected,
     x: Vec<u32>,
     mask: Vec<u64>,
@@ -272,70 +375,21 @@ struct Doc<'p> {
     idx: Vec<u32>,
     field: Vec<u16>,
     children: Vec<Vec<u32>>,
-    near_scope: Vec<u32>,
-    near_fscope: Vec<u32>,
-    near_lscope: Vec<u32>,
-    near_lfscope: Vec<u32>,
-    near_tstmt: Vec<u32>,
-    /// The child of `near_lscope`'s node that holds this one (itself, when its parent is that node).
-    lscope_child: Vec<u32>,
 }
 
-impl<'p> Doc<'p> {
-    fn read(p: &'p Projected, names: &mut Names) -> Doc<'p> {
+impl<'p> Tree<'p> {
+    fn read(p: &'p Projected, names: &mut Names) -> Tree<'p> {
         let n = p.len() as usize;
         let f = p.f();
-        let mut d = Doc {
-            p,
-            x: Vec::with_capacity(n),
-            mask: Vec::with_capacity(n),
-            par: Vec::with_capacity(n),
-            idx: Vec::with_capacity(n),
-            field: vec![0; n],
-            children: vec![Vec::new(); n],
-            near_scope: Vec::with_capacity(n),
-            near_fscope: Vec::with_capacity(n),
-            near_lscope: Vec::with_capacity(n),
-            near_lfscope: Vec::with_capacity(n),
-            near_tstmt: Vec::with_capacity(n),
-            lscope_child: Vec::with_capacity(n),
-        };
+        let mut d = Tree { p, x: Vec::with_capacity(n), mask: Vec::with_capacity(n), par: Vec::with_capacity(n), idx: Vec::with_capacity(n), field: vec![0; n], children: vec![Vec::new(); n] };
         for l in 0..n {
             let x = p.node(l as u32);
             let atom = f.kind(x);
-            let mask = names.mask(atom);
             let par = p.parent(l);
             d.x.push(x);
-            d.mask.push(mask);
+            d.mask.push(names.mask(atom));
             d.par.push(par);
             d.idx.push(p.idx(l));
-            let near = |of: &[u32], set: u64, masks: &[u64]| -> u32 {
-                if par == NONE {
-                    NONE
-                } else if masks[par as usize] & set != 0 {
-                    par
-                } else {
-                    of[par as usize]
-                }
-            };
-            let ns = near(&d.near_scope, SCOPE, &d.mask);
-            let nf = near(&d.near_fscope, FSCOPE, &d.mask);
-            let nl = near(&d.near_lscope, LSCOPE, &d.mask);
-            let nlf = near(&d.near_lfscope, LFSCOPE, &d.mask);
-            let nt = near(&d.near_tstmt, TARGET_STMT, &d.mask);
-            d.near_scope.push(ns);
-            d.near_fscope.push(nf);
-            d.near_lscope.push(nl);
-            d.near_lfscope.push(nlf);
-            d.near_tstmt.push(nt);
-            let held = if par == NONE {
-                NONE
-            } else if d.mask[par as usize] & LSCOPE != 0 {
-                l as u32
-            } else {
-                d.lscope_child[par as usize]
-            };
-            d.lscope_child.push(held);
             if par != NONE {
                 d.children[par as usize].push(l as u32);
             }
@@ -376,6 +430,10 @@ impl<'p> Doc<'p> {
     fn text(&self, l: u32) -> &str {
         self.p.f().text(self.x[l as usize])
     }
+    /// Node `l`'s start (`node`'s start column).
+    fn start(&self, l: u32) -> u32 {
+        self.p.f().start(self.x[l as usize])
+    }
     /// The children of `l` at place `i`.
     fn child_at(&self, l: u32, i: u32) -> impl Iterator<Item = u32> + '_ {
         self.children[l as usize].iter().copied().filter(move |&c| self.idx[c as usize] == i)
@@ -393,6 +451,63 @@ impl<'p> Doc<'p> {
     fn ancestors(&self, l: u32) -> impl Iterator<Item = u32> + '_ {
         std::iter::successors(Some(self.par[l as usize]).filter(|&p| p != NONE), move |&p| Some(self.par[p as usize]).filter(|&q| q != NONE))
     }
+    /// `nearest(l, a, set)`: `l`'s nearest strict ancestor of a kind in `set`.
+    fn nearest(&self, l: u32, set: u64) -> u32 {
+        self.ancestors(l).find(|&a| self.is(a, set)).unwrap_or(NONE)
+    }
+    /// Each node's `nearest` of `set`, all at once (a parent before its children in local order).
+    fn nearest_all(&self, set: u64) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::with_capacity(self.len());
+        for l in 0..self.len() {
+            let par = self.par[l];
+            out.push(if par == NONE {
+                NONE
+            } else if self.is(par, set) {
+                par
+            } else {
+                out[par as usize]
+            });
+        }
+        out
+    }
+}
+
+/// python.scopes' document: its tree, and each node's nearest strict ancestor of scopes' kind sets.
+struct Doc<'p> {
+    t: Tree<'p>,
+    near_scope: Vec<u32>,
+    near_fscope: Vec<u32>,
+    near_lscope: Vec<u32>,
+    near_lfscope: Vec<u32>,
+    near_tstmt: Vec<u32>,
+    /// The child of `near_lscope`'s node that holds this one (itself, when its parent is that node).
+    lscope_child: Vec<u32>,
+}
+
+impl<'p> std::ops::Deref for Doc<'p> {
+    type Target = Tree<'p>;
+    fn deref(&self) -> &Tree<'p> {
+        &self.t
+    }
+}
+
+impl<'p> Doc<'p> {
+    fn read(p: &'p Projected, names: &mut Names) -> Doc<'p> {
+        let t = Tree::read(p, names);
+        let n = t.len();
+        let mut lscope_child: Vec<u32> = Vec::with_capacity(n);
+        for l in 0..n {
+            let par = t.par[l];
+            lscope_child.push(if par == NONE {
+                NONE
+            } else if t.is(par, LSCOPE) {
+                l as u32
+            } else {
+                lscope_child[par as usize]
+            });
+        }
+        Doc { near_scope: t.nearest_all(SCOPE), near_fscope: t.nearest_all(FSCOPE), near_lscope: t.nearest_all(LSCOPE), near_lfscope: t.nearest_all(LFSCOPE), near_tstmt: t.nearest_all(TARGET_STMT), lscope_child, t }
+    }
 }
 
 impl Executor for Scopes {
@@ -402,8 +517,8 @@ impl Executor for Scopes {
     fn version(&self) -> u32 {
         1
     }
-    fn key(&self) -> [u8; 32] {
-        SCOPES_KEY
+    fn relations(&self) -> &'static [(&'static str, u64)] {
+        SCOPES_RELATIONS
     }
     fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
         EXITS
@@ -440,7 +555,7 @@ impl Executor for Scopes {
             site_of.entry(a).or_default().push(atom_sym[&l]);
         }
         let magic = (syms.sym("__qualname__"), syms.sym("__module__"));
-        let mut names = Names::new();
+        let mut names = Names::new(KINDS, FIELDS);
         let mut v = Value::default();
         phase("documents");
         for (di, p) in (&batch.docs).into_iter().enumerate() {
@@ -448,69 +563,65 @@ impl Executor for Scopes {
                 continue;
             }
             let d = Doc::read(p, &mut names);
-            document(&d, &mut syms, &with_module, &site_of, magic, &mut v);
+            let mut out = DocScopes { doc: di, ..DocScopes::default() };
+            document(&d, &mut syms, &with_module, &site_of, magic, &mut out);
+            out.finish();
+            v.docs.push(out);
         }
-        phase("sorted");
-        for rows in [&mut v.bind_only] {
-            rows.sort_unstable();
-            rows.dedup();
-        }
-        v.look.sort_unstable();
-        v.look.dedup();
-        v.binding.sort_unstable();
-        v.binding.dedup();
         v.syms = syms.syms;
         drop(span);
         Ok(Arc::new(v))
     }
-    fn rows(&self, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
+    fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
         let v = value.downcast_ref::<Value>().ok_or("python.scopes: a value of another executor")?;
         let mut texts: Vec<Option<i64>> = vec![None; v.syms.len()];
         let mut s = |x: Sym, out: &mut FormRows| -> i64 { *texts[x as usize].get_or_insert_with(|| out.text(v.syms[x as usize].clone())) };
-        match EXITS.get(exit).map(|e| e.0) {
-            Some("nameref") => v.nameref.iter().for_each(|&(n, x)| {
-                let x = s(x, out);
-                out.push(&[n, x]);
-            }),
-            Some("param") => v.param.iter().for_each(|&(f, x, i)| {
-                let x = s(x, out);
-                out.push(&[f, x, i]);
-            }),
-            Some("param_list") => v.param_list.iter().for_each(|&(f, ps)| out.push(&[f, ps])),
-            Some("defn") => v.defn.iter().for_each(|&(sc, x, f)| {
-                let x = s(x, out);
-                out.push(&[sc, x, f]);
-            }),
-            Some("asg") => v.asg.iter().for_each(|&(sc, x, r, a)| {
-                let x = s(x, out);
-                out.push(&[sc, x, r, a]);
-            }),
-            Some("tp_ref") => v.tp_ref.iter().for_each(|&(n, x)| {
-                let x = s(x, out);
-                out.push(&[n, x]);
-            }),
-            Some("bind_only") => v.bind_only.iter().for_each(|&n| out.push(&[n])),
-            Some("look") => v.look.iter().for_each(|&(n, x, sc)| {
-                let x = s(x, out);
-                out.push(&[n, x, sc]);
-            }),
-            Some("binding") => {
-                let forms: Vec<i64> = FORMS.iter().map(|f| out.text((*f).to_owned())).collect();
-                v.binding.iter().for_each(|&(sc, x, site, form)| {
+        let forms: Vec<i64> = if EXITS.get(exit).is_some_and(|e| e.0 == "binding") { FORMS.iter().map(|f| out.text((*f).to_owned())).collect() } else { Vec::new() };
+        for d in &v.docs {
+            let p = &batch.docs[d.doc];
+            let c = |l: u32| p.global(l);
+            match EXITS.get(exit).map(|e| e.0) {
+                Some("nameref") => d.nameref.iter().for_each(|&(n, x)| {
                     let x = s(x, out);
-                    out.push(&[sc, x, site, forms[form as usize]]);
-                })
+                    out.push(&[c(n), x]);
+                }),
+                Some("param") => d.param.iter().for_each(|&(f, x, i)| {
+                    let x = s(x, out);
+                    out.push(&[c(f), x, i64::from(i)]);
+                }),
+                Some("param_list") => d.param_list.iter().for_each(|&(f, ps)| out.push(&[c(f), c(ps)])),
+                Some("defn") => d.defn.iter().for_each(|&(sc, x, f)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x, c(f)]);
+                }),
+                Some("asg") => d.asg.iter().for_each(|&(sc, x, r, a)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x, c(r), c(a)]);
+                }),
+                Some("tp_ref") => d.tp_ref.iter().for_each(|&(n, x)| {
+                    let x = s(x, out);
+                    out.push(&[c(n), x]);
+                }),
+                Some("bind_only") => d.bind_only.iter().for_each(|&n| out.push(&[c(n)])),
+                Some("look") => d.look.iter().for_each(|&(n, x, sc)| {
+                    let x = s(x, out);
+                    out.push(&[c(n), x, c(sc)]);
+                }),
+                Some("binding") => d.binding.iter().for_each(|&(sc, x, site, form)| {
+                    let x = s(x, out);
+                    out.push(&[c(sc), x, c(site), forms[form as usize]]);
+                }),
+                Some("del_site") => d.del_site.iter().for_each(|&(sc, n, st)| out.push(&[c(sc), c(n), c(st)])),
+                Some("del_unbinds") => d.del_unbinds.iter().for_each(|&(st, n)| out.push(&[c(st), c(n)])),
+                _ => return Err(format!("python.scopes: no exit {exit}")),
             }
-            Some("del_site") => v.del_site.iter().for_each(|&(sc, n, st)| out.push(&[sc, n, st])),
-            Some("del_unbinds") => v.del_unbinds.iter().for_each(|&(st, n)| out.push(&[st, n])),
-            _ => return Err(format!("python.scopes: no exit {exit}")),
         }
         Ok(())
     }
 }
 
 /// One document's layers (python/scopes' numbering), its exits' rows into `v`.
-fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of: &FxHashMap<i64, Vec<Sym>>, (qualname, module): (Sym, Sym), v: &mut Value) {
+fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of: &FxHashMap<i64, Vec<Sym>>, (qualname, module): (Sym, Sym), v: &mut DocScopes) {
     let n = d.len();
     let all = || 0..n as u32;
     let root_modules: Vec<u32> = all().filter(|&l| d.is(l, MODULE)).collect();
@@ -907,7 +1018,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
                     && !defn.get(&(s, x)).is_some_and(|fs| fs.iter().any(|&f| cell(f) < ncell))
                     && !asg.get(&(s, x)).is_some_and(|as_| as_.iter().any(|&(_, a)| cell(a) < ncell && !d.within(nn, a)));
                 if (bound && !cls_late) || (!bound && gbefore) {
-                    v.look.push((ncell, x, cell(s)));
+                    v.look.push((nn, x, s));
                 }
                 if (!bound && !gbefore) || cls_late {
                     let up = if d.is(s, LSCOPE) { d.near_lfscope[s as usize] } else { NONE };
@@ -922,22 +1033,22 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
     for (&(s, x), fs) in &defn {
         for &f in fs {
             if d.is(f, FUNC) {
-                v.binding.push((cell(s), x, cell(f), 0));
+                v.binding.push((s, x, f, 0));
             }
             if d.is(f, CLASS) {
-                v.binding.push((cell(s), x, cell(f), 1));
+                v.binding.push((s, x, f, 1));
             }
         }
     }
     for (&(s, x), as_) in &asg {
         for &(_, a) in as_ {
-            v.binding.push((cell(s), x, cell(a), 2));
+            v.binding.push((s, x, a, 2));
         }
     }
     for &(f, x, i) in &param {
         for ps in d.child_by(f, F_PARAMETERS) {
             for pc in d.child_at(ps, i) {
-                v.binding.push((cell(f), x, cell(pc), 3));
+                v.binding.push((f, x, pc, 3));
             }
         }
     }
@@ -949,7 +1060,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         }
         for &x in locals {
             for s in home(s0, x) {
-                v.binding.push((cell(s), x, cell(a), 4));
+                v.binding.push((s, x, a, 4));
             }
         }
     }
@@ -981,7 +1092,7 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         };
         let x = syms.sym(d.text(t));
         for s in home(s0, x) {
-            v.binding.push((cell(s), x, cell(t), form));
+            v.binding.push((s, x, t, form));
         }
     }
     // ---- deletions: del_unbinds(st, n); del_site(s, n, st) where the `del` is unconditional (del_conditional).
@@ -1000,26 +1111,1573 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
         }
         unbinds.sort_unstable();
         unbinds.dedup();
-        v.del_unbinds.extend(unbinds.iter().map(|&u| (cell(st), cell(u))));
+        v.del_unbinds.extend(unbinds.iter().map(|&u| (st, u)));
         let ancestors: Vec<u32> = d.ancestors(st).collect();
         let conditional = ancestors.iter().enumerate().any(|(i, &a)| {
             d.is(a, IF_WHILE_MATCH) || (d.is(a, ELSE) && d.is(d.par[a as usize], FOR_WHILE_TRY)) || (d.is(a, EXCEPT) && !ancestors[..i].iter().any(|&f| d.is(f, FUNC | CLASS)))
         });
         let s = d.near_scope[st as usize];
         if !conditional && s != NONE {
-            v.del_site.extend(unbinds.iter().map(|&u| (cell(s), cell(u), cell(st))));
+            v.del_site.extend(unbinds.iter().map(|&u| (s, u, st)));
         }
     }
     // ---- the other exits' rows.
-    v.nameref.extend(nameref.iter().map(|&(nn, x)| (cell(nn), x)));
-    v.param.extend(param.iter().map(|&(f, x, i)| (cell(f), x, i64::from(i))));
-    v.param_list.extend(param_list.iter().map(|&(f, ps)| (cell(f), cell(ps))));
+    v.nameref.extend(nameref.iter().copied());
+    v.param.extend(param.iter().copied());
+    v.param_list.extend(param_list.iter().copied());
     for (&(s, x), fs) in &defn {
-        v.defn.extend(fs.iter().map(|&f| (cell(s), x, cell(f))));
+        v.defn.extend(fs.iter().map(|&f| (s, x, f)));
     }
     for (&(s, x), as_) in &asg {
-        v.asg.extend(as_.iter().map(|&(r, a)| (cell(s), x, cell(r), cell(a))));
+        v.asg.extend(as_.iter().map(|&(r, a)| (s, x, r, a)));
     }
-    v.tp_ref.extend(tp_ref.iter().map(|&(nn, x)| (cell(nn), x)));
-    v.bind_only.extend(all().filter(|&l| bind_only[l as usize]).map(cell));
+    v.tp_ref.extend(tp_ref.iter().copied());
+    v.bind_only.extend(all().filter(|&l| bind_only[l as usize]));
+}
+
+/// The relations of python/references' per-file cone `python.refs` makes (P3: references-defs and references.rerail's
+/// per-file relations), python.scopes' exits read by its value, with their digests (as `SCOPES_RELATIONS`).
+pub const REFS_RELATIONS: &[(&str, u64)] = &[
+    ("reference_def", 0x1c5078281d9f1bf1),
+    ("rf_alias_target", 0x11f42d6bfbe78e1d),
+    ("rf_aliased", 0x862181f9bbf8f8e2),
+    ("rf_annot", 0x673aa5ac9ca628b3),
+    ("rf_annot_head", 0xbcdf0836eca2d0f0),
+    ("rf_any_named", 0x20b185cc54788fae),
+    ("rf_attr", 0x038aa743594daaec),
+    ("rf_bare_declared", 0xef38de6dd4dc589e),
+    ("rf_base", 0xe12282760ffeaaaf),
+    ("rf_bind", 0xd5036cb43031ef94),
+    ("rf_binder", 0x4c365450655bffc3),
+    ("rf_bound_at", 0x701067b022084c60),
+    ("rf_bscope", 0xfcba5b260f621dd1),
+    ("rf_builtin", 0x6cd32f5ebe245ea2),
+    ("rf_class_name", 0x4ce69f7574c173e0),
+    ("rf_class_named", 0x36df425a72d39aaf),
+    ("rf_class_own", 0x03c18e220a02f928),
+    ("rf_cls_at", 0xc55fe998abf42be4),
+    ("rf_cond", 0xaba0330402813c31),
+    ("rf_crossing", 0x5b5bad77bff072c0),
+    ("rf_dcond", 0x4ad55fdb5da46575),
+    ("rf_dead_import", 0x2ef5f929d1ebd72a),
+    ("rf_dec_callee", 0x763621ee22761ea6),
+    ("rf_dec_child", 0x2c2bedc0f34cd5b6),
+    ("rf_dec_code", 0x7fd93688bd25e959),
+    ("rf_dec_fn", 0x2d103eda42fd6690),
+    ("rf_dec_last", 0xd94cb6fae2c8e23f),
+    ("rf_dec_name", 0x90090c1e7fb31a9c),
+    ("rf_decl_cls", 0x843eb26feb48e30f),
+    ("rf_decl_def", 0x8803d25a59527b36),
+    ("rf_decl_fn", 0x082683ccbaa455c1),
+    ("rf_declared", 0x18232c5f4591b1be),
+    ("rf_def", 0x5ea6556a2a5d9054),
+    ("rf_deleted", 0xa262520afaa822c2),
+    ("rf_doc_name", 0xb9085099914cb8d5),
+    ("rf_expr", 0x0d5ee05e66cbad4e),
+    ("rf_fcond", 0xa9af4de576a3ec90),
+    ("rf_field_decl", 0x6b7b79dc634e0654),
+    ("rf_field_key", 0x1f829fc8b8e04a2a),
+    ("rf_file_open", 0x38d4e8af5bb0846f),
+    ("rf_fn_at", 0x5829e3256bfb26fb),
+    ("rf_fn_body", 0xe5bfa18b95f58877),
+    ("rf_fn_follows", 0xf1e24c6af627c383),
+    ("rf_fn_in", 0xb89065a8a72aa811),
+    ("rf_fn_last", 0x13c90d5593ea9f6a),
+    ("rf_fn_last_at", 0x07d8ef7f01256dc8),
+    ("rf_fn_n", 0x30e94e546728f8d2),
+    ("rf_fn_read", 0xc6c5a8af9b06e029),
+    ("rf_fn_seen", 0x89412480d1f45362),
+    ("rf_fn_seen_at", 0xf946a9d990391c24),
+    ("rf_forward", 0x76c30cd0dcc18fb4),
+    ("rf_from_at", 0x195ed3175518c800),
+    ("rf_from_function", 0x48ea86b352e71737),
+    ("rf_future", 0x31aa1013e6d92eeb),
+    ("rf_has_resolved", 0x6a5cbb4a086eefcd),
+    ("rf_head", 0x0d919ee495115bcb),
+    ("rf_head_open", 0xf7b5dc63d21ecdca),
+    ("rf_import_target", 0x6a2a49d41c6984f0),
+    ("rf_imported", 0xf28bdd5c740797ed),
+    ("rf_in", 0x6ea47f49294a1db0),
+    ("rf_in_annot", 0xad708ee88c0cf326),
+    ("rf_in_body", 0x6478180b17ad15fe),
+    ("rf_in_loop", 0xa7dfb8ca09adcb96),
+    ("rf_init", 0xb1590fd22e11c336),
+    ("rf_init_arg", 0xc9cec716c83afac6),
+    ("rf_init_def", 0x79b407a754258d50),
+    ("rf_init_later", 0xb0f929142977aa7b),
+    ("rf_init_named", 0x467551602324cbf7),
+    ("rf_init_param", 0x08449beddc47ce3a),
+    ("rf_is_class", 0xcedcdc6c260a8751),
+    ("rf_is_function", 0x675821518f0336b7),
+    ("rf_is_param_head", 0x9ba5c4a20d93a35a),
+    ("rf_keyword_only", 0x5bb094e7d0d1813d),
+    ("rf_local", 0x7956433e7dbe2708),
+    ("rf_mbind", 0x2183c28553fb61fc),
+    ("rf_member_import", 0xa10d14511f4b069f),
+    ("rf_member_key", 0x1bb2178b4d7a3f11),
+    ("rf_member_scope", 0xd9d29058d1c2ff6e),
+    ("rf_mlast", 0xcd10741ee28ab73e),
+    ("rf_mlatest", 0xc191f46bbe748e09),
+    ("rf_mlatest_at", 0x7f4f3eb57762f3bc),
+    ("rf_mlive", 0x925e311633103fa0),
+    ("rf_mlive_n", 0xe5f2400aecaaa730),
+    ("rf_mlive_other", 0x2e411074253d9906),
+    ("rf_module", 0x9ee72f010f9c2451),
+    ("rf_module_name", 0x5c0878cd4e1ac3cb),
+    ("rf_mreset", 0x3696d7243cb76df8),
+    ("rf_muncond", 0x617d3398fd4c66bd),
+    ("rf_named", 0x91eec38771a9be89),
+    ("rf_named_class", 0x03f79ddf6f0560e6),
+    ("rf_named_def", 0xcb4c0e64b71a0daa),
+    ("rf_named_fn", 0x555966c50d1d4e30),
+    ("rf_named_sym", 0x02ad0e8b54f198fa),
+    ("rf_names", 0x28fdf1e72f4e1676),
+    ("rf_nested", 0x63bba0ba8a6b23d0),
+    ("rf_nonclass_name", 0xff73268ac5db6f79),
+    ("rf_object", 0x8a679d820b665bae),
+    ("rf_opaque", 0x66827b142d339eb1),
+    ("rf_opaque_site", 0x2384fd9ea7485e86),
+    ("rf_owner", 0xaeee3b360c17896c),
+    ("rf_owner_class", 0xd0e66d20fab1678c),
+    ("rf_param_of", 0xbe5f29d00b06015b),
+    ("rf_param_site", 0x6952a2590d9ba11d),
+    ("rf_param_splat", 0x8c61ec1035f51fd3),
+    ("rf_path_module", 0x8fd9b57450d785b2),
+    ("rf_plain_attr", 0xa1f5f785125377b8),
+    ("rf_positional_only", 0xaf3a8f032eccc9a2),
+    ("rf_pydoc", 0x4b61123e4cbbc8da),
+    ("rf_qn", 0x7c009b06388d04b6),
+    ("rf_read", 0x3bffc51b03216fe8),
+    ("rf_rebound", 0xfc9a625609ad3dad),
+    ("rf_receiver_name", 0x19fe5e0f51d09c75),
+    ("rf_redefines", 0xfdd9b1321e235478),
+    ("rf_ref", 0xf930e74428250ca3),
+    ("rf_ref_sym", 0x1ff46597893c4c48),
+    ("rf_resolved", 0xfd9ba5e976f21f79),
+    ("rf_same_qn", 0xe1dd3d732346b457),
+    ("rf_scope_out", 0x3b08f19be8767fec),
+    ("rf_seen_at", 0x9afd682aa832ed2a),
+    ("rf_seen_bind", 0xb677d5458d3e2161),
+    ("rf_selfish", 0xe0f0fba559a8e221),
+    ("rf_shadowed", 0xf674038653ec2cfd),
+    ("rf_sib_earlier", 0x8efe5c12f9c1b5f3),
+    ("rf_sib_match", 0x618b6dfecfb2a0b4),
+    ("rf_sib_sym", 0x6f67d390041f398a),
+    ("rf_sibling", 0x6763e1256a9d2b6a),
+    ("rf_site", 0xa0850e06661ea204),
+    ("rf_spelled", 0x21636d1d8a2dde67),
+    ("rf_start", 0x2ef2e7ffc4b7e027),
+    ("rf_sym", 0xf51abf5e12613679),
+    ("rf_sym_open", 0xecc1af758d5d9964),
+    ("rf_top", 0x20ba6e6aed8eb4d8),
+    ("rf_unparen", 0x119411ecd5c23856),
+    ("rf_unparen_in", 0x2f7aa673a8f40076),
+    ("rf_unq_bare", 0xee1a28105c685927),
+    ("rf_unq_sym", 0xb5ce70b6112c169a),
+    ("rf_value_head", 0x92129208ba7c25bf),
+    ("rf_value_last", 0x581c5e92fd298d2e),
+    ("rr_demand_agg_rr_h_agg_0548ce070cc82c1910f379d3af8cfa0f", 0x703313294fa3d523),
+    ("rr_demand_agg_rr_h_agg_93d80139c80f125520a1c7551d6c2de5", 0x752538ea162f6600),
+    ("rr_demand_agg_rr_h_agg_e5df44ec480c3798c0460bd8c32cac1a", 0xdddd9e429896b5f4),
+    ("rr_h_agg_0548ce070cc82c1910f379d3af8cfa0f", 0x19298c3a1bd53646),
+    ("rr_h_agg_93d80139c80f125520a1c7551d6c2de5", 0xb21079be5d6c807c),
+    ("rr_h_agg_e5df44ec480c3798c0460bd8c32cac1a", 0x1126b7aa7b05c20f),
+    ("rr_h_cover_a1d62f46a361a5836710c487fbd0401b", 0xd0fea0bc0ac73641),
+    ("rr_h_ctx_6d61002a0a250dbb1e9668c4615a5537", 0xac27976a0c53bd2b),
+];
+
+/// `python.refs`: the reference graph's per-file part, each document's definitions, references and what it binds for
+/// other files, made from python.scopes' value (`calls`) and the tape, none of its internal relations made.
+pub struct Refs;
+
+/// The per-file relations the cross-file part reads, and the definitions' symbols (`reference_def`): column 0 of each
+/// but `reference_def` is the document's key (a rule's `doc`, an `int`), the others in the value's row (a node's local
+/// id, a symbol, a number).
+const REFS_EXITS: &[(&str, &[&str])] = &[
+    ("reference_def", &["node", "sym"]),
+    ("rf_ref_sym", &["int", "sym", "sym", "sym", "sym", "sym"]),
+    ("rf_unq_sym", &["int", "sym", "sym", "sym", "sym", "sym"]),
+    ("rf_sib_sym", &["int", "sym", "sym"]),
+    ("rf_named_sym", &["int", "sym", "sym"]),
+    ("rf_named_fn", &["int", "sym", "sym"]),
+    ("rf_named_class", &["int", "sym", "sym", "sym"]),
+    ("rf_class_own", &["int", "sym", "sym"]),
+    ("rf_class_name", &["int", "sym"]),
+    ("rf_nonclass_name", &["int", "sym"]),
+    ("rf_class_named", &["int", "sym", "sym", "sym"]),
+    ("rf_imported", &["int", "sym", "sym", "sym"]),
+    ("rf_base", &["int", "sym", "int", "sym", "sym"]),
+    ("rf_any_named", &["int", "sym"]),
+    ("rf_member_import", &["int", "sym", "sym"]),
+    ("rf_member_key", &["int", "sym"]),
+    ("rf_alias_target", &["int", "sym", "sym"]),
+    ("rf_aliased", &["int", "sym"]),
+    ("rf_binder", &["int", "sym"]),
+    ("rf_module_name", &["int", "sym"]),
+    ("rf_field_key", &["int", "sym"]),
+    ("rf_field_decl", &["int", "sym", "sym", "sym"]),
+    ("rf_init_param", &["int", "sym", "sym", "sym"]),
+    ("rf_init_named", &["int", "sym", "sym"]),
+    ("rf_declared", &["int", "sym", "sym", "sym"]),
+    ("rf_bare_declared", &["int", "sym", "sym"]),
+    ("rf_doc_name", &["int", "sym"]),
+    ("rf_opaque", &["int", "sym"]),
+    ("rf_sym_open", &["int", "sym"]),
+    ("rf_file_open", &["int"]),
+];
+const X_REFERENCE_DEF: usize = 0;
+const X_REF_SYM: usize = 1;
+const X_UNQ_SYM: usize = 2;
+const X_SIB_SYM: usize = 3;
+const X_NAMED_SYM: usize = 4;
+const X_NAMED_FN: usize = 5;
+const X_NAMED_CLASS: usize = 6;
+const X_CLASS_OWN: usize = 7;
+const X_CLASS_NAME: usize = 8;
+const X_NONCLASS_NAME: usize = 9;
+const X_CLASS_NAMED: usize = 10;
+const X_IMPORTED: usize = 11;
+const X_BASE: usize = 12;
+const X_ANY_NAMED: usize = 13;
+const X_MEMBER_IMPORT: usize = 14;
+const X_MEMBER_KEY: usize = 15;
+const X_ALIAS_TARGET: usize = 16;
+const X_ALIASED: usize = 17;
+const X_BINDER: usize = 18;
+const X_MODULE_NAME: usize = 19;
+const X_FIELD_KEY: usize = 20;
+const X_FIELD_DECL: usize = 21;
+const X_INIT_PARAM: usize = 22;
+const X_INIT_NAMED: usize = 23;
+const X_DECLARED: usize = 24;
+const X_BARE_DECLARED: usize = 25;
+const X_DOC_NAME: usize = 26;
+const X_OPAQUE: usize = 27;
+const X_SYM_OPEN: usize = 28;
+const X_FILE_OPEN: usize = 29;
+
+/// The kinds python/references' per-file rules name, by bit.
+const R_KINDS: &[&str] = &[
+    "module",                   // 0
+    "function_definition",      // 1
+    "class_definition",         // 2
+    "lambda",                   // 3
+    "call",                     // 4
+    "attribute",                // 5
+    "identifier",               // 6
+    "typed_parameter",          // 7
+    "typed_default_parameter",  // 8
+    "assignment",               // 9
+    "future_import_statement",  // 10
+    "dotted_name",              // 11
+    "import_from_statement",    // 12
+    "import_statement",         // 13
+    "aliased_import",           // 14
+    "relative_import",          // 15
+    "expression_statement",     // 16
+    "block",                    // 17
+    "keyword_argument",         // 18
+    "list_splat",               // 19
+    "dictionary_splat",         // 20
+    "comment",                  // 21
+    "list_splat_pattern",       // 22
+    "dictionary_splat_pattern", // 23
+    "positional_separator",     // 24
+    "keyword_separator",        // 25
+    "default_parameter",        // 26
+    "decorated_definition",     // 27
+    "decorator",                // 28
+    "parenthesized_expression", // 29
+    "(",                        // 30
+    ")",                        // 31
+    "if_statement",             // 32
+    "elif_clause",              // 33
+    "else_clause",              // 34
+    "for_statement",            // 35
+    "while_statement",          // 36
+    "try_statement",            // 37
+    "except_clause",            // 38
+    "except_group_clause",      // 39
+    "finally_clause",           // 40
+    "with_statement",           // 41
+    "match_statement",          // 42
+    "case_clause",              // 43
+    "conditional_expression",   // 44
+    "boolean_operator",         // 45
+    "list_comprehension",       // 46
+    "dictionary_comprehension", // 47
+    "set_comprehension",        // 48
+    "generator_expression",     // 49
+    "string",                   // 50
+    "concatenated_string",      // 51
+    "integer",                  // 52
+    "float",                    // 53
+    "true",                     // 54
+    "false",                    // 55
+    "none",                     // 56
+    "ellipsis",                 // 57
+    "list",                     // 58
+    "dictionary",               // 59
+    "set",                      // 60
+    "tuple",                    // 61
+];
+const R_MODULE: u64 = bit(0);
+const R_FUNC: u64 = bit(1);
+const R_CLASS: u64 = bit(2);
+const R_LAMBDA: u64 = bit(3);
+const R_CALL: u64 = bit(4);
+const R_ATTR: u64 = bit(5);
+const R_IDENT: u64 = bit(6);
+const R_TYPED_PARAM: u64 = bit(7);
+const R_TYPED_DEFAULT: u64 = bit(8);
+const R_ASSIGN: u64 = bit(9);
+const R_FUTURE: u64 = bit(10);
+const R_DOTTED: u64 = bit(11);
+const R_IMPORT_FROM: u64 = bit(12);
+const R_IMPORT: u64 = bit(13);
+const R_ALIASED: u64 = bit(14);
+const R_RELATIVE: u64 = bit(15);
+const R_EXPR_STMT: u64 = bit(16);
+const R_BLOCK: u64 = bit(17);
+/// rf_base's skipped arguments: a keyword argument, a splat, a comment.
+const R_BASE_SKIP: u64 = bit(18) | bit(19) | bit(20) | bit(21);
+const R_COMMENT: u64 = bit(21);
+const R_STAR_PAT: u64 = bit(22) | bit(23);
+const R_POS_SEP: u64 = bit(24);
+const R_KW_SEP: u64 = bit(25);
+const R_DEFAULT_PARAM: u64 = bit(26);
+const R_DECORATED: u64 = bit(27);
+const R_DECORATOR: u64 = bit(28);
+const R_PAREN: u64 = bit(29);
+const R_PAREN_TOKEN: u64 = bit(30) | bit(31);
+const R_FOR: u64 = bit(35);
+const R_WHILE: u64 = bit(36);
+/// rf_condk.
+const R_CONDK: u64 = ((1u64 << 50) - 1) & !((1u64 << 32) - 1);
+/// rf_literal.
+const R_LITERAL: u64 = (((1u64 << 62) - 1) & !((1u64 << 50) - 1)) | bit(46) | bit(47) | bit(48) | bit(49);
+const R_DC: u64 = R_FUNC | R_CLASS;
+const R_FNL: u64 = R_FUNC | R_LAMBDA;
+const R_SCOPE: u64 = R_MODULE | R_FUNC | R_CLASS | R_LAMBDA;
+const R_CONDSTOP: u64 = R_CONDK | R_SCOPE;
+const R_LOOPSTOP: u64 = R_FOR | R_WHILE | R_SCOPE;
+const R_STAR_KIND: u64 = R_KW_SEP | R_STAR_PAT;
+
+/// The fields python/references' per-file rules name.
+const R_FIELDS: &[&str] = &["name", "body", "function", "object", "attribute", "type", "return_type", "superclasses", "parameters", "left", "module_name"];
+const RF_NAME: usize = 0;
+const RF_BODY: usize = 1;
+const RF_FUNCTION: usize = 2;
+const RF_OBJECT: usize = 3;
+const RF_ATTRIBUTE: usize = 4;
+const RF_TYPE: usize = 5;
+const RF_RETURN_TYPE: usize = 6;
+const RF_SUPERCLASSES: usize = 7;
+const RF_PARAMETERS: usize = 8;
+const RF_LEFT: usize = 9;
+const RF_MODULE_NAME: usize = 10;
+
+/// python.scopes' binding forms (`FORMS`' indexes), and rf_mbind's deletion.
+const F_DEF: u8 = 0;
+const F_CLASS: u8 = 1;
+const F_ASSIGN: u8 = 2;
+const F_PARAM: u8 = 3;
+const F_IMPORT: u8 = 4;
+const F_DEL: u8 = 12;
+
+/// The value of `python.refs` for a batch: its symbols' texts, and each document's exits' rows.
+#[derive(Default)]
+pub struct RefsValue {
+    pub syms: Vec<String>,
+    pub docs: Vec<DocRefs>,
+}
+
+/// One document's rows of `python.refs`' exits: `rows[e]` exit `e`'s, flat, its columns but `doc` each (a node by
+/// local id, a symbol, a number), sorted and each once.
+#[derive(Default)]
+pub struct DocRefs {
+    pub doc: usize,
+    /// The document's key, `doc` columns' value (`docof`'s: a guest's file's).
+    pub key: i64,
+    pub rows: Vec<Vec<u32>>,
+    /// rf_file_open(d): its tree has an error.
+    pub file_open: bool,
+}
+
+impl DocRefs {
+    /// Whether exit `e`'s column 0 is the document's key.
+    fn keyed(e: usize) -> bool {
+        e != X_REFERENCE_DEF
+    }
+    fn width(e: usize) -> usize {
+        REFS_EXITS[e].1.len() - usize::from(Self::keyed(e))
+    }
+    fn put(&mut self, e: usize, row: &[u32]) {
+        debug_assert_eq!(row.len(), Self::width(e));
+        self.rows[e].extend_from_slice(row);
+    }
+    fn finish(&mut self) {
+        for (e, rows) in self.rows.iter_mut().enumerate() {
+            let w = Self::width(e);
+            if w == 0 {
+                rows.clear();
+                continue;
+            }
+            let mut all: Vec<&[u32]> = rows.chunks(w).collect();
+            all.sort_unstable();
+            all.dedup();
+            *rows = all.concat();
+        }
+    }
+}
+
+/// What every document of the batch reads alike: the rows python.refs reads, keyed.
+struct RefsIn {
+    /// `doc(d, p, m)`: each file key's path and module.
+    doc: FxHashMap<i64, (String, String)>,
+    unpackaged: FxHashSet<i64>,
+    tape_error: FxHashSet<i64>,
+    guest_of: FxHashSet<i64>,
+    builtin: FxHashSet<String>,
+    /// import_alias(i, a, m, y, l) by a: (i, m, y, l).
+    import_alias: FxHashMap<i64, Vec<(i64, String, String, String)>>,
+    /// rf_module_alias(_, t): its t.
+    module_alias: FxHashSet<String>,
+    given: bool,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    /// references_sibling(i, decorator, name, rename, by), by i.
+    sibling: Vec<(i64, String, String, String, String)>,
+    /// references_field has a row.
+    fields: bool,
+}
+
+/// `@dot(m, x)`: `x` where `m` is empty, else `m.x`.
+fn dot(m: &str, x: &str) -> String {
+    if m.is_empty() { x.to_owned() } else { format!("{m}.{x}") }
+}
+
+/// The rule language's regex functions (`strings::functions`' `with_regex`): a pattern compiled once, none where it
+/// does not compile.
+#[derive(Default)]
+struct Regexes(FxHashMap<String, Option<regex::Regex>>);
+
+impl Regexes {
+    fn get(&mut self, re: &str) -> Option<&regex::Regex> {
+        if !self.0.contains_key(re) {
+            self.0.insert(re.to_owned(), regex::Regex::new(re).ok());
+        }
+        self.0.get(re).and_then(Option::as_ref)
+    }
+    /// `@rx_matches(s, re) = 1`.
+    fn matches(&mut self, s: &str, re: &str) -> bool {
+        self.get(re).is_some_and(|r| r.is_match(s))
+    }
+    /// `@rx_replace(s, re, by)` (`@replace_all` too).
+    fn replace(&mut self, s: &str, re: &str, by: &str) -> Option<String> {
+        self.get(re).map(|r| r.replace_all(s, by).into_owned())
+    }
+    /// `@rx_extract(s, re, g)`.
+    fn extract(&mut self, s: &str, re: &str, g: usize) -> Option<String> {
+        self.get(re).and_then(|r| r.captures(s)?.get(g).map(|m| m.as_str().to_owned()))
+    }
+    /// `@trim(@rx_replace(at, "(?s)\\s*[\\[|].*$", ""))`: an annotation's name before any `[` or `|`.
+    fn type_name(&mut self, at: &str) -> Option<String> {
+        self.replace(at, r"(?s)\s*[\[|].*$", "").map(|t| t.trim_matches(' ').to_owned())
+    }
+}
+
+/// `@substr(s, start, n)` and `@strlen(s)` of the rule language: by characters.
+fn substr(s: &str, start: usize, n: usize) -> String {
+    s.chars().skip(start).take(n).collect()
+}
+fn strlen(s: &str) -> usize {
+    s.chars().count()
+}
+
+impl Executor for Refs {
+    fn name(&self) -> &'static str {
+        "python.refs"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn relations(&self) -> &'static [(&'static str, u64)] {
+        REFS_RELATIONS
+    }
+    fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
+        REFS_EXITS
+    }
+    fn reads(&self) -> &'static [&'static str] {
+        &["doc", "import_alias", "guest_of", "builtin", "unpackaged", "tape_error", "rf_module_alias", "references_given", "references_include", "references_exclude", "references_sibling", "references_field"]
+    }
+    fn tape(&self) -> &'static [&'static str] {
+        &["kind"]
+    }
+    fn calls(&self) -> &'static [&'static str] {
+        &["python.scopes"]
+    }
+    fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+        REFS_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let batch = call.batch();
+        let mut span = None;
+        let mut phase = |name: &'static str| {
+            span = None;
+            span = Some(crate::code_rule_dsl::logic::profile::span(|| format!("python.refs: {name}")));
+        };
+        phase("python.scopes");
+        let scopes = call.value::<Value>("python.scopes")?.ok_or("python.refs: python.scopes' value is of another type")?;
+        phase("rows read");
+        // Each read's rows, its symbol columns' texts asked once for all.
+        let read = |name: &str, width: usize| -> Vec<Vec<i64>> {
+            call.read_opt(name).map_or_else(Vec::new, |r| (0..r.len()).map(|i| (0..width).map(|c| r.value(i, c)).collect()).collect())
+        };
+        let doc = read("doc", 3);
+        let import_alias = read("import_alias", 5);
+        let builtin = read("builtin", 1);
+        let module_alias = read("rf_module_alias", 2);
+        let include = read("references_include", 1);
+        let exclude = read("references_exclude", 1);
+        let sibling = read("references_sibling", 5);
+        let mut atoms: Vec<i64> = Vec::new();
+        atoms.extend(doc.iter().flat_map(|r| [r[1], r[2]]));
+        atoms.extend(import_alias.iter().flat_map(|r| [r[2], r[3], r[4]]));
+        atoms.extend(builtin.iter().map(|r| r[0]));
+        atoms.extend(module_alias.iter().map(|r| r[1]));
+        atoms.extend(include.iter().chain(&exclude).map(|r| r[0]));
+        atoms.extend(sibling.iter().flat_map(|r| [r[1], r[2], r[3], r[4]]));
+        atoms.sort_unstable();
+        atoms.dedup();
+        let texts = (call.call.texts)(&atoms)?;
+        let text: FxHashMap<i64, &str> = atoms.iter().copied().zip(texts.iter().map(String::as_str)).collect();
+        let t = |a: i64| text.get(&a).copied().unwrap_or("").to_owned();
+        let mut ia: FxHashMap<i64, Vec<(i64, String, String, String)>> = FxHashMap::default();
+        for r in &import_alias {
+            ia.entry(r[1]).or_default().push((r[0], t(r[2]), t(r[3]), t(r[4])));
+        }
+        let mut sib: Vec<(i64, String, String, String, String)> = sibling.iter().map(|r| (r[0], t(r[1]), t(r[2]), t(r[3]), t(r[4]))).collect();
+        sib.sort();
+        let ctx = RefsIn {
+            doc: doc.iter().map(|r| (r[0], (t(r[1]), t(r[2])))).collect(),
+            unpackaged: read("unpackaged", 1).iter().map(|r| r[0]).collect(),
+            tape_error: read("tape_error", 1).iter().map(|r| r[0]).collect(),
+            guest_of: read("guest_of", 2).iter().map(|r| r[0]).collect(),
+            builtin: builtin.iter().map(|r| t(r[0])).collect(),
+            import_alias: ia,
+            module_alias: module_alias.iter().map(|r| t(r[1])).collect(),
+            given: read("references_given", 1).iter().any(|r| r[0] == 1),
+            include: include.iter().map(|r| t(r[0])).collect(),
+            exclude: exclude.iter().map(|r| t(r[0])).collect(),
+            sibling: sib,
+            fields: !read("references_field", 2).is_empty(),
+        };
+        phase("documents");
+        let mut syms = Interner::default();
+        let of_scopes: Vec<Sym> = scopes.syms.iter().map(|s| syms.sym(s)).collect();
+        let mut names = Names::new(R_KINDS, R_FIELDS);
+        let mut rx = Regexes::default();
+        let mut v = RefsValue::default();
+        for s1 in &scopes.docs {
+            let p = &batch.docs[s1.doc];
+            let key = i64::from(batch.file(s1.doc));
+            let tree = Tree::read(p, &mut names);
+            let mut out = DocRefs { doc: s1.doc, key, rows: vec![Vec::new(); REFS_EXITS.len()], file_open: false };
+            refs_document(&tree, s1, &of_scopes, &ctx, &mut syms, &mut rx, &mut out);
+            out.finish();
+            v.docs.push(out);
+        }
+        v.syms = syms.syms;
+        drop(span);
+        Ok(Arc::new(v))
+    }
+    fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
+        let v = value.downcast_ref::<RefsValue>().ok_or("python.refs: a value of another executor")?;
+        let cols = REFS_EXITS.get(exit).ok_or_else(|| format!("python.refs: no exit {exit}"))?.1;
+        let w = DocRefs::width(exit);
+        let mut texts: Vec<Option<i64>> = vec![None; v.syms.len()];
+        let mut row: Vec<i64> = vec![0; cols.len()];
+        for d in &v.docs {
+            let p = &batch.docs[d.doc];
+            if exit == X_FILE_OPEN {
+                if d.file_open {
+                    out.push(&[d.key]);
+                }
+                continue;
+            }
+            for r in d.rows[exit].chunks(w) {
+                let mut k = 0;
+                for (c, ty) in cols.iter().enumerate() {
+                    row[c] = if c == 0 && DocRefs::keyed(exit) {
+                        d.key
+                    } else {
+                        let x = r[k];
+                        k += 1;
+                        match *ty {
+                            "node" => p.global(x),
+                            "int" => i64::from(x),
+                            _ => *texts[x as usize].get_or_insert_with(|| out.text(v.syms[x as usize].clone())),
+                        }
+                    };
+                }
+                out.push(&row);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One document's part of python/references and python/references-defs, its exits' rows into `out`: each relation as
+/// its rules state it, over the tape (`t`), python.scopes' rows (`s1`, its symbols mapped by `of1`), and the batch's
+/// read rows (`ctx`).
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn refs_document(t: &Tree, s1: &DocScopes, of1: &[Sym], ctx: &RefsIn, syms: &mut Interner, rx: &mut Regexes, out: &mut DocRefs) {
+    use crate::code_rule_dsl::logic::strings::path_glob;
+    let n = t.len();
+    let all = || 0..n as u32;
+    let cell = |l: u32| t.cell(l);
+    let start = |l: u32| t.start(l);
+    out.file_open = ctx.tape_error.contains(&out.key);
+    // ---- references-defs: the document's module (rf_pydoc, rf_scope_out, rf_module), its path's (rf_path_module).
+    let Some((path, doc_module)) = ctx.doc.get(&out.key) else { return };
+    let scoped = !ctx.given || (ctx.include.iter().any(|g| path_glob(g, path)) && !ctx.exclude.iter().any(|g| path_glob(g, path)));
+    if !rx.matches(path, "[.]pyi?$") || !scoped {
+        return;
+    }
+    let unpackaged = ctx.unpackaged.contains(&out.key);
+    let module: String = if unpackaged {
+        let m = rx.replace(path, "^.*/", "").and_then(|b| rx.replace(&b, "[.][^.]*$", "")).unwrap_or_default();
+        if m.is_empty() {
+            return;
+        }
+        m
+    } else {
+        doc_module.clone()
+    };
+    let path_module: Option<String> = rx
+        .replace(path, "[.]pyi?$", "")
+        .and_then(|s| rx.replace(&s, "/__init__$", ""))
+        .and_then(|s| rx.extract(&s, "(?:^|/)((?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*)$", 1))
+        .and_then(|a| rx.replace(&a, "/", "."))
+        .filter(|a| *a != module);
+    let empty = syms.sym("");
+    let m_sym = syms.sym(&module);
+    let pm_sym = path_module.as_deref().map(|a| syms.sym(a));
+    // rf_doc_name, rf_module_name.
+    let mut doc_names: Vec<Sym> = vec![m_sym];
+    doc_names.extend(pm_sym);
+    for &d in &doc_names {
+        out.put(X_DOC_NAME, &[d]);
+    }
+    let member_names: Vec<Sym> = doc_names.iter().copied().filter(|&d| d != empty).collect();
+    for &d in &member_names {
+        out.put(X_MODULE_NAME, &[d]);
+    }
+    // rf_spelled(d, q, a): q spelled with the path's module.
+    let spelled = |q: &str| -> Option<String> {
+        let a = path_module.as_deref()?;
+        if module.is_empty() {
+            return None;
+        }
+        if q == module {
+            return Some(a.to_owned());
+        }
+        let lm = strlen(&module);
+        (substr(q, 0, lm + 1) == format!("{module}.")).then(|| format!("{a}{}", substr(q, lm, strlen(q))))
+    };
+    // rf_def, rf_qn (rf_nested), rf_sym, reference_def.
+    let near_dc = t.nearest_all(R_DC);
+    let mut def_name: Vec<Option<Sym>> = vec![None; n];
+    let mut defs: Vec<u32> = Vec::new();
+    for l in all() {
+        if t.is(l, R_DC)
+            && let Some(nm) = t.child_by(l, RF_NAME).next()
+        {
+            def_name[l as usize] = Some(syms.sym(t.text(nm)));
+            defs.push(l);
+        }
+    }
+    let is_class = |l: u32| def_name[l as usize].is_some() && t.is(l, R_CLASS);
+    let is_function = |l: u32| def_name[l as usize].is_some() && t.is(l, R_FUNC);
+    let mut qn: Vec<Option<Sym>> = vec![None; n];
+    for &f in &defs {
+        let x = syms.syms[def_name[f as usize].unwrap_or_default() as usize].clone();
+        let s = near_dc[f as usize];
+        let q = if s == NONE {
+            Some(dot(&module, &x))
+        } else {
+            qn[s as usize].map(|ps| {
+                let p = &syms.syms[ps as usize];
+                if t.is(s, R_CLASS) { format!("{p}.{x}") } else { format!("{p}.<locals>.{x}") }
+            })
+        };
+        qn[f as usize] = q.map(|q| syms.sym(&q));
+    }
+    let mut by_qn: FxHashMap<Sym, Vec<u32>> = FxHashMap::default();
+    for &f in &defs {
+        if let Some(q) = qn[f as usize] {
+            by_qn.entry(q).or_default().push(f);
+        }
+    }
+    let mut sym: Vec<Option<Sym>> = vec![None; n];
+    for (&q, fs) in &by_qn {
+        for &f in fs {
+            let u = start(f);
+            let k = fs.iter().filter(|&&g| start(g) < u).count();
+            let s = format!("{path}:{}#{k}", syms.syms[q as usize]);
+            sym[f as usize] = Some(syms.sym(&s));
+        }
+    }
+    for &f in &defs {
+        if let Some(s) = sym[f as usize] {
+            out.put(X_REFERENCE_DEF, &[f, s]);
+            if out.file_open {
+                out.put(X_SYM_OPEN, &[s]);
+            }
+        }
+    }
+    // ---- python.scopes' rows, by node and by scope and name.
+    let mut nref: Vec<Option<Sym>> = vec![None; n];
+    for &(l, x) in &s1.nameref {
+        nref[l as usize] = Some(of1[x as usize]);
+    }
+    let mut bind_only = vec![false; n];
+    for &l in &s1.bind_only {
+        bind_only[l as usize] = true;
+    }
+    let mut deleted = vec![false; n];
+    for &(_, l) in &s1.del_unbinds {
+        deleted[l as usize] = true;
+    }
+    let mut look_of: FxHashMap<u32, Vec<(Sym, u32)>> = FxHashMap::default();
+    for &(l, x, s) in &s1.look {
+        look_of.entry(l).or_default().push((of1[x as usize], s));
+    }
+    let mut params: FxHashMap<(u32, Sym), Vec<u32>> = FxHashMap::default();
+    for &(f, x, i) in &s1.param {
+        params.entry((f, of1[x as usize])).or_default().push(i);
+    }
+    let mut defn: FxHashMap<(u32, Sym), Vec<u32>> = FxHashMap::default();
+    for &(s, x, f) in &s1.defn {
+        defn.entry((s, of1[x as usize])).or_default().push(f);
+    }
+    let mut asg: FxHashMap<(u32, Sym), Vec<(u32, u32)>> = FxHashMap::default();
+    let mut asg_value: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for &(s, x, r, a) in &s1.asg {
+        asg.entry((s, of1[x as usize])).or_default().push((r, a));
+        asg_value.entry(a).or_default().push(r);
+    }
+    let mut binding: FxHashMap<(u32, Sym), Vec<(u32, u8)>> = FxHashMap::default();
+    for &(s, x, site, form) in &s1.binding {
+        binding.entry((s, of1[x as usize])).or_default().push((site, form));
+    }
+    let del_sites: Vec<(u32, Sym, u32)> = s1.del_site.iter().map(|&(s, l, st)| (s, syms.sym(t.text(l)), st)).collect();
+    let mut tp_ref = vec![false; n];
+    for &(l, _) in &s1.tp_ref {
+        tp_ref[l as usize] = true;
+    }
+    let mut param_list: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for &(f, ps) in &s1.param_list {
+        param_list.entry(f).or_default().push(ps);
+    }
+    let text_sym = |syms: &mut Interner, l: u32| syms.sym(t.text(l));
+    let builtin = |syms: &Interner, x: Sym| ctx.builtin.contains(&syms.syms[x as usize]);
+    // ---- where a node's reference belongs: rf_site, rf_in_body, rf_fn_in, rf_top, rf_owner, rf_owner_class.
+    let read = |l: u32| nref[l as usize].is_some() && !bind_only[l as usize] && !deleted[l as usize] && !ctx.guest_of.contains(&cell(l));
+    let object = |l: u32| t.hangs(l, RF_OBJECT) && t.is(t.par[l as usize], R_ATTR);
+    let site = |l: u32| {
+        t.is(l, R_CALL)
+            || (t.is(l, R_ATTR) && t.child_by(l, RF_OBJECT).any(|o| t.is(o, R_IDENT)) && !t.hangs(l, RF_FUNCTION))
+            || (t.is(l, R_IDENT) && !t.hangs(l, RF_FUNCTION) && read(l) && !object(l))
+    };
+    let near_f = t.nearest_all(R_FUNC);
+    let mut fchild = vec![NONE; n];
+    for l in 0..n {
+        let par = t.par[l];
+        fchild[l] = if par == NONE {
+            NONE
+        } else if t.is(par, R_FUNC) {
+            l as u32
+        } else {
+            fchild[par as usize]
+        };
+    }
+    let in_body = |l: u32| near_f[l as usize] != NONE && t.hangs(fchild[l as usize], RF_BODY);
+    let mut fn_in = vec![NONE; n];
+    let mut top = vec![NONE; n];
+    for l in all() {
+        if !is_function(l) {
+            continue;
+        }
+        let h0 = near_f[l as usize];
+        if h0 != NONE {
+            fn_in[l as usize] = if in_body(l) { h0 } else { fn_in[h0 as usize] };
+        }
+        top[l as usize] = if fn_in[l as usize] == NONE { l } else { top[fn_in[l as usize] as usize] };
+    }
+    let owner = |l: u32| -> u32 {
+        let g0 = near_f[l as usize];
+        let g = if in_body(l) { g0 } else if g0 != NONE { fn_in[g0 as usize] } else { NONE };
+        if g != NONE && is_function(g) { top[g as usize] } else { NONE }
+    };
+    let owner_class = |tt: u32| -> Option<Sym> {
+        let c = near_dc[tt as usize];
+        (top[tt as usize] == tt && t.is(c, R_CLASS)).then(|| qn[c as usize]).flatten()
+    };
+    // rf_expr(n, e, t), rf_head.
+    let mut expr: Vec<(u32, u32, u32)> = Vec::new();
+    for l in all() {
+        if !site(l) {
+            continue;
+        }
+        let tt = owner(l);
+        if tt == NONE {
+            continue;
+        }
+        if t.is(l, R_CALL) {
+            expr.extend(t.child_by(l, RF_FUNCTION).map(|e| (l, e, tt)));
+        } else {
+            expr.push((l, l, tt));
+        }
+    }
+    let mut head = vec![false; n];
+    for &(_, e, _) in &expr {
+        if t.is(e, R_IDENT) {
+            head[e as usize] = true;
+        }
+        if t.is(e, R_ATTR) {
+            for o in t.child_by(e, RF_OBJECT).filter(|&o| t.is(o, R_IDENT)) {
+                head[o as usize] = true;
+            }
+        }
+    }
+    // ---- the module's bindings: rf_mbind (rf_bscope, rf_from_function), rf_cond, rf_mlast, rf_mlive, rf_mlatest.
+    let near_fnl = t.nearest_all(R_FNL);
+    let near_cs = t.nearest_all(R_CONDSTOP);
+    let from_function = |m: u32, site: u32| {
+        let f = near_fnl[site as usize];
+        f != NONE && t.within(f, m)
+    };
+    let mut mbind: FxHashMap<(u32, Sym), Vec<(u32, u8)>> = FxHashMap::default();
+    for &(s, x, site, form) in &s1.binding {
+        if t.is(s, R_MODULE | R_CLASS) && !from_function(s, site) {
+            mbind.entry((s, of1[x as usize])).or_default().push((site, form));
+        }
+    }
+    for &(s, x, st) in &del_sites {
+        if t.is(s, R_MODULE | R_CLASS) && !from_function(s, st) {
+            mbind.entry((s, x)).or_default().push((st, F_DEL));
+        }
+    }
+    struct MInfo {
+        latest: Vec<(u32, u8)>,
+        last: Vec<u32>,
+        live: Vec<(u32, u8)>,
+        live_other: bool,
+    }
+    let mut minfo: FxHashMap<(u32, Sym), MInfo> = FxHashMap::default();
+    for (&k, sites) in &mut mbind {
+        sites.sort_unstable();
+        sites.dedup();
+        let at = sites.iter().map(|&(s, _)| start(s)).max().unwrap_or(0);
+        let latest: Vec<(u32, u8)> = sites.iter().copied().filter(|&(s, _)| start(s) == at).collect();
+        let reset = sites.iter().filter(|&&(s, _)| !t.is(near_cs[s as usize], R_CONDK)).map(|&(s, _)| start(s)).max();
+        let mut last: Vec<u32> = sites.iter().filter(|&&(s, _)| reset.is_none_or(|r| start(s) >= r)).map(|&(s, _)| s).collect();
+        last.dedup();
+        let live: Vec<(u32, u8)> = sites.iter().copied().filter(|&(s, f)| f != F_DEL && last.contains(&s)).collect();
+        let live_other = live.iter().any(|&(_, f)| f != F_DEF && f != F_CLASS);
+        minfo.insert(k, MInfo { latest, last, live, live_other });
+    }
+    // ---- rf_annot, rf_in_annot, rf_future, rf_annot_head, rf_forward; rf_bind.
+    let mut in_annot = vec![false; n];
+    for l in all() {
+        let par = t.par[l as usize];
+        let annot = (t.hangs(l, RF_TYPE) && t.is(par, R_TYPED_PARAM | R_TYPED_DEFAULT | R_ASSIGN)) || (t.hangs(l, RF_RETURN_TYPE) && t.is(par, R_FUNC));
+        in_annot[l as usize] = annot || (par != NONE && in_annot[par as usize]);
+    }
+    let future = rx.matches(path, "[.]pyi$")
+        || all().filter(|&i| t.is(i, R_FUTURE)).any(|i| all().any(|l| t.is(l, R_DOTTED) && t.within(l, i) && t.text(l) == "annotations"));
+    let modules: Vec<u32> = all().filter(|&m| t.is(m, R_MODULE)).collect();
+    let mut forward: FxHashMap<u32, Vec<(Sym, u32)>> = FxHashMap::default();
+    if future {
+        for i in all() {
+            if !(in_annot[i as usize] && head[i as usize]) {
+                continue;
+            }
+            let x = text_sym(syms, i);
+            for &m in &modules {
+                if minfo.get(&(m, x)).is_some_and(|mi| mi.latest.iter().any(|&(_, f)| f != F_DEL)) {
+                    forward.entry(i).or_default().push((x, m));
+                }
+            }
+        }
+    }
+    let bind = |i: u32| -> &[(Sym, u32)] {
+        if !head[i as usize] {
+            return &[];
+        }
+        match forward.get(&i) {
+            Some(f) => f,
+            None => look_of.get(&i).map_or(&[], Vec::as_slice),
+        }
+    };
+    let has_param = |s: u32, x: Sym| params.contains_key(&(s, x));
+    // ---- rf_dead_import, rf_import_target.
+    let dead = |i: u32| t.is(i, R_IMPORT_FROM) && unpackaged && t.child_by(i, RF_MODULE_NAME).any(|r| t.is(r, R_RELATIVE));
+    // import_alias's rows of alias a, with its statement's local id.
+    let aliases = |a: u32| -> Vec<(u32, &str, &str, &str)> {
+        ctx.import_alias.get(&cell(a)).map_or_else(Vec::new, |rows| {
+            rows.iter().filter_map(|(ic, m, y, l)| t.ancestors(a).find(|&i| cell(i) == *ic).map(|i| (i, m.as_str(), y.as_str(), l.as_str()))).collect()
+        })
+    };
+    let mut target_memo: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
+    let mut import_target = |syms: &mut Interner, a: u32| -> Vec<Sym> {
+        if let Some(q) = target_memo.get(&a) {
+            return q.clone();
+        }
+        let mut q: Vec<Sym> = Vec::new();
+        for (i, m, y, l) in aliases(a) {
+            if t.is(i, R_IMPORT_FROM) && !dead(i) {
+                q.push(syms.sym(&dot(m, y)));
+            }
+            if t.is(i, R_IMPORT) && y.is_empty() && t.is(a, R_DOTTED) {
+                q.push(syms.sym(l));
+            }
+            if t.is(i, R_IMPORT) && y.is_empty() && t.is(a, R_ALIASED) {
+                q.push(syms.sym(m));
+            }
+        }
+        q.sort_unstable();
+        q.dedup();
+        target_memo.insert(a, q.clone());
+        q
+    };
+    // ---- a function's or class's bindings a read sees: rf_fn_at, rf_fn_read, rf_crossing, rf_fn_seen, rf_fn_follows.
+    let mut fn_at: FxHashMap<(u32, Sym), Vec<(u32, u32)>> = FxHashMap::default();
+    for (&(s, x), sites) in &binding {
+        if !t.is(s, R_MODULE) {
+            fn_at.entry((s, x)).or_default().extend(sites.iter().map(|&(site, _)| (site, start(site))));
+        }
+    }
+    for &(s, x, st) in &del_sites {
+        if !t.is(s, R_MODULE) {
+            fn_at.entry((s, x)).or_default().push((st, start(st)));
+        }
+    }
+    for v in fn_at.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    let near_ls = t.nearest_all(R_LOOPSTOP);
+    let crossing = |i: u32, s: u32| {
+        let f = near_fnl[i as usize];
+        f != NONE && f != s && t.within(f, s)
+    };
+    // rf_fn_seen(i, s, x, site) with rf_fn_follows, for each read i of a function or class scope s.
+    let seen_of = |i: u32| -> Vec<(u32, Sym, u32, bool)> {
+        let r = start(i);
+        let reads: Vec<(Sym, u32)> = bind(i).iter().copied().filter(|&(_, s)| !t.is(s, R_MODULE)).collect();
+        let mut us: Vec<u32> = Vec::new();
+        for &(x, s) in &reads {
+            let at = fn_at.get(&(s, x)).map_or(&[][..], Vec::as_slice);
+            let u = if crossing(i, s) { at.iter().map(|&(_, u)| u).max() } else { at.iter().map(|&(_, u)| u).filter(|&u| u < r).max() };
+            us.extend(u);
+        }
+        let mut out = Vec::new();
+        for &(x, s) in &reads {
+            let at = fn_at.get(&(s, x)).map_or(&[][..], Vec::as_slice);
+            let k = at.len();
+            let last_u = at.iter().map(|&(_, u)| u).max();
+            for &(site, u) in at {
+                if !us.contains(&u) {
+                    continue;
+                }
+                let fcond = t.is(near_cs[site as usize], R_CONDK);
+                let in_loop = t.is(near_ls[i as usize], R_FOR | R_WHILE);
+                let follows = k == 1 || (k > 1 && !fcond && (crossing(i, s) || !in_loop || Some(u) == last_u));
+                out.push((s, x, site, follows));
+            }
+        }
+        out
+    };
+    let rebound = |s: u32, x: Sym, f: u32| -> bool {
+        let a = start(f);
+        !t.is(s, R_MODULE) && (binding.get(&(s, x)).is_some_and(|b| b.iter().any(|&(b, _)| start(b) > a)) || del_sites.iter().any(|&(ds, dx, st)| ds == s && dx == x && start(st) > a))
+    };
+    // ---- rf_names(i, q): what head name i denotes.
+    let mut names_memo: FxHashMap<u32, Vec<Sym>> = FxHashMap::default();
+    let mut names = |syms: &mut Interner, i: u32| -> Vec<Sym> {
+        if let Some(q) = names_memo.get(&i) {
+            return q.clone();
+        }
+        let mut q: Vec<Sym> = Vec::new();
+        for &(x, m) in bind(i) {
+            if !t.is(m, R_MODULE) {
+                continue;
+            }
+            let Some(mi) = minfo.get(&(m, x)) else { continue };
+            let live_n = mi.live.len();
+            if live_n == 1 {
+                for &(site, f) in &mi.latest {
+                    if f == F_IMPORT {
+                        q.extend(import_target(syms, site));
+                    }
+                }
+            }
+            if live_n >= 1 && !mi.live_other {
+                q.extend(mi.latest.iter().filter(|&&(_, f)| f == F_DEF || f == F_CLASS).filter_map(|&(site, _)| qn[site as usize]));
+            }
+            if live_n > 1 && mi.live_other && mi.latest.iter().any(|&(_, f)| f != F_ASSIGN) && !module.is_empty() {
+                let xs = syms.syms[x as usize].clone();
+                q.push(syms.sym(&dot(&module, &xs)));
+            }
+        }
+        for (s, x, site, follows) in seen_of(i) {
+            if defn.get(&(s, x)).is_some_and(|fs| fs.contains(&site)) && !rebound(s, x, site)
+                && let Some(qf) = qn[site as usize]
+            {
+                q.push(qf);
+            }
+            if follows && binding.get(&(s, x)).is_some_and(|b| b.contains(&(site, F_IMPORT))) {
+                q.extend(import_target(syms, site));
+            }
+        }
+        q.sort_unstable();
+        q.dedup();
+        names_memo.insert(i, q.clone());
+        q
+    };
+    // ---- rf_local, rf_builtin, rf_named, rf_resolved; rf_ref's forms.
+    let local = |i: u32, tt: u32| -> bool {
+        let b = bind(i);
+        b.iter().any(|&(x, s)| !t.is(s, R_MODULE) && !defn.contains_key(&(s, x)) && !has_param(s, x))
+            || b.iter().any(|&(x, s)| s == tt && has_param(s, x))
+            || b.iter().any(|&(x, s)| !t.is(s, R_MODULE) && has_param(s, x) && asg.get(&(s, x)).is_some_and(|v| v.iter().any(|&(_, a)| cell(a) < cell(i) && !t.within(i, a))))
+            || b.iter().any(|&(x, s)| t.is(s, R_LAMBDA) && has_param(s, x) && near_f[s as usize] == tt)
+            || (tp_ref[i as usize] && !forward.contains_key(&i))
+    };
+    const AFTER_310: &[&str] = &["BaseExceptionGroup", "ExceptionGroup", "PythonFinalizationError"];
+    let mut named: Vec<(u32, u32)> = Vec::new();
+    for &(nn, e, tt) in &expr {
+        if !t.is(e, R_IDENT) {
+            continue;
+        }
+        if t.is(nn, R_CALL) {
+            named.push((e, tt));
+        } else if nn == e && !local(e, tt) {
+            let x = t.text(e);
+            let built = ctx.builtin.contains(x) && !AFTER_310.contains(&x) && nref[e as usize].is_some_and(|r| syms.syms[r as usize] == x);
+            if !built {
+                named.push((e, tt));
+            }
+        }
+    }
+    named.sort_unstable();
+    named.dedup();
+    let f_bare = syms.sym("bare");
+    let f_unq = syms.sym("unq");
+    let f_name = syms.sym("name");
+    let f_self = syms.sym("self");
+    let f_field = syms.sym("field");
+    let f_super = syms.sym("super");
+    let f_type = syms.sym("type");
+    let mut refs: Vec<(u32, [Sym; 4])> = Vec::new();
+    let mut unq_bare: Vec<(u32, Sym, Sym)> = Vec::new();
+    for &(e, tt) in &named {
+        let x = text_sym(syms, e);
+        let qs = names(syms, e);
+        match owner_class(tt) {
+            None => {
+                if !module.is_empty() {
+                    if qs.is_empty() {
+                        refs.push((tt, [f_bare, m_sym, x, empty]));
+                    }
+                    refs.extend(qs.iter().map(|&q| (tt, [f_bare, m_sym, x, q])));
+                } else {
+                    refs.extend(qs.iter().map(|&q| (tt, [f_name, q, empty, empty])));
+                }
+            }
+            Some(c) => {
+                if qs.is_empty() {
+                    refs.push((tt, [f_unq, c, x, empty]));
+                }
+                refs.extend(qs.iter().map(|&q| (tt, [f_unq, c, x, q])));
+                unq_bare.push((tt, c, x));
+            }
+        }
+    }
+    // rf_attr, rf_selfish, and the attribute forms.
+    let selfish = |syms: &Interner, o: u32| nref[o as usize].is_some_and(|r| matches!(syms.syms[r as usize].as_str(), "self" | "cls"));
+    let mut param_site_memo: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    let param_site = |o: u32| -> Vec<u32> {
+        let mut ps_out = Vec::new();
+        for &(x, s) in bind(o) {
+            for &i in params.get(&(s, x)).map_or(&[][..], Vec::as_slice) {
+                for ps in t.child_by(s, RF_PARAMETERS) {
+                    ps_out.extend(t.child_at(ps, i));
+                }
+            }
+        }
+        ps_out
+    };
+    let param_splat = |p: u32| {
+        t.children[p as usize].iter().any(|&c| t.is(c, R_STAR_PAT)) || {
+            let ps = t.par[p as usize];
+            ps != NONE && t.hangs(ps, RF_PARAMETERS) && t.children[ps as usize].iter().any(|&s| t.idx[s as usize] > t.idx[p as usize] && t.is(s, R_POS_SEP))
+        }
+    };
+    for &(_, e, tt) in &expr {
+        if !t.is(e, R_ATTR) {
+            continue;
+        }
+        let oc = owner_class(tt);
+        for o in t.child_by(e, RF_OBJECT) {
+            for fa in t.child_by(e, RF_ATTRIBUTE) {
+                let f = text_sym(syms, fa);
+                if let Some(c) = oc {
+                    if selfish(syms, o) {
+                        refs.push((tt, [f_self, c, f, empty]));
+                    }
+                    if t.is(o, R_ATTR) && t.child_by(o, RF_OBJECT).any(|s| selfish(syms, s)) {
+                        for xa in t.child_by(o, RF_ATTRIBUTE) {
+                            let x = text_sym(syms, xa);
+                            refs.push((tt, [f_field, c, x, f]));
+                        }
+                    }
+                    if t.is(o, R_CALL) && t.child_by(o, RF_FUNCTION).any(|s| t.is(s, R_IDENT) && t.text(s) == "super") {
+                        refs.push((tt, [f_super, c, f, empty]));
+                    }
+                }
+                if t.is(o, R_IDENT) && !selfish(syms, o) {
+                    let sites = param_site_memo.entry(o).or_insert_with(|| param_site(o)).clone();
+                    for &p in &sites {
+                        if near_f[p as usize] == tt && t.is(p, R_TYPED_PARAM | R_TYPED_DEFAULT) && !module.is_empty() && !param_splat(p) {
+                            for an in t.child_by(p, RF_TYPE) {
+                                if let Some(ty) = rx.type_name(t.text(an)).filter(|ty| !ty.contains('.')) {
+                                    let ty = syms.sym(&ty);
+                                    refs.push((tt, [f_type, m_sym, ty, f]));
+                                }
+                            }
+                        }
+                    }
+                    if sites.is_empty() {
+                        let fs = syms.syms[f as usize].clone();
+                        for qo in names(syms, o) {
+                            let q = format!("{}.{fs}", syms.syms[qo as usize]);
+                            let q = syms.sym(&q);
+                            refs.push((tt, [f_name, q, empty, empty]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    refs.sort_unstable();
+    refs.dedup();
+    for &(tt, [form, a, b, c]) in &refs {
+        let Some(s) = sym[tt as usize] else { continue };
+        out.put(X_REF_SYM, &[s, form, a, b, c]);
+        if form == f_unq && unq_bare.contains(&(tt, a, b)) {
+            out.put(X_UNQ_SYM, &[s, a, b, c, m_sym]);
+        }
+    }
+    // ---- what the file binds for other files.
+    // rf_decl_def, rf_decl_fn, rf_decl_cls, rf_declared, rf_bare_declared.
+    let locals = |syms: &Interner, f: u32| qn[f as usize].is_none_or(|q| syms.syms[q as usize].contains(".<locals>."));
+    let mut by_name: FxHashMap<Sym, (Vec<u32>, Vec<u32>)> = FxHashMap::default();
+    for &f in &defs {
+        if qn[f as usize].is_some() && !locals(syms, f) {
+            let x = def_name[f as usize].unwrap_or_default();
+            if is_function(f) {
+                by_name.entry(x).or_default().0.push(f);
+            } else if is_class(f) {
+                by_name.entry(x).or_default().1.push(f);
+            }
+        }
+    }
+    if !module.is_empty() {
+        for (&x, (fns, classes)) in &by_name {
+            let pick = if fns.is_empty() { classes } else { fns };
+            let first = pick.iter().map(|&f| start(f)).min();
+            for &f in pick.iter().filter(|&&f| Some(start(f)) == first) {
+                if let Some(q) = qn[f as usize] {
+                    out.put(X_DECLARED, &[m_sym, x, q]);
+                    out.put(X_BARE_DECLARED, &[m_sym, x]);
+                }
+            }
+        }
+    }
+    // rf_cls_at, rf_class_named.
+    if !module.is_empty() {
+        let mut first: FxHashMap<Sym, u32> = FxHashMap::default();
+        for &f in defs.iter().filter(|&&f| is_class(f)) {
+            let x = def_name[f as usize].unwrap_or_default();
+            let u = start(f);
+            first.entry(x).and_modify(|v| *v = (*v).min(u)).or_insert(u);
+        }
+        for &f in defs.iter().filter(|&&f| is_class(f)) {
+            let x = def_name[f as usize].unwrap_or_default();
+            if first.get(&x) == Some(&start(f))
+                && let Some(q) = qn[f as usize]
+            {
+                out.put(X_CLASS_NAMED, &[m_sym, x, q]);
+            }
+        }
+    }
+    // rf_from_at, rf_imported.
+    let mut from_at: FxHashMap<Sym, Vec<(u32, Sym)>> = FxHashMap::default();
+    for a in all() {
+        for (i, m, y, l) in aliases(a) {
+            if t.is(i, R_IMPORT_FROM) && !dead(i) && !y.is_empty() {
+                let q = syms.sym(&dot(m, y));
+                let x = syms.sym(l);
+                from_at.entry(x).or_default().push((start(a), q));
+            }
+        }
+    }
+    for (&x, at) in &from_at {
+        let s = at.iter().map(|&(s, _)| s).max().unwrap_or(0);
+        for &(_, q) in at.iter().filter(|&&(u, _)| u == s) {
+            for &dn in &member_names {
+                out.put(X_IMPORTED, &[dn, x, q]);
+            }
+        }
+    }
+    // rf_member_scope; rf_member_import, rf_member_key.
+    let member_scope = |syms: &mut Interner, m: u32| -> Vec<Sym> {
+        if t.is(m, R_MODULE) {
+            return member_names.clone();
+        }
+        let mut out = Vec::new();
+        if t.is(m, R_CLASS)
+            && let Some(q) = qn[m as usize]
+        {
+            out.push(q);
+            let qs = syms.syms[q as usize].clone();
+            if let Some(a) = spelled(&qs) {
+                out.push(syms.sym(&a));
+            }
+        }
+        out
+    };
+    let mut member_import: Vec<(Sym, Sym)> = Vec::new();
+    let keys: Vec<(u32, Sym)> = minfo.keys().copied().collect();
+    for &(m, x) in &keys {
+        let mi = &minfo[&(m, x)];
+        let sites: Vec<u32> = mbind[&(m, x)].iter().filter(|&&(s, f)| f == F_IMPORT && mi.last.contains(&s)).map(|&(s, _)| s).collect();
+        if sites.is_empty() {
+            continue;
+        }
+        let xs = syms.syms[x as usize].clone();
+        for md in member_scope(syms, m) {
+            let k = dot(&syms.syms[md as usize].clone(), &xs);
+            let k = syms.sym(&k);
+            for &site in &sites {
+                for q in import_target(syms, site) {
+                    member_import.push((k, q));
+                }
+            }
+        }
+    }
+    member_import.sort_unstable();
+    member_import.dedup();
+    for &(k, q) in &member_import {
+        out.put(X_MEMBER_IMPORT, &[k, q]);
+        out.put(X_MEMBER_KEY, &[k]);
+        if k != q && !ctx.module_alias.contains(&syms.syms[q as usize]) {
+            out.put(X_ALIAS_TARGET, &[k, q]);
+            out.put(X_ALIASED, &[k]);
+            out.put(X_BINDER, &[k]);
+        }
+    }
+    // rf_field_decl, rf_field_key.
+    for a in all() {
+        if !t.is(a, R_ASSIGN) || t.idx[a as usize] != 0 {
+            continue;
+        }
+        let st = t.par[a as usize];
+        if !t.is(st, R_EXPR_STMT) {
+            continue;
+        }
+        let b = t.par[st as usize];
+        if !t.is(b, R_BLOCK) || !t.hangs(b, RF_BODY) {
+            continue;
+        }
+        let k = t.par[b as usize];
+        let Some(c) = (if t.is(k, R_CLASS) { qn[k as usize] } else { None }) else { continue };
+        for an in t.child_by(a, RF_TYPE) {
+            for l in t.child_by(a, RF_LEFT).filter(|&l| t.is(l, R_IDENT)) {
+                let x = text_sym(syms, l);
+                if let Some(ty) = rx.type_name(t.text(an)) {
+                    let ty = syms.sym(&ty);
+                    out.put(X_FIELD_DECL, &[c, x, ty]);
+                    let key = format!("{}.{}", syms.syms[c as usize], syms.syms[x as usize]);
+                    let key = syms.sym(&key);
+                    out.put(X_FIELD_KEY, &[key]);
+                    out.put(X_ALIASED, &[key]);
+                    out.put(X_BINDER, &[key]);
+                }
+            }
+        }
+    }
+    // rf_base.
+    for k in all() {
+        if !t.is(k, R_CLASS) {
+            continue;
+        }
+        let Some(c) = qn[k as usize] else { continue };
+        for al in t.child_by(k, RF_SUPERCLASSES) {
+            for &e in &t.children[al as usize] {
+                if t.is(e, R_BASE_SKIP) {
+                    continue;
+                }
+                let short = rx.replace(t.text(e), r"(?s)\[.*$", "").and_then(|s| rx.replace(&s, r"^.*\.", "")).map(|s| s.trim_matches(' ').to_owned());
+                if let Some(short) = short {
+                    let short = syms.sym(&short);
+                    out.put(X_BASE, &[c, t.idx[e as usize], short, m_sym]);
+                }
+            }
+        }
+    }
+    // rf_named_def (rf_shadowed: rf_same_qn, rf_redefines, rf_dcond), and what reads it.
+    let near_scope = t.nearest_all(R_SCOPE);
+    for fs in by_qn.values() {
+        for &f in fs {
+            let shadowed = fs.iter().any(|&g| cell(g) > cell(f) && near_scope[f as usize] == near_scope[g as usize] && !t.is(near_cs[g as usize], R_CONDK));
+            if shadowed {
+                continue;
+            }
+            let Some(q) = qn[f as usize] else { continue };
+            let qs = syms.syms[q as usize].clone();
+            let mut spellings = vec![q];
+            if let Some(a) = spelled(&qs) {
+                spellings.push(syms.sym(&a));
+            }
+            for &name in &spellings {
+                out.put(X_ANY_NAMED, &[name]);
+                out.put(X_BINDER, &[name]);
+                if let Some(s) = sym[f as usize] {
+                    out.put(X_NAMED_SYM, &[name, s]);
+                    if is_function(f) {
+                        out.put(X_NAMED_FN, &[name, s]);
+                    }
+                }
+                if is_class(f) {
+                    out.put(X_CLASS_OWN, &[name, q]);
+                    out.put(X_CLASS_NAME, &[name]);
+                }
+                if is_function(f) {
+                    out.put(X_NONCLASS_NAME, &[name]);
+                }
+            }
+        }
+    }
+    // rf_named_class.
+    for &f in defs.iter().filter(|&&f| is_class(f)) {
+        if let (Some(b), Some(s)) = (qn[f as usize], sym[f as usize]) {
+            out.put(X_NAMED_CLASS, &[def_name[f as usize].unwrap_or_default(), b, s]);
+        }
+    }
+    for &d in &member_names {
+        out.put(X_BINDER, &[d]);
+    }
+    // ---- rf_init_param, rf_init_named: the constructor's parameters, with the setting's fields.
+    if ctx.fields {
+        let mut inits: FxHashMap<Sym, Vec<u32>> = FxHashMap::default();
+        for &f in &defs {
+            let k = near_dc[f as usize];
+            if is_function(f) && syms.syms[def_name[f as usize].unwrap_or_default() as usize] == "__init__" && t.is(k, R_CLASS)
+                && let Some(c) = qn[k as usize]
+            {
+                inits.entry(c).or_default().push(f);
+            }
+        }
+        for (&c, fs) in &inits {
+            for &f in fs {
+                if fs.iter().any(|&g| cell(g) > cell(f)) {
+                    continue;
+                }
+                let seps: Vec<u32> = t.child_by(f, RF_PARAMETERS).flat_map(|ps| t.children[ps as usize].iter().copied()).collect();
+                let mut args: Vec<(u32, Sym, Option<String>)> = Vec::new();
+                for &ps in param_list.get(&f).map_or(&[][..], Vec::as_slice) {
+                    for &p in &t.children[ps as usize] {
+                        if t.is(p, R_IDENT) {
+                            args.push((p, text_sym(syms, p), None));
+                        }
+                        if t.is(p, R_DEFAULT_PARAM) {
+                            for nm in t.child_by(p, RF_NAME).filter(|&nm| t.is(nm, R_IDENT)) {
+                                args.push((p, text_sym(syms, nm), None));
+                            }
+                        }
+                        let typed = |nm: u32, args: &mut Vec<(u32, Sym, Option<String>)>, syms: &mut Interner, rx: &mut Regexes| {
+                            for a in t.child_by(p, RF_TYPE) {
+                                if let Some(ty) = rx.type_name(t.text(a)) {
+                                    args.push((p, syms.sym(t.text(nm)), Some(ty)));
+                                }
+                            }
+                        };
+                        if t.is(p, R_TYPED_PARAM) {
+                            for nm in t.child_at(p, 0).filter(|&nm| t.is(nm, R_IDENT)) {
+                                typed(nm, &mut args, syms, rx);
+                            }
+                        }
+                        if t.is(p, R_TYPED_DEFAULT) {
+                            for nm in t.child_by(p, RF_NAME).filter(|&nm| t.is(nm, R_IDENT)) {
+                                typed(nm, &mut args, syms, rx);
+                            }
+                        }
+                    }
+                }
+                for (p, x, ty) in args {
+                    let positional_only = seps.iter().any(|&s| t.is(s, R_POS_SEP) && cell(s) > cell(p));
+                    let keyword_only = seps.iter().any(|&s| cell(s) < cell(p) && (t.is(s, R_STAR_KIND) || (t.is(s, R_TYPED_PARAM) && t.child_at(s, 0).any(|sp| t.is(sp, R_STAR_KIND)))));
+                    let receiver = matches!(syms.syms[x as usize].as_str(), "self" | "cls") && !keyword_only;
+                    if positional_only || receiver {
+                        continue;
+                    }
+                    let ty = syms.sym(ty.as_deref().unwrap_or("<unannotated>"));
+                    out.put(X_INIT_PARAM, &[c, x, ty]);
+                    out.put(X_INIT_NAMED, &[c, x]);
+                }
+            }
+        }
+    }
+    // ---- rf_sibling, rf_sib_sym: a decorated method's sibling by the setting's links.
+    if ctx.given && !ctx.sibling.is_empty() {
+        let unparen = |e: u32| -> Vec<u32> {
+            let mut e = e;
+            loop {
+                if !t.is(e, R_PAREN) {
+                    return vec![e];
+                }
+                match t.child_at(e, 0).next() {
+                    Some(i) => e = i,
+                    None => return Vec::new(),
+                }
+            }
+        };
+        for &f in &defs {
+            if !is_function(f) || !t.is(near_dc[f as usize], R_CLASS) {
+                continue;
+            }
+            let (Some(qf), Some(s)) = (qn[f as usize], sym[f as usize]) else { continue };
+            let qfs = syms.syms[qf as usize].clone();
+            let Some((owner, nm)) = qfs.rsplit_once('.') else { continue };
+            let dd = t.par[f as usize];
+            if !t.is(dd, R_DECORATED) {
+                continue;
+            }
+            let mut dec_names: Vec<String> = Vec::new();
+            for &dec in t.children[dd as usize].iter().filter(|&&d| t.is(d, R_DECORATOR)) {
+                let kids: Vec<u32> = t.children[dec as usize].iter().copied().filter(|&e| !t.is(e, R_COMMENT)).collect();
+                let Some(first) = kids.iter().map(|&e| t.idx[e as usize]).min() else { continue };
+                for &e in kids.iter().filter(|&&e| t.idx[e as usize] == first) {
+                    for u in unparen(e) {
+                        let callees: Vec<u32> = if t.is(u, R_CALL) { t.child_by(u, RF_FUNCTION).flat_map(&unparen).collect() } else { vec![u] };
+                        for c in callees {
+                            if t.is(c, R_IDENT) {
+                                dec_names.push(t.text(c).to_owned());
+                            }
+                            if t.is(c, R_ATTR) {
+                                dec_names.extend(t.child_by(c, RF_ATTRIBUTE).filter(|&a| t.is(a, R_IDENT)).map(|a| t.text(a).to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+            let matched: Vec<i64> = ctx.sibling.iter().filter(|(_, dre, nre, _, _)| dec_names.iter().any(|dx| rx.matches(dx, dre)) && rx.matches(nm, nre)).map(|r| r.0).collect();
+            let Some(&i) = matched.iter().min() else { continue };
+            for (_, _, _, re, by) in ctx.sibling.iter().filter(|r| r.0 == i) {
+                if let Some(n2) = rx.replace(nm, re, by).filter(|n2| !n2.is_empty()) {
+                    let q = syms.sym(&format!("{owner}.{n2}"));
+                    out.put(X_SIB_SYM, &[s, q]);
+                }
+            }
+        }
+    }
+    // ---- open definitions: rf_value_head, rf_value_last, rf_seen_at, rf_seen_bind, rf_head_open, rf_opaque_site, rf_opaque.
+    let mut value_last: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for &(_, _, r, _) in &s1.asg {
+        if value_last.contains_key(&r) {
+            continue;
+        }
+        let mut lasts = Vec::new();
+        let mut stack = vec![r];
+        while let Some(a) = stack.pop() {
+            if t.is(a, R_ATTR) {
+                stack.extend(t.child_by(a, RF_OBJECT));
+            } else if t.is(a, R_PAREN) {
+                stack.extend(t.children[a as usize].iter().copied().filter(|&h| !t.is(h, R_PAREN_TOKEN)));
+            } else {
+                lasts.push(a);
+            }
+        }
+        lasts.sort_unstable();
+        lasts.dedup();
+        value_last.insert(r, lasts);
+    }
+    let heads: Vec<u32> = {
+        let mut h: Vec<u32> = value_last.values().flatten().copied().collect();
+        h.sort_unstable();
+        h.dedup();
+        h
+    };
+    // rf_seen_bind(h, b, form).
+    let seen_bind = |h: u32| -> Vec<(u32, u8)> {
+        if !t.is(h, R_IDENT) {
+            return Vec::new();
+        }
+        let r = start(h);
+        let looks = look_of.get(&h).map_or(&[][..], Vec::as_slice);
+        let us: Vec<u32> = looks.iter().filter_map(|&(x, s)| binding.get(&(s, x)).and_then(|b| b.iter().map(|&(b, _)| start(b)).filter(|&u| u < r).max())).collect();
+        let mut out = Vec::new();
+        for &(x, s) in looks {
+            out.extend(binding.get(&(s, x)).into_iter().flatten().filter(|&&(b, _)| us.contains(&start(b))).copied());
+        }
+        out
+    };
+    let mut open: FxHashMap<u32, bool> = FxHashMap::default();
+    let seen: FxHashMap<u32, Vec<(u32, u8)>> = heads.iter().map(|&h| (h, seen_bind(h))).collect();
+    for &h in &heads {
+        let base = (!t.is(h, R_IDENT) && !t.is(h, R_LITERAL))
+            || (t.is(h, R_IDENT) && !look_of.contains_key(&h) && !ctx.builtin.contains(t.text(h)))
+            || seen[&h].iter().any(|&(_, f)| f == F_PARAM || !matches!(f, F_DEF | F_CLASS | F_IMPORT | F_ASSIGN | F_PARAM | F_DEL));
+        open.insert(h, base);
+    }
+    loop {
+        let mut changed = false;
+        for &h in &heads {
+            if open[&h] {
+                continue;
+            }
+            let via = seen[&h].iter().any(|&(b, f)| f == F_ASSIGN && asg_value.get(&b).into_iter().flatten().any(|r| value_last.get(r).into_iter().flatten().any(|g| open.get(g) == Some(&true))));
+            if via {
+                open.insert(h, true);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut opaque: Vec<Sym> = Vec::new();
+    for &(m, x) in &keys {
+        let mi = &minfo[&(m, x)];
+        let site_open = mi.live.iter().any(|&(a, f)| {
+            !matches!(f, F_DEF | F_CLASS | F_IMPORT | F_ASSIGN | F_PARAM)
+                || (f == F_ASSIGN && asg.get(&(m, x)).into_iter().flatten().any(|&(r, aa)| aa == a && value_last.get(&r).into_iter().flatten().any(|h| open.get(h) == Some(&true))))
+                || (f == F_IMPORT && aliases(a).iter().any(|&(i, _, _, _)| dead(i)))
+        });
+        if site_open {
+            let xs = syms.syms[x as usize].clone();
+            for md in member_scope(syms, m) {
+                let q = dot(&syms.syms[md as usize].clone(), &xs);
+                opaque.push(syms.sym(&q));
+            }
+        }
+    }
+    for q in opaque {
+        out.put(X_OPAQUE, &[q]);
+        out.put(X_BINDER, &[q]);
+    }
+    let _ = builtin;
 }

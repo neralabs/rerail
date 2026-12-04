@@ -564,13 +564,15 @@ struct Program<'v> {
     rels: Rels<'v>,
     /// `holds_root`'s answers, by relation, column and root.
     holds: std::cell::RefCell<std::collections::HashMap<(u32, usize, u32), bool>>,
+    /// The columns declared `doc` (decision 0729) of the relations a Rust form makes (`.form`), by relation, read once.
+    docs: std::cell::OnceCell<BTreeMap<String, BTreeSet<usize>>>,
 }
 
 impl<'v> Program<'v> {
     fn of(v: &'v Version, f: Fields<'v>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, &BTreeSet::new());
-        Program { v, f, rules, rels, holds: Default::default() }
+        Program { v, f, rules, rels, holds: Default::default(), docs: Default::default() }
     }
 
     /// `v` as the program its stage leaves (decision 0709): the relations of `staged` derived by no rule here, read as
@@ -578,7 +580,7 @@ impl<'v> Program<'v> {
     fn without(v: &'v Version, f: Fields<'v>, staged: &BTreeSet<String>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, staged);
-        Program { v, f, rules, rels, holds: Default::default() }
+        Program { v, f, rules, rels, holds: Default::default(), docs: Default::default() }
     }
 
     /// Each relation's columns that may hold a position (`POSITIONS`' values, decision 0649), to their fixed point: a
@@ -1017,7 +1019,17 @@ impl<'v> Program<'v> {
         // An undeclared one (a tree axis before lowering declares it) has none of its own, as the tree's.
         // A line, a match and a token are locations as a node is (decision 0724 §3), and a typed read places as its
         // node counterpart does (`match_document(m, d)` as `docof(n, d)`).
+        // A relation a Rust form makes (`.form`) is placed by its `doc` columns too: a cone's exit made by its executor
+        // (decision 0765, `rf_doc_name(d, n)`) is each document's rows, as its rules' relation was.
         let mut columns: Vector<usize> = self.f.columns(rel).unwrap_or_default().iter().enumerate().filter(|(_, (_, t))| matches!(*t, "node" | "line" | "match" | "token" | "place")).map(|(i, _)| i).collect();
+        if !rerail_rr::code_rule_dsl::logic::rr::document_rules::the_runs(rel) {
+            let docs = self.docs.get_or_init(|| super::formed_docs(self.v));
+            for &c in docs.get(rel).into_iter().flatten() {
+                if !columns.contains(&c) {
+                    columns.push(c);
+                }
+            }
+        }
         let node_read = crate::code_rule_dsl::facts::core::counterpart(rel);
         if let Some(column) = document_column(node_read).filter(|c| !columns.contains(c)) {
             columns.push(column);
@@ -1798,7 +1810,7 @@ impl<'v> Rels<'v> {
         for r in v.rules().filter(|r| dead(v, *r) && !staged.contains(v.rel_name(r.head().rel()))) {
             derived[r.head().rel().0 as usize] = true;
         }
-        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default() };
+        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default(), docs: Default::default() };
         let name = |r: usize| v.rel_name(RelId(r as u32));
         // A part's relation another part derives is derived (`fields::GIVEN`), by no rule here.
         for (r, d) in derived.iter_mut().enumerate() {
