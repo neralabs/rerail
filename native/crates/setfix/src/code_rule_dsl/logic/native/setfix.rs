@@ -5006,6 +5006,12 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
         // Freeze builds the forms its readers' recorded reads were planned (the design "The Order Planner", P4), before
         // the relations are filed, as before the lock.
         let frozen: Vec<Arc<InRel>> = moved.iter().map(|(_, rel)| Arc::clone(rel)).collect();
+        for (table, rel) in &moved {
+            cone_capture::rel(table, rel);
+        }
+        if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            cone_capture::reads();
+        }
         serving::build_at_freeze(&frozen);
         on.derived.write().extend(moved);
     }
@@ -8774,6 +8780,7 @@ pub fn hold_view_in_place(conn: impl Scoped, table: &str, src: Arc<dyn crate::co
     let conn = conn.db();
     let rel = InRel::viewed(src, cols, types);
     let _ = rel.name.set(table.to_owned());
+    cone_capture::rel(table, &rel);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(conn).derived.write().insert(table.to_owned(), rel);
@@ -11238,10 +11245,253 @@ fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
     runs::Sorted::of_laid(&laid)
 }
 
+/// The cone baseline lab's capture of the rows a run reads and makes (`RERAIL_CONE_CAPTURE=DIR`; the page "Where order
+/// pays", its lab): each relation once a process, the first time it is read or made, into `DIR/rows/NAME.tsv`: a line
+/// of its columns, then its live rows, a line each, its values as the run holds them (a symbol by its id). A view is
+/// its source's whole table, by the table's name; a derived relation is its rows when it is filed. Run on one chunk:
+/// a later chunk's rows of a relation already written are not.
+pub mod cone_capture {
+    use std::collections::HashSet;
+    use std::io::Write as _;
+    use std::sync::Mutex;
+
+    static DONE: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+    /// The run's atoms, to name the symbols a capture holds; and the symbols named already, by folder.
+    /// Each run's atoms, by its folder: a run's store has its own, and a run inside it (a phase's) reads its own.
+    static ATOMS: Mutex<Option<std::collections::HashMap<String, std::sync::Arc<crate::content_store::atoms::Atoms>>>> = Mutex::new(None);
+    /// The atoms set last: a phase's run (the stage cut's, `run-N` of its own) reads no input of its own, and its
+    /// rows' atoms are its program's run's.
+    static LAST_ATOMS: Mutex<Option<std::sync::Arc<crate::content_store::atoms::Atoms>>> = Mutex::new(None);
+    fn atoms_of(dir: &str) -> Option<std::sync::Arc<crate::content_store::atoms::Atoms>> {
+        ATOMS.lock().unwrap().as_ref().and_then(|a| a.get(dir).cloned()).or_else(|| LAST_ATOMS.lock().unwrap().clone())
+    }
+    static NAMED: Mutex<Option<HashSet<(String, i64)>>> = Mutex::new(None);
+    /// Set once anything is captured: a node read (`read`) looks no further while it is not.
+    pub(super) static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// The function steps of one argument (`text($n, $x)` and the like, a join's function steps, not relations) the run
+    /// made, by function:
+    /// each node and its value, written with the relations at each stratum's close (`reads`).
+    /// A read's value: a number, or a text (a walk's text may not be an atom yet: it is written as the atom the run
+    /// made of it, at the stratum's close).
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub(super) enum Read {
+        Number(i64),
+        Text(String),
+    }
+    thread_local! {
+        /// The text a function step made last (`text_value`), for a read whose value holds none (`UNREAD_OUT`).
+        pub(super) static LAST_TEXT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+    static READS: Mutex<Option<std::collections::BTreeMap<(String, String), std::collections::BTreeSet<(i64, Read)>>>> = Mutex::new(None);
+
+    static JOINS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+    /// A join the run made (its spec, as `Debug` shows it: its sources, functions and head), into `joins.txt` once.
+    pub(super) fn join(spec: &dyn std::fmt::Debug) {
+        let Some(dir) = dir() else { return };
+        let text = format!("{spec:?}");
+        if !JOINS.lock().unwrap().get_or_insert_with(HashSet::new).insert(text.clone()) {
+            return;
+        }
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("joins.txt")).and_then(|mut f| f.write_all(format!("{text}\n").as_bytes()));
+    }
+
+    /// A node read the run made: function `name` of node `n` is `v`.
+    pub(super) fn read(name: &str, n: i64, v: Read) {
+        let Some(dir) = dir() else { return };
+        let mut reads = READS.lock().unwrap();
+        let reads = reads.get_or_insert_with(Default::default);
+        reads.entry((dir, name.to_owned())).or_default().insert((n, v));
+    }
+
+    /// The node reads so far, each function's as relation `fn.NAME` (`n`, `v`), written again whole.
+    pub(super) fn reads() {
+        let Some(dir) = dir() else { return };
+        let Some(atoms) = atoms_of(&dir) else { return };
+        let all: Vec<(String, Vec<(i64, i64)>)> = READS
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .filter(|((d, _), _)| *d == dir)
+            .map(|((_, n), s)| {
+                // A text not an atom yet (the walk's, until its morsel commits) is left out here, and in when the
+                // run's end writes them again (`Run`'s drop).
+                let pairs: Vec<(i64, i64)> = s
+                    .iter()
+                    .filter_map(|(node, v)| match v {
+                        Read::Number(x) => Some((*node, *x)),
+                        Read::Text(t) => atoms.get(t).map(|a| (*node, i64::from(a))),
+                    })
+                    .collect();
+                if pairs.len() < s.len() {
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("unread.fn.{n}.tsv")), format!("{}\n", s.len() - pairs.len()));
+                } else {
+                    let _ = std::fs::remove_file(std::path::Path::new(&dir).join(format!("unread.fn.{n}.tsv")));
+                }
+                (n.clone(), pairs)
+            })
+            .collect();
+        for (name, pairs) in all {
+            let key = (dir.clone(), format!("fn.{name}"));
+            DONE.lock().unwrap().get_or_insert_with(HashSet::new).remove(&key);
+            rows(&key.1, &["n".to_owned(), "v".to_owned()], &|c| c == 1, pairs.len(), &|r, c| Some(if c == 0 { pairs[r].0 } else { pairs[r].1 }));
+        }
+    }
+
+    /// The run's atoms, kept as each input is read: a run's store has its own.
+    pub(super) fn atoms(atoms: &std::sync::Arc<crate::content_store::atoms::Atoms>) {
+        if let Some(dir) = dir() {
+            ATOMS.lock().unwrap().get_or_insert_with(std::collections::HashMap::new).insert(dir, std::sync::Arc::clone(atoms));
+            *LAST_ATOMS.lock().unwrap() = Some(std::sync::Arc::clone(atoms));
+        }
+    }
+
+    /// The run capturing here (`run`), bound in the run's context (its jobs' too): its folder is `run-N` of the
+    /// switch's. Runs of one process overlap (a corpus's programs, a phase's run inside its program's): a number of
+    /// the process's alone sent one run's reads and rows into another's folder.
+    #[derive(Clone, Copy, Default)]
+    struct Here(usize);
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Held while a program's run runs (`corpus::run`, from its plan on): what it plans, reads and makes is captured
+    /// into a folder of its own, as a run inside it (a phase's) into its own; the run around it captures again after
+    /// it drops.
+    pub struct Run(#[allow(dead_code)] rerail_prof::code_rule_dsl::logic::profile::Bound);
+
+    pub fn run() -> Run {
+        let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        Run(rerail_prof::code_rule_dsl::logic::profile::bind(Here(n)))
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            // The reads whose texts became atoms after they were written, and the ids its rows held that its atoms
+            // named only later.
+            if let Some(dir) = dir() {
+                reads();
+                let ids: Vec<i64> = PENDING.lock().unwrap().as_mut().and_then(|p| p.remove(&dir)).map(|s| s.into_iter().collect()).unwrap_or_default();
+                name_ids(&dir, ids);
+                if let Some(left) = PENDING.lock().unwrap().as_mut().and_then(|p| p.remove(&dir)) {
+                    let _ = std::fs::write(std::path::Path::new(&dir).join("unnamed.tsv"), left.iter().map(|v| format!("{v}\n")).collect::<String>());
+                }
+            }
+            // The binding drops after this: the run around it captures again.
+        }
+    }
+
+    /// The capture's folder for the run capturing now, where the switch names one.
+    pub fn dir() -> Option<String> {
+        let base = crate::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").ok().filter(|d| !d.is_empty())?;
+        Some(format!("{base}/run-{}", rerail_prof::code_rule_dsl::logic::profile::bound::<Here>().0))
+    }
+
+    /// Writes relation `name`'s rows (`n` rows of `k` columns, `value(row, column)`, `None` for a dead row) where none
+    /// of that name was written; each value that is an atom is added to `symbols.tsv` (its id, its text), whatever its
+    /// column's type (`symbol`): a held relation's symbols are typed as integers.
+    pub(super) fn rows(name: &str, columns: &[String], symbol: &dyn Fn(usize) -> bool, n: usize, value: &dyn Fn(usize, usize) -> Option<i64>) {
+        let Some(dir) = dir() else { return };
+        ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Every sighting, its live rows counted: a relation's first is the one written.
+        let live = (0..n).filter(|&r| columns.is_empty() || value(r, 0).is_some()).count();
+        let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("sightings.tsv"))).and_then(|mut f| f.write_all(format!("{name}\t{live}\n").as_bytes()));
+        if !DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert((dir.clone(), name.to_owned())) {
+            return;
+        }
+        let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
+        let folder = std::path::Path::new(&dir).join("rows");
+        let mut out = String::with_capacity(16 * n * columns.len().max(1));
+        let mut syms: Vec<i64> = Vec::new();
+        out.push_str(&columns.join("\t"));
+        out.push('\n');
+        for r in 0..n {
+            let mut row = String::new();
+            for c in 0..columns.len() {
+                let Some(v) = value(r, c) else { row.clear(); break };
+                if c > 0 {
+                    row.push('\t');
+                }
+                row.push_str(&v.to_string());
+                let _ = symbol(c);
+                syms.push(v);
+            }
+            if !row.is_empty() || columns.is_empty() {
+                out.push_str(&row);
+                out.push('\n');
+            }
+        }
+        let _ = std::fs::create_dir_all(&folder).and_then(|_| std::fs::File::create(folder.join(format!("{file}.tsv")))).and_then(|mut f| f.write_all(out.as_bytes()));
+        name_ids(&dir, syms);
+    }
+
+    /// Ids of a run's rows its atoms did not name yet (a text the walk made is an atom once its morsel commits),
+    /// named when the run ends (`Run`'s drop).
+    static PENDING: Mutex<Option<std::collections::HashMap<String, HashSet<i64>>>> = Mutex::new(None);
+
+    /// Each of `ids` its atom's text, into the run's `symbols.tsv` once; one not named yet waits (`PENDING`).
+    fn name_ids(dir: &str, ids: impl IntoIterator<Item = i64>) {
+        let Some(atoms) = atoms_of(dir) else { return };
+        let mut named = String::new();
+        {
+            let mut done = NAMED.lock().unwrap();
+            let done = done.get_or_insert_with(HashSet::new);
+            let mut pending = PENDING.lock().unwrap();
+            let pending = pending.get_or_insert_with(std::collections::HashMap::new).entry(dir.to_owned()).or_default();
+            for v in ids {
+                if done.contains(&(dir.to_owned(), v)) {
+                    continue;
+                }
+                let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { continue };
+                match atoms.with_str(atom, str::to_owned).or_else(|| atoms.value(atom).ok().flatten()) {
+                    Some(text) => {
+                        done.insert((dir.to_owned(), v));
+                        pending.remove(&v);
+                        if !text.contains(['\t', '\n']) {
+                            named.push_str(&format!("{v}\t{text}\n"));
+                        }
+                    }
+                    None => {
+                        pending.insert(v);
+                    }
+                }
+            }
+        }
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(dir).join("symbols.tsv")).and_then(|mut f| f.write_all(named.as_bytes()));
+    }
+
+    /// A relation the run holds, by its name: its live rows.
+    pub(super) fn rel(name: &str, rel: &super::InRel) {
+        if dir().is_none() {
+            return;
+        }
+        let columns: Vec<String> = (0..rel.k).map(|c| format!("c{c}")).collect();
+        let dead = rel.view.is_none() && !rel.dead.is_empty();
+        rows(name, &columns, &|c| rel.types.get(c) == Some(&b's'), rel.len(), &|r, c| (!dead || !super::is_dead(&rel.dead, r as u32)).then(|| rel.value(r, c)));
+    }
+
+    /// A view's source, whole, by its table's name.
+    pub(super) fn source(table: &str, src: &dyn crate::code_rule_dsl::facts::vtab::Source) {
+        if dir().is_none() {
+            return;
+        }
+        rows(table, &src.columns(), &|c| src.text_column(c), src.len(), &|r, c| Some(src.value(r, c)));
+    }
+}
+
 fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Result<Arc<InRel>> {
     let conn = conn.db();
     let on = on(conn);
-    if let Some(r) = on.inputs.lock().get(spec) { return Ok(r.clone()); }
+    cone_capture::atoms(syms.atoms());
+    if let Some(r) = on.inputs.lock().get(spec).cloned() {
+        // Loaded by an earlier run on this connection: captured for this run too.
+        if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            match &r.view {
+                Some(v) => cone_capture::source(spec.sql.split(" WHERE ").next().unwrap_or(&spec.sql), v.src.as_ref()),
+                None => cone_capture::rel(&spec.sql, &r),
+            }
+        }
+        return Ok(r);
+    }
     let keep = |rel: &Arc<InRel>| { on.inputs.lock().insert(spec.clone(), rel.clone()); };
     let _load = crate::code_rule_dsl::logic::profile::span(|| "open: input load".into());
     let base = spec.base;
@@ -11250,6 +11500,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
     // A stored table holds symbols as atoms (integers), so any column types read in place there.
     if base && (types.iter().all(|&t| t == b'i') || !table.starts_with("main."))
         && let Some(view) = view(conn, table, cols) {
+            cone_capture::source(table.split(" WHERE ").next().unwrap_or(table), view.src.as_ref());
             // A held relation bound whole (an export the chunks handed on): its rows bound where they lie, as the
             // relation's own, not read a value at a time through its source.
             if view.ids.is_none() && view.eqs.is_empty() && view.cols.iter().enumerate().all(|(i, &c)| i == c)
@@ -11316,6 +11567,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
         let _ = rel.name.set(table.clone());
         serving::build_at_freeze(std::slice::from_ref(&rel));
     }
+    cone_capture::rel(table, &rel);
     keep(&rel);
     Ok(rel)
 }
@@ -12771,6 +13023,9 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
 
 fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
     use steps::{Src, Step};
+    if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed) {
+        cone_capture::join(spec);
+    }
     use rerail_section::Bound;
     let conn = conn.db();
     let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new() });
@@ -14631,6 +14886,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     /// (`before_walk`). Read as a probe's, the test dropped every row whose `j` the walk had made: phase 0's modules
     /// of two files (`core:a+b`) were planned by no row.
     fn text_value(cx: &mut Ctx<'_, '_>, probe: u8, bind: bool, t: &str) -> i64 {
+        if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            cone_capture::LAST_TEXT.with(|l| *l.borrow_mut() = Some(t.to_owned()));
+        }
         if probe & TEXT_OUT != 0 {
             cx.texts.push(t.to_owned());
             SCRATCH + cx.texts.len() as i64 - 1
@@ -14753,6 +15011,34 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     }
 
     fn func_value(cx: &mut Ctx<'_, '_>, i: usize, slots: &[i64]) -> Option<i64> {
+        if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            cone_capture::LAST_TEXT.with(|l| *l.borrow_mut() = None);
+        }
+        let v = func_value_of(cx, i, slots);
+        // The cone baseline lab's capture: a node read's node and value (`cone_capture::read`).
+        if cone_capture::ON.load(std::sync::atomic::Ordering::Relaxed)
+            && let Step::Func { name, args, .. } = &cx.j.steps[i]
+            && args.len() == 1
+            && let Some(v) = v
+        {
+            // A text's value read by its text: a walk's text not yet an atom has a value of its own (`Deferred`).
+            let is_text = crate::code_rule_dsl::logic::strings::functions::signature(name).is_some_and(|(_, _, out)| out == crate::code_rule_dsl::logic::strings::functions::Kind::Text);
+            // A text held as text alone is the join's scratch's (`TEXT_OUT`); one no step reads (`UNREAD_OUT`) has no
+            // value, its text kept for the capture as it was made (`text_value`).
+            let read = if !is_text {
+                Some(cone_capture::Read::Number(v))
+            } else if cx.j.probes[i] & UNREAD_OUT != 0 {
+                cone_capture::LAST_TEXT.with(|l| l.borrow_mut().take()).map(cone_capture::Read::Text)
+            } else {
+                Some(cone_capture::Read::Text(text(cx, v)))
+            };
+            if let Some(read) = read {
+                cone_capture::read(name, val(slots, args[0]), read);
+            }
+        }
+        v
+    }
+    fn func_value_of(cx: &mut Ctx<'_, '_>, i: usize, slots: &[i64]) -> Option<i64> {
         let j = cx.j;
         let Step::Func { name, kinds, args, bind, texts, kept, .. } = &j.steps[i] else { unreachable!("a call") };
         let _kind = rerail_prof::work::doing(rerail_prof::work::TEXT);

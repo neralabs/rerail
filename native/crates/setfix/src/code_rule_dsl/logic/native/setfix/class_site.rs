@@ -4851,6 +4851,9 @@ pub(super) fn mode() -> Mode {
         return m;
     }
     rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_SETFIX_CLASS").as_deref() {
+        // The cone baseline lab's capture reads the walk's steps (`cone_capture`: a node read's text as the walk makes
+        // it): a captured run walks, as `off`.
+        _ if super::cone_capture::dir().is_some() => Mode::Off,
         Ok("off") => Mode::Off,
         Ok("check") => Mode::Check,
         _ => Mode::On,

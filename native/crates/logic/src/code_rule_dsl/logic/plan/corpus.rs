@@ -2202,6 +2202,8 @@ fn run_observed_within(
         }
         declared = d;
     }
+    // The cone baseline lab's capture: this run's own (`setfix::cone_capture::run`), until it returns.
+    let _capture = crate::code_rule_dsl::logic::native::setfix::cone_capture::run();
     cones_report(&v, programs)?;
     // A stage's layers and the relations they share with the program (`cut_stages`).
     let (_stages, _shared) = cut_stages(&mut v, options, &texts, &reader_keys_digest)?;
@@ -2315,6 +2317,7 @@ fn run_observed_within(
         crate::code_rule_dsl::facts::repository::options(&crate::code_rule_dsl::facts::repository::with_declared(&ProgramFields::settings(&**v), options), &mut rows);
         constants::state_options(v, &rows.option, &rows.option_item)?;
         constants::state_references(v)?;
+        cone_capture_setting(v)?;
         state_cones(v)?;
         match options.get(constants::OWN).and_then(|v| v.as_array()) {
             Some(wanted) => {
@@ -13974,14 +13977,123 @@ fn state_cones(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>)
     Ok(())
 }
 
+/// The `.references` setting's facts as the run states them (`constants::state_references`), after the capture's
+/// program (`cones_captured`): appended to its facts, a row a line.
+fn cone_capture_setting(v: &crate::code_rule_dsl::logic::program_image::Version) -> Result<()> {
+    use std::io::Write as _;
+    let Some(dir) = crate::code_rule_dsl::logic::native::setfix::cone_capture::dir() else { return Ok(()) };
+    let mut facts = String::new();
+    for f in v.all_facts() {
+        let name = v.text(f.name()).to_owned();
+        if !crate::code_rule_dsl::logic::rr::lower::findings::REFERENCE_SETTING.contains(&name.as_str()) {
+            continue;
+        }
+        for row in f.rows() {
+            let cells: Vec<String> = row
+                .map(|c| match c {
+                    crate::code_rule_dsl::logic::program_image::Cell::Int(i) => i.to_string(),
+                    crate::code_rule_dsl::logic::program_image::Cell::Str(a) => format!("{:?}", v.text(a)),
+                    crate::code_rule_dsl::logic::program_image::Cell::Branded(b) => format!("{b:?}"),
+                })
+                .collect();
+            facts.push_str(&format!("{name}\t{}\n", cells.join("\t")));
+        }
+    }
+    let to = std::path::Path::new(&dir).join("facts.tsv");
+    if facts.is_empty() || !to.exists() {
+        return Ok(());
+    }
+    std::fs::OpenOptions::new().append(true).open(&to).and_then(|mut f| f.write_all(facts.as_bytes())).map_err(|e| Error::Plan(format!("{}: {e}", to.display())))
+}
+
 /// The program's cones (decision 0765), as a table, where RERAIL_CONES_REPORT names a file: the whole program, before
 /// the stage cut makes each layer's exports its outputs, each relation's module the library file of the run's
 /// programs that declares it (`rr::modules`). Appended, after a line naming its outputs.
 fn cones_report(v: &crate::code_rule_dsl::logic::program_image::Version, programs: &[&str]) -> Result<()> {
+    if let Some(dir) = crate::code_rule_dsl::logic::native::setfix::cone_capture::dir() {
+        cones_captured(v, programs, std::path::Path::new(&dir))?;
+    }
     let Ok(to) = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT") else { return Ok(()) };
     let (_, _, text) = cones_table(v, programs)?;
     use std::io::Write as _;
     std::fs::OpenOptions::new().create(true).append(true).open(&to).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{to}: {e}")))
+}
+
+/// The cone baseline lab's capture of a program (`RERAIL_CONE_CAPTURE=DIR`, the page "Where order pays", its lab):
+/// `cones.tsv`, the cones' table (`cones_table`), and `rules.tsv`, each derived relation's rules as its cone's key
+/// reads them (`cones::canonical`), a line each: the relation's name, a tab, the rule. Each program the run plans
+/// appends its own, after a line naming its outputs; the rows the run reads and makes are setfix's (`cone_capture`).
+fn cones_captured(v: &crate::code_rule_dsl::logic::program_image::Version, programs: &[&str], dir: &std::path::Path) -> Result<()> {
+    use std::io::Write as _;
+    let (g, _, text) = cones_table(v, programs)?;
+    let mut rules = format!("# program: {}\n", v.outputs().map(|a| v.text(a).to_owned()).collect::<Vec<_>>().join(" "));
+    for r in g.relations() {
+        for rule in g.rules(r) {
+            rules.push_str(&format!("{}\t{rule}\n", g.name(r)));
+        }
+    }
+    let append = |name: &str, text: &str| {
+        let to = dir.join(name);
+        std::fs::create_dir_all(dir).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&to)).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{}: {e}", to.display())))
+    };
+    // The program's facts, a row a line: the relation's name, then its cells, a text quoted (`"..."`, as a rule's
+    // constant is written), an integer as it is.
+    let mut facts = rules.lines().next().map(|l| format!("{l}\n")).unwrap_or_default();
+    for f in v.all_facts() {
+        let name = v.text(f.name()).to_owned();
+        for row in f.rows() {
+            let cells: Vec<String> = row
+                .map(|c| match c {
+                    crate::code_rule_dsl::logic::program_image::Cell::Int(i) => i.to_string(),
+                    crate::code_rule_dsl::logic::program_image::Cell::Str(a) => format!("{:?}", v.text(a)),
+                    crate::code_rule_dsl::logic::program_image::Cell::Branded(b) => format!("{b:?}"),
+                })
+                .collect();
+            facts.push_str(&format!("{name}\t{}\n", cells.join("\t")));
+        }
+    }
+    // Each text constant of the rules and facts as a kind and as a field of every dialect with a tape tag, a line
+    // each: the text, the tag, its kind atom, its field atom (`-` where the dialect has none): the lab gives a constant
+    // the one its column's domain and the run's dialect name (`plan::lower`'s `Constants::sym`).
+    let mut texts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for line in rules.lines().skip(1).chain(facts.lines().skip(1)) {
+        let mut quoted = false;
+        let mut cur = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (quoted, c) {
+                (false, '"') => quoted = true,
+                (true, '\\') => {
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
+                }
+                (true, '"') => {
+                    quoted = false;
+                    texts.insert(std::mem::take(&mut cur));
+                }
+                (true, c) => cur.push(c),
+                _ => {}
+            }
+        }
+    }
+    let mut names = rules.lines().next().map(|l| format!("{l}\n")).unwrap_or_default();
+    for d in crate::code_rule_dsl::language::GrammarDialect::all() {
+        let Some(tag) = crate::code_rule_dsl::language::tape_tag(*d) else { continue };
+        let kinds = d.kinds();
+        for s in &texts {
+            let kind = kinds.kind_id(s);
+            let kind = if kind == 0 { "-".to_owned() } else { crate::code_rule_dsl::facts::core::kind_atom(tag, kind).to_string() };
+            let field = kinds.field_id(s).map_or("-".to_owned(), |f| crate::code_rule_dsl::facts::vtab::syntax::field_atom(tag, f).to_string());
+            if kind != "-" || field != "-" {
+                names.push_str(&format!("{s}\t{tag}\t{kind}\t{field}\n"));
+            }
+        }
+    }
+    append("cones.tsv", &text)?;
+    append("names.tsv", &names)?;
+    append("facts.tsv", &facts)?;
+    append("rules.tsv", &rules)
 }
 
 /// The program's cones (`cones_report`): its graph, its cones, and their table after a line naming its outputs and one
