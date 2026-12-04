@@ -23,7 +23,7 @@ import { RerailHostRuntime, type HostRuntimePort, type HostRuntimeSessionState }
 import { autostartDaemon } from "./daemon-control.js";
 import { CallEffectSchema, InactiveSessionError } from "./event-protocol.js";
 import {
-  changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, owedForDisk, OwedEntrySchema, restoredFinding,
+  changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, OwedEntrySchema, restoredFinding,
   type FileDigests, type OwedEntry, type OwedSteer,
 } from "./owed-ledger.js";
 import {
@@ -53,7 +53,7 @@ import { makeLedgerFolder, openLedgerFile, readLedgerFile, readLedgerLines, writ
 import { keepFolderPrivate } from "../engine/storage/private-files.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { callNamesSecretPath, WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
-import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
+import { scrubSecrets, scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
 import { AutomaticRecordingRefused, mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { placeCheckout, placeReached } from "../engine/catalog/checkouts/checkout-placement.js";
 import { GitReads } from "../engine/git.js";
@@ -691,78 +691,69 @@ export function compactValidated<T>(value: unknown): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/**
- * A ledger entry as it is written to disk: a sample's text, a delivery's content and a code-rule call's command are
- * scrubbed of secrets (`scrubSecrets`), and a code-rule call's preimages take their ledger form (`ledgerPreimage`). The
- * session keeps the original in memory, so matching and steers see it. Other entries are written as they are; `entry`
- * itself when nothing changed.
- */
-function ledgerEntryForDisk(entry: LedgerEntry): LedgerEntry {
-  if (entry.type === "sample") {
-    const text = scrubSecrets(entry.item.text);
-    return text === entry.item.text ? entry : { ...entry, item: { ...entry.item, text } };
-  }
-  if (entry.type === "delivery") {
-    const content = scrubSecrets(entry.delivery.content);
-    return content === entry.delivery.content ? entry : { ...entry, delivery: { ...entry.delivery, content } };
-  }
-  if (entry.type === "policy-call") return withLedgerPreimages(withScrubbedCommand(entry));
-  return entry;
-}
-
-/** A code-rule call with its command scrubbed of secrets (`scrubSecrets`); `entry` itself when that changed nothing. */
-function withScrubbedCommand(entry: RestoredCall): RestoredCall {
-  const { effect } = entry;
-  if (effect?.kind !== "command") return entry;
-  const command = scrubSecrets(effect.command);
-  return command === effect.command ? entry : { ...entry, effect: { ...effect, command } };
-}
-
-/** A code-rule call with its preimages in their ledger form (`ledgerPreimage`); `entry` itself when that changed nothing. */
-function withLedgerPreimages(entry: RestoredCall): RestoredCall {
-  const { preimages } = entry;
-  if (preimages === undefined) return entry;
-  const stored = Object.entries(preimages).map(([path, preimage]) => [path, ledgerPreimage(preimage)] as const);
-  return stored.every(([path, preimage]) => preimage === preimages[path]) ? entry : { ...entry, preimages: Object.fromEntries(stored) };
-}
-
-/** A ledger entry as it is written to disk: `ledgerEntryForDisk`, or what a closed session owes in `owedForDisk`'s form. */
-function storedLedgerEntry(entry: LedgerEntry): LedgerEntry {
-  return entry.type === "owed" ? owedForDisk(entry) : ledgerEntryForDisk(entry);
-}
-
 /** A line that says it is a conversation rule's, whether or not this build reads the rest of it. */
-const RuleMutationTypeSchema = z.object({ type: z.literal("rule-mutation") });
+const RuleMutationLineSchema = z.object({ type: z.literal("rule-mutation") });
 /** A line that says it is a code-rule call with preimages, whether or not this build reads the rest of it. */
 const PreimagesLineSchema = z.object({ type: z.literal("policy-call"), preimages: z.record(z.string(), z.unknown()) });
 /** A preimage whose text `ledgerPreimage` judges. */
 const PreimageTextSchema = z.object({ text: z.string(), readError: z.string().optional() });
 
+/** What a conversation rule's line keeps as written: its rule, which a session opened again gives back as it was made. */
+const RULE_LINE_KEPT: ReadonlySet<string> = new Set(["mutation"]);
+/** What a code-rule call's line keeps out of the walk: its preimages, which take their own form (`preimagesForDisk`). */
+const CALL_LINE_KEPT: ReadonlySet<string> = new Set(["preimages"]);
+/** What a preimage keeps as written: its text, which `ledgerPreimage` has judged and a rewind puts back as the file. */
+const PREIMAGE_KEPT: ReadonlySet<string> = new Set(["text"]);
+
 /**
- * A ledger line's value with each code-rule call's preimage that has a text in its ledger form (`ledgerPreimage`): one
- * whose text holds a secret keeps only its SHA-256 and size, as the session writes it, never a redacted text that a
- * rewind would put back as the file. `value` itself when no preimage changes.
+ * A session ledger line's value as every writer of the ledger (`appendLedgerEntry`) and `rerail scrub`
+ * (`scrubbedLedgerLine`) write it, whatever its type and keys, so the two cannot differ: every string scrubbed of
+ * secrets (`scrubValue`), under whatever key and at whatever depth, keys included, but what the ledger keeps as
+ * written, named once: a conversation rule's `mutation` (`RULE_LINE_KEPT`), and a code-rule call preimage's text
+ * (`preimagesForDisk`). The session keeps the original in memory, so matching and steers see it. `line` itself when
+ * nothing changes.
  */
-function withLedgerPreimageTexts(value: unknown): unknown {
-  if (!PreimagesLineSchema.safeParse(value).success) return value;
-  // An object whose `preimages` is one, as the schema checked; its other keys stay as the line holds them.
-  const line = value as { readonly preimages: Readonly<Record<string, unknown>> };
-  const preimages = Object.entries(line.preimages);
-  const stored = preimages.map(([path, preimage]) => {
-    // A preimage with a text, as the schema checked.
-    const text = PreimageTextSchema.safeParse(preimage).success ? ledgerPreimage(preimage as Preimage) : preimage;
-    return [path, text] as const;
-  });
-  return stored.every(([, preimage], index) => preimage === preimages[index]![1]) ? value : { ...line, preimages: Object.fromEntries(stored) };
+function ledgerLineForDisk<Line>(line: Line): Line {
+  // An object, as each schema checked.
+  if (RuleMutationLineSchema.safeParse(line).success) return scrubValueBut(line as Line & object, RULE_LINE_KEPT);
+  if (!PreimagesLineSchema.safeParse(line).success) return scrubValue(line);
+  const call = line as Line & { readonly preimages: Readonly<Record<string, unknown>> };
+  const walked = scrubValueBut(call, CALL_LINE_KEPT);
+  const preimages = preimagesForDisk(call.preimages);
+  return walked === call && preimages === call.preimages ? line : { ...walked, preimages };
 }
 
 /**
- * One line of an existing session ledger as `rerail scrub` rewrites it: every string of its value scrubbed of secrets
- * (`scrubValue`), under whatever key and at whatever depth, keys included, so a text under a key this build does not
- * know, or one a damaged byte or a hand edit renamed or added, is scrubbed as a sample's text is. A code-rule call's
- * preimages take their ledger form first (`withLedgerPreimageTexts`). A conversation rule's line stays as it is: a
- * session opened again gives the rule back as it was made. Undefined when the line stays as it is (unchanged, or no
- * JSON).
+ * A code-rule call's preimages as the ledger keeps them: each path scrubbed as any key is, and each preimage that has a
+ * text in its ledger form (`ledgerPreimage`): the text whole, or, where it holds a secret, only its SHA-256 and size,
+ * never a redacted text, which a rewind would put back as the file. Every other string of a preimage is scrubbed. The
+ * walk passes over a judged text, which it would read a second time and could not change. `preimages` itself when
+ * nothing changes.
+ */
+function preimagesForDisk(preimages: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const entries = Object.entries(preimages);
+  const stored = entries.map(([path, preimage]) => [scrubSecrets(path), preimageForDisk(preimage)] as const);
+  const same = stored.every(([path, preimage], index) => path === entries[index]![0] && preimage === entries[index]![1]);
+  return same ? preimages : Object.fromEntries(stored);
+}
+
+/** One preimage as the ledger keeps it (`preimagesForDisk`); one that has no text, or a damaged one, is walked whole. */
+function preimageForDisk(preimage: unknown): unknown {
+  // A preimage with a text, as the schema checked.
+  if (PreimageTextSchema.safeParse(preimage).success) return scrubValueBut(ledgerPreimage(preimage as Preimage), PREIMAGE_KEPT);
+  return scrubValue(preimage);
+}
+
+/** Appends `entry` to the session ledger at `path` in the ledger's disk form (`ledgerLineForDisk`). */
+async function appendLedgerEntry(path: string, entry: LedgerEntry, state: JsonlAppendState): Promise<void> {
+  await appendJsonLine(path, ledgerLineForDisk(entry), state);
+}
+
+/**
+ * One line of an existing session ledger as `rerail scrub` rewrites it: its value in the form every writer of the
+ * ledger writes (`ledgerLineForDisk`), so a text under a key this build does not know, or one a damaged byte or a hand
+ * edit renamed or added, is scrubbed as a sample's text is. Undefined when the value stays as it is, or the line is no
+ * JSON.
  */
 export function scrubbedLedgerLine(line: string): string | undefined {
   let value: unknown;
@@ -771,8 +762,7 @@ export function scrubbedLedgerLine(line: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (RuleMutationTypeSchema.safeParse(value).success) return undefined;
-  const stored = scrubValue(withLedgerPreimageTexts(value));
+  const stored = ledgerLineForDisk(value);
   return stored === value ? undefined : JSON.stringify(stored);
 }
 
@@ -1211,7 +1201,7 @@ async function writeOwed(suspension: SessionSuspension, steer: UnheldSteer): Pro
       .map((delivery): OwedSteer => ({ delivery, scope, digests }))
       .filter(added => !kept.some(other => JSON.stringify([other.delivery, other.scope]) === JSON.stringify([added.delivery, added.scope])));
     if (added.length === 0) return;
-    await appendJsonLine(ledgerPath, owedForDisk({ type: "owed", steers: [...kept, ...added], findings: owed?.findings ?? [] }), appendState);
+    await appendLedgerEntry(ledgerPath, { type: "owed", steers: [...kept, ...added], findings: owed?.findings ?? [] }, appendState);
   } catch (error) {
     process.stderr.write(`rerail: could not keep a steer for session ${descriptor.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
   }
@@ -1916,7 +1906,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     try {
       const { entries, appendState } = await readSessionLedger(path, { sampleText: false });
       if (restoredOwed(entries).recorded === 0) return;
-      await appendJsonLine(path, { type: "owed", steers: [], findings: [] } satisfies OwedEntry, appendState);
+      await appendLedgerEntry(path, { type: "owed", steers: [], findings: [] } satisfies OwedEntry, appendState);
     } catch (error) {
       process.stderr.write(`rerail: could not drop what session ${sessionId} owed its agent: ${error instanceof Error ? error.message : String(error)}\n`);
     }
@@ -3388,7 +3378,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // With no DB, ledger, or native replay history, this is the session's first observed Rerail participation.
     const completeTracking = unrecorded && lines === 0 && (this.#nativeSession?.turn ?? 0) === 0;
     if (!entries.some(entry => entry.type === "hud-tracking-start")) {
-      await appendJsonLine(path, { type: "hud-tracking-start" }, appendState);
+      await appendLedgerEntry(path, { type: "hud-tracking-start" }, appendState);
     }
     return { directory, path, entries, appendState, completeTracking };
   }
@@ -4458,6 +4448,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   async #append(state: RuntimeSessionState, entry: LedgerEntry): Promise<void> {
-    await appendJsonLine(state.ledgerPath, storedLedgerEntry(entry), state.ledgerAppendState);
+    await appendLedgerEntry(state.ledgerPath, entry, state.ledgerAppendState);
   }
 }

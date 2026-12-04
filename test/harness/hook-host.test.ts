@@ -596,6 +596,31 @@ describe("hook host durable state", () => {
     expect(await readFile(path, "utf8")).not.toContain(secret);
   });
 
+  // A steer holds more text than its content, its rules' titles among it. Each hook that writes held steers writes them
+  // as `rerail scrub` does, so the scrub finds nothing left to do in a file a hook wrote.
+  it("holds steers on disk as rerail scrub writes them, a rule's title scrubbed with the rest", async () => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "claude-code", "session-1");
+    // Assembled from parts, so no secret scanner takes this file for one holding a key.
+    const secret = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
+    const titled: AdapterDelivery = { ...delivery("plain"), rules: [{ id: "acme:no-key", state: "steered", title: `Never paste ${secret}` }] };
+    const asTheScrubWrites = async () => {
+      const text = await readFile(path, "utf8");
+      expect(text).not.toContain(secret);
+      expect(scrubbedPendingText(text)).toBeUndefined();
+    };
+
+    await holdStopSteers(path, [titled]);
+    await asTheScrubWrites();
+    await persistPending(path, [titled]);
+    await asTheScrubWrites();
+    await replacePending(path, [titled, delivery("plain")]);
+    await asTheScrubWrites();
+    // An event that carries no steer holds them all again.
+    await routeDeliveries(path, "PostToolUse", [titled], {});
+    await asTheScrubWrites();
+  });
+
   it("rewrites a pending file held before steers were scrubbed, and leaves a clean or foreign one", async () => {
     const secret = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
     const older = JSON.stringify([delivery(`key ${secret}`), delivery("plain"), "stray"]);

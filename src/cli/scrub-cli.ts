@@ -617,9 +617,24 @@ async function rewriteAttempt(target: RewriteTarget, last: boolean): Promise<num
 /** What a finished pass comes to: a file that kept ending mid-line where that line would change was left. */
 const settledCount = ({ midLine }: RewritePass, count: number): number | undefined => (midLine ? undefined : count);
 
-/** One session ledger line as it is now written (`scrubbedLedgerLine`); undefined when it stays. */
+/**
+ * A stored JSON text that holds a secret its value lacks (`heldOnlyInText`), as its store writes that value: a ledger
+ * line or a held-steer file whose value the walk leaves as it is, with a secret under the first of two equal keys,
+ * which `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON.
+ */
+function writtenFromValue(stored: string): string | undefined {
+  let written = stored;
+  const write = (): string => {
+    const read = jsonValue(stored);
+    written = read === undefined ? stored : JSON.stringify(read.value);
+    return written;
+  };
+  return heldOnlyInText(stored, write) ? written : undefined;
+}
+
+/** One session ledger line as it is now written (`scrubbedLedgerLine`, `writtenFromValue`); undefined when it stays. */
 function ledgerLine(line: string): string | undefined {
-  return line === "" ? undefined : scrubbedLedgerLine(line);
+  return line === "" ? undefined : scrubbedLedgerLine(line) ?? writtenFromValue(line);
 }
 
 /** One `daemon.log` line as the daemon now writes it (`scrubWrites`); undefined when it stays. */
@@ -649,7 +664,7 @@ async function scrubPendingFile(path: string, folder: string, report: SessionFil
   try {
     const scrubbed = await withPendingFileLock(path, async () => {
       const text = await readLedgerFile(path, folder);
-      const next = text === undefined ? undefined : scrubbedPendingText(text);
+      const next = text === undefined ? undefined : scrubbedPendingText(text) ?? writtenFromValue(text);
       if (next !== undefined) await writeLedgerFile(path, folder, next);
       return next !== undefined;
     });

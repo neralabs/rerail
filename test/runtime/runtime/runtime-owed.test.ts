@@ -7,7 +7,7 @@ import {
   CodeRuleBridge, RepositoryWorktreeWalks, renderSteer, SqliteAuditControlStore, type CodeRuleViolation, type RuleSteerDelivery, type SteerRuleSource,
 } from "../../../src/engine/index.js";
 import type { FileDigests } from "../../../src/runtime/owed-ledger.js";
-import { RerailRuntime, type SessionSuspension, type SuspendedSessions } from "../../../src/runtime/runtime.js";
+import { RerailRuntime, scrubbedLedgerLine, type SessionSuspension, type SuspendedSessions } from "../../../src/runtime/runtime.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 /** The next look at whether an owed item's files changed (`changedFiles`), held while a test sets it (`holdNextLook`). */
@@ -164,9 +164,9 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
     get evaluators() {
       return evaluators;
     },
-    /** A steer for `a.ts`, pending for the session's next answer. */
-    steer: async (content = STEER) => await delivery!.requestSteer(session.sessionId, "steer", content, {
-      revision: 0, scope: ["a.ts"], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered" }],
+    /** A steer for `a.ts`, pending for the session's next answer; its rule's title is `title`, where one is given. */
+    steer: async (content = STEER, title?: string) => await delivery!.requestSteer(session.sessionId, "steer", content, {
+      revision: 0, scope: ["a.ts"], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered", ...(title === undefined ? {} : { title }) }],
     }),
     /** `path`'s finding, held for the yield's digest (with the experimental digest on), its rule from `source`. */
     hold: async (path = "a.ts", source?: SteerRuleSource) => await delivery!.requestSteer(session.sessionId, "steer", renderSteer([finding(path)]), {
@@ -410,6 +410,23 @@ describe("what a session owes its agent while it is closed", () => {
       expect(ledger).not.toContain(SECRET);
       expect(ledger).not.toContain("Do not write bad.");
       expect((await owing.prompt("after-restart")).map(delivery => delivery.content)).toEqual([`Move \`const key = "${REDACTED}"\` to the environment.`]);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  // A steer holds more text than its content, its rules' titles among it. Each line the session writes is the one
+  // `rerail scrub` writes, so the scrub finds nothing left to do in a ledger the session wrote.
+  it("keeps an owed steer in the ledger as rerail scrub writes it, its rule's title scrubbed with the rest", async () => {
+    const owing = await owingSession();
+    try {
+      await owing.steer(STEER, `Never paste ${SECRET}`);
+      await owing.reopen();
+      const [steer] = await owing.prompt("after-restart");
+      expect(steer?.rules).toEqual([expect.objectContaining({ id: "test:no-bad", title: `Never paste ${REDACTED}` })]);
+      const lines = (await readFile(owing.ledger, "utf8")).split("\n").filter(Boolean);
+      expect(lines.join("\n")).not.toContain(SECRET);
+      for (const line of lines) expect(scrubbedLedgerLine(line), line).toBeUndefined();
     } finally {
       await owing.runtime.dispose();
     }

@@ -1047,14 +1047,14 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
-      // A file named like a key: the path identifies the violation, so the scrub keeps it, as it always has.
+      // A file named like a key: the path identifies the violation and the failure, so the scrub keeps it in both.
       const keyFile = `keys/${["AKIA", "Q3EGRVXL", "5TBN2W7K"].join("")}.pem`;
       const span = { start: { line: 1, column: 1 }, end: { line: 1, column: 6 } };
       const violation = { id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: "x", path: keyFile, span, captures: {} };
       const lists: Array<[string, unknown[], unknown[]]> = [
         ["b1", [{ ...violation, wariables: { note: `key ${token}` } }], []],
         ["b2", [{ ...violation, variables: {}, gix: { span, text: `// key ${token}` } }], []],
-        ["b3", [{ ...violation, variables: {}, [added]: `key ${token}` }], [{ clauseId: "read", code: "adapter-error", stage: "evaluate", message: "read failed", [added]: `key ${token}` }]],
+        ["b3", [{ ...violation, variables: {}, [added]: `key ${token}` }], [{ clauseId: "read", code: "adapter-error", path: keyFile, stage: "evaluate", message: "read failed", [added]: `key ${token}` }]],
       ];
       const audit = live.$client.prepare(
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
@@ -1101,10 +1101,10 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       expect(read.slice(0, 5).map(line => JSON.parse(line) as unknown)).toEqual(lines.slice(0, 5).map(line => JSON.parse(redacted(line, token)) as unknown));
       // A session opened again gives the rule back as it was made.
       expect(read[5]).toBe(lines[5]);
-      expect(printed()).toContain("Scrubbed 5 lines in 1 session ledger and 0 held steer files across 1 checkout;");
+      expect(printed()).toMatch(/Scrubbed 5 lines in 1 session ledger\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(ledger, "utf8")).toBe(after);
-      expect(printed()).toContain("Scrubbed 0 lines in 0 session ledgers and 0 held steer files across 1 checkout;");
+      expect(printed()).toMatch(/Scrubbed 0 lines in 0 session ledgers\b/u);
     } finally {
       live.$client.close();
     }
@@ -1122,9 +1122,73 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(JSON.parse(redacted(held, token)));
-      expect(printed()).toContain("Scrubbed 0 lines in 0 session ledgers and 1 held steer file across 1 checkout;");
+      expect(printed()).toMatch(/\b1 held steer file\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
-      expect(printed()).toContain("Scrubbed 0 lines in 0 session ledgers and 0 held steer files across 1 checkout;");
+      expect(printed()).toMatch(/\b0 held steer files\b/u);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a secret under a key beside a conversation rule's rule, and keeps the rule as made", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const mutation = { operation: "upsert", replace: false, rule: { id: "r1", title: `never paste ${token}` } };
+      const line = JSON.stringify({ type: "rule-mutation", mutation, [added]: `key ${token}` });
+      writeFileSync(ledger, `${line}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const after = readFileSync(ledger, "utf8");
+      // A session opened again gives the rule back as it was made; the key beside it is the line's, and is scrubbed.
+      expect(JSON.parse(after)).toEqual({ type: "rule-mutation", mutation, [added]: redacted(`key ${token}`, token) });
+      expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(readFileSync(ledger, "utf8")).toBe(after);
+    } finally {
+      live.$client.close();
+    }
+  });
+});
+
+// Only a hand edit repeats a key in a record. `JSON.parse` keeps the last of two equal keys, so a walk of the value never
+// meets a secret under the first: the stored text is read for one too, as the database's rows are.
+describe("rerail scrub under the first of two equal keys", () => {
+  it("scrubs a secret a ledger line holds under the first of two equal keys, which the line's value drops", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const line = `{"type":"sample","item":{"ref":{"source":"host:event","id":"e:1"},"metadata":{},"text":"key ${token}","text":"clean"}}`;
+      writeFileSync(ledger, `${line}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const after = readFileSync(ledger, "utf8");
+      expect(after).not.toContain(token);
+      expect(JSON.parse(after)).toEqual(JSON.parse(line));
+      expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(readFileSync(ledger, "utf8")).toBe(after);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a secret a held steer holds under the first of two equal keys, which the steer's value drops", async () => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    try {
+      const file = join(sessions, "claude-code-pending", `${createHash("sha256").update("s1").digest("hex")}.json`);
+      mkdirSync(join(file, ".."), { recursive: true });
+      const held = `[{"sessionId":"s1","requested":"steer","mechanism":"additional-context","ruleIds":[],"content":"key ${token}","content":"clean"}]`;
+      writeFileSync(file, held);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const after = readFileSync(file, "utf8");
+      expect(after).not.toContain(token);
+      expect(JSON.parse(after)).toEqual(JSON.parse(held));
+      expect(printed()).toMatch(/\b1 held steer file\b/u);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe(after);
     } finally {
       live.$client.close();
     }

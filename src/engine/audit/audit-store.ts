@@ -8,7 +8,7 @@ import { flushRecordWrites, openRecordWriter, type RecordWriter } from "../stora
 import { holdsTable } from "../storage/table-probe.js";
 import { isStoredItem, ITEMS, nameOnce, storedList, type StoredItem, type StoredListLog } from "../storage/stored-list.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
-import { scrubValue } from "../secret-scrub.js";
+import { scrubValueBut } from "../secret-scrub.js";
 import {
   blindFilePaths,
   type AuditAttribution,
@@ -57,34 +57,18 @@ const FAILURE_IDENTITY: ReadonlySet<string> = new Set(
 );
 
 /**
- * `item` with every string in it scrubbed of secrets (`scrubValue`), under whatever key and at whatever depth, keys
- * included, but the values of its own keys in `identity`; `item` itself when nothing changes. The scrub reads an item
- * as a damaged file or a hand edit left it, so a text under a key it renamed or added is scrubbed as the message is.
- */
-function scrubbedItem<Item extends object>(item: Item, identity: ReadonlySet<string>): Item {
-  const entries = Object.entries(item);
-  // Each identity value stands aside as null while the rest is scrubbed, so the copy keeps the item's order of keys.
-  const texts = Object.fromEntries(entries.map(([key, value]) => [key, identity.has(key) ? null : value]));
-  const scrubbed = scrubValue(texts);
-  if (scrubbed === texts) return item;
-  const kept = new Map(entries);
-  const stored = Object.entries(scrubbed).map(([key, value]) => [key, identity.has(key) ? kept.get(key) : value] as const);
-  // `item`'s keys, an identity key being a plain word the scrub leaves as it is, each with its value or a scrubbed copy.
-  return Object.fromEntries(stored) as Item;
-}
-
-/**
- * Violations as the database keeps them: every string of each one scrubbed of secrets (`scrubbedItem`), the message,
- * captured variables and fix text among them, but what identifies it (`VIOLATION_IDENTITY`). Steers render the live
- * violations, never these.
+ * Violations as the database keeps them: every string of each one scrubbed of secrets (`scrubValueBut`), under whatever
+ * key, the message, captured variables and fix text among them, but what identifies it (`VIOLATION_IDENTITY`). The
+ * scrub reads an item as a damaged file or a hand edit left it, so a text under a key it renamed or added is scrubbed
+ * as the message is. Steers render the live violations, never these.
  */
 export function storedViolations(violations: readonly CodeRuleViolation[]): CodeRuleViolation[] {
-  return violations.map(violation => scrubbedItem(violation, VIOLATION_IDENTITY));
+  return violations.map(violation => scrubValueBut(violation, VIOLATION_IDENTITY));
 }
 
 /** Failures as the database keeps them: every string of each one scrubbed of secrets but its `FAILURE_IDENTITY`. */
 export function storedFailures(failures: readonly AuditFailure[]): AuditFailure[] {
-  return failures.map(failure => scrubbedItem(failure, FAILURE_IDENTITY));
+  return failures.map(failure => scrubValueBut(failure, FAILURE_IDENTITY));
 }
 
 /**

@@ -12,7 +12,7 @@ import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
 import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
-import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
+import { scrubValue } from "../engine/secret-scrub.js";
 import { makeLedgerFolder, readLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "./launcher-node.js";
@@ -161,21 +161,25 @@ function recordHeldSteersDropped(path: string, why: string, event: string): void
 }
 
 /**
- * Deliveries as a pending file holds them: each one's content scrubbed of secrets (`scrubSecrets`), as the session
- * ledger stores a delivery. The caller keeps the original, so a steer delivered now carries its text whole; one held
- * for a later event goes out as it was written here.
+ * Held steers as a pending file holds them, as every hook that writes one (`writePending`) and `rerail scrub`
+ * (`scrubbedPendingText`) write them, so the two cannot differ: every string of each steer scrubbed of secrets
+ * (`scrubValue`), under whatever key and at whatever depth, keys included, as the session ledger stores a delivery. A
+ * held steer keeps nothing as written. The caller keeps the original, so a steer delivered now carries its text whole;
+ * one held for a later event goes out as it was written here. `steers` itself when nothing changes.
  */
-function pendingForDisk(deliveries: readonly HeldDelivery[]): HeldDelivery[] {
-  return deliveries.map(delivery => {
-    const content = scrubSecrets(delivery.content);
-    return content === delivery.content ? delivery : { ...delivery, content };
-  });
+function pendingForDisk<Steer>(steers: readonly Steer[]): readonly Steer[] {
+  return scrubValue(steers);
+}
+
+/** Writes `steers` as the steers held at `path`, in their disk form (`pendingForDisk`). */
+async function writePending(path: string, steers: readonly HeldDelivery[]): Promise<void> {
+  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk(steers)));
 }
 
 /** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
 export async function persistPending(path: string, deliveries: readonly HeldDelivery[], event = "unknown"): Promise<void> {
   if (deliveries.length === 0) return;
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk([...(await readPending(path, event)), ...deliveries])));
+  await writePending(path, [...(await readPending(path, event)), ...deliveries]);
 }
 
 export async function takePending(path: string): Promise<HeldDelivery[]> {
@@ -189,13 +193,13 @@ export async function replacePending(path: string, deliveries: readonly HeldDeli
     await rm(path, { force: true });
     return;
   }
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk(deliveries)));
+  await writePending(path, deliveries);
 }
 
 /**
- * A pending file's text as `rerail scrub` rewrites it: every string of each entry scrubbed of secrets (`scrubValue`),
- * under whatever key and at whatever depth, keys included, so a text under a key a damaged byte or a hand edit renamed
- * or added is scrubbed as a steer's `content` is; undefined when nothing changes or the text is not a JSON array.
+ * A pending file's text as `rerail scrub` rewrites it: its steers in the form every hook writes them
+ * (`pendingForDisk`), so a text under a key a damaged byte or a hand edit renamed or added is scrubbed as a steer's
+ * `content` is; undefined when nothing changes or the text is not a JSON array.
  */
 export function scrubbedPendingText(text: string): string | undefined {
   let parsed: unknown;
@@ -205,8 +209,8 @@ export function scrubbedPendingText(text: string): string | undefined {
     return undefined;
   }
   if (!Array.isArray(parsed)) return undefined;
-  const scrubbed = scrubValue(parsed);
-  return scrubbed === parsed ? undefined : JSON.stringify(scrubbed);
+  const stored = pendingForDisk(parsed);
+  return stored === parsed ? undefined : JSON.stringify(stored);
 }
 
 /**

@@ -1,1 +1,1 @@
-`rerail scrub` now redacts a secret under any key of a stored audit finding, a session ledger line or a held steer, so a key that a damaged file renamed or a hand edit added no longer keeps one. What identifies a finding, and a conversation rule's line, stay as they were.
+`rerail scrub` now redacts a secret under any key of a stored audit finding, a session ledger line or a held steer, including a key a damaged file renamed or a hand edit added or repeated. Sessions and hooks write those lines the same way, so a rule's title in a steer is redacted too.
