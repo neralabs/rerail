@@ -23,7 +23,7 @@ use typedefs::{
 pub use typedefs::{TypeRoot, string_type_definitions};
 
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Tag {
+pub(crate) enum Tag {
     #[default]
     Other,
     Identifier,
@@ -186,6 +186,11 @@ pub(crate) struct Fields {
 struct Python {
     grammar: Grammar<Tag>,
     fields: Fields,
+}
+
+/// `node`'s kind as the scope visit tags it: one tag per kind it reads (`tag`).
+pub(crate) fn tag_of<'r, S: Syntax<'r>>(node: &S) -> Tag {
+    python().grammar.tag_of(node.kind_id())
 }
 
 fn python() -> &'static Python {

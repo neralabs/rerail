@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::code_rule_dsl::scope::sweep::{Pair, Sweep, sweep};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// What the visit held while it read a node.
 #[derive(Clone, Copy)]
@@ -122,7 +122,7 @@ enum Kids<S> {
     Try { body: Option<usize>, shared: Option<u32> },
     With { body: Option<usize> },
     CaseClause { consequence: Option<usize>, offset: usize },
-    Def(Def<S>),
+    Def(Box<Def<S>>),
     For { body: Option<usize>, alternative: Option<usize>, pending: u32 },
     /// A type alias, whose value opens in its type parameters' scope.
     Alias { right: Option<usize>, owner: usize },
@@ -189,10 +189,10 @@ pub(super) fn sweep_module<'r, S: Syntax<'r>, H: Sweep<'r, S, Error = BuildError
     let mut visitor = Visitor::new(builder, reading);
     let mut sweeper = Sweeper {
         v: &mut visitor,
-        marks: HashMap::new(),
+        marks: HashMap::default(),
         pending: Vec::new(),
         globals: Vec::new(),
-        type_scopes: HashMap::new(),
+        type_scopes: HashMap::default(),
         start: None,
         _node: std::marker::PhantomData,
     };
@@ -225,10 +225,10 @@ pub(super) fn sweep_at<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, readi
     let mut visitor = Visitor::new(builder, reading);
     let mut sweeper = Sweeper::<S> {
         v: &mut visitor,
-        marks: HashMap::new(),
+        marks: HashMap::default(),
         pending: Vec::new(),
         globals: Vec::new(),
-        type_scopes: HashMap::new(),
+        type_scopes: HashMap::default(),
         start: Some(start),
         _node: std::marker::PhantomData,
     };
@@ -277,7 +277,8 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
         {
             globals = def.globals;
         }
-        let role = match self.marks.remove(&id(node)) {
+        let mark = if self.marks.is_empty() { None } else { self.marks.remove(&id(node)) };
+        let role = match mark {
             Some(mark) => {
                 self.change(node, mark.change, &mut st);
                 mark.role
@@ -318,7 +319,7 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
             }
         }
         if let Kids::Def(def) = frame.kids {
-            self.close_definition(node, def)?;
+            self.close_definition(node, *def)?;
         } else if let Kids::For { pending, .. } = frame.kids {
             self.flush(pending);
         }
@@ -1009,7 +1010,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
             scope: None,
             globals,
         };
-        frame.kids = Kids::Def(def);
+        frame.kids = Kids::Def(Box::new(def));
     }
 
     fn definition_kid(&mut self, node: &S, def: &mut Def<S>, st: &mut State) -> Role {

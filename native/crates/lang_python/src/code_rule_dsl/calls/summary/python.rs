@@ -51,12 +51,14 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    /// By the scope visit's tag, which is one kind's for each of these.
     fn of<'r, S: Syntax<'r>>(node: &S) -> Kind {
-        match node.kind().as_ref() {
-            "function_definition" | "class_definition" => Kind::Definition,
-            "call" => Kind::Call,
-            "identifier" => Kind::Identifier,
-            "attribute" => Kind::Attribute,
+        use crate::code_rule_dsl::scope::python::Tag;
+        match crate::code_rule_dsl::scope::python::tag_of(node) {
+            Tag::FunctionDefinition | Tag::ClassDefinition => Kind::Definition,
+            Tag::Call => Kind::Call,
+            Tag::Identifier => Kind::Identifier,
+            Tag::Attribute => Kind::Attribute,
             _ => Kind::Other,
         }
     }
