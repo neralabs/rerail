@@ -712,6 +712,9 @@ def top():
         ("binding", &["node", "symbol", "node", "symbol"]),
         ("del_site", &["node", "node", "node"]),
         ("del_unbinds", &["node", "node"]),
+        // python/imports', made by python.scopes.
+        ("impmod", &["node", "symbol"]),
+        ("import_alias", &["node", "node", "symbol", "symbol", "symbol"]),
         ("reference_def", &["node", "symbol"]),
         // python.refs' (P3).
         ("rf_ref_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),

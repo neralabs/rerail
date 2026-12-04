@@ -158,8 +158,14 @@ Measured as above (load 1-8), with python.links:
 rules it replaces were 6.8 s. The executors' run was 53.0-54.5 s before it: the other strata are 14.6 s (from 20-21 s),
 outside strata 22.2 s (from 23.5 s). The second executors' round's wall (24.4 s, at the same CPU) is the host's.
 
+The imports' cone is made by python.scopes: `impmod` (a document's module imports) and `import_alias` (each import
+binding's module, name and alias, a relative one's base by `pkg_up` from the document's `pkg` rows) are two more of its
+exits, and python.refs reads `import_alias` from python.scopes' value rather than as rows. Its scopes' `with_module` and
+`site_of` come from the document's own rows. Every table is repinned (scopes 69, refs 144, aliases 3, links 185 pins).
+Over the dead-code program's corpus both modes give 182,626 edges and 14,668 findings, none apart.
+
 Done when the dead-code program's reference cone is all executors, and `reference_edge` / `reference_at` are its only
-rows: the imports' cone (1.5 s of rules), the annotations' (1.2 s) and the modules' and `public` cones (about 4 s) are
+rows: the annotations' (1.2 s) and the modules' and `public` cones (about 4 s) are
 next.
 
 ## The first executor: `python.look` (replaced by python.scopes)
