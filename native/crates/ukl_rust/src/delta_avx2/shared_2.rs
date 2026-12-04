@@ -888,6 +888,25 @@ pub(super) unsafe fn i0a1c084d47459951(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 	return res;
 }
 
+/// `rr_counted`.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i0a2c2468abb4b152(l: &Launch, lid0: u32, k: R<1>, x0: &mut [R<2>; 33], x1: R<1>) -> R<1> {
+	let mut live = k;
+	let mut res = Z1;
+	let t0 = i39d00f7d2e4cdc5d(l, lid0, live, &mut (*x0), x1);
+	let t1: R<1> = R([vmvnq_u32(t0[0])]);
+	let t2: R<1> = R([vandq_u32(live[0], t1[0])]);
+	let mut t3: R<1> = t1;
+	if any(&t2) {
+		let t4 = i669f04acb94da896(l, lid0, t2, &mut (*x0), x1);
+		let t5 = splat(51u32);
+		let t6: R<1> = R([vcltq_u32(t4[0], t5[0])]);
+		t3 = R([vbslq_u32(t2[0], t6[0], t3[0])]);
+	}
+	res = t3;
+	return res;
+}
+
 /// `po_free`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i0a50581305e010e5(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1b: *const u8, x1i: u32, x2: R<1>) -> R<1> {

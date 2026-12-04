@@ -732,7 +732,7 @@ pub fn chain_versions() -> [String; 4] {
 }
 
 /// What a run of the boot chain must show (0736: Shape and Invariants, §3), whatever runs its launches: cold, ∅ → l0's
-/// 14 rules (L2); unchanged, every trace where it was, the cache unchanged, no read and no launch (L4); comments only,
+/// rules (L2); unchanged, every trace where it was, the cache unchanged, no read and no launch (L4); comments only,
 /// a new source and tape and the same program by value (what leaves a module is judged by value, L9); a rule added,
 /// by value exactly that rule's rows added and none gone; and every run's K-form the plain function's on the document
 /// set as the run left it (L1, L3).
@@ -745,7 +745,7 @@ pub fn check_boot_chain(runs: &[Ran], atoms: impl Fn(&str) -> Option<i64>) {
     }
     // Cold.
     assert!(cold.before.is_none() && !cold.doc.is_identity());
-    assert_eq!(cold.kform[0].len(), 14, "l0's 14 rules");
+    assert_eq!(cold.kform[0].len(), crate::L0_RULES, "l0's rules");
     // Unchanged: the identity everywhere.
     assert!(same.doc.is_identity());
     assert_eq!(same.before.as_ref(), Some(&same.after), "an unchanged run leaves every trace where it was");

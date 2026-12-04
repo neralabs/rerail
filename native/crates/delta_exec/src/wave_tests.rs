@@ -23,7 +23,7 @@ fn p2_reads_p2() {
         heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs).unwrap());
     }
     let ch = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap();
-    assert_eq!((ch.answer.single, ch.answer.unported), (13, 0), "l0's thirteen single-file rules, each its chain");
+    assert_eq!((ch.answer.single, ch.answer.unported), (20, 0), "l0's twenty single-file rules, each its chain");
     let doc = crate::k0::K0Doc { module: 1, src: fx.place(&d.ids.source), tape: fx.place(&d.ids.tape), syms: fx.place(&d.syms).block };
     let docs = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, &[doc]).unwrap();
     let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();

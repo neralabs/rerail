@@ -197,7 +197,7 @@ UKL_INLINE void k0_put(UKL_PRIVATE Put* o, uint32_t r, int64_t a, int64_t b, int
 // symbols; control and the statement's place in its list (a hint's rule is found back along it).
 typedef struct Walk {
     Rr r;
-    int64_t d, atom, not_, cmp, shape, after, bound;
+    int64_t d, atom, not_, cmp, fun, eq, shape, after, bound;
     CBlk ctl;
     uint32_t nd, item, doc;
 } Walk;
@@ -249,7 +249,7 @@ UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
 }
 
 // The UKL version's control, past the twin's header (its facts read only the refusal and what was placed): the step
-// kinds' symbols and a hint's setting's and waits' (6 words, then two free), each document's statements (one word a
+// kinds' symbols and a hint's setting's and waits' (6 words), `fn`'s and `=`'s (2 words), each document's statements (one word a
 // document) and their total, then each statement's places by relation (`R` words a statement), then each statement's
 // document and node (2 words).
 #define K0_KINDS_AT K0_PLACES_AT
@@ -336,6 +336,35 @@ UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
         } else if (lk == KIND_COMPARISON) {
             uint32_t op = rr_child(r, l, FIELD_OPERATOR);
             if (op == NONE) REFUSE(l, 11u);
+            // `v = @f(a, …)` and `v = a + b`: a function's call (`fn`), named by the function or the operator, its
+            // arguments `0..` and its result `v` argument −1 (`k0::statement`).
+            uint32_t rt = rr_child(r, l, FIELD_RIGHT);
+            uint32_t rk = rt == NONE ? 0u : rr_kind(r, rt);
+            if ((rk == KIND_FUNCTOR_CALL || rk == KIND_BINARY_EXPRESSION) && k0_text(w, op) == w->eq) {
+                uint32_t v = rr_child(r, l, FIELD_LEFT);
+                if (v == NONE) REFUSE(l, 12u);
+                if (rk == KIND_FUNCTOR_CALL) {
+                    uint32_t f = rr_child(r, rt, FIELD_FUNCTION);
+                    if (f == NONE) REFUSE(rt, 16u);
+                    PUT(1u, w->d, c, i, -1, w->fun, k0_text(w, f));
+                    uint32_t list = rr_child(r, rt, FIELD_ARGUMENTS);
+                    if (list != NONE) TRY(k0_args(w, o, c, i, list, bad));
+                } else {
+                    uint32_t bo = rr_child(r, rt, FIELD_OPERATOR);
+                    if (bo == NONE) REFUSE(rt, 17u);
+                    PUT(1u, w->d, c, i, -1, w->fun, k0_text(w, bo));
+                    for (uint32_t j = 0u; j < 2u; j++) {
+                        uint32_t a = rr_child(r, rt, j == 0u ? FIELD_LEFT : FIELD_RIGHT);
+                        if (a == NONE) REFUSE(rt, 18u);
+                        PUT(2u, w->d, c, i, -1, j, a);
+                        TRY(k0_term(w, o, a, bad));
+                    }
+                }
+                PUT(2u, w->d, c, i, -1, -1, v);
+                TRY(k0_term(w, o, v, bad));
+                i++;
+                continue;
+            }
             PUT(1u, w->d, c, i, -1, w->cmp, k0_text(w, op));
             for (uint32_t j = 0u; j < 2u; j++) {
                 uint32_t a = rr_child(r, l, j == 0u ? FIELD_LEFT : FIELD_RIGHT);
@@ -369,6 +398,8 @@ UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL
     w->atom = (int64_t)U32(control, K0_KINDS_AT);
     w->not_ = (int64_t)U32(control, K0_KINDS_AT + 4u);
     w->cmp = (int64_t)U32(control, K0_KINDS_AT + 8u);
+    w->fun = (int64_t)U32(control, K0_KINDS_AT + 24u);
+    w->eq = (int64_t)U32(control, K0_KINDS_AT + 28u);
     w->shape = (int64_t)U32(control, K0_KINDS_AT + 12u);
     w->after = (int64_t)U32(control, K0_KINDS_AT + 16u);
     w->bound = (int64_t)U32(control, K0_KINDS_AT + 20u);
@@ -380,8 +411,8 @@ UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL
 }
 
 // `docs`: a threadgroup a document, its nodes a lane each, its statements counted. The first group finds the step
-// kinds' symbols and a hint's setting's and waits' (the language's last six names: `shape`, `after`, `bound`, then
-// `intern::STEP_KINDS`; 0 for none), the step kinds' first.
+// kinds' symbols and a hint's setting's and waits' (the language's last seven names: `shape`, `after`, `bound`, then
+// `intern::STEP_KINDS`; 0 for none), the step kinds' first and `fn` past the waits; and `=`'s.
 DELTA_COUNT(k0_pass_docs_items) { return docs_len(k0_docs(t, p)); }
 DELTA_GROUPS(k0_pass_docs)
 {
@@ -390,11 +421,15 @@ DELTA_GROUPS(k0_pass_docs)
     if (!REACH(K0_CONTROL, k0_places(nd))) return;
     if (k == 0u && lid == 0u) {
         Atoms atoms = atoms_of(SLOT(K0_ATOMS));
-        for (uint32_t j = 0u; j < 6u; j++) {
-            Text x = rr_lang_name(lang, rr_lang_names(lang) - 6u + j);
+        for (uint32_t j = 0u; j < 7u; j++) {
+            Text x = rr_lang_name(lang, rr_lang_names(lang) - 7u + j);
             uint32_t id = atoms_find(atoms, x, atom_hash(x));
-            U32(control, K0_KINDS_AT + 4u * ((j + 3u) % 6u)) = id == NONE ? 0u : id;
+            U32(control, K0_KINDS_AT + 4u * (j == 6u ? 6u : (j + 3u) % 6u)) = id == NONE ? 0u : id;
         }
+        // `=`, a function's call's comparison: the chain block's names' `CH_N_EQ`.
+        Text eq = rr_lang_name(lang, rr_lang_names(lang) - CH_NAMES + CH_N_EQ);
+        uint32_t eid = atoms_find(atoms, eq, atom_hash(eq));
+        U32(control, K0_KINDS_AT + 28u) = eid == NONE ? 0u : eid;
     }
     Rr r = k0_doc(t, docs, lang, k);
     uint32_t n = 0u, nodes = k0_nodes(t, docs, k);
@@ -607,7 +642,8 @@ DELTA_GROUPS(k0_pass_keep)
     for (uint32_t r = 0u; r < R; r++)
         if (U32(control, K0_ENDS_AT + 4u * r) == K0_UNCLAIMED) return;
     CBlk docs = k0_docs(t, p);
-    uint32_t nd = docs_len(docs), items = k0_total(control, nd), len = CACHE_ENTRY_BYTES + 4u * R, fresh = 0u;
+    // An entry's length as `cache_next` walks it: its sizes rounded to 8 bytes.
+    uint32_t nd = docs_len(docs), items = k0_total(control, nd), len = CACHE_ENTRY_BYTES + ((4u * R + 7u) & ~7u), fresh = 0u;
     for (uint32_t base = 0u; base < nd; base += lsz) {
         uint32_t k = base + lid;
         bool isnew = k < nd && k0_own(h, (uint32_t)docs_module(docs, k)) == NONE;

@@ -729,6 +729,16 @@ pub(super) unsafe fn i02c133942fbd0384(l: &Launch, lid0: u32, k: R<1>, x0: u32, 
 	return res;
 }
 
+/// `clif_f16_slot`.
+#[inline]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i0317a54c8f964651(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: &mut [R<2>; 29], x2: R<1>) -> R<2> {
+	let mut live = k;
+	let mut res = Z2;
+	res = i5a8c6a36946a59ce(l, lid0, live, x0, &mut (*x1), 0u32, x2);
+	return res;
+}
+
 /// `own_get`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i0319e7a4dc5add49(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<1>, x2: R<1>) -> R<2> {
@@ -2357,55 +2367,6 @@ pub(super) unsafe fn i077c7daa15af66dc(l: &Launch, lid0: u32, k: R<1>, arg0: *co
 				}
 			}
 		}
-	}
-	res
-}
-
-/// `k0_atom`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i07af003759688fe2(l: &Launch, lid0: u32, k: R<1>, x0: &mut [R<2>; 31], x1b: *const u8, x1i: u32, x2: R<1>, x3: R<1>, x4: R<2>, x5: R<1>, x6: &mut R<1>) -> R<1> {
-	let [mut x8, mut x9] = [Z1; 2];
-	let mut x7 = Z2;
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let mut t0 = live;
-	loop {
-		x8 = i25726f774c68bcab(l, lid0, t0, &mut (*x0), x5, &mut x7, &mut (*x6));
-		let t1 = splat(4294967295u32);
-		let t2: R<1> = R([vcneq_u32(x8[0], t1[0])]);
-		let t3: R<1> = R([vandq_u32(t0[0], t2[0])]);
-		{
-			res = R([vbslq_u32(t3[0], x8[0], res[0])]);
-			live = R([vbicq_u32(live[0], t3[0])]);
-		}
-		t0 = R([vandq_u32(t0[0], live[0])]);
-		if any(&t0) {
-			let t4 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-			t0 = R([vandq_u32(t0[0], t4[0])]);
-		}
-		if !any(&t0) { break; }
-	}
-	if any(&live) {
-		let t5 = sx64(x3);
-		let t6 = cat_w(lo(x2), Z1);
-		let t7 = splat64(((-1i32) as i64) as u64);
-		id3fd4ead39d0f9ab(l, lid0, live, x1b, x1i, 1u32, (*x0)[21], t6, t5, t7, x4, x7);
-		x9 = i92dd542f4b32341f(l, lid0, live, &mut (*x0), x5, 30u32);
-		let t8 = splat(4294967295u32);
-		let t9: R<1> = R([vceqq_u32(x9[0], t8[0])]);
-		let mut t10 = Z1;
-		let t11: R<1> = R([vandq_u32(live[0], t9[0])]);
-		let t12: R<1> = R([vbicq_u32(live[0], t9[0])]);
-		{
-			t10 = R([vbslq_u32(t11[0], t8[0], t10[0])]);
-		}
-		if any(&t12) {
-			let t13 = ia1d10dbda523ea93(l, lid0, t12, &mut (*x0), x1b, x1i, x2, x3, x9, &mut (*x6));
-			t10 = R([vbslq_u32(t12[0], t13[0], t10[0])]);
-		}
-		res = R([vbslq_u32(live[0], t10[0], res[0])]);
-		live = R([vbicq_u32(live[0], live[0])]);
 	}
 	res
 }

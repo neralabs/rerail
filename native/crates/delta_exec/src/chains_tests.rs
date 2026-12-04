@@ -105,7 +105,7 @@ fn rendered(fx: &Fx, ch: BlockId) -> Vec<String> {
     all
 }
 
-/// l0's fourteen rules lowered: each reader rule one single-file chain on its document's tape, `k_order` (which reads
+/// l0's twenty-one rules lowered: each reader rule one single-file chain on its document's tape, `k_order` (which reads
 /// `boot`, a trace) a cold chain and a term each for `boot` and `doc`. Written by hand from the rules.
 #[test]
 fn l0s_chains_are_the_hand_written_ones() {
@@ -114,6 +114,8 @@ fn l0s_chains_are_the_hand_written_ones() {
     let ch = launch(&mut fx, &heads);
     let clause = r#"source kind(d@doc, c@0.1, "clause") +0"#;
     let body = r#"join field(d, c, "body", b@1.3) +1; join child(d, b, l@2.2, k@2.3) +2"#;
+    let not_call = r#"anti kind(d, r, "functor_call"); anti kind(d, r, "binary_expression")"#;
+    let eq = r#"semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; semi text(d, o, "="); join field(d, l, "right", r@4.3) +4"#;
     let mut want: Vec<String> = [
         format!(r#"k_rule single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "relation", n@2.3) +2; join text(d, n, h@2.2) -> k_rule(d, c, h)"#),
         format!(r#"k_arg single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "arguments", l@2.3) +2; join child(d, l, a@3.2, i@3.3) +3 -> k_arg(d, c, -1, -1, i, a)"#),
@@ -121,9 +123,19 @@ fn l0s_chains_are_the_hand_written_ones() {
         format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "atom"); join field(d, l, "arguments", al@3.3) +3; join child(d, al, a@4.2, i@4.3) +4 -> k_arg(d, c, k, -1, i, a)"#),
         format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "relation", n@4.3) +4; join text(d, n, r@4.2) -> k_step(d, c, k, -1, "not", r)"#),
         format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "arguments", al@4.3) +4; join child(d, al, a@5.2, i@5.3) +5 -> k_arg(d, c, k, -1, i, a)"#),
-        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; join text(d, o, op@3.2) -> k_step(d, c, k, -1, "cmp", op)"#),
-        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "left", a@3.3) +3 -> k_arg(d, c, k, -1, 0, a)"#),
-        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "right", a@3.3) +3 -> k_arg(d, c, k, -1, 1, a)"#),
+        // A comparison, but one whose right side is a call: two negated views, after the node they test.
+        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; join text(d, o, op@3.2); join field(d, l, "right", r@4.3) +4; {not_call} -> k_step(d, c, k, -1, "cmp", op)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "left", a@3.3) +3; join field(d, l, "right", r@4.3) +4; {not_call} -> k_arg(d, c, k, -1, 0, a)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "right", a@3.3) +3; anti kind(d, a, "functor_call"); anti kind(d, a, "binary_expression") -> k_arg(d, c, k, -1, 1, a)"#),
+        // A function's call (`v = @f(a, …)`): its step named by the function, its arguments, its result argument −1.
+        format!(r#"k_step single: {clause}; {body}; {eq}; semi kind(d, r, "functor_call"); join field(d, r, "function", n@5.3) +5; join text(d, n, f@5.2) -> k_step(d, c, k, -1, "fn", f)"#),
+        format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "functor_call"); join field(d, r, "arguments", al@5.3) +5; join child(d, al, a@6.2, i@6.3) +6 -> k_arg(d, c, k, -1, i, a)"#),
+        format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "functor_call"); join field(d, l, "left", v@5.3) +5 -> k_arg(d, c, k, -1, -1, v)"#),
+        // An operation (`v = a + b`): its step named by the operator, `a` and `b` its arguments, its result −1.
+        format!(r#"k_step single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, r, "operator", bo@5.3) +5; join text(d, bo, op@5.2) -> k_step(d, c, k, -1, "fn", op)"#),
+        format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, r, "left", a@5.3) +5 -> k_arg(d, c, k, -1, 0, a)"#),
+        format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, r, "right", a@5.3) +5 -> k_arg(d, c, k, -1, 1, a)"#),
+        format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, l, "left", v@5.3) +5 -> k_arg(d, c, k, -1, -1, v)"#),
         r#"k_var single: source kind(d@doc, t@0.1, "variable") +0; join text(d, t, v@0.2) -> k_var(d, t, v)"#.into(),
         r#"k_str single: source kind(d@doc, t@0.1, "string") +0; join value(d, t, s@0.2) -> k_str(d, t, s)"#.into(),
         r#"k_num single: source kind(d@doc, t@0.1, "number") +0; join value(d, t, n@0.2) -> k_num(d, t, n)"#.into(),
@@ -141,13 +153,13 @@ fn l0s_chains_are_the_hand_written_ones() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
-    assert_eq!(answer(b), Answer { chains: 17, longest: 7, patterns: 1, refused: 0, first: None, single: 13, unported: 0 });
+    assert_eq!(answer(b), Answer { chains: 24, longest: 10, patterns: 1, refused: 0, first: None, single: 20, unported: 0 });
     let boot = fx.s("boot") as u32;
     let mut ps: Vec<_> = patterns(b).collect();
     ps.sort();
     assert_eq!(ps, vec![(boot, 2, 0b01)], "boot by its path, from doc's term (the counted head has no recheck to probe it by its stratum)");
     let lists = |at: usize| rerail_delta_twins::chains::list(b, at).count();
-    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [13, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
+    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [20, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
 }
 
 /// Each refusal named on its rule, the rules beside them lowered; the first by module and rule is the answer's.
@@ -165,6 +177,7 @@ fn each_refusal_names_its_rule() {
         "p(n) :- kind(d, n, \"atom\"), e(n).".into(),
         format!("p(x) :- {}.", long.join(", ")),
         format!("p(y0) :- w({}).", wide.join(", ")),
+        "p(v) :- e(x), v = x + 1.".into(),
     ]
     .join("\n");
     let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
@@ -172,13 +185,13 @@ fn each_refusal_names_its_rule() {
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
     let whys: Vec<u32> = (0..word::<u32>(b, CH_RULES_AT) as usize).map(|i| item(b, i).2).collect();
-    assert_eq!(whys, vec![0, WHY_NOT_UNBOUND, WHY_CMP_UNBOUND, WHY_CMP_UNBOUND, WHY_HEAD_UNBOUND, WHY_CROSS_VIEW, WHY_TOO_LONG, WHY_TOO_WIDE], "a rule an item, in node order");
+    assert_eq!(whys, vec![0, WHY_NOT_UNBOUND, WHY_CMP_UNBOUND, WHY_CMP_UNBOUND, WHY_HEAD_UNBOUND, WHY_CROSS_VIEW, WHY_TOO_LONG, WHY_TOO_WIDE, WHY_FN], "a rule an item, in node order");
     let a = answer(b);
-    assert_eq!((a.refused, a.first.map(|f| f.2)), (7, Some(WHY[WHY_NOT_UNBOUND as usize])));
+    assert_eq!((a.refused, a.first.map(|f| f.2)), (8, Some(WHY[WHY_NOT_UNBOUND as usize])));
     // Through the host's call: refused, the first named, and nothing kept.
     drop(l);
     let e = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).err().expect("refused");
-    assert!(e.contains("a negation of a variable no earlier step binds") && e.contains("7 rules refused"), "{e}");
+    assert!(e.contains("a negation of a variable no earlier step binds") && e.contains("8 rules refused"), "{e}");
 }
 
 /// Real programs: the data layer's lint programs, lowered to Datalog by the engine that runs them today, that are K0
@@ -195,7 +208,7 @@ fn real_programs_lower_or_name_their_refusals() {
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
     let rules = word::<u32>(b, CH_RULES_AT) as usize;
-    let mut by_why = [0usize; 9];
+    let mut by_why = [0usize; WHY.len()];
     for i in 0..rules {
         by_why[item(b, i).2 as usize] += 1;
     }

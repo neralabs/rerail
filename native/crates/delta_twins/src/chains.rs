@@ -89,7 +89,7 @@ pub const CHAIN_NAMES: [&str; 24] = [
     "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
     "after", "bound",
 ];
-pub const NAMES: usize = CHAIN_NAMES.len() + 3;
+pub const NAMES: usize = CHAIN_NAMES.len() + 4;
 /// The K-form's relations' first name, and their count.
 pub const N_KFORM: usize = 13;
 pub const KFORM: usize = 8;
@@ -100,6 +100,11 @@ pub const N_AFTER: usize = 22;
 pub const N_BOUND: usize = 23;
 pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
 pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
+/// A function's call (`fn`; R13, the *Incremental Primitives* page §9).
+pub const N_FN: usize = CHAIN_NAMES.len() + 3;
+/// The comparison `=`, which a function's call is read from (`v = @f(…)`).
+pub const N_EQ: usize = 7;
+const _: () = assert!(CHAIN_NAMES[N_EQ].len() == 1 && CHAIN_NAMES[N_EQ].as_bytes()[0] == b'=');
 /// The views: their arities, and the column holding the node a row is (`NONE32`: `doc`, a row the document).
 pub const VIEWS: usize = 7;
 pub const VIEW_DOC: u32 = 6;
@@ -225,9 +230,11 @@ pub const WHY_BAD_TERM: u32 = 8;
 /// A rule that negates a relation of its own recursive part (its head, or one that reaches it): recursion through
 /// negation, which no stratum order can run (R11).
 pub const WHY_NEG_RECURSIVE: u32 = 9;
+/// A function's call, which the chains do not run yet: R13's `map` step is being built.
+pub const WHY_FN: u32 = 10;
 
 /// Why a rule is refused, by its code.
-pub const WHY: [&str; 10] = [
+pub const WHY: [&str; 11] = [
     "",
     "a body longer than a chain is built for",
     "a step or head wider than a chain is built for",
@@ -238,6 +245,7 @@ pub const WHY: [&str; 10] = [
     "a comparison of no known operator",
     "an argument that is no term",
     "a negation of its own recursive part (recursion through negation: not stratified)",
+    "a function's call (R13: the map step is being built)",
 ];
 
 /// A location's word.
@@ -428,6 +436,9 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
         cols += arity;
         if arity > MAX_ARITY && why == 0 {
             why = WHY_TOO_WIDE;
+        }
+        if k.get(STEP, id, 4) == names[N_FN] && why == 0 {
+            why = WHY_FN;
         }
         if k.get(STEP, id, 4) == names[N_CMP] {
             continue;

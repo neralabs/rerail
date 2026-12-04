@@ -170,6 +170,7 @@ UKL_INLINE void ch_measure(Kf k, Blk ch, uint32_t item) {
         steps++;
         cols += arity;
         if (arity > CH_MAX_ARITY && why == 0u) why = CH_WHY_TOO_WIDE;
+        if (state_get(k.t, k.step, id, 4u) == ch_name(ch, CH_N_FN) && why == 0u) why = CH_WHY_FN;
         if (state_get(k.t, k.step, id, 4u) == ch_name(ch, CH_N_CMP)) continue;
         terms++;
         uint32_t v = ch_view_of(ch, state_get(k.t, k.step, id, 5u), arity);

@@ -45,7 +45,7 @@ pub unsafe fn chains_names_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			if951f3c46ee60376(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i3b113d7f6cc06d6a(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }
