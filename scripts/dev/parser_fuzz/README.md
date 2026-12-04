@@ -26,6 +26,7 @@ For a finite session, use `--turns N` in a terminal. To set the duration of each
 LLVM libFuzzer spends ten minutes mutating inputs per target visit by default. The timer starts after libFuzzer loads the corpus.
 The worker sends new coverage inputs, findings, and counters to the coordinator about every five seconds.
 Each checkpoint leaves the fuzzer running. A farm disconnect can lose work since the last checkpoint.
+The worker stops a stalled driver after ten minutes without a new fuzz callback, including during corpus loading.
 On recovery, the worker loads the saved corpus, uses a new random seed, and finishes the remaining time for that target.
 LibFuzzer reconstructs its edge map from the corpus. Its in-memory mutation sequence starts anew.
 

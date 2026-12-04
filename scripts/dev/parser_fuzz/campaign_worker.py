@@ -17,6 +17,7 @@ import zipfile
 from build import TEST, build
 
 PREFIX = "RERAIL_FUZZ_EVENT "
+IDLE_SECONDS = 600
 
 
 def emit(kind, **values):
@@ -71,6 +72,9 @@ def run(packet, work):
         RERAIL_LIBFUZZER_ARGS=json.dumps(options),
         RERAIL_FUZZ_HEARTBEAT="1",
         RERAIL_FUZZ_TREE_TIER=str(spec["tier"]),
+        # This process has its own progress watchdog. Its corpus replay plus mutation
+        # budget can exceed libtest's process-wide wall-clock limit on a healthy turn.
+        RERAIL_TEST_TIMEOUT="0",
     )
     command = ["nice", "-n", "19", str(binary), "--exact", TEST, "--ignored", "--nocapture"]
     log_path = work / "driver.log"
@@ -78,6 +82,8 @@ def run(packet, work):
         proc = subprocess.Popen(command, env=env, cwd=work, stdout=output, stderr=subprocess.STDOUT)
         started = None
         stopping = False
+        last_callbacks = 0
+        last_progress = time.monotonic()
         tail = collections.deque(maxlen=12)
         coverage = {}
         try:
@@ -100,10 +106,18 @@ def run(packet, work):
                 stats = snapshot(work, known, elapsed, coverage)
                 if proc.poll() is not None:
                     break
+                callbacks = stats.get("callbacks", 0)
+                now = time.monotonic()
+                if callbacks > last_callbacks:
+                    last_callbacks = callbacks
+                    last_progress = now
+                elif now - last_progress >= IDLE_SECONDS:
+                    tail.append(f"The fuzz callback count did not advance for {IDLE_SECONDS} seconds.")
+                    break
                 if not stopping and elapsed >= spec["seconds"]:
                     proc.send_signal(signal.SIGUSR1)
                     stopping = True
-                elif stopping and elapsed > spec["seconds"] + 600:
+                elif stopping and elapsed > spec["seconds"] + IDLE_SECONDS:
                     tail.append("The driver did not finish within ten minutes of its graceful-stop signal.")
                     break
             ok = (
