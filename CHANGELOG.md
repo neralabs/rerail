@@ -4,6 +4,18 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## 0.2.5 (2026-12-04)
+
+### Changed
+
+- The dashboard lists the rules that come from no rule pack in one place, Custom rules, which takes the place of Created by you and the This worktree page. A rule there that is not in the repo's `.rerail/rules` folder is tagged On this computer, and a rule's details say where it lives, as `/rerail-create` now does.
+- `/rerail-create` writes a rule you ask for as a file in the repo's `.rerail/rules` folder, to commit like any other change, so everyone using Rerail in the repo gets it once it is merged. A rule kept on this computer only is now the choice you ask for. Create a rule in the dashboard says so.
+- The rules in a repository's `.rerail/rules` folder are called this repository's own rules, in `rerail packs list`, `rerail rules show`, the note on a steer and the docs, where they were this worktree's own rules.
+
+### Fixed
+
+- `rerail rules add`, `rules import`, `rules export`, `rerail scrub` and the other commands that write the Rerail home with no daemon running now keep the home private to you (`0700`), as `rerail daemon start` does, and a `.rerail` rule kept on this computer is written out under `created-rules/` in folders `0700` as files `0600`.
+
 ## 0.2.4 (2026-12-04)
 
 0.2.4 makes `.rerail`, Rerail's own rule language, the way rules are written. It can express architectural, higher-level rules, more powerful than linter rules, as the new Prisma, Postgres migrations, TanStack Query and Python packs show. Every other pack now ships its rules in `.rerail` too, and `/rerail-create` writes your code rules in it, with no pack needed. Rules and packs now run as set, with no approval step. Security fixes keep each coding agent to its own repository and out of files that hold secrets. Checks after an edit answer sooner and steer only the agent that made the change, subagents included, and `rerail update` brings your packs along.
