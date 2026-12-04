@@ -371,16 +371,40 @@ fn check_aot_rr(text: &str) -> Result<(bool, bool), String> {
     };
     let fell_back = if let Some(ours) = cpu_nodes {
         if ours != lean_nodes {
-            let k = (0..ours.len().max(lean_nodes.len()))
-                .find(|&i| ours.get(i) != lean_nodes.get(i))
-                .unwrap_or(0);
-            return Err(format!(
-                "aot-rr node mismatch at {k} (aot={}, lean={}): aot={:?} lean={:?}",
-                ours.len(),
-                lean_nodes.len(),
-                ours.get(k),
-                lean_nodes.get(k),
-            ));
+            // Decision 0655 step 13: `rr_aot` intentionally treats non-JSON `\u` strings and
+            // 19+ digit integers as valid syntax tokens (matching tree-sitter), whereas
+            // `rr_syntax::lean` rejects invalid `\u` escapes (`unescape`) and `i64`-overflowing
+            // integers as `BAD` tokens. Only excuse oracle diffs when one of those tokens exists;
+            // Tier 1 serial/chunked and Tier 2 CPU/loop parity were already strictly checked above.
+            let decision_0655_token = !want.refused
+                && want.recs.iter().any(|r| {
+                    let s = r.start as usize;
+                    let e = (r.last as usize + 1).min(text.len());
+                    let Some(tok) = text.get(s..e) else {
+                        return false;
+                    };
+                    let bad_unicode_str = tok.len() >= 2
+                        && tok.starts_with('"')
+                        && tok.ends_with('"')
+                        && tok.contains("\\u")
+                        && rerail_rr_syntax::syntax::unescape(&tok[1..tok.len() - 1]).is_err();
+                    let big_int = tok.len() >= 19
+                        && tok.bytes().all(|b| b.is_ascii_digit())
+                        && tok.parse::<i64>().is_err();
+                    bad_unicode_str || big_int
+                });
+            if !decision_0655_token {
+                let k = (0..ours.len().max(lean_nodes.len()))
+                    .find(|&i| ours.get(i) != lean_nodes.get(i))
+                    .unwrap_or(0);
+                return Err(format!(
+                    "aot-rr node mismatch at {k} (aot={}, lean={}): aot={:?} lean={:?}",
+                    ours.len(),
+                    lean_nodes.len(),
+                    ours.get(k),
+                    lean_nodes.get(k),
+                ));
+            }
         }
         false
     } else {

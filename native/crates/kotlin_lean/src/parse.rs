@@ -755,6 +755,13 @@ impl<'a> P<'a> {
         if self.is_word(w::DO) {
             return self.do_while();
         }
+        // `(a)` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a` to
+        // `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
+        // on `)`, never `parenthesized_expression` (yielding either a destructuring declaration
+        // or an ERROR node).
+        if self.peek() == T::LParen && self.is_ident_at(1) && self.kind_at(2) == T::RParen {
+            return self.refuse();
+        }
         if let Some(op) = self.assignment_ahead() {
             return self.assignment(op);
         }

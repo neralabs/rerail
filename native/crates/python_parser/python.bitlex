@@ -118,6 +118,7 @@ regions hidden {
     refuse "a comment in an interpolation" at code hash
     refuse "past 7 frames (f-strings and brackets) or 4 f-strings deep in an interpolation" at deep
     refuse "a `{` or a line break in a format spec" at spec lbrace | lf
+    refuse "a format spec open at the end of the file" at spec ~next(~empty)
     refuse "an interpolation's `=`" at end prev(eq_end) | prev(blank) & prev(eq_end, 2)
   }
 }
@@ -184,7 +185,7 @@ mask second     = (prev(two_start) | prev(two_start_three, 2)) & code
 # three (`check`). The lean lexer reads `....` as an ellipsis and a `.`; here it is refused, to the lean parser.
 # Two dots are two operators.
 mask ell_at     = code & dot & next(dot) & next(dot, 2) & ~prev(dot)
-mask p_start    = code & punct & ~second & ~number & ~conv_at & ~fill(ell_at, ~dot)
+mask p_start    = code & punct & ~second & ~number & ~conv_at & ~fill(ell_at, ~dot) & ~(bang & ~next(eq))
 assume "an ellipsis starts at the first of three dots" at starts ell_at = dot & next(dot) & next(dot, 2) & ~prev(dot)
 assume "an operator starts at its first byte, but an ellipsis's or a conversion's (a `!` with no `=`): a start is never a pair's second" at starts p_start = punct & ~(dot & next(dot) & next(dot, 2) & ~prev(dot)) & ~(bang & ~next(eq))
 token punct     = start p_start pair two_start
@@ -230,6 +231,9 @@ mark dedent     = lf & code & depth.eq(0), end, shallower, settles, ends
 # A list's trailing comma, before its closer (a target list's, before its `=`): the lean parser
 # keeps it and the closer.
 mark trail      = tokens "," ")" | "]" | "}" | "="
+# An expression list's trailing comma, before a statement/clause terminator or a line break.
+mark trail_expr = tokens "," ";" | ":" | ")" | "]" | "}" | "=" | "from" | end
+mark trail_nl   = tokens "," ~bad with newline
 # `from __future__`: a statement of its own.
 mark future     = tokens "from" "__future__"
 # A name before `[`: in a type, a generic type's (tree-sitter-python's `generic_type`).
@@ -353,9 +357,9 @@ tree python {
   choice assign_tail    = wrap assignment left in pattern assign_rest
                         | wrap augmented_assignment left in pattern operator: aug_op right: rhs
   choice assign_rest    = '=' right: rhs | ':' type: types ['=' right: rhs]
-  choice rhs nested     = expression [wrap expression_list _ in expression (',' [list_part])+
+  choice rhs nested     = expression [expr_tail
                                     | wrap assignment left in pattern '=' right: rhs]
-                        | star_item wrap expression_list _ in expression (',' [list_part])+
+                        | star_item expr_tail
                         | yield
   choice aug_op         = '+=' | '-=' | '*=' | '/=' | '%=' | '&=' | '|=' | '^=' | '@=' | '**=' | '//=' | '<<=' | '>>='
   # A type: a generic type, or an expression. A union over a generic (`list[int] | None`) is a
@@ -377,8 +381,10 @@ tree python {
   node break_statement  = 'break'
   node continue_statement = 'continue'
   # One expression, or a list of them (tree-sitter-python's `_expressions`).
-  choice expressions nested = expression [wrap expression_list _ in expression (',' [list_part])+]
-                        | star_item wrap expression_list _ in expression (',' [list_part])+
+  choice expressions nested = expression [expr_tail]
+                        | star_item expr_tail
+  choice expr_tail      = wrap expression_list _ in expression ',' [list_part (',' list_part)* [trail_list]]
+  choice trail_list     = trail_expr ',' | trail_nl ','
   # An expression list's item, or a list's only one: an expression, or a splat read as a
   # primary (`*a.b()`, the splat the attribute's object), its name in no slot.
   choice list_part      = expression | star_item
@@ -503,7 +509,7 @@ tree python {
   # A backslash that starts no escape is a leaf of its own (lean's `Backslash`); a raw string's
   # are its text.
   node string_content   = (str_text | escape_sequence | '\\' | escape_interpolation)+
-  hidden newline indent dedent trail future generic kw_sep real w_paren target_paren l_many t_alias m_stmt kw_pat
+  hidden newline indent dedent trail trail_expr trail_nl future generic kw_sep real w_paren target_paren l_many t_alias m_stmt kw_pat
   # The tokens tree-sitter's grammar implies: no leaf on the tape.
   implied pass_statement 'pass'
   implied string_content str_text
@@ -530,8 +536,8 @@ tree python {
   implied lambda 'lambda' ':'
   implied lambda_parameters ','
   implied lambda_param '='
-  implied rhs ',' '='
-  implied expressions ','
+  implied rhs '='
+  implied expr_tail ','
   implied return_statement 'return'
   implied raise_statement 'raise' 'from'
   implied delete_statement 'del'

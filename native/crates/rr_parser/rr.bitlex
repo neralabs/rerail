@@ -86,6 +86,7 @@ class c_g       = 'g'
 class c_w       = 'w'
 class c_k       = 'k'
 class c_b       = 'b'
+class eol       = '\n' '\r'
 
 mask last_byte  = ~next(~empty)
 
@@ -248,12 +249,12 @@ skip ws
 # number's own token, which tier 2 reads where it reads the number.
 mark float_at    = empty, at number when count(dot) at least 1
 # The file's end ends a line too: a setting ends there.
-mark line        = lf, end
+mark line        = eol, end
 # A line break, but not after a `,`: a list goes on over lines. The gap's, from the grammar
 # token before, as lean's parser asks it. The line breaks' marks come before the marks of
 # tokens: a statement takes one where it ends, without taking the token, and no mark of tokens
 # taken there may follow, so each is a peek at the tokens (decision 0673 step 1).
-mark newline     = lf unless after ",", end
+mark newline     = eol unless after ",", end
 # An I/O directive's relations end at once where a `.` is next, as the lean parser's `list(DOT, …)`; else it reads
 # one at least. Taken at the next statement's `.`, so declared before every mark a statement tests there: it passes
 # the line breaks' alone.

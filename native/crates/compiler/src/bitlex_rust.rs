@@ -3185,13 +3185,14 @@ impl<'a> G<'a> {
                 if def.word != 0 {
                     c.push(Cond::word(format!("w::{}", self.word_const(def.word as u8))));
                 }
-                let bit = Cond::text(format!("self.bit_at(self.i, {b})"));
-                c.push(if def.end { Cond::Or(vec![Cond::text("self.i >= self.n"), bit]) } else { bit });
+                let mut bit_c = vec![Cond::text(format!("self.bit_at(self.i, {b})"))];
                 for w in def.unless_after {
                     if let Some(id) = self.word_of(&String::from_utf8_lossy(w)) {
-                        c.push(Cond::text(format!("{{ let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::{} }}", self.word_const(id))));
+                        bit_c.push(Cond::text(format!("{{ let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::{} }}", self.word_const(id))));
                     }
                 }
+                let bit = all(bit_c);
+                c.push(if def.end { Cond::Or(vec![Cond::text("self.i >= self.n"), bit]) } else { bit });
                 ors.push(all(c));
                 continue;
             }
@@ -3901,14 +3902,27 @@ impl<'a> G<'a> {
                     if def.word != 0 {
                         c.push(format!("self.word() == {}", def.word));
                     }
-                    c.push(if def.end { format!("(if self.i < self.n {{ self.bit_at(self.i, {b}) }} else {{ true }})") } else { format!("self.bit_at(self.i, {b})") });
+                    let mut bit_c = vec![format!("self.bit_at(self.i, {b})")];
+                    if def.end {
+                        for w in def.unless_after {
+                            if let Some(id) = self.word_of(&String::from_utf8_lossy(w)) {
+                                bit_c.push(format!("{{ let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::{} }}", self.word_const(id)));
+                            }
+                        }
+                        let bit = bit_c.join(" && ");
+                        c.push(format!("(if self.i < self.n {{ {bit} }} else {{ true }})"));
+                    } else {
+                        c.push(bit_c.remove(0));
+                    }
                 } else {
                     c.push("false".into());
                 }
-                // `unless after W`: none after the word.
-                for w in def.unless_after {
-                    if let Some(id) = self.word_of(&String::from_utf8_lossy(w)) {
-                        c.push(format!("{{ let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::{} }}", self.word_const(id)));
+                // `unless after W`: none after the word (already folded inside `self.i < self.n` when `bit` + `end`).
+                if !(def.bit.is_some() && def.end) {
+                    for w in def.unless_after {
+                        if let Some(id) = self.word_of(&String::from_utf8_lossy(w)) {
+                            c.push(format!("{{ let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::{} }}", self.word_const(id)));
+                        }
                     }
                 }
                 // `before` and `unless before`: the runs from the token, each kind of them one tree of the runs'

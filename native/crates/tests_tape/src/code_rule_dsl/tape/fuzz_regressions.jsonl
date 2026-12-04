@@ -37,3 +37,22 @@
 {"id":"scala-bare-minus-eof-comment","dialect":"scala","issue":"scala_lean accepted bare prefix operator - before EOF comment as operator_identifier","text":"-//ymnj ttcoe e A\n"}
 {"id":"go-leading-semis-newline-terminator","dialect":"go","issue":"go_lean consumed ; after newline as previous statement terminator and elided EmptyStatement child","text":"package main\n\n;;;;import \"os\"\n"}
 {"id":"c-preproc-directive-dollar","dialect":"c","issue":"c_lean included $ inside preproc_directive name instead of stopping at [a-zA-Z0-9_]","text":"#defiine$F(x) (x)\n"}
+{"id":"aot-python-chunked-speculative-underflow","dialect":"aot-python","issue":"lex_chunked speculative lanes panicked on rd_open+1 overflow / rd_code underflow","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = f\"{x:}\"\n"}
+{"id":"aot-python-bare-bang-strata","dialect":"aot-python","issue":"p_start in python.bitlex missed ~(bang & ~next(eq)), causing strata vs lex divergence on bare !","text":"/w! a"}
+{"id":"aot-python-unclosed-fspec-strata","dialect":"aot-python","issue":"strata accepted unclosed format spec at EOF while serial lex refused it","text":"f\"{x:\\"}
+{"id":"aot-python-fspec-last-byte-newline","dialect":"aot-python","issue":"RefuseAt::Spec off-by-one missed newline at last byte c of format spec","text":"f\"{x:\n}\""}
+{"id":"aot-python-fspec-last-byte-brace","dialect":"aot-python","issue":"RefuseAt::Spec off-by-one missed brace at last byte c of format spec","text":"f\"{x:{}\""}
+{"id":"aot-python-expr-list-trailing-comma","dialect":"aot-python","issue":"python.bitlex omitted trailing comma leaf in multi-item expression_list","text":"x = _before, ti,\n"}
+{"id":"aot-python-expr-list-single-trailing-comma","dialect":"aot-python","issue":"python.bitlex must omit trailing comma leaf in single-item expression_list","text":"x = a,\n"}
+{"id":"aot-kotlin-fill-eof-padding-bits","dialect":"aot-kotlin","issue":"stage-2 fused carried fill lacked & lv[i] mask at EOF, panicking in run_last(&m_nb, s)","text":" n/o/01"}
+{"id":"aot-kotlin-nul-in-comment","dialect":"aot-kotlin","issue":"NUL byte inside comment caused tree-sitter parity mismatch in kotlin_aot","text":"// a\u0000b"}
+{"id":"aot-kotlin-empty-char-literal","dialect":"aot-kotlin","issue":"empty char literal '' was accepted by kotlin_aot instead of refused","text":"\"\"''\"\""}
+{"id":"aot-kotlin-lone-cr-line-break","dialect":"aot-kotlin","issue":"lone CR was not treated as eol line break in kotlin.bitlex","text":"class A\nim\rporbl c9"}
+{"id":"aot-kotlin-non-assignable-infix","dialect":"aot-kotlin","issue":"assign_tail retagged non-assignable infix_expression root before checking assignable_root","text":"weonst clas N = 1/somprintln"}
+{"id":"aot-kotlin-modifier-newline-get","dialect":"aot-kotlin","issue":"decl_mod allowed modifier across newline before get/set without semi","text":"annotation\nget//"}
+{"id":"aot-kotlin-deep-prefix-glr","dialect":"aot-kotlin","issue":"deep prefix chains before < hit tree-sitter-kotlin GLR MAX_VERSION_COUNT","text":"+++++++++++++++++++A<T"}
+{"id":"aot-kotlin-chained-lt-glr","dialect":"aot-kotlin","issue":"chained < comparisons hit tree-sitter-kotlin GLR MAX_VERSION_COUNT","text":"a < b < c < d"}
+{"id":"aot-kotlin-stmt-paren-ident-destr","dialect":"aot-kotlin","issue":"tree-sitter-kotlin reduces statement-start (ident) to multi_variable_declaration instead of parenthesized_expression","text":"(a)  \n   acit * 1 f(a)  \n   a "}
+{"id":"kotlin-stmt-paren-ident-destr","dialect":"kotlin","issue":"tree-sitter-kotlin reduces statement-start (ident) to multi_variable_declaration instead of parenthesized_expression","text":"(a)  \n   acit * 1 f(a)  \n   a "}
+{"id":"aot-rr-lone-cr-directive","dialect":"aot-rr","issue":"lone CR was not treated as eol line break in rr.bitlex","text":".policy \"a\"\r.mode steer\n"}
+{"id":"aot-rr-trailing-comma-eof","dialect":"aot-rr","issue":"unless_after suppressed end at EOF after trailing comma in bitlex_rust","text":".st(1,1,\n"}

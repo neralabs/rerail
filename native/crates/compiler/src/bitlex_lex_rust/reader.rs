@@ -398,11 +398,14 @@ impl Gen<'_> {
             let mut end_bad: Vec<(String, String)> = place_tests(RefuseAt::End, "s", None);
             let mut code_bad: Vec<(String, String)> = Vec::new();
             for (r, _) in tests.iter().filter(|(r, _)| r.at == RefuseAt::EndEmpty) {
-                code_bad.push((r.why.clone(), "s == rd_open + 1".to_owned()));
+                code_bad.push((r.why.clone(), "rd_open != usize::MAX && s == rd_open + 1".to_owned()));
             }
             for (r, m) in tests.iter().filter(|(r, _)| r.at == RefuseAt::Code) {
-                let hold = m.first().map_or("true".to_owned(), |m| format!("any_in(&{m}, rd_code, s - 1)"));
-                code_bad.push((r.why.clone(), format!("rd_code != usize::MAX && {hold}")));
+                let cond = match m.first() {
+                    Some(m) => format!("rd_code != usize::MAX && s > rd_code && any_in(&{m}, rd_code, s - 1)"),
+                    None => "rd_code != usize::MAX".to_owned(),
+                };
+                code_bad.push((r.why.clone(), cond));
             }
             let joined = |v: &[(String, String)]| (v.iter().map(|(w, _)| w.clone()).collect::<Vec<_>>().join("; "), v.iter().map(|(_, t)| format!("({t})")).collect::<Vec<_>>().join(" || "));
             let mut bad_fns = String::new();
@@ -435,7 +438,7 @@ impl Gen<'_> {
                 end(&mut h, true);
                 h.push_str(&at_place(RefuseAt::SpecStart, "s", None));
                 let _ = write!(h, "                // To the byte before the interpolation's `{}` (none at its `{sp}`'s next).\n                let Some(e) = first_bit(&{cb}[..made], s + 2) else {{\n                    if made < nw {{\n                        {PAUSE}\n                    }}\n                    refused = true;\n                    break 'tokens;\n                }};\n                let c = e - 1;\n", i.close);
-                h.push_str(&at_place(RefuseAt::Spec, "", Some(("s", "c - 1"))));
+                h.push_str(&at_place(RefuseAt::Spec, "", Some(("s", "c"))));
                 h.push_str(&pause_at("c + 1"));
                 h.push_str("                rd_code = usize::MAX;\n                c\n            }");
                 rows_out.push((row, format!("`{sp}`, a format spec, at its template's level 0"), h));

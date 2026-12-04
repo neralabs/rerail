@@ -904,7 +904,7 @@ impl<L: Layout> P<'_, L> {
             self.id(f::NAME)?;
         } else if self.kind() == t::IDENTIFIER {
             self.tk_as(true, k::IDENTIFIER, f::NAME)?;
-            while !((self.i >= self.n || self.bit_at(self.i, 2)) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 }) {
+            while !(self.i >= self.n || self.bit_at(self.i, 2) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 }) {
                 if PUNCTUATION[self.word() as usize] != 0 {
                     self.bump_as(PUNCTUATION[self.word() as usize])?;
                 } else if self.is_hash_word() {
@@ -919,7 +919,7 @@ impl<L: Layout> P<'_, L> {
                     break;
                 }
             }
-            if !((self.i >= self.n || self.bit_at(self.i, 2)) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 }) {
+            if !(self.i >= self.n || self.bit_at(self.i, 2) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 }) {
                 if self.word() == w::LBRACE_24 {
                     self.json()?;
                     self.field_made(f::ARGUMENT);

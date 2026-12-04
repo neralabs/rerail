@@ -468,7 +468,23 @@ fn replay_corpus_dir() {
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     return;
                 };
-                match aot_fuzz::check_aot(aot, text) {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    aot_fuzz::check_aot(aot, text)
+                }));
+                let res = match outcome {
+                    Ok(r) => r,
+                    Err(payload) => {
+                        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                            (*s).to_owned()
+                        } else if let Some(s) = payload.downcast_ref::<String>() {
+                            s.clone()
+                        } else {
+                            "panic".to_owned()
+                        };
+                        Err(format!("PANIC: {msg}"))
+                    }
+                };
+                match res {
                     Ok((valid, fell_back)) => {
                         if fell_back {
                             fallbacks.fetch_add(1, Ordering::Relaxed);

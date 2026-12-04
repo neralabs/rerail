@@ -3242,19 +3242,19 @@ impl Gen<'_> {
                 // The carried operations, a word at a time with a carry of their own, as stage 1's (`make_node`).
                 "fill" => {
                     let (s, x) = (self.val(ea(0)?)?, self.val(ea(1)?)?);
-                    let code = format!("{{\n            let (s, e) = ({s}[i], {x}[i]);\n            let b = !e | s;\n            let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n            let f = s | (!e & into);\n            c_{name} = f >> 63;\n            f\n        }}");
+                    let code = format!("{{\n            let (s, e) = ({s}[i], {x}[i]);\n            let b = !e | s;\n            let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n            let f = s | (!e & into);\n            c_{name} = f >> 63;\n            f & lv[i]\n        }}");
                     self.fuse(name, code, true);
                     return Ok(());
                 }
                 "escaped" => {
                     let a = self.val(ea(0)?)?;
-                    let code = format!("{{\n            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;\n            let bs = {a}[i];\n            let potential = bs & !c_{name};\n            let series = ((potential << 1) | ODD).wrapping_sub(potential);\n            let escape_and_terminal = series ^ ODD;\n            let escaped = escape_and_terminal ^ (bs | c_{name});\n            c_{name} = (escape_and_terminal & bs) >> 63;\n            escaped\n        }}");
+                    let code = format!("{{\n            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;\n            let bs = {a}[i];\n            let potential = bs & !c_{name};\n            let series = ((potential << 1) | ODD).wrapping_sub(potential);\n            let escape_and_terminal = series ^ ODD;\n            let escaped = escape_and_terminal ^ (bs | c_{name});\n            c_{name} = (escape_and_terminal & bs) >> 63;\n            escaped & lv[i]\n        }}");
                     self.fuse(name, code, true);
                     return Ok(());
                 }
                 "toggle" => {
                     let a = self.val(ea(0)?)?;
-                    let code = format!("{{\n            let mut v = {a}[i];\n            v ^= v << 1;\n            v ^= v << 2;\n            v ^= v << 4;\n            v ^= v << 8;\n            v ^= v << 16;\n            v ^= v << 32;\n            let v = v ^ 0u64.wrapping_sub(c_{name});\n            c_{name} = v >> 63;\n            v\n        }}");
+                    let code = format!("{{\n            let mut v = {a}[i];\n            v ^= v << 1;\n            v ^= v << 2;\n            v ^= v << 4;\n            v ^= v << 8;\n            v ^= v << 16;\n            v ^= v << 32;\n            let v = v ^ 0u64.wrapping_sub(c_{name});\n            c_{name} = v >> 63;\n            v & lv[i]\n        }}");
                     self.fuse(name, code, true);
                     return Ok(());
                 }
@@ -8447,9 +8447,9 @@ impl Gen<'_> {
             rec: Option<(usize, Option<String>)>,
             /// `A`'s conjuncts that read no region, as expressions (`rec`).
             rec_at: Vec<Expr>,
-            /// Its mask's one byte, where tier 2 may ask it of the bytes (decision 0623 step 5): kept by no
+            /// Its mask's bytes, where tier 2 may ask them of the bytes (decision 0623 step 5): kept by no
             /// accumulator, an extra keeps none of it, and no `else escape` reads it at the file's end.
-            byte: Option<u8>,
+            bytes: Option<Vec<u8>>,
             /// Its mask (under its `unless after`, `under_unless`).
             at: Expr,
             /// `X & C.eq(k)`: the loop's count `C` is `k` over the gap (`c_C == k`), its bits only at tokens.
@@ -8706,18 +8706,18 @@ impl Gen<'_> {
             for c in checks {
                 tests.push((c.kind.clone(), c.after, c.test, c.expr.clone(), c.least, bit));
             }
-            let byte = match (&mask, acc, unplaced, x.own >> bit & 1) {
+            let bytes = match (&mask, acc, unplaced, x.own >> bit & 1) {
                 _ if count.is_some() => None,
                 (Some(_), None, None, 0) => bytes_of_expr(at, x.stmts).and_then(|set| {
-                    let mut one = (0..=255u8).filter(|&b| set[usize::from(b)]);
-                    one.next().filter(|_| one.next().is_none())
+                    let bs: Vec<u8> = (0..=255u8).filter(|&b| set[usize::from(b)]).collect();
+                    (!bs.is_empty()).then_some(bs)
                 }),
                 _ => None,
             };
             if count.is_some() && unplaced.is_some() {
                 return Err(format!("tier 1 as Rust: mark {kind}: a count's `eq` with `else escape` is not written yet"));
             }
-            gaps.push(Gap { bit, mask, unless, name: kind.clone(), acc, rec, rec_at, byte, at: at.clone(), count });
+            gaps.push(Gap { bit, mask, unless, name: kind.clone(), acc, rec, rec_at, bytes, at: at.clone(), count });
         }
         let skip = match &skip {
             Some(e) => self.val(e)?,
@@ -9340,7 +9340,7 @@ impl Gen<'_> {
         let mut own_code = String::new();
         // The same where tier 2 asks the one-byte gap marks (`asked`) of the bytes: only the token tests' hits of them.
         let mut gap_asked = String::new();
-        let mut asked: Vec<(u8, u8, String, String)> = Vec::new();
+        let mut asked: Vec<(u8, Vec<u8>, String, String)> = Vec::new();
         // The same where tier 2 asks the token tests too (`tested`): no hits; and each gap mark's `unless`, by its bit.
         let mut gap_tested = String::new();
         let mut unless_of: HashMap<u8, String> = HashMap::new();
@@ -9350,7 +9350,7 @@ impl Gen<'_> {
         // asks `asi` of it. Not a mark with token tests, an `else escape`, an extra's own bits, or one asked of the bytes.
         // An extra keeps a mark of its own gap where its carrier is an extra's too: there it is the carrier's bit (an extra's
         // own bits have no `unless after`), as `carried` reads them.
-        let plain = |g: &Gap| !tests.iter().any(|t| t.5 == g.bit) && !unplaced_asks.iter().any(|u| u.0 == g.bit) && g.byte.is_none() && (g.acc.is_some() || g.mask.is_some() || g.rec.is_some());
+        let plain = |g: &Gap| !tests.iter().any(|t| t.5 == g.bit) && !unplaced_asks.iter().any(|u| u.0 == g.bit) && g.bytes.is_none() && (g.acc.is_some() || g.mask.is_some() || g.rec.is_some());
         let key = |g: &Gap| format!("{:?} {:?} {:?}", g.mask, g.acc, g.rec);
         let mut derived: Vec<(u8, u8, String)> = Vec::new();
         // Each mask's carrier: its mark of the lowest bit with no `unless after`.
@@ -9398,7 +9398,7 @@ impl Gen<'_> {
         code_bytes.code_fn = true;
         let mut spanned: Vec<(u8, String, String)> = Vec::new();
         for g in &gaps {
-            if tests.iter().any(|t| t.5 == g.bit) || unplaced_asks.iter().any(|u| u.0 == g.bit) || g.byte.is_some() || g.mask.is_some() || x.own >> g.bit & 1 == 1 || derived.iter().any(|d| d.0 == g.bit || d.1 == g.bit) {
+            if tests.iter().any(|t| t.5 == g.bit) || unplaced_asks.iter().any(|u| u.0 == g.bit) || g.bytes.is_some() || g.mask.is_some() || x.own >> g.bit & 1 == 1 || derived.iter().any(|d| d.0 == g.bit || d.1 == g.bit) {
                 continue;
             }
             let unless = if g.unless.is_empty() { String::new() } else { format!(" && !matches!(before, {})", g.unless.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" | ")) };
@@ -9492,7 +9492,7 @@ impl Gen<'_> {
             if !unless.is_empty() {
                 unless_of.insert(g.bit, unless.clone());
             }
-            let untested = match (&g.mask, g.acc, g.byte) {
+            let untested = match (&g.mask, g.acc, &g.bytes) {
                 (_, _, Some(_)) | (None, None, None) => None,
                 (_, Some(j), None) => Some(grp(format!("acc_{j}{}", if accs[j].here == "false" { String::new() } else { format!(" || here_{j}") }))),
                 (Some(m), None, None) => Some(format!("{cq}any_in(&{m}, from, s)")),
@@ -9501,10 +9501,10 @@ impl Gen<'_> {
                 let _ = write!(gap_tested, "                // `{}`\n                if ({since}){unless} {{\n                    marks |= 1 << {};\n                }}\n", g.name, g.bit);
             }
             let _ = write!(gap_code, "                // `{}`\n                if ({since}){unless} {{\n                    marks |= 1 << {};\n                }}\n", g.name, g.bit);
-            match g.byte {
-                Some(b) => {
+            match &g.bytes {
+                Some(bs) => {
                     let _ = write!(gap_asked, "                // `{}`\n                // Its gap's byte tier 2 asks (`gap`): here only the token tests' hits.\n                if (tested >> {1} & 1 == 1){unless} {{\n                    marks |= 1 << {1};\n                }}\n", g.name, g.bit);
-                    asked.push((g.bit, b, unless.clone(), g.name.clone()));
+                    asked.push((g.bit, bs.clone(), unless.clone(), g.name.clone()));
                 }
                 None => {
                     let _ = write!(gap_asked, "                // `{}`\n                if ({since}){unless} {{\n                    marks |= 1 << {};\n                }}\n", g.name, g.bit);
@@ -10835,8 +10835,15 @@ fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
                 out.push_str("    let _ = before;\n");
             }
             out.push_str("    match b {\n");
-            for (bit, byte, unless, name) in &asked {
-                let _ = writeln!(out, "        // `{name}`\n        {bit} => src[from..to].contains(&{byte:#04x}){unless},");
+            for (bit, bytes, unless, name) in &asked {
+                let cond = match bytes.as_slice() {
+                    [b] => format!("src[from..to].contains(&{b:#04x})"),
+                    bs => {
+                        let pats: Vec<String> = bs.iter().map(|b| format!("{b:#04x}")).collect();
+                        format!("src[from..to].iter().any(|&c| matches!(c, {}))", pats.join(" | "))
+                    }
+                };
+                let _ = writeln!(out, "        // `{name}`\n        {bit} => {cond}{unless},");
             }
             out.push_str("        _ => false,\n    }\n}\n");
         }

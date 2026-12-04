@@ -425,9 +425,9 @@ pub const ASKED: u32 = 0x806;
 pub fn gap(src: &[u8], from: usize, to: usize, before: u32, b: u32) -> bool {
     match b {
         // `line`
-        1 => src[from..to].contains(&0x0a),
+        1 => src[from..to].iter().any(|&c| matches!(c, 0x0a | 0x0d)),
         // `newline`
-        2 => src[from..to].contains(&0x0a) && !matches!(before, 4),
+        2 => src[from..to].iter().any(|&c| matches!(c, 0x0a | 0x0d)) && !matches!(before, 4),
         // `json_bad`
         11 => src[from..to].contains(&0x0c),
         _ => false,

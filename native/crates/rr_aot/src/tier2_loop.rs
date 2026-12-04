@@ -2384,7 +2384,7 @@ impl<L: Layout> P<'_, L> {
                     continue 'run;
                 }
                 141 => {
-                    if (self.i >= self.n || self.bit_at(self.i, 2)) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 } {
+                    if self.i >= self.n || self.bit_at(self.i, 2) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 } {
                         st = 5;
                         continue 'run;
                     } else if self.word() == w::LBRACE_24 {
@@ -2396,7 +2396,7 @@ impl<L: Layout> P<'_, L> {
                     }
                 }
                 142 => {
-                    if (self.i >= self.n || self.bit_at(self.i, 2)) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 } {
+                    if self.i >= self.n || self.bit_at(self.i, 2) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 } {
                         st = 141;
                         continue 'run;
                     } else if PUNCTUATION[self.word() as usize] != 0 || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 {
