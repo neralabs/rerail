@@ -187,7 +187,8 @@ export function registerHostCommands(pi: HostCommandHost, options: HostCommandOp
     const read = await readRerailSummary({
       host: options.host ?? "omp", sessionId: options.sessionId?.(), cwd, startState: () => launcherStartState(options),
     });
-    ctx.ui.notify(renderRerailSummary({ ...read, ruleCount: null, repositoryName: repositoryName(cwd), sigil: "/" }), "info");
+    // `/rerail-start` here runs the launcher as the person (`runLauncher`), so it accepts a checkout no person accepted.
+    ctx.ui.notify(renderRerailSummary({ ...read, ruleCount: null, repositoryName: repositoryName(cwd), sigil: "/", startAccepts: true }), "info");
   };
   register("rerail", summary);
   register("rerail-help", summary);

@@ -18,7 +18,7 @@ person says yes.
 An edit changes the rule in place, at once. An edit of a By Rerail rule is saved as the person's copy (`<id>-copy`),
 which turns the original off where the copy is added. A rule's page in the dashboard changes its mode, turns it off or
 removes it: `rules add` prints its link while the Rerail daemon runs. A dashboard link you pass on
-shows the dashboard only in a browser already connected to Rerail: say so with it, and that for another browser the
+shows the dashboard only in a browser connected to Rerail since the daemon last started: say so with it, and that for another browser the
 person runs `rerail manage` in a terminal.
 
 ## Before you start
@@ -225,7 +225,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - **Log rules.** The What happens row reads "Log: Rerail only records it, for you to review. I'm not told."
    - **This worktree only.** Before the card, check it can run here: `rerail state` must print `started` and `rerail state
      --set-up` must print `set-up`. Otherwise put one line above the card: the rule will not run until Rerail is started
-     here and the repo set up (`/rerail-start` does both).
+     here and the repo set up (`/rerail-start` does both; where `rerail status` says this checkout is not accepted, the
+     person runs `rerail start` in a terminal of their own).
    - **Rows you are unsure of.** Mark the row `Not sure`. Below the card, show one line from this repo that the rule catches and
      one that it misses, and set the rule to Log.
    - **Architecture rules.** Put the history result above the card in one line: `Checked against history: caught the first
@@ -265,7 +266,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      or your turn ends, and its `◆ Rerail` message reaches you at your next step after that: wait about 15 seconds without
      writing, then check. Show the message, then delete the file. This file is the one exception to not writing in the
      repository, and it must be gone before you reply.
-   - If no message comes, say so. The repo may not be started; `/rerail-start` starts it.
+   - If no message comes, say so. The repo may not be started; `/rerail-start` starts it, or, where `rerail status` says this
+     checkout is not accepted, the person runs `rerail start` in a terminal of their own.
    - Never run a command a command rule forbids to demonstrate it.
 
 A rule the person wrote by hand into `.rerail/rules/` can be checked as it is: `rerail rules test
