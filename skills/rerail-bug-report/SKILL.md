@@ -45,6 +45,10 @@ for that kind. The person decides; nothing leaves their computer until they say 
    **Not a bug**, when one of these explains it:
 
    - `repository.state` is not `started`: Rerail is not on here. `/rerail-start` starts it.
+   - `rerail status` says a coding agent's session recorded this checkout by its remote alone: no rule runs until the
+     person runs `rerail start` here, in a terminal of their own.
+   - The file is named like one holding secrets (`.env`, `secrets.yaml`, under `.ssh/`): `.rerail` rules and rules an
+     agent wrote do not read it, and a finding there reaches the agent as its rule and file only.
    - Nothing steered, and the rule's `on` is false or its `mode` is `log`: on Log, Rerail only records it and the agent is not
      told. A Log rule that recorded fine code as a violation is still a rule bug.
    - The rule is not in `repository.rules`: it is not on in this repository, or its pack is not installed
