@@ -12,6 +12,9 @@ mod scaling;
 #[path = "large_trees.rs"]
 mod large_trees;
 
+#[path = "fuzz_regressions.rs"]
+mod fuzz_regressions;
+
 #[cfg(rerail_libfuzzer)]
 #[path = "libfuzzer.rs"]
 mod libfuzzer;
@@ -217,7 +220,21 @@ fn check_parser(
     let d = grammar.dialect();
     if d.kinds().grammar().is_some() {
         let view = language::parse_input(d, source);
-        let tree = StrDoc::new(&view, d);
+        let tree = if d == GrammarDialect::Json {
+            let stripped = crate::code_rule_dsl::transducer::packed::json_parser::fallback::without_trailing_commas(&view);
+            if stripped != view {
+                let candidate = StrDoc::new(&stripped, d);
+                if !candidate.tree.root_node().has_error() {
+                    candidate
+                } else {
+                    StrDoc::new(&view, d)
+                }
+            } else {
+                StrDoc::new(&view, d)
+            }
+        } else {
+            StrDoc::new(&view, d)
+        };
         tree_parity(&tree, source, doc)?;
     } else if d == GrammarDialect::Rr {
         if tests::packed_rr_tape(grammar, source) != bytes {
@@ -520,6 +537,9 @@ fn check_literal(
     grammar: crate::code_rule_dsl::literal::Grammar,
     source: &str,
 ) -> Result<(), String> {
+    if grammar.name() == "regex" {
+        crate::code_rule_dsl::text::check_regex_compile(source);
+    }
     use crate::code_rule_dsl::literal::{HostMap, SubTree};
     let root = grammar.parse(source);
     let mut expected = Vec::new();

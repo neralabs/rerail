@@ -481,7 +481,12 @@ impl<'a> P<'a> {
                 self.close(st);
                 Ok(st)
             }
-            _ => Ok(n),
+            _ => {
+                if matches!(n.kind, K::Crate | K::Super) {
+                    return self.refuse();
+                }
+                Ok(n)
+            }
         }
     }
 

@@ -837,7 +837,7 @@ impl<'s> Parser<'s> {
         }
         let first = save.i;
         self.restore(save);
-        let line_start = |at: usize| self.src[..at].bytes().rev().take_while(|&b| b != b'\n').all(|b| b.is_ascii_whitespace());
+        let line_start = |at: usize| self.src[..at].bytes().rev().take_while(|b| !TERMINATORS.last_bytes().contains(b)).all(|b| b.is_ascii_whitespace());
         let mut k = first + 1;
         while k < self.toks.len() {
             match &self.toks[k].0 {
