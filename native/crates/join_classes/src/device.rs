@@ -216,6 +216,8 @@ pub(crate) const CPT_DOT: u32 = 2;
 pub(crate) const CPT_BETWEEN: u32 = 3;
 pub(crate) const CPT_REPLACE: u32 = 4;
 pub(crate) const CPT_DIGITS: u32 = 5;
+pub(crate) const CPT_LASTDOT_BEFORE: u32 = 6;
+pub(crate) const CPT_LASTDOT_AFTER: u32 = 7;
 /// `tfound`: found, `NO_ATOM` where no atom is (`ClassPart::or_none`), not no row.
 pub(crate) const CPT_FOUND_OR_NONE: u32 = 2;
 /// A text operand's kind (`CPO_*`, `text::Opnd`'s): a symbol, a cat (not dotted, dotted), a made text, none.
@@ -370,6 +372,7 @@ impl ClassPart {
             Make::Cat { dot, y } => (if dot { CPT_DOT } else { CPT_CAT }, Some(y), None),
             Make::Between { y, z } => (CPT_BETWEEN, Some(y), Some(z)),
             Make::LitReplace { y, z } => (CPT_REPLACE, Some(y), Some(z)),
+            Make::LastDot { after } => (if after { CPT_LASTDOT_AFTER } else { CPT_LASTDOT_BEFORE }, None, None),
             Make::Digits { n: num, width } => {
                 p.opnd(&mut n, 0, None)?;
                 p.opnd(&mut n, 2, None)?;
