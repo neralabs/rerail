@@ -9,7 +9,7 @@
 //! rows between them. The rules stay the cone's definition and its executor's tests' oracle.
 
 use super::Batch;
-use super::forms::{Form, FormCall, FormRows};
+use super::forms::{CrossFormCall, Form, FormCall, FormRows};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -42,6 +42,21 @@ impl ExecCall<'_> {
     }
 }
 
+/// What a cross-file executor is given: its reads, every file's rows, by its names of them, and their symbols' texts.
+pub struct CrossCall<'a> {
+    pub reads: &'a [Arc<dyn crate::code_rule_dsl::facts::vtab::Source>],
+    names: &'a [&'a str],
+    pub texts: &'a dyn Fn(&[i64]) -> Result<Vec<String>, String>,
+}
+
+impl CrossCall<'_> {
+    /// Relation `name` of the executor's `reads`, where the program gives it.
+    pub fn read_opt(&self, name: &str) -> Option<&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
+        let at = self.names.iter().position(|n| *n == name)?;
+        self.reads.get(at)
+    }
+}
+
 /// A cone's Rust, registered by name (`register`).
 pub trait Executor: Send + Sync {
     /// Its name: its exits' forms are `cone.NAME.EXIT`.
@@ -66,6 +81,19 @@ pub trait Executor: Send + Sync {
     /// The executors whose values it reads (`ExecCall::value`): each one's exits it reads are its inputs.
     fn calls(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Whether its cone is cross-file: it runs in the run's cross part over every file's rows and no batch
+    /// (`run_cross`, `rows_cross`), not over a batch (`run`, `rows`).
+    fn cross(&self) -> bool {
+        false
+    }
+    /// A cross-file executor's value: made once a run (each of the run's forms of its exits reads it).
+    fn run_cross(&self, _call: &CrossCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+        Err(format!("cone executor {}: no cross part", self.name()))
+    }
+    /// A cross-file executor's exit `exit`'s rows, read off its value.
+    fn rows_cross(&self, _value: &(dyn Any + Send + Sync), _exit: usize, _out: &mut FormRows) -> Result<(), String> {
+        Err(format!("cone executor {}: no cross part", self.name()))
     }
     /// The batch's value.
     fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String>;
@@ -254,5 +282,20 @@ impl Form for Exit {
     fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
         let value = value_in(self.e, call, call.args)?;
         self.e.rows(call.batch, &*value, self.exit, out)
+    }
+    fn cross_rows(&self, call: &mut CrossFormCall<'_>, out: &mut FormRows) -> Option<Result<(), String>> {
+        if !self.e.cross() {
+            return None;
+        }
+        // One value a run, whichever exit asks first: keyed by the executor and the reads it was given.
+        let key = format!("{} {}", self.e.name(), call.args.join(" "));
+        let value = match call.values.iter().find(|(k, _)| *k == key) {
+            Some((_, v)) => Ok(v.clone()),
+            None => {
+                crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0765)", || format!("{}: made with {}", self.e.name(), call.args.join(" ")));
+                self.e.run_cross(&CrossCall { reads: call.reads, names: call.args, texts: call.texts }).inspect(|v| call.values.push((key, v.clone())))
+            }
+        };
+        Some(value.and_then(|v| self.e.rows_cross(&*v, self.exit, out)))
     }
 }

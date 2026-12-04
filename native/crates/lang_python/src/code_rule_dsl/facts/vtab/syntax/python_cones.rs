@@ -16,7 +16,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 /// Python's executors.
-pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs, &Aliases];
+pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs, &Aliases, &super::python_links::Links];
 
 /// The relations of python/scopes' cone `python.scopes` makes, each with its rules' digest (`cones::Graph::digest`):
 /// python/scopes' layers 1 to 4, with the imports' `impmod` and `import_alias` and the string annotations' `ann_host`
@@ -1562,14 +1562,14 @@ struct RefsIn {
 }
 
 /// `@dot(m, x)`: `x` where `m` is empty, else `m.x`.
-fn dot(m: &str, x: &str) -> String {
+pub(super) fn dot(m: &str, x: &str) -> String {
     if m.is_empty() { x.to_owned() } else { format!("{m}.{x}") }
 }
 
 /// The rule language's regex functions (`strings::functions`' `with_regex`): a pattern compiled once, none where it
 /// does not compile.
 #[derive(Default)]
-struct Regexes(FxHashMap<String, Option<regex::Regex>>);
+pub(super) struct Regexes(FxHashMap<String, Option<regex::Regex>>);
 
 impl Regexes {
     fn get(&mut self, re: &str) -> Option<&regex::Regex> {
@@ -1583,7 +1583,7 @@ impl Regexes {
         self.get(re).is_some_and(|r| r.is_match(s))
     }
     /// `@rx_replace(s, re, by)` (`@replace_all` too).
-    fn replace(&mut self, s: &str, re: &str, by: &str) -> Option<String> {
+    pub(super) fn replace(&mut self, s: &str, re: &str, by: &str) -> Option<String> {
         self.get(re).map(|r| r.replace_all(s, by).into_owned())
     }
     /// `@rx_extract(s, re, g)`.
@@ -1597,10 +1597,10 @@ impl Regexes {
 }
 
 /// `@substr(s, start, n)` and `@strlen(s)` of the rule language: by characters.
-fn substr(s: &str, start: usize, n: usize) -> String {
+pub(super) fn substr(s: &str, start: usize, n: usize) -> String {
     s.chars().skip(start).take(n).collect()
 }
-fn strlen(s: &str) -> usize {
+pub(super) fn strlen(s: &str) -> usize {
     s.chars().count()
 }
 

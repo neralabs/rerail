@@ -13831,8 +13831,17 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     if all.is_empty() {
         return Ok(None);
     }
-    // Callees before their callers: a callee's exits are its callers' inputs.
-    all.sort_by_key(|e| e.calls().len());
+    // Callees before their callers, and an executor that reads another's exits after it: a callee's exits are its
+    // callers' inputs, and an exit read as rows is a base of its reader's cone. Matched the other way, the reader's cone
+    // took the rules that read the exits, and the maker's cone, found from what reads them, lost them (python.links,
+    // matched before python.refs, left python.refs' per-file exits' rules in the program).
+    let after = |e: &dyn exec::Executor, f: &dyn exec::Executor| e.calls().contains(&f.name()) || f.exits().iter().any(|(x, _)| e.reads().contains(x));
+    let mut ordered: Vec<&'static dyn exec::Executor> = Vec::with_capacity(all.len());
+    while !all.is_empty() {
+        let at = all.iter().position(|e| !all.iter().any(|f| f.name() != e.name() && after(*e, *f))).ok_or_else(|| Error::Plan(format!("cone executors read each other's exits in a cycle: {}", all.iter().map(|e| e.name()).collect::<Vec<_>>().join(", "))))?;
+        ordered.push(all.remove(at));
+    }
+    let all = ordered;
     let about = crate::code_rule_dsl::logic::program_image::About::of(v);
     let mut taken: std::collections::BTreeSet<RelId> = Default::default();
     let mut matched: Vec<(&'static dyn exec::Executor, cones::Cone, Vec<(&'static str, String)>)> = Vec::new();
@@ -13979,6 +13988,11 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     for n in about.natives.iter().filter(|n| !in_cone.contains(&n.rel)) {
         read_by_rules.extend(n.reads.iter().copied());
     }
+    // And where another matched executor's form reads it as rows (python.links reads python.refs' per-file exits): its
+    // reads are the program's relations it is given.
+    for (_, _, reads) in &matched {
+        read_by_rules.extend(reads.iter().filter_map(|(_, p)| v.find(p).and_then(|a| v.rel_of(a))));
+    }
     let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
     // A matched cone's relation made by a form of the program's (`.form nameref tape.text …`) is the executor's now:
     // its form goes with its rules.
@@ -13993,6 +14007,11 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             // The form's args name its reads as the executor does (`ExecCall::read`), its reads as the program does.
             let reads = if reads.is_empty() { String::new() } else { format!(" args {} reads {}", reads.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" "), reads.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>().join(" ")) };
             b.fields().add_setting("form", &format!("{name} {}{reads}", exec::form_name(*e, name)));
+            // A cross-file executor's exit is the cross part's, as its rules' were (`rf_edge` is declared so): made
+            // natively from per-file relations alone, the split would place it in each chunk, over that chunk's files.
+            if e.cross() {
+                b.fields().add_qualifiers(&[(name, "cross_file")]);
+            }
         }
         drop.extend(by_value.iter().copied());
         let names = |rs: &[RelId]| rs.iter().map(|r| v.rel_name(*r).to_owned()).collect::<Vec<_>>();

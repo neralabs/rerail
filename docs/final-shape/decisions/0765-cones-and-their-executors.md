@@ -125,8 +125,42 @@ Before the values were kept for the run, the executors' samples were 68.6-69.2 s
 batch, python.scopes' three. The strata outside P1 and P3 are 20-21 s in both modes; outside strata, 23.5 s against
 39.9 s, as the rules' run interns and stores the cone's internal relations' rows.
 
+`python.links` makes the reference graph's cross-file part: references.rerail's "across files" and "the graph" sections
+(74 relations: the classes' orders, the names' chains, `rf_target`, `rf_open` and the `rr_any_*` projections of their
+reads), exits `reference_edge` and `reference_open`, and the chains (`rf_want`, `rf_link_via`, `rf_hit`, ...) where a
+later stage reads them. It is the first cross-file executor (`Executor::cross`): it runs in the run's cross part over
+no batch, reads every file's rows of python.refs' and python.aliases' exits and the cross part's staged relations a
+stage before made, and makes one value a run (`forms::CrossFormCall::values`, kept in the planner's `Run` and shared
+with its strands), each exit's rows read off it. Each relation is computed as its rules state it, over symbols' texts
+(routes are the shortlex least, `split_dot` splits at the last dot, a symbol comparison is of texts).
+
+Composing it took three changes to the swap, each found by a wrong run:
+
+- executors are matched in dependency order: a callee before its callers, and the maker of an exit before an executor
+  that reads it as rows. Matched first, python.links took the rules that read python.refs' exits, and python.refs'
+  cone, found from what reads its exits, shrank to `reference_def`: the exits' rules were left in the program, reading
+  relations no longer made (RR323);
+- an exit another matched executor's form reads is made as rows: the swap had counted only rules' and the program's
+  natives' reads, so python.refs' exits read by python.links alone were taken as read by value and dropped (python.links
+  read them empty);
+- a cross-file executor's exits are declared `cross_file`: a relation made by a form from per-file relations alone is
+  placed by the split in each chunk, so python.links ran 65 times, each over one chunk's files (75,059 edges of
+  182,626). The test runs in chunks of a file each, so an exit made per chunk differs from the rules'.
+
+Measured as above (load 1-8), with python.links:
+
+| | wall | samples | peak memory |
+|---|---|---|---|
+| rules | 26.9, 31.6, 26.6 s | 102.7, 105.2, 103.1 s | 4.43-4.68 GB |
+| executors | 15.9, 24.4, 16.0 s | 46.0, 50.7, 46.2 s | 2.87-2.97 GB |
+
+182,626 edges and 14,668 findings in both modes. python.links' value is 0.76 s of samples, once a run; the cross part's
+rules it replaces were 6.8 s. The executors' run was 53.0-54.5 s before it: the other strata are 14.6 s (from 20-21 s),
+outside strata 22.2 s (from 23.5 s). The second executors' round's wall (24.4 s, at the same CPU) is the host's.
+
 Done when the dead-code program's reference cone is all executors, and `reference_edge` / `reference_at` are its only
-rows: the cross-file part (`rf_target` and what reads it) and the imports' cone are next.
+rows: the imports' cone (1.5 s of rules), the annotations' (1.2 s) and the modules' and `public` cones (about 4 s) are
+next.
 
 ## The first executor: `python.look` (replaced by python.scopes)
 

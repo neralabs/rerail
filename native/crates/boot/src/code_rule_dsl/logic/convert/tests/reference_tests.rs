@@ -759,7 +759,8 @@ def top():
     }
     let run = |out: &std::path::Path| -> BTreeMap<&str, BTreeSet<Vec<String>>> {
         let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
-        crate::code_rule_dsl::logic::plan::corpus::run(&program, &dir.path().join("src"), None, out, "program", Binding::Cpu, 1 << 18).unwrap();
+        // Chunks of a file or so each: an exit across files made in each chunk, over its files alone, differs.
+        crate::code_rule_dsl::logic::plan::corpus::run(&program, &dir.path().join("src"), None, out, "program", Binding::Cpu, 64).unwrap();
         let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
         exits.iter().map(|&(n, t)| (n, outputs.rows(&format!("o_{n}")).iter().map(|r| (0..t.len()).map(|c| r.get(c).to_string()).collect()).collect())).collect()
     };
@@ -770,6 +771,8 @@ def top():
     let refs_before = refs_runs();
     let aliases_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::ALIASES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
     let aliases_before = aliases_runs();
+    let links_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_links::LINKS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let links_before = links_runs();
     let by_executor = {
         let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
         run(&dir.path().join("out-exec"))
@@ -782,6 +785,7 @@ def top():
     assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
     assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");
     assert!(aliases_runs() > aliases_before, "python.aliases did not run: the swap did not take its cone");
+    assert!(links_runs() > links_before, "python.links did not run: the swap did not take the cross part's cone");
     let by_rules = {
         let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
         run(&dir.path().join("out-rules"))
