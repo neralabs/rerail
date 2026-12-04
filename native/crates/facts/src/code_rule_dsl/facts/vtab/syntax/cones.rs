@@ -148,10 +148,87 @@ fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str]) -> Re
         }
     }
     let key = format!("{} {}", e.name(), mine.join(" "));
-    call.batch.cone_value(&key, || {
+    call.batch.cone_value(&key, || held(e, call.batch, &mine, &reads, || {
         let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
         e.run(&ExecCall { call: &sub, names: &mine })
-    })
+    }))
+}
+
+/// A value kept for the run (`held`): the executor's, over documents of a digest (`docs_digest`), atoms from a table,
+/// made with reads each of a name and a digest of its rows (`rows_digest`).
+struct Held {
+    executor: &'static str,
+    atoms: Arc<dyn crate::content_store::AtomTable>,
+    docs: [u8; 32],
+    reads: Vec<(String, [u8; 32])>,
+    value: Arc<std::sync::OnceLock<Result<Arc<dyn Any + Send + Sync>, String>>>,
+    used: u64,
+}
+
+/// The values kept, at most `HELD_MAX`, the least lately used dropped first.
+static HELD: std::sync::Mutex<(Vec<Held>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
+const HELD_MAX: usize = 4096;
+
+/// `e`'s value over `batch`'s documents with reads `names` (`reads`' rows), kept for the run: each program the stage cut
+/// makes runs over its own batches, and a stage holding part of an executor's cone made the value again (python.refs
+/// three times a batch over the dead-code program, 19 s of its 24). A value made with reads that hold every one of
+/// these alike (by name and rows) is this one: a read the program here does not give is one no exit read here needs.
+/// The key is the documents as they are (`made::same_input`'s key, digest, path and tag) and the atom table the read
+/// symbols are of, so another run's documents or store make another value.
+fn held(e: &'static dyn Executor, batch: &Batch, names: &[&str], reads: &[Arc<dyn crate::code_rule_dsl::facts::vtab::Source>], make: impl FnOnce() -> Result<Arc<dyn Any + Send + Sync>, String>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+    let docs = docs_digest(batch);
+    let given: Vec<(String, [u8; 32])> = names.iter().zip(reads).map(|(n, r)| ((*n).to_owned(), rows_digest(r.as_ref()))).collect();
+    let cell = {
+        let mut all = HELD.lock().unwrap_or_else(|p| p.into_inner());
+        all.1 += 1;
+        let now = all.1;
+        let found = all.0.iter_mut().find(|h| h.executor == e.name() && h.docs == docs && Arc::ptr_eq(&h.atoms, &batch.atoms) && given.iter().all(|g| h.reads.contains(g)));
+        match found {
+            Some(h) => {
+                h.used = now;
+                h.value.clone()
+            }
+            None => {
+                if all.0.len() >= HELD_MAX
+                    && let Some(at) = all.0.iter().enumerate().min_by_key(|(_, h)| h.used).map(|(i, _)| i)
+                {
+                    all.0.swap_remove(at);
+                }
+                let value = Arc::new(std::sync::OnceLock::new());
+                all.0.push(Held { executor: e.name(), atoms: Arc::clone(&batch.atoms), docs, reads: given, value: value.clone(), used: now });
+                value
+            }
+        }
+    };
+    crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0765)", || format!("{}: {} with {}", e.name(), if cell.get().is_some() { "held" } else { "made" }, names.join(" ")));
+    cell.get_or_init(make).clone()
+}
+
+/// The batch's documents as `made::same_input` compares them: each one's key, digest, path and tag, in order.
+fn docs_digest(batch: &Batch) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    for i in 0..batch.docs.len() {
+        h.update(batch.docs.key(i).to_le_bytes());
+        h.update(batch.docs.digest(i));
+        h.update(batch.docs.path(i).as_bytes());
+        h.update([0, batch.docs.tag(i)]);
+    }
+    h.finalize().into()
+}
+
+/// A read's rows, in order.
+fn rows_digest(r: &dyn crate::code_rule_dsl::facts::vtab::Source) -> [u8; 32] {
+    use sha2::Digest as _;
+    let w = r.columns().len();
+    let mut h = sha2::Sha256::new();
+    h.update((w as u64).to_le_bytes());
+    for i in 0..r.len() {
+        for c in 0..w {
+            h.update(r.value(i, c).to_le_bytes());
+        }
+    }
+    h.finalize().into()
 }
 
 /// One exit of an executor, as a form.

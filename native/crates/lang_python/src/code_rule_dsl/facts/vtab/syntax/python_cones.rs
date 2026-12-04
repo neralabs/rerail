@@ -16,7 +16,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 /// Python's executors.
-pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs];
+pub const EXECUTORS: &[&dyn Executor] = &[&Scopes, &Refs, &Aliases];
 
 /// The relations of python/scopes' cone `python.scopes` makes, each with its rules' digest (`cones::Graph::digest`):
 /// python/scopes' layers 1 to 4, with the imports' `impmod` and `import_alias` and the string annotations' `ann_host`
@@ -95,6 +95,8 @@ pub struct Scopes;
 pub static SCOPES_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// How many times `python.refs` has run (its tests' check that the swap took it).
 pub static REFS_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many times python.aliases has made a value (its tests read it).
+pub static ALIASES_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const READS: &[&str] = &["impmod", "import_alias", "ann_host"];
 
@@ -1140,8 +1142,6 @@ fn document(d: &Doc, syms: &mut Interner, with_module: &FxHashSet<i64>, site_of:
 /// per-file relations), python.scopes' exits read by its value, with their digests (as `SCOPES_RELATIONS`).
 pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("reference_def", 0xccc07fa70748f777),
-    ("rf_alias_target", 0x187ea7cf163ab07b),
-    ("rf_aliased", 0xf286f3d18925c791),
     ("rf_annot", 0xb91b8708902b5fab),
     ("rf_annot_head", 0x46924495d2ce9339),
     ("rf_any_named", 0x4d0ac2f3faea1e3c),
@@ -1149,7 +1149,6 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rf_bare_declared", 0xd6db42d80851cbc8),
     ("rf_base", 0xe49ab04ad41b6e64),
     ("rf_bind", 0x8858de753994f43f),
-    ("rf_binder", 0x690381db4e79250a),
     ("rf_bound_at", 0xafb5e41a0a8775d3),
     ("rf_bscope", 0x7ea970ef98df7fa4),
     ("rf_builtin", 0xe7ed76beefa4b94b),
@@ -1287,6 +1286,13 @@ pub const REFS_RELATIONS: &[(&str, u64)] = &[
     ("rr_h_ctx_6d61002a0a250dbb1e9668c4615a5537", 0xf9bcf060ee272ced),
 ];
 
+/// python.aliases' relations (`Executor::relations`).
+pub const ALIASES_RELATIONS: &[(&str, u64)] = &[
+    ("rf_alias_target", 0x4c239d37c2a18e45),
+    ("rf_aliased", 0x1260a700cff8f136),
+    ("rf_binder", 0x8009819e33e66f49),
+];
+
 /// `python.refs`: the reference graph's per-file part, each document's definitions, references and what it binds for
 /// other files, made from python.scopes' value (`calls`) and the tape, none of its internal relations made.
 pub struct Refs;
@@ -1326,6 +1332,10 @@ const REFS_EXITS: &[(&str, &[&str])] = &[
     ("rf_sym_open", &["int", "sym"]),
     ("rf_file_open", &["int"]),
 ];
+/// python.refs' exits: `REFS_EXITS` but those python.aliases makes (`ALIASES_EXITS`), whose rows here are the parts
+/// that do not read `rf_module_alias` (`rf_aliased`'s and `rf_binder`'s) or none (`rf_alias_target`).
+static REFS_OUT: std::sync::LazyLock<Vec<(&'static str, &'static [&'static str])>> = std::sync::LazyLock::new(|| REFS_EXITS.iter().copied().filter(|(n, _)| !ALIASES_EXITS.iter().any(|(a, _)| a == n)).collect());
+
 const X_REFERENCE_DEF: usize = 0;
 const X_REF_SYM: usize = 1;
 const X_UNQ_SYM: usize = 2;
@@ -1542,8 +1552,6 @@ struct RefsIn {
     builtin: FxHashSet<String>,
     /// import_alias(i, a, m, y, l) by a: (i, m, y, l).
     import_alias: FxHashMap<i64, Vec<(i64, String, String, String)>>,
-    /// rf_module_alias(_, t): its t.
-    module_alias: FxHashSet<String>,
     given: bool,
     include: Vec<String>,
     exclude: Vec<String>,
@@ -1607,10 +1615,10 @@ impl Executor for Refs {
         REFS_RELATIONS
     }
     fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
-        REFS_EXITS
+        &REFS_OUT
     }
     fn reads(&self) -> &'static [&'static str] {
-        &["doc", "import_alias", "guest_of", "builtin", "unpackaged", "tape_error", "rf_module_alias", "references_given", "references_include", "references_exclude", "references_sibling", "references_field"]
+        &["doc", "import_alias", "guest_of", "builtin", "unpackaged", "tape_error", "references_given", "references_include", "references_exclude", "references_sibling", "references_field"]
     }
     fn tape(&self) -> &'static [&'static str] {
         &["kind"]
@@ -1636,7 +1644,6 @@ impl Executor for Refs {
         let doc = read("doc", 3);
         let import_alias = read("import_alias", 5);
         let builtin = read("builtin", 1);
-        let module_alias = read("rf_module_alias", 2);
         let include = read("references_include", 1);
         let exclude = read("references_exclude", 1);
         let sibling = read("references_sibling", 5);
@@ -1644,7 +1651,6 @@ impl Executor for Refs {
         atoms.extend(doc.iter().flat_map(|r| [r[1], r[2]]));
         atoms.extend(import_alias.iter().flat_map(|r| [r[2], r[3], r[4]]));
         atoms.extend(builtin.iter().map(|r| r[0]));
-        atoms.extend(module_alias.iter().map(|r| r[1]));
         atoms.extend(include.iter().chain(&exclude).map(|r| r[0]));
         atoms.extend(sibling.iter().flat_map(|r| [r[1], r[2], r[3], r[4]]));
         atoms.sort_unstable();
@@ -1665,7 +1671,6 @@ impl Executor for Refs {
             guest_of: read("guest_of", 2).iter().map(|r| r[0]).collect(),
             builtin: builtin.iter().map(|r| t(r[0])).collect(),
             import_alias: ia,
-            module_alias: module_alias.iter().map(|r| t(r[1])).collect(),
             given: read("references_given", 1).iter().any(|r| r[0] == 1),
             include: include.iter().map(|r| t(r[0])).collect(),
             exclude: exclude.iter().map(|r| t(r[0])).collect(),
@@ -1693,36 +1698,123 @@ impl Executor for Refs {
     }
     fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
         let v = value.downcast_ref::<RefsValue>().ok_or("python.refs: a value of another executor")?;
-        let cols = REFS_EXITS.get(exit).ok_or_else(|| format!("python.refs: no exit {exit}"))?.1;
-        let w = DocRefs::width(exit);
-        let mut texts: Vec<Option<i64>> = vec![None; v.syms.len()];
-        let mut row: Vec<i64> = vec![0; cols.len()];
-        for d in &v.docs {
-            let p = &batch.docs[d.doc];
-            if exit == X_FILE_OPEN {
-                if d.file_open {
-                    out.push(&[d.key]);
-                }
-                continue;
+        let name = REFS_OUT.get(exit).ok_or_else(|| format!("python.refs: no exit {exit}"))?.0;
+        let x = REFS_EXITS.iter().position(|(n, _)| *n == name).ok_or_else(|| format!("python.refs: no exit {name}"))?;
+        if x == X_FILE_OPEN {
+            for d in v.docs.iter().filter(|d| d.file_open) {
+                out.push(&[d.key]);
             }
-            for r in d.rows[exit].chunks(w) {
-                let mut k = 0;
-                for (c, ty) in cols.iter().enumerate() {
-                    row[c] = if c == 0 && DocRefs::keyed(exit) {
-                        d.key
-                    } else {
-                        let x = r[k];
-                        k += 1;
-                        match *ty {
-                            "node" => p.global(x),
-                            "int" => i64::from(x),
-                            _ => *texts[x as usize].get_or_insert_with(|| out.text(v.syms[x as usize].clone())),
-                        }
-                    };
-                }
-                out.push(&row);
-            }
+            return Ok(());
         }
+        refs_rows(batch, &v.syms, v.docs.iter().map(|d| (d, d.rows[x].as_slice())), x, out);
+        Ok(())
+    }
+}
+
+/// Exit `x`'s rows (`REFS_EXITS`' index), each document's given flat as `DocRefs::rows`, into `out`: its key in a keyed
+/// exit's column 0, its nodes in the batch, its symbols as texts (each once).
+fn refs_rows<'a>(batch: &Batch, syms: &[String], docs: impl Iterator<Item = (&'a DocRefs, &'a [u32])>, x: usize, out: &mut FormRows) {
+    let cols = REFS_EXITS[x].1;
+    let w = DocRefs::width(x);
+    let mut texts: Vec<Option<i64>> = vec![None; syms.len()];
+    let mut row: Vec<i64> = vec![0; cols.len()];
+    for (d, rows) in docs {
+        let p = &batch.docs[d.doc];
+        for r in rows.chunks(w) {
+            let mut k = 0;
+            for (c, ty) in cols.iter().enumerate() {
+                row[c] = if c == 0 && DocRefs::keyed(x) {
+                    d.key
+                } else {
+                    let y = r[k];
+                    k += 1;
+                    match *ty {
+                        "node" => p.global(y),
+                        "int" => i64::from(y),
+                        _ => *texts[y as usize].get_or_insert_with(|| out.text(syms[y as usize].clone())),
+                    }
+                };
+            }
+            out.push(&row);
+        }
+    }
+}
+
+/// `python.aliases`: python/references' `rf_alias_target`, `rf_aliased` and `rf_binder`, the part of the reference
+/// graph's per-file relations that reads `rf_module_alias`, made across files from python.refs' `rf_member_import`
+/// (decision 0765). A stage makes python.refs' value before `rf_module_alias` exists; this executor reads that value
+/// (`calls`) and `rf_module_alias`, so python.refs' value is one, read alike by every stage.
+pub struct Aliases;
+
+const ALIASES_EXITS: &[(&str, &[&str])] = &[("rf_alias_target", &["int", "sym", "sym"]), ("rf_aliased", &["int", "sym"]), ("rf_binder", &["int", "sym"])];
+const ALIAS_X: [usize; 3] = [X_ALIAS_TARGET, X_ALIASED, X_BINDER];
+
+/// python.aliases' value: python.refs' (its symbols), and each of its documents' rows of the three exits, flat.
+pub struct AliasesValue {
+    refs: Arc<RefsValue>,
+    rows: Vec<[Vec<u32>; 3]>,
+}
+
+impl Executor for Aliases {
+    fn name(&self) -> &'static str {
+        "python.aliases"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn relations(&self) -> &'static [(&'static str, u64)] {
+        ALIASES_RELATIONS
+    }
+    fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
+        ALIASES_EXITS
+    }
+    fn reads(&self) -> &'static [&'static str] {
+        &["rf_module_alias"]
+    }
+    fn calls(&self) -> &'static [&'static str] {
+        &["python.refs"]
+    }
+    fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+        ALIASES_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "python.aliases".to_owned());
+        let refs = call.value::<RefsValue>("python.refs")?.ok_or("python.aliases: python.refs' value is of another type")?;
+        let module_alias: Vec<i64> = call.read_opt("rf_module_alias").map_or_else(Vec::new, |r| (0..r.len()).map(|i| r.value(i, 1)).collect());
+        let texts = (call.call.texts)(&module_alias)?;
+        let aliased: FxHashSet<&str> = texts.iter().map(String::as_str).collect();
+        // rf_alias_target(d, p, t) :- rf_member_import(d, p, t), t != p, !rf_module_alias(_, t); rf_aliased(d, p) :-
+        // rf_alias_target(d, p, _), and python.refs' part (rf_field_key); rf_binder(d, p) :- rf_aliased(d, p), and
+        // python.refs' part.
+        let rows = refs
+            .docs
+            .iter()
+            .map(|d| {
+                let mut target = Vec::new();
+                let mut keys = Vec::new();
+                for r in d.rows[X_MEMBER_IMPORT].chunks(2) {
+                    let (k, q) = (r[0], r[1]);
+                    if k != q && !aliased.contains(refs.syms[q as usize].as_str()) {
+                        target.extend_from_slice(&[k, q]);
+                        keys.push(k);
+                    }
+                }
+                let sorted = |mut v: Vec<u32>, w: usize| {
+                    let mut all: Vec<&[u32]> = v.chunks(w).collect();
+                    all.sort_unstable();
+                    all.dedup();
+                    v = all.concat();
+                    v
+                };
+                let a: Vec<u32> = keys.iter().copied().chain(d.rows[X_ALIASED].iter().copied()).collect();
+                let b: Vec<u32> = keys.iter().copied().chain(d.rows[X_BINDER].iter().copied()).collect();
+                [sorted(target, 2), sorted(a, 1), sorted(b, 1)]
+            })
+            .collect();
+        Ok(Arc::new(AliasesValue { refs, rows }))
+    }
+    fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
+        let v = value.downcast_ref::<AliasesValue>().ok_or("python.aliases: a value of another executor")?;
+        let x = *ALIAS_X.get(exit).ok_or_else(|| format!("python.aliases: no exit {exit}"))?;
+        refs_rows(batch, &v.refs.syms, v.refs.docs.iter().zip(&v.rows).map(|(d, r)| (d, r[exit].as_slice())), x, out);
         Ok(())
     }
 }
@@ -2384,11 +2476,7 @@ fn refs_document(t: &Tree, s1: &DocScopes, of1: &[Sym], ctx: &RefsIn, syms: &mut
     for &(k, q) in &member_import {
         out.put(X_MEMBER_IMPORT, &[k, q]);
         out.put(X_MEMBER_KEY, &[k]);
-        if k != q && !ctx.module_alias.contains(&syms.syms[q as usize]) {
-            out.put(X_ALIAS_TARGET, &[k, q]);
-            out.put(X_ALIASED, &[k]);
-            out.put(X_BINDER, &[k]);
-        }
+        // rf_alias_target, and its part of rf_aliased and rf_binder, read rf_module_alias: python.aliases' (`Aliases`).
     }
     // rf_field_decl, rf_field_key.
     for a in all() {

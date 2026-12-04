@@ -13921,6 +13921,10 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             let staged = format!("__{n}");
             if let Some(p) = reach.iter().find(|p| p.as_str() == n).or_else(|| reach.iter().find(|p| p.starts_with("staged_") && p.ends_with(&staged))) {
                 reads.push((n, p.clone()));
+            } else if let Some(r) = v.find(n).and_then(|a| v.rel_of(a)).filter(|r| !v.rules().any(|x| x.head().rel() == *r)) {
+                // A base relation the program holds, which no exit made here needs, given all the same: a stage that
+                // makes part of the cone then makes the value every stage reads (`cones::held`), with each read it has.
+                reads.push((n, v.rel_name(r).to_owned()));
             }
         }
         // Where RERAIL_CONES_REPORT names a file, a matched cone's relations and rules too, to compare a program's with
@@ -13933,6 +13937,11 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             }
             for r in &cone.inputs {
                 text.push_str(&format!("input (\"{}\", 0x{:016x}),\n", g.name(*r), g.digest(*r)));
+            }
+            // Each of its reads the program holds: by rules, as a base, or downstream of the executor's relations.
+            for n in e.reads() {
+                let held = v.find(n).and_then(|a| v.rel_of(a)).map(|r| if downstream.contains(&r) { "downstream" } else if v.rules().any(|x| x.head().rel() == r) { "derived" } else { "base" });
+                text.push_str(&format!("held {n} {}\n", held.unwrap_or("absent")));
             }
             for r in v.rules().filter(|r| cone.relations.binary_search(&r.head().rel()).is_ok()) {
                 text.push_str(&v.show_rule(r));

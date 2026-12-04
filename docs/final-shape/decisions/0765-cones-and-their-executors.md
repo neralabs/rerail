@@ -74,8 +74,16 @@ and `.references` are stated: for each registered executor, those with no calls 
    reads, or that leave the program: each of those is a `.form`, with the reads it is given. An exit read only by an
    executor that calls it is not made as rows: the caller reads the callee's value (`ExecCall::value`), typed.
 
-A value is kept on the batch by its executor and the reads it was given: the stage that makes `rf_module_alias` runs
-python.refs without it, a later stage on the same batch with it, and the two values differ.
+A value is kept for the run (`cones::held`), not on one program's batch: each program the stage cut makes runs over
+batches of its own, and three stages each holding part of python.refs' cone made its value three times a batch (19.2 s
+of the executors' 24.4 s, measured below). A value is found by its executor, the atom table its symbols are of, the
+batch's documents as they are (key, digest, path, tag: `made::same_input`), and its reads, each by name and the digest
+of its rows: a value made with reads that hold every one given here alike is this one, as a read not given here is one
+no exit made here needs. At most 4096 are kept, the least lately used dropped first. So the swap gives each read the
+program holds as a base relation (`references_sibling`, `tape_error`), though no exit made here needs it: the first
+stage's value then serves every stage. A read made across files from the executor's own exits (`rf_module_alias`, from
+python.refs' `rf_member_import`) exists only in later stages; what reads it is an executor of its own that calls the
+first (python.aliases), so the first's value is one.
 
 An exit keyed by its document (`rf_doc_name(d: doc, n)`) is a base relation once swapped. The file-local split places a
 Rust form's relation by its `doc` columns (`file_local::formed_docs`), as the rules' relation was placed; without
@@ -94,11 +102,28 @@ interface is shaped for: its inputs, exits and relations are the cone's.
 document's rows in local ids. It replaced `python.look` (below), which made `look`'s sub-cone alone.
 
 `python.refs` (P3) makes the reference graph's per-file part: python/references.rerail's and references-defs.rerail's
-per-file relations (146), with 30 exits that the cross-file rules read (`rf_ref_sym`, `rf_member_import`,
-`rf_named_sym`, `rf_binder`, ...) and `reference_def`. It calls python.scopes and reads its value, not its rows: none
-of python.scopes' exits is made as rows where python.refs is matched. It reads `doc`, the imports' `import_alias`,
-`builtin`, `guest_of`, `unpackaged`, `tape_error`, the `references` setting's relations, and `rf_module_alias` (staged,
-made from its own exits across files).
+per-file relations (143), with 27 exits that the cross-file rules read (`rf_ref_sym`, `rf_member_import`,
+`rf_named_sym`, ...) and `reference_def`. It calls python.scopes and reads its value, not its rows: none of
+python.scopes' exits is made as rows where python.refs is matched. It reads `doc`, the imports' `import_alias`,
+`builtin`, `guest_of`, `unpackaged`, `tape_error` and the `references` setting's relations.
+
+`python.aliases` makes `rf_alias_target`, `rf_aliased` and `rf_binder`, the three of the per-file part that read
+`rf_module_alias` (made across files from python.refs' `rf_member_import`, so only in a later stage). It calls
+python.refs and reads its value: `rf_member_import`'s rows, and the parts of `rf_aliased` and `rf_binder` that do not
+read `rf_module_alias`, which python.refs keeps in its value and does not exit.
+
+Measured (the dead-code program over the data-layer repository, an arm64 Linux host, release, ten big cores, three
+cold rounds of each mode alternated, load 6-9; `work.tsv` samples; findings, `reference_edge` and `reference_open`
+identical in every run, 14,668 findings):
+
+| | wall | samples | P1 + P3 | peak memory |
+|---|---|---|---|---|
+| rules | 26.6, 28.6, 39.1 s | 104.1, 103.6, 108.1 s | 41.6 s (rules) | 4.46-4.57 GB |
+| executors | 16.2, 18.9, 18.6 s | 53.1, 53.0, 54.5 s | 8.2 s (executors) + 1.1 s (rules left) | 3.30-3.34 GB |
+
+Before the values were kept for the run, the executors' samples were 68.6-69.2 s: python.refs' value made three times a
+batch, python.scopes' three. The strata outside P1 and P3 are 20-21 s in both modes; outside strata, 23.5 s against
+39.9 s, as the rules' run interns and stores the cone's internal relations' rows.
 
 Done when the dead-code program's reference cone is all executors, and `reference_edge` / `reference_at` are its only
 rows: the cross-file part (`rf_target` and what reads it) and the imports' cone are next.
