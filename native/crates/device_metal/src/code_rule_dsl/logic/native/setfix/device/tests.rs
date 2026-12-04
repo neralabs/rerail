@@ -5363,6 +5363,7 @@ use rerail_blocks::vector::Vector;
             let mut counts = (0, 0, 0);
             let mut rounds = (0, 0, 0);
             let mut taken = 0;
+            let mut chained = (0, 0, 0);
             // Every run's rows: one count, or the device's answer differs run to run.
             let mut each = std::collections::BTreeSet::new();
             for run in 0..runs + 2 {
@@ -5392,11 +5393,13 @@ use rerail_blocks::vector::Vector;
                     counts = (r.dispatches, r.submissions, rows);
                     rounds = (r.rounds, r.relaunches, r.remaps);
                     taken = r.taken;
+                    chained = (r.chained, r.chained_groups, r.chained_one);
                 }
             }
             let [wall, gpu, encode, wait] = m.map(median);
             eprintln!("MEASURE {name:<20} wall {wall:8.2} ms  gpu {gpu:8.2} ms  encode {encode:7.2} ms  wait {wait:8.2} ms  launches {:4}  submissions {:3}  rows {}", counts.0, counts.1, counts.2);
             eprintln!("MEASURE {name:<20} rounds {}, relaunches {}, remaps {}, dispatches {taken}", rounds.0, rounds.1, rounds.2);
+            eprintln!("MEASURE {name:<20} chained {} dispatches, {} groups, {} of one group", chained.0, chained.1, chained.2);
             assert_eq!(each.len(), 1, "{name}: the runs' rows differ: {each:?}");
         }
     }

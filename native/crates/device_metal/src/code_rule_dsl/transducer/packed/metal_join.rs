@@ -2209,6 +2209,8 @@ pub(in crate::code_rule_dsl) struct Done {
     /// least of its programs'.
     pub(in crate::code_rule_dsl) taken: u64,
     pub(in crate::code_rule_dsl) launch_items: u64,
+    /// Its chains' dispatches as run past their starts, their groups, those of one group (`Report::chained`).
+    pub(in crate::code_rule_dsl) chained: [u64; 3],
     /// Its programs launched (each once, then its relaunches and remaps).
     pub(in crate::code_rule_dsl) programs: u32,
     /// Whether a program was not launched because it reached a block through two of its wraps (`launch`): its
@@ -5071,6 +5073,17 @@ impl Batch {
         for mut r in std::mem::take(&mut self.programs) {
             if let Some(c) = r.capture.take() {
                 c.after();
+            }
+            // Its chain's dispatches as run: dispatch d's groups at word `10 + 2 phases + 4 d`, past its start, to
+            // the one it reached (`ctl[1]`).
+            let slot = 10 + 2 * r.phases;
+            for d in 1..=r.ctl.get(1).min(r.chain) as usize {
+                let groups = u64::from(r.ctl.get(slot + 4 * d));
+                if groups != 0 {
+                    self.done.chained[0] += 1;
+                    self.done.chained[1] += groups;
+                    self.done.chained[2] += u64::from(groups == 1);
+                }
             }
             let flags = r.ctl.get(6);
             let done = r.ctl.get(10 + r.last);
