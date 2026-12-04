@@ -132,6 +132,9 @@ impl P<'_> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => d += 1,
                 T::RParen | T::RBracket | T::RBrace => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         return matches!(self.op_at(j + 1), op::ARROW | op::QARROW | op::THIN | op::QTHIN);

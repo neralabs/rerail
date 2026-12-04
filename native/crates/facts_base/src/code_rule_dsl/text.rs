@@ -122,10 +122,27 @@ fn lower_uncached(source: &Source, domain: Domain) -> Result<Lowered, Error> {
         source::Parsed::Regular(hir) => {
             let (pattern, rewrites) = canon::normalize(Pattern::of(hir), domain);
             let (plan, production) = productions::lower(&pattern, domain);
+            if let Plan::Automaton { anchor, core } = &plan {
+                const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
+                let hir = Plan::automaton_hir(*anchor, core);
+                regex_automata::nfa::thompson::Compiler::new()
+                    .configure(regex_automata::nfa::thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)))
+                    .build_from_hir(&hir)
+                    .map_err(|e| Error(format!("regex automaton exceeds size limit: {e}")))?;
+            }
             Ok(lowered(plan, production, rewrites))
         }
         // Not a regular language (backreferences): no rewrite or production applies, and the plan
         // is the pattern itself, still run once per distinct string.
         source::Parsed::Backtracking(pattern) => Ok(lowered(Plan::Backtracking { pattern }, "backtracking", Vec::new())),
+    }
+}
+
+/// Exercises regex lowering and automaton compilation without populating the process-wide cache.
+/// Used by parser/literal fuzzing to verify NFA compilation bounds (NE-4).
+pub fn check_regex_compile(pattern: &str) {
+    if let Ok(lowered) = lower_uncached(&Source::regex(pattern), Domain::ANY) {
+        let _ = lowered.compiled();
+        let _ = lowered.prepared();
     }
 }

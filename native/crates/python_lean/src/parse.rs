@@ -142,6 +142,8 @@ struct P<'a> {
     relex: Option<Relex>,
     /// The line ends joined, in order.
     joins: &'a [u32],
+    budget: &'a dyn Fn() -> bool,
+    ticks: u32,
 }
 
 /// How the text is to be lexed again, and parsed.
@@ -172,26 +174,32 @@ pub fn parse<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], finish: &mut dyn Sin
 pub fn parse_from<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Start, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            toks: &lexed.toks,
-            extras: &lexed.extras,
-            i: 0,
-            e: 0,
-            w: Writer::new(widths, lexed.toks.len() + lexed.extras.len() + 1).to(finish.target(), src).omitting(finish.omissions()),
-            last_end: 0,
-            depth: 0,
-            relex: None,
-            joins,
+        let w = {
+            let budget = || finish.exhausted();
+            let mut p = P {
+                src,
+                toks: &lexed.toks,
+                extras: &lexed.extras,
+                i: 0,
+                e: 0,
+                w: Writer::new(widths, lexed.toks.len() + lexed.extras.len() + 1).to(finish.target(), src).omitting(finish.omissions()),
+                last_end: 0,
+                depth: 0,
+                relex: None,
+                joins,
+                budget: &budget,
+                ticks: 0,
+            };
+            let read = match start {
+                Start::Module => p.module(),
+                Start::Type => p.type_fragment(),
+            };
+            if let Err(r) = read {
+                return Err(p.relex.ok_or(r));
+            }
+            p.w
         };
-        let read = match start {
-            Start::Module => p.module(),
-            Start::Type => p.type_fragment(),
-        };
-        if let Err(r) = read {
-            return Err(p.relex.ok_or(r));
-        }
-        match finish.finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
                 if w == widths && !finish.again() {
@@ -399,6 +407,10 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks & 4095 == 0 && (self.budget)() {
+            return Err(Refusal::TooLarge);
+        }
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -870,6 +882,9 @@ impl<'a> P<'a> {
             }
             _ => {
                 if let Some(comma) = trailing {
+                    if first.kind == K::ListSplat {
+                        return self.refuse();
+                    }
                     self.leaf_of(comma, K::TComma);
                 }
             }

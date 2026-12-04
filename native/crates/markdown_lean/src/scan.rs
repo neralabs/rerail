@@ -285,7 +285,7 @@ impl<'s> Scanner<'s> {
             INDENTED_CODE_BLOCK => {
                 while self.v.indentation < 4 {
                     if self.blank() {
-                        self.v.indentation += self.advance();
+                        self.v.indentation = self.v.indentation.wrapping_add(self.advance());
                     } else {
                         break;
                     }
@@ -299,7 +299,7 @@ impl<'s> Scanner<'s> {
                 let need = block - LIST_ITEM + 2;
                 while self.v.indentation < need {
                     if self.blank() {
-                        self.v.indentation += self.advance();
+                        self.v.indentation = self.v.indentation.wrapping_add(self.advance());
                     } else {
                         break;
                     }
@@ -315,13 +315,13 @@ impl<'s> Scanner<'s> {
             }
             BLOCK_QUOTE => {
                 while self.blank() {
-                    self.v.indentation += self.advance();
+                    self.v.indentation = self.v.indentation.wrapping_add(self.advance());
                 }
                 if self.la() == b'>' {
                     self.advance();
                     self.v.indentation = 0;
                     if self.blank() {
-                        self.v.indentation += self.advance() - 1;
+                        self.v.indentation = self.v.indentation.wrapping_add(self.advance() - 1);
                     }
                     return true;
                 }

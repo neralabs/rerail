@@ -278,6 +278,10 @@ impl rerail_tape_format::Sink<Result<TapeImage, String>> for Lean<'_> {
         let aux = AuxFor::new(self.grammar.lang, self.source, None, self.budget);
         Ok(w.finish_16_laid(Some(&|t, nodes, taken| aux.make(t, nodes, taken)))?.and_then(|f| TapeImage::written_16(f, self.grammar.lang, self.source, aux.digest(), self.budget)))
     }
+
+    fn exhausted(&self) -> bool {
+        (self.budget)()
+    }
 }
 
 impl TapeImage {

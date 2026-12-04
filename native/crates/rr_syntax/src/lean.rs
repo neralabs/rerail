@@ -623,6 +623,10 @@ struct Parser<'s, L: Layout> {
     /// The next comment to place, and where it starts (`u32::MAX`: none left).
     comment: usize,
     next_comment: u32,
+    /// Token indices where `(` was tried as a `Group` and is not (prevents exponential backtracking).
+    no_group: std::collections::HashSet<usize>,
+    /// Token indices where an aggregate keyword was tried as an aggregate and is not.
+    no_agg: std::collections::HashSet<usize>,
 }
 
 /// The lexer alone (its tokens' count), to measure apart from the parse.
@@ -760,7 +764,22 @@ fn tape_at<L: Layout, F: Finish>(src: &str, lexed: &Lexed, layout: L, digest: Op
     let mut out = Writer::new(layout, n + n / 2 + comments.len() + 8).to(target, src.as_bytes());
     out.push(code(Kind::SourceFile as u16, 0, false), 0);
     let next_comment = comments.first().map_or(u32::MAX, |c| c.0);
-    let mut p = Parser { b: src.as_bytes(), t: toks, n: *n, i: 0, no_named: false, out, open: vec![(0, 0)], deepest: 1, kids: Vec::with_capacity(64), comments, comment: 0, next_comment };
+    let mut p = Parser {
+        b: src.as_bytes(),
+        t: toks,
+        n: *n,
+        i: 0,
+        no_named: false,
+        out,
+        open: vec![(0, 0)],
+        deepest: 1,
+        kids: Vec::with_capacity(64),
+        comments,
+        comment: 0,
+        next_comment,
+        no_group: std::collections::HashSet::new(),
+        no_agg: std::collections::HashSet::new(),
+    };
     // The nodes a commit waits for. A statement's run (a few dozen nodes) paid each pass's setup again; 256, 1,024,
     // 4,096 and a whole document measured 79.5, 78.7, 80.1 and 81.4 ms on the corpus (17p; 86.4 a statement).
     const BATCH: usize = 1024;
@@ -1603,7 +1622,8 @@ impl<L: Layout> Parser<'_, L> {
             self.close();
             return if inner == Lit::Cmp { Err(()) } else { Ok(inner) };
         }
-        if self.is_p(LPAREN) {
+        if self.is_p(LPAREN) && !self.no_group.contains(&self.i) {
+            let at = self.i;
             let save = self.mark();
             self.open(Kind::Group);
             self.implied();
@@ -1617,6 +1637,7 @@ impl<L: Layout> Parser<'_, L> {
                 self.close();
                 return Ok(Lit::Other);
             }
+            self.no_group.insert(at);
             self.reset(save);
         }
         let from = self.here();
@@ -1827,8 +1848,10 @@ impl<L: Layout> Parser<'_, L> {
                 } else if aggregate_word && self.is_p_at(1, LPAREN) {
                     return self.call_or_aggregate();
                 } else if aggregate_word
+                    && !self.no_agg.contains(&self.i)
                     && !(self.kind_at(1) >= P0 && matches!(self.kind_at(1) - P0, COMMA | RPAREN | EQ | NE | LT | GT | LE | GE | PLUS | MINUS | STAR | SLASH | PERCENT | DOT | SEMI | RBRACE))
                 {
+                    let at = self.i;
                     let save = self.mark();
                     self.i += 1;
                     let aggregate = self.agg_part().is_ok() && (self.is_p(COLON) || self.is_id(W_BY) || self.is_id(W_SEP));
@@ -1836,6 +1859,7 @@ impl<L: Layout> Parser<'_, L> {
                     if aggregate {
                         return self.aggregate();
                     }
+                    self.no_agg.insert(at);
                     Kind::Variable
                 } else if self.is_p_at(1, LPAREN) {
                     self.open(Kind::Call);

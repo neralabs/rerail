@@ -161,6 +161,8 @@ struct P<'a> {
     /// In an `if`, `for` or `switch` header, outside brackets: a type name before `{` is no
     /// composite literal's (the `{` is the body's).
     no_literal: bool,
+    budget: &'a dyn Fn() -> bool,
+    ticks: u32,
 }
 
 /// `src` parsed.
@@ -176,31 +178,37 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            // A byte-order mark: tree-sitter's lexer passes it.
-            next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
-            extras: Vec::new(),
-            e: 0,
-            extra_at: u32::MAX,
-            w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src),
-            last_end: 0,
-            depth: 0,
-            far: 0,
-            nl_ends: true,
-            no_literal: false,
+        let w = {
+            let budget = || finish.exhausted();
+            let mut p = P {
+                src,
+                lx: &lx,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                // A byte-order mark: tree-sitter's lexer passes it.
+                next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
+                extras: Vec::new(),
+                e: 0,
+                extra_at: u32::MAX,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src),
+                last_end: 0,
+                depth: 0,
+                far: 0,
+                nl_ends: true,
+                no_literal: false,
+                budget: &budget,
+                ticks: 0,
+            };
+            p.ahead();
+            if let Err(r) = p.program() {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.w
         };
-        p.ahead();
-        if let Err(r) = p.program() {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
-            });
-        }
-        match finish.finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
                 if w == widths && !finish.again() {
@@ -312,6 +320,9 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn fill(&mut self, k: usize) {
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_batch();
         }
     }
@@ -338,7 +349,15 @@ impl<'a> P<'a> {
             self.toks.push(t);
             return;
         }
+        if self.toks.len() > self.src.len() + AHEAD + 16 {
+            self.toks.push(Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0, nl: 0, nl_last: 0 });
+            return;
+        }
+        let prev = self.next;
         self.next = self.lx.run(self.next, &mut self.extras, &mut self.toks, BATCH);
+        if self.next <= prev && !self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+            self.toks.push(Tok { kind: T::Eof, word: u8::MAX, start: prev as u32, end: prev as u32, nl: 0, nl_last: 0 });
+        }
     }
 
     /// The buffer holds the next token and `AHEAD` more, from the moment the parse moves
@@ -378,7 +397,7 @@ impl<'a> P<'a> {
             return unsafe { *self.toks.get_unchecked(self.i + k) };
         }
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     fn kind_at(&mut self, k: usize) -> T {
@@ -448,7 +467,16 @@ impl<'a> P<'a> {
 
     /// The next token read, its extras before it written.
     #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks & 4095 == 0 && (self.budget)() {
+            return Err(Refusal::TooLarge);
+        }
+        Ok(())
+    }
+
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -601,6 +629,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();

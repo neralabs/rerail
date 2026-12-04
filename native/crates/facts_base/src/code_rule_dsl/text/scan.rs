@@ -470,12 +470,28 @@ impl Automata {
         use regex_automata::MatchKind;
         use regex_automata::hybrid::dfa::DFA;
         use regex_automata::nfa::thompson;
+        // Bound NFA construction (10 MiB, matching `meta::Builder`'s default) so patterns
+        // with large bounded repetitions cannot exhaust process memory.
+        const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
         // A Unicode word boundary runs while the text is ASCII; past it the search gives up.
         let config = || DFA::config().match_kind(MatchKind::All).unicode_word_boundary(true);
-        let forward = DFA::builder().configure(config()).build_from_nfa(thompson::Compiler::new().build_from_hir(core).ok()?).ok()?;
+        let forward = DFA::builder()
+            .configure(config())
+            .build_from_nfa(
+                thompson::Compiler::new()
+                    .configure(thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)))
+                    .build_from_hir(core)
+                    .ok()?,
+            )
+            .ok()?;
         let reverse = DFA::builder()
             .configure(config())
-            .build_from_nfa(thompson::Compiler::new().configure(thompson::Config::new().reverse(true)).build_from_hir(core).ok()?)
+            .build_from_nfa(
+                thompson::Compiler::new()
+                    .configure(thompson::Config::new().reverse(true).nfa_size_limit(Some(NFA_SIZE_LIMIT)))
+                    .build_from_hir(core)
+                    .ok()?,
+            )
             .ok()?;
         Some(Self { forward, reverse, caches: Default::default() })
     }
