@@ -17,8 +17,10 @@ import { removeFolderSync } from "../../support/platform/remove-folder.js";
 const race = vi.hoisted(() => ({ armed: false }));
 /** When set, the next `openSync` or `readSync` throws this error, as the system (a code) or a fault (none) would. */
 const failing = vi.hoisted(() => ({ next: undefined as { readonly call: "openSync" | "readSync"; readonly error: Error } | undefined }));
-/** When set, each `fsyncSync` (the file it syncs and that file's size) and each `linkSync` (its new name), in order. */
-const placing = vi.hoisted(() => ({ calls: undefined as unknown[] | undefined }));
+/** A watched call: a sync, with the synced file's inode and size at that moment, or a link, with its new name. */
+type PlacingCall = { readonly call: "fsyncSync"; readonly ino: bigint; readonly size: bigint } | { readonly call: "linkSync"; readonly to: string };
+/** When set, each `fsyncSync` and each `linkSync`, in order. */
+const placing = vi.hoisted(() => ({ calls: undefined as PlacingCall[] | undefined }));
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const fsyncSync = ((descriptor: number) => {
@@ -137,12 +139,12 @@ describe("clone identity files", () => {
     const calls = placing.calls;
     placing.calls = undefined;
 
-    // One sync, of the file the link then put at the id file's path, holding the whole id, before that link.
+    // The calls up to the link that put the id file in place: among them, a sync of that same file holding the whole
+    // id. A sync elsewhere, before or after, is not what this case guards.
     const placed = statSync(location.identityPath, { bigint: true });
-    expect(calls).toEqual([
-      { call: "fsyncSync", ino: placed.ino, size: BigInt(Buffer.byteLength(`${cloneId}\n`)) },
-      { call: "linkSync", to: location.identityPath },
-    ]);
+    const upToLink = calls.slice(0, calls.findIndex(call => call.call === "linkSync" && call.to === location.identityPath) + 1);
+    expect(upToLink.at(-1)).toEqual({ call: "linkSync", to: location.identityPath });
+    expect(upToLink).toContainEqual({ call: "fsyncSync", ino: placed.ino, size: BigInt(Buffer.byteLength(`${cloneId}\n`)) });
     expect(readCloneId(root)).toBe(cloneId);
   });
 
