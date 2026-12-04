@@ -41,7 +41,7 @@ This engine refuses aggregates, functions, arithmetic and disjunction, and reads
 
 **Settled by rules already set, not chosen:**
 
-- The planner prices every alternative form: held or unfolded, levels or reach, one or two passes. Today's shape is
+- The planner prices every alternative form: held or unfolded, one or two passes. Today's shape is
   always among them.
 - Rows come out in the same order on every device and every run.
 - An operation writes the generated text, not a printer on the host.
