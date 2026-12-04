@@ -390,11 +390,11 @@ Core refuses these in a pack with a message that says they are not supported yet
 
 - `.mode block`, or `"mode": "block"` in `pack.json`; a setting that puts the rule on Block is refused too.
 
-The same limit, with the same words, holds for a rule created by you written in `.rerail` (`rerail rules add
+The same limit, with the same words, holds for a custom rule kept on this computer and written in `.rerail` (`rerail rules add
 <rule>.rerail`, an edited copy of a pack's rule among them) and for a repository's own `.rerail` rule in
 `.rerail/rules/` ([testing a draft](writing-rules.md#testing-a-draft), "Adding a rule written in .rerail"). Two more
 hold outside a pack: such a rule reads no tool calls (`.scope tool_calls`) and its findings carry no `fix`. `rules add`
-refuses such a rule; a worktree's is left out with why. Options are given to rules by Rerail only: a setting that gives
+refuses such a rule; a repository's own is left out with why. Options are given to rules by Rerail only: a setting that gives
 your own rule `config` is refused, whether it is written in JSON or in `.rerail`.
 
 </details>

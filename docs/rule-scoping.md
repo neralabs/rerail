@@ -95,7 +95,7 @@ A repository is **Not set up** until its first configuration. Starting Rerail th
 - An earlier version of set-up may have offered the dashboard's review. If nothing was changed there, set-up goes straight to the confirm question.
 - A repository set up any way (the dashboard, `rerail rules add`, `/rerail-create`, a coding agent adding rules or packs, `rerail rules import`) is set up. Starting it starts what is attached, asking nothing.
 - Set-up run again in a set-up repository never asks again: it shows the summary, or says Rerail is stopped there.
-- Set-up never adds rules created by you; you add them yourself.
+- Set-up never adds the custom rules kept on this computer; you add them yourself.
 
 </details>
 
@@ -334,7 +334,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 | `rule_packs_published` | `GET /api/rule-packs/published` | The packs `rerail packs recommend` offers, installed or not, each with the folder to add it in where it fits. |
 | `coding_agents_list` | `GET /api/coding-agents` | Each coding agent Rerail works with: found on this computer, connected, and any problem. Changes nothing. |
 | `rerail_rules_list` | `GET /api/rerail-rules` | By Rerail rules, each with its pack. |
-| `library_rules_list`, `library_rules_get`, `library_rules_upsert`, `library_rules_remove` | `/api/library-rules[/{id}]` | Rules created by you. Upsert can attach a new rule (`attach: true`) and copies a By Rerail rule on edit. |
+| `library_rules_list`, `library_rules_get`, `library_rules_upsert`, `library_rules_remove` | `/api/library-rules[/{id}]` | The custom rules kept on this computer (the library). Upsert can attach a new rule (`attach: true`) and copies a By Rerail rule on edit. |
 
 </details>
 

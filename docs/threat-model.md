@@ -467,19 +467,19 @@ data (`codingAgentStates` in `src/setup/coding-agents.ts`).
 **Rules an agent adds are not guarded.** A coding agent can add or change a rule in its own session, and the rule
 runs as it is set at once: `rerail rules add` and `/rerail-create` add a coding agent's rule as they add the person's,
 and `rerail packs add` adds a pack, a folder of the agent's own rules included, to the repository it runs in.
-An edit of a rule created by you changes it in place, in every repository it is added to. A copy of a By Rerail rule
+An edit of a custom rule kept on this computer changes it in place, in every repository it is added to. A copy of a By Rerail rule
 turns the original off wherever the copy is added. In Claude Code, `/rerail-create`'s command file pre-approves
 `rerail rules add`, so the host asks no one; elsewhere the host's permission flow decides whether the person is asked.
-A rule file the agent writes into a worktree's `.rerail/rules/` needs no Rerail command at all. So a prompt-injected
+A rule file the agent writes into the repository's own `.rerail/rules/` needs no Rerail command at all. So a prompt-injected
 agent can put a message in front of every later session where its rule runs (T3), or swap a By Rerail rule for a copy
 that checks less (T4), with no person in the loop.
 
 <details>
 <summary>What narrows it</summary>
 
-- **Review in GitHub.** A worktree's `.rerail/rules/`, the packs a repository keeps and a pull request's rules are
+- **Review in GitHub.** The repository's own `.rerail/rules/`, the packs a repository keeps and a pull request's rules are
   files in the repository. Once committed, they show in a pull request's diff, and code review is the check on them.
-  Rules created by you are not: `rerail rules add`, `/rerail-create` and the dashboard store them in `rerail.sqlite`
+  The custom rules kept on this computer are not: `rerail rules add`, `/rerail-create` and the dashboard store them in `rerail.sqlite`
   on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores.
 - **Agent-session refusals.** In a coding agent's session `rerail rules import` is refused, since it replaces the
   person's rule library; `rerail rules add` is refused for another repository than the one the agent works in (a
@@ -490,7 +490,7 @@ that checks less (T4), with no person in the loop.
   session from a variable the agent sets and can unset, so these refusals are advisory.
 - **What the person sees.** `/rerail-create` adds a rule the person asks for only after they say yes to its read-back,
   and lists every rule it suggests and adds with each message the rule can steer with. The dashboard lists every rule
-  created by you, and a rule's page sets it to Log, turns it off or removes it. This shows a change after it is made;
+  in Custom rules, and a rule's page sets it to Log, turns it off or removes it. This shows a change after it is made;
   it does not prevent it.
 - **CI.** `rerail scan --rules-ref <ref>` judges a pull request with the rules at a ref the pull request does not
   change ([headless scan](headless-scan.md)).
@@ -506,8 +506,8 @@ write the database, and act as the person through `/api` or the CLI. Any agent c
 <summary>Other residual risks</summary>
 
 - By design, an agent can stop Rerail in its own checkout or set a rule to `log` through MCP.
-- An agent can add a rule whose message reaches every later session in the repository, change a rule created by you
-  in place, or save a copy of a By Rerail rule that checks less and turns the original off.
+- An agent can add a rule whose message reaches every later session in the repository, change a custom rule kept on this
+  computer in place, or save a copy of a By Rerail rule that checks less and turns the original off.
 - The passkey control is not built. It would require a WebAuthn assertion before any weakening change, so a leaked
   capability could not weaken rules either.
 
@@ -584,7 +584,7 @@ are its author's words, and whoever can make a rule run can put words in front o
 - **Capped.** Place, rule id and tool name: 300 characters each; each message line 600; whole message 2,000; fix 240.
   The native engine already cuts each capture to its first line and 80 characters
   (`native/src/code_rule_dsl/violations.rs`).
-- **Reviewed where committed.** A worktree's `.rerail/rules/`, the packs a repository keeps and a pull request's
+- **Reviewed where committed.** The repository's own `.rerail/rules/`, the packs a repository keeps and a pull request's
   rules show in a pull request's diff, and code review is the check on what they say (T1).
 - **Judged by the base in CI.** `rerail scan --rules-ref <ref>` reads the rules and packs the repository keeps at
   that ref, so a pull request cannot change the rules that judge it.
@@ -597,7 +597,7 @@ are its author's words, and whoever can make a rule run can put words in front o
   and nothing reads them first. These rules run as they are set, so each is a path for prompt injection with no person
   in the loop:
   - a rule a coding agent adds or changes in its own session (T1);
-  - a worktree's `.rerail/rules/`;
+  - the repository's own `.rerail/rules/`;
   - every rule of a third party's pack, or of a pack added from a folder or tarball;
   - in `rerail scan`, a pull request's `.rerail/rules/` and the packs it keeps, when no `--rules-ref` is given.
 - Captures sit unquoted inside the rule's sentences and read as prose. 255 of the 331 pack messages compose words from

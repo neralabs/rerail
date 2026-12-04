@@ -31,7 +31,7 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   is quiet, with Dismiss (not a conflict) as the one action, then the dismissed ones folded with who dismissed each
   and when. It renders other people's titles, summaries, hunks, names and links as text nodes only, and links a pull
   request only when `safePeerUrl` accepts it.
-- `render/rule-changes.js` says what changed in the rules created by you, after the fact: a rule added or edited
+- `render/rule-changes.js` says what changed in the custom rules kept on this computer, after the fact: a rule added or edited
   from a coding agent's session or a terminal runs as it is set at once, with nothing asked. Overview's notice counts
   such rules added and edited since it was last dismissed (a week back for a
   browser that never dismissed it; kept per repository in the browser's storage); a pack's page names its rules that
@@ -47,7 +47,7 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   change stream (`GET /api/changes`, followed through `api.js`) says something changed, at most every 5 s while changes
   keep coming;
   `repo-rule-counts.js` reads each repository's rule counts; `attachments.js` writes
-  rule pack changes in click order, `rule-remove.js` deletes a rule created by you from the repository (with Undo:
+  rule pack changes in click order, `rule-remove.js` deletes a custom rule kept on this computer from the repository (with Undo:
   the daemon dates the rule it adds back as new, so Undo keeps when it was first added, per repository in the
   browser's storage, and `keepRestoredDates` in `state.js` gives the rules read after that their first date back),
   and `settings-writes.js` writes rule settings. Merge Assist's writes go through `writeMergeAssist` in `poll.js`:

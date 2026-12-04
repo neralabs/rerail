@@ -1,7 +1,8 @@
 /**
- * A worktree's own rules: the rule documents in `<checkout>/.rerail/rules/`, JSON or `.rerail`, read as one rule pack, `worktree`, that
- * only that checkout's catalog holds and that runs there for the whole checkout without being added
- * (docs/rule-packs.md, "A worktree's own rules"). Every other checkout, the same repository's included, never sees it.
+ * A repository's own rules: the rule documents in `<checkout>/.rerail/rules/`, JSON or `.rerail`, read as one rule pack,
+ * `worktree`, that each checkout's catalog holds for its own folder and that runs there for the whole checkout without
+ * being added (docs/rule-packs.md, "A repository's own rules"). Another checkout sees a file only once it is committed
+ * and reaches that checkout.
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
