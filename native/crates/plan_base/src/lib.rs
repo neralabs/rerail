@@ -117,7 +117,7 @@ pub mod code_rule_dsl {
         pub mod program_image {
             pub use rerail_program_image::code_rule_dsl::logic::program_image::*;
             pub mod analyses;
-            /// A program's cones and the calls between them (decision 0765).
+            /// A program's cones and the calls between them (decision 0766).
             pub mod cones;
             /// Each relation's layout, declared or inferred (decision 0361 step 3).
             pub mod layouts;

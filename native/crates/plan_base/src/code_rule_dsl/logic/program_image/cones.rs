@@ -1,6 +1,6 @@
-//! A program's cones (decision 0765): for a set of exits E, `cone(E)` is every derived relation that reaches E and
+//! A program's cones (decision 0766): for a set of exits E, `cone(E)` is every derived relation that reaches E and
 //! reaches nothing that leaves the program but through E. Nothing outside it reads a relation of it but its exits,
-//! so a cone can be run as one unit (an executor, decision 0765 §4) whose internal relations are never made: no rows,
+//! so a cone can be run as one unit (an executor, decision 0766 §4) whose internal relations are never made: no rows,
 //! no symbols interned, no store entries. It is convex by construction: no path leaves it and comes back.
 //!
 //! The analysis is the program's, shared: the read graph of its strata (`analyses::strata`, natives included), what
@@ -18,7 +18,7 @@
 //!   part) is found here, where no post-dominator holds it.
 //!
 //! Cones are listed with the smallest cone holding each (`parent`), and the calls between them: a cone reads another's
-//! exits (`Call`), the interface an executor of the one reads of the other's (decision 0765 §3).
+//! exits (`Call`), the interface an executor of the one reads of the other's (decision 0766 §3).
 use super::about::About;
 use super::analyses::strata;
 use super::version::Version;
@@ -103,7 +103,7 @@ impl Graph {
         Self::taking(v, about, leaves, module_of, &|_| false)
     }
 
-    /// `of`, the relations `taken` names read as inputs: exits another cone's executor makes (decision 0765 §3), which
+    /// `of`, the relations `taken` names read as inputs: exits another cone's executor makes (decision 0766 §3), which
     /// no cone of this graph holds and whose rules it does not follow.
     pub fn taking(v: &Version, about: &About, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>, taken: &dyn Fn(RelId) -> bool) -> Result<Graph, crate::code_rule_dsl::logic::front::Error> {
         Self::taking_named(v, about, leaves, module_of, taken, &|_| false)
@@ -268,7 +268,7 @@ impl Graph {
     /// (`cones::Executor::relations`): any cone made of them alone is its to make, whichever of them a program or a stage
     /// cut from it holds, and whatever names the program gave them. A program that holds two identical relations
     /// merges them (`merge::MergeIdentical`): the dead-code program's `rf_start` is its `start`, and every rule reading it
-    /// reads `start` (decision 0765).
+    /// reads `start` (decision 0766).
     pub fn digest(&self, r: RelId) -> u64 {
         self.contents[r.index()]
     }
@@ -468,7 +468,7 @@ fn parents(cones: &[Cone]) -> Vec<Option<usize>> {
 
 /// The cones as a table, a row each: its number, how it was found, its parent, its relations', exits', inputs' and
 /// bases' counts, its key's first bytes, its exits by name, then every relation by name (for a report's attribution of
-/// samples, decision 0765 §1); then a row per call.
+/// samples, decision 0766 §1); then a row per call.
 pub fn table(g: &Graph, cones: &Cones) -> String {
     use std::fmt::Write as _;
     let names = |rs: &[RelId]| rs.iter().map(|r| g.name(*r)).collect::<Vec<_>>().join(" ");
@@ -569,7 +569,7 @@ fn content_digests(v: &Version, comps: &[Vec<RelId>], rule_texts: &[Vec<String>]
 
 /// The setting that names a stage's copy of a relation (`staged_<hash>__NAME`, an input of the program reading it) and
 /// that relation's digest in the program the stage was cut from (`Graph::digest`), as `COPY DIGEST` in hex: the copy is
-/// digested as the relation it copies, and so is each of its readers whatever stage made it (decision 0765).
+/// digested as the relation it copies, and so is each of its readers whatever stage made it (decision 0766).
 pub const COPY_DIGEST: &str = "cone_copy_digest";
 
 /// The program's copies and their relations' digests (`COPY_DIGEST`).

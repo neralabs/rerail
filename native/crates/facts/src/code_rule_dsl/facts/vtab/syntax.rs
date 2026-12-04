@@ -71,7 +71,7 @@ mod cells;
 pub mod device_chunk;
 pub mod view_docs;
 pub mod forms;
-/// Cone executors (decision 0765): a cone's exits made by Rust, read as forms.
+/// Cone executors (decision 0766): a cone's exits made by Rust, read as forms.
 pub mod cones;
 use guests::GuestRows;
 

@@ -11,7 +11,7 @@ use rerail_blocks::vector::Vector;
 use rerail_clif::ids::NONE;
 use std::sync::Arc;
 
-/// What a form is asked for in the run's cross part, where no batch is (decision 0765: a cross-file cone's executor):
+/// What a form is asked for in the run's cross part, where no batch is (decision 0766: a cross-file cone's executor):
 /// the relations it reads, every file's rows (as the run holds them, in their declared order), its words, the texts of
 /// symbols those relations hold, and the values the run's executors made (by key), kept for the run's other forms.
 pub struct CrossFormCall<'a> {

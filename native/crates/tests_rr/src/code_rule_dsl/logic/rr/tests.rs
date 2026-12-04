@@ -6153,7 +6153,7 @@ fn layouts_are_carried_with_the_program() {
     assert_eq!(layouts.get("child"), Some(child), "{:?}", layouts.keys().collect::<Vec<_>>());
 }
 
-/// A program's cones (decision 0765): `cone_of` takes every relation that reaches the exits and nothing leaving the
+/// A program's cones (decision 0766): `cone_of` takes every relation that reaches the exits and nothing leaving the
 /// program but through them; a second reader of an inner relation moves the boundary (that relation is an input, and
 /// what feeds only it leaves); the post-dominator groups find the same two-exit cone, with the cone holding it as
 /// its parent and the cone it reads called.

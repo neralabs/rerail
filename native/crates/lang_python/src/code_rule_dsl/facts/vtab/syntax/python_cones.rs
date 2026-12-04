@@ -1,4 +1,4 @@
-//! Python's cone executors (decision 0765, `facts::vtab::syntax::cones`): Rust that makes a cone of the library's rules
+//! Python's cone executors (decision 0766, `facts::vtab::syntax::cones`): Rust that makes a cone of the library's rules
 //! in place of them, registered at load (`boot`). The rules stay each cone's definition and its executor's oracle
 //! (`tests::reference_tests`: the rules' rows and the executor's are equal, exit by exit).
 //!
@@ -1856,7 +1856,7 @@ fn refs_rows<'a>(batch: &Batch, syms: &[String], docs: impl Iterator<Item = (&'a
 
 /// `python.aliases`: python/references' `rf_alias_target`, `rf_aliased` and `rf_binder`, the part of the reference
 /// graph's per-file relations that reads `rf_module_alias`, made across files from python.refs' `rf_member_import`
-/// (decision 0765). A stage makes python.refs' value before `rf_module_alias` exists; this executor reads that value
+/// (decision 0766). A stage makes python.refs' value before `rf_module_alias` exists; this executor reads that value
 /// (`calls`) and `rf_module_alias`, so python.refs' value is one, read alike by every stage.
 pub struct Aliases;
 

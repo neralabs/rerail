@@ -1,4 +1,4 @@
-# 0765: Cones, and executors that make them
+# 0766: Cones, and executors that make them
 
 Status: accepted (2026-12-03).
 

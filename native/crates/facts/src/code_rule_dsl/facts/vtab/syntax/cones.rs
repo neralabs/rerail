@@ -1,4 +1,4 @@
-//! Cone executors (decision 0765): Rust that makes a cone's exits (`program_image::cones`) in place of its rules. A
+//! Cone executors (decision 0766): Rust that makes a cone's exits (`program_image::cones`) in place of its rules. A
 //! run whose program holds a cone with an executor's key reads the executor's exits as forms (`.form EXIT
 //! cone.NAME.EXIT reads …`, `forms::form`), and the cone's other relations are not made: no rows, no symbols
 //! interned, no store entries.
@@ -228,7 +228,7 @@ fn held(e: &'static dyn Executor, batch: &Batch, names: &[&str], reads: &[Arc<dy
             }
         }
     };
-    crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0765)", || format!("{}: {} with {}", e.name(), if cell.get().is_some() { "held" } else { "made" }, names.join(" ")));
+    crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0766)", || format!("{}: {} with {}", e.name(), if cell.get().is_some() { "held" } else { "made" }, names.join(" ")));
     cell.get_or_init(make).clone()
 }
 
@@ -292,7 +292,7 @@ impl Form for Exit {
         let value = match call.values.iter().find(|(k, _)| *k == key) {
             Some((_, v)) => Ok(v.clone()),
             None => {
-                crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0765)", || format!("{}: made with {}", self.e.name(), call.args.join(" ")));
+                crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0766)", || format!("{}: made with {}", self.e.name(), call.args.join(" ")));
                 self.e.run_cross(&CrossCall { reads: call.reads, names: call.args, texts: call.texts }).inspect(|v| call.values.push((key, v.clone())))
             }
         };

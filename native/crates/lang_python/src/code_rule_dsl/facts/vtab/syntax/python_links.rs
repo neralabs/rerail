@@ -1,4 +1,4 @@
-//! `python.links` (decision 0765): python/references.rerail's cross-file part (its "across files" and "the graph"
+//! `python.links` (decision 0766): python/references.rerail's cross-file part (its "across files" and "the graph"
 //! sections, and `rf_open`), in place of its rules: from every file's per-file exits (python.refs', read as rows) and
 //! the cross part's staged relations a stage before made, `reference_edge` and `reference_open`, and the names'
 //! chains (`rf_want`, `rf_link_via`, `rf_hit`, ...) where a later stage reads them. It runs in the run's cross part,

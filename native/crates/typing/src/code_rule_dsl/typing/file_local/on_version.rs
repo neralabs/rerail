@@ -1020,7 +1020,7 @@ impl<'v> Program<'v> {
         // A line, a match and a token are locations as a node is (decision 0724 §3), and a typed read places as its
         // node counterpart does (`match_document(m, d)` as `docof(n, d)`).
         // A relation a Rust form makes (`.form`) is placed by its `doc` columns too: a cone's exit made by its executor
-        // (decision 0765, `rf_doc_name(d, n)`) is each document's rows, as its rules' relation was.
+        // (decision 0766, `rf_doc_name(d, n)`) is each document's rows, as its rules' relation was.
         let mut columns: Vector<usize> = self.f.columns(rel).unwrap_or_default().iter().enumerate().filter(|(_, (_, t))| matches!(*t, "node" | "line" | "match" | "token" | "place")).map(|(i, _)| i).collect();
         if !rerail_rr::code_rule_dsl::logic::rr::document_rules::the_runs(rel) {
             let docs = self.docs.get_or_init(|| super::formed_docs(self.v));

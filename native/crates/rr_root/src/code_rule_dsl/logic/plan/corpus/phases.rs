@@ -1631,7 +1631,7 @@ pub fn cut(v: &mut std::sync::Arc<Version>, options: &serde_json::Value, texts: 
         for switch in CUT_SWITCHES {
             hash.update(format!("\0{switch}={}", std::env::var(switch).unwrap_or_default()).as_bytes());
         }
-        // The cones made by executors (decision 0765, `corpus::swap_cones`): whether they are, and which could be.
+        // The cones made by executors (decision 0766, `corpus::swap_cones`): whether they are, and which could be.
         hash.update(format!("\0RERAIL_CONES={}", crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").unwrap_or_default()).as_bytes());
         for e in crate::code_rule_dsl::facts::vtab::syntax::cones::executors() {
             hash.update(format!("\0cone {} {}\0", e.name(), e.version()).as_bytes());

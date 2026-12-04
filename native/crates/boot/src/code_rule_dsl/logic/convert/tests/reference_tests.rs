@@ -458,7 +458,7 @@ fn reference_graph_by_rules_against_ws_rust_on_a_corpus() {
     assert!(rules_open == rust_open, "open: rules only {:?}, Rust only {:?}", rules_open.difference(&rust_open).take(5).collect::<Vec<_>>(), rust_open.difference(&rules_open).take(5).collect::<Vec<_>>());
 }
 
-/// The reference graph's cones (decision 0765), as a run reports them (`RERAIL_CONES_REPORT`) on a small package: scopes.rerail is a module cone whose exits are what the rest reads of it (`look`,
+/// The reference graph's cones (decision 0766), as a run reports them (`RERAIL_CONES_REPORT`) on a small package: scopes.rerail is a module cone whose exits are what the rest reads of it (`look`,
 /// `binding`, `asg`, ...), its other relations read only inside it. `RERAIL_CONES_KEEP` names a file the report is
 /// copied to, for a report's attribution of samples.
 #[test]
@@ -498,7 +498,7 @@ fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
     eprintln!("scopes' exits: {exits}");
 }
 
-/// A cone made by its executor (decision 0765): `fn_name` over `fn_node`, made by a toy executor (the tape's field
+/// A cone made by its executor (decision 0766): `fn_name` over `fn_node`, made by a toy executor (the tape's field
 /// text) whose key is the cone's. The run reads `fn_name` as its form's rows, `fn_node` (and the core's `kind`, read
 /// by it alone) is not made, no rule of it left, and the outputs are the rules' run's (`RERAIL_CONES=rules`).
 #[test]
@@ -580,7 +580,7 @@ fn a_cone_of_an_executors_relations_is_made_by_the_executor() {
     assert_eq!(by_rules, ["helper".to_owned(), "run".to_owned()].into_iter().collect());
 }
 
-/// `python.scopes` (decision 0765, P1) makes python/scopes' cone in the reference graph's program: under
+/// `python.scopes` (decision 0766, P1) makes python/scopes' cone in the reference graph's program: under
 /// `internal_dead_code`'s policy (its scope's `data_layer/`), with the cone's exits output too (they are its exits
 /// already, so the cone and its key are the program's), on files with each case the rules tell apart, every exit's rows
 /// and the reference graph by the executor equal the rules' (`RERAIL_CONES=rules`), and the executor's cone has its key

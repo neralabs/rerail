@@ -13816,7 +13816,7 @@ pub struct Swapped {
     pub by_value: Vec<String>,
 }
 
-/// `v` with each cone a registered executor makes (decision 0765) read from it: matched by key, those with no calls
+/// `v` with each cone a registered executor makes (decision 0766) read from it: matched by key, those with no calls
 /// first, each matched cone's exits then inputs of the cones matched after it. A matched cone's relations lose their
 /// rules but for its exits that a rule left reads, or that leave the program: each of those is a form
 /// (`.form EXIT cone.NAME.EXIT reads …`, made one by the Forms pass). `None` where none matched, or under
@@ -13875,7 +13875,7 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // No live cone: its exits are read by nothing that runs, so nothing is made either way.
         let Some(cone) = g.cone_of(&exits) else { continue };
         // Its relations must be the executor's, each with the executor's rules: a stage cut from the program holds
-        // some of them (decision 0765).
+        // some of them (decision 0766).
         let table = e.relations();
         let off: Vec<String> = cone
             .relations
@@ -14037,7 +14037,7 @@ fn state_cones(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>)
     Ok(())
 }
 
-/// The program's cones (decision 0765), as a table, where RERAIL_CONES_REPORT names a file: the whole program, before
+/// The program's cones (decision 0766), as a table, where RERAIL_CONES_REPORT names a file: the whole program, before
 /// the stage cut makes each layer's exports its outputs, each relation's module the library file of the run's
 /// programs that declares it (`rr::modules`). Appended, after a line naming its outputs.
 fn cones_report(v: &crate::code_rule_dsl::logic::program_image::Version, programs: &[&str]) -> Result<()> {
