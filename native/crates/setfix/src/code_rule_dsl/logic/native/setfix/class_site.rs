@@ -341,6 +341,12 @@ fn chain(j: &JoinRule) -> Result<Chain<rowcode::Fused>, &'static str> {
     })
 }
 
+/// `j`'s chain of parts with its refusal as `rule::chain` gives it, setfix's facts (`Facts`): the chain over the run's
+/// (`plan_at::chained`) is reported against it (`report_planned`).
+pub(super) fn chain_of(j: &JoinRule) -> Result<Chain<rowcode::Fused>, rule::Refused> {
+    rule::chain(&Facts::of(j))
+}
+
 /// `j`'s steps as plain ones (`rule::Step`, `JoinRule::plain`), its inputs numbered as its steps first read them, and
 /// what a chain reads of the run (`rule::RuleFacts`): setfix's of `j`.
 struct Facts<'a> {

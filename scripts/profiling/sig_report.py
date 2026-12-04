@@ -7,7 +7,9 @@ a gate: read to tell an improvement from a porting bug.
 
 Also counts its `compile-report` lines (`RERAIL_COMPILE_REPORT=1`, S4d2's report): each spec's compile over the run
 against setfix's, by kind; and its `analyse-report` lines (S4d3's): each spec's analyses over the run against
-setfix's, the specs that differ counted by analysis (a spec may differ in several).
+setfix's, the specs that differ counted by analysis (a spec may differ in several); and its `chain-report` lines
+(S4d4's): each spec's chain over the run against setfix's, the same, a view's part alone (its kind as a plain one's),
+or differing, by what differs first.
 
 Prints the steps that agree, by form; those that differ, by (today's -> planned); those the plan leaves unfit, by
 why; and with --show, up to N rules of each difference.
@@ -18,7 +20,24 @@ import re
 
 COMPILE = re.compile(r"^compile-report (.*?) :: (.*)$")
 ANALYSE = re.compile(r"^analyse-report (same|differs ([^:]*?)) :: (.*)$")
+CHAIN = re.compile(r"^chain-report (same|view|differs) ?(.*?) :: (.*)$")
 LINE = re.compile(r"^sig-report (same|differs) (\S+)(?: -> (unfit \((.*)\)|\S+))? step (\d+) (\S+) :: (.*)$")
+
+
+def chain_kind(kind, detail):
+    """A chain report's class: `same`, `view`, or what differs first (a refusal and why, a part's kinds, the rest)."""
+    if kind != "differs":
+        return kind
+    at = r"(?:Some\(\d+\)|None)"
+    if m := re.match(rf"refused@{at}\((.*?)\)/chained", detail):
+        return f"setfix refused, the run chained: {m.group(1)}"
+    if m := re.match(rf"chained/refused@{at}\((.*)\)", detail):
+        return f"setfix chained, the run refused: {m.group(1)}"
+    if m := re.match(rf"refused@{at}\((.*?)\)/refused@{at}\((.*)\)", detail):
+        return f"both refused: {m.group(1)} / {m.group(2)}"
+    if m := re.match(r"part@\d+=(\w+|-)[^/]*/(\w+|-)", detail):
+        return f"part {m.group(1)}/{m.group(2)}" if m.group(1) != m.group(2) else f"part {m.group(1)}'s steps, program or text"
+    return "rest (whole, cut, made, joined or negated texts)"
 
 
 def main():
@@ -35,7 +54,14 @@ def main():
     analysed = collections.Counter()
     analysed_specs = collections.defaultdict(list)
     analyses = 0
+    chained = collections.Counter()
+    chained_specs = collections.defaultdict(list)
     for line in open(a.log, errors="replace"):
+        if m := CHAIN.match(line.rstrip("\n")):
+            k = chain_kind(m.group(1), m.group(2))
+            chained[k] += 1
+            chained_specs[k].append(f"{m.group(2)} :: {m.group(3)}")
+            continue
         if m := ANALYSE.match(line.rstrip("\n")):
             analyses += 1
             # Each analysis that differs: `<name>@<step>`, `one` and `ordered` with each side's answer and why after it.
@@ -90,6 +116,13 @@ def main():
             print(f"  {n:6} {name}")
             for spec in analysed_specs[name][: a.show]:
                 print(f"           {spec[:200]}")
+
+    if chained:
+        print(f"\n{sum(chained.values())} specs chained over the run, against setfix's:")
+        for kind, n in chained.most_common():
+            print(f"  {n:6} {kind}")
+            for spec in chained_specs[kind][: a.show]:
+                print(f"           {spec[:300]}")
 
 
 if __name__ == "__main__":

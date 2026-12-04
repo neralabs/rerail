@@ -11,6 +11,7 @@ use rerail_logic_core::code_rule_dsl::facts::vtab;
 
 use crate::orders::Seen;
 use crate::rule::analyse::{self, Bag, Edit, PlanFacts, Ranged, ViewFacts};
+use crate::rule::fuse;
 use crate::rule::{DeviceFn, Key, Src, Step, Term};
 use crate::spec::Source;
 
@@ -19,13 +20,15 @@ use crate::spec::Source;
 pub const READ: usize = 8;
 
 /// A view the run binds (`PlanAt::view`): its source, the source's column each of its columns reads, its constants
-/// (a source's column and its value), and whether an id list (a version's, a pick's) chooses its rows.
+/// (a source's column and its value), whether an id list (a version's, a pick's) chooses its rows, and whether rows of
+/// it are dead (deleted, kept in place).
 #[derive(Clone)]
 pub struct ViewAt {
     pub src: Arc<dyn vtab::Source>,
     pub cols: Vec<usize>,
     pub eqs: Vec<(usize, i64)>,
     pub ids: bool,
+    pub dead: bool,
 }
 
 impl ViewAt {
@@ -77,6 +80,17 @@ pub struct ReadFacts {
     pub produced: bool,
 }
 
+/// The run's switches a plan reads (`PlanAt::switches`), where setfix reads them: whether row programs are fused
+/// (`RERAIL_NO_ROW_PROGRAMS` unset), a view's tests fused into a chunk (`RERAIL_VIEW_TESTS`), a source's pairs tested
+/// in batches (the keyed kinds), and a least or a most joined back at its extreme read there (`RERAIL_SHAPE_LATEST`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switches {
+    pub row_programs: bool,
+    pub view_tests: bool,
+    pub keyed: bool,
+    pub latest: bool,
+}
+
 /// The run, as the planner reads it to plan a component.
 pub trait PlanAt {
     /// A relation the component reads (an input, a held native relation, a version of one), as its rows lie: its
@@ -106,6 +120,8 @@ pub trait PlanAt {
     /// Whether the device makes function `name`'s text from a text (a text function of one text or more, or a regex's
     /// replacement): its text is kept by its constants (`catalogue::kept`).
     fn device_text(&self, name: &str) -> bool;
+    /// The run's switches.
+    fn switches(&self) -> Switches;
 }
 
 /// Rows of a relation the run holds (`PlanAt::relation`): `rel`'s rows `skip..skip + len`, read where they lie. A
@@ -415,6 +431,167 @@ pub fn analysed<P: PlanAt + ?Sized>(steps: &[Step], out: &[Term], multi: &[(usiz
     Analysed { steps: steps.clone(), multi, ranges, ordered, bags, probes, one, lookups }
 }
 
+/// The limits of the classes a chain is for (`RuleFacts::limits`, `stage_limits`): a class's slots and steps, and a
+/// witness's probes, a stage's keys and tests. The class executor's, given by its caller: exec depends on no class
+/// crate.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub slots: usize,
+    pub steps: usize,
+    pub witness_probes: usize,
+    pub stage_keys: usize,
+    pub stage_tests: usize,
+}
+
+/// A fused row program as a chain over the run holds it: exec's own, with no block program.
+pub type Fused = fuse::Fused<Arc<dyn vtab::Source>>;
+
+/// The views a fused test reads (`fuse::Views`), of the inputs over the run: a view read by its own ids with no dead
+/// rows, where the run's view tests are on.
+struct InputViews<'a, P: ?Sized> {
+    at: &'a P,
+    srcs: &'a [Option<Source>],
+    sw: Switches,
+}
+
+impl<P: PlanAt + ?Sized> fuse::Views for InputViews<'_, P> {
+    type Src = Arc<dyn vtab::Source>;
+    fn view(&self, n: usize) -> Option<fuse::View<Self::Src>> {
+        let v = self.at.view(self.srcs.get(n)?.as_ref()?)?;
+        (v.read_by_own() && !v.dead && self.sw.view_tests).then(|| fuse::View { src: Arc::clone(&v.src), cols: v.cols.iter().copied().collect(), eqs: v.eqs.clone() })
+    }
+    fn pairs(&self, src: &Self::Src, cols: [usize; 2]) -> bool {
+        self.sw.keyed && src.holds_batch(cols, &[], &mut [])
+    }
+    fn own(&self, src: &Self::Src, col: usize) -> bool {
+        src.read_own_batch(col, &[], &[], &mut [], &mut [], &mut vtab::ProbeCursor::default())
+    }
+}
+
+/// What a chain reads of the run (`RuleFacts`, S4d4), for the CPU's classes: the analysed steps (`Analysed`), the head
+/// and slots, each input's source (`srcs`) and the run (`at`); the fused programs, made once (`fused`).
+struct Chaining<'a, P: ?Sized> {
+    at: &'a P,
+    a: &'a Analysed,
+    out: &'a [Term],
+    nslots: usize,
+    srcs: &'a [Option<Source>],
+    limits: Limits,
+    sw: Switches,
+    fused: Vec<Option<Box<Fused>>>,
+}
+
+impl<P: PlanAt + ?Sized> Chaining<'_, P> {
+    fn view_at(&self, n: usize) -> Option<ViewAt> {
+        self.at.view(self.srcs.get(n)?.as_ref()?)
+    }
+
+    /// Whether input `n` is a view with dead rows: no class reads it.
+    fn dead_view(&self, n: usize) -> bool {
+        self.view_at(n).is_some_and(|v| v.dead)
+    }
+}
+
+impl<P: PlanAt + ?Sized> crate::rule::RuleFacts for Chaining<'_, P> {
+    type View = Arc<dyn vtab::Source>;
+    type Fused = Box<Fused>;
+    fn steps(&self) -> &[Step] {
+        &self.a.steps
+    }
+    fn out(&self) -> &[Term] {
+        self.out
+    }
+    fn nslots(&self) -> usize {
+        self.nslots
+    }
+    fn limits(&self) -> (usize, usize) {
+        (self.limits.slots, self.limits.steps)
+    }
+    fn stage_limits(&self) -> (usize, usize, usize) {
+        (self.limits.witness_probes, self.limits.stage_keys, self.limits.stage_tests)
+    }
+    fn input(&self, n: usize) -> crate::rule::InputFacts {
+        crate::rule::InputFacts { view: self.view_at(n).map(|v| v.whole()) }
+    }
+    /// A CPU class reads an input where `probed_by` does: no view with dead rows.
+    fn device_readable(&self, n: usize, _: usize) -> bool {
+        !self.dead_view(n)
+    }
+    /// A CPU class reads no view in place: a view's atom is a plain part, and whether a CPU form reads it is its
+    /// signature's.
+    fn device_viewed(&self, _: usize, _: &[usize]) -> bool {
+        false
+    }
+    /// A view with dead rows, or a component relation probed across orders of other columns than its keys': no part
+    /// probes it. An input that is no view is read in its planned form, one its blocks hold or one the plan makes.
+    fn probed_by(&self, i: usize) -> Result<(), &'static str> {
+        let Some(Step::Atom { src, keys, .. } | Step::Scalar { src, keys, .. }) = self.a.steps.get(i) else { return Ok(()) };
+        match src {
+            Src::In(n) if self.dead_view(*n) => Err("a view with dead rows"),
+            Src::FullMulti(_, cols) if !(cols.len() == keys.len() && cols.iter().zip(keys).all(|(&c, &(k, _))| c == k)) => Err("a probe by several orders of other columns than its keys'"),
+            _ => Ok(()),
+        }
+    }
+    /// The same relation: the same input's source, or the same component relation.
+    fn back_at_extreme(&self, i: usize) -> bool {
+        let same = |a: &Src, b: &Src| match (a, b) {
+            (Src::In(x), Src::In(y)) => matches!((self.srcs.get(*x), self.srcs.get(*y)), (Some(Some(p)), Some(Some(q))) if p == q),
+            (Src::Full(x), Src::Full(y)) => x == y,
+            _ => false,
+        };
+        self.sw.latest && analyse::back_at_extreme(&self.a.steps, i, &same)
+    }
+    fn lookup(&self, i: usize) -> bool {
+        self.a.lookups.get(i).copied().unwrap_or(false)
+    }
+    fn ranged(&self, i: usize) -> bool {
+        matches!(self.a.ranges.get(i), Some(Some(_)))
+    }
+    fn finds(&self, i: usize) -> bool {
+        self.a.probes.get(i).is_some_and(|p| p & analyse::PROBE_OUT != 0)
+    }
+    fn fused_at(&self, i: usize) -> bool {
+        matches!(self.fused.get(i), Some(Some(_)))
+    }
+    fn device_fused(&self, i: usize) -> bool {
+        self.device_fused_at(i).is_some()
+    }
+    /// Its fused program with no test of an input and no call: the filters after its atom fused, nothing asked.
+    fn device_fused_at(&self, i: usize) -> Option<Box<Fused>> {
+        let f = self.fused.get(i)?.as_ref()?;
+        if f.tests.is_empty() && f.calls.is_empty() {
+            return Some(f.clone());
+        }
+        let Step::Atom { binds, .. } = &self.a.steps[i] else { return None };
+        fuse::fused(binds, &self.a.steps[i + 1..], false, &[]).map(Box::new)
+    }
+    fn filters_fused(&self, slots: &[(usize, usize)], from: usize, stop: usize) -> Option<Box<Fused>> {
+        fuse::fused(slots, &self.a.steps[from..stop], false, &[]).filter(|f| f.steps > 0).map(Box::new)
+    }
+    fn device_fn(&self, name: &str) -> Option<DeviceFn> {
+        self.at.device_fn(name)
+    }
+    fn result_of(&self, name: &str) -> Option<crate::rule::Of> {
+        catalogue::result_of(name)
+    }
+    fn path_atom_read(&self, name: &str) -> bool {
+        vtab::PATH_ATOM_READS.contains(&name)
+    }
+}
+
+/// A compiled spec's chain of parts over the run (the Class Executor plan, S4d4): `rule::chain` over its analysed steps
+/// (`a`), its head (`out`) and slots, each input's source (`srcs`) and the run (`at`), for the CPU's classes of
+/// `limits`. Its fused programs are made here (`fuse::fuse`, as setfix's `fused_tail`); no device fact is read.
+pub fn chained<P: PlanAt + ?Sized>(a: &Analysed, out: &[Term], nslots: usize, srcs: &[Option<Source>], at: &P, limits: Limits) -> Result<crate::rule::Chain<Box<Fused>>, crate::rule::Refused> {
+    let sw = at.switches();
+    let fused = if sw.row_programs {
+        fuse::fuse(&a.steps, &a.lookups, &InputViews { at, srcs, sw }).into_iter().map(|f| f.map(Box::new)).collect()
+    } else {
+        a.steps.iter().map(|_| None).collect()
+    };
+    crate::rule::chain(&Chaining { at, a, out, nslots, srcs, limits, sw, fused })
+}
+
 /// The functions' catalogue, as the compile reads it (`rule::compile::SpecFacts`): logic_core's tables, the same the
 /// walk's SQL functions are registered from.
 pub mod catalogue {
@@ -430,6 +607,12 @@ pub mod catalogue {
             functions::Kind::Text => Of::Text,
             functions::Kind::Number => Of::Number,
         }).collect())
+    }
+
+    /// Function `name`'s result's kind, where it is one.
+    pub fn result_of(name: &str) -> Option<Of> {
+        let (_, _, k) = functions::signature(name)?;
+        Some(if k == functions::Kind::Text { Of::Text } else { Of::Number })
     }
 
     /// Whether `op` is a text test.

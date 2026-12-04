@@ -125,12 +125,13 @@ fn the_catalogue_is_logic_cores() {
 }
 
 /// A run of native relations by name (`r:`), each in parts, each part a relation in a block of its own kept for the
-/// test, and its symbols; its views, and the keys its record holds one row a value.
+/// test, and its symbols; its views, the keys its record holds one row a value, and its switches.
 struct Run {
     rels: Vec<(Source, Vec<&'static Relation>)>,
     atoms: Vec<String>,
     views: Vec<(Source, ViewAt)>,
     ones: Vec<(Source, Vec<usize>)>,
+    sw: Switches,
 }
 
 impl Run {
@@ -140,7 +141,7 @@ impl Run {
             let parts = parts.iter().map(|&n| relation(Box::leak(Box::new(block())), n)).collect();
             (Source::Native(name.to_owned()), parts)
         }).collect();
-        Run { rels, atoms: Vec::new(), views: Vec::new(), ones: Vec::new() }
+        Run { rels, atoms: Vec::new(), views: Vec::new(), ones: Vec::new(), sw: Switches { row_programs: true, view_tests: true, keyed: true, latest: true } }
     }
 }
 
@@ -178,6 +179,9 @@ impl PlanAt for Run {
     }
     fn device_text(&self, _: &str) -> bool {
         false
+    }
+    fn switches(&self) -> Switches {
+        self.sw
     }
 }
 
@@ -269,7 +273,7 @@ impl vtab::Source for Nodes {
 /// and a place its constant holds; whole with no constants or id list, a batch's read while its columns fit one.
 #[test]
 fn a_views_facts_are_its_sources() {
-    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false };
+    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false };
     assert!(v.whole() && v.own_batch() && v.reads_own(0) && !v.reads_own(1) && v.keys_rows(0) && !v.keys_rows(1));
     assert!(!v.names_one_row(&[(1, Key::Slot(0))]), "a parent alone");
     let placed = ViewAt { eqs: vec![(2, 0)], ..v.clone() };
@@ -293,7 +297,7 @@ fn single_rows_from_the_runs_record() {
     assert_eq!((a.one[1], a.lookups[1]), (true, true), "recorded: one row, a lookup");
 
     let mut run = Run::of(&[("edge", &[8])]);
-    run.views.push((Source::Native("gone".into()), ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false }));
+    run.views.push((Source::Native("gone".into()), ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false }));
     let a = analysed_over(&mut run, &text);
     assert!(a.one[1] && a.lookups[1], "a view read by its own id");
 }
@@ -330,4 +334,70 @@ fn a_last_split_by_the_runs_dot() {
     assert!(matches!(a.steps[0], Step::Split { last: true, .. }) && matches!(a.steps[1], Step::Unused { .. }));
     let a = super::analysed(&steps(other), &[Term::Slot(0), Term::Slot(1)], &[], &[], &run);
     assert!(matches!(a.steps[0], Step::Split { last: false, .. }) && matches!(a.steps[1], Step::Test { .. }));
+}
+
+/// A class's limits as setfix's (`SLOTS`, `STEPS_MOST`, `WITNESS_PROBES`, `STAGE_KEYS`, `STAGE_TESTS`).
+const LIMITS: Limits = Limits { slots: 24, steps: 32, witness_probes: 3, stage_keys: 8, stage_tests: 8 };
+
+/// `text`'s spec compiled, analysed and chained over `run`.
+fn chained_over(run: &mut Run, text: &str) -> Result<crate::rule::Chain<Box<Fused>>, crate::rule::Refused> {
+    let join = crate::spec::JoinSpec::parse(text).expect("a join's text").encode();
+    let mut facts = Compiling::new(run);
+    let Ok(c) = crate::rule::compile::compile(&join, &mut facts, &[], None) else { panic!("its steps") };
+    let srcs = facts.srcs;
+    let a = super::analysed(&c.steps, &c.out, &c.multi, &srcs, run);
+    super::chained(&a, &c.out, c.nslots, &srcs, run, LIMITS)
+}
+
+/// A probe of an input with the filter after it fused: its part spans both steps, its program the filter's. Past the
+/// tail, it is the cut's semi-join.
+#[test]
+fn a_probe_with_its_filter_fused() {
+    use crate::rule::Kind;
+    let mut run = Run::of(&[("edge", &[8]), ("gone", &[8, 4])]);
+    let Ok(c) = chained_over(&mut run, &format!("pos {EDGE} v0 v1\npos {GONE} v1 v2\nne v2 v0\nhead v0 v2")) else { panic!("a chain") };
+    assert_eq!(c.kinds, Some(vec![Kind::Scan, Kind::Probe]));
+    assert_eq!(c.steps, vec![(0, 1), (1, 2)], "the probe and its filter");
+    assert_eq!(c.fused[1].as_ref().map(|f| f.steps), Some(1));
+    let Ok(c) = chained_over(&mut run, &format!("pos {EDGE} v0 v1\npos {GONE} v1 v2\nne v2 v0\nhead v0")) else { panic!("a chain") };
+    assert_eq!((c.kinds, c.cut), (Some(vec![Kind::Scan, Kind::Probe]), Some(vec![Kind::Scan, Kind::Semi])), "past the tail, a semi-join whose match passes the filter");
+}
+
+/// A CPU class reads no view in place: a view's atom is a plain part. A view with dead rows is read by no part.
+#[test]
+fn a_views_atom_a_plain_part() {
+    use crate::rule::Kind;
+    let text = format!("pos {EDGE} v0 v1\npos {GONE} v1 v2\nhead v0 v2");
+    let mut run = Run::of(&[("edge", &[8])]);
+    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false, dead: false };
+    run.views.push((Source::Native("gone".into()), v.clone()));
+    let Ok(c) = chained_over(&mut run, &text) else { panic!("a chain") };
+    assert_eq!(c.kinds, Some(vec![Kind::Scan, Kind::Probe]), "no view part");
+    run.views[0].1 = ViewAt { dead: true, ..v };
+    let r = chained_over(&mut run, &text).err().expect("refused");
+    assert_eq!((r.why, r.at), ("a view with dead rows", Some(1)));
+}
+
+/// A least of an input's column by a group, then a join of the same input back at it by the group's key and the
+/// least: no part reads it (the walk binds its rows from the group's). Another input's join, or the switch off: it does.
+#[test]
+fn a_least_joined_back_at_its_extreme() {
+    use rerail_logic_core::code_rule_dsl::logic::analysis::scalars::Kind as ScalarKind;
+    let run = |latest: bool| {
+        let mut r = Run::of(&[("edge", &[8]), ("gone", &[8])]);
+        r.sw.latest = latest;
+        r
+    };
+    let steps = vec![
+        Step::Atom { src: Src::In(0), neg: false, keys: Vec::new(), binds: vec![(0, 0)], tests: Vec::new() },
+        Step::Scalar { src: Src::In(1), keys: vec![(0, Key::Slot(0))], tests: Vec::new(), col: Some(1), kind: ScalarKind::Min, out: 1, bind: true, bag: false, bound: None },
+        Step::Atom { src: Src::In(2), neg: false, keys: vec![(0, Key::Slot(0)), (1, Key::Slot(1))], binds: Vec::new(), tests: Vec::new() },
+    ];
+    let a = Analysed { steps, multi: Vec::new(), ranges: vec![None; 3], ordered: Vec::new(), bags: Vec::new(), probes: vec![0; 3], one: vec![false; 3], lookups: vec![false; 3] };
+    let (edge, gone) = (Some(Source::Native("edge".into())), Some(Source::Native("gone".into())));
+    let out = [Term::Slot(0), Term::Slot(1)];
+    let chained = |srcs: &[Option<Source>], latest: bool| super::chained(&a, &out, 2, srcs, &run(latest), LIMITS).err().map(|r| (r.why, r.at));
+    assert_eq!(chained(&[edge.clone(), gone.clone(), gone.clone()], true), Some(("an aggregate joined back at its extreme", Some(1))));
+    assert_eq!(chained(&[edge.clone(), gone.clone(), edge.clone()], true), None, "another input");
+    assert_eq!(chained(&[edge, gone.clone(), gone], false), None, "the switch off");
 }

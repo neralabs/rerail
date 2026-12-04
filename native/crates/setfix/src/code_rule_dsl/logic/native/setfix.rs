@@ -13106,8 +13106,9 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
         Some(self.held(s)?.rows.parts().map(|p| rerail_exec::plan_at::Part { rel: p.rel(), skip: p.skip(), len: p.len() }).collect())
     }
     fn view(&self, s: &spec::Source) -> Option<rerail_exec::plan_at::ViewAt> {
-        let v = self.rels.iter().find(|(x, _)| x == s)?.1.view.as_ref()?;
-        Some(rerail_exec::plan_at::ViewAt { src: Arc::clone(&v.src), cols: v.cols.iter().copied().collect(), eqs: v.eqs.clone(), ids: v.ids.is_some() })
+        let rel = &self.rels.iter().find(|(x, _)| x == s)?.1;
+        let v = rel.view.as_ref()?;
+        Some(rerail_exec::plan_at::ViewAt { src: Arc::clone(&v.src), cols: v.cols.iter().copied().collect(), eqs: v.eqs.clone(), ids: v.ids.is_some(), dead: rel.ndead > 0 })
     }
     fn atom(&mut self, x: &str) -> i64 {
         self.syms.id(x)
@@ -13156,6 +13157,16 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     }
     fn device_text(&self, name: &str) -> bool {
         device_text(name)
+    }
+    /// As setfix reads them: its plans' row programs (`analysed`'s `fuse`), view tests (`Views`), keyed pairs, and the
+    /// extreme's join back (`back_at_extreme`).
+    fn switches(&self) -> rerail_exec::plan_at::Switches {
+        rerail_exec::plan_at::Switches {
+            row_programs: !rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()),
+            view_tests: view_tests_on(),
+            keyed: kinds::keyed_enabled(),
+            latest: !std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off"),
+        }
     }
 }
 
@@ -13266,6 +13277,70 @@ fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
         eprintln!("analyse-report same :: {text}");
     } else {
         eprintln!("analyse-report differs {} :: {text}", differs.join(" "));
+    }
+    // The chain over the run (S4d4) against setfix's, for the CPU's classes of setfix's limits.
+    let limits = rerail_exec::plan_at::Limits { slots: rerail_join_classes::class::SLOTS, steps: rerail_join_classes::parts::STEPS_MOST, witness_probes: WITNESS_PROBES, stage_keys: STAGE_KEYS, stage_tests: STAGE_TESTS };
+    let ours = rerail_exec::plan_at::chained(&a, &theirs.out, theirs.nslots, &srcs, &over, limits);
+    eprintln!("chain-report {} :: {text}", chain_report(&class_site::chain_of(j), &ours));
+}
+
+/// A chain's parts as `chain_report` compares them: each part's kind (a view's as a plain one's where `plain`), its
+/// steps, its program's steps, tests and calls, and its text; then whether it has every step's parts, its cut, and its
+/// made, joined and negated texts.
+fn chain_parts<V, F: std::ops::Deref<Target = rerail_exec::rule::fuse::Fused<V>>>(c: &rerail_exec::rule::Chain<F>, plain: bool) -> (Vec<String>, String) {
+    use rerail_exec::rule::Kind;
+    let kind = |k: Kind| match k {
+        Kind::ViewScan if plain => Kind::Scan,
+        Kind::ViewJoin if plain => Kind::Probe,
+        Kind::ViewSemi if plain => Kind::Semi,
+        Kind::ViewAnti if plain => Kind::Anti,
+        k => k,
+    };
+    let kinds = c.kinds.as_ref().or(c.cut.as_ref());
+    let parts = c.steps.iter().enumerate().map(|(p, &(i, n))| {
+        let k = kinds.and_then(|ks| ks.get(p)).map_or("-".to_owned(), |&k| format!("{:?}", kind(k)));
+        let f = c.fused.get(p).and_then(Option::as_ref).map_or(String::new(), |f| format!("[f{} t{} c{}]", f.steps, f.tests.len(), f.calls.len()));
+        let t = c.texts.get(p).copied().flatten().map_or(String::new(), |t| format!("{t:?}"));
+        format!("{k}@{i}+{n}{f}{t}")
+    }).collect();
+    let cut = c.cut.as_ref().map(|ks| ks.iter().map(|&k| format!("{:?}", kind(k))).collect::<Vec<_>>().join(","));
+    (parts, format!("whole {} cut {cut:?} made {:?} cat {:?} anti {:?}", c.kinds.is_some(), c.made_head, c.cat_head, c.anti))
+}
+
+/// Setfix's chain (`theirs`) against the run's (`ours`, S4d4): `same`; `view` and what differs where a view's part
+/// alone differs (its kind as a plain one's, the CPU's: no device facts); else `differs` and the first part that
+/// differs, a view's as a plain one's, and the rest, or each refusal.
+fn chain_report<V, W, F, G>(theirs: &Result<rerail_exec::rule::Chain<F>, rerail_exec::rule::Refused>, ours: &Result<rerail_exec::rule::Chain<G>, rerail_exec::rule::Refused>) -> String
+where
+    F: std::ops::Deref<Target = rerail_exec::rule::fuse::Fused<V>>,
+    G: std::ops::Deref<Target = rerail_exec::rule::fuse::Fused<W>>,
+{
+    match (theirs, ours) {
+        (Err(t), Err(o)) if t.why == o.why && t.at == o.at => "same".to_owned(),
+        (Err(t), Err(o)) => format!("differs refused@{:?}({})/refused@{:?}({})", t.at, t.why, o.at, o.why),
+        (Err(t), Ok(_)) => format!("differs refused@{:?}({})/chained", t.at, t.why),
+        (Ok(_), Err(o)) => format!("differs chained/refused@{:?}({})", o.at, o.why),
+        (Ok(t), Ok(o)) => {
+            let diff = |plain: bool| {
+                let ((tp, tr), (op, or)) = (chain_parts(t, plain), chain_parts(o, false));
+                let mut d = Vec::new();
+                if let Some(p) = (0..tp.len().max(op.len())).find(|&p| tp.get(p) != op.get(p)) {
+                    d.push(format!("part@{p}={}/{}", tp.get(p).map_or("-", String::as_str), op.get(p).map_or("-", String::as_str)));
+                }
+                if tr != or {
+                    d.push(format!("rest={tr}/{or}"));
+                }
+                d
+            };
+            let (d, plain) = (diff(false), diff(true));
+            if d.is_empty() {
+                "same".to_owned()
+            } else if plain.is_empty() {
+                format!("view {}", d.join(" "))
+            } else {
+                format!("differs {}", plain.join(" "))
+            }
+        }
     }
 }
 
