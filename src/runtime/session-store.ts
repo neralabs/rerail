@@ -26,7 +26,7 @@ import { SteerReceiptSchema, type SteerReceipt } from "./event-protocol.js";
 import { conflictFooter, type ConflictFooter } from "./merge-assist/notes.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
-import { lookupCheckout } from "../engine/catalog/repository-registry.js";
+import { checkoutAccepted, lookupCheckout } from "../engine/catalog/repository-registry.js";
 
 /** The events that wait for the session's code-rule evaluator: a tool call, its result and a turn's end. */
 export type CodeRulesPendingBoundary = "call" | "result" | "turn-end";
@@ -1486,10 +1486,14 @@ export function steerReceiptWrite(databasePath: string, { session, receiptId, ru
   return target => insertEvent(target, row, restore);
 }
 
-/** The repository key of the checkout `cwd` is in; null when none is known or the lookup fails. */
+/**
+ * The repository key of the checkout `cwd` is in; null when none is known, the lookup fails, or no person accepted the
+ * checkout into that repository (`checkoutAccepted`), whose sessions the runtime files under none.
+ */
 function checkoutRepository(database: RerailDatabase, cwd: string): string | null {
   try {
-    return lookupCheckout(database, cwd)?.repositoryKey ?? null;
+    const checkout = lookupCheckout(database, cwd);
+    return checkout === undefined || !checkoutAccepted(database, checkout) ? null : checkout.repositoryKey;
   } catch {
     return null;
   }

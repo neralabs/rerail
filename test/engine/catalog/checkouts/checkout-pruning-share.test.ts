@@ -130,8 +130,8 @@ function cloneWithRemovedWorktree() {
   cleanups.push(() => { database.$client.close(); });
   const gone = join(root, "gone");
   git(main, "worktree", "add", "-q", "-b", "gone", gone);
-  recordCheckout(database, main);
-  recordCheckout(database, gone);
+  recordCheckout(database, main, "person");
+  recordCheckout(database, gone, "person");
   git(main, "worktree", "remove", gone);
   const recorded = (): string[] => listRepositories(database).flatMap(repository => repository.checkouts.map(row => row.checkoutPath)).sort();
   return { root, main, gone, database, recorded };
@@ -194,7 +194,7 @@ describe("a pruning pass over a share that does not answer", () => {
     const { root, main, database, recorded } = cloneWithRemovedWorktree();
     const away = join(root, "share", "away");
     git(main, "worktree", "add", "-q", "-b", "away", away);
-    recordCheckout(database, away);
+    recordCheckout(database, away, "person");
     const before = recorded();
     share.root = join(root, "share");
     const looked = nextLook();
@@ -226,7 +226,7 @@ describe("a pruning pass over a share that does not answer", () => {
     for (const name of ["one", "two", "three"]) {
       const away = join(root, "share", name);
       git(main, "worktree", "add", "-q", "-b", name, away);
-      recordCheckout(database, away);
+      recordCheckout(database, away, "person");
     }
     const before = recorded();
     share.root = join(root, "share");

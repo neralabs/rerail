@@ -149,7 +149,7 @@ describe("openTrayPage", () => {
 
   it("logs why a page could not open without its link, which carries the access token", async () => {
     // Node's spawn error names the opener in its message, and keeps every argument, the link too, in `spawnargs`.
-    const machine = fakeMachine("linux", {
+    const machine = fakeMachine("darwin", {
       spawnShown: (command, args) => {
         const child = Object.assign(new EventEmitter(), { unref() {} });
         const error = Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT", spawnargs: [...args] });
@@ -160,18 +160,17 @@ describe("openTrayPage", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const logs: string[] = [];
     try {
-      openTrayPage(link, line => void logs.push(line), machine);
-      await new Promise(resolve => setImmediate(resolve));
-      expect(logs).toEqual(["rerail tray: could not open the page: spawn xdg-open ENOENT"]);
+      await openTrayPage(link, line => void logs.push(line), machine);
+      expect(logs).toEqual(["rerail tray: could not open the page: spawn /usr/bin/open ENOENT"]);
       expect(stderr).not.toHaveBeenCalled();
     } finally {
       stderr.mockRestore();
     }
   });
 
-  it("says BROWSER=none kept the page from opening, without its link", () => {
+  it("says BROWSER=none kept the page from opening, without its link", async () => {
     const logs: string[] = [];
-    openTrayPage(link, line => void logs.push(line), fakeMachine("linux", { env: { BROWSER: "none" } }));
+    await openTrayPage(link, line => void logs.push(line), fakeMachine("linux", { env: { BROWSER: "none" } }));
     expect(logs).toEqual(["rerail tray: could not open the page: BROWSER is set to none, so no browser opened."]);
   });
 });
@@ -906,20 +905,27 @@ describe("the daemon's tray service", () => {
     const state = await readDaemonState(stateFile);
     if (state === undefined || given === undefined) throw new Error("the daemon wrote no state file, or gave the tray nothing");
     expect(given.loopback).toBe(true);
-    // The dashboard on the daemon's own origin, with the capability it keeps in the home.
+    // The dashboard on the daemon's own origin, with a one-time code the page exchanges for the capability, once.
+    const exchange = async (code: string | null) => await fetch(new URL("/access/token", state.url), { method: "POST", headers: { "x-rerail-access-code": code ?? "" } });
     const link = new URL(given.dashboardLink());
     expect(link.origin).toBe(new URL(state.url).origin);
     expect(state.accessToken).toBeDefined();
-    expect([...link.searchParams.values()]).toContain(state.accessToken);
-    // Settings… opens the same link at the dashboard's Settings page.
+    expect([...link.searchParams.values()]).not.toContain(state.accessToken);
+    const code = link.searchParams.get("rerail-access");
+    const exchanged = await exchange(code);
+    expect(exchanged.status).toBe(200);
+    expect(await exchanged.json()).toEqual({ accessToken: state.accessToken });
+    expect((await exchange(code)).status).toBe(401);
+    // Settings… opens a link of its own at the dashboard's Settings page.
     const settings = new URL(given.dashboardLink("settings"));
     expect(settings.origin).toBe(link.origin);
     expect(settings.hash).toBe("#settings");
-    expect([...settings.searchParams.values()]).toContain(state.accessToken);
+    expect(settings.searchParams.get("rerail-access")).not.toBe(code);
+    expect((await exchange(settings.searchParams.get("rerail-access"))).status).toBe(200);
     // A repository's row opens the dashboard at that repository.
     const atRepository = new URL(given.dashboardLink(undefined, "remote:github.com/acme/web"));
     expect(atRepository.searchParams.get("repository")).toBe("remote:github.com/acme/web");
-    expect([...atRepository.searchParams.values()]).toContain(state.accessToken);
+    expect((await exchange(atRepository.searchParams.get("rerail-access"))).status).toBe(200);
     expect(given.health().pid).toBe(process.pid);
     // The repositories the menu lists: none in this fresh home, which has no database yet, and asking creates none.
     expect(existsSync(state.databasePath)).toBe(false);

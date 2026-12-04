@@ -95,7 +95,7 @@ async function repository(settings: Readonly<Record<string, Partial<RuleSetting>
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   const database = openRerailDatabase(databasePath);
   try {
-    const { repositoryKey } = recordCheckout(database, repo);
+    const { repositoryKey } = recordCheckout(database, repo, "person");
     const stored = Object.entries(settings).map(([ruleId, fields]) => setting(repositoryKey, ruleId, fields));
     if (setUp) setUpRepository(database, repositoryKey, { packs: [{ packId: "typescript", folder: "" }], settings: stored });
   } finally {

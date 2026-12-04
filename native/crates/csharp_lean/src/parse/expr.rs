@@ -1120,9 +1120,11 @@ impl<'a> P<'a> {
         let (mut k, mut depth) = (0usize, 0u32);
         loop {
             match self.kind_at(k) {
+                // The file's end ends the look ahead at any depth: past it the buffer only repeats it.
+                T::Eof => return false,
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace if depth > 0 => depth -= 1,
-                T::RParen | T::RBracket | T::RBrace | T::Comma | T::Semi | T::Eof if depth == 0 => return false,
+                T::RParen | T::RBracket | T::RBrace | T::Comma | T::Semi if depth == 0 => return false,
                 T::Name if depth == 0 && self.is_word_at(k, w::NEW) => {
                     let mut j = k + 1;
                     while self.is_ident_at(j) && self.kind_at(j + 1) == T::Dot {
@@ -1615,5 +1617,38 @@ impl<'a> P<'a> {
     /// An expression in a query clause.
     fn query_expr(&mut self) -> R<N> {
         self.expr(EXPR)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+
+    /// `crate::tape(src)` on a thread of its own. A parse that stops moving aborts the process
+    /// after 3 s, so it fails the test instead of running on (a few-byte file parses in
+    /// microseconds).
+    fn tape_within(src: &'static [u8]) -> Result<crate::Tape, crate::Refusal> {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::tape(src));
+        });
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Disconnected) => panic!("the parse of {:?} panicked", String::from_utf8_lossy(src)),
+            Err(RecvTimeoutError::Timeout) => {
+                eprintln!("the parse of {:?} did not end", String::from_utf8_lossy(src));
+                std::process::abort();
+            }
+        }
+    }
+
+    /// A look ahead over brackets left open at the end of the file ends there, and the file is
+    /// refused.
+    #[test]
+    fn open_brackets_at_the_end_are_refused() {
+        for src in [&b"[["[..], b"[[(", b"var a = new[] { [(", b"a is > (", b"a is > [{"] {
+            assert!(tape_within(src).is_err(), "{:?}", String::from_utf8_lossy(src));
+        }
     }
 }

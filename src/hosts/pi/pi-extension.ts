@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { markAgentShell, PI_AGENT_VARIABLE } from "../../engine/agent-session.js";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
   sendNativeDeliveries,
@@ -67,6 +68,8 @@ interface InitializeOptions {
 
 export function createPiConversationRulesExtension(options: PiConversationRulesOptions = {}): ExtensionFactory {
   return function piConversationRulesExtension(pi: ExtensionAPI): void {
+    // Pi's shell tool inherits Pi's environment; a Pi that does not set its own marker still marks its agent's commands.
+    markAgentShell(process.env, PI_AGENT_VARIABLE);
     let registry: ConversationRuleRegistry | undefined;
     let runtime: RerailRuntime | undefined;
     let ruleSync: LiveConversationRules | undefined;

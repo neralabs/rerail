@@ -1,0 +1,5 @@
+using System;
+using static System.Math;
+using L = System.Collections.Generic.List<int>;
+namespace N.M;
+[Serializable] public sealed partial class C<T> : B<T>, I where T : class, new() { }

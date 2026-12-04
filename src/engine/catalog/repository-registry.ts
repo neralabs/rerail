@@ -6,11 +6,12 @@
 import { opendir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, parse, resolve, sep } from "node:path";
-import { and, eq, getTableColumns, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { earlierPhysicalPath, physicalPath, storedPathAsync, withinCheckout } from "./checkout-control.js";
 import type { RerailDatabase } from "../storage/database.js";
 import { gitExecutable, GitUnavailableError, runGitAsync } from "../git.js";
 import { mergeAssistExperimentEnabled } from "../experimental-features.js";
+import { agentSession } from "../agent-session.js";
 import type { CheckoutContext, CheckoutRecord, RepositoryKey, RepositoryRecord, RepositoryStatus } from "./repository-model.js";
 import {
   folderIdentity,
@@ -198,6 +199,38 @@ function deleteRepositorySettings(db: Writer, key: RepositoryKey): void {
 /** Clone-keyed repositories whose remote this process already tried to adopt; a clone with no remote is checked again. */
 const adoptionChecked = new Set<RepositoryKey>();
 
+/** Clone-keyed repositories an automatic recording left out of a known repository their remote names, each logged once. */
+const adoptionDeferred = new Set<RepositoryKey>();
+
+/**
+ * Who records a checkout: `person`, an explicit action of the person's (`rerail start`, set-up, a CLI command run in a
+ * terminal of their own); `automatic`, a recording no person asked for (a session's start, a hook, a tool call, a
+ * worktree a session edits in, a CLI command a coding agent runs). An automatic recording never moves a recorded path to
+ * another repository, nor accepts one into a repository Rerail knew: what is in the folder (its clone id file, its
+ * remote) is the coding agent's to change, and only the person decides it belongs elsewhere.
+ */
+export type RecordedBy = "person" | "automatic";
+
+/**
+ * Who a CLI command records as ({@link RecordedBy}): the person in a terminal of their own, else, in a coding agent's
+ * session ({@link agentSession}), an automatic recording, as the agent may run any command the person may.
+ */
+export function cliRecordedBy(env: NodeJS.ProcessEnv = process.env): RecordedBy {
+  return agentSession(env) === undefined ? "person" : "automatic";
+}
+
+/**
+ * Refuses a command recorded `by` an automatic recording ({@link RecordedBy}), a coding agent's, that would act on the
+ * repository of `checkout` where no person accepted it there ({@link checkoutAccepted}): starting, stopping, setting up
+ * or adding rules there would change a repository the folder only names, which the agent can set.
+ */
+export function refuseUnacceptedForAgent(db: Reader, checkout: Pick<CheckoutContext, "checkoutPath" | "repositoryKey">, by: RecordedBy): void {
+  if (by === "automatic" && !checkoutAccepted(db, checkout)) {
+    throw new Error(`Rerail checks nothing in ${checkout.checkoutPath} until a person accepts it into the repository its remote names, `
+      + "so a coding agent changes nothing of that repository there: the person runs rerail start there, in a terminal of their own");
+  }
+}
+
 /**
  * Record the checkout `workspace` is in, creating its clone id, repository and checkout rows as needed. A path
  * recorded for another clone id (a re-clone) is recorded again and loses its own settings. A clone-keyed repository
@@ -205,28 +238,103 @@ const adoptionChecked = new Set<RepositoryKey>();
  * with the same clone id is only seen again, which never waits for another process's write lock ({@link seenCheckout}),
  * but for that adoption: the first time a process sees a remote on a clone-keyed checkout, it writes on `db`, which
  * waits for the lock as before.
+ *
+ * Who records it, `by` ({@link RecordedBy}), every caller names: a person's recording accepts the checkout, so a caller
+ * a person's own action does not drive passes `automatic`. Recorded automatically, a path whose recorded row its clone
+ * id file no longer names (removed, or another clone's) is refused, its row and the folder left as they are: no clone id
+ * is made there, and the error says why and that `rerail start` records it again; only a linked worktree an accepted
+ * checkout of its clone lists in its Git registry takes such a path over ({@link refuseAutomaticRefile}). A new checkout
+ * it records in a repository Rerail knew by what is in the folder alone is not accepted, and a new repository it makes
+ * is keyed by the clone id, never by the remote ({@link recordCheckoutRow}). Nor does a clone-keyed repository adopt a
+ * remote then: it stays as it is until the person records it.
  */
 export function recordCheckout(
   db: RerailDatabase,
   workspace: string,
+  by: RecordedBy,
   now = Date.now(),
   records?: RecordWriter,
 ): CheckoutContext & { readonly cloneId: string } {
-  refuseUnboundedFolder(repositoryIdentityLocation(workspace));
-  const { cloneId, location } = resolveCloneId(workspace, located => refusedCheckoutCloneId(db, located));
-  const checkoutPath = physicalPath(location.workspaceRoot);
-  const repositoryKey = (records === undefined ? undefined : seenCheckout(db, records, { location, checkoutPath, cloneId, now }))
-    // `db` itself, not the transaction's handle, so a line `listedRow` writes names the file; both run on its one connection.
-    ?? db.transaction(() => recordCheckoutRow(db, location, checkoutPath, cloneId, now), { behavior: "immediate" });
-  return adoptRemoteOnce(db, contextOf(location, checkoutPath, repositoryKey, cloneId), location, now);
+  return recordListedCheckout(db, workspace, now, records, by, undefined);
 }
 
-/** A checkout as `recordCheckout` resolved it, and when it was seen. */
+/**
+ * {@link recordCheckout}, given whether an accepted checkout of the clone lists the checkout in its Git registry where the
+ * caller has read that already (`listed`), as {@link recordStartedWorktree} has, so the registry is not read again.
+ */
+function recordListedCheckout(
+  db: RerailDatabase, workspace: string, now: number, records: RecordWriter | undefined, by: RecordedBy, listed: boolean | undefined,
+): CheckoutContext & { readonly cloneId: string } {
+  const located = repositoryIdentityLocation(workspace);
+  refuseUnboundedFolder(located);
+  if (by === "automatic") refuseAutomaticRefile(db, located, listed);
+  const { cloneId, location } = resolveCloneId(workspace, placed => refusedCheckoutCloneId(db, placed));
+  const checkoutPath = physicalPath(location.workspaceRoot);
+  const seen: SeenAt = { location, checkoutPath, cloneId, now, by, listed: listed ?? automaticListing(db, location, checkoutPath, cloneId, by) };
+  const repositoryKey = (records === undefined ? undefined : seenCheckout(db, records, seen))
+    // `db` itself, not the transaction's handle, so a line `listedRow` writes names the file; both run on its one connection.
+    ?? db.transaction(() => recordCheckoutRow(db, seen), { behavior: "immediate" });
+  return adoptRemoteOnce(db, contextOf(location, checkoutPath, repositoryKey, cloneId), location, now, by);
+}
+
+/**
+ * For an automatic recording of a path with no row of its clone yet, whether an accepted checkout of the clone lists
+ * it in its Git registry ({@link listedByAcceptedPeer}): asked here, before the write transaction, as it may run Git.
+ * False where it is not asked: a person's recording, a path recorded already for the clone, and a clone Rerail knows no
+ * checkout or repository of, which joins no repository by its id and needs no answer.
+ */
+function automaticListing(db: FileReader, location: RepositoryIdentityLocation, checkoutPath: string, cloneId: string, by: RecordedBy): boolean {
+  if (by === "person") return false;
+  const recorded = db.select({ cloneId: checkouts.cloneId }).from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get();
+  return recorded?.cloneId !== cloneId && cloneRepository(db, cloneId) !== undefined && listedByAcceptedPeer(db, location, checkoutPath, cloneId);
+}
+
+/**
+ * Why an automatic recording leaves the row at `checkoutPath` as it is ({@link refuseAutomaticRefile}): the checkout
+ * stays unrecorded for the caller, which runs no repository's rules there, until the person records it.
+ */
+export class AutomaticRecordingRefused extends Error {
+  constructor(readonly checkoutPath: string) {
+    super(`Rerail recorded ${checkoutPath} for another clone than its clone id file names now (the file was removed or replaced), `
+      + "so it records it again only when you ask it to: run rerail start there, in a terminal of your own");
+    this.name = "AutomaticRecordingRefused";
+  }
+}
+
+/**
+ * Refuses an automatic recording of `location`, read before anything is written, where a row not its own is at its path
+ * ({@link isOwnRow}) and the recording would file the checkout in another repository Rerail knows, by the clone id its id
+ * file names or by its remote ({@link refileTarget}): a removed or copied id file, or a remote, alone never moves a
+ * recorded path to another known repository. A folder made a repository of its own (`git init` in a recorded plain
+ * folder) records again into a new repository, or the one it was in; and a linked worktree an accepted checkout of its
+ * clone lists in its Git registry ({@link listedByAcceptedPeer}) takes the path over, as Git itself records it.
+ */
+function refuseAutomaticRefile(db: FileReader, location: RepositoryIdentityLocation, listed: boolean | undefined): void {
+  const checkoutPath = physicalPath(location.workspaceRoot);
+  const read = readCloneIdAt(location.identityPath);
+  const row = rowAt(db, location, checkoutPath, read);
+  if (row === undefined || row.own) return;
+  if (read.kind === "id" && (listed ?? listedByAcceptedPeer(db, location, checkoutPath, read.cloneId))) return;
+  const target = refileTarget(db, location, read.kind === "id" ? read.cloneId : undefined);
+  if (target !== undefined && target !== row.key) throw new AutomaticRecordingRefused(checkoutPath);
+}
+
+/**
+ * The known repository a recording of `location` with clone id `cloneId` would join (a recorded checkout of the clone,
+ * the repository keyed by its id, else the repository its remote names); undefined where it would make a new one.
+ */
+function refileTarget(db: FileReader, location: RepositoryIdentityLocation, cloneId: string | undefined): RepositoryKey | undefined {
+  return (cloneId === undefined ? undefined : cloneRepository(db, cloneId)) ?? remoteRepository(db, location, () => remoteKeyOf(location));
+}
+
+/** A checkout as `recordCheckout` resolved it, when it was seen, who records it, and its {@link automaticListing}. */
 interface SeenAt {
   readonly location: RepositoryIdentityLocation;
   readonly checkoutPath: string;
   readonly cloneId: string;
   readonly now: number;
+  readonly by: RecordedBy;
+  readonly listed: boolean;
 }
 
 /**
@@ -241,7 +349,7 @@ function seenCheckout(db: FileReader, records: RecordWriter, seen: SeenAt): Repo
   const recorded = db.select({ cloneId: checkouts.cloneId, repositoryKey: checkouts.repositoryKey }).from(checkouts)
     .where(eq(checkouts.checkoutPath, seen.checkoutPath)).get();
   if (recorded?.cloneId !== seen.cloneId) return undefined;
-  records.write(database => { recordCheckoutRow(database, seen.location, seen.checkoutPath, seen.cloneId, seen.now); });
+  records.write(database => { recordCheckoutRow(database, seen); });
   return recorded.repositoryKey;
 }
 
@@ -270,29 +378,59 @@ function refuseUnboundedFolder(located: RepositoryIdentityLocation): void {
 }
 
 /**
- * The checkout row at `checkoutPath` for `cloneId`, touched when it is there and written when not; a row of another
- * clone id goes with its settings. Its repository; the caller forms the context after the write, outside its lock.
+ * The checkout row of `seen`, touched when it is there and written when not; a row of another clone id goes with its
+ * settings, but for an automatic recording ({@link RecordedBy}), which leaves it and fails. A person's recording
+ * accepts the row. An automatic one writes a new row accepted only where nothing in the folder alone placed it in a
+ * repository Rerail knew: a new repository, which it keys by the clone id and never by the remote
+ * ({@link remoteRepositoryCreated}), or a linked worktree an accepted checkout of its clone lists (`seen.listed`); its
+ * remote, or a clone id no such checkout lists it under, which anyone there can set, leave it not accepted
+ * ({@link checkouts}). A row written again in the repository it was in keeps its acceptance. A person's recording that
+ * joins a repository Rerail knew by its remote takes back what recordings no person asked for accepted there
+ * ({@link unacceptAutomaticClones}). Its repository; the caller forms the context after the write, outside its lock.
  */
-function recordCheckoutRow(
-  tx: Writer & FileReader,
-  location: RepositoryIdentityLocation,
-  checkoutPath: string,
-  cloneId: string,
-  now: number,
-): RepositoryKey {
+function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey {
+  const { location, checkoutPath, cloneId, now, by } = seen;
+  const person = by === "person";
   const existing = tx.select().from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get();
   if (existing?.cloneId === cloneId) {
-    tx.update(checkouts).set({ lastSeenAt: now }).where(eq(checkouts.checkoutPath, checkoutPath)).run();
+    tx.update(checkouts).set(person ? { lastSeenAt: now, accepted: true, acceptedByPerson: true } : { lastSeenAt: now })
+      .where(eq(checkouts.checkoutPath, checkoutPath)).run();
     return existing.repositoryKey;
   }
   if (existing !== undefined) {
+    // Checked again in the write's lock, as `refuseAutomaticRefile` did before it.
+    const target = by === "automatic" && !seen.listed ? refileTarget(tx, location, cloneId) : undefined;
+    if (target !== undefined && target !== existing.repositoryKey) throw new AutomaticRecordingRefused(checkoutPath);
     deleteCheckoutSettings(tx, [checkoutPath]);
     tx.delete(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).run();
   }
   // A clone joins its recorded checkouts, else the repository keyed by its clone id, else the one its remote names.
-  const repositoryKey = cloneRepository(tx, cloneId) ?? remoteRepositoryCreated(tx, location, cloneId, now);
-  tx.insert(checkouts).values({ checkoutPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now }).run();
+  const byClone = cloneRepository(tx, cloneId);
+  const byRemote = byClone === undefined ? remoteRepositoryCreated(tx, location, cloneId, now, by) : undefined;
+  const repositoryKey = byClone ?? byRemote!.key;
+  // The path stays in the repository it was recorded in: what was accepted there stays so.
+  const kept = existing?.repositoryKey === repositoryKey ? existing : undefined;
+  const accepted = person || kept?.accepted === true || (byClone !== undefined ? seen.listed : !byRemote!.known);
+  const acceptedByPerson = person || kept?.acceptedByPerson === true;
+  tx.insert(checkouts).values({ checkoutPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now, accepted, acceptedByPerson }).run();
+  if (person && byRemote?.known === true) unacceptAutomaticClones(tx, repositoryKey, cloneId);
   return repositoryKey;
+}
+
+/**
+ * Takes back the acceptance of the checkouts of repository `repositoryKey` that recordings no person asked for accepted,
+ * for every clone but `cloneId` that no person recorded or accepted a checkout of there: a person's recording of clone
+ * `cloneId` joins the repository by its remote, and a checkout a coding agent recorded first (its own clone-keyed
+ * repository, later named by that remote) places no coding agent in it until a person accepts it.
+ */
+function unacceptAutomaticClones(tx: Writer, repositoryKey: RepositoryKey, cloneId: string): void {
+  const personClones = tx.select({ cloneId: checkouts.cloneId }).from(checkouts)
+    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.acceptedByPerson, true)));
+  tx.update(checkouts).set({ accepted: false })
+    .where(and(
+      eq(checkouts.repositoryKey, repositoryKey), ne(checkouts.cloneId, cloneId), eq(checkouts.accepted, true),
+      eq(checkouts.acceptedByPerson, false), notInArray(checkouts.cloneId, personClones),
+    )).run();
 }
 
 /** The repository of a recorded checkout of the clone, else the repository keyed by its clone id. */
@@ -301,27 +439,61 @@ function cloneRepository(db: FileReader, cloneId: string): RepositoryKey | undef
     ?? repositoryByKeyOrAlias(db, `${CLONE_KEY_PREFIX}${cloneId}`)?.repositoryKey;
 }
 
-/** The repository the checkout's remote names, created when none is known: keyed by the remote, else by the clone id. */
-function remoteRepositoryCreated(tx: Writer & FileReader, location: RepositoryIdentityLocation, cloneId: string, now: number): RepositoryKey {
+/**
+ * The repository the checkout's remote names, created when none is known: keyed by the remote, else by the clone id;
+ * `known` when Rerail knew it already. Recorded automatically ({@link RecordedBy}), a new repository is keyed by the
+ * clone id though the checkout has a remote: a remote anyone in the folder can set names no repository until a person
+ * records a checkout of it, so no coding agent claims a remote's key before the person's clone of it is recorded.
+ */
+function remoteRepositoryCreated(
+  tx: Writer & FileReader, location: RepositoryIdentityLocation, cloneId: string, now: number, by: RecordedBy,
+): { readonly key: RepositoryKey; readonly known: boolean } {
   const remoteKey = remoteKeyOf(location);
   const known = remoteKey === undefined ? undefined : repositoryByKeyOrAlias(tx, remoteKey)?.repositoryKey;
-  if (known !== undefined) return known;
-  const repositoryKey = remoteKey ?? `${CLONE_KEY_PREFIX}${cloneId}`;
+  if (known !== undefined) return { key: known, known: true };
+  const repositoryKey = remoteKey !== undefined && by === "person" ? remoteKey : `${CLONE_KEY_PREFIX}${cloneId}`;
   tx.insert(repositories).values({
     repositoryKey, displayName: displayNameFor(repositoryKey, repositoryFolderName(location)), configuredAt: null, started: null, createdAt: now, updatedAt: now,
   }).run();
-  return repositoryKey;
+  return { key: repositoryKey, known: false };
 }
 
-/** A clone-keyed repository adopts the checkout's remote once per process; "no remote" is not remembered, so a remote added later is adopted. */
-function adoptRemoteOnce<C extends CheckoutContext>(db: RerailDatabase, context: C, location: RepositoryIdentityLocation, now: number): C {
+/**
+ * Marks the checkout recorded at `checkoutPath` accepted, as a person's action does ({@link checkouts}); false where no
+ * checkout is recorded there.
+ */
+export function acceptCheckout(db: Writer, checkoutPath: string): boolean {
+  return db.update(checkouts).set({ accepted: true, acceptedByPerson: true }).where(eq(checkouts.checkoutPath, checkoutPath))
+    .returning({ path: checkouts.checkoutPath }).get() !== undefined;
+}
+
+/**
+ * A clone-keyed repository adopts the checkout's remote once per process when a person records the checkout; "no
+ * remote" is not remembered, so a remote added later is adopted. Recorded automatically ({@link RecordedBy}), it adopts
+ * none: a remote anyone in the folder can set neither names a repository Rerail makes nor files the checkout under one
+ * it knows. One naming a known repository is logged once; the repository stays as it is until the person records it.
+ * Adopted into a known repository, the checkout's clone joins it by remote ({@link unacceptAutomaticClones}).
+ */
+function adoptRemoteOnce<C extends CheckoutContext & { readonly cloneId: string }>(
+  db: RerailDatabase, context: C, location: RepositoryIdentityLocation, now: number, by: RecordedBy,
+): C {
   if (!context.repositoryKey.startsWith(CLONE_KEY_PREFIX) || adoptionChecked.has(context.repositoryKey)) return context;
   const remoteKey = remoteKeyOf(location);
   if (remoteKey === undefined) return context;
+  const known = repositoryByKeyOrAlias(db, remoteKey)?.repositoryKey;
+  if (by === "automatic") {
+    if (known !== undefined && known !== context.repositoryKey && !adoptionDeferred.has(context.repositoryKey)) {
+      adoptionDeferred.add(context.repositoryKey);
+      process.stderr.write(`rerail: ${context.checkoutPath} stays in ${context.repositoryKey}: its remote names ${known}, which Rerail moves it to only when you run rerail start there\n`);
+    }
+    return context;
+  }
   adoptionChecked.add(context.repositoryKey);
-  const target = repositoryByKeyOrAlias(db, remoteKey)?.repositoryKey ?? remoteKey;
-  adoptRemote(db, context.repositoryKey, target, now);
+  adoptRemote(db, context.repositoryKey, known ?? remoteKey, now);
   const adopted = db.select({ key: checkouts.repositoryKey }).from(checkouts).where(eq(checkouts.checkoutPath, context.checkoutPath)).get();
+  if (known !== undefined && known !== context.repositoryKey && adopted?.key === known) {
+    db.transaction(tx => unacceptAutomaticClones(tx, known, context.cloneId), { behavior: "immediate" });
+  }
   return { ...context, repositoryKey: adopted?.key ?? context.repositoryKey };
 }
 
@@ -345,11 +517,14 @@ export function recordStartedWorktree(
   if (!location.git || read.kind !== "id" || physicalPath(location.workspaceRoot) !== root) return false;
   const { cloneId } = read;
   const commonDirectory = physicalPath(dirname(location.identityPath));
-  const recorded = db.select({ path: checkouts.checkoutPath, key: checkouts.repositoryKey }).from(checkouts).where(eq(checkouts.cloneId, cloneId)).all();
+  const recorded = db.select({ path: checkouts.checkoutPath, key: checkouts.repositoryKey, accepted: checkouts.accepted }).from(checkouts)
+    .where(eq(checkouts.cloneId, cloneId)).all();
   // A gone folder lists nothing. A caller recording many worktrees passes one pass for all, which reads each registry once.
-  const listed = recorded.some(peer =>
-    checkoutStatus(db, contextOf(location, root, peer.key, cloneId)).started && registries.lists(peer.path, commonDirectory, root));
-  if (listed) recordCheckout(db, root);
+  // Only an accepted checkout's registry vouches for the worktree, so the recording below reads none again; the row at
+  // `root` itself, a worktree of the clone added again at its path, vouches as before.
+  const listed = recorded.some(peer => peer.accepted
+    && checkoutStatus(db, contextOf(location, root, peer.key, cloneId)).started && registries.lists(peer.path, commonDirectory, root));
+  if (listed) recordListedCheckout(db, root, Date.now(), undefined, "automatic", true);
   return listed;
 }
 
@@ -367,7 +542,7 @@ export function lookupCheckout(db: FileReader, workspace: string): CheckoutConte
     throw error;
   }
   const location = repositoryIdentityLocation(workspace);
-  return lookupAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath));
+  return placementAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath))?.checkout;
 }
 
 /**
@@ -375,26 +550,49 @@ export function lookupCheckout(db: FileReader, workspace: string): CheckoutConte
  * the thread): a recorded checkout is found with no Git process.
  */
 export function lookupCheckoutAt(db: FileReader, location: RepositoryIdentityLocation): CheckoutContext | undefined {
-  return lookupAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath));
+  return placementAt(db, location, () => remoteKeyOf(location), readCloneIdAt(location.identityPath))?.checkout;
 }
 
 /**
- * {@link lookupCheckout} at `location`, given the clone id read at its identity path; `remoteKey` gives the key of the
- * checkout's remote, asked only for a checkout neither recorded nor of a recorded clone.
+ * What decided the repository {@link placementAt} gives a checkout: `row`, the row recorded at its path, its own
+ * ({@link isOwnRow}); `clone`, a recorded checkout of the clone id read there, or the repository keyed by that id;
+ * `remote`, the repository its remote names.
  */
-function lookupAt(
+type PlacedBy = "row" | "clone" | "remote";
+
+/** A checkout {@link placementAt} gives, with what placed it, and whether a row is recorded at its path, its own or not. */
+interface Placement {
+  readonly checkout: CheckoutContext;
+  readonly by: PlacedBy;
+  readonly rowAtPath: boolean;
+  /** Whether the row that placed it (`by` `row`) is accepted ({@link checkouts}' `accepted`); false for any other. */
+  readonly accepted: boolean;
+}
+
+/**
+ * The checkout {@link lookupCheckout} gives at `location`, given the clone id read at its identity path, and what placed
+ * it; `remoteKey` gives the key of the checkout's remote, asked only for a checkout neither recorded nor of a recorded
+ * clone.
+ */
+function placementAt(
   db: FileReader,
   location: RepositoryIdentityLocation,
   remoteKey: () => RepositoryKey | undefined,
   read: CloneIdRead,
-): CheckoutContext | undefined {
+): Placement | undefined {
   const cloneId = read.kind === "id" ? read.cloneId : null;
   const checkoutPath = physicalPath(location.workspaceRoot);
-  const own = ownRowAt(db, location, checkoutPath, read);
-  const repositoryKey = own?.key
-    ?? (cloneId === null ? undefined : cloneRepository(db, cloneId))
-    ?? remoteRepository(db, location, remoteKey);
-  return repositoryKey === undefined ? undefined : withRefusal(contextOf(location, checkoutPath, repositoryKey, cloneId), read, own?.cloneId);
+  const recorded = rowAt(db, location, checkoutPath, read);
+  const own = recorded?.own === true ? recorded : undefined;
+  const byClone = own === undefined && cloneId !== null ? cloneRepository(db, cloneId) : undefined;
+  const [repositoryKey, by]: [RepositoryKey | undefined, PlacedBy] = own !== undefined ? [own.key, "row"]
+    : byClone !== undefined ? [byClone, "clone"]
+      : [remoteRepository(db, location, remoteKey), "remote"];
+  if (repositoryKey === undefined) return undefined;
+  return {
+    checkout: withRefusal(contextOf(location, checkoutPath, repositoryKey, cloneId), read, own?.cloneId),
+    by, rowAtPath: recorded !== undefined, accepted: own?.accepted === true,
+  };
 }
 
 /**
@@ -406,11 +604,39 @@ function withRefusal(context: CheckoutContext, read: CloneIdRead, recordedCloneI
   return { ...context, idRefused: read.reason, ...(recordedCloneId === undefined ? {} : { recordedCloneId }) };
 }
 
-/** The row recorded at `checkoutPath`, its repository and clone id, when it is the checkout's own ({@link isOwnRow}). */
-function ownRowAt(db: Reader, location: RepositoryIdentityLocation, checkoutPath: string, read: CloneIdRead): { key: RepositoryKey; cloneId: string } | undefined {
-  const recorded = db.select({ key: checkouts.repositoryKey, cloneId: checkouts.cloneId }).from(checkouts)
+/** The row recorded at `checkoutPath`, its repository, clone id and acceptance, and whether it is the checkout's own ({@link isOwnRow}). */
+function rowAt(db: Reader, location: RepositoryIdentityLocation, checkoutPath: string, read: CloneIdRead): { key: RepositoryKey; cloneId: string; accepted: boolean; own: boolean } | undefined {
+  const recorded = db.select({ key: checkouts.repositoryKey, cloneId: checkouts.cloneId, accepted: checkouts.accepted }).from(checkouts)
     .where(eq(checkouts.checkoutPath, checkoutPath)).get();
-  return recorded !== undefined && isOwnRow(recorded.cloneId, { location, id: read }) ? recorded : undefined;
+  return recorded === undefined ? undefined : { ...recorded, own: isOwnRow(recorded.cloneId, { location, id: read }) };
+}
+
+/**
+ * Whether what Rerail recorded places the checkout of `placement`, never its remote or a clone id file alone: the row
+ * recorded at its path, its own, and accepted; or, at a path with no row, an accepted recorded checkout of the clone
+ * whose Git registry lists it ({@link listedByAcceptedPeer}). A path whose row its id file no longer names (removed, or
+ * another clone's copied in) is placed by nothing; so is a folder whose `.git` file names another clone's Git folder,
+ * or whose own Git folder holds a copied id, as no recorded checkout's registry lists it; and so is a checkout a
+ * recording no person asked for filed by its remote or such a clone id, until a person accepts it.
+ */
+function recordedPlacement(db: Reader, placement: Placement, location: RepositoryIdentityLocation, read: CloneIdRead): boolean {
+  if (placement.by === "row") return placement.accepted;
+  if (placement.by === "remote" || placement.rowAtPath || read.kind !== "id") return false;
+  return listedByAcceptedPeer(db, location, placement.checkout.checkoutPath, read.cloneId);
+}
+
+/**
+ * Whether an accepted recorded checkout of clone `cloneId` lists `root`, a physical top level located at `location`, in
+ * its Git registry, in the common Git folder `location`'s id file is in, as `git worktree add` registers a linked
+ * worktree there ({@link WorktreeRegistryPass}): a clone id file alone, which anyone can copy, never does. False outside
+ * Git.
+ */
+function listedByAcceptedPeer(db: Reader, location: RepositoryIdentityLocation, root: string, cloneId: string): boolean {
+  if (!location.git) return false;
+  const commonDirectory = physicalPath(dirname(location.identityPath));
+  const registries = new WorktreeRegistryPass();
+  return db.select({ path: checkouts.checkoutPath }).from(checkouts).where(and(eq(checkouts.cloneId, cloneId), eq(checkouts.accepted, true))).all()
+    .some(peer => peer.path !== root && registries.lists(peer.path, commonDirectory, root));
 }
 
 /**
@@ -563,7 +789,7 @@ function locatedAfresh(located: Map<string, KeptLocation>, workspace: string): K
  */
 export function createCheckoutResolver(db: FileReader): (workspace: string) => CheckoutContext | undefined {
   const located = new Map<string, KeptLocation>();
-  const resolve = (workspace: string): CheckoutContext | undefined => {
+  const place = (workspace: string): { placement: Placement; kept: KeptLocation } | undefined => {
     try {
       gitExecutable();
     } catch (error) {
@@ -572,9 +798,17 @@ export function createCheckoutResolver(db: FileReader): (workspace: string) => C
     }
     const known = located.get(workspace);
     const kept = known !== undefined && stillPlaces(known) ? known : locatedAfresh(located, workspace);
-    return lookupAt(db, kept.location, () => keptRemoteKey(kept), kept.id);
+    const placement = placementAt(db, kept.location, () => keptRemoteKey(kept), kept.id);
+    return placement === undefined ? undefined : { placement, kept };
   };
+  const resolve = (workspace: string): CheckoutContext | undefined => place(workspace)?.placement.checkout;
   resolverLocations.set(resolve, located);
+  resolverPlacements.set(resolve, workspace => {
+    const placed = place(workspace);
+    if (placed === undefined) return undefined;
+    const { placement, kept } = placed;
+    return { checkout: placement.checkout, recorded: recordedPlacement(db, placement, kept.location, kept.id), ownRow: placement.by === "row" };
+  });
   return resolve;
 }
 
@@ -588,6 +822,29 @@ const resolverLocations = new WeakMap<(workspace: string) => CheckoutContext | u
 export function resolverPlaced(resolver: (workspace: string) => CheckoutContext | undefined, workspace: string): KeptLocation | undefined {
   const kept = resolverLocations.get(resolver)?.get(workspace);
   return kept !== undefined && stillPlaces(kept) ? kept : undefined;
+}
+
+/** A checkout a resolver gives, and whether what Rerail recorded places it ({@link recordedPlacement}), not its remote alone. */
+export interface PlacedCheckout {
+  readonly checkout: CheckoutContext;
+  readonly recorded: boolean;
+  /** Whether the row recorded at its path placed it, its own ({@link isOwnRow}), accepted or not: the row a person accepts. */
+  readonly ownRow: boolean;
+}
+
+/** Each resolver's {@link placedCheckout}, by resolver ({@link createCheckoutResolver}). */
+const resolverPlacements = new WeakMap<(workspace: string) => CheckoutContext | undefined, (workspace: string) => PlacedCheckout | undefined>();
+
+/**
+ * The checkout `resolver` gives `workspace`, and whether what Rerail recorded places it ({@link recordedPlacement}): a
+ * coding agent is placed by that alone, never by a remote it can change. A resolver this module did not make says
+ * nothing of how it placed a checkout, so none it gives is recorded.
+ */
+export function placedCheckout(resolver: (workspace: string) => CheckoutContext | undefined, workspace: string): PlacedCheckout | undefined {
+  const place = resolverPlacements.get(resolver);
+  if (place !== undefined) return place(workspace);
+  const checkout = resolver(workspace);
+  return checkout === undefined ? undefined : { checkout, recorded: false, ownRow: false };
 }
 
 /** `fromKey`'s settings become `toKey`'s, its Merge Assist settings too; its `gh` readiness is read again for `toKey`. */
@@ -735,6 +992,34 @@ export function checkoutStatus(db: Reader, checkout: CheckoutContext | undefined
     .from(repositories).where(eq(repositories.repositoryKey, checkout.repositoryKey)).get();
   const own = ownStarted(db, checkout);
   return statusOf(repository, own, own === null ? parentCheckouts(db, checkout) : []);
+}
+
+/**
+ * Whether `checkout` is recorded at its path for its repository, and whether a person accepted it there:
+ * `unaccepted` where a recording no person asked for filed it there by its remote or a clone id file alone
+ * ({@link checkouts}' `accepted`), which Rerail checks nothing in until a person runs `rerail start` there; `unrecorded`
+ * where no row for that repository is at its path.
+ */
+export function checkoutAcceptance(db: Reader, checkout: Pick<CheckoutContext, "checkoutPath" | "repositoryKey">): "accepted" | "unaccepted" | "unrecorded" {
+  const row = db.select({ accepted: checkouts.accepted }).from(checkouts)
+    .where(and(eq(checkouts.checkoutPath, checkout.checkoutPath), eq(checkouts.repositoryKey, checkout.repositoryKey))).get();
+  return row === undefined ? "unrecorded" : row.accepted ? "accepted" : "unaccepted";
+}
+
+/** Whether a person accepted `checkout` into its repository, recorded there ({@link checkoutAcceptance}); false for one not recorded there. */
+export function checkoutAccepted(db: Reader, checkout: Pick<CheckoutContext, "checkoutPath" | "repositoryKey">): boolean {
+  return checkoutAcceptance(db, checkout) === "accepted";
+}
+
+/**
+ * {@link checkoutStatus} as the person is shown it (the status line, the session-start note, the dashboard's start
+ * state): a checkout recorded where no person accepted it into its repository ({@link checkoutAcceptance}) reads as not
+ * set up, as no rule of that repository runs there; one not recorded yet reads as its repository, which the recording a
+ * session's start makes decides. Set-up and start read {@link checkoutStatus}, which keeps the repository's.
+ */
+export function shownCheckoutStatus(db: Reader, checkout: CheckoutContext | undefined): RepositoryStatus {
+  const status = checkoutStatus(db, checkout);
+  return checkout !== undefined && status.setUp && checkoutAcceptance(db, checkout) === "unaccepted" ? { ...status, setUp: false } : status;
 }
 
 /**
@@ -943,7 +1228,12 @@ function listedRowsAt(
 export interface RecordedCheckoutStatus {
   readonly repositoryKey: RepositoryKey;
   readonly cloneId: string;
-  /** The recorded checkouts of its repository whose folder holds it, nearest first, as `parentCheckouts` gives them. */
+  /** Whether a person accepted it into its repository ({@link checkouts}' `accepted`); one not accepted runs none of its rules. */
+  readonly accepted: boolean;
+  /**
+   * The accepted recorded checkouts of its repository whose folder holds it, nearest first, as `parentCheckouts` gives
+   * them: one not accepted lends no start state or settings to the checkouts inside it.
+   */
   readonly parents: readonly string[];
   /** `checkoutStatus` of the checkout. */
   readonly status: RepositoryStatus;
@@ -1024,13 +1314,14 @@ function keysWithin(spellings: Spellings, rootKey: string): string[] {
   return found;
 }
 
-/** The rows at the paths a JSON array names, with each one's rowid and its repository's start state and set-up. */
+/** The rows at the paths a JSON array names, with each one's rowid, acceptance and its repository's start state and set-up. */
 function rowsStatement(db: Reader) {
   return db.select({
     checkoutPath: checkouts.checkoutPath,
     repositoryKey: checkouts.repositoryKey,
     cloneId: checkouts.cloneId,
     started: checkouts.started,
+    accepted: checkouts.accepted,
     rowid: sql<number>`${checkouts}.rowid`,
     repositoryStarted: repositories.started,
     configuredAt: repositories.configuredAt,
@@ -1055,13 +1346,14 @@ function stateOf(path: string, keys: readonly string[], spellings: Spellings, ro
   for (const key of keys) {
     for (const spelling of spellings.byFolder.get(key) ?? []) {
       const row = spelling === path ? undefined : rows.get(spelling);
-      if (row?.repositoryKey === own.repositoryKey) containing.push({ row, folderLength: key.length });
+      if (row?.repositoryKey === own.repositoryKey && row.accepted) containing.push({ row, folderLength: key.length });
     }
   }
   const parents = nearestFirst(containing);
   return {
     repositoryKey: own.repositoryKey,
     cloneId: own.cloneId,
+    accepted: own.accepted,
     parents: parents.map(row => row.checkoutPath),
     status: statusOf({ started: own.repositoryStarted, configuredAt: own.configuredAt }, own.started, parents),
   };
@@ -1618,9 +1910,10 @@ function commitMark(client: RerailDatabase["$client"]): () => string {
 
 const EMPTY_RECORDED_CHECKOUTS = "0:0:0";
 
+/** A text that changes whenever a checkout is recorded, forgotten or accepted: the caches over the rows read again then. */
 function recordedCheckoutsVersionQuery(db: Pick<RerailDatabase, "select">) {
   return db.select({
     version: sql<string>`count(*) || ':' || coalesce(max(rowid), 0) || ':' || coalesce(max(${checkouts.createdAt}), 0)
-      || ':' || total(length(${checkouts.checkoutPath})) || ':' || total(${checkouts.createdAt})`,
+      || ':' || total(length(${checkouts.checkoutPath})) || ':' || total(${checkouts.createdAt}) || ':' || total(${checkouts.accepted})`,
   }).from(checkouts);
 }

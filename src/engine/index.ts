@@ -28,6 +28,7 @@ export {
   UNKNOWN_EFFECT,
   writtenFiles,
 } from "./adapter-contract.js";
+export { trustedPathEntries, trustedProgramOnPath } from "./git.js";
 export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";
@@ -53,7 +54,7 @@ export {
   type RepositoryStatus,
   type RuleSetting,
 } from "./catalog/repository-model.js";
-export { adoptRemote, checkoutStatus, listRepositories, lookupCheckout, recordCheckout } from "./catalog/repository-registry.js";
+export { adoptRemote, checkoutAcceptance, checkoutStatus, listRepositories, lookupCheckout, recordCheckout } from "./catalog/repository-registry.js";
 export { exportRulesDump, importRulesDump, RULES_DUMP_FILE, type RulesDump } from "./catalog/rule-bootstrap.js";
 export { offerSetupReview } from "./catalog/setup-review.js";
 export {
@@ -98,6 +99,7 @@ export {
   type RerailRule,
 } from "./catalog/rerail-rules/rerail-rule.js";
 export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
+export { RR_CHILDREN_FOLDER, TEMP_CHILD_FOLDER_PREFIX } from "./rr/rr-child-process.js";
 export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
 export { CodeRuleBridge } from "./code-rule/code-rule-bridge.js";
 export { RepositoryWorktreeWalks } from "./code-rule/worktree-walks.js";
@@ -119,7 +121,7 @@ export {
   LANGUAGE_REGISTRY,
 } from "./code-rule/code-rule-languages.js";
 export { CLAUSE_KINDS, CODE_RULE_FORMAT, type CodeRule, codeRuleSchema, type CodeRuleScope } from "./code-rule/code-rule-schema.js";
-export { type CodeRuleAuditor, type CodeRuleSourceLanguage, type CodeRuleViolation, renderSteer, type RuleSteerDelivery } from "./code-rule/code-rule.js";
+export { type CodeRuleAuditor, type CodeRuleSourceLanguage, type CodeRuleViolation, renderSteer, type RuleSteerDelivery, SECRET_FILE_FINDING_MESSAGE } from "./code-rule/code-rule.js";
 export {
   asLateSteer, headlineText, messageSteer, SESSION_NOTE_MESSAGE_TYPE, sessionStartNote, steerBlock, steerHeadlines,
   steerRules, type SteerFinding, type SteerTrigger,
@@ -142,7 +144,7 @@ export {
 export { LOCKS_DIR } from "./native/file-lock.js";
 export { NativeSemanticEmbedder, SemanticWorkspace } from "./native/semantic-primitives.js";
 export { type SemanticEmbedder, type Watermark } from "./native/semantic-types.js";
-export { deniedByPathBoundary, SENSITIVE_FILE_NAMES } from "./path-boundary.js";
+export { deniedByPathBoundary, sensitiveByName, SENSITIVE_FILE_NAMES } from "./path-boundary.js";
 export { endProcessStartedByPowerShell, ENGINE_READER_ANSWER_MS, processStartedAt } from "./process-liveness.js";
 export { agentTranscriptPayload, callNamesDeniedPath, WITHHELD_INPUT, WITHHELD_OUTPUT, WITHHELD_PAYLOAD } from "./transcript-boundary.js";
 export { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_MOST_EVENTS, UNTAKEN_WATCH_MARK, untakenFolderId, type UntakenPass } from "./storage/untaken-events.js";
@@ -198,6 +200,7 @@ export {
 } from "./storage/schema.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
+export { agentSession } from "./agent-session.js";
 export { type ApiCaller } from "./catalog/repository-model.js";
 export {
   DEFAULT_MERGE_ASSIST_SETTINGS,

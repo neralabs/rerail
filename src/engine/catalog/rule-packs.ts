@@ -1,8 +1,17 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
 import { loadRuleCatalog } from "./rule-catalog.js";
-import { parseRuleDocument, readJsonDocument } from "./rule-documents.js";
+import {
+  entryBudget,
+  parseRuleDocument,
+  readJsonDocument,
+  readRuleFileText,
+  ruleFileProblem,
+  TooManyRuleEntriesError,
+  unreadableEntryAt,
+  type UnreadableEntry,
+} from "./rule-documents.js";
 import {
   DEPENDENCY_ECOSYSTEMS,
   fileEndings,
@@ -461,12 +470,18 @@ export function listedDocumentPaths(rule: Pick<RulePackFile["rules"][number], "d
 }
 
 /**
+ * The engine's refusal `error` of a pack's document without the document's text it quotes where it stopped (`got
+ * <token> near "<text>"`): why a pack is left out goes to logs and listings, which hold no file's text.
+ */
+const withoutQuotedSource = (error: string): string => error.replace(/, got .*? near "(?:[^"\\]|\\.)*"/gsu, "");
+
+/**
  * The engine's reading `described` of `document`, one of the `.rerail` documents `rule` lists: one the engine refuses,
  * or that does what a pack's `.rerail` rule cannot do yet (`unsupportedRerailRule`), fails the pack.
  */
 function describedDocument(id: string, rule: RulePackFile["rules"][number], document: string, described: RrDescription | undefined): RerailDescription {
   if (described === undefined || !described.ok) {
-    throw new Error(`Rule pack ${id} lists ${rule.id}, whose document ${document} the engine refuses: ${described?.error ?? "it was not read"}`);
+    throw new Error(`Rule pack ${id} lists ${rule.id}, whose document ${document} the engine refuses: ${described === undefined ? "it was not read" : withoutQuotedSource(described.error)}`);
   }
   const unsupported = unsupportedRerailRule(described, rule.mode);
   if (unsupported !== undefined) throw new Error(`Rule pack ${id} lists ${rule.id}: ${unsupported}`);
@@ -481,7 +496,9 @@ function describedDocument(id: string, rule: RulePackFile["rules"][number], docu
 function readRerailPackDocument(id: string, directory: string, rule: RulePackFile["rules"][number], described: ReadonlyMap<string, RrDescription>): ReadDocument {
   const read = (document: string): { document: string } & ReadRerailDocument => {
     const path = join(directory, document);
-    return { document, described: describedDocument(id, rule, document, described.get(path)), source: readFileSync(path, "utf8") };
+    // Read first: a document refused unread is refused for that, not as one the engine did not read.
+    const source = readRuleFileText(path);
+    return { document, described: describedDocument(id, rule, document, described.get(path)), source };
   };
   const first = read(rule.document);
   const parts = (rule.parts ?? []).map(read);
@@ -519,26 +536,70 @@ function readPackRule(directory: string, id: string, rule: RulePackFile["rules"]
 }
 
 /**
- * The engine's reading of every `.rerail` document `file` lists that exists in `directory`, a rule's parts among them,
- * by its path: one call for the pack, and none for a pack of JSON rules.
+ * The engine's reading of every `.rerail` document `file` lists in `directory` that a pack is read from, a rule's parts
+ * among them, by its path: one call for the pack, and none for a pack of JSON rules. A document that is missing, or is
+ * refused unread (`ruleFileProblem`), is never handed to the engine; reading it refuses the pack (`readRuleFileText`).
  */
 function describeListed(directory: string, file: RulePackFile, describe: RerailDescriber): ReadonlyMap<string, RrDescription> {
   const paths = file.rules
     .filter(rule => extname(rule.document) === RERAIL_DOCUMENT_EXTENSION)
     .flatMap(rule => listedDocumentPaths(rule).map(document => join(directory, document)))
-    .filter(path => existsSync(path));
+    .filter(path => {
+      try {
+        return ruleFileProblem(lstatSync(path)) === undefined;
+      } catch {
+        return false;
+      }
+    });
   if (paths.length === 0) return new Map();
   const rows = describe(paths);
   return new Map(paths.map((path, at) => [path, rows[at]!]));
 }
 
+/** What a pack is read from, relative to its folder: every file it reads is one of these or under `rules/`. */
+const PACK_ENTRIES: readonly string[] = ["pack.json", "package.json", "rules"];
+
 /**
- * The pack in `directory`, validated: `pack.json` parses, the npm package (when there is a `package.json`) is the
+ * The first entry of the pack folder `directory` the pack is read from (`pack.json`, `package.json`, `rules/` and all
+ * below it, the `.rerail` library files its rules include among them) that it must not be: a symbolic link, or what is
+ * neither a folder nor a regular file ({@link unreadableEntryAt}). With none, every file the pack reads is a file in
+ * its folder. Throws {@link TooManyRuleEntriesError} for a folder past the entries a read lists.
+ */
+export function unreadablePackEntry(directory: string): UnreadableEntry | undefined {
+  const budget = entryBudget();
+  for (const inside of PACK_ENTRIES) {
+    const found = unreadableEntryAt(directory, inside, budget);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Refuses the pack folder `directory` when an entry it is read from is no file inside it ({@link unreadablePackEntry})
+ * or it holds more entries than a read lists, before any of its files is read.
+ */
+function checkPackEntries(directory: string): void {
+  let unreadable: UnreadableEntry | undefined;
+  try {
+    unreadable = unreadablePackEntry(directory);
+  } catch (error) {
+    if (error instanceof TooManyRuleEntriesError) throw new Error(`${directory} ${error.message}`);
+    throw error;
+  }
+  if (unreadable !== undefined) {
+    throw new Error(`${join(directory, ...unreadable.entry.split("/"))} ${unreadable.problem}: a pack is read only from the regular files in its folder`);
+  }
+}
+
+/**
+ * The pack in `directory`, validated: what it is read from is regular files inside it (`checkPackEntries`), each of at
+ * most 1 MiB (`readRuleFileText`), `pack.json` parses, the npm package (when there is a `package.json`) is the
  * pack's, or else the directory is named for it, every rule's document is named for its id, exists and carries that
  * id, and its globs compile. The engine reads each `.rerail` document (`describe`), and the pack fails on one it
  * refuses. Throws an error naming the pack on the first problem.
  */
 export function readRulePack(directory: string, describe: RerailDescriber = describeRerailRules): LoadedRulePack {
+  checkPackEntries(directory);
   const path = join(directory, "pack.json");
   if (!existsSync(path)) throw new Error(`${directory} has no pack.json`);
   const packJson = readJsonDocument(path);

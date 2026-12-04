@@ -1,0 +1,6 @@
+# cargo-fuzz builds with `-Zsanitizer=address`, a nightly flag; the repository's own toolchain
+# (rust-toolchain.toml at the root) stays stable. A dated nightly, so a run is repeatable: bump it
+# here, and run.sh and the fuzz jobs follow.
+[toolchain]
+channel = "nightly-2026-11-26"
+profile = "minimal"

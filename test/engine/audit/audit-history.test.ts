@@ -340,7 +340,7 @@ function expectMatchesOracle(path: string, client: Database.Database): void {
 function recordCheckouts(client: Database.Database): void {
   for (const [checkout, repository] of CHECKOUTS) {
     client.prepare("INSERT OR IGNORE INTO repositories (repository_key, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)").run(repository, repository);
-    client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES (?, ?, ?, 1, 1)")
+    client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES (?, ?, ?, 1, 1, 1)")
       .run(checkout, repository, `clone-${checkout}`);
   }
 }
@@ -663,7 +663,7 @@ describe("derived audit history", () => {
     try {
       openSessions(path);
       for (const checkout of ["/wa-sibling", "/wa/.claude/worktrees/nested"]) {
-        client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES (?, ?, 'clone-/wa', 1, 1)").run(checkout, REPOSITORY_A);
+        client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES (?, ?, 'clone-/wa', 1, 1, 1)").run(checkout, REPOSITORY_A);
       }
       const sessions = new SqliteSessionStore(path);
       try {

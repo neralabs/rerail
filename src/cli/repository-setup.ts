@@ -10,7 +10,7 @@ import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } fr
 import { HARNESSES, type Harness } from "../setup/harness-registration.js";
 import type { CheckoutContext, RepositoryKey, RepositoryStartState, RuleSetting } from "../engine/catalog/repository-model.js";
 import { readCloneIdOrThrow, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { listRepositories, lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { cliRecordedBy, listRepositories, lookupCheckout, recordCheckout, refuseUnacceptedForAgent } from "../engine/catalog/repository-registry.js";
 import {
   checkoutName,
   checkoutStatus,
@@ -470,8 +470,14 @@ function readDatabase<T>(run: Run, read: (database: RerailDatabase) => T): T | u
  */
 function withCheckout<T>(run: Run, repository: Repository, action: (database: RerailDatabase, checkout: CheckoutContext) => T): T {
   const database = openRerailDatabase(run.databasePath);
+  const by = cliRecordedBy();
   try {
-    return database.transaction(() => action(database, recordCheckout(database, repository.root)), { behavior: "immediate" });
+    return database.transaction(() => {
+      const checkout = recordCheckout(database, repository.root, by);
+      // Rolled back with the recording where a coding agent would set up a repository its checkout only names.
+      refuseUnacceptedForAgent(database, checkout, by);
+      return action(database, checkout);
+    }, { behavior: "immediate" });
   } finally {
     database.$client.close();
   }
@@ -1165,7 +1171,11 @@ export async function startRerail(workspace: string, io: RepositorySetupIo, opti
   let ruleCount: number;
   let scope: RulesDashboardScope;
   try {
-    const checkout = recordCheckout(database, workspace);
+    // Run by a coding agent (its `/rerail-start`), a recording no person asked for: it accepts no checkout into a
+    // repository Rerail knew by what is in the folder alone, and starts nothing in one that names it so.
+    const by = cliRecordedBy();
+    const checkout = recordCheckout(database, workspace, by);
+    refuseUnacceptedForAgent(database, checkout, by);
     previous = stateOf(checkoutStatus(database, checkout));
     setStarted(database, checkout, true, wholeRepository);
     ruleCount = onRuleCount(database, checkout);

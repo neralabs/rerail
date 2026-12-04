@@ -12,7 +12,9 @@ vi.mock("node:child_process", { spy: true });
 
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
 import { processState } from "../../../src/engine/process-liveness.js";
-import { describeRerailPolicies, describeRerailPoliciesSync, runRerailPolicies } from "../../../src/engine/rr/rr-runner.js";
+import { RR_CHILDREN_FOLDER } from "../../../src/engine/rr/rr-child-process.js";
+import { describeRerailPolicies, describeRerailPoliciesOutcome, describeRerailPoliciesOutcomeSync, runRerailPolicies } from "../../../src/engine/rr/rr-runner.js";
+import { defaultRerailHome } from "../../../src/engine/storage/rerail-home.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 /** A rule file's own library file, in a folder beside it, as a pack keeps one under `rules/lib/`. */
@@ -45,7 +47,8 @@ const MULTI_LINE = "def f():\n    return shout(\n        1,\n    )\n";
 
 /**
  * This file's temporary folder, which `os.tmpdir()` reads (TMPDIR, and TEMP and TMP on Windows), and so the runner's
- * children inherit: the runner's temporary directories, and the children's stores, are made there and nowhere else.
+ * children inherit: the children's stores are made there and nowhere else. Their own folders are in this file's Rerail
+ * home (`leftDirectories`).
  */
 let temporary: string;
 const TEMPORARY_VARIABLES = ["TMPDIR", "TEMP", "TMP"] as const;
@@ -94,9 +97,10 @@ function checkout(files: Record<string, string>): { root: string; rule: string }
   return { root, rule };
 }
 
-/** The runner's temporary directories left in TMPDIR. */
+/** The runner's children's folders left in this file's Rerail home. */
 function leftDirectories(): string[] {
-  return readdirSync(temporary).filter(name => name.startsWith("rerail-rr-"));
+  const folder = join(defaultRerailHome(), RR_CHILDREN_FOLDER);
+  return existsSync(folder) ? readdirSync(folder) : [];
 }
 
 /** Whether every child the runner started is gone. */
@@ -149,7 +153,7 @@ describe("describeRerailPolicies", () => {
 
   it("answers the same without a promise", async () => {
     const { rule } = checkout({});
-    expect(describeRerailPoliciesSync([rule])).toEqual(await describeRerailPolicies([rule]));
+    expect(describeRerailPoliciesOutcomeSync([rule])).toEqual(await describeRerailPoliciesOutcome([rule]));
   });
 
   it("reads the library `RERAIL_RR_LIB` names, as the engine's own tools do", async () => {
@@ -169,15 +173,18 @@ describe("describeRerailPolicies", () => {
     const { rule } = checkout({});
     vi.stubEnv("RERAIL_RR_DEADLINE_MS", "abc");
     try {
-      expect(describeRerailPoliciesSync([rule])).toMatchObject([{ path: rule, ok: true }]);
+      expect(describeRerailPoliciesOutcomeSync([rule])).toMatchObject({ rows: [{ path: rule, ok: true }], stopped: null });
       vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
-      expect(describeRerailPoliciesSync([rule])).toMatchObject([{ path: rule, ok: true }]);
+      expect(describeRerailPoliciesOutcomeSync([rule])).toMatchObject({ rows: [{ path: rule, ok: true }], stopped: null });
       vi.stubEnv("RERAIL_RR_DESCRIBE_DEADLINE_MS", "1");
-      expect(describeRerailPoliciesSync([rule])).toEqual([{
-        path: rule,
-        ok: false,
-        error: "the engine did not finish reading it within 1 ms, the limit for reading rule files (RERAIL_RR_DESCRIBE_DEADLINE_MS raises it)",
-      }]);
+      expect(describeRerailPoliciesOutcomeSync([rule])).toEqual({
+        rows: [{
+          path: rule,
+          ok: false,
+          error: "the engine did not finish reading it within 1 ms, the limit for reading rule files (RERAIL_RR_DESCRIBE_DEADLINE_MS raises it)",
+        }],
+        stopped: "deadline",
+      });
       expect(leftDirectories()).toEqual([]);
     } finally {
       vi.unstubAllEnvs();

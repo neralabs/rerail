@@ -63,7 +63,7 @@ fn dialect(grammar: &Grammar) -> Option<rerail_c_lean::Dialect> {
 /// the file; `Ok(Err)` where the tape cannot be made.
 pub fn encode(grammar: &Grammar, source: &str, budget: &dyn Fn() -> bool) -> Result<Result<TapeImage, String>, rerail_c_lean::Refusal> {
     let Some(dialect) = dialect(grammar) else { return Ok(Err(format!("the lean C parser reads no {:?}", grammar.lang))) };
-    let tape = rerail_c_lean::tape(source.as_bytes(), dialect)?;
+    let tape = rerail_c_lean::tape_within(source.as_bytes(), dialect, budget)?;
     let ids = ids(dialect);
     let lacks = |what: &str, i: usize| format!("tree-sitter-{dialect:?} lacks the lean parser's {what} {i}");
     let codes: Result<Vec<Code>, String> = tape

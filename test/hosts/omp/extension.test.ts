@@ -45,6 +45,7 @@ import {
   openRerailDatabase,
   setRuleSetting,
   CodeRuleBridge,
+  agentSession,
 } from "../../../src/engine/index.js";
 import { createConversationRulesExtension } from "../../../src/hosts/omp/extension.js";
 import { NativeSessionClient } from "../../../src/harness/index.js";
@@ -185,6 +186,14 @@ describe("OMP conversation-rules extension", () => {
     const experimental = ["conversation_rules", "rerail_mark", "rerail_select", "rerail_project", "rerail_relate"];
     expect(tools.filter(name => experimental.includes(name)).sort()).toEqual(state === "on" ? [...experimental].sort() : []);
     expect(harness.commands.has("cosine-rules")).toBe(state === "on");
+  });
+
+  it("marks OMP's environment, which its shell tool inherits, as a coding agent's session", async () => {
+    const harness = await createHarness();
+    expect(agentSession()).toBeUndefined();
+    createConversationRulesExtension({ modelPath: resolve("model"), registerTool: false, registerCommand: false })(harness.pi);
+    // `rerail start` the agent runs in OMP's shell is then the agent's, which accepts no checkout into a repository.
+    expect(agentSession()).toEqual({ agent: "OMP", variable: "OMP_CODING_AGENT" });
   });
 
   it.each(["steer", "block"] as const)("steers immediately when a streamed sentence matches a %s rule", async mode => {

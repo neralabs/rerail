@@ -1491,7 +1491,7 @@ describe("the end of a native host's run", () => {
       await client.yieldDeliveries();
       expect(received).toEqual([expect.objectContaining({ requested: "steer", ruleIds: ["test:needle"], rules: [expect.objectContaining({ id: "test:needle", state: "steered" })] })]);
       expect(received[0]!.content).toMatch(/^Rerail finished checking your earlier edits after you moved on:\n/u);
-      expect(received[0]!.content).toContain("- edited.py:1:1 — No needle [test:needle]");
+      expect(received[0]!.content).toContain("- `edited.py:1:1` — No needle [test:needle]");
       await client.yieldDeliveries();
       expect(received).toHaveLength(1);
     } finally {
