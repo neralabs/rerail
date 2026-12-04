@@ -190,7 +190,8 @@ fn one_line(points: &BTreeSet<(u64, u64)>) -> bool {
 }
 
 /// A step's work: rows read, probes, rows written, and the wave's launches.
-pub type StepWork = (u64, u64, u64, u64, u64);
+/// A step's work: (rows read, probes, rows written, launches, rows walked, rows read by no key).
+pub type StepWork = (u64, u64, u64, u64, u64, u64);
 
 /// C8's runs at N and 2N (`doubling`): each size's steps' work, each step's amortized work, and whether C8 compares.
 pub type Doubled = (Vec<Vec<StepWork>>, Vec<Vec<u64>>, bool);
@@ -241,7 +242,7 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
             if host > 1 {
                 return Err(broken("C11", format!("step {k} read the host {host} times")));
             }
-            w.push((got.rows_read, got.probes, got.rows_written, launches, walked(&ledger)));
+            w.push((got.rows_read, got.probes, got.rows_written, launches, walked(&ledger), scanned(&got)));
             if let Some(&m) = parts.get(k) {
                 super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, &super::trace::change(step), m, &[(&got, walked(&ledger), &ledger, *l.last().expect("this step's"))]);
             }
@@ -262,15 +263,23 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
     Ok((works, lsms, compared))
 }
 
+/// The rows a run's steps read from a relation's state by no key (`contract::SCANNED`).
+pub fn scanned(w: &crate::contract::Work) -> u64 {
+    w.excess.iter().filter(|e| e.0 == crate::contract::SCANNED).map(|e| e.1).sum()
+}
+
 /// C8: the complexity guarantees (the ladder's P1; the *Priced Chain Orders* page, §8), at N and at 2N, over `works`
 /// and each step's amortized work `amortized` (its traces' log-structured work, its plan's, its whole folds) of the
 /// runs `runs`. Edit by edit, P1's bound: each edit's own work (rows read, probes, rows written, rows walked) within
 /// `K_PER_ATOM` an atom of its measure (|δin| + |δout| + |touched|), where the program is keyed. Amortized: the run's
 /// total, its amortized work included, within the bound of its total measure (`amortized_holds`). And where C8
-/// `compared` (keyed, the oracle's change the same at N and 2N), the edits' own work over the run not more at 2N than
-/// at N: it does not grow with the state (a scan's would). A plan's timing may move work between edits (a line is
-/// planned again on its growth, which differs with the state), so the run's sum is compared, not each edit. C8's k at
-/// N.
+/// `compared` (keyed, the oracle's change the same at N and 2N), no growth (P1, AD-028): no edit at 2N reads a row of
+/// the disjoint copy. Every copy value is 1000 past every value of the base, its edits and the program's constants (a
+/// keyed program writes no head constant a body reads, `Program::keyed`: the copy's derived rows would share it), so a
+/// probe by any key never reaches the copy: only a read of a state by no key does, and the wave counts those rows
+/// (`wave::CD_SCANNED_AT`). The work is not compared between the sizes: a priced plan follows the state's statistics,
+/// so the same edit can take a different keyed order at 2N, at a cost that differs by a few rows and reads nothing of
+/// the copy. C8's k at N.
 pub fn guarantees(prog: &Program, runs: &[Chain], works: &[Vec<StepWork>], amortized: &[Vec<u64>], compared: bool) -> Result<f64, Broken> {
     let mut at_n = 0.0;
     for (s, size) in ["N", "2N"].into_iter().enumerate() {
@@ -285,12 +294,9 @@ pub fn guarantees(prog: &Program, runs: &[Chain], works: &[Vec<StepWork>], amort
             at_n = k;
         }
     }
-    if compared {
-        let own = |s: usize| works[s][1..].iter().map(|w| w.0 + w.1 + w.2 + w.4).sum::<u64>();
-        if own(1) > own(0) {
-            let each: Vec<String> = (1..works[0].len()).map(|k| format!("edit {k}: {:?} at N, {:?} at 2N", works[0][k], works[1][k])).collect();
-            return Err(broken("C8", format!("the edits' own work grew with the state: {} at N, {} at 2N; (rows read, probes, rows written, launches, rows walked): {}", own(0), own(1), each.join("; "))));
-        }
+    if compared && let Some((k, w)) = works[1].iter().enumerate().skip(1).find(|(_, w)| w.5 > 0) {
+        let each: Vec<String> = (1..works[0].len()).map(|k| format!("edit {k}: {:?} at N, {:?} at 2N", works[0][k], works[1][k])).collect();
+        return Err(broken("C8", format!("the edits' own work grew with the state: edit {k} at 2N read {} rows of a state by no key, the copy's among them; (rows read, probes, rows written, launches, rows walked, rows read by no key): {}", w.5, each.join("; "))));
     }
     Ok(at_n)
 }
@@ -361,8 +367,10 @@ pub fn measure_parts(prog: &Program, chain: &Chain) -> Result<Vec<(u64, u64, u64
 }
 
 /// C8's k, recorded (AD-010): an edit's work is at most this many times its measure for each atom of the program (an
-/// edit runs a term for each). Found largest at 5.5 over 1,200 cases of R1 to R7; never raised without the user.
-pub const K_PER_ATOM: f64 = 6.0;
+/// edit runs a term for each). Found largest at 5.5 over 1,200 cases of R1 to R7; raised to 6.5 by the user
+/// (2026-12-04, AD-028) when C8 came to compare every connected program: the five-atom path body needs 6.4 (a dead end
+/// every order walks), R6's seed 6 6.2. Never raised without the user.
+pub const K_PER_ATOM: f64 = 6.5;
 
 /// The largest of each edit's work over its measure (`measures`), past the first step (the state's own from ∅).
 pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, String> {
@@ -631,7 +639,7 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
         }
     }
     // The stages' work summed a step, and each step's amortized work: its stages' log-structured work and its end's.
-    let summed: Vec<Vec<StepWork>> = works.iter().map(|ws| ws.iter().map(|w| w.iter().fold((0, 0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1, a.4 + walked(&s.2)))).collect()).collect();
+    let summed: Vec<Vec<StepWork>> = works.iter().map(|ws| ws.iter().map(|w| w.iter().fold((0, 0, 0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1, a.4 + walked(&s.2), a.5 + scanned(&s.0)))).collect()).collect();
     let amortized: Vec<Vec<u64>> = works.iter().zip(&ends).map(|(ws, e)| ws.iter().enumerate().map(|(k, w)| w.iter().map(|s| s.3).sum::<u64>() + e.get(k).copied().unwrap_or(0)).collect()).collect();
     let k = guarantees(prog, &runs, &summed, &amortized, compared)?;
     Ok((compared, k))

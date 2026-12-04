@@ -86,8 +86,8 @@ fn frame_rows(bytes: &[u8], tags: bool, sorted: bool) -> Vec<Vec<i64>> {
 /// A candidates block's header: its count and refusal, the run's work so far, and its rounds' words (the round, their
 /// end, the map's entries, Δfix's phase, the level it decides and the lowest pending, each output's source).
 fn cands_head(bytes: &[u8]) -> Vec<i64> {
-    let [read, probes, written] = twin::work_of(bytes);
-    let mut h = vec![twin::cands_len(bytes) as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT)), read as i64, probes as i64, written as i64];
+    let [read, probes, written, scanned] = twin::work_of(bytes);
+    let mut h = vec![twin::cands_len(bytes) as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT)), read as i64, probes as i64, written as i64, scanned as i64];
     h.extend([twin::CD_ROUND_AT, twin::CD_DONE_AT, twin::CD_MAPCAP_AT, twin::CD_PHASE_AT, twin::CD_LEVEL_AT, twin::CD_LOWEST_AT].map(|at| i64::from(word::<u32>(bytes, at))));
     h.extend((0..2 * OUTS).map(|k| i64::from(word::<u32>(bytes, twin::CD_FIX_AT + 4 * k))));
     h
@@ -344,7 +344,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
         crate::program::run(ops, dir, &p, &named, &[])
     });
     // The candidates' header, the host's one read after the run: its refusal, and the run's work.
-    let head = dir.words::<5>("a wave's candidates", cands, twin::CD_N_AT);
+    let head = dir.words::<8>("a wave's candidates", cands, twin::CD_N_AT);
     s.keep(dir);
     for b in [rels_id, docs].into_iter().chain(spare) {
         dir.release(b);
@@ -352,7 +352,10 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     match (ran, head) {
         (Err(_), Ok([w, ..])) if w >> 32 != 0 => Err(format!("the cross-file wave refused: {}", twin::WHY[(w >> 32) as usize])),
         (Err(e), _) => Err(e),
-        (Ok(_), Ok([_, read, probes, written, _])) => Ok(crate::contract::Work { rows_read: read, probes, rows_written: written, excess: Vec::new() }),
+        (Ok(_), Ok([_, read, probes, written, _, _, _, scanned])) => {
+            let excess = if scanned > 0 { vec![(crate::contract::SCANNED, scanned)] } else { Vec::new() };
+            Ok(crate::contract::Work { rows_read: read, probes, rows_written: written, excess })
+        }
         (Ok(_), Err(e)) => Err(e),
     }
 }

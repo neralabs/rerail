@@ -1749,10 +1749,14 @@ impl Line<'_, '_> {
         let r = |w: usize| crate::wave::rel(self.rels, e, w);
         Some((r(crate::wave::RL_BEFORE), r(crate::wave::RL_AFTER), r(crate::wave::RL_ARITY) as usize))
     }
-    /// The head step `x` is read through (the relations' entry's after state, else its before; `None`: no entry, or a
-    /// view: not priced).
+    /// The head step `x` is read through (the relations' entry's after state, else its before; `None`: a view, not
+    /// priced). A relation the run binds no entry to is empty, as the wave reads it (`wave::rel_find`'s callers): a
+    /// relation no edit and no rule has written, as `r` in `!r(5, _)`.
     fn head(&self, x: usize) -> Option<(Option<u32>, usize)> {
-        let (b, a, arity) = self.entry(x)?;
+        if view_of(self.names, self.rel(x), self.arity(x)).is_some() {
+            return None;
+        }
+        let Some((b, a, arity)) = self.entry(x) else { return Some((None, self.arity(x))) };
         let h = if a != NONE32 { a } else { b };
         Some(((h != NONE32).then_some(h), arity))
     }

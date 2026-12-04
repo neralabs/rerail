@@ -51,6 +51,7 @@ mod shared_42;
 mod shared_43;
 mod shared_44;
 mod shared_45;
+mod shared_46;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_delta_guard;
@@ -341,8 +342,8 @@ pub const PROGRAMS: [u64; 13] = [
     0x876e7abc060a307d, // intern
     0x55faf891d96dd643, // trace
     0xa3848c164fed91e9, // house
-    0x5afd894d59f1804d, // chains
-    0x7c03a3546632629f, // wave
+    0x3e6bf687a74828a1, // chains
+    0xc16fa41bd9788ccc, // wave
     0xbf70d5b9f39be92f, // program
     0x9bb81bfc476f15ea, // refs
     0x444106e3eee443ae, // square
@@ -548,7 +549,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_header_items", house_house_header_items::house_header_items_w8 as Kernel),
             ("house_header", house_house_header::house_header_w8 as Kernel),
         ],
-        0x5afd894d59f1804d => vec![
+        0x3e6bf687a74828a1 => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w8 as Kernel),
@@ -571,7 +572,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("plan_lines_list_items", chains_plan_lines_list_items::plan_lines_list_items_w8 as Kernel),
             ("plan_lines_list", chains_plan_lines_list::plan_lines_list_w8 as Kernel),
         ],
-        0x7c03a3546632629f => vec![
+        0xc16fa41bd9788ccc => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", wave_delta_guard::delta_guard_w8 as Kernel),

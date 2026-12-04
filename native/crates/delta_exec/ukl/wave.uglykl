@@ -46,6 +46,17 @@ UKL_INLINE bool st_neg(CBlk ch, uint32_t s) { return (U32(ch, s + 12u) >> 16u & 
 UKL_INLINE uint32_t st_adds(CBlk ch, uint32_t s) { return U32(ch, s + 24u); }
 // Column `i`'s entry's byte, its tag, location and value.
 UKL_INLINE uint32_t st_col(uint32_t s, uint32_t i) { return s + 4u * (CH_STEP_WORDS + CH_COL_WORDS * i); }
+// Whether step `s` reads a relation's state by no key: a trace's side other than the change, no column bound or a
+// constant, so its probe walks the whole side (the twin's `scans`; C8's no growth).
+UKL_INLINE bool wv_scans(CBlk ch, uint32_t s) {
+    uint32_t op = U32(ch, s);
+    if ((op != CH_OP_SOURCE && op != CH_OP_JOIN) || st_view(ch, s) != CH_WHERE_TRACE || st_side(ch, s) == CH_SIDE_CHANGE) return false;
+    for (uint32_t i = 0u, n = st_arity(ch, s); i < n; i++) {
+        uint32_t tag = U32(ch, st_col(s, i));
+        if (tag == CH_TAG_READ || tag == CH_TAG_SYM || tag == CH_TAG_NUM) return false;
+    }
+    return true;
+}
 UKL_INLINE int64_t col_val(CBlk ch, uint32_t e) { return (int64_t)((uint64_t)U32(ch, e + 8u) | (uint64_t)U32(ch, e + 12u) << 32u); }
 
 // The kernel that runs a step of operator `op`: `semi` runs `not` too, `source` the given step, `head` the check.
@@ -1160,6 +1171,7 @@ DELTA_ONE(wave_seed_open)
         U64(cands, CD_READ_AT) = 0ull;
         U64(cands, CD_PROBES_AT) = 0ull;
         U64(cands, CD_WRITTEN_AT) = 0ull;
+        U64(cands, CD_SCANNED_AT) = 0ull;
         U32(cands, CD_ROUND_AT) = PARAMS(WaveP).group != 0u ? 1u : 0u;
         U32(cands, CD_DONE_AT) = 0u;
         U32(cands, CD_MAPCAP_AT) = 0u;
@@ -1303,6 +1315,8 @@ UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t 
         uint32_t n = wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K, dest, first); \
         for (uint32_t h = first + n; h < first + bound; h++) wv_hole(dest, h);                                       \
         if (((K) == CH_OP_SOURCE || (K) == CH_OP_JOIN) && !end && n != 0u) wv_add64(SLOT(F_CANDS), CD_READ_AT, n);    \
+        if (((K) == CH_OP_SOURCE || (K) == CH_OP_JOIN) && !end && n != 0u && wv_scans(ch, s))                         \
+            wv_add64(SLOT(F_CANDS), CD_SCANNED_AT, n);                                                                \
         uint32_t gw = (K) == CH_OP_JOIN && !end ? wv_group_work(t, ch, SLOT(F_RELS), f, fin, i, s) : 0u;              \
         if (gw != 0u) wv_add64(SLOT(F_CANDS), CD_PROBES_AT, gw);                                                      \
     }

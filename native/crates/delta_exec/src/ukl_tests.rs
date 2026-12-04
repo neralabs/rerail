@@ -267,6 +267,22 @@ fn a_wider_planned_order_widens_the_frame() {
     assert_eq!((before, rerail_blocks::gens::word::<u32>(l.block(0), twin::CH_WIDEST_AT)), (2, 3), "key order's widest, then the planned flip's");
 }
 
+/// C8's no growth (AD-028): the wave's join reading a state by no key counts the rows it reads so
+/// (`wave::CD_SCANNED_AT`). `q(x, y) :- g(x), g(y)` with `g(5)` added: the join from either change reads `g`'s side
+/// whole; a change's own rows are not counted.
+#[test]
+fn a_join_by_no_key_counts_its_rows() {
+    use rerail_delta_twins::wave as twin;
+    let mut dir = Directory::default();
+    let case = super::wave_join_cross(&mut dir);
+    Runner::new().unwrap().run(&dir, &crate::wave::JOIN, &case.slots, &case.params, crate::op::Tiling::WHOLE).unwrap();
+    let l = dir.read("cands", &[case.slots[twin::F_CANDS]]).unwrap();
+    let [read, _, _, scanned] = twin::work_of(l.block(0));
+    // The launch's frame: each term's source (its change's row, read by its key: the change) and its join of the other
+    // `g` by no key, the signed side's five rows and the kept side's four.
+    assert_eq!((read, scanned), (11, 9), "the joins' rows read by no key, the changes' not");
+}
+
 /// P4, 0123 §7: a line priced under a search's work that ran a search's work or more is searched at its next plan.
 /// `b(4, _)` has 300 rows among 5,000 keys of one row each: its sketch prices a binding of `x` at about 18 rows, so `a`'s
 /// term (its change `a(4)`) is priced under 250; it walks 300.

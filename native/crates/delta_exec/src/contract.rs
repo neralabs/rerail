@@ -599,6 +599,9 @@ fn inputs_key(ports: &[Option<BlockId>], globals: &[Global], want: Option<Option
 /// The room a port's runs block is first opened with; a run past it runs again at the size it needed.
 const FIRST_RUNS: usize = 256;
 
+/// The excess of a run whose steps read a relation's state by no key: those rows (`wave::CD_SCANNED_AT`; C8's no growth).
+pub const SCANNED: &str = "rows read by no key";
+
 /// The excess of a run that outgrew its runs: its attempts past the first.
 pub const OUTGROWN: &str = "attempts past the first, the runs outgrown";
 

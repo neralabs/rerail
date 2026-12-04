@@ -539,6 +539,7 @@
 #define CD_READ_AT 328u
 #define CD_PROBES_AT 336u
 #define CD_WRITTEN_AT 344u
+#define CD_SCANNED_AT 376u
 #define CD_ROUND_AT 352u
 #define CD_DONE_AT 356u
 #define CD_MAPCAP_AT 360u

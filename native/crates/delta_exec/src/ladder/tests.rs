@@ -133,7 +133,7 @@ fn r0_j4s_negations_keep_every_invariant() {
     r0_over(R0_PROGRAMS[1]);
 }
 
-/// `keyed`: a join reached by keys from every seed, or not.
+/// `keyed`: a join reached by keys from every seed in some order (the planner's), or not.
 #[test]
 fn keyed_programs_reach_every_atom_by_a_key() {
     let keyed = |t: &str| parse(t).unwrap().keyed();
@@ -143,7 +143,9 @@ fn keyed_programs_reach_every_atom_by_a_key() {
     assert!(!keyed("p(x) :- e(x, y), f(z, _)."));
     assert!(keyed("p(x) :- e(x, y), !f(y, _)."), "a negation is no join");
     assert!(!keyed("p(x) :- e(x, y), !g(4)."), "g(4)'s change flips every derivation");
-    assert!(!keyed("q(y, x) :- f(_, y), e(x, 0), !e(x, x)."), "from e(x, x)'s change, f comes first, unkeyed");
+    assert!(!keyed("q(y, x) :- f(_, y), e(x, 0), !e(x, x)."), "from e(x, x)'s change, no order reaches f by a key");
+    assert!(keyed("p(x) :- a(x), c(y), b(x, y)."), "from a's change, b before c: not body order");
+    assert!(!keyed("p(x) :- a(x), c(y), b(x, z)."), "c shares no variable");
     assert!(keyed("q(y, x) :- e(x, 0), f(x, y), !e(x, x)."));
 }
 
@@ -525,8 +527,9 @@ fn r4_five_atoms_round_one_key() {
 
 /// R4: a body of five atoms (the generator's are four at most, §2): `e` read four times, a walk of four edges, then `f`.
 /// Each count is the number of walks, which a loop and a cycle's edges multiply: `q(3, _)`'s three walks at the end.
-/// A term from a later atom reaches `e(x, a)` with nothing bound, in key order, so C8 does not compare it
-/// (`Program::keyed`); `r4_five_atoms_round_one_key` records k at five atoms.
+/// Its terms are keyed in a planned order (`Program::keyed`, by connectivity), so C8 compares it: k is 32 over the five
+/// atoms at `+e(6, 1)`, which derives nothing (measure 1) and walks the dead end 1→2→3→{3, 4} that every order walks;
+/// it raised K_PER_ATOM to 6.5 (AD-028).
 #[test]
 fn r4_a_five_atom_body() {
     let q = |ys: &[(i64, i64)]| -> Vec<Vec<i64>> { ys.iter().flat_map(|&(x, n)| [vec![x, 8, n], vec![x, 9, n]]).collect() };
@@ -964,4 +967,21 @@ fn r11_a_planned_flip_widens_the_frame() {
     let chain = edits(&[path, vec![(g, vec![2], 1)], vec![(g, vec![2], -1)], vec![(g, vec![4], 1), (g, vec![7], -1)]]);
     let (mut bench, atoms) = bench();
     super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// C8's no growth (AD-028): a read of a state by no key is counted, and is growth where C8 compares. `q(x, y) :- g(x),
+/// g(y)` from a change of `g` reads all of `g` for its other atom: at 2N its copy too. The program is not connected,
+/// so C8 does not compare it in a run; here its counts are checked, and C8 compares them as it would a connected
+/// program's.
+#[test]
+fn c8_counts_a_read_by_no_key_as_growth() {
+    let prog = parse("q(x, y) :- g(x), g(y).\n").unwrap();
+    let base = super::draw::parse_chain("+g(1) +g(2) +g(3)").unwrap();
+    let edits = super::draw::parse_chain("+g(4)").unwrap();
+    let (mut bench, atoms) = bench();
+    let (works, amortized, _) = super::check::doubling(&mut bench, atoms, &prog, &base, &edits, "no key").unwrap();
+    let (n, n2) = (works[0][1].5, works[1][1].5);
+    assert!(n >= 3 && n2 >= n + 3, "g read whole by no key: its 3 rows at N, and the copy's 3 more at 2N: {n}, {n2}");
+    let broke = super::check::guarantees(&prog, &super::check::doubled(&base, &edits), &works, &amortized, true).unwrap_err();
+    assert!(broke.what.contains(&format!("edit 1 at 2N read {n2} rows of a state by no key")), "{}", broke.what);
 }

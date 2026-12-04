@@ -92,7 +92,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
-    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
     Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
@@ -1251,6 +1251,23 @@ fn heavy_rules(dir: &mut Directory) -> Cross {
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
 
+/// `q(x, y) :- g(x), g(y).` over `g` of four rows, an edit adding `g(5)`: from either term's change, the other `g` is
+/// joined by no key, its whole side read (the run's rows read by no key, `wave::CD_SCANNED_AT`; C8's no growth).
+fn cross_rules(dir: &mut Directory) -> Cross {
+    let p = kform_of(dir, &[("cross.rerail", "q(x, y) :- g(x), g(y).\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let g = two_states(dir, &cols_shape(1), &[vec![1], vec![2], vec![3], vec![4]], &[(vec![5], 1)]);
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "g"), arity: 1, before: g.0, after: g.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "q"), arity: 2, before: None, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let shapes = [cols_shape(2)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
+}
+
 /// `p(x, y, z) :- a(x), b(x, y), c(x, z).` over `a` of three values, `b` a hundred rows a value, `c` one; an edit
 /// adding `a(4)`, `b(4, 0)` and `c(4, 7)`.
 fn skewed_rules(dir: &mut Directory) -> Cross {
@@ -1738,6 +1755,7 @@ cross_cases! {
     wave_join_two, two_rules, crate::wave::JOIN;
     wave_join_order, order_rules, crate::wave::JOIN;
     wave_join_heavy, heavy_rules, crate::wave::JOIN;
+    wave_join_cross, cross_rules, crate::wave::JOIN;
     wave_semi_two, two_rules, crate::wave::SEMI;
     wave_filter_two, two_rules, crate::wave::FILTER;
     wave_filter_order, order_rules, crate::wave::FILTER;
@@ -2851,6 +2869,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CD_READ_AT", wave_twin::CD_READ_AT),
         ("CD_PROBES_AT", wave_twin::CD_PROBES_AT),
         ("CD_WRITTEN_AT", wave_twin::CD_WRITTEN_AT),
+        ("CD_SCANNED_AT", wave_twin::CD_SCANNED_AT),
         ("CD_ROUND_AT", wave_twin::CD_ROUND_AT),
         ("CD_DONE_AT", wave_twin::CD_DONE_AT),
         ("CD_MAPCAP_AT", wave_twin::CD_MAPCAP_AT),

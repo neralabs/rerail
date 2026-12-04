@@ -1229,8 +1229,10 @@ UKL_INLINE PoPriced po_price(Kf k, PoLine l, uint32_t x, uint64_t placed) {
         p.walk = p.fan;
         return p;
     }
+    // A view is not priced; a relation the run binds no entry to is empty, as the wave reads it (the twin's
+    // `Line::head`).
     uint32_t b, a;
-    if (po_entry(k, l, x, &b, &a) == NONE) return p;
+    if (po_entry(k, l, x, &b, &a) == NONE && ch_view_of(l.ch, po_rel(k, l, x), po_arity(k, l, x)) != NONE) return p;
     uint32_t h = a != NONE ? a : b;
     uint64_t cols = po_colset(ar, mask, &nc);
     p.ok = 1u;

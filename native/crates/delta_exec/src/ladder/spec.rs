@@ -225,9 +225,11 @@ impl Program {
         })
     }
 
-    /// Whether every term of every rule reaches each of its positive atoms by a key, as the engine walks it (a term
-    /// is its source atom's change, positive or negated, then the other positive atoms in body order): each next one
-    /// has a constant or a variable bound before it. A program that is not reads some atom whole (a cross product, or
+    /// Whether every term of every rule reaches each of its positive atoms by a key in some order (a term is its source
+    /// atom's change, positive or negated, then the other positive atoms in an order the planner chooses, the *Priced
+    /// Chain Orders* page): each next one has a constant or a variable bound before it. Binding only grows, so the
+    /// atoms reachable so are those of a closure, whatever order it takes them in. A program that is not reads some
+    /// atom whole (a cross product, or
     /// every derivation a negation's flip changes), so what an edit touches grows with that relation, and C8 compares
     /// work over a doubled state only where it is keyed. A recursive head's rules are walked from the head too (its
     /// candidates' rechecks: the head given, then the positive atoms in body order). And a head with a constant that a
@@ -240,11 +242,11 @@ impl Program {
             let atoms: Vec<(&Vec<Term>, bool)> = r.body.iter().filter_map(|l| if let Lit::Atom { args, neg, .. } = l { Some((args, *neg)) } else { None }).collect();
             let walk = |seed: Option<usize>| {
                 let mut bound: BTreeSet<String> = vars(seed.map_or(&r.args, |s| atoms[s].0)).into_iter().collect();
-                atoms.iter().enumerate().filter(|&(i, (_, neg))| Some(i) != seed && !neg).all(|(_, (args, _))| {
-                    let key = args.iter().any(|t| matches!(t, Term::Num(_)) || matches!(t, Term::Var(v) if bound.contains(v)));
-                    bound.extend(vars(args));
-                    key
-                })
+                let mut left: Vec<&Vec<Term>> = atoms.iter().enumerate().filter(|&(i, (_, neg))| Some(i) != seed && !neg).map(|(_, (args, _))| *args).collect();
+                while let Some(at) = left.iter().position(|args| args.iter().any(|t| matches!(t, Term::Num(_)) || matches!(t, Term::Var(v) if bound.contains(v)))) {
+                    bound.extend(vars(left.swap_remove(at)));
+                }
+                left.is_empty()
             };
             let shared = read.contains(r.head.as_str()) && r.args.iter().any(|t| matches!(t, Term::Num(_)));
             // A negation of `_` alone asks whether its relation is empty: a question of the whole relation, which the

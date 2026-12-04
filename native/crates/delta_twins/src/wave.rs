@@ -198,6 +198,10 @@ pub const CD_MAPCAP_AT: usize = BODY_AT + 40;
 pub const CD_PHASE_AT: usize = BODY_AT + 44;
 pub const CD_LEVEL_AT: usize = BODY_AT + 48;
 pub const CD_LOWEST_AT: usize = BODY_AT + 52;
+/// The rows the run's steps read from a relation's state by no key (a probe that binds no column walks its whole side),
+/// a u64 beside the run's work: the only reads by which an edit's work can reach rows unrelated to it, as a doubled
+/// state's disjoint copy (C8's no growth, AD-028). A run's first seed zeroes it; each frame operator's write adds its own.
+pub const CD_SCANNED_AT: usize = BODY_AT + 56;
 /// Δfix's phases (0364): adds (a cold run's from its first round, a delta's once its removal is over); removal, a
 /// level a round, lowest first (a delta's first); and the adds' first round, which levels the rows gone for now again
 /// and reads the inputs' rows added.
@@ -1364,8 +1368,8 @@ fn refuse(c: &mut Ctx<'_, '_, '_>, cands_slot: usize, why: u32) {
 // ---- the run's work ------------------------------------------------------------------------------------------------
 
 /// The run's work, as its operators counted it in the candidates' header: rows read, probes, rows written.
-pub fn work_of(cands: &[u8]) -> [u64; 3] {
-    [word::<u64>(cands, CD_READ_AT), word::<u64>(cands, CD_PROBES_AT), word::<u64>(cands, CD_WRITTEN_AT)]
+pub fn work_of(cands: &[u8]) -> [u64; 4] {
+    [word::<u64>(cands, CD_READ_AT), word::<u64>(cands, CD_PROBES_AT), word::<u64>(cands, CD_WRITTEN_AT), word::<u64>(cands, CD_SCANNED_AT)]
 }
 
 fn add_work(cands: &mut [u8], at: usize, n: u64) {
@@ -1422,7 +1426,7 @@ fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let ([], [cands]) = c.views([], [S_CANDS]);
         set_word::<u32>(cands, CD_N_AT, 0);
         set_word::<u32>(cands, CD_WHY_AT, 0);
-        for at in [CD_READ_AT, CD_PROBES_AT, CD_WRITTEN_AT] {
+        for at in [CD_READ_AT, CD_PROBES_AT, CD_WRITTEN_AT, CD_SCANNED_AT] {
             set_word::<u64>(cands, at, 0);
         }
         // The group's: `seed`'s group param is 1 + the component's group when the run has one.
@@ -1773,7 +1777,7 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let table = c.table;
     let mut reads = [F_IN; 6 + OUTS];
     reads[..5 + OUTS].copy_from_slice(&FRAME_READS);
-    let (mut read, mut extra) = (0u64, 0u64);
+    let (mut read, mut extra, mut scanned) = (0u64, 0u64, 0u64);
     {
         let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
         let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
@@ -1800,6 +1804,10 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             });
             if probes(K) && K != K_SEMI && !end_here {
                 read += (at - first) as u64;
+                // A read of a state by no key: every row of its side (C8's no growth).
+                if step_of(chb, t[T_CHAIN], p).is_some_and(|st| scans(chb, &st)) {
+                    scanned += (at - first) as u64;
+                }
             }
             // A join's group (§5a): its members' counts, a probe each, and, where a member proposed, the join's probe
             // by its whole key for each of its matches (its count's bound).
@@ -1826,6 +1834,16 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let ([], [cands]) = c.views([], [F_CANDS]);
         add_work(cands, CD_PROBES_AT, extra);
     }
+    if scanned > 0 {
+        let ([], [cands]) = c.views([], [F_CANDS]);
+        add_work(cands, CD_SCANNED_AT, scanned);
+    }
+}
+
+/// Whether step `st` reads a relation's state by no key: a trace's side other than the change, no column known (bound,
+/// or a constant), so its probe walks the whole side.
+pub fn scans(chb: &[u8], st: &Step) -> bool {
+    matches!(st.op, ch::OP_SOURCE | ch::OP_JOIN) && st.view() == ch::WHERE_TRACE && st.side() != ch::SIDE_CHANGE && known_mask(chb, st) == 0
 }
 
 macro_rules! frame_phases {
