@@ -44,13 +44,23 @@ const NOT_ACCEPTED_LINES = [
 ];
 
 describe("/rerail in a checkout no person accepted", () => {
-  it("says to run rerail start in the person's own terminal, not /rerail-start, which the agent's session cannot use", () => {
+  it("says to run rerail start in the person's own terminal where /rerail-start runs in the agent's session (Claude Code, Cursor, Codex)", () => {
     const text = renderRerailSummary({
       presentation: { status: "not-set-up", accepted: false } as SessionPresentation,
       repositoryState: null, ruleCount: null, rulesUrl: null, repositoryName: "acme-web", sigil: "/",
     });
     expect(text.split("\n").slice(0, 2)).toEqual(NOT_ACCEPTED_LINES);
     expect(text.split("\n\n")[0]).not.toContain("rerail-start");
+  });
+
+  it("names /rerail-start first where it runs as the person (OMP and Pi)", () => {
+    const text = renderRerailSummary({
+      presentation: { status: "not-set-up", accepted: false } as SessionPresentation,
+      repositoryState: null, ruleCount: null, rulesUrl: null, repositoryName: "acme-web", sigil: "/", startAccepts: true,
+    });
+    expect(text.split("\n").slice(0, 2)).toEqual([
+      NOT_ACCEPTED_LINES[0], "  Accept it with /rerail-start, or `rerail start` here in a terminal of your own.",
+    ]);
   });
 });
 

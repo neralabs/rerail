@@ -502,8 +502,9 @@ installing or rebuilding to load them.
 
 The commands are `/rerail`, `/rerail-manage`, `/rerail-create`, `/rerail-start`, `/rerail-stop`, `/rerail-update`,
 `/rerail-uninstall`, `/rerail-help`, `/rerail-show-me` and `/rerail-bug-report` (`$rerail`, `$rerail-manage`, and so
-on in Codex). `/rerail-manage` has the daemon open the dashboard: in Claude Code under Orca as a tab in the Orca
-window, else in the system browser.
+on in Codex). In Claude Code, Cursor and Codex, `/rerail-manage` has the daemon open the dashboard; in OMP and
+Pi, Rerail's extension opens it itself. Either opens it as a tab in the Orca window when running under Orca, else in the
+system browser.
 
 After activating a version, `rerail update` runs that version's `rerail install --refresh`: each connected agent gets
 its commands, skills and hooks and loses retired ones; an agent never connected is left alone. Generated command
