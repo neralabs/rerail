@@ -443,12 +443,13 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     Ok((Compiled { _module: module, entry, width: w, chunked, waits, listing }, kept.map(|k| k.out)))
 }
 
-/// What the compiled code is: the host's target and features, and the compiler's own source (the SSA's, this back
-/// end's, the runtime's state it reads), so a kept form is loaded only by the compiler that made it.
+/// What the compiled code is: the host's target and features, and the compiler's own source (the SSA's, its
+/// simplifier's, the calls it chooses (`rsa::library`), this back end's, the runtime's state it reads), so a kept form
+/// is loaded only by the compiler that made it.
 pub fn host() -> String {
     // FNV-1a over the sources.
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for src in [include_str!("ssa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs")] {
+    for src in [include_str!("ssa.rs"), include_str!("simplify.rs"), include_str!("rsa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs")] {
         for &b in src.as_bytes() {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }

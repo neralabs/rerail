@@ -75,6 +75,13 @@ pub struct Lib {
     uniform: HashMap<(String, usize), Vec<bool>>,
 }
 
+impl Lib {
+    /// Whether function `id` of `prog` is the library's: a call where a kernel calls it, not inlined.
+    pub fn calls(&self, prog: &crate::lower::Program, id: u32) -> bool {
+        self.calls.contains(&key(prog, id))
+    }
+}
+
 /// A function of a program by its name and arity: what names it alike in every program of the kernels together.
 fn key(prog: &crate::lower::Program, id: u32) -> (String, usize) {
     let f = &prog.funcs[id as usize];
