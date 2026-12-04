@@ -970,9 +970,11 @@ pub fn vars() -> Vec<(String, String)> {
     out.into_iter().collect()
 }
 
-/// The value of type `T` the run's context binds here (the nearest `bind`), else `T`'s default.
+/// The value of type `T` the run's context binds here (the nearest `bind`), else `T`'s default. Read where the thread
+/// holds the chain (`read_bound`), cloned out: a clone of the chain a read was a count every thread of the run shares,
+/// and a setting read for each row (`profile::on`) contended on it.
 pub fn bound<T: Clone + Default + Send + Sync + 'static>() -> T {
-    context_here().find::<T>().cloned().unwrap_or_default()
+    read_bound(T::clone)
 }
 
 /// `f` of the value of type `T` the run's context binds here, else of `T`'s default. `f` may bind and read the

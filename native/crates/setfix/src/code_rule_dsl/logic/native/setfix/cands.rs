@@ -543,12 +543,19 @@ pub(super) struct Asked {
     keys_seen: Option<Box<KeysSeen>>,
     /// SPIKE (`RERAIL_LOOKS=on`): the step's lookups' answers by key (`look`).
     looks: answers::Table<answers::Look>,
+    /// Whether repeats are measured (`repeats_on`), read at its first test: it is asked for every row.
+    repeats: Option<bool>,
 }
 
 impl Asked {
+    /// `repeats_on`, read once.
+    fn repeats(&mut self) -> bool {
+        *self.repeats.get_or_insert_with(repeats_on)
+    }
+
     /// Measured (`repeats_on`): its step's `KeysSeen`, made at its first ask (`step`, one of `j`'s steps).
     fn measured(&mut self, j: &JoinRule, step: &Step) -> Option<&mut KeysSeen> {
-        if !repeats_on() { return None }
+        if !self.repeats() { return None }
         if self.keys_seen.is_none() {
             self.keys_seen = j.steps.iter().position(|s| std::ptr::eq(s, step)).and_then(|at| KeysSeen::of(j, at));
         }
@@ -572,7 +579,7 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
     }
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
-    if repeats_on() {
+    if asked.repeats() {
         let key = std::mem::take(&mut asked.key);
         if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
         asked.key = key;
@@ -927,7 +934,7 @@ pub(super) fn look(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], aske
     };
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
-    if repeats_on() {
+    if asked.repeats() {
         let key = std::mem::take(&mut asked.key);
         if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
         asked.key = key;

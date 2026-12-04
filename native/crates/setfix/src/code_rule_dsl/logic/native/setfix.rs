@@ -1021,11 +1021,6 @@ pub struct Rel { table: String, types: Vec<u8>,
              /// sorted or merged (on flow0, 2.17M derived for 567k kept). Filled to `n` as each wave's rows land
              /// (`push_fresh`); read only while it holds every row (`members_n == n`).
              members: keys::RowSet, members_n: usize,
-             /// Rows written one at a time (`push`), not by a wave's settle or a device's lot: the profile's count of
-             /// rows whose writer noted no order.
-             pushed_one: u64,
-             /// Where those rows were pushed from, each site's count (`push`'s caller).
-             pushed_at: Vec<(&'static std::panic::Location<'static>, u64)>,
              /// The last wave's rows written for it (its `Seen`'s): the next wave's table sized for them at once.
              seen_rows: usize }
 
@@ -1375,7 +1370,7 @@ impl Rel {
         Rel { table: table.to_string(), types, syms, k, n: 0, data: Rows::new(k), stored: 0, lo: 0, hi: 0, wave: 0,
               idx: vec![Index::led(order.iter().copied().collect())], serves: vec![Vec::new()], indexed: 0, pending: keys::RowSet::default(),
               sketches: vec![Sketch::default(); k], ranges: vec![[i64::MAX, i64::MIN]; k], dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), sorted: runs::Sorted::no_rows(), from: None,
-              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, pushed_one: 0, pushed_at: Vec::new(), seen_rows: 0 }
+              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, seen_rows: 0 }
     }
     /// Its columns of symbols (its type `s`): where a device's made texts are named (`fixpoint_classes`).
     pub fn symbol_cols(&self) -> Vec<usize> {
@@ -1581,7 +1576,7 @@ impl Rel {
                    // Its rows' bounds as its kept relation's (read once there); a relation it cannot read so, none.
                    ranges: (0..k).map(|c| old.col_range(c).unwrap_or(if old.n > 0 { [i64::MIN, i64::MAX] } else { [i64::MAX, i64::MIN] })).collect(),
                    dead, ndead, summaries: Default::default(), sorted: old.sorted.clone(), from, level,
-                   lbase: 0, leveled: true, stats, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, pushed_one: 0, pushed_at: Vec::new(), seen_rows: 0 })
+                   lbase: 0, leveled: true, stats, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, seen_rows: 0 })
     }
     /// `based`'s relation, made from `old`'s rows less those of `gone` rather than in place (compacted).
     fn compacted(table: &str, types: &[u8], old: &InRel, gone: Option<&InRel>) -> Rel {
@@ -1862,17 +1857,9 @@ impl Rel {
         }
     }
     /// Adds a row (of the next wave, its delta) unless it is there.
-    #[track_caller]
     pub fn push(&mut self, row: &[i64]) -> bool {
         let from = self.n;
         let new = self.push_row(row);
-        if new && crate::code_rule_dsl::logic::profile::on() {
-            let at = std::panic::Location::caller();
-            match self.pushed_at.iter_mut().find(|p| std::ptr::eq(p.0, at)) {
-                Some(p) => p.1 += 1,
-                None => self.pushed_at.push((at, 1)),
-            }
-        }
         if new && !self.keyed.is_empty() {
             self.check_keys(from);
         }
@@ -1905,7 +1892,6 @@ impl Rel {
             self.level.push(self.lbase + self.wave + 1);
         }
         self.n += 1;
-        self.pushed_one += 1;
         // Its row recorded in the relation's order (the design "Planned Row Orders", step 4): the last run goes on
         // where it is not below that run's last row, else it starts one.
         let cols = self.idx[0].cols.clone();
