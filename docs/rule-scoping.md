@@ -192,8 +192,8 @@ The exact reading rules (what counts as data in a flat config, the order each li
 Rules come from three sources; attachments make them present in a folder, and settings decide how they run.
 
 - **By Rerail**: rules of the rule packs installed from npm (`$RERAIL_HOME/packs`). The dashboard labels a third party's pack's rules **By** its publisher instead (`By @acme`; [third parties' packs](rule-packs.md#third-parties-packs)).
-- **Custom rules, on this computer**: the library, rules people wrote, stored once per machine.
-- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`; a file runs in the checkout that holds it, and once committed, in every checkout of the branch ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
+- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file runs in the checkout that holds it, and once committed, in every checkout of the branch ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
+- **Custom rules, on this computer**: the library, rules people wrote, stored once per machine. `/rerail-create` keeps a rule here when you ask for that, and the rules it suggests on its own.
 
 <details>
 <summary>Source details</summary>

@@ -194,7 +194,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      Listed as        <the description, as the dashboard will list it>
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
-     Where it lives   On this computer, for all of <this repo's name> | In the repo, in .rerail/rules/<file name>
+     Where it lives   In the repo, in .rerail/rules/<file name> | On this computer only, for all of <this repo's name>
      What happens     Steer: Rerail tells me as I work, and I fix it.
      How often        Every time | The first time only
      Tested           Would have caught <N> places in this repo | Would have caught <N> places under <folder>/
@@ -208,8 +208,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
      they will find in the dashboard.
-     Where it lives is "On this computer" unless the person asked for the rule in the repo, or for this branch or
-     experiment only; repo is the name `rules test` and `rules add` use (the checkout's folder name). These
+     Where it lives is "In the repo", in a file named for what it checks, unless the person asked to keep the rule on
+     this computer only; repo is the name `rules test` and `rules add` use (the checkout's folder name). These
      are the words the dashboard uses: it lists both in Custom rules, and a rule's details say where it lives. Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not
      under .venv/)", and both sides of a rule across
@@ -234,33 +234,37 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - **Conversation rules** (command or similarity). Put one line above the card: `Experimental: this kind of rule is not
      part of Rerail's latest release, and runs only while RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1 is set for the daemon, or
      for Pi itself when Pi runs Rerail in process.`
-   - **"Change something".** Offer Steer and Log, each with what it means; On this computer (for every checkout of this
-     repo here) or In the repo (a file in the repo's `.rerail/rules/`: it runs here at once, and for everyone in the repo
-     once it is committed); the title; and any other row the person names.
+   - **"Change something".** Offer Steer and Log, each with what it means; In the repo (a file in the repo's
+     `.rerail/rules/`: it runs here at once, and for everyone using Rerail in the repo once it is committed and merged) or
+     On this computer only (for every checkout of this repo here, and nobody else); the title; and any other row the
+     person names.
    - **"Show me the rule".** Print the rule file (the draft's JSON for a JSON rule), then ask again.
-7. **Add it, only after the person says yes.** On this computer:
-
-   ```sh
-   rerail rules add <tmp>/<name>.rerail
-   ```
-
-   It runs the file's tests again, and refuses the rule if one fails. The rule runs as it is set at once. Reply in one
-   line, `● <what it checks> is added, set to <Steer|Log>. Its page changes its mode, turns it off or removes it: <the
-   link the command printed>.` (the command prints the link when the Rerail daemon is running; without one, say `rerail
-   manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it printed one.
-
-   In the repo, write the rule into the repository's own rules folder instead; there is nothing to add:
+7. **Add it, only after the person says yes.** In the repo, write the rule into the repository's own rules folder;
+   there is nothing to add:
    - Copy the rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
      --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
      the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
    - Run `rerail packs list` there. The rule must be listed under "This repository's own rules". A `left out:` line naming the
      file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
      here or the repo is not set up; pass it on as written.
-   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` fails, the file is not ignored: say that committing it puts
-     the rule in every checkout of the branch, and offer to add `.rerail/rules/` to `.git/info/exclude`. Change nothing in Git
-     without a yes.
+   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` succeeds, Git ignores the file: say it runs in this
+     checkout only and cannot be committed, and that On this computer is the way to keep a rule to yourself. Change
+     nothing in Git.
    - Reply in one line, `● <what it checks> is in the repo, in .rerail/rules/<file name>, set to <Steer|Log>.` It runs as
-     it is set from the next edit here, and in every checkout of the branch once committed.
+     it is set from the next edit here. Then say that committing the file on this branch, like any other change, gives
+     the rule to everyone using Rerail in the repo once it is merged. Commit nothing yourself unless the person asks.
+
+   On this computer only:
+
+   ```sh
+   rerail rules add <tmp>/<name>.rerail
+   ```
+
+   It runs the file's tests again, and refuses the rule if one fails. The rule runs as it is set at once. Reply in one
+   line, `● <what it checks> is added on this computer, set to <Steer|Log>. Its page changes its mode, turns it off or
+   removes it: <the link the command printed>.` (the command prints the link when the Rerail daemon is running; without
+   one, say `rerail manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it
+   printed one.
 8. **Offer to show it working (code rules only)**, for a rule set to Steer. Ask: "Want to see it fire?
    I'll write a throwaway file that breaks the rule, show you Rerail's message, then delete it."
    - On yes, write the file under the rule's scope. A `.rerail` rule runs once the checkout has had no write for 10 seconds,
@@ -389,7 +393,7 @@ the reply, offered as its own change. Never fold it into this one.
 - Import a rules dump: `rerail rules import` replaces the person's rule library, so it is theirs, and refused from your
   session. Never get around that: not by unsetting the variable that marks your session, nor through the dashboard's
   API or Rerail's database.
-- Offer "every repo". A rule from here is kept on this computer for this repo only, or is in the repo.
+- Offer "every repo". A rule from here is in the repo, or kept on this computer for this repo only.
 - Use `block` mode.
 - Invent evidence, cases or test numbers, or quote the person beyond what the evidence shows.
 - Write instruction files, rule files or tests into the repository, or leave any file there. The exceptions: a rule the person

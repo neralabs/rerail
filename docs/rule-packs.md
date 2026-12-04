@@ -6,7 +6,7 @@ A rule pack is a named set of rules, published as its own npm package. Core ship
 |---|---|---|
 | **By Rerail** | Rerail's | `@neralabs/rerail-pack-<id>` |
 | **By** publisher (`By @acme`) | a third party's, not reviewed by Rerail ([Third parties' packs](#third-parties-packs)) | `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` |
-| **Custom rules** | yours, in no pack: on this computer, or in the repo's `.rerail/rules` | none |
+| **Custom rules** | yours, in no pack: in the repo's `.rerail/rules`, or on this computer | none |
 
 Rerail installs the packs you choose into `$RERAIL_HOME/packs`. A pack runs only where a repository adds it ([Rule scoping](rule-scoping.md)).
 
