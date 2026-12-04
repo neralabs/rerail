@@ -254,6 +254,9 @@ export const isRepoRule = stored => {
 };
 /** Whether Custom rules lists a rule: it comes from no installed pack, so it is the checkout's own or kept on this computer. */
 export const isCustomRule = stored => !isFromPack(stored) || isRepoRule(stored);
+/** Whether the coding agent saves an edit of a rule as the person's edited copy, turning this one off: a pack's rule.
+ * A custom rule is changed in place, the repo's own by writing over its file. */
+export const editIsCopy = stored => !isCustomRule(stored);
 /** Whether the page shown is Custom rules: `#created`, and the address the checkout's own rules had as a pack's page. */
 export const onCustomRules = () => ui.view === "created" || (ui.view === "pack" && isWorktreePack(packById(ui.pack) ?? {}));
 /** A pack is added here when the repository has an attachment for it, at any folder. */

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { data, keptPacks, matches, ruleSections, ui } from "../../ui/state.js";
+import { data, editIsCopy, keptPacks, matches, ruleSections, ui } from "../../ui/state.js";
 import { historyOrigin } from "../../ui/history-model.js";
 import { pageWhereFilters } from "../../ui/pack-model.js";
 import { attachedPacksOf } from "../../ui/poll.js";
@@ -150,6 +150,14 @@ describe("Custom rules", () => {
     load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
 
     expect(["money-in-cents", "mine:todo"].map(historyOrigin)).toEqual(["Custom rules", "Custom rules"]);
+  });
+
+  it("are changed in place by Edit with coding agent, the repo's file included: only a pack's rule is saved as a copy", () => {
+    data.packs = [pack("tslint", "TSLint", [["tslint:no-console", "TSLint"]]), ownRules("money-in-cents")];
+    load([fileRule("tslint:no-console", "pack", "tslint"), fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+    const copies = (id: string) => editIsCopy((data.rules as Map<string, object>).get(id)!);
+
+    expect(["tslint:no-console", "money-in-cents", "mine:todo"].map(copies)).toEqual([true, false, false]);
   });
 });
 

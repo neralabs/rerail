@@ -220,6 +220,7 @@ declare module "*/ui/state.js" {
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
   export function matches(stored: object): boolean;
+  export function editIsCopy(stored: object): boolean;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
   export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }
@@ -401,8 +402,8 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export function askPrompt(rule: AskRule, intent: AskIntent): string;
   export function agentSeesPrompt(id: string, text: string): string;
   export const LOG_NOTE: string;
-  export function askHint(rule: { fromPack: boolean }): string;
-  export function agentSeesHint(rule: { fromPack: boolean; log: boolean }): string;
+  export function askHint(rule: { copy: boolean }): string;
+  export function agentSeesHint(rule: { copy: boolean; log: boolean }): string;
   export function fmtDay(t: number | null | undefined): string;
   export interface LibraryAttachment { sourceKind: "library_rule"; sourceId: string; folder: string }
   export function libraryAttachments(stored: object): LibraryAttachment[];

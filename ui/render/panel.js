@@ -7,8 +7,8 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, isFromPack, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule } from "../state.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
@@ -97,7 +97,7 @@ function renderAsk(stored) {
   setText(p.askWhere, `Pick what to change, then paste the prompt into a coding agent session in ${repoLabel()}.`);
   setText(p.askWhy, `${ASK_OPEN[ui.askIntent] ? "Finish the sentence after pasting. " : ""}${ui.askIntent === "ask"
     ? "Your coding agent answers from the rule and its History."
-    : askHint({ fromPack: isFromPack(stored) })}`);
+    : askHint({ copy: editIsCopy(stored) })}`);
 }
 
 /** What the rule does on a violation: the tag on the "On a violation" line, the choice that changes it, and the sentence that says what that means. */
@@ -184,7 +184,7 @@ function agentSeesEdit(stored, message) {
   draft.value = message;
   return h("div.pask.sees-edit", null,
     draft,
-    h("p.why", null, agentSeesHint({ fromPack: isFromPack(stored), log: isLog(stored) })),
+    h("p.why", null, agentSeesHint({ copy: editIsCopy(stored), log: isLog(stored) })),
     h("div.foot", null, h("span"), h("span.btns",
       null,
       h("button.btn.sm", { "data-act": "promptcancel" }, "Cancel"),

@@ -42,10 +42,10 @@ describe("the What the agent sees hint", () => {
   const copy = "Added to Custom rules as your edited copy. This one turns off.";
 
   it.each([
-    [{ fromPack: false, log: false }, reaches],
-    [{ fromPack: false, log: true }, LOG_NOTE],
-    [{ fromPack: true, log: false }, `${copy} ${reaches}`],
-    [{ fromPack: true, log: true }, `${copy} ${LOG_NOTE}`],
+    [{ copy: false, log: false }, reaches],
+    [{ copy: false, log: true }, LOG_NOTE],
+    [{ copy: true, log: false }, `${copy} ${reaches}`],
+    [{ copy: true, log: true }, `${copy} ${LOG_NOTE}`],
   ])("for %j says what saving does", (rule, hint) => {
     expect(agentSeesHint(rule)).toBe(hint);
   });
@@ -53,8 +53,8 @@ describe("the What the agent sees hint", () => {
 
 describe("the prompt box's hint", () => {
   it("says a change applies once saved, and first that a pack rule's edit is a copy", () => {
-    expect(askHint({ fromPack: false })).toBe("Applies in open sessions once your agent saves it.");
-    expect(askHint({ fromPack: true })).toBe("Added to Custom rules as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: false })).toBe("Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: true })).toBe("Added to Custom rules as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
   });
 });
 
