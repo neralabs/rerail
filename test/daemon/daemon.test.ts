@@ -1391,8 +1391,8 @@ describe("Rerail daemon", () => {
 
   // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
   // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
-  // answer against its tool's output schema, the largest those of the tools whose answers hold the rule document, the
-  // two the MCP case checks among them. The file lists the tools once before its cases, through an SDK client that compiles those
+  // answer against its tool's output schema, the two the MCP case checks among them. The file lists the tools once
+  // before its cases, through an SDK client that compiles those
   // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
   // checks by their schema's text, and a case's limit holds only what that case checks.
   beforeAll(async () => {
@@ -1648,10 +1648,11 @@ describe("Rerail daemon", () => {
   /**
    * The most schema nodes one tool's answer check may give a validator to compile. An SDK client compiles a check of
    * every listed output schema at each listing, and its compile time follows the nodes it compiles, not the text of their
-   * descriptions. Today's largest check is ANSWER_CHECK_LARGEST's; the budget leaves it ANSWER_CHECK_ROOM more, which a
-   * code rule document written out again exceeds many times over.
+   * descriptions. Today's largest check is repository_rules_get's, 1,398 nodes, whose rule records write their decider
+   * fields out once for each kind of rule; the budget leaves it a quarter more. The code rule document written out adds
+   * about 5,450 nodes to a check, and its grammar but for its recursive parts about 1,000.
    */
-  const ANSWER_CHECK_MAX_NODES = 0;
+  const ANSWER_CHECK_MAX_NODES = 1_750;
 
   // What each listed tool gives a client to compile, which no load on the machine changes.
   it("lists every MCP tool's answer check within the schema nodes a client compiles for one", async () => {
