@@ -1,0 +1,751 @@
+{
+  "date": "2026-12-03",
+  "tested_checkout": "4d7ba7c45559250093c9176490ed9f05df9e5ec5",
+  "benchmarks_branch": "origin/jeremybarnes/benchmarks-on-integration",
+  "benchmarks_revision": "db46b782e036e1161f8c74b3bbdf0cd0c6f28962",
+  "source_note": "The benchmark branch advanced one commit beyond the common base. That commit changes downstream Python scope analysis and its decision record. The tested parser and tape code matches the benchmark tip.",
+  "fixed_corpus": {
+    "platform": "Linux arm64",
+    "files": 1479,
+    "corpus_sha256": "52ea7a6e11d6ab519966e1591908b480652a57cff8dbdaeb27b74528bf21781c",
+    "hash_method": "SHA-256 over each relative POSIX pathname, NUL, and binary content SHA-256 in pathname order.",
+    "dialects": {
+      "blade": {
+        "files": 52,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "brace-format": {
+        "files": 29,
+        "routed_differences": 0
+      },
+      "c": {
+        "files": 55,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 192,
+        "first_sampled_depth_delegated": 256
+      },
+      "cpp": {
+        "files": 52,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "csharp": {
+        "files": 55,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 128,
+        "first_sampled_depth_delegated": 192
+      },
+      "css": {
+        "files": 52,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "eslint-directive": {
+        "files": 29,
+        "routed_differences": 0
+      },
+      "go": {
+        "files": 92,
+        "routed_differences": 32,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "html": {
+        "files": 39,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "java": {
+        "files": 59,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "javascript": {
+        "files": 55,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "json": {
+        "files": 51,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512
+      },
+      "kotlin": {
+        "files": 59,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 384,
+        "first_sampled_depth_delegated": 512
+      },
+      "markdown": {
+        "files": 33,
+        "routed_differences": 0
+      },
+      "markdown-inline": {
+        "files": 32,
+        "routed_differences": 0
+      },
+      "percent-format": {
+        "files": 29,
+        "routed_differences": 0
+      },
+      "php": {
+        "files": 57,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "python": {
+        "files": 57,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192,
+        "previous_sampled_depth_accepted": 128,
+        "first_sampled_depth_delegated": 192
+      },
+      "regex": {
+        "files": 36,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "rr": {
+        "files": 59,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "rust": {
+        "files": 59,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "scala": {
+        "files": 58,
+        "routed_differences": 6,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 192,
+        "first_sampled_depth_delegated": 256
+      },
+      "sql": {
+        "files": 57,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 128,
+        "first_sampled_depth_delegated": 192
+      },
+      "swift": {
+        "files": 55,
+        "routed_differences": 1,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "tsx": {
+        "files": 55,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "typescript": {
+        "files": 55,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 512,
+        "previous_sampled_depth_accepted": 256,
+        "first_sampled_depth_delegated": 384
+      },
+      "uglykl": {
+        "files": 52,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "uglykl-expanded": {
+        "files": 52,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      },
+      "vue": {
+        "files": 54,
+        "routed_differences": 0,
+        "maximum_sampled_depth": 192
+      }
+    },
+    "files_matching": 1440,
+    "files_differing": 39,
+    "layouts": [
+      "16",
+      "16z",
+      "17",
+      "17p",
+      "17l",
+      "17b"
+    ],
+    "files_by_family": {
+      "balanced": 110,
+      "chain": 132,
+      "nested": 220,
+      "short": 752,
+      "token": 150,
+      "wide": 115
+    },
+    "checks": "Each file runs through all six persisted layouts. The first layout is checked against tree-sitter where available, the Rerail statement parser or the Blade parser where applicable. Other layouts are checked against the first. The harness also checks canonical re-encoding and interrupted writes.",
+    "axes": {
+      "nested": "Single operand in grouped expressions, nested JSON arrays, HTML elements or regex groups. Sampling varies by dialect.",
+      "wide": "Up to 2048 arguments or array elements at fixed syntactic depth.",
+      "balanced": "Up to 4096 operands in a balanced binary expression of 12 levels.",
+      "chain": "Up to 512 operands in a left-associative addition chain.",
+      "token": "Up to 65536 bytes in one literal payload or text run, with a fixed surrounding program."
+    },
+    "empty_files_matching": 29,
+    "short_disagreements": [
+      {
+        "dialect": "go",
+        "case": "short-local-03",
+        "bytes": 17,
+        "input": "package a\nvar x=1",
+        "reference_has_error": false,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [
+            "package_clause 0..9",
+            "var_declaration 10..17",
+            " 17..17"
+          ],
+          "tape_children": [
+            "package_clause 0..9",
+            "var_declaration 10..17"
+          ]
+        },
+        "difference": "16: node record mismatch at 0: expected …arent: None, children: [1, 3, 8], next: None, prev: None, text: \"package a\\nvar x=1\" }); got …arent: None, children: [1, 3], next: None, prev: None, text: \"package a\\nvar x=1\" })"
+      },
+      {
+        "dialect": "go",
+        "case": "short-local-04",
+        "bytes": 18,
+        "input": "package a\nvar x=1 ",
+        "reference_has_error": false,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [
+            "package_clause 0..9",
+            "var_declaration 10..17",
+            " 18..18"
+          ],
+          "tape_children": [
+            "package_clause 0..9",
+            "var_declaration 10..17"
+          ]
+        },
+        "difference": "16: node record mismatch at 0: expected …arent: None, children: [1, 3, 8], next: None, prev: None, text: \"package a\\nvar x=1 \" }); got …arent: None, children: [1, 3], next: None, prev: None, text: \"package a\\nvar x=1 \" })"
+      },
+      {
+        "dialect": "go",
+        "case": "short-semicolon",
+        "bytes": 1,
+        "input": ";",
+        "reference_has_error": true,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [
+            "ERROR 0..1"
+          ],
+          "tape_children": [
+            "; 0..1"
+          ]
+        },
+        "difference": "16: node record mismatch at 1: expected …Some(NodeRecord { kind: \"ERROR\", kind_id: 65535, named: true, extra: true, error: true, missing: fal; got …Some(NodeRecord { kind: \";\", kind_id: 3, named: false, extra: false, error: false, missing: false, f"
+      },
+      {
+        "dialect": "scala",
+        "case": "short-crlf",
+        "bytes": 2,
+        "input": "\r\n",
+        "reference_has_error": false,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [],
+          "tape_children": []
+        },
+        "difference": "16: node record mismatch at 0: expected …ng: false, field: 0, range: 2..2, start: (1, 0, 2), end: (1, 0, 2), parent: None, children: [], next; got …ng: false, field: 0, range: 0..2, start: (0, 0, 0), end: (1, 0, 2), parent: None, children: [], next"
+      },
+      {
+        "dialect": "scala",
+        "case": "short-line-feed",
+        "bytes": 1,
+        "input": "\n",
+        "reference_has_error": false,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [],
+          "tape_children": []
+        },
+        "difference": "16: node record mismatch at 0: expected …ng: false, field: 0, range: 1..1, start: (1, 0, 1), end: (1, 0, 1), parent: None, children: [], next; got …ng: false, field: 0, range: 0..1, start: (0, 0, 0), end: (1, 0, 1), parent: None, children: [], next"
+      },
+      {
+        "dialect": "scala",
+        "case": "short-local-00",
+        "bytes": 5,
+        "input": "-//a\n",
+        "reference_has_error": true,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [
+            "ERROR 0..1",
+            "comment 1..4"
+          ],
+          "tape_children": [
+            "operator_identifier 0..1",
+            "comment 1..4"
+          ]
+        },
+        "difference": "16: node record mismatch at 0: expected …parent: None, children: [1, 3], next: None, prev: None, text: \"-//a\\n\" }); got …parent: None, children: [1, 2], next: None, prev: None, text: \"-//a\\n\" })"
+      },
+      {
+        "dialect": "scala",
+        "case": "short-semicolon",
+        "bytes": 1,
+        "input": ";",
+        "reference_has_error": true,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [
+            "; 0..1"
+          ],
+          "tape_children": [
+            "; 0..1"
+          ]
+        },
+        "difference": "16: node record mismatch at 0: expected …Some(NodeRecord { kind: \"ERROR\", kind_id: 65535, named: true, extra: false, error: true, missing: fa; got …Some(NodeRecord { kind: \"compilation_unit\", kind_id: 175, named: true, extra: false, error: false, m"
+      },
+      {
+        "dialect": "scala",
+        "case": "short-space",
+        "bytes": 1,
+        "input": " ",
+        "reference_has_error": false,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [],
+          "tape_children": []
+        },
+        "difference": "16: node record mismatch at 0: expected …ng: false, field: 0, range: 1..1, start: (0, 1, 1), end: (0, 1, 1), parent: None, children: [], next; got …ng: false, field: 0, range: 0..1, start: (0, 0, 0), end: (0, 1, 1), parent: None, children: [], next"
+      },
+      {
+        "dialect": "scala",
+        "case": "short-tab",
+        "bytes": 1,
+        "input": "\t",
+        "reference_has_error": false,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [],
+          "tape_children": []
+        },
+        "difference": "16: node record mismatch at 0: expected …ng: false, field: 0, range: 1..1, start: (0, 1, 1), end: (0, 1, 1), parent: None, children: [], next; got …ng: false, field: 0, range: 0..1, start: (0, 0, 0), end: (0, 1, 1), parent: None, children: [], next"
+      },
+      {
+        "dialect": "swift",
+        "case": "short-semicolon",
+        "bytes": 1,
+        "input": ";",
+        "reference_has_error": true,
+        "tape_has_error": false,
+        "short_trees": {
+          "native_children": [
+            "ERROR 0..1"
+          ],
+          "tape_children": []
+        },
+        "difference": "16: node record mismatch at 0: expected …ng: false, field: 0, range: 0..1, start: (0, 0, 0), end: (0, 1, 1), parent: None, children: [1], nex; got …ng: false, field: 0, range: 1..1, start: (0, 1, 1), end: (0, 1, 1), parent: None, children: [], next"
+      }
+    ],
+    "go_line_ending_control": {
+      "expression_pairs": 31,
+      "differ_without_final_lf_match_with_lf": 29,
+      "delegated_and_matched_both": 2,
+      "differing_cases_without_final_lf": [
+        "balanced-0001",
+        "balanced-0005",
+        "balanced-0008",
+        "balanced-0010",
+        "balanced-0012",
+        "chain-0002",
+        "chain-0016",
+        "chain-0064",
+        "chain-0128",
+        "chain-0256",
+        "chain-0512",
+        "nested-0001",
+        "nested-0008",
+        "nested-0032",
+        "nested-0064",
+        "nested-0096",
+        "nested-0128",
+        "nested-0192",
+        "nested-0256",
+        "token-00032",
+        "token-02048",
+        "token-08192",
+        "token-16384",
+        "token-65536",
+        "wide-0001",
+        "wide-0016",
+        "wide-0128",
+        "wide-1024",
+        "wide-2048"
+      ],
+      "mechanism": "The handwritten file parser omits a zero-width final child in the declaration fixtures. A final space preserves the mismatch. A final LF resolves it. Local gofmt parsed the 17-byte declaration.",
+      "source": "native/crates/go_lean/src/parse.rs#terminator"
+    },
+    "swift_compiler_control": "swiftc -frontend -parse rejected the one-byte semicolon with the diagnostic \"';' statements are not allowed\".",
+    "root_span_scala": "A file containing one space, tab or LF has a 1..1 root in tree-sitter and 0..1 in the handwritten tape. With CRLF they are 2..2 and 0..2.",
+    "nested_delegation": "The reported depths are the first tested grouping depth at which the selected parser returned None, plus its preceding sample. Every such fallback produced a syntax tree identical to the reference. The data does not measure latency.",
+    "long_expression_outcome": "All structured fixtures produced tapes without error or missing nodes. The only tree disagreements on the length, width and depth series were the Go EOF cases."
+  },
+  "compiled_parser_comparisons": {
+    "rr": {
+      "submitted": 59,
+      "test": "rust_tests::corpus_edited_tapes_are_the_lean_tapes",
+      "differences": [
+        {
+          "case": "short-local-04",
+          "detail": "node 1 of 7/7: the lean parser Some((17, 0, 8, 5)) `.po.popo\rpo `, the parser as Rust Some((17, 0, b, 6)) `.po.popo\rpo `"
+        }
+      ],
+      "equal": 58,
+      "finding": "On the malformed 12-byte saved file with a lone CR, the first differing node spans bytes 0..8 in the handwritten tree and 0..11 in the generated Rust tree. LF and CRLF controls match.",
+      "controls": {
+        "short-local-04.rerail": ".po.popo\rpo ",
+        "short-local-05.rerail": ".po.popo\npo ",
+        "short-local-06.rerail": ".po.popo\r\npo "
+      },
+      "depth_scope": "The largest Rerail grouping tested here was 192 levels. The repository also documents a test-thread stack limitation on deeper expressions. This campaign did not measure its boundary."
+    },
+    "python": {
+      "submitted": 57,
+      "equal": 42,
+      "compiled_refusals": 8,
+      "lean_refusals": 5,
+      "different": 2,
+      "cases": [
+        "short-local-01",
+        "short-local-02"
+      ],
+      "input": "x=a,b,",
+      "difference": "The compiled tree omits the terminal comma at bytes 5..6, both with and without a final LF. CPython parses the six-byte file as a two-element tuple assignment. The production router and tree-sitter agree on both files.",
+      "test": "tests::corpus",
+      "grammar": "native/crates/python_parser/python.bitlex"
+    },
+    "json": {
+      "equal_aot_and_jit_tapes": 796,
+      "matching_refusals": 716,
+      "test": "json_tests::json_rusts_tapes_are_the_jits",
+      "scope": "Built-in cases and additional JSON fixtures combined."
+    },
+    "kotlin": {
+      "jit_inputs": 59,
+      "jit_and_lean_equal": 49,
+      "jit_refused": 9,
+      "jit_accepted_lean_delegated": [
+        "nested-0512"
+      ],
+      "jit_test": "tests::show",
+      "aot_completed": false,
+      "aot_note": "On an initial subset of 52 fixtures, the AOT corpus comparison stopped at a generated lexer assertion. The test did not identify the current fixture. Its attribution to file length or nesting is unresolved."
+    }
+  },
+  "json_depth": {
+    "platforms": {
+      "arm64": {
+        "specialized_routes": [
+          "simdjson DOM, the index writer",
+          "simdjson v9np: arm64",
+          "simdjson v9np: arm64, SHA2"
+        ],
+        "observations": [
+          {
+            "depth": 1,
+            "serde_value_accepted": true,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 64,
+            "serde_value_accepted": true,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 128,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 192,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 512,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 768,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 1023,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 1024,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 3,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 1025,
+            "serde_value_accepted": false,
+            "bitlex_accepted": false,
+            "specialized_routes_accepted": 0,
+            "specialized_routes_delegated": 3
+          }
+        ],
+        "routed_differences": 0
+      },
+      "x86_64": {
+        "specialized_routes": [
+          "simdjson DOM, the index writer",
+          "simdjson v9np: haswell",
+          "simdjson v9np: haswell, SHA-NI",
+          "simdjson v9np: westmere",
+          "simdjson v9np: westmere, SHA-NI"
+        ],
+        "observations": [
+          {
+            "depth": 1,
+            "serde_value_accepted": true,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 64,
+            "serde_value_accepted": true,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 128,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 192,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 512,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 768,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 1023,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 1024,
+            "serde_value_accepted": false,
+            "bitlex_accepted": true,
+            "specialized_routes_accepted": 5,
+            "specialized_routes_delegated": 0
+          },
+          {
+            "depth": 1025,
+            "serde_value_accepted": false,
+            "bitlex_accepted": false,
+            "specialized_routes_accepted": 0,
+            "specialized_routes_delegated": 5
+          }
+        ],
+        "routed_differences": 0
+      }
+    },
+    "scope": "Only registered implementations runnable on the tested CPUs are listed. The x86 host ran the Haswell, Westmere and DOM paths. Ice Lake paths were unavailable.",
+    "result": "All runnable simdjson paths and Bitlex accepted the samples through depth 1024. At 1025 each declined, and the production tape still matched tree-sitter.",
+    "test_oracle": "The ordinary differential check uses serde_json::Value to decide whether a route can refuse a file. It already rejects the valid 128-level array, so that check cannot distinguish a premature refusal from malformed JSON on deeper samples. The depth test uses arrays valid by construction and checks the production tape against tree-sitter at every sample.",
+    "source": "native/crates/tests_tape/src/code_rule_dsl/tape/generated_parity.rs#check_parser"
+  },
+  "libfuzzer": {
+    "method": "LLVM libFuzzer with repository test seeds plus the generated cases. Byte executions include inputs excluded by the text callback. Coverage counters instrument Rust code. These two campaigns used the five priority file targets on Linux arm64.",
+    "short_files": {
+      "seed": 19707,
+      "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+      "runtime_sha256": "77fc745d17a250e0f6e034b1150f7263a3e3b371f2c27a2928ac6498c06a8539",
+      "max_bytes": 8,
+      "executions": 10240,
+      "texts_checked": 5176,
+      "targets": {
+        "rr": {
+          "starting_inputs": 37,
+          "executions": 2048,
+          "texts_checked": 1071,
+          "differences": 0,
+          "initial_edges": 2381,
+          "final_edges": 2805,
+          "completed": true
+        },
+        "python": {
+          "starting_inputs": 55,
+          "executions": 2048,
+          "texts_checked": 980,
+          "differences": 0,
+          "initial_edges": 2840,
+          "final_edges": 3219,
+          "completed": true
+        },
+        "json": {
+          "starting_inputs": 58,
+          "executions": 2048,
+          "texts_checked": 1069,
+          "differences": 0,
+          "initial_edges": 2131,
+          "final_edges": 2389,
+          "completed": true
+        },
+        "java": {
+          "starting_inputs": 41,
+          "executions": 2048,
+          "texts_checked": 990,
+          "differences": 0,
+          "initial_edges": 2654,
+          "final_edges": 3078,
+          "completed": true
+        },
+        "rust": {
+          "starting_inputs": 53,
+          "executions": 2048,
+          "texts_checked": 1066,
+          "differences": 0,
+          "initial_edges": 2790,
+          "final_edges": 3341,
+          "completed": true
+        }
+      }
+    },
+    "expression_seeds": {
+      "seed": 19708,
+      "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+      "runtime_sha256": "77fc745d17a250e0f6e034b1150f7263a3e3b371f2c27a2928ac6498c06a8539",
+      "max_bytes": 4096,
+      "executions": 5120,
+      "texts_checked": 2104,
+      "targets": {
+        "rr": {
+          "starting_inputs": 32,
+          "executions": 1024,
+          "texts_checked": 442,
+          "differences": 0,
+          "initial_edges": 3636,
+          "final_edges": 4118,
+          "completed": true
+        },
+        "python": {
+          "starting_inputs": 48,
+          "executions": 1024,
+          "texts_checked": 381,
+          "differences": 0,
+          "initial_edges": 3765,
+          "final_edges": 4722,
+          "completed": true
+        },
+        "json": {
+          "starting_inputs": 43,
+          "executions": 1024,
+          "texts_checked": 447,
+          "differences": 0,
+          "initial_edges": 3072,
+          "final_edges": 3611,
+          "completed": true
+        },
+        "java": {
+          "starting_inputs": 39,
+          "executions": 1024,
+          "texts_checked": 336,
+          "differences": 0,
+          "initial_edges": 4626,
+          "final_edges": 4855,
+          "completed": true
+        },
+        "rust": {
+          "starting_inputs": 51,
+          "executions": 1024,
+          "texts_checked": 498,
+          "differences": 0,
+          "initial_edges": 4850,
+          "final_edges": 5113,
+          "completed": true
+        }
+      }
+    }
+  },
+  "replay_from_repo_root": {
+    "create_corpus": "nice -n 19 python3 scripts/dev/parser_fuzz/expression_cases.py tmp/expression-cases",
+    "all_file_grammars": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --memory 16 --tree native/grammars/tree-sitter-sql/src --tree tmp/expression-cases --dir . -- sh -c 'export RERAIL_EXPRESSION_CASES=\"$PWD/tmp/expression-cases\"; cd native && exec nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::expression_cases::file_size_and_expression_shape --ignored --nocapture'",
+    "select_one_dialect": "Set RERAIL_FUZZ_DIALECT inside the remote command. The test emits an EXPR_CASE JSON line per file and fails at the end on any differences.",
+    "json_depth_per_architecture": "nice -n 19 scripts/dev/test-remote --os linux --arch ARCH --tree native/grammars/tree-sitter-sql/src -- nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::expression_cases::json_reader_depths --ignored --nocapture",
+    "compiled_rr": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --memory 16 --tree native/grammars/tree-sitter-sql/src --tree tmp/expression-cases --dir . -- sh -c 'export RERAIL_RR_CORPUS=\"$PWD/tmp/expression-cases/rr\"; cd native && exec nice -n 19 cargo test -q -p rerail-rr-parser --lib --features test-hooks -- --exact rust_tests::corpus_edited_tapes_are_the_lean_tapes --ignored --nocapture'",
+    "compiled_python": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --memory 16 --tree native/grammars/tree-sitter-sql/src --tree tmp/expression-cases --dir . -- sh -c 'export RERAIL_PYTHON_CORPUS=\"$PWD/tmp/expression-cases/python\"; cd native && exec nice -n 19 cargo test -q -p rerail-python-parser --lib --features test-hooks -- --exact tests::corpus --ignored --nocapture'",
+    "short_libfuzzer": [
+      "nice -n 19 python3 scripts/dev/parser_fuzz/expression_cases.py --fuzzer-seeds short tmp/expression-short-seeds-replay",
+      "nice -n 19 scripts/dev/fuzz-parsers --farm --out tmp/expression-short-fuzz-replay --seed 19707 --max-len 8 --runs 2048 --additional-seeds tmp/expression-short-seeds-replay --dialect rr --dialect python --dialect json --dialect java --dialect rust"
+    ],
+    "expression_libfuzzer": [
+      "nice -n 19 python3 scripts/dev/parser_fuzz/expression_cases.py --fuzzer-seeds expressions tmp/expression-fuzzer-seeds-replay",
+      "nice -n 19 scripts/dev/fuzz-parsers --farm --out tmp/expression-fuzz-replay --seed 19708 --max-len 4096 --runs 1024 --additional-seeds tmp/expression-fuzzer-seeds-replay --dialect rr --dialect python --dialect json --dialect java --dialect rust"
+    ]
+  }
+}

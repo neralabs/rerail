@@ -57,42 +57,51 @@ fn native_records(
     parent: Option<usize>,
     records: &mut Vec<NodeRecord>,
 ) -> usize {
-    let index = records.len();
-    records.push(NodeRecord {
-        kind: node.kind().to_owned(),
-        kind_id: node.kind_id(),
-        named: node.is_named(),
-        extra: node.is_extra(),
-        error: node.is_error(),
-        missing: node.is_missing(),
-        field,
-        range: node.byte_range(),
-        start: (
-            node.start_position().row,
-            node.start_position().column,
-            node.start_byte(),
-        ),
-        end: (
-            node.end_position().row,
-            node.end_position().column,
-            node.end_byte(),
-        ),
-        parent,
-        children: Vec::new(),
-        next: None,
-        prev: None,
-        text: node.utf8_text(source).unwrap().to_owned(),
-    });
-    for (child, field) in stored_children_for_test(lang, node) {
-        let child = native_records(lang, child, source, field, Some(index), records);
-        records[index].children.push(child);
+    let root = records.len();
+    // Preserve preorder without consuming a call frame for each nested expression.
+    let mut pending = vec![(node, field, parent)];
+    while let Some((node, field, parent)) = pending.pop() {
+        let index = records.len();
+        let prev = parent.and_then(|p| records[p].children.last().copied());
+        if let Some(p) = parent {
+            records[p].children.push(index);
+        }
+        if let Some(sibling) = prev {
+            records[sibling].next = Some(index);
+        }
+        records.push(NodeRecord {
+            kind: node.kind().to_owned(),
+            kind_id: node.kind_id(),
+            named: node.is_named(),
+            extra: node.is_extra(),
+            error: node.is_error(),
+            missing: node.is_missing(),
+            field,
+            range: node.byte_range(),
+            start: (
+                node.start_position().row,
+                node.start_position().column,
+                node.start_byte(),
+            ),
+            end: (
+                node.end_position().row,
+                node.end_position().column,
+                node.end_byte(),
+            ),
+            parent,
+            children: Vec::new(),
+            next: None,
+            prev,
+            text: node.utf8_text(source).unwrap().to_owned(),
+        });
+        pending.extend(
+            stored_children_for_test(lang, node)
+                .into_iter()
+                .rev()
+                .map(|(child, field)| (child, field, Some(index))),
+        );
     }
-    let children = records[index].children.clone();
-    for pair in children.windows(2) {
-        records[pair[0]].next = Some(pair[1]);
-        records[pair[1]].prev = Some(pair[0]);
-    }
-    index
+    root
 }
 
 fn tape_records(tape: &TapeDoc) -> Vec<NodeRecord> {
