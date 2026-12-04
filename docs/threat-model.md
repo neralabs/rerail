@@ -208,7 +208,8 @@ secret-like files. These controls bind only an agent that reaches Rerail through
     session. A Rerail command run inside one (the CLI reads the session from the variable the agent's host sets,
     `cliRecordedBy`) records as a session's start does, and is refused where it would start, stop, set up or add
     rules to a repository its checkout is not accepted into (`refuseUnacceptedForAgent`); so `/rerail-start` accepts
-    nothing. An automatic recording never makes a repository keyed by a remote: a new repository it makes is keyed
+    nothing in Claude Code, Cursor or Codex. In OMP and Pi it is a slash command the person types, run without the
+    agent's variables (`withoutAgentMarkers`), and records as the person. An automatic recording never makes a repository keyed by a remote: a new repository it makes is keyed
     by the clone id (`clone:<id>`) and accepted, as is a worktree an accepted checkout lists. One that files a checkout
     under a repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it
     under, is kept not accepted (`checkouts.accepted`) until a person runs `rerail start` there in a terminal of their
@@ -600,7 +601,7 @@ write the database, and act as the person through `/api` or the CLI. Any agent c
 - An agent can add a rule whose message reaches every later session in the repository, change a rule created by you
   in place, or save a copy of a By Rerail rule that checks less and turns the original off.
 - The CLI tells a coding agent's session from a person's terminal by an environment variable the agent's host sets,
-  which an agent with a shell can unset, and which OMP does not set at all. A `rerail start` run so counts as the
+  which an agent with a shell can unset; OMP sets none, so Rerail's OMP extension sets `OMP_CODING_AGENT` for its shell. A `rerail start` run so counts as the
   person's and accepts its checkout into the repository the folder names, and a `rerail rules add` run so writes a
   rule that counts as the person's, so it runs on secret-like files too. The host's permission flow decides whether
   the person is asked first.
@@ -1317,11 +1318,12 @@ Minor ways another OS user on the same machine could see Rerail's secrets or sta
 - `openInBrowser` puts the dashboard link in `argv` (`/usr/bin/open`, `xdg-open`), readable by other users via `ps`
   while the process runs. The link carries a one-time code, which the first browser to use it spends. Accepted: the
   window is short. The opener runs by its absolute path on macOS. On Linux `xdg-open` is taken only from `PATH`
-  entries Git's search trusts, and runs with only those entries on `PATH` and the desktop session's own variables
-  (display, D-Bus, `XDG_*`, `HOME`, locale; no `BROWSER`, no `LD_PRELOAD`), so a repository's environment cannot put
-  its own program there to receive the link
-  (`browserOpener`, `src/runtime/daemon-control.ts`). `rerail manage` and `rerail daemon start --open` open no browser
-  when their output is not a terminal, as a coding agent's shell runs them.
+  entries Git's search trusts, and runs with only those entries on `PATH`, the caller's other variables less `BROWSER`, the loader and toolkit
+  plugin variables (`OPENER_DROPPED_VARIABLES`) and any `XDG_CONFIG_*` or `XDG_DATA_*` handler folder outside the
+  trusted entries, so a repository's environment cannot put its own program there to receive the link
+  (`browserOpener`, `openerEnvironment`, `src/runtime/daemon-control.ts`). When their output is not a terminal, as a
+  coding agent's shell runs them, `rerail manage` and `rerail daemon start --open` ask the daemon to open the page, so
+  the code never reaches their output.
 - The enforcer's spool in `tmpdir()` survives a crash.
 - On Windows a hook learns that the pipe `RERAIL_ENGINE_SOCKET` names is the home's daemon on one connection (Windows
   names the process serving the pipe, or the engine there proves it holds the capability) and sends the event, with
