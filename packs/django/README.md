@@ -1,6 +1,6 @@
 # Rerail rule pack: Django
 
-Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add django`, then add it to a repository in the dashboard. It needs Rerail 0.2.2 or newer.
+Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add django`, then add it to a repository in the dashboard. It needs Rerail 0.2.3 or newer.
 
 The 22 `django-practice-*` rules are Rerail's own; none is a port of a linter rule. Each is advice that the Django docs
 give, or that Django maintainers give again and again in code review, and that no linter checks. A rule was kept when

@@ -32,6 +32,7 @@
     "windows.md",
     "publishing-the-engine-packages.md",
     "cursor-cloud-agents-prd.md",
+    "attribution-registry.md",
     "ENGINE-GAPS.md",
     "NOTES-alembic.md",
     "NOTES-celery.md",

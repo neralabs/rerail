@@ -11,5 +11,5 @@ Each command file points the agent here, with the installed package's path.
 A skill is Markdown for the agent: `SKILL.md`, plus `references/` that it reads when a step names one, and `examples/` (for
 `rerail-create`, [a rule an OMP session made for this repository](rerail-create/examples/no-hand-edits-to-generated-files.md),
 with the replay that proves it). It holds no rule
-documents (`docs/repository-structure.md`, metrics 2 and 3). Every rule draft in a skill is a fenced `json draft` block, and
+documents (`docs/repository-structure.md`, metrics 2 and 3). Every rule draft in a skill is a fenced `rerail draft` block (a `.rerail` rule) or `json draft` block (a JSON rule), and
 `test/cli/rule-writing-skill.test.ts` runs each one through the engine.
