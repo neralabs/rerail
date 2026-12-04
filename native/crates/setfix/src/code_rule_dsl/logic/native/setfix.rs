@@ -10005,8 +10005,9 @@ unsafe impl VTabCursor for DerivedCursor {
 /// maintained one's) carries the counts and counts by delta, as its rows are indexed and as they die, so its rows are
 /// not counted again (decision 0096 step 4).
 pub enum KeptStats {
-    /// None counted: its columns and settings, and the counts of its live rows, made at the first read.
-    Unread { uncounted: crate::code_rule_dsl::logic::plan::statkeep::RelStats, counted: std::sync::OnceLock<crate::code_rule_dsl::logic::plan::statkeep::RelStats> },
+    /// None counted: its columns and settings, and the counts of its live rows, made at the first read (boxed: a
+    /// second `RelStats` in place doubled every relation's `KeptStats`).
+    Unread { uncounted: crate::code_rule_dsl::logic::plan::statkeep::RelStats, counted: Box<std::sync::OnceLock<crate::code_rule_dsl::logic::plan::statkeep::RelStats>> },
     /// Counted by delta: its rows `..indexed` (`Rel::indexed_to_n`), each kill taken out (`uncount_row`).
     Counted(crate::code_rule_dsl::logic::plan::statkeep::RelStats),
 }
@@ -10018,7 +10019,7 @@ impl Clone for KeptStats {
         match self {
             KeptStats::Unread { uncounted, counted } => match counted.get() {
                 Some(c) => KeptStats::Counted(c.clone()),
-                None => KeptStats::Unread { uncounted: uncounted.clone(), counted: std::sync::OnceLock::new() },
+                None => KeptStats::Unread { uncounted: uncounted.clone(), counted: Box::default() },
             },
             KeptStats::Counted(c) => KeptStats::Counted(c.clone()),
         }
@@ -10035,7 +10036,7 @@ pub struct RelMark { at: usize, n: usize, k: usize, uid: u64, src: Option<std::s
 impl KeptStats {
     fn of(k: usize) -> KeptStats {
         let uncounted = crate::code_rule_dsl::logic::plan::statkeep::RelStats::paired((0..k).map(|c| format!("c{c}")).collect());
-        KeptStats::Unread { uncounted, counted: std::sync::OnceLock::new() }
+        KeptStats::Unread { uncounted, counted: Box::default() }
     }
 }
 impl InRel {
