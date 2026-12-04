@@ -1,1 +1,0 @@
-`rerail status` says when Codex does not run Rerail's hooks because you have not trusted them yet, or turned them off, and to open Codex and run `/hooks`. Codex runs no hook you have not trusted, so those sessions went unrecorded with nothing in Rerail saying why.

@@ -538,16 +538,15 @@ Problems connecting Rerail to its five supported coding agents, or with an agent
 
 Codex runs only hooks you have trusted. Run `/hooks` in Codex, trust Rerail's hooks, then start a new session.
 
-`rerail status` says when Codex does not run them. It reads the trust Codex records in `~/.codex/config.toml` for
-each of Rerail's hooks in `~/.codex/hooks.json`, and prints, for example:
+`rerail status` says so while Codex is connected and Rerail is on in a repo, yet Rerail has never recorded a Codex
+session. It goes by Rerail's own records only and does not read Codex's settings, so it cannot tell an untrusted hook
+from a Codex you have not used yet in such a repo; it prints:
 
 ```text
-Codex runs none of Rerail's hooks until you trust them, so Rerail records nothing of Codex sessions. Open Codex and run /hooks to trust them.
+Rerail has recorded no Codex session yet. Codex runs Rerail's hooks only once you trust them: open Codex, run /hooks, trust Rerail's hooks, then start a new session in a repo where Rerail is on.
 ```
 
-A hook you turned off in `/hooks` reads `Rerail's Stop hook is turned off in Codex, …`. Rerail cannot tell whether a
-trust is still current: once you trust a hook, the line goes away, and Codex itself asks again when an update changes
-the hook.
+The line goes away with the first Codex session Rerail records.
 
 <details>
 <summary>Set-up's hint, skills, and Windows</summary>

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import type { AdapterSession, AgentRef } from "../engine/adapter-contract.js";
+import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
 import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../engine/code-rule/code-rule-bridge.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -1462,6 +1462,22 @@ export function lastObservedEventAt(databasePath: string): number | null {
     return row?.at ?? null;
   } catch {
     return null;
+  } finally {
+    database?.$client.close();
+  }
+}
+
+/**
+ * Whether the Rerail database at `databasePath` holds a session of `host`, read without writing; undefined when it
+ * cannot be read. `rerail status` reads only Rerail's own records to tell that a coding agent's hooks never reached it.
+ */
+export function hostSessionRecorded(databasePath: string, host: RerailHost): boolean | undefined {
+  let database: RerailDatabase | undefined;
+  try {
+    database = openRerailDatabase(databasePath, { readonly: true });
+    return database.select({ id: sessions.sessionId }).from(sessions).where(eq(sessions.host, host)).limit(1).all().length > 0;
+  } catch {
+    return undefined;
   } finally {
     database?.$client.close();
   }
