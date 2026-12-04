@@ -25,11 +25,11 @@ const RISK_SAYS = {
 const SEVERITY = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 
 /**
- * A rule's risk as a chip: a label, not a control (the filters are above the list). Its hover says what goes wrong,
+ * A rule's risk as a chip, on its row and in its details: a label, not a control (the filters are above the list). Its hover says what goes wrong,
  * then the severity, layer and hazard. The severity is not on the row: "critical" on a rule reads as something wrong
  * with it now.
  */
-function riskChip(dimensions) {
+export function riskChip(dimensions) {
   const severity = SEVERITY[dimensions.severity] ?? dimensions.severity;
   const more = [`Severity: ${severity}`, `Layer: ${dimensions.layer}`, ...(dimensions.hazard ? [`Hazard: ${dimensions.hazard}`] : [])].join(" · ");
   return h("span.badge.rchip", { title: `${RISK_SAYS[dimensions.risk] ?? ""} ${more}.`.trim() }, ...riskMark(dimensions.risk, riskLabel(dimensions.risk)));
