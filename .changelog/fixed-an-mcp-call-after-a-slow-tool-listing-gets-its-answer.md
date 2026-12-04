@@ -1,1 +1,0 @@
-An MCP client on a slow or busy machine no longer loses the tool call it sends right after listing the tools (`fetch failed`, `other side closed`): the daemon leaves a kept-alive connection open until its client closes it, so a request sent after a long pause gets its answer.
