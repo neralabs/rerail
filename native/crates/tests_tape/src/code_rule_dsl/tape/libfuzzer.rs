@@ -1,9 +1,6 @@
 //! In-process libFuzzer driver for source and the persisted tapes produced from it.
 
-#[path = "libfuzzer_tape.rs"]
-mod tape_model;
-
-use super::*;
+use super::{tape_model, *};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_char, c_int};
@@ -34,7 +31,9 @@ struct Campaign {
     out: PathBuf,
     calls: usize,
     texts: usize,
+    valid_texts: usize,
     fallbacks: usize,
+    valid_fallbacks: usize,
     refused_fragments: usize,
     differences: usize,
     saved: BTreeSet<String>,
@@ -92,7 +91,9 @@ impl Campaign {
     fn write_summary(&self) {
         let summary = serde_json::json!({
             "callbacks": self.calls, "texts_checked": self.texts,
-            "tree_sitter_fallbacks": self.fallbacks, "differences": self.differences,
+            "valid_texts": self.valid_texts,
+            "tree_sitter_fallbacks": self.fallbacks, "valid_fallbacks": self.valid_fallbacks,
+            "differences": self.differences,
             "saved_inputs": self.saved.len(), "refused_fragments": self.refused_fragments,
             "max_depth": self.max_depth, "max_fanout": self.max_fanout
         });
@@ -154,6 +155,7 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
             // Linear-work oracle: count parser budget checks (each call = 4096 parser ticks).
             // Trips immediately on quadratic/exponential backtracking long before -timeout=5.
             let mut work_err = None;
+            let mut fell_back = false;
             if dialect.kinds().grammar().is_some()
                 && let Some(parser) = tree_parser(dialect)
             {
@@ -171,6 +173,7 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
                         max_calls
                     ));
                 } else if parsed.is_none() {
+                    fell_back = true;
                     state.fallbacks += 1;
                 }
                 // Exercise early budget cancellation on 1 in 64 inputs to verify clean refusal.
@@ -193,7 +196,14 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
                         &[],
                     );
                 }
-                check_case(&grammar, text, case).map(|_| ())
+                check_case_detail(&grammar, text, case).map(|(_, valid_syntax)| {
+                    if valid_syntax {
+                        state.valid_texts += 1;
+                        if fell_back {
+                            state.valid_fallbacks += 1;
+                        }
+                    }
+                })
             }
         }
         Target::Tape => tape_model::check(bytes),
@@ -293,7 +303,9 @@ fn source_and_tape() {
         out,
         calls: 0,
         texts: 0,
+        valid_texts: 0,
         fallbacks: 0,
+        valid_fallbacks: 0,
         refused_fragments: 0,
         differences: 0,
         saved: BTreeSet::new(),

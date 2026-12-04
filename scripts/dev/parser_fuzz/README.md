@@ -40,13 +40,14 @@ Every bug discovered by fuzzing becomes a permanent regression testcase AND a mu
   - Every `Target::File` callback enforces a **linear-work oracle** via counting `budget()` ticks (catching `O(n²)` and `O(2^d)` backtracking in milliseconds on small inputs) and randomly exercises early budget cancellation.
   - File targets allow control bytes (`\0`, `\x0b`, `\x0c`, `\x1b`) to catch lexer sentinel bugs.
   - The `rr` target also exercises full `.rerail` rule lowering (`RrFile::read` -> `lower_module_in_written`), and `literal-regex` exercises `rerail_facts_base::code_rule_dsl::text::check_regex_compile` (verifying the 10 MiB Thompson NFA limit).
-- **Per-language dictionaries & smart campaign scheduling**:
+- **Per-language dictionaries, wide lines, & smart campaign scheduling**:
   - `dictionaries.py` auto-generates a libFuzzer `-dict=dict.txt` per target from each `*_lean` crate's lexer tables plus shared Unicode/delimiter/backtracking tokens.
+  - Every 4th turn on file targets raises `max_len` to 131,072 bytes to stress `u16::MAX` column/delta/offset boundaries.
   - After every target finishes its first pass, `campaign.py` weights target visits by recent coverage velocity (`delta_edges`) + staleness fairness, and runs `-merge=1` corpus distillation every 8 turns per target to keep corpus startup fast.
-  - Each turn deduplicates diagnostic findings by normalized signature (up to 16 distinct signatures per turn).
+  - Each turn deduplicates diagnostic findings by normalized signature (up to 16 distinct signatures per turn) and tracks valid-vs-malformed fallback rates (`just fuzz-fallbacks`).
 - **Nightly ASan + UBSan corpus replay**:
   ```sh
-  just fuzz-asan-replay               # replays all persisted corpora + regressions under ASan + UBSan
+  just fuzz-asan-replay --farm        # packages all persisted corpora and replays on a Linux farm host under ASan + UBSan
   just fuzz-asan-replay --dry-run     # inspect input counts without building
   ```
 

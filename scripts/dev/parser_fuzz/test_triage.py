@@ -108,6 +108,6 @@ class TriageTest(unittest.TestCase):
                     (id INTEGER PRIMARY KEY, turn INTEGER, target TEXT, tier INTEGER, state TEXT,
                      seconds INTEGER DEFAULT 0, stats TEXT DEFAULT '{}', updated INTEGER, revision TEXT, detail TEXT)""")
                 db.execute(
-                    "INSERT INTO attempts VALUES (1,0,'java',0,'done',60,'{\"texts_checked\":100,\"tree_sitter_fallbacks\":25,\"edges\":400,\"differences\":0}',1,'r1',NULL)"
+                    "INSERT INTO attempts VALUES (1,0,'java',0,'done',60,'{\"texts_checked\":100,\"valid_texts\":40,\"tree_sitter_fallbacks\":25,\"valid_fallbacks\":4,\"edges\":400,\"differences\":0}',1,'r1',NULL)"
                 )
             self.assertEqual(triage.fallback_report(out, as_json=True), 0)

@@ -334,7 +334,9 @@ def fallback_report(out, *, dialects=None, as_json=False):
             continue
         stats = json.loads(raw_stats or "{}")
         texts = stats.get("texts_checked", 0)
+        valid_texts = stats.get("valid_texts", 0)
         fallbacks = stats.get("tree_sitter_fallbacks", 0)
+        valid_fallbacks = stats.get("valid_fallbacks", 0)
         edges = stats.get("edges", 0)
         item = per_target.setdefault(
             target,
@@ -342,7 +344,9 @@ def fallback_report(out, *, dialects=None, as_json=False):
                 "target": target,
                 "turns": 0,
                 "texts_checked": 0,
+                "valid_texts": 0,
                 "tree_sitter_fallbacks": 0,
+                "valid_fallbacks": 0,
                 "differences": 0,
                 "prev_edges": 0,
                 "edges": 0,
@@ -350,7 +354,9 @@ def fallback_report(out, *, dialects=None, as_json=False):
         )
         item["turns"] += 1
         item["texts_checked"] += texts
+        item["valid_texts"] += valid_texts
         item["tree_sitter_fallbacks"] += fallbacks
+        item["valid_fallbacks"] += valid_fallbacks
         item["differences"] += stats.get("differences", 0)
         item["prev_edges"] = item["edges"]
         item["edges"] = max(item["edges"], edges)
@@ -358,31 +364,43 @@ def fallback_report(out, *, dialects=None, as_json=False):
     report = []
     for item in per_target.values():
         texts = item["texts_checked"]
+        valid = item["valid_texts"]
         rate = (100.0 * item["tree_sitter_fallbacks"] / texts) if texts else 0.0
+        vrate = (100.0 * item["valid_fallbacks"] / valid) if valid else 0.0
         report.append(
             {
                 "target": item["target"],
                 "turns": item["turns"],
                 "texts_checked": texts,
+                "valid_texts": valid,
                 "tree_sitter_fallbacks": item["tree_sitter_fallbacks"],
+                "valid_fallbacks": item["valid_fallbacks"],
                 "fallback_rate_pct": round(rate, 2),
+                "valid_fallback_rate_pct": round(vrate, 2),
                 "edges": item["edges"],
                 "delta_edges_last_turn": max(0, item["edges"] - item["prev_edges"]),
                 "differences": item["differences"],
             }
         )
-    report.sort(key=lambda r: (-r["fallback_rate_pct"], -r["differences"], r["target"]))
+    report.sort(
+        key=lambda r: (-r["valid_fallback_rate_pct"], -r["fallback_rate_pct"], -r["differences"], r["target"])
+    )
     if as_json:
         print(json.dumps(report, indent=2))
         return 0
     if not report:
         print("No completed file-parser turns recorded yet.")
         return 0
-    print(f"{'Target':<14} {'Turns':>5} {'Texts':>10} {'Fallbacks':>10} {'Rate':>7} {'Edges':>7} {'dEdge':>6} {'Diffs':>6}")
+    print(
+        f"{'Target':<14} {'Turns':>5} {'Texts':>9} {'Fallbks':>9} {'Rate':>7} "
+        f"{'Valid':>7} {'ValFB':>7} {'ValRate':>8} {'Edges':>7} {'Diffs':>6}"
+    )
     for r in report:
+        val_rate = f"{r['valid_fallback_rate_pct']:>7.1f}%" if r["valid_texts"] else f"{'n/a':>8}"
         print(
-            f"{r['target']:<14} {r['turns']:>5} {r['texts_checked']:>10} "
-            f"{r['tree_sitter_fallbacks']:>10} {r['fallback_rate_pct']:>6.1f}% "
-            f"{r['edges']:>7} {r['delta_edges_last_turn']:>6} {r['differences']:>6}"
+            f"{r['target']:<14} {r['turns']:>5} {r['texts_checked']:>9} "
+            f"{r['tree_sitter_fallbacks']:>9} {r['fallback_rate_pct']:>6.1f}% "
+            f"{r['valid_texts']:>7} {r['valid_fallbacks']:>7} {val_rate} "
+            f"{r['edges']:>7} {r['differences']:>6}"
         )
     return 0

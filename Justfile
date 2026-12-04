@@ -98,6 +98,6 @@ fuzz-triage state="$HOME/.local/state/rerail/parser-fuzzing" *args="":
 fuzz-fallbacks state="$HOME/.local/state/rerail/parser-fuzzing" *args="":
     @scripts/dev/fuzz-parsers --fallbacks --out "{{ state }}" {{ args }}
 
-# Replay all persisted fuzzing corpora and regressions under ASan + UBSan + overflow checks (pass --dry-run to inspect counts).
+# Replay all persisted fuzzing corpora and regressions under ASan + UBSan + overflow checks (pass --farm to run on Linux farm, --dry-run to inspect counts).
 fuzz-asan-replay state="$HOME/.local/state/rerail/parser-fuzzing" *args="":
-    @nice -n 19 PYTHONPATH=scripts/dev python3 -m parser_fuzz.asan_replay --out "{{ state }}" {{ args }}
+    @PYTHONPATH=scripts/dev nice -n 19 python3 -m parser_fuzz.asan_replay --out "{{ state }}" {{ args }}

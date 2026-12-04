@@ -190,3 +190,297 @@ fn budget_cancellation_and_control_bytes_never_panic() {
         let _ = TapeImage::parse(&grammar, *text, &|| false);
     }
 }
+
+/// Verify single-line inputs exceeding `u16::MAX` (65,535 bytes) never overflow column/delta/offset
+/// counters across all 6 tape layouts and all built language parsers.
+#[test]
+fn wide_single_lines_never_overflow_or_panic() {
+    let pad = "a".repeat(70_000);
+    let long_expr = "x+".repeat(18_000) + "1";
+    let cases: Vec<(&str, String)> = vec![
+        ("java", format!("class C {{ String s = \"{pad}\"; int x = 1; }}")),
+        ("csharp", format!("class C {{ string s = \"{pad}\"; int x = 1; }}")),
+        ("python", format!("s = \"{pad}\"\nx = 1\n")),
+        ("javascript", format!("const s = \"{pad}\"; const x = {long_expr};")),
+        ("typescript", format!("const s: string = \"{pad}\"; const x = 1;")),
+        ("php", format!("<?php $s = \"{pad}\"; $x = 1;")),
+        ("rust", format!("fn f() {{ let s = \"{pad}\"; let x = 1; }}")),
+        ("kotlin", format!("val s = \"{pad}\"; val x = 1")),
+        ("swift", format!("let s = \"{pad}\"; let x = 1")),
+        ("scala", format!("val s = \"{pad}\"; val x = 1")),
+        ("c", format!("const char *s = \"{pad}\"; int x = 1;")),
+        ("cpp", format!("const char *s = \"{pad}\"; int x = 1;")),
+        ("go", format!("package p\nvar s = \"{pad}\"; var x = 1\n")),
+        ("sql", format!("SELECT '{pad}', 1 FROM t;")),
+        ("json", format!("{{\"k\":\"{pad}\",\"n\":1}}")),
+        ("css", format!(".a {{ content: \"{pad}\"; color: red; }}")),
+        ("html", format!("<div data-x=\"{pad}\">ok</div>")),
+        ("markdown", format!("hello {pad} world\n")),
+        ("rr", format!(".decl p(s: symbol)\np(\"{pad}\").\n")),
+    ];
+
+    for (label, text) in &cases {
+        assert!(text.len() > u16::MAX as usize, "{label} case must exceed u16::MAX");
+        let Some(&dialect) = GrammarDialect::all()
+            .iter()
+            .find(|d| d.built() && language::label(**d) == Some(*label))
+        else {
+            continue;
+        };
+        let grammar = Grammar::embedded(dialect).expect("embedded grammar");
+        let started = Instant::now();
+        for name in ["16", "16z", "17", "17p", "17l", "17b"] {
+            let format = Format::parse(name).expect("format");
+            formats::as_run(format, || -> Result<(), String> {
+                let image = TapeImage::parse(&grammar, text.as_str(), &|| false)
+                    .ok_or("parser gave up")?
+                    .map_err(|e| format!("{e:?}"))?;
+                let restored = image.round_trip(&grammar)?;
+                let _doc = TapeDoc::restore(
+                    Arc::new(text.clone().into()),
+                    grammar.clone(),
+                    &restored,
+                    &|| false,
+                )?;
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("wide single-line {label} ({name}): {e}"));
+        }
+        let ms = started.elapsed().as_millis();
+        assert!(ms < 4000, "wide single-line {label} took {ms} ms (>= 4000 ms)");
+    }
+}
+
+/// Pure-Rust corpus replay harness for ASan + UBSan + overflow-checks verification across all
+/// persisted fuzzing corpora (`RERAIL_REPLAY_ROOT`), also reporting exact valid-vs-malformed
+/// lean-parser fallback rates across the entire corpus.
+#[test]
+#[ignore = "run with scripts/dev/parser_fuzz/asan_replay.py"]
+fn replay_corpus_dir() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("RERAIL_REPLAY_ROOT").expect("set RERAIL_REPLAY_ROOT"),
+    );
+    let filter: Option<std::collections::BTreeSet<String>> = std::env::var("RERAIL_REPLAY_DIALECTS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.split(',').map(|x| x.trim().to_owned()).collect());
+
+    let mut targets: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
+        .expect("read RERAIL_REPLAY_ROOT")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    targets.sort();
+
+    let mut total_files = 0usize;
+    let mut summary_rows: Vec<(String, usize, usize, usize, usize, usize)> = Vec::new();
+    for target_dir in targets {
+        let label = target_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_owned();
+        if label.is_empty() || label.starts_with("reader-") {
+            continue;
+        }
+        if let Some(f) = &filter
+            && !f.contains(&label)
+        {
+            continue;
+        }
+        let mut files = Vec::new();
+        for sub in ["corpus", "seeds", "findings"] {
+            let sub_dir = target_dir.join(sub);
+            if !sub_dir.is_dir() {
+                continue;
+            }
+            let mut stack = vec![sub_dir];
+            while let Some(dir) = stack.pop() {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if p.is_file() {
+                            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                            if name.starts_with('.')
+                                || name.ends_with(".diagnostic")
+                                || name.ends_with(".json")
+                                || name.ends_with(".log")
+                            {
+                                continue;
+                            }
+                            files.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        files.sort();
+        if files.is_empty() {
+            continue;
+        }
+
+        use rayon::prelude::*;
+        use std::sync::atomic::AtomicUsize;
+
+        let checked = AtomicUsize::new(0);
+        let valid_texts = AtomicUsize::new(0);
+        let fallbacks = AtomicUsize::new(0);
+        let valid_fallbacks = AtomicUsize::new(0);
+        let diffs = AtomicUsize::new(0);
+
+        if label == "tape" {
+            files.par_iter().for_each(|path| {
+                let bytes = std::fs::read(path).expect("read tape input");
+                if tape_model::check(&bytes).is_err() {
+                    diffs.fetch_add(1, Ordering::Relaxed);
+                }
+                checked.fetch_add(1, Ordering::Relaxed);
+            });
+        } else if let Some(name) = label.strip_prefix("tree-") {
+            if let Some(&dialect) = GrammarDialect::all()
+                .iter()
+                .find(|d| d.built() && language::label(**d) == Some(name))
+            {
+                let grammar = Grammar::embedded(dialect).expect("grammar");
+                files.par_iter().for_each(|path| {
+                    let bytes = std::fs::read(path).expect("read tree input");
+                    if large_trees::check_recipe(&grammar, &bytes, 4).is_err() {
+                        diffs.fetch_add(1, Ordering::Relaxed);
+                    }
+                    checked.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+        } else if let Some(name) = label.strip_prefix("fragment-") {
+            if let Some((dialect, start)) = language::fragment(name)
+                && dialect.built()
+            {
+                let grammar = Grammar::embedded(dialect).expect("grammar");
+                files.par_iter().for_each(|path| {
+                    let bytes = std::fs::read(path).expect("read fragment input");
+                    if let Ok(text) = std::str::from_utf8(&bytes) {
+                        if check_fragment(&grammar, text, start).is_err() {
+                            diffs.fetch_add(1, Ordering::Relaxed);
+                        }
+                        checked.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        } else if let Some(name) = label.strip_prefix("literal-") {
+            let grammar = crate::code_rule_dsl::literal::Grammar::expect(name);
+            files.par_iter().for_each(|path| {
+                let bytes = std::fs::read(path).expect("read literal input");
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    if check_literal(grammar, text).is_err() {
+                        diffs.fetch_add(1, Ordering::Relaxed);
+                    }
+                    checked.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        } else if let Some(&dialect) = GrammarDialect::all()
+            .iter()
+            .find(|d| d.built() && language::label(**d) == Some(label.as_str()))
+        {
+            let grammar = Grammar::embedded(dialect).expect("grammar");
+            let lean = if dialect.kinds().grammar().is_some() {
+                tree_parser(dialect)
+            } else {
+                None
+            };
+            let formats: Vec<Format> = ["16", "16z", "17", "17p", "17l", "17b"]
+                .iter()
+                .map(|name| Format::parse(name).expect("format"))
+                .collect();
+            let has_ts = dialect.kinds().grammar().is_some();
+            files.par_iter().enumerate().for_each(|(idx, path)| {
+                let bytes = std::fs::read(path).expect("read source input");
+                let Ok(text) = std::str::from_utf8(&bytes) else {
+                    return;
+                };
+                let mut fell_back = false;
+                if let Some(parser) = lean
+                    && parser.parse(&grammar, &text.into(), &|| false).is_none()
+                {
+                    fell_back = true;
+                    fallbacks.fetch_add(1, Ordering::Relaxed);
+                }
+                if dialect == GrammarDialect::Rr
+                    && let Ok(file) = crate::code_rule_dsl::logic::rr::from_tape::RrFile::read(text)
+                {
+                    let _ = crate::code_rule_dsl::logic::rr::lower::lower_module_in_written(
+                        file.statements(),
+                        &[],
+                    );
+                }
+                // Rotate across all 6 tape layouts so every layout + round-trip + restore is
+                // exercised under ASan+UBSan without 6x per-file NodeRecord string overhead.
+                let format = formats[idx % formats.len()];
+                let ok = formats::as_run(format, || -> Result<(), String> {
+                    let image = TapeImage::parse(&grammar, text, &|| false)
+                        .ok_or("parser gave up")??;
+                    let restored = image.round_trip(&grammar)?;
+                    let _doc = TapeDoc::restore(
+                        Arc::new(text.to_owned().into()),
+                        grammar.clone(),
+                        &restored,
+                        &|| false,
+                    )?;
+                    Ok(())
+                });
+                if ok.is_err() {
+                    diffs.fetch_add(1, Ordering::Relaxed);
+                }
+                // Measure exact valid-vs-malformed syntax rate via tree-sitter (also exercising
+                // tree-sitter's C/C++ parser & external scanner on every file under ASan+UBSan).
+                if has_ts {
+                    let view = language::parse_input(dialect, text);
+                    let valid_syntax = if dialect == GrammarDialect::Json {
+                        let stripped = crate::code_rule_dsl::transducer::packed::json_parser::fallback::without_trailing_commas(&view);
+                        !StrDoc::new(&stripped, dialect).tree.root_node().has_error()
+                    } else {
+                        !StrDoc::new(&view, dialect).tree.root_node().has_error()
+                    };
+                    if valid_syntax {
+                        valid_texts.fetch_add(1, Ordering::Relaxed);
+                        if fell_back {
+                            valid_fallbacks.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                checked.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+
+        let checked = checked.load(Ordering::Relaxed);
+        let valid_texts = valid_texts.load(Ordering::Relaxed);
+        let fallbacks = fallbacks.load(Ordering::Relaxed);
+        let valid_fallbacks = valid_fallbacks.load(Ordering::Relaxed);
+        let diffs = diffs.load(Ordering::Relaxed);
+        total_files += checked;
+        eprintln!(
+            "REPLAY {label}: files={checked} valid={valid_texts} fallbacks={fallbacks} valid_fallbacks={valid_fallbacks} diffs={diffs}"
+        );
+        summary_rows.push((label, checked, valid_texts, fallbacks, valid_fallbacks, diffs));
+    }
+
+    assert!(total_files > 0, "no files replayed from {}", root.display());
+    eprintln!("\n=== VALID-VS-MALFORMED FALLBACK SUMMARY ({total_files} files replayed) ===");
+    eprintln!(
+        "{:<18} {:>7} {:>7} {:>8} {:>8} {:>9} {:>6}",
+        "Target", "Files", "Valid", "Fallbks", "ValidFB", "ValidRate", "Diffs"
+    );
+    for (label, checked, valid, fb, vfb, diffs) in &summary_rows {
+        if *fb > 0 || *valid > 0 {
+            let vrate = if *valid > 0 {
+                100.0 * (*vfb as f64) / (*valid as f64)
+            } else {
+                0.0
+            };
+            eprintln!(
+                "{:<18} {:>7} {:>7} {:>8} {:>8} {:>8.1}% {:>6}",
+                label, checked, valid, fb, vfb, vrate, diffs
+            );
+        }
+    }
+}

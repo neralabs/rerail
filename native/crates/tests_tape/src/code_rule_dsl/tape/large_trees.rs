@@ -294,7 +294,6 @@ fn tree_recipe_reaches_the_campaign_limits() {
 
 /// A small LLVM mutation can change an entire valid tree. The generated source
 /// goes through the forward tape walk used for the large expression benchmarks.
-#[cfg(rerail_libfuzzer)]
 pub(super) fn check_recipe(
     grammar: &Arc<Grammar>,
     recipe: &[u8],

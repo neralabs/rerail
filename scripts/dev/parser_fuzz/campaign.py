@@ -39,6 +39,8 @@ PREFIX = "RERAIL_FUZZ_EVENT "
 DB = "campaign.sqlite3"
 LIBFUZZER_ARTIFACT = re.compile(r"^(crash|oom|timeout|slow-unit)-([a-f0-9]{40})$")
 MERGE_INTERVAL = 8
+WIDE_INTERVAL = 4
+WIDE_MAX_LEN = 131072
 
 
 def checkout_revision():
@@ -620,6 +622,13 @@ def run(args, load_seeds):
                 limit = 5
             elif target == "tape":
                 limit = max(limit, 17000)
+            elif (
+                not target.startswith(("fragment-", "literal-", "reader-"))
+                and tier > 0
+                and tier % WIDE_INTERVAL == 0
+            ):
+                # Periodically stress >u16::MAX single-line / column / offset boundaries.
+                limit = max(limit, WIDE_MAX_LEN)
             spec = dict(
                 target=target,
                 seed=1 + (cfg["seed"] + attempt - 2) % 2147483646,

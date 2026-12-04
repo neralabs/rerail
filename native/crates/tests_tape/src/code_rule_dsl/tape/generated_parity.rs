@@ -15,6 +15,9 @@ mod large_trees;
 #[path = "fuzz_regressions.rs"]
 mod fuzz_regressions;
 
+#[path = "libfuzzer_tape.rs"]
+mod tape_model;
+
 #[cfg(rerail_libfuzzer)]
 #[path = "libfuzzer.rs"]
 mod libfuzzer;
@@ -275,6 +278,15 @@ fn check_parser(
 }
 
 fn check_case(grammar: &Arc<Grammar>, source: &str, case: u64) -> Result<usize, String> {
+    check_case_detail(grammar, source, case).map(|(nodes, _)| nodes)
+}
+
+/// Like `check_case`, also returning whether the parsed syntax tree had no error/missing nodes.
+fn check_case_detail(
+    grammar: &Arc<Grammar>,
+    source: &str,
+    case: u64,
+) -> Result<(usize, bool), String> {
     let mut errors = Vec::new();
     let mut baseline = Vec::new();
     for name in ["16", "16z", "17", "17p", "17l", "17b"] {
@@ -322,7 +334,9 @@ fn check_case(grammar: &Arc<Grammar>, source: &str, case: u64) -> Result<usize, 
         }
     }
     if errors.is_empty() {
-        Ok(baseline.iter().map(Vec::len).sum())
+        let valid_syntax = !baseline.is_empty()
+            && baseline[0].iter().all(|node| !node.error && !node.missing);
+        Ok((baseline.iter().map(Vec::len).sum(), valid_syntax))
     } else {
         Err(errors.join(" | "))
     }

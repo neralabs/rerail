@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Nightly ASan + UBSan corpus replay over all persisted fuzzing corpora and regressions.
+"""Nightly ASan + UBSan + overflow-checks corpus replay across persisted fuzzing corpora.
 
-Builds `rerail-tests-tape` with AddressSanitizer + overflow checks (and C/C++ ASan/UBSan for
-tree-sitter grammars and simdjson) and replays every saved input in `<out>/<target>/corpus/`
-and `<out>/<target>/findings/` plus `fuzz_regressions.jsonl`.
+Builds `rerail-tests-tape` with `-Z sanitizer=address` + `-C overflow-checks=on` (and C/C++
+`-fsanitize=address,undefined -fsanitize-trap=undefined` for tree-sitter grammars and simdjson)
+using an explicit `--target <host>` so proc-macros and build scripts compile cleanly without ASan.
+Runs all checked-in TDD regressions, adversarial scaling, budget/control-byte, and wide-line tests,
+then replays every persisted corpus, seed, and finding input via `replay_corpus_dir`.
 """
 
 import argparse
@@ -13,43 +15,61 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
-from .build import ROOT, TEST, nice
+from .build import ROOT, nice
+
+REGRESSIONS_PREFIX = "code_rule_dsl::tape::corpus_parity::generated::fuzz_regressions::"
+REPLAY_TEST = REGRESSIONS_PREFIX + "replay_corpus_dir"
+
+
+def host_triple() -> str:
+    for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines():
+        if line.startswith("host: "):
+            return line[6:].strip()
+    raise SystemExit("Could not determine rustc host triple.")
 
 
 def build_asan_binary():
-    """Build the libFuzzer-compatible test binary with AddressSanitizer + overflow checks."""
+    """Build `rerail-tests-tape` for the host target with ASan, UBSan (C/C++), and overflow checks."""
+    host = host_triple()
     rustflags = [
-        "--cfg=rerail_libfuzzer",
         "-Zsanitizer=address",
         "-Coverflow-checks=on",
         "-Cforce-frame-pointers=yes",
     ]
+    if sys.platform.startswith("linux"):
+        sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+        lld = sysroot / "lib" / "rustlib" / host / "bin" / "gcc-ld"
+        if lld.is_dir():
+            rustflags.extend(["-Clink-arg=-B" + str(lld), "-Clink-arg=-fuse-ld=lld"])
+    c_flags = "-fsanitize=address,undefined -fsanitize-trap=undefined -fno-omit-frame-pointer -O1 -g"
     env = dict(
         os.environ,
         RUSTC_BOOTSTRAP="1",
-        CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g",
-        CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g",
+        RERAIL_FARM_ANY_ENV="1",
+        CFLAGS=c_flags,
+        CXXFLAGS=c_flags,
         ASAN_OPTIONS="detect_leaks=0:abort_on_error=1",
-        UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1",
     )
+    target_key = f"target.{host}.rustflags"
     command = [
         "nice",
         "-n",
         "19",
         "cargo",
-        "-Z",
-        "profile-rustflags",
-        "--config",
-        "profile.test.rustflags=" + json.dumps(rustflags),
         "test",
         "--locked",
         "--no-run",
+        "--target",
+        host,
+        "--config",
+        f"{target_key}={json.dumps(rustflags)}",
         "-p",
         "rerail-tests-tape",
         "--lib",
         "--features",
-        "test-hooks",
+        "test-hooks,system-allocator",
         "--message-format=json-render-diagnostics",
     ]
     exe = None
@@ -86,65 +106,113 @@ def collect_target_inputs(out: Path, dialects=None):
     return per_target
 
 
-def replay_all(out: Path, *, dialects=None, dry_run=False):
+def pack_corpus_zip(out: Path, dest_zip: Path, *, dialects=None) -> tuple[int, int]:
     per_target = collect_target_inputs(out, dialects=dialects)
-    total_files = sum(len(v) for v in per_target.values())
-    if dry_run:
-        print(json.dumps({k: len(v) for k, v in per_target.items()}, indent=2))
-        print(f"Dry run: {total_files} inputs across {len(per_target)} targets.")
-        return 0
+    count = 0
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        for target, files in per_target.items():
+            for p in files:
+                rel = p.relative_to(out).as_posix()
+                z.write(p, rel)
+                count += 1
+    return len(per_target), count
+
+
+def run_on_farm(out: Path, *, dialects=None, arch="arm64"):
+    staging = ROOT / "tmp"
+    staging.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=staging, prefix="asan-replay-") as tmp:
+        zip_path = Path(tmp) / "corpus.zip"
+        targets, files = pack_corpus_zip(out, zip_path, dialects=dialects)
+        mb = zip_path.stat().st_size / (1024 * 1024)
+        print(f"Packed {files} inputs across {targets} targets ({mb:.1f} MiB) for farm ASan+UBSan replay.", flush=True)
+        rel_dir = Path(tmp).relative_to(ROOT).as_posix()
+        rel_zip = zip_path.relative_to(ROOT).as_posix()
+        remote_cmd = [
+            "nice",
+            "-n",
+            "19",
+            "env",
+            "PYTHONPATH=scripts/dev",
+            "python3",
+            "-m",
+            "parser_fuzz.asan_replay",
+            "--zip",
+            rel_zip,
+        ]
+        for d in dialects or ():
+            remote_cmd.extend(["--dialect", d])
+        cmd = [
+            "nice",
+            "-n",
+            "19",
+            "scripts/dev/test-remote",
+            "--remote-only",
+            "--os",
+            "linux",
+            "--arch",
+            arch,
+            "--memory",
+            "16",
+            "--tree",
+            "native/grammars/tree-sitter-sql/src",
+            "--tree",
+            rel_dir,
+            "--dir",
+            ".",
+            "--",
+            *remote_cmd,
+        ]
+        return subprocess.run(cmd, cwd=ROOT).returncode
+
+
+def replay_root(root: Path, *, dialects=None):
     exe = build_asan_binary()
     asan_env = dict(
         os.environ,
-        ASAN_OPTIONS="detect_leaks=0:abort_on_error=1",
-        UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1",
+        ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:malloc_context_size=5",
         RERAIL_TEST_TIMEOUT="0",
+        RERAIL_REGRESSION_MAX_MS="30000",
     )
-    # First run all checked-in TDD regressions and scaling/budget tests under ASan+UBSan.
-    print("Running fuzz_regressions suite under ASan + UBSan...", flush=True)
-    nice(
-        str(exe),
-        "code_rule_dsl::tape::corpus_parity::generated::fuzz_regressions::",
-        "--nocapture",
-        env=asan_env,
-    )
-    failures = []
-    with tempfile.TemporaryDirectory(prefix="rerail-asan-replay-") as tmp:
-        for target, files in per_target.items():
-            print(f"Replaying {len(files)} inputs for {target} under ASan + UBSan...", flush=True)
-            findings_dir = Path(tmp) / target
-            findings_dir.mkdir(parents=True, exist_ok=True)
-            # Pass corpus/seeds directories directly to libFuzzer with -runs=0 (replay only).
-            dirs = [str(out / target / sub) for sub in ("corpus", "seeds") if (out / target / sub).is_dir()]
-            args = ["fuzz-parsers", "-runs=0", "-timeout=10", *dirs]
-            env = dict(
-                asan_env,
-                RERAIL_FUZZ_DIALECT=target,
-                RERAIL_FUZZ_FINDINGS=str(findings_dir),
-                RERAIL_LIBFUZZER_ARGS=json.dumps(args),
-                RERAIL_FUZZ_TREE_TIER="4",
-            )
-            res = subprocess.run(
-                ["nice", "-n", "19", str(exe), "--exact", TEST, "--ignored", "--nocapture"],
-                env=env,
-                cwd=tmp,
-            )
-            if res.returncode != 0:
-                failures.append((target, res.returncode))
-    if failures:
-        print(f"ASan/UBSan replay failed on {len(failures)} target(s): {failures}", file=sys.stderr)
-        return 1
-    print(f"ASan/UBSan replay passed ({total_files} inputs across {len(per_target)} targets).")
+    print("Running fuzz_regressions, adversarial scaling, budget/control-byte, and wide-line suites under ASan + UBSan...", flush=True)
+    nice(str(exe), REGRESSIONS_PREFIX, "--nocapture", env=asan_env)
+
+    print(f"Replaying persisted corpus under ASan + UBSan from {root}...", flush=True)
+    replay_env = dict(asan_env, RERAIL_REPLAY_ROOT=str(root))
+    if dialects:
+        replay_env["RERAIL_REPLAY_DIALECTS"] = ",".join(dialects)
+    nice(str(exe), "--exact", REPLAY_TEST, "--ignored", "--nocapture", env=replay_env)
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True, help="campaign directory to replay")
+    src = parser.add_mutually_exclusive_group(required=True)
+    src.add_argument("--out", type=Path, help="campaign directory to replay")
+    src.add_argument("--zip", type=Path, help="pre-packed corpus zip (used by --farm)")
     parser.add_argument("--dialect", action="append", help="replay only selected target(s)")
+    parser.add_argument("--farm", action="store_true", help="package corpus and run on a Linux farm host")
+    parser.add_argument("--farm-arch", choices=("arm64", "x86_64"), default="arm64", help="farm CPU architecture")
     parser.add_argument("--dry-run", action="store_true", help="list input counts without building")
     args = parser.parse_args()
-    return replay_all(args.out.resolve(), dialects=args.dialect, dry_run=args.dry_run)
+    if args.dry_run:
+        if not args.out:
+            parser.error("--dry-run requires --out")
+        per_target = collect_target_inputs(args.out.resolve(), dialects=args.dialect)
+        total = sum(len(v) for v in per_target.values())
+        print(json.dumps({k: len(v) for k, v in per_target.items()}, indent=2))
+        print(f"Dry run: {total} inputs across {len(per_target)} targets.")
+        return 0
+    if args.farm:
+        if not args.out:
+            parser.error("--farm requires --out")
+        return run_on_farm(args.out.resolve(), dialects=args.dialect, arch=args.farm_arch)
+    if args.zip:
+        with tempfile.TemporaryDirectory(prefix="rerail-asan-corpus-") as tmp:
+            with zipfile.ZipFile(args.zip) as z:
+                z.extractall(tmp)
+            return replay_root(Path(tmp), dialects=args.dialect)
+    return replay_root(args.out.resolve(), dialects=args.dialect)
 
 
 if __name__ == "__main__":
