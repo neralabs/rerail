@@ -41,13 +41,14 @@ import {
   parsePublicHosts,
   type ParsedArguments,
 } from "../daemon/daemon.js";
-import { commitEveryWriteDurably, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
+import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
 import {
   accessTokenKept,
   BROWSER_OFF_NOTE,
   dashboardAccessLink,
   dashboardLink,
   daemonNotRunningMessage,
+  daemonUpgrading,
   foundRunning,
   homeDaemonInStart,
   lookupDaemon,
@@ -58,6 +59,8 @@ import {
   openDashboard,
   startDaemon,
   startingDaemonNoticeTo,
+  upgradingWords,
+  HOOK_EVENTS_KEPT,
   STOP_ANSWERS,
   stopDaemon,
   keepAutostartClaim,
@@ -379,7 +382,7 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  process.stdout.write(workspaceStatus(process.cwd()));
+  process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
@@ -412,6 +415,20 @@ function goneInstallLine(home: string, agents: readonly CodingAgentState[]): str
  */
 function neverSetUp(home: string, lookup: DaemonLookup, install: ManagedInstall): boolean {
   return lookup.status === "absent" && install === "absent" && !existsSync(join(home, RERAIL_DATABASE_FILE));
+}
+
+/**
+ * {@link workspaceStatus}, or, while another process holds the database's write lock to upgrade it, that it cannot tell
+ * yet and why. Only this line reads the database, so the rest of the status still prints.
+ */
+function workspaceStatusBesideUpgrade(workspace: string): string {
+  try {
+    return workspaceStatus(workspace);
+  } catch (error) {
+    if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
+    const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
+    return `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`;
+  }
 }
 
 /** What `rerail status` says of Rerail in `workspace`. */
@@ -465,7 +482,9 @@ function printCodingAgentDataAccess(agents: readonly CodingAgentState[]): void {
 function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
   const log = readHookFailures(home, Date.now() - HOOK_FAILURE_WINDOW_MS);
   const recorded = log.failures.length === 0 ? null : lastObservedEventAt(join(home, RERAIL_DATABASE_FILE));
-  const waiting = lookup.status === "absent" ? [] : untakenWaitingLines(home, lookup.state.pid);
+  // A daemon in its start has no daemon.json yet, but takes the events left for it once it answers.
+  const daemonPid = lookup.status === "absent" ? homeDaemonInStart(home) : lookup.state.pid;
+  const waiting = daemonPid === undefined ? [] : untakenWaitingLines(home, daemonPid);
   return [...claudeScriptLines(install, agents), ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log)];
 }
 
@@ -487,8 +506,8 @@ function claudeScriptLines(install: ManagedInstall, agents: readonly CodingAgent
 
 /**
  * What `rerail status` says of a daemon still in its start that does not answer yet, with the exit code of a daemon that
- * does not answer: that it is starting, never to stop it, after the note that the lookup removed a daemon.json naming
- * another process when it did. Undefined when the lookup found it answering, found one of a release before the
+ * does not answer: that it is starting (and upgrading the database, if it is), never to stop it, after the note that
+ * the lookup removed a daemon.json naming another process when it did. Undefined when the lookup found it answering, found one of a release before the
  * engine's proof, which holds no lock and so can run beside a daemon in its start, or none is in its start.
  */
 function printStartingDaemon(home: string, lookup: DaemonLookup): number | undefined {
@@ -496,8 +515,16 @@ function printStartingDaemon(home: string, lookup: DaemonLookup): number | undef
   const pid = homeDaemonInStart(home);
   if (pid === undefined) return undefined;
   if (lookup.status === "absent" && lookup.notDaemon !== undefined) process.stdout.write(`${NOT_HOME_DAEMON_NOTE}\n`);
-  process.stdout.write(`Rerail daemon (pid ${pid}) is still starting and does not answer yet. See ${join(home, DAEMON_LOG_FILE)}\n`);
+  process.stdout.write(`Rerail daemon (pid ${pid})${startingWords(home, pid)}. See ${join(home, DAEMON_LOG_FILE)}\n`);
   return 4;
+}
+
+/** What the daemon `pid`, in its start in `home`, is doing: upgrading the database, or starting. */
+function startingWords(home: string, pid: number): string {
+  const upgrade = daemonUpgrading(home);
+  return upgrade?.pid === pid
+    ? `: starting, ${upgradingWords(upgrade)}. ${HOOK_EVENTS_KEPT}`
+    : " is still starting and does not answer yet";
 }
 
 /** What `rerail status` says of the daemon, and the exit code that goes with it. */

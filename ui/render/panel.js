@@ -1,6 +1,6 @@
 /**
  * The sheet. A rule, as the v8 design reads it: the switch and "Edit with coding agent" in the header, then what
- * Rerail does on a violation (read-only here), its numbers (logged and declined in the range, logged since install),
+ * Rerail does on a violation (with the Steer · Log only choice), its numbers (logged and declined in the range, logged since install),
  * its description, where it came from and when, where it
  * applies, what the coding agent sees (Edit hands a new text to the coding agent), its recent violations, and for a
  * rule created by you a Delete in a footer at the end. A rule pack's contents render here too (`pack-panel.js`).
@@ -11,7 +11,7 @@ import { ruleMode, modeLabel, isLog, isFromPack, IN_REPO, ON_COMPUTER, packOrigi
 import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
-import { MODE_READ_ONLY, enforcementTag, updateEnforcementTag } from "./enforcement.js";
+import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
 import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, deleteConsequences, splitPath } from "./rule-sheet-model.js";
 import { sheetState, syncSheetState, askRule } from "./rule-sheet-actions.js";
@@ -53,6 +53,7 @@ function buildRule() {
     el.askWhy);
   el.enforcement = enforcementTag();
   el.modeText = h("p");
+  el.modes = modeChoice();
   // Each card reads the same three lines, so their numbers and words line up: how many, what, over when.
   const stat = (what, tip) => h("div", { title: tip }, h("b.num"), h("span", null, what), h("small"));
   el.stats = h("div.pstats", null,
@@ -68,7 +69,7 @@ function buildRule() {
   el.foot = h("div.pfoot");
   el.notRunning = h("div");
   el.body = h("div.pbody", null, el.pask, el.notRunning,
-    h("div.enf", null, h("div.enfhead", null, h("div.lbl", null, "On a violation"), el.enforcement), el.modeText, h("p.enfhint", null, MODE_READ_ONLY)),
+    h("div.enf", null, h("div.enfhead", null, h("div.lbl", null, "On a violation"), el.enforcement), el.modes, el.modeText),
     el.stats, el.statsNone,
     h("section.psec", null, h("h3", null, "Description"), el.description),
     h("section.psec", null, h("h3", null, "Source"), el.source),
@@ -99,9 +100,10 @@ function renderAsk(stored) {
     : askHint({ fromPack: isFromPack(stored) })}`);
 }
 
-/** What the rule does on a violation: the tag on the "On a violation" line, and the sentence that says what that means. */
+/** What the rule does on a violation: the tag on the "On a violation" line, the choice that changes it, and the sentence that says what that means. */
 function renderModes(stored) {
-  updateEnforcementTag(p.enforcement, stored);
+  updateEnforcementTag(p.enforcement, stored, "");
+  updateModeChoice(p.modes, stored);
   // A rule that runs nowhere does nothing on a violation: the line says what it is set to, for when it runs again.
   setText(p.modeText, notRunningReason(stored) === null
     ? MODE_PLAIN[ruleMode(stored)] ?? ""

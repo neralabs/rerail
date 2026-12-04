@@ -220,37 +220,38 @@ rut_ok(x, b) :- rut_need(x, b), rut_seg(x, h, _), (rut_many(h) ; rut_any(h)), ru
 rut_ok(x, b) :- rut_need(x, b), rut_seg(x, h, t), !rut_skip(h), rut_seg(b, g, u), contains("${", g), rut_ok(t, u).
 rut_ok(x, b) :- rut_need(x, b), rut_seg(x, h, t), !rut_skip(h), rut_seg(b, g, _), contains("${", g), rut_ok(t, b).
 
-// The cases, `cases/next-practice-revalidate-unknown-target/web/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line. Routes are read from the disk, so page.tsx, route.ts and page.mdx all count.
+// The cases, `upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line. Routes are read from the disk, so page.tsx, route.ts
+// and page.mdx all count.
 .test cases exactly
-    .fixture "__tests__/actions.test.ts" from "../cases/next-practice-revalidate-unknown-target/web/__tests__/actions.test.ts"
-    .fixture "app/[team]/settings/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/[team]/settings/page.tsx"
-    .fixture "app/(site)/@modal/default.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/@modal/default.tsx"
-    .fixture "app/(site)/actions.ts" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/actions.ts"
-    .fixture "app/(site)/blog/[slug]/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/blog/[slug]/page.tsx"
-    .fixture "app/(site)/blog/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/blog/page.tsx"
-    .fixture "app/(site)/dashboard/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/dashboard/page.tsx"
-    .fixture "app/(site)/layout.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/layout.tsx"
-    .fixture "app/(site)/orgs/[orgId]/members/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/orgs/[orgId]/members/page.tsx"
-    .fixture "app/(site)/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/page.tsx"
-    .fixture "app/(site)/test/actions.ts" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/test/actions.ts"
-    .fixture "app/(site)/test/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/(site)/test/page.tsx"
-    .fixture "app/_components/hidden/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/app/_components/hidden/page.tsx"
-    .fixture "app/api/posts/route.ts" from "../cases/next-practice-revalidate-unknown-target/web/app/api/posts/route.ts"
-    .fixture "app/docs/[[...slug]]/page.mdx" from "../cases/next-practice-revalidate-unknown-target/web/app/docs/[[...slug]]/page.mdx"
-    .fixture "clients/acme/portal/web/package.json" from "../cases/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/package.json"
-    .fixture "clients/acme/portal/web/app/actions.ts" from "../cases/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/app/actions.ts"
-    .fixture "clients/acme/portal/web/app/invoices/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/app/invoices/page.tsx"
-    .fixture "e2e/helpers.ts" from "../cases/next-practice-revalidate-unknown-target/web/e2e/helpers.ts"
-    .fixture "lib/data.ts" from "../cases/next-practice-revalidate-unknown-target/web/lib/data.ts"
-    .fixture "lib/db.ts" from "../cases/next-practice-revalidate-unknown-target/web/lib/db.ts"
-    .fixture "lib/local-revalidate.ts" from "../cases/next-practice-revalidate-unknown-target/web/lib/local-revalidate.ts"
-    .fixture "package.json" from "../cases/next-practice-revalidate-unknown-target/web/package.json"
-    .fixture "rr-app/package.json" from "../cases/next-practice-revalidate-unknown-target/web/rr-app/package.json"
-    .fixture "rr-app/react-router.config.ts" from "../cases/next-practice-revalidate-unknown-target/web/rr-app/react-router.config.ts"
-    .fixture "rr-app/app/routes/teams/page.tsx" from "../cases/next-practice-revalidate-unknown-target/web/rr-app/app/routes/teams/page.tsx"
-    .fixture "rr-app/app/actions.ts" from "../cases/next-practice-revalidate-unknown-target/web/rr-app/app/actions.ts"
-    .fixture "tsconfig.json" from "../cases/next-practice-revalidate-unknown-target/web/tsconfig.json"
+    .fixture "__tests__/actions.test.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/__tests__/actions.test.ts"
+    .fixture "app/[team]/settings/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/[team]/settings/page.tsx"
+    .fixture "app/(site)/@modal/default.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/@modal/default.tsx"
+    .fixture "app/(site)/actions.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/actions.ts"
+    .fixture "app/(site)/blog/[slug]/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/blog/[slug]/page.tsx"
+    .fixture "app/(site)/blog/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/blog/page.tsx"
+    .fixture "app/(site)/dashboard/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/dashboard/page.tsx"
+    .fixture "app/(site)/layout.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/layout.tsx"
+    .fixture "app/(site)/orgs/[orgId]/members/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/orgs/[orgId]/members/page.tsx"
+    .fixture "app/(site)/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/page.tsx"
+    .fixture "app/(site)/test/actions.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/test/actions.ts"
+    .fixture "app/(site)/test/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/(site)/test/page.tsx"
+    .fixture "app/_components/hidden/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/_components/hidden/page.tsx"
+    .fixture "app/api/posts/route.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/api/posts/route.ts"
+    .fixture "app/docs/[[...slug]]/page.mdx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/app/docs/[[...slug]]/page.mdx"
+    .fixture "clients/acme/portal/web/package.json" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/package.json"
+    .fixture "clients/acme/portal/web/app/actions.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/app/actions.ts"
+    .fixture "clients/acme/portal/web/app/invoices/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/app/invoices/page.tsx"
+    .fixture "e2e/helpers.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/e2e/helpers.ts"
+    .fixture "lib/data.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/lib/data.ts"
+    .fixture "lib/db.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/lib/db.ts"
+    .fixture "lib/local-revalidate.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/lib/local-revalidate.ts"
+    .fixture "package.json" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/package.json"
+    .fixture "rr-app/package.json" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/rr-app/package.json"
+    .fixture "rr-app/react-router.config.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/rr-app/react-router.config.ts"
+    .fixture "rr-app/app/routes/teams/page.tsx" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/rr-app/app/routes/teams/page.tsx"
+    .fixture "rr-app/app/actions.ts" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/rr-app/app/actions.ts"
+    .fixture "tsconfig.json" from "../upstream/next-practice/authored/next-practice-revalidate-unknown-target/web/tsconfig.json"
     .expect _ at "app/(site)/actions.ts":14
     .expect _ at "app/(site)/actions.ts":15
     .expect _ at "app/(site)/actions.ts":16

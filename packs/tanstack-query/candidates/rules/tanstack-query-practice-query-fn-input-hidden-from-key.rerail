@@ -375,27 +375,27 @@ exported_local(e, x, x) :- kind(e, "export_statement"), field(e, "declaration", 
 exported_local(e, x, y) :- kind(e, "export_statement"), !field(e, "source", _), child(e, c, _), kind(c, "export_clause"),
     child(c, sp, _), kind(sp, "export_specifier"), field(sp, "name", n), spec_name(n, y), export_name(sp, x).
 
-// The cases, `cases/tanstack-query-practice-query-fn-input-hidden-from-key/`, read as one repository: each line
-// ending in `// caught` is reported, and no other line.
+// The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/`, read
+// as one repository: each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/package.json"
-    .fixture "tools/feed-cache/package.json" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/tools/feed-cache/package.json"
-    .fixture "tools/feed-cache/src/feeds.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/tools/feed-cache/src/feeds.ts"
-    .fixture "tsconfig.json" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/tsconfig.json"
-    .fixture "src/lib/http.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/lib/http.ts"
-    .fixture "src/features/projects/keys.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/projects/keys.ts"
-    .fixture "src/features/projects/api.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/projects/api.ts"
-    .fixture "src/features/projects/use-projects.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/projects/use-projects.ts"
-    .fixture "src/features/todos/keys.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/todos/keys.ts"
-    .fixture "src/features/todos/index.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/todos/index.ts"
-    .fixture "src/features/todos/use-todos.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/todos/use-todos.ts"
-    .fixture "src/components/todo-list.tsx" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/components/todo-list.tsx"
-    .fixture "src/components/__tests__/todo-list.test.tsx" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/components/__tests__/todo-list.test.tsx"
-    .fixture "src/components/project-activity.tsx" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/components/project-activity.tsx"
-    .fixture "src/features/teams/keys.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/teams/keys.ts"
-    .fixture "src/features/teams/use-team.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/teams/use-team.ts"
-    .fixture "src/features/billing/keys.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/billing/keys.ts"
-    .fixture "src/features/billing/use-billing.ts" from "../cases/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/billing/use-billing.ts"
+    .fixture "package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/package.json"
+    .fixture "tools/feed-cache/package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/tools/feed-cache/package.json"
+    .fixture "tools/feed-cache/src/feeds.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/tools/feed-cache/src/feeds.ts"
+    .fixture "tsconfig.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/tsconfig.json"
+    .fixture "src/lib/http.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/lib/http.ts"
+    .fixture "src/features/projects/keys.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/projects/keys.ts"
+    .fixture "src/features/projects/api.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/projects/api.ts"
+    .fixture "src/features/projects/use-projects.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/projects/use-projects.ts"
+    .fixture "src/features/todos/keys.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/todos/keys.ts"
+    .fixture "src/features/todos/index.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/todos/index.ts"
+    .fixture "src/features/todos/use-todos.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/todos/use-todos.ts"
+    .fixture "src/components/todo-list.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/components/todo-list.tsx"
+    .fixture "src/components/__tests__/todo-list.test.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/components/__tests__/todo-list.test.tsx"
+    .fixture "src/components/project-activity.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/components/project-activity.tsx"
+    .fixture "src/features/teams/keys.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/teams/keys.ts"
+    .fixture "src/features/teams/use-team.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/teams/use-team.ts"
+    .fixture "src/features/billing/keys.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/billing/keys.ts"
+    .fixture "src/features/billing/use-billing.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-fn-input-hidden-from-key/src/features/billing/use-billing.ts"
     .expect _ at "src/components/todo-list.tsx":11
     .expect _ at "src/components/todo-list.tsx":14
     .expect _ at "src/features/projects/use-projects.ts":7

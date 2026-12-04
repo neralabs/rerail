@@ -703,6 +703,13 @@ only reads) runs the pending migration steps in one transaction. A failing step 
 that cannot write the file gets an error naming those steps, and the file is left as it was. Once the file has this
 version's shape, an open only reads it, so it does not wait while another process writes, as `rerail scrub` does.
 
+On a large history the steps can hold the write lock for minutes, and the daemon runs them in its start, before it
+answers anything. It logs `rerail: upgrading …` to `daemon.log` and records the upgrade in `rerail.sqlite.upgrading`
+until the steps commit or fail. Meanwhile hooks leave their events in `untaken-events` (up to 256 events and 16 MiB),
+and the daemon checks them once it answers. `rerail status` says the daemon is upgrading, for how long, and how many
+events wait; `rerail update` says it is replacing the daemon; a command that needs the steps, such as `rerail stop`,
+says to try again later ([troubleshooting](troubleshooting.md#the-database-is-being-upgraded-by-another-process)).
+
 Moving each audit's rule provenance to one shared copy is not part of a step: the step adds two tables and a column,
 and records the last audit the database holds; the daemon moves the provenance of the audits up to that one once it
 starts, on a thread of its own, so it keeps answering hooks during the move. Each transaction moves as many audits as

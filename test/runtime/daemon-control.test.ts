@@ -33,6 +33,7 @@ import {
   DAEMON_ACCESS_HEADER,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  DaemonStillStartingError,
   daemonEngineEndpoint,
   daemonMayHold,
   daemonNotRunningMessage,
@@ -494,9 +495,10 @@ describe("Rerail daemon control", () => {
     await writeFile(log, `${earlierRun}rerail daemon: this daemon's notice\n`);
     await holdHomeStarting(DEAD_PID, logOffset);
     const machine = fakeMachine("linux", { kill: () => true, homeDaemonLockHeld: () => true });
-    await expect(startDaemon({ home, packageRoot: "/nowhere/rerail" }, { dev: true }, machine)).rejects.toThrow(new Error(
+    await expect(startDaemon({ home, packageRoot: "/nowhere/rerail" }, { dev: true }, machine)).rejects.toThrow(new DaemonStillStartingError(
       `Rerail daemon (pid ${DEAD_PID}) has not answered within 1s and may still be starting; this start leaves it running. `
       + `Once it answers, rerail status shows it running. See ${log}:\n${shown}`,
+      DEAD_PID,
     ));
   });
 
@@ -3888,6 +3890,31 @@ describe("launching the daemon", () => {
       expect(unanswered?.message).toMatch(mayStillStart);
       expect(unanswered?.message).toMatch(/:\nrerail daemon: reading its TLS files$/u);
       expect(unanswered?.message).not.toMatch(/did not become ready/u);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #1391: the start says the daemon is upgrading and for how long, not just that it may still be starting.
+  it("says the daemon it launched is upgrading the database, and for how long, when it has not answered by the end of the start's wait", async () => {
+    const records = (): void => {
+      mkdirSync(join(home, LOCKS_DIR), { recursive: true });
+      writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: 4242, starting: true }));
+      writeFileSync(join(home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: 4242, since: Date.now(), what: "this Rerail's schema steps (audit-attribution)" }));
+    };
+    // The daemon's pid is alive, and it holds the home's lock.
+    const machine: DaemonMachine = { ...launchPastTheWait("linux", false, records), kill: () => true, homeDaemonLockHeld: () => true };
+    const control = { home, packageRoot: resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), ensureSqlite: async (root: string) => ({ prefix: root, rebuilt: false }) };
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const unanswered = await startDaemon(control, { dev: true, port: 0 }, machine).then(() => undefined, (error: unknown) => error);
+      expect(unanswered).toBeInstanceOf(DaemonStillStartingError);
+      expect(unanswered).toMatchObject({ pid: 4242 });
+      expect((unanswered as Error).message).toMatch(new RegExp(
+        "^Rerail daemon \\(pid 4242\\) is upgrading the database \\(1\\d s so far; this can take minutes\\); it was left running\\. "
+          + "Hook events are kept until it's ready\\. See .*daemon\\.log",
+        "u",
+      ));
     } finally {
       vi.useRealTimers();
     }

@@ -28,6 +28,8 @@ import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
 import { untakenFor } from "../engine/storage/untaken-events.js";
+import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
+import { formatDuration } from "../engine/storage/duration.js";
 import { databasePipeListed, enginePipeListed, isNamedPipe, listPipes, pipeListed, pipeNameOf, pipeServer, type PipeServer, type PipeServerAnswer } from "./daemon/engine-pipe.js";
 import {
   endProcessStartedBy,
@@ -1467,10 +1469,17 @@ async function startLookup(home: string, machine: DaemonMachine): Promise<Daemon
 
 /**
  * The `onWaiting` of a start in `home` that a person runs: it says on stderr that the start waits for the daemon `pid`,
- * still in its start. `rerail daemon start` and set-up both pass it, so they say the same.
+ * still in its start, and upgrading the database if it is. `rerail daemon start` and set-up both pass it, so they say
+ * the same.
  */
 export function startingDaemonNoticeTo(home: string): (pid: number) => void {
-  return pid => void process.stderr.write(`Rerail daemon (pid ${pid}) is still starting; this start waits for it to answer. See ${join(home, DAEMON_LOG_FILE)}\n`);
+  return pid => {
+    const upgrade = daemonUpgrading(home);
+    const log = join(home, DAEMON_LOG_FILE);
+    process.stderr.write(upgrade?.pid === pid
+      ? `Waiting for the Rerail daemon (pid ${pid}): it is ${upgradingWords(upgrade)}. See ${log}\n`
+      : `Rerail daemon (pid ${pid}) is still starting; this start waits for it to answer. See ${log}\n`);
+  };
 }
 
 /**
@@ -1498,7 +1507,7 @@ async function answeredOrExited(control: DaemonControl, coming: ComingUp, machin
     if (daemon !== undefined) return daemon;
     await sleep(POLL_INTERVAL_MS);
   }
-  throw await unansweredLaunch(coming.daemon, coming.records);
+  throw await unansweredLaunch(coming.daemon, coming.records, machine);
 }
 
 /** Waits as {@link answeredOrExited} does; an exit fails the start with what the daemon wrote to the log. */
@@ -2053,7 +2062,7 @@ async function readyDaemon(launched: LaunchedDaemon, records: LaunchRecords, mac
     if (pid !== undefined && daemonComingUp(records.home, machine)?.pid === pid) return { status: "coming-up", pid, daemon: launched, launched: true, records, deadline };
     await sleep(POLL_INTERVAL_MS);
   }
-  throw await unansweredLaunch(launched, records);
+  throw await unansweredLaunch(launched, records, machine);
 }
 
 /** A launch that exited (`exit` says how) before it answered, with what it wrote to the log from `logOffset` on. */
@@ -2069,24 +2078,60 @@ async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords)
  * while another program holds a file it reads, goes on to serve: a start that said it failed would tell the person
  * nothing runs while one does.
  */
-async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords): Promise<Error> {
+async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<Error> {
   const exit = launched.exitReason();
   if (exit !== undefined) return await exitedLaunch(exit, records);
   const output = await tailFile(records.logFile, records.logOffset, 20);
-  return new Error(`${mayStillStart(launched.pid, records.logFile)}${output === "" ? "" : `:\n${output}`}`);
+  return new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
+}
+
+/**
+ * A start whose daemon (`pid`, when known) neither answered within `START_TIMEOUT_MS` nor exited, and is left running.
+ * Callers such as `rerail update` must not tell the person to start another daemon while it runs.
+ */
+export class DaemonStillStartingError extends Error {
+  override readonly name = "DaemonStillStartingError";
+  readonly pid: number | undefined;
+
+  constructor(message: string, pid: number | undefined) {
+    super(message);
+    this.pid = pid;
+  }
 }
 
 /**
  * What a start says of the daemon `pid` it launched that has not answered within its wait: it may still be starting,
- * the start leaves it running, and `rerail status` shows it running once it answers. It names no second start, which
- * waits for a daemon still in its start only as long as this one did, and names one past its start that does not
- * answer as one to stop.
+ * or is upgrading the database; the start leaves it running, and `rerail status` shows it once it answers. It names no
+ * second start, which would wait only as long as this one did, and names one past its start that does not answer as one
+ * to stop.
  */
-function mayStillStart(pid: number | undefined, logFile: string): string {
-  return `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${START_TIMEOUT_MS / 1_000}s `
-    + "and may still be starting; this start leaves it running. Once it answers, rerail status shows it running. "
-    + `See ${logFile}`;
+function mayStillStart(pid: number | undefined, { home, logFile }: Pick<LaunchRecords, "home" | "logFile">, machine: DaemonMachine): string {
+  const upgrade = pid === undefined ? undefined : daemonUpgrading(home, machine);
+  if (upgrade !== undefined && upgrade.pid === pid) {
+    return `Rerail daemon (pid ${pid}) is ${upgradingWords(upgrade)}; it was left running. ${HOOK_EVENTS_KEPT}. See ${logFile}`;
+  }
+  return `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${START_TIMEOUT_MS / 1_000}s and may `
+    + `still be starting; this start leaves it running. Once it answers, rerail status shows it running. See ${logFile}`;
 }
+
+/**
+ * The schema upgrade the daemon of `home` runs in its start, or undefined. Trusted only when the record's pid is the
+ * daemon in its start that holds the home lock ({@link homeDaemonInStart}).
+ */
+export function daemonUpgrading(home: string, machine: DaemonMachine = THIS_MACHINE): SchemaUpgrade | undefined {
+  const starting = homeDaemonInStart(home, machine);
+  if (starting === undefined) return undefined;
+  const upgrade = schemaUpgradeUnderway(join(home, RERAIL_DATABASE_FILE), machine.kill);
+  return upgrade?.pid === starting ? upgrade : undefined;
+}
+
+/** "upgrading the database (15 s so far; this can take minutes)", for a line that names the daemon first. */
+export function upgradingWords(upgrade: SchemaUpgrade, now: number = Date.now()): string {
+  return `upgrading the database (${formatDuration(Math.max(0, now - upgrade.since))} so far; this can take minutes)`;
+}
+
+/** What hooks do while the daemon upgrades the database in its start. */
+export const HOOK_EVENTS_KEPT = "Hook events are kept until it's ready";
 
 /**
  * The daemon `pid` once the state file, read for `platform`, names it and it answers its probe as itself; undefined

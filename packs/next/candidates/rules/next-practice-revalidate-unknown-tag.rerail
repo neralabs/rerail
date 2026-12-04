@@ -156,22 +156,22 @@ rutg_tag_known(v, "pre") :- rutg_tag_call(_, _, v, "pre"), rutg_tag_pre(p), (pre
 rutg_tag_known(v, "pre") :- rutg_tag_call(_, _, v, "pre"), rutg_elsewhere(s), prefix(v, s).
 rutg_tag_known(v, "pre") :- rutg_tag_call(_, _, v, "pre"), rutg_elsewhere_pre(p), (prefix(p, v) ; prefix(v, p)).
 
-// The cases, `cases/next-practice-revalidate-unknown-tag/web/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/`, read as one repository: each
+// line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "__tests__/actions.test.ts" from "../cases/next-practice-revalidate-unknown-tag/web/__tests__/actions.test.ts"
-    .fixture "app/actions.ts" from "../cases/next-practice-revalidate-unknown-tag/web/app/actions.ts"
-    .fixture "app/domains/actions.ts" from "../cases/next-practice-revalidate-unknown-tag/web/app/domains/actions.ts"
-    .fixture "app/test/actions.ts" from "../cases/next-practice-revalidate-unknown-tag/web/app/test/actions.ts"
-    .fixture "e2e/helpers.ts" from "../cases/next-practice-revalidate-unknown-tag/web/e2e/helpers.ts"
-    .fixture "lib/cdn.ts" from "../cases/next-practice-revalidate-unknown-tag/web/lib/cdn.ts"
-    .fixture "lib/data.ts" from "../cases/next-practice-revalidate-unknown-tag/web/lib/data.ts"
-    .fixture "lib/db.ts" from "../cases/next-practice-revalidate-unknown-tag/web/lib/db.ts"
-    .fixture "lib/local-revalidate.ts" from "../cases/next-practice-revalidate-unknown-tag/web/lib/local-revalidate.ts"
-    .fixture "package.json" from "../cases/next-practice-revalidate-unknown-tag/web/package.json"
-    .fixture "rr-app/package.json" from "../cases/next-practice-revalidate-unknown-tag/web/rr-app/package.json"
-    .fixture "rr-app/react-router.config.ts" from "../cases/next-practice-revalidate-unknown-tag/web/rr-app/react-router.config.ts"
-    .fixture "rr-app/app/routes/posts/actions.ts" from "../cases/next-practice-revalidate-unknown-tag/web/rr-app/app/routes/posts/actions.ts"
+    .fixture "__tests__/actions.test.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/__tests__/actions.test.ts"
+    .fixture "app/actions.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/app/actions.ts"
+    .fixture "app/domains/actions.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/app/domains/actions.ts"
+    .fixture "app/test/actions.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/app/test/actions.ts"
+    .fixture "e2e/helpers.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/e2e/helpers.ts"
+    .fixture "lib/cdn.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/lib/cdn.ts"
+    .fixture "lib/data.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/lib/data.ts"
+    .fixture "lib/db.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/lib/db.ts"
+    .fixture "lib/local-revalidate.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/lib/local-revalidate.ts"
+    .fixture "package.json" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/package.json"
+    .fixture "rr-app/package.json" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/rr-app/package.json"
+    .fixture "rr-app/react-router.config.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/rr-app/react-router.config.ts"
+    .fixture "rr-app/app/routes/posts/actions.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/web/rr-app/app/routes/posts/actions.ts"
     .expect _ at "app/actions.ts":8
     .expect _ at "app/actions.ts":9
     .expect _ at "app/actions.ts":10
@@ -182,12 +182,12 @@ rutg_tag_known(v, "pre") :- rutg_tag_call(_, _, v, "pre"), rutg_elsewhere_pre(p)
 // `jobs/`: tags come through a wrapper (`{ tags }`), so a tag is known when a call to the wrapper passes its string,
 // or the wrapper's file writes it; a string written anywhere else (a label) is no tag.
 .test computed_tags exactly
-    .fixture "package.json" from "../cases/next-practice-revalidate-unknown-tag/jobs/package.json"
-    .fixture "src/cache.ts" from "../cases/next-practice-revalidate-unknown-tag/jobs/src/cache.ts"
-    .fixture "src/db.ts" from "../cases/next-practice-revalidate-unknown-tag/jobs/src/db.ts"
-    .fixture "src/labels.ts" from "../cases/next-practice-revalidate-unknown-tag/jobs/src/labels.ts"
-    .fixture "src/refresh.ts" from "../cases/next-practice-revalidate-unknown-tag/jobs/src/refresh.ts"
-    .fixture "src/teams.ts" from "../cases/next-practice-revalidate-unknown-tag/jobs/src/teams.ts"
+    .fixture "package.json" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/jobs/package.json"
+    .fixture "src/cache.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/jobs/src/cache.ts"
+    .fixture "src/db.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/jobs/src/db.ts"
+    .fixture "src/labels.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/jobs/src/labels.ts"
+    .fixture "src/refresh.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/jobs/src/refresh.ts"
+    .fixture "src/teams.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/jobs/src/teams.ts"
     .expect _ at "src/refresh.ts":4
     .expect _ at "src/refresh.ts":5
     .expect _ at "src/refresh.ts":9
@@ -197,11 +197,11 @@ rutg_tag_known(v, "pre") :- rutg_tag_call(_, _, v, "pre"), rutg_elsewhere_pre(p)
 // refresh.tsx (.tsx to .tsx), but not from actions.ts. That call is reported today, a false positive; the expect
 // below records it and must flip to `.expect no` once the engine joins the two lanes.
 .test lanes
-    .fixture "package.json" from "../cases/next-practice-revalidate-unknown-tag/lanes/package.json"
-    .fixture "app/comments/actions.ts" from "../cases/next-practice-revalidate-unknown-tag/lanes/app/comments/actions.ts"
-    .fixture "app/comments/form.tsx" from "../cases/next-practice-revalidate-unknown-tag/lanes/app/comments/form.tsx"
-    .fixture "app/comments/page.tsx" from "../cases/next-practice-revalidate-unknown-tag/lanes/app/comments/page.tsx"
-    .fixture "app/comments/refresh.tsx" from "../cases/next-practice-revalidate-unknown-tag/lanes/app/comments/refresh.tsx"
+    .fixture "package.json" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/lanes/package.json"
+    .fixture "app/comments/actions.ts" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/lanes/app/comments/actions.ts"
+    .fixture "app/comments/form.tsx" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/lanes/app/comments/form.tsx"
+    .fixture "app/comments/page.tsx" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/lanes/app/comments/page.tsx"
+    .fixture "app/comments/refresh.tsx" from "../../upstream/next-practice/authored/next-practice-revalidate-unknown-tag/lanes/app/comments/refresh.tsx"
     .expect _ at "app/comments/refresh.tsx":8
     .expect no _ at "app/comments/refresh.tsx":7
     .expect _ at "app/comments/actions.ts":7

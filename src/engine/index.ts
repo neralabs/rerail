@@ -78,6 +78,7 @@ export {
   rulePackFileSchema,
   rulePackPackageName,
   rulePackPackageOf,
+  parseRulePackPackage,
   rulePackPackageSchema,
   RULE_RISKS,
 } from "./catalog/rule-packs.js";

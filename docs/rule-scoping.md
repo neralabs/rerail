@@ -275,15 +275,17 @@ What a coding agent may change, and what only a person may do.
 The HTTP API (`/api`) is for people; MCP callers (`/mcp`) are coding agents. The distinction is advisory, not a security boundary. A coding agent may:
 
 - start, stop and change settings in its own checkout and the checkouts inside it, at any time;
-- change the repository's attachments and settings only while it is not set up;
-- add a rule it creates in the same call, or the copy of a By Rerail rule it edits, to a set-up repository.
+- add rule packs to the repository, set up or not, in a call that changes nothing else;
+- change the repository's attachments and settings otherwise only while it is not set up;
+- add a rule it creates in the same call, or the copy of a By Rerail rule it edits, to a set-up repository;
+- change nothing in another repository.
 
 Anything else is refused with `403 agent-not-permitted` and the dashboard URL where a person can make the change. Only a person links repository addresses, or starts and stops a whole repository. A rule a coding agent adds runs as it is set at once: its message reaches every coding agent at work where it runs, with no person reading it first ([threat model, T1](threat-model.md#t1-agent-escalates-from-agent-to-person)).
 
 **The CLI in a coding agent's session.** The CLI reads a coding agent's session from the variable the agent sets for the commands its shell runs: `CLAUDECODE` (Claude Code), `CODEX_THREAD_ID` (Codex), `CURSOR_AGENT` (Cursor), `PI_CODING_AGENT` (Pi), or `AI_AGENT`, which several set. OMP sets none of them, so its sessions are not seen. There, as for an MCP caller:
 
 - `rerail rules import` is refused: it replaces your rule library.
-- `rerail packs add` changes nothing in a set-up repository: as through the API, a coding agent adds a pack to the whole repository only while it is not set up.
+- `rerail packs add` adds to the repository the command runs in, set up or not, as `rerail rules add` does and as through the API. Run outside every checkout, it adds to no repository holding a pack's folder: that is not the repository the agent works in.
 - `rerail rules add` adds only to the repository the agent works in, or a checkout inside its own: `--repo` naming another repository is refused, as the API refuses it.
 - `rerail rules add` of a draft that changes one of your rules changes it in place, in every repository it is added to, as it does in a terminal of your own.
 

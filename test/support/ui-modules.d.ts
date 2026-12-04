@@ -259,6 +259,7 @@ declare module "*/ui/settings-writes.js" {
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
+    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
     setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
   };
@@ -489,7 +490,8 @@ declare module "*/ui/render/rule-changes.js" {
 
 declare module "*/ui/render/enforcement.js" {
   type Stored = { rule: { mode: string }; enabled?: boolean; configError?: string | null; inactive?: { reason: string } | null };
-  export const MODE_READ_ONLY: string;
+  export const MODE_CHANGE_HINT: string;
+  export const MODE_CHOICES: Array<[mode: "steer" | "log", label: string]>;
   export function enforcementOf(stored: Stored): { kind: "log" | "steer" | "none"; glyph: string | null; label: string; tip: string };
   export function modeEnforcementOf(stored: Stored): { kind: "log" | "steer"; glyph: string; label: string; tip: string };
 }

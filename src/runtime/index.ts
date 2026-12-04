@@ -10,6 +10,7 @@ export {
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  DaemonStillStartingError,
   daemonFetch,
   daemonLeftEventUntaken,
   type DaemonHealth,
