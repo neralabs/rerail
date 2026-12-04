@@ -116,8 +116,10 @@ def main(argv):
     if not os.path.exists(linux_relax):
         oses = tuple(o for o in oses if o != "linux")
     if host is None:
-        # The Macs first: a Linux host's run is another platform's.
-        hosts = sorted((h for h in farm.usable() if farm.host_os(h) in oses), key=lambda h: farm.host_os(h) != "macos")
+        # The Macs first: a Linux host's run is another platform's. Within each, those on fast links
+        # (farm 73: a session sends every save, and Relax and its std once).
+        hosts = sorted((h for h in farm.usable() if farm.host_os(h) in oses),
+                       key=lambda h: (farm.host_os(h) != "macos", farm.slow_link(farm.health(h))))
         if not hosts:
             reasons = [f"{h['name']}: {farm.health(h).get('why')}" for h in farm.hosts() if h.get("enabled", True)]
             sys.exit("live-test-remote: no usable host" + (f" ({'; '.join(reasons)})" if reasons else "")
@@ -165,6 +167,9 @@ def main(argv):
     if std is None and relax in (os.path.realpath(os.path.join(installed, "bin/relax")), os.path.realpath(linux_relax)):
         std = os.path.join(installed, "src/libs/relax/compiler/std")
 
+    if farm.slow_link(farm.health(entry)):
+        print(f"live-test-remote: {host}: {farm.link_text(farm.health(entry))}; a checkout new to it comes from GitHub, "
+              "only its changes over the link", flush=True)
     started = time.time()
     roots = [(CHECKOUT, "checkout")] + ([(os.path.realpath(std), "tree")] if std else [])
     t = send(host, files=[relax], roots=roots, verify=True)
@@ -184,9 +189,14 @@ def main(argv):
     job = {"cwd": os.path.join(CHECKOUT, "native"), "argv": [relax, "test", "--live"] + argv, "env": env, "nice": entry.get("nice", 10),
            "map": [CHECKOUT, relax, home] + ([os.path.realpath(std)] if std else []),
            "nofile": resource.getrlimit(resource.RLIMIT_NOFILE)[0]}
-    remote = farm.agent_exec(job)
+    remote, start = farm.agent_exec(job)
     proc = subprocess.Popen(farm.ssh(host, remote, "live"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, bufsize=1)
+    try:
+        proc.stdin.buffer.write(start)
+        proc.stdin.buffer.flush()
+    except OSError:
+        pass  # ssh failed: its exit status says so
     pushed = [None]
     # `--once`: the verdict's outcome, the exit status (0 when every test it ran passed).
     passed = [None]
