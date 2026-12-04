@@ -5240,6 +5240,8 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     // The join lab's: the stratum known across runs, by its name, its relations and its batch's documents.
     let stratum = replay::opened(&name, rels.iter().map(|r| r.table.as_str()), || batch_paths(conn));
     let mut store = Store { rels, syms: symbols, stratum };
+    // Its probes' by-value reads decided, their indexes built, before the plan states them.
+    access::by_value_ahead(writers_of(&probes).map(|(j, _)| j));
     plan_orders(&mut store, &probes, writes, &name);
     let store = Arc::new(RwLock::new(store));
     forgotten_on_close();
@@ -8334,9 +8336,11 @@ pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<
                  /// value is one bit there. Built by the level's build ahead (decision 0706), found by its first test after.
                  bits: OnceLock<(crate::code_rule_dsl::facts::rows::InBlock, usize)>,
                  /// A one-column key's node-keyed index with rows in its relation's block (`NODE_ROWS`): a probe's rows
-                 /// by position. Built with its probe's order by the level's build ahead (decision 0706 E5,
-                 /// `access::orders_ahead`), found by its first probe after.
-                 by_value: OnceLock<(crate::code_rule_dsl::facts::rows::InBlock, usize)>,
+                 /// by position. Built for its probe's held order at its component's open (`access::by_value_ahead`),
+                 /// which decides it (`decide_by_value`; `Some(None)`: read otherwise, whatever is built after). Unset
+                 /// where no open decided it (a replanned rule's probe): found by its first probe after the level's
+                 /// build ahead (decision 0706 E5, `access::orders_ahead`).
+                 by_value: OnceLock<Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>>,
                  /// A test's membership filter on its key's columns in its relation's block (decision 0706 E2), built by
                  /// the level's build ahead (`access::items`), found at its first test: the filter, its number, and
                  /// the key's places in the filter's (sorted) column order.
@@ -8359,6 +8363,8 @@ pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<
                  /// Order Planner", P4); an open no probe reaches builds nothing.
                  lazy: bool,
                  made: OnceLock<Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>>,
+                 /// How `InRel::made_index` made it (a diagnostic): its path, and whether a build ahead of its readers.
+                 took: (u8, bool),
                  /// The form the order planner planned for its read at its open (`orders::read_form`): `None` where it
                  /// planned none (no record of the read, the planner off, a form today's shape serves first).
                  planned: Option<crate::code_rule_dsl::logic::access::Form> }
@@ -8380,17 +8386,30 @@ impl Csr {
     }
     /// A read of `cols` with no index of its own (as `InRel::made_index` starts from).
     fn bare(cols: &[usize]) -> Csr {
-        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), planned: None }
+        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None }
     }
     /// The rows of `rel` whose one key column holds `v`, by its value-keyed index (`node_rows`), `hint` where the last
     /// probe ended: `None` when it has none (a view, dead rows, rows in several parts, a key of several columns).
     pub(super) fn by_value<'a>(&'a self, rel: &InRel, v: i64, hint: &mut u32) -> Option<&'a [u32]> {
         Some(self.by_value_index(rel)?.rows(v, hint))
     }
-    /// Whether a probe of it reads its rows by value (`by_value_index`), as the order planner states it: its index
-    /// found already, or one in its relation's block to be found at its first probe. Nothing is looked for or kept.
+    /// Whether a probe of it reads its rows by value (`by_value_index`), as the order planner states it: as its
+    /// component's open decided (`decide_by_value`), or, where none did, an index in its relation's block to be found
+    /// at its first probe. Nothing is looked for or kept.
     pub(super) fn by_value_found(&self, rel: &InRel) -> bool {
-        self.by_value_kind() && (self.by_value.get().is_some() || (cands::by_value_on() && rel.node_rows(self.cols[0]).is_some()))
+        self.by_value_kind() && match self.by_value.get() {
+            Some(found) => found.is_some(),
+            None => cands::by_value_on() && rel.node_rows(self.cols[0]).is_some(),
+        }
+    }
+    /// Decides, at its component's open, whether a probe of it reads by value: where its index is one an open builds
+    /// (its held order's, `ordered`; `access::by_value_ahead`) and is there; never otherwise, whatever another
+    /// component builds after. A fact of the open, not of when another component's build ahead ran. A decision made
+    /// already (another open of the same input) stands: it was made by the same rule.
+    pub(super) fn decide_by_value(&self, rel: &InRel) {
+        if self.by_value_kind() {
+            let _ = self.by_value.set((self.ordered.is_some() && cands::by_value_on()).then(|| rel.node_rows(self.cols[0])).flatten());
+        }
     }
     /// The order a probe of it walks (`runs`) as the order planner states it, made or not, without making it: its
     /// columns past those its key leads with (`Index::served`), its runs, and whether it is one key-led run holding
@@ -8425,12 +8444,14 @@ impl Csr {
             return None;
         }
         let (ib, i) = match self.by_value.get() {
-            Some(b) => b,
+            Some(Some(b)) => b,
+            // Its open decided it reads otherwise.
+            Some(None) => return None,
             None => {
                 let _kind = rerail_prof::work::doing(rerail_prof::work::BUILD);
                 let rows = if cands::by_value_on() && self.looks_again(rel, 2) { rel.node_rows(self.cols[0]) } else { None };
-                let _ = self.by_value.set(rows?);
-                self.by_value.get()?
+                let _ = self.by_value.set(Some(rows?));
+                self.by_value.get()?.as_ref()?
             }
         };
         Some(ib.relation().node_index(*i))
@@ -11174,7 +11195,7 @@ impl InRel {
         let cell = self.index_cell(mask);
         Arc::clone(cell.get_or_init(|| {
             run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
-            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), planned: None })
+            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None })
         }))
     }
     /// Its rows' index on `cols` in their block (decision 0478 step 5, R2): the one the device finds and builds, over
@@ -11226,7 +11247,9 @@ impl InRel {
         if self.view.is_some() || self.k == 0 || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY {
             return None;
         }
-        let ib = self.rows.in_one_block().filter(|b| b.rows as usize == self.n)?;
+        // By how the rows lie (`in_one_block_unlinked`), not by whether a reader linked their parts already: rows in
+        // several parts are read through an order (decision 0478 step 5e) whoever reads them first.
+        let ib = self.rows.in_one_block_unlinked().filter(|b| b.rows as usize == self.n)?;
         let key: Vector<u16> = cols.iter().map(|&c| c as u16).collect();
         let i = if build { ib.own_index(&key) } else { ib.found_index(&key) }?;
         Some((ib, i))
@@ -11366,7 +11389,7 @@ impl InRel {
             // The order planner's form for the read, where it was asked (`planned_form`).
             let planned = std::cell::Cell::new(None::<crate::code_rule_dsl::logic::access::Form>);
             let path = |i: usize| { took.set(i); run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
-            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), planned: None };
+            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None };
             let m = if cols.is_empty() {
                 path(0); empty(false, false)
             } else if let Some(b) = self.block_index(cols, false) {
@@ -11425,7 +11448,7 @@ impl InRel {
                         Csr { ordered: Some(true), ..empty(false, false) }
                     }
                 } else if mode == 0 && planned.get().is_none_or(|f| f == crate::code_rule_dsl::logic::access::Form::Block) && !access::is_ahead() && serving::planner_on() && cols.len() <= rerail_blocks::relation::MAX_KEY
-                    && self.rows.in_one_block().is_some_and(|b| b.rows as usize == self.n)
+                    && self.rows.in_one_block_unlinked().is_some_and(|b| b.rows as usize == self.n)
                 {
                     // A block hash index not built at freeze (no record of the read: an early chunk's; or planned so
                     // for a read some chunks make), made at its first probe (`Csr::block_of`), not at its open (P4).
@@ -11468,7 +11491,7 @@ impl InRel {
                     empty(false, false)
                 }
             };
-            let m = Csr { planned: planned.get(), ..m };
+            let m = Csr { planned: planned.get(), took: (took.get() as u8, access::is_ahead()), ..m };
             if env_set!("RERAIL_SPIKE_INDEX") {
                 eprintln!("O125 index path={} base={} took {:.3} ms rows={} cols={cols:?} chain={} source={} sorted={} lead={} view={} of {:?}", took.get(), self.base, (thread_cpu() - c0) * 1e3, self.len(), m.chain.is_some(), m.source, m.sorted, m.lead, self.view.is_some(), self.view.as_ref().map(|v| (v.src.columns(), v.cols.clone())));
             }
@@ -13135,7 +13158,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     use steps::{Src, Step};
     use rerail_section::Bound;
     let conn = conn.db();
-    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), planned: None });
+    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None });
     let mut bound: Vec<bool> = Vec::new();
     for &s in pre {
         if bound.len() <= s { bound.resize(s + 1, false) }
@@ -14351,7 +14374,21 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule], writes: Vec<rerail_exec:
     // 0: nothing said; 1 (`digest`): the plan's digest; 2 (`plan`): its digest and the plan whole.
     match rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_ORDER_PLAN").as_deref() { Ok("digest") => 1u8, Ok("plan") => 2, _ => 0 }) {
         1 => eprintln!("order-plan {name} {:016x}", plan.digest()),
-        2 => eprintln!("order-plan {name} {:016x} {plan:?}", plan.digest()),
+        2 => {
+            eprintln!("order-plan {name} {:016x} {plan:?}", plan.digest());
+            // Each keyed one-column read's by-value facts, as the open left them: what `listing_of` stated it from.
+            for (w, &(j, _)) in js.iter().enumerate() {
+                for (at, s) in j.steps.iter().enumerate() {
+                    let Step::Atom { src: Src::In(r, x), keys, neg: false, .. } = s else { continue };
+                    if keys.len() != 1 {
+                        continue;
+                    }
+                    let (rel, ix) = j.src_in(r, x);
+                    let decided = match ix.by_value.get() { Some(Some(_)) => "yes", Some(None) => "no", None => "unset" };
+                    eprintln!("order-byvalue {name} w{w} s{at} {} cols {:?} kind {} ordered {} decided {decided} bits {} node_rows {} path {} ahead {} planned {:?} lazy {} block {} base {}", rel.name.get().map_or("?", String::as_str), &ix.cols[..], ix.by_value_kind(), ix.ordered.is_some(), !ix.value_bits.is_empty(), rel.node_rows(ix.cols[0]).is_some(), ix.took.0, ix.took.1, ix.planned, ix.lazy, ix.block.is_some(), rel.base);
+                }
+            }
+        }
         _ => {}
     }
     plan

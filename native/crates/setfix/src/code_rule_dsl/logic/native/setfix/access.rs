@@ -380,6 +380,41 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
     build_orders(&jobs)
 }
 
+/// A component's by-value reads, at its open, before its order plan states them: the index of each probe that holds
+/// an order by a one-column key (`Csr::ordered`) built, in parallel, as the run's build ahead builds it (`build_orders`:
+/// its input's rows one block's own), and each one-column probe's read decided (`Csr::decide_by_value`): by value where
+/// its index is there, otherwise not, whatever another component builds after. The run's build ahead finds them built
+/// and counts them, as before.
+pub(super) fn by_value_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) {
+    let mut probes: Vec<(&InRel, &super::Csr)> = Vec::new();
+    for p in plans {
+        for step in p.steps.iter() {
+            let (Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. }) = step else { continue };
+            if keys.is_empty() {
+                continue;
+            }
+            let (rel, ix) = p.src_in(rel, ix);
+            let ix: &super::Csr = ix;
+            if !ix.by_value_kind() || probes.iter().any(|(_, c)| std::ptr::eq(*c, ix)) {
+                continue;
+            }
+            probes.push((rel, ix));
+        }
+    }
+    let build: Vec<(&InRel, u16)> = probes.iter().filter(|(_, ix)| on() && super::cands::by_value_on() && ix.ordered.is_some()).map(|&(rel, ix)| (rel, ix.cols[0] as u16)).collect();
+    if !build.is_empty() {
+        use rayon::prelude::*;
+        rerail_context::on_cores(|| build.par_iter().for_each(|&(rel, c)| {
+            if let Some(ib) = rel.in_block() {
+                let _ = ib.own_node_rows(c);
+            }
+        }));
+    }
+    for (rel, ix) in probes {
+        ix.decide_by_value(rel);
+    }
+}
+
 /// Each of `jobs`' orders (a derived input and the index a probe of it reads) made, in parallel, as its first reader
 /// would make it (`Csr::runs`), counted as built ahead. The number made.
 pub(super) fn build_orders(jobs: &[(&InRel, &super::Csr)]) -> usize {

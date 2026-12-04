@@ -3141,6 +3141,14 @@ impl Rows {
         Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
     }
 
+    /// `in_one_block` by how the rows lie alone: the one part, or segments that read as one relation (`one_unmerged`),
+    /// never the links a reader made (`links`). A read's form is chosen by this, so it is the same whichever reader
+    /// linked the parts first (the Class Executor plan, S3: the same facts give the same plan).
+    pub fn in_one_block_unlinked(&self) -> Option<InBlock> {
+        let (one, rows) = self.one_unmerged()?;
+        Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
+    }
+
     /// The relation that holds its last rows, in its block, whatever its parts: where its sorted orders' directory
     /// is (decision 0478 step 5b). Its rows are that part's own, not the relation's.
     pub fn last_in_block(&self) -> Option<InBlock> {
