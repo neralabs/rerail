@@ -140,14 +140,15 @@ function switchToasts(pack, n, state) {
 function togglePage() {
   const all = pageAll();
   if (all === null || all.length === 0) return;
-  const turnOn = switchTurnsOn(packSwitch(all).state), pack = pagePack();
-  const { label, failure } = switchToasts(pack, all.length, turnOn ? "on" : "off");
+  const turnOn = switchTurnsOn(packSwitch(all).state), pack = pagePack(), state = turnOn ? "on" : "off";
+  const { label, failure } = switchToasts(pack, all.length, state);
   // A pack's rules follow one setting for the pack.
   if (pack) { writes.setPackEnabled(pack.id, turnOn, label, failure); return; }
   // Custom rules holds two kinds: the checkout's own rules follow one setting, their pack's, and the rules kept on this
-  // computer have no pack, so each gets its own. One change switches both (`setCustomEnabled`).
+  // computer have no pack, so each gets its own. One change switches both (`setCustomEnabled`); its toast counts the
+  // rows that switched, which leaves out the checkout's own while their folder is loading.
   const own = all.find(isRepoRule);
-  writes.setCustomEnabled(own?.source.id, all.filter(r => !isRepoRule(r)).map(r => r.rule.id), turnOn, label, failure);
+  writes.setCustomEnabled(own?.source.id, all.filter(r => !isRepoRule(r)).map(r => r.rule.id), turnOn, n => switchToasts(pack, n, state).label, failure);
 }
 
 export const actions = {

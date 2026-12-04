@@ -261,7 +261,7 @@ declare module "*/ui/settings-writes.js" {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
     setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
-    setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
+    setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, labelOf: (switched: number) => string, failed?: string): Promise<void>;
   };
 }
 
@@ -438,6 +438,7 @@ declare module "*/ui/first-open.js" {
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
   export function rulesOnSource(packCount: number, mineCount: number): string;
   export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; repoRules: boolean };
+  export function welcomeButton(sources: { packs: readonly { id: string; name: string }[]; repoRules: boolean }): { to: string; label: string };
   export const LIVE_MINUTES: number;
   export function liveState(session: { endedAt: number | null; startedAt: number; lastEventAt: number | null }, now: number): "live" | "stale" | null;
 }

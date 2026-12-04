@@ -298,7 +298,8 @@ describe("the page's rule setting writes", () => {
   });
 });
 
-// Review findings B1, F1 and F2 on pull request 1346: Custom rules' All switch is one change, for both kinds it holds.
+// Review findings on pull request 1346: Custom rules' All switch is one change, for both kinds it holds, and its toast
+// counts the rows that switched.
 describe("Custom rules' All switch", () => {
   const NOT_ON_DISK = "the change was made, but Rerail could not confirm it is on the disk (EIO)";
   let requests: Request[] = [];
@@ -311,7 +312,7 @@ describe("Custom rules' All switch", () => {
     source: { kind: "pack", id: "worktree", packId: "worktree" }, onSource: { by: "pack-start", packId: "worktree" },
   });
   const keptRule = (id: string) => entry(id, "", { source: { kind: "rerail_rule", id }, onSource: inRepository("", "rule") });
-  const switchAllOff = () => page().setCustomEnabled("worktree", ["local:a", "local:b"], false, "All 3 custom rules are off.", "Couldn’t turn the custom rules off");
+  const switchAllOff = () => page().setCustomEnabled("worktree", ["local:a", "local:b"], false, n => `All ${n} custom rules are off.`, "Couldn’t turn the custom rules off");
 
   beforeEach(() => {
     requests = [];
@@ -385,8 +386,8 @@ describe("Custom rules' All switch", () => {
     expect(toast.mock.calls).toEqual([["The change was made, but Rerail could not confirm it is on the disk (EIO)."]]);
   });
 
-  // Review finding N2 on pull request 1346: a row switches only when a write is sent for it.
-  it("leaves the repo's rules as they are while their pack's folder is still loading, and writes the others", async () => {
+  // A row switches only when a write is sent for it, and the toast counts only those rows.
+  it("leaves the repo's rules as they are while their pack's folder is still loading, writes the others, and counts only those", async () => {
     // A folder still loading is its promise (attachments.js), not yet a string.
     data.attachedPacks = new Map([["worktree", [new Promise<string>(() => {}) as unknown as string]]]);
     const saving = switchAllOff();
@@ -397,5 +398,6 @@ describe("Custom rules' All switch", () => {
     writes()[0]!.answer(200, {});
     await saving;
     expect(writes()).toHaveLength(1);
+    expect(toast.mock.calls).toEqual([["All 2 custom rules are off."]]);
   });
 });

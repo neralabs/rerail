@@ -116,6 +116,18 @@ export function welcomeSources(packs) {
   };
 }
 
+/**
+ * Where the welcome's button goes, and what it says: an added pack's page (with several, the first by name, as the
+ * Rules on tile opens), else Custom rules when the repo's own rules are all there is, else Add rule packs.
+ * @param {{ packs: readonly { id: string; name: string }[]; repoRules: boolean }} sources  `welcomeSources`' answer.
+ * @returns {{ to: string; label: string }}
+ */
+export function welcomeButton({ packs, repoRules }) {
+  const [first] = packs;
+  if (first !== undefined) return { to: `pack/${first.id}`, label: packs.length === 1 ? `View the ${first.name} pack` : "View one of the packs" };
+  return repoRules ? { to: "created", label: `See ${CUSTOM_RULES}` } : { to: "packs", label: "See your rule packs" };
+}
+
 /** Minutes an open session may stay silent and still read as in progress. */
 export const LIVE_MINUTES = 30;
 

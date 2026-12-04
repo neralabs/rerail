@@ -15,7 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
-import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, welcomeSources } from "../first-open.js";
+import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
 
@@ -74,21 +74,15 @@ function stoppedBanner(repo) {
 const welcomeOf = () => welcomeSources([...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean));
 
 /**
- * The welcome's lines under its title: that the added packs are in the menu, and a button to one of their pages,
- * where its rules show on or off (Add rule packs does not show that). With several packs the label names none ("View
- * one of the packs"), so it holds whichever page opens: the first by name, as the Rules on tile opens. With no pack
- * added the button goes to Add rule packs still.
+ * The welcome's lines under its title: that the added packs are in the menu, that the repo's own rules are in Custom
+ * rules, and a button to a page where rules show on or off (`welcomeButton`; Add rule packs does not show that).
  */
-function welcomeBody({ packs, repoRules }) {
-  const first = packs[0], one = packs.length === 1;
+function welcomeBody(sources) {
+  const { packs, repoRules } = sources, one = packs.length === 1, button = welcomeButton(sources);
+  const added = packs.length === 0 ? [] : [h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
+    `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`)];
   const custom = repoRules ? [h("p", null, `The rules in the repo’s .rerail/rules folder are in the menu, under ${CUSTOM_RULES}.`)] : [];
-  if (first === undefined) return [...custom, h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "packs" }, "See your rule packs"))];
-  return [
-    h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
-      `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`),
-    ...custom,
-    h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": `pack/${first.id}` }, one ? `View the ${first.name} pack` : "View one of the packs")),
-  ];
+  return [...added, ...custom, h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": button.to }, button.label))];
 }
 
 /**

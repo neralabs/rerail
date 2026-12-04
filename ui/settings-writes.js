@@ -160,13 +160,14 @@ export function settingWrites({ toast, invalidate, owner }) {
    * whoever owns that pack (`owner(packId)`, this worktree); the rules kept on this computer (`ids`) are written one
    * by one for the repository. The writes go in that order, and as for any change, a write that fails stops the rest.
    * The checkout's own rows switch only when there is a write for them: none while their pack's folder is unknown.
+   * `labelOf(n)` is the toast once saved, for the `n` rows that switched.
    */
-  function setCustomEnabled(packId, ids, enabled, label, failed) {
+  function setCustomEnabled(packId, ids, enabled, labelOf, failed) {
     const packPuts = packId === undefined ? [] : packSwitchWrites(packId, enabled).map(p => ({ ...p, owner: owner(packId) }));
     const own = packPuts.length === 0 ? [] : [...data.rules.values()].filter(r => inPack(r, packId));
-    const kept = storedRules(ids);
+    const kept = storedRules(ids), rows = [...own, ...kept];
     const puts = [...packPuts, ...writesOf(ruleTargets(kept), { on: enabled }).map(p => ({ ...p, owner: owner() }))];
-    return save(puts, [...own, ...kept], r => { r.enabled = enabled; }, label, failed);
+    return save(puts, rows, r => { r.enabled = enabled; }, labelOf(rows.length), failed);
   }
 
   return { setEnabled, setMode, setPackEnabled, setCustomEnabled };
