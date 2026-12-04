@@ -5,9 +5,10 @@
 // bounded time, or takes its fallback. Every backend keeps one source; each lowers the message to what is correct
 // on it:
 //
-// - Metal, CUDA, HIP, OpenCL, the CPU's: a value is a plain word. A release and an acquire are device fences, and a
-//   get always has its value: the fences order it against the protocol's store and load.
-// - WebGPU: WGSL has no fence, and its atomics are relaxed, which order no word against another; a single word,
+// - Metal, CUDA, HIP, OpenCL C 3.0's devices, the CPU's: a value is a plain word. A release and an acquire are device
+//   fences, and a get always has its value: the fences order it against the protocol's store and load.
+// - WebGPU, and OpenCL C 1.2's devices (`UKL_NO_DEVICE_FENCE`: `mem_fence` orders a work-item's own accesses alone),
+//   whose host lays out the doubled words (`rerail_device::device::msg_words`): WGSL has no fence, and its atomics are relaxed, which order no word against another; a single word,
 //   though, is always read whole. So a value is two words, each its 16-bit half under the 16-bit tag, written and
 //   read as atomics, and a get has its value only once both of its words carry the tag. A release and an acquire are
 //   nothing. Correct under WebGPU's memory model, with no fence and no barrier.
@@ -38,7 +39,7 @@ UKL_INLINE UklMsg ukl_msg(UKL_COHERENT uint32_t* w)
 // The tag of `x` (a run's epoch, a round, a turn): 1 to 65535, never 0.
 UKL_INLINE uint32_t ukl_msg_tag(uint32_t x) { return x % 65535u + 1u; }
 
-#if defined(UKL_WEBGPU)
+#if defined(UKL_WEBGPU) || defined(UKL_NO_DEVICE_FENCE)
 #define UKL_MSG_WORDS(n) (2u * (n))
 
 UKL_INLINE void ukl_msg_set(UklMsg m, uint32_t i, uint32_t v, uint32_t tag)
@@ -84,12 +85,12 @@ UKL_INLINE void ukl_msg_acquire(UklMsg m)
 // Plain data shared between groups within a dispatch (an array filled, a group's results, a cache's blocks: more than a
 // message's few values): where the backend orders it, `UKL_SHARE` is 1 and the data's writer calls
 // `ukl_share_release()` before the store that tells others, its reader `ukl_share_acquire()` after the load that saw
-// it. On WebGPU nothing orders it: `UKL_SHARE` is 0 and neither is defined, so code that shares so takes its other
+// it. On WebGPU and OpenCL C 1.2's devices nothing orders it: `UKL_SHARE` is 0 and neither is defined, so code that shares so takes its other
 // path there (reading only what earlier dispatches wrote: the library's and the runtime's dispatch boundary), and
 // code that does not ask does not compile.
 // `UKL_SHARE_OFF`: a test's, on a backend that does share (CUDA, OpenCL), to run the protocols kept for WebGPU where
 // WebGPU does not run (`rerail-tape-format`'s `the_device_reads_16z_through_a_cache_turned_between_dispatches`).
-#if defined(UKL_WEBGPU) || defined(UKL_SHARE_OFF)
+#if defined(UKL_WEBGPU) || defined(UKL_NO_DEVICE_FENCE) || defined(UKL_SHARE_OFF)
 #define UKL_SHARE 0
 #else
 #define UKL_SHARE 1

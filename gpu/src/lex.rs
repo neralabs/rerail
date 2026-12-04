@@ -12,6 +12,7 @@
 
 use crate::Pod;
 use crate::kernels::{Program, alloc, launch};
+use crate::device::msg_words as msg;
 
 /// What the device's passes take from a grammar: its generated programs and the constants emitted beside them (a
 /// grammar's crate's, as `rerail_json_aot`'s).
@@ -160,7 +161,7 @@ impl Lexer {
     /// The long records' state's words (`<ukl/lex_pool.h>`): its header, each chunk's eight, each long record's work,
     /// the pieces' summaries (two places a chunk), the shared records' list (a word a record at most).
     fn long_state_words(&self, chunks: usize, longs: usize) -> usize {
-        16 + 8 * chunks + (LONG_WORK_WORDS + 1) * longs + 2 * self.grammar.long_sum_words * chunks
+        16 + 8 * chunks + (LONG_WORK_WORDS + 1) * longs + msg(2 * self.grammar.long_sum_words * chunks)
     }
 
     /// Tier 1, the token pass and the long pass of the file `buf` (`n` bytes, padded), in buffers `kept` holds; the
@@ -207,8 +208,8 @@ impl Lexer {
                 // A span a thread, a SIMD group's spans a chunk.
                 let chunks = n.div_ceil(64).div_ceil(blocks).div_ceil(sw).max(1);
                 let tn = 2 * chunks + 64;
-                // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node).
-                let pool = 32 + tn + span * sw * chunks + k * tn + 64;
+                // The maps' tree (a message of a word a node), the spans' words, the counts' tree (of `K` words).
+                let pool = 32 + msg(tn) + span * sw * chunks + msg(k * tn) + 64;
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let recs = if o.shape == 2 { (4 * (records + 3)).max(2 * g.slots * n.div_ceil(lb)) } else { 4 * (records + 3) };
                 // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
@@ -253,7 +254,7 @@ impl Lexer {
                 // SAFETY: the pool holds the file's header at its place; no launch runs.
                 let pool = unsafe { std::slice::from_raw_parts_mut(blk.contents().cast::<u8>().add(a[1] as usize).cast::<u32>(), 32) };
                 let tn = 2 * chunks + 64;
-                let (om, os) = (32, 32 + tn);
+                let (om, os) = (32, 32 + msg(tn));
                 let op = os + span * sw * chunks;
                 pool[..6].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, os as u32, om as u32, op as u32]);
                 pool[6..32].fill(0);
@@ -272,7 +273,7 @@ impl Lexer {
                 let off = if n >= 3 && buf.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
                 let work = 16 + 8 * chunks;
                 let sums = work + LONG_WORK_WORDS * lr;
-                let list = sums + 2 * g.long_sum_words * chunks;
+                let list = sums + msg(2 * g.long_sum_words * chunks);
                 let form = u32::from(self.long_group(chunks));
                 h.copy_from_slice(&[self.long_size(), off, 0, 0, lr as u32, list as u32, (per * lb) as u32, form, 0, n as u32, work as u32, 0, sums as u32, g.lane_escaped, g.lane_inside, 0]);
             }

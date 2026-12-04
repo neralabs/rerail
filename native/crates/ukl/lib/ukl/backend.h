@@ -806,14 +806,15 @@ UKL_INLINE uint32_t ukl_atomic_exchange(UKL_GLOBAL uint32_t* p, uint32_t v) { re
 UKL_INLINE uint32_t ukl_atomic_min(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_min((volatile __global uint32_t*)p, v); }
 UKL_INLINE uint32_t ukl_atomic_max(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_max((volatile __global uint32_t*)p, v); }
 UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg((volatile __global uint32_t*)p, e, n); }
-// A fence between this thread's device accesses as other threads see them. OpenCL 1.2's `mem_fence` orders a
-// work-item's own accesses alone; OpenCL C 3.0 (the device's sub-groups, `UKL_OPENCL_SUBGROUPS`) has a fence of device
-// scope (2.0's too: AMD's waves). Without it, on an Arc 140V a pool's taker read a pushed block's link from before its
-// push, and a block was handed out twice (`ukl/pool.h`).
+// A fence between this thread's device accesses as other threads see them: OpenCL C 3.0's (the device's sub-groups,
+// `UKL_OPENCL_SUBGROUPS`; 2.0's too: AMD's waves). OpenCL 1.2's `mem_fence` orders a work-item's own accesses alone
+// (on an Arc 140V a pool's taker read a pushed block's link from before its push, and a block was handed out twice;
+// on Apple's OpenCL a work queue's item read the word its pusher wrote as 0): there is none, `UKL_NO_DEVICE_FENCE`,
+// and `<ukl/msg.h>` hands off as on WebGPU.
 #if defined(UKL_OPENCL_SUBGROUPS)
 UKL_INLINE void ukl_msg_fence_device() { atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_seq_cst, memory_scope_device); }
 #else
-UKL_INLINE void ukl_msg_fence_device() { mem_fence(CLK_GLOBAL_MEM_FENCE); }
+#define UKL_NO_DEVICE_FENCE 1
 #endif
 UKL_INLINE uint32_t ukl_atomic_add_local(UKL_LOCAL uint32_t* p, uint32_t v) { return atomic_add((volatile __local uint32_t*)p, v); }
 UKL_INLINE uint32_t ukl_atomic_load_local(UKL_LOCAL uint32_t* p) { return *(volatile __local uint32_t*)p; }

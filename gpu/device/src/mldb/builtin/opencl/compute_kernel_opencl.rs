@@ -869,6 +869,13 @@ impl ClDevice {
         self.0.groups
     }
 
+    /// Whether its kernels have a fence of device scope (`UKL_OPENCL_SUBGROUPS`: OpenCL C 3.0's, AMD's 2.0's). OpenCL
+    /// C 1.2's `mem_fence` orders a work-item's own accesses alone, so on the others (emulated SIMD groups, NVIDIA's)
+    /// nothing orders plain data between groups within a dispatch, as on WebGPU (`<ukl/msg.h>`'s `UKL_SHARE`).
+    pub fn fences_device(&self) -> bool {
+        matches!(self.0.groups, Groups::Required | Groups::Amd)
+    }
+
     /// Its SIMD groups' lanes (`lanes`).
     pub fn simd_width(&self) -> u32 {
         self.0.width
