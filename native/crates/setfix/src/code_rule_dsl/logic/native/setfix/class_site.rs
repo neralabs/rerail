@@ -2086,13 +2086,11 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
     }
-    // A class reads a node's document as its value's top half (`rowprog::Read::doc`, `Range::ends`). Where the chunk's
-    // nodes are cells (`JoinRule::cells`), a based cell's document is the cells' (`JoinRule::document`): the top half
-    // is 0 for every one, so a same-document test held every pair (the data layer's rules over 50 files). Such a rule
-    // that reads a document is walked.
-    if j.cells.is_some() && (steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) || j.ranges.iter().flatten().any(|r| r.doc)) {
-        return Err("a document of the chunk's node cells");
-    }
+    // Where the chunk's nodes are cells (`JoinRule::cells`), a based cell's document is the cells' (`Cells::document`),
+    // not its value's top half (0 for every one): each row program and map is given the cells' read (`docs_of`,
+    // `rowprog::doc_of`), and a document range's ends are its document's cells (`Range::ends`), as the walk's. So such
+    // a rule has its class (`a_based_cells_document_is_the_cells`; the guard that walked it came back in a merge of a
+    // branch without that read, and walked 311 rules, 49.8 M join rows of idc_tree_new over all).
     let cut = tail(j);
     let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut bound: Vec<usize> = Vec::new();
