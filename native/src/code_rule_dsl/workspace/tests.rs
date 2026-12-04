@@ -769,41 +769,87 @@ fn tape_test_apply(workspace: &CodeRuleDslWorkspace, revision: u32, files: Vec<V
     serde_json::from_str(&task.compute().unwrap()).unwrap()
 }
 
+/// A buffer request's sources reach the workspace byte for byte as a JSON request's do: the same
+/// files (multibyte text, several languages, a removal) give the same result, spans included. A
+/// source that is not UTF-8, or a length that does not add up, is refused.
 #[test]
 fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
     let _slot = WORKSPACE_TEST_SLOT.lock();
-    let source = "print('binary')\n";
+    let files = [
+        ("binary.py", "python", "x = 'é漢😀'\nprint('binary')\n"),
+        ("second.py", "python", "# 漢字\nprint(\"😀\")\nprint(1)\n"),
+        ("web/app.ts", "typescript", "const s = \"é\";\nprint(s);\n"),
+    ];
+    let removed = ["gone.py"];
+    let json_request = json!({
+        "revision": 1,
+        "files": files.iter().map(|(path, language, source)|
+            json!({ "path": path, "language": language, "source": source })).collect::<Vec<_>>(),
+        "removed": removed,
+    })
+    .to_string();
     let metadata = json!({
         "revision": 1,
-        "files": [{"path": "binary.py", "language": "python", "sourceBytes": source.len()}],
-        "removed": []
+        "files": files.iter().map(|(path, language, source)|
+            json!({ "path": path, "language": language, "sourceBytes": source.len() })).collect::<Vec<_>>(),
+        "removed": removed,
     })
     .to_string();
     let mut buffer = Vec::new();
     buffer.extend_from_slice(BINARY_REQUEST_MAGIC);
     buffer.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
     buffer.extend_from_slice(metadata.as_bytes());
-    buffer.extend_from_slice(source.as_bytes());
-    let mut workspace = CodeRuleDslWorkspace::new();
-    workspace
-        .add_code_rule(&tape_test_code_rule(), None)
-        .unwrap();
-    let mut task = WorkspaceApplyTask {
-        state: Arc::clone(&workspace.state),
-        closed: Arc::clone(&workspace.closed),
-        request_json: String::new(),
-        request_buffer: Some(buffer.clone()),
-        request_direct: None,
+    for (_, _, source) in &files {
+        buffer.extend_from_slice(source.as_bytes());
+    }
+    let apply = |request_json: String, request_buffer: Option<Vec<u8>>| {
+        let mut workspace = CodeRuleDslWorkspace::new();
+        workspace
+            .add_code_rule(&tape_test_code_rule(), None)
+            .unwrap();
+        let mut task = WorkspaceApplyTask {
+            state: Arc::clone(&workspace.state),
+            closed: Arc::clone(&workspace.closed),
+            request_json,
+            request_buffer,
+            request_direct: None,
+        };
+        let mut result: Value = serde_json::from_str(&task.compute().unwrap()).unwrap();
+        workspace.close();
+        // Timings differ from run to run; everything else is the result.
+        result["evaluation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("metrics");
+        result
     };
-    let result: Value = serde_json::from_str(&task.compute().unwrap()).unwrap();
-    assert_eq!(result["evaluation"]["violations"][0]["path"], "binary.py");
+    let from_buffer = apply(String::new(), Some(buffer.clone()));
+    let from_json = apply(json_request, None);
+    let violations = from_buffer["evaluation"]["violations"].as_array().unwrap();
+    assert_eq!(
+        violations
+            .iter()
+            .map(|violation| violation["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["binary.py", "second.py", "second.py", "web/app.ts"]
+    );
+    assert_eq!(from_buffer, from_json);
+
+    let mut not_utf8 = buffer.clone();
+    let first_source = BINARY_REQUEST_MAGIC.len() + 4 + metadata.len();
+    // The first byte of binary.py's `é`, replaced by 0xFF, which no UTF-8 text holds.
+    let lead = first_source + files[0].2.find('é').unwrap();
+    not_utf8[lead] = 0xFF;
+    let Err(error) = decode_buffer_request(&not_utf8) else {
+        panic!("a source that is not UTF-8 was accepted");
+    };
+    assert_eq!(error.reason, "workspace buffer source is not UTF-8");
 
     buffer.pop();
     let Err(error) = decode_buffer_request(&buffer) else {
         panic!("truncated workspace buffer was accepted");
     };
     assert_eq!(error.reason, "workspace buffer source length is invalid");
-    workspace.close();
 }
 
 #[test]

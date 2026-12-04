@@ -1108,20 +1108,33 @@ describe("mechanical code rule regressions", () => {
 
   /**
    * The steers a check of `logged` (a walk's log edits) then the session's `api/a_own.py` asked for, as `code@path`;
-   * `earlier`, a walk's log edits checked before both are queued.
+   * `earlier`, a walk's log edits checked before both are queued. With `git`, the root is a repository, so the
+   * workspace attaches its content store and each apply answers with the paths it replaced.
    */
-  async function steeredAfterLog(codeRule: CodeRule, session: string, edits: { earlier?: Record<string, string>; logged: Record<string, string>; own: string }): Promise<string[]> {
-    const { root, enforcer, requestSteer } = await fixture({ codeRules: [codeRule] });
+  async function steeredAfterLog(
+    codeRule: CodeRule,
+    session: string,
+    edits: { earlier?: Record<string, string>; logged: Record<string, string>; own: string },
+    git = false,
+  ): Promise<string[]> {
+    const timings: string[] = [];
+    const { root, enforcer, requestSteer } = await fixture({ codeRules: [codeRule], timingLog: line => timings.push(line) });
     const batch = (texts: Record<string, string>) => Object.entries(texts).map(([path, text]) => ({ path, language: "python" as const, generatedText: text }));
     try {
       for (const [path, text] of Object.entries(edits.logged)) await writeFile(join(root, path), text);
       await writeFile(join(root, "api/a_own.py"), edits.own);
+      if (git) {
+        execFileSync("git", ["init", "--quiet"], { cwd: root });
+        execFileSync("git", ["add", "--", "capabilities.json"], { cwd: root });
+        execFileSync("git", gitCommit, { cwd: root });
+      }
       await enforcer.openWorkspace(session);
       await enforcer.auditGeneratedEdits(session, { revision: 1, checkpoints: ["edit"], mode: "log", edits: batch(edits.earlier ?? {}) });
       await settled(enforcer);
       await enforcer.auditGeneratedEdits(session, { revision: 2, checkpoints: ["edit"], mode: "log", edits: batch(edits.logged) });
       await enforcer.auditGeneratedEdits(session, { revision: 3, checkpoints: ["edit"], edits: [{ path: "api/a_own.py", language: "python", generatedText: edits.own }] });
       await settled(enforcer);
+      expect(timings.some(line => line.startsWith("rerail: repository storage attached"))).toBe(git);
       return requestSteer.mock.calls.flatMap(([, , , metadata]) => metadata?.generatedEdit?.violations ?? []).map(violation => `${violation.code}@${violation.path}`);
     } finally { await enforcer.close(); }
   }
@@ -1140,6 +1153,43 @@ describe("mechanical code rule regressions", () => {
     const edits = { earlier: { "api/z_other.py": "other = 1\n" }, logged: { "api/z_other.py": "ANCHOR\n" }, own: "NEEDLE\nANCHOR\n" };
     expect(await steeredAfterLog(needleWhenRule(noAnchor), "select-when-absent", edits)).toEqual([]);
   });
+
+  // More log edits ahead than one engine request takes (32 files): they go in several requests, all but the last
+  // deferring the global rules, and the select_when is answered once, over all of them, as one request answers it. The
+  // edit that decides it goes in the first request.
+  describe.each([false, true])("with the log edits ahead in several engine requests (storage: %s)", (git) => {
+    const many = (text: string) => Object.fromEntries(Array.from({ length: 40 }, (_, index) => [`api/m${String(index).padStart(2, "0")}.py`, text]));
+
+    it("steers a tool call's edit by a select_when witness in the first request", async () => {
+      const encode = vi.spyOn(native, "encodeCodeRuleWorkspaceRequest");
+      try {
+        const anchor = { ast: { language: "python", rule: { kind: "identifier", regex: "^ANCHOR$" } } };
+        const logged = { "api/a_anchor.py": "ANCHOR\n", ...many("safe()\n") };
+        expect(await steeredAfterLog(needleWhenRule(anchor), `select-when-split-${git}`, { logged, own: "NEEDLE\n" }, git)).toEqual(["WHEN@api/a_own.py"]);
+        // The 42 edits were checked together: one request held 32 of them, and none more.
+        expect(Math.max(...encode.mock.calls.map(([request]) => request.files.length))).toBe(32);
+      } finally { encode.mockRestore(); }
+    });
+
+    it("steers no tool call's edit where the first request took away a select_when's last witness", async () => {
+      const noAnchor = { ast: { language: "python", rule: { kind: "module", not: { has: { kind: "identifier", regex: "^ANCHOR$", stopBy: "end" } } } } };
+      const edits = { earlier: { "api/z_other.py": "other = 1\n" }, logged: { "api/z_other.py": "ANCHOR\n", ...many("ANCHOR\n") }, own: "NEEDLE\nANCHOR\n" };
+      expect(await steeredAfterLog(needleWhenRule(noAnchor), `select-when-split-absent-${git}`, edits, git)).toEqual([]);
+    });
+  });
+
+  // The engine refuses a request past 40 MiB; two log edits of 21 MB each fit one each, so the check of them with the
+  // tool call's edit completes instead of failing every edit in it.
+  it("checks log edits whose texts together pass the engine's request limit with the tool call's edit", async () => {
+    const { recorder, audits } = recordingAudits();
+    const { root, enforcer } = await fixture({ audits: recorder, codeRules: [needleBudgetRule()] });
+    try {
+      await logThenOwn(enforcer, root, { session: "past-request-limit", logged: ["api/l0.py", "api/l1.py"], own: ["api/a_own.py"], loggedText: `# ${"x".repeat(21_000_000)}\n` });
+      const status = await settled(enforcer);
+      expect(status.failures).toEqual([]);
+      expect([...audits.values()].map(audit => audit.result?.status)).toEqual(["completed", "completed", "completed"]);
+    } finally { await enforcer.close(); }
+  }, 60_000);
 
   it("lets a tool call's result wait for its own edit's steer, not for the log edits checked with it in one engine call", async () => {
     const { recorder, finished } = recordingAudits();
