@@ -3114,7 +3114,11 @@ impl Runner<'_> {
             // one at most.
             let dispatched = groups * formulas;
             let again = |program: &PhaseProgram| program.loops.iter().map(|&(last, first)| u64::from(last - first + 1) * u64::from(PHASE_CHAIN_MOST - 1)).sum::<u64>();
-            let capacity = own.iter().map(|program| (u64::from(program.phases.max(1) - 1) + again(program)) * groups).sum::<u64>() + dispatched;
+            let chain = |program: &PhaseProgram| u64::from(program.phases.max(1) - 1) + again(program);
+            let capacity = own.iter().map(|program| chain(program) * groups).sum::<u64>() + dispatched;
+            // Where a launch's takes reach only what earlier launches pushed (`Launch::queue`), a launch a phase: the
+            // seeds' and each continuation of the longest formula's.
+            let launches = own.iter().map(chain).max().unwrap_or(0) + 1;
             if u64::from(phases) * formulas * groups >= u64::from(u32::MAX - 2) || 7 + 3 * formulas + capacity > u64::from(u32::MAX) {
                 return Err(Error::BackendCapacity);
             }
@@ -3143,7 +3147,7 @@ impl Runner<'_> {
                 .slot(13, &flags, 0)
                 .slot(14, &parents, 0)
                 .slot(queue_slot, &queue_buffer, 0)
-                .queue(&queue_buffer, 0, 6 + 3 * formulas + capacity, capacity + 1)
+                .queue(&queue_buffer, 0, 6 + 3 * formulas + capacity, launches)
                 .groups([dispatched, 1, 1], [PHASE_WORDS, 1, 1]);
             let _ = self.split(KERNELS[PHASE_KERNEL]);
         }

@@ -4450,6 +4450,7 @@ dependencies = [
  "rerail-device",
  "rerail-forest",
  "rerail-gpu",
+ "rerail-reads",
  "rerail-ukl",
  "rustc-hash 2.1.3",
  "sha2 0.10.9",

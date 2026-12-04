@@ -98,6 +98,20 @@ pub fn max_barrier_width() -> u32 {
     crate::shared::get().map_or(256, |s| s.device.max_barrier_width())
 }
 
+/// Whether the process's device shares plain data between groups within a dispatch (`<ukl/msg.h>`'s `UKL_SHARE`):
+/// every backend here does; WebGPU does not, and there the system runs the protocols' steps between dispatches (a
+/// work queue's launches again, `Launch::queue`; the rolling caches' turns). `RERAIL_UKL_SHARE=0`, a test's, runs
+/// those where WebGPU does not run: every program compiled with `UKL_SHARE_OFF` (`rerail_gpu::kernels`), on OpenCL
+/// or CUDA, whose kernels have their invocation (`ukl_invocation`).
+pub fn shares_within_dispatch() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*OFF.get_or_init(|| {
+        let off = std::env::var("RERAIL_UKL_SHARE").is_ok_and(|v| v == "0");
+        assert!(!off || matches!(backend(), "OpenCL" | "CUDA"), "RERAIL_UKL_SHARE=0 on {}: it runs on OpenCL or CUDA", backend());
+        off
+    })
+}
+
 /// The most threads a threadgroup of the process's device can have.
 pub fn max_threadgroup() -> u32 {
     crate::shared::get().map_or(1024, |s| s.device.max_threadgroup())

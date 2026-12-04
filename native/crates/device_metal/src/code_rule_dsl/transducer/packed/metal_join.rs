@@ -606,8 +606,9 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         let buffers: Vec<&Buffer> = views.buffers.iter().collect();
         pass.use_read(&buffers);
         pass.use_read_fixed(&views.fixed.iter().collect::<Vec<&Buffer>>());
+        // The batch's 16z cache, at its lease's start.
         for cache in views.caches.iter().filter_map(|c| c.buffer.as_ref()) {
-            pass.use_read_write(cache);
+            pass.use_cache(cache, 0);
         }
     };
     let set = Words::zeroed(BIT_WORDS).map_err(|e| format!("{e:?}: the axis's set"))?;
@@ -848,8 +849,9 @@ impl DevRel {
             let buffers: Vec<&Buffer> = v.buffers.iter().collect();
             pass.use_read(&buffers);
             pass.use_read_fixed(&v.fixed.iter().collect::<Vec<&Buffer>>());
+            // The batch's 16z cache, at its lease's start.
             for cache in v.caches.iter().filter_map(|c| c.buffer.as_ref()) {
-                pass.use_read_write(cache);
+                pass.use_cache(cache, 0);
             }
         }
         if let Some(set) = &self.has {
@@ -3315,6 +3317,7 @@ impl Batch {
             let atoms = self.atoms.clone().ok_or(Error::BackendCapacity)?;
             let cache = self.kept.clone().ok_or(Error::BackendCapacity)?;
             atoms.resident_in(self.open()?);
+            self.open()?.use_cache(&cache.cache.0, cache.cache.1);
             job.desc.d = job.reach(&atoms.dir.0, atoms.dir.1, false)?;
             job.desc.vc = job.reach(&cache.cache.0, cache.cache.1, true)?;
             (job.desc.d, job.desc.vc)
@@ -3510,6 +3513,7 @@ impl Batch {
         let cache = self.kept.clone().ok_or(Error::BackendCapacity)?;
         self.program.resident.extend(atoms.resident_buffers());
         atoms.resident_in(self.open()?);
+        self.open()?.use_cache(&cache.cache.0, cache.cache.1);
         let mut job = Job::new(JobKind::Row, format, stage);
         job.reads_placed(left, &[(0, CAP_IN)]);
         job.makes_placed(out, &[(0, CAP_OUT)]);

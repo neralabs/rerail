@@ -166,7 +166,8 @@ impl Command {
         for step in &self.steps {
             match step {
                 Step::Launch { kernel, label, args, grid } => {
-                    bind_and_run(&queue, kernel, args, grid).unwrap_or_else(|e| panic!("{label} ({}): {e}", self.label))
+                    bind_and_run(&queue, kernel, args, grid).unwrap_or_else(|e| panic!("{label} ({}): {e}", self.label));
+                    relaunch(&queue, kernel, args, grid).unwrap_or_else(|e| panic!("{label} ({}): {e}", self.label));
                 }
                 Step::Copy { src, at, dst, to, length } => queue.enqueue_copy_between_device_regions(src, dst, *at, *to, *length),
                 Step::Fill { dst, at, count, value } => {
@@ -206,7 +207,7 @@ fn bind_and_run(queue: &ComputeQueue, kernel: &ComputeFunction, args: &[Arg], gr
             Arg::Local(name, bytes) => ctx.set_thread_group_memory(index(kernel, name)?, *bytes),
             Arg::Uses(b, true) => ctx.use_buffer(b),
             Arg::Uses(b, false) => ctx.use_buffer_read(b),
-            // Every device here shares plain data within a launch: one launch does the queue's items.
+            // Its launches again, where the device does not share plain data within a launch: `relaunch`.
             Arg::Queue(..) => {}
         }
     }
@@ -214,6 +215,73 @@ fn bind_and_run(queue: &ComputeQueue, kernel: &ComputeFunction, args: &[Arg], gr
         Grid::Groups(groups, block) => ctx.launch(groups, block),
         Grid::Indirect(counts, offset, most, block) => ctx.launch_indirect(counts, *offset, most, block),
     }
+}
+
+/// The step before each launch again of a work queue's (`Launch::queue`), one thread: the takes' reach the tail, and
+/// the launch's groups, `groups` while the queue has items active and has not overflowed, else none.
+const RELAUNCH: &str = r#"
+#include <ukl/backend.h>
+
+typedef struct UklWqRelaunch {
+    uint32_t control;
+    uint32_t reach;
+    uint32_t groups;
+} UklWqRelaunch;
+UKL_REFLECT_STRUCT(UklWqRelaunch, control, reach, groups)
+
+UKL_DEFINE_KERNEL(lane, ukl_wq_relaunch,
+                  ARGS,     UklWqRelaunch, a,      ,
+                  RWBUFFER, uint32_t,      queue,  "[n]",
+                  RWBUFFER, uint32_t,      counts, "[3]",
+                  GID0,     uint32_t,      i,      )
+{
+    if (i != 0u)
+        return;
+    UKL_GLOBAL uint32_t* control = queue + a.control;
+    ukl_atomic_store(&queue[a.reach], ukl_atomic_load(&control[1]));
+    uint32_t more = ukl_atomic_load(&control[2]) != 0u && ukl_atomic_load(&control[3]) == 0u ? 1u : 0u;
+    counts[0] = more * a.groups;
+    counts[1] = 1u;
+    counts[2] = 1u;
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UklWqRelaunch {
+    control: u32,
+    reach: u32,
+    groups: u32,
+}
+pod_struct!(UklWqRelaunch { control, reach, groups });
+
+/// A work queue's launch again, where the device does not share plain data between groups within a launch
+/// (`shares_within_dispatch`): a take there reaches only what earlier launches pushed, so the launch runs again,
+/// `most - 1` times at most, each after the step that gives it the reach and its groups (`RELAUNCH`): none once the
+/// queue has no item active. The steps are enqueued with the launch, so the host waits for none of them; a launch
+/// with no groups does nothing. Elsewhere (every device here) one launch does the queue's items, and none is made.
+fn relaunch(queue: &ComputeQueue, kernel: &ComputeFunction, args: &[Arg], grid: &Grid) -> Result<(), String> {
+    let Some(Arg::Queue(buffer, control, reach, most)) = args.iter().find(|a| matches!(a, Arg::Queue(..))) else { return Ok(()) };
+    if rerail_device::device::shares_within_dispatch() {
+        return Ok(());
+    }
+    let Grid::Groups(groups, block) = grid else { return Err("a work queue's launch of an indirect grid".into()) };
+    if groups[1] != 1 || groups[2] != 1 {
+        return Err(format!("a work queue's launch of groups {groups:?}: a 1-D grid"));
+    }
+    let device = device().map_err(|e| format!("{e:?}"))?;
+    let step = kernel_fixed(RELAUNCH, "ukl_wq_relaunch", None);
+    let counts = buffer_of(device, &[0u32; 3]);
+    let words = |w: u64| u32::try_from(w).map_err(|_| format!("a work queue's word {w}"));
+    let a = UklWqRelaunch { control: words(*control)?, reach: words(*reach)?, groups: words(groups[0])? };
+    // SAFETY: a Pod value's bytes, all initialized.
+    let a = unsafe { std::slice::from_raw_parts(std::ptr::from_ref(&a).cast::<u8>(), size_of::<UklWqRelaunch>()) }.to_vec();
+    let step_args = [Arg::Value("a".into(), a), Arg::Buffer("queue".into(), buffer.clone(), 0), Arg::Buffer("counts".into(), counts.clone(), 0)];
+    for _ in 1..*most {
+        bind_and_run(queue, &step, &step_args, &Grid::Groups([1, 1, 1], [1, 1, 1]))?;
+        bind_and_run(queue, kernel, args, &Grid::Indirect(counts.clone(), 0, *groups, *block))?;
+    }
+    Ok(())
 }
 
 /// A launch being bound.
@@ -306,8 +374,9 @@ impl Launch<'_> {
     /// The launch runs a work queue (`<ukl/workqueue.h>`) whose control is at word `control` of `buffer` and whose
     /// takes' reach (`limit`) at word `reach`. A device that shares plain data between groups within a launch (every
     /// device here: `<ukl/msg.h>`'s `UKL_SHARE`) launches it once, and its workers do every item. One that does not
-    /// (WebGPU) launches it again, the reach the tail first (copied on the device), while the queue has items active,
-    /// `most` launches at most: a take there reaches only what earlier launches pushed.
+    /// (WebGPU; a test's, `RERAIL_UKL_SHARE=0`) launches it again, the reach the tail first (copied on the device),
+    /// while the queue has items active, `most` launches at most (`relaunch`): a take there reaches only what earlier
+    /// launches pushed, so `most` is the longest chain of items each pushed by the one before.
     pub fn queue(mut self, buffer: &Buffer, control: u64, reach: u64, most: u64) -> Self {
         self.args.push(Arg::Queue(buffer.clone(), control, reach, most));
         self
@@ -398,5 +467,70 @@ impl Committed {
         crate::launch::mark(std::ptr::from_ref::<u8>(&self.key) as usize, true);
         let host = crate::launch::command_times(self.event.event());
         Ok(Times { device: self.event.gpu_seconds(), wall: crate::launch::host_seconds() - self.started, committed: self.started, host })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A chain of work-queue items: item `k` writes `v[k]` from `v[k - 1]` (plain words, its pusher's), then pushes
+    /// `k + 1`, to `LAST`. A worker takes while items are active; where plain data is not shared within a launch
+    /// (`UKL_SHARE` 0), a take reaches only what earlier launches pushed, and a worker ends once it reaches none.
+    const CHAIN: &str = r#"
+#include <ukl/workqueue.h>
+#define LAST 12u
+
+UKL_DEFINE_KERNEL(lane_tests, queue_chain,
+                  RWBUFFER, uint32_t, words, "[8 + 16]",
+                  RWBUFFER, uint32_t, v,     "[16]",
+                  GID0,     uint32_t, i,     )
+{
+    UklWorkQueue q;
+    q.control = words;
+    q.slots = words + 8u;
+    q.capacity = 16u;
+    q.ring = 0u;
+    q.budget = 0u;
+    q.limit = words + 7u;
+    for (uint32_t turn = 0u; turn < 1000000u && ukl_atomic_poll(&words[2]) != 0u; turn++) {
+        uint32_t k;
+        if (!ukl_wq_take(q, &k)) {
+#if !UKL_SHARE
+            if (ukl_atomic_poll(&words[0]) >= ukl_wq_reach(q))
+                break;
+#endif
+            continue;
+        }
+        ukl_wq_acquire();
+        v[k] = v[k - 1u] + 1u;
+        if (k < LAST) {
+            ukl_wq_release();
+            ukl_wq_push(q, k + 1u);
+        }
+        ukl_wq_done(q);
+    }
+}
+"#;
+
+    /// The chain runs to its end in one command, on every device: where plain data is shared within a launch, in one
+    /// launch; where it is not (WebGPU; `RERAIL_UKL_SHARE=0` on OpenCL or CUDA), by the launches again `Launch::queue`
+    /// makes, each item's plain write seen by the next item in the next launch.
+    #[test]
+    fn a_work_queue_chain_runs_to_its_end_in_one_command() {
+        let Ok(device) = crate::lane::device() else { return };
+        let _scope = crate::runtime::evaluation_scope();
+        let kernel = crate::lane::kernel(CHAIN, "queue_chain", None);
+        // The control: head 0, tail 1, active 1 (the seed, item 1, in slot 0 as 1 + 1), the takes' reach 1 (word 7).
+        let mut w = [0u32; 24];
+        (w[1], w[2], w[7], w[8]) = (1, 1, 1, 2);
+        let words = crate::lane::buffer_of(device, &w);
+        let v = crate::lane::buffer_of(device, &[0u32; 16]);
+        let mut command = crate::lane::Command::new("queue_chain");
+        command.launch(&kernel, "queue_chain").buffer("words", &words).buffer("v", &v).queue(&words, 0, 7, 13).groups([4, 1, 1], [32, 1, 1]);
+        command.run().unwrap();
+        // SAFETY: buffers the device is done with (its command waited for).
+        let (w, v) = unsafe { (std::slice::from_raw_parts(words.contents().cast::<u32>(), 24).to_vec(), std::slice::from_raw_parts(v.contents().cast::<u32>(), 16).to_vec()) };
+        eprintln!("{}, sharing {}: control {:?}, v {:?}", crate::lane::backend(), rerail_device::device::shares_within_dispatch(), &w[..8], &v[..13]);
+        assert_eq!((w[0], w[1], w[2], w[3]), (12, 12, 0, 0), "every item taken and done, none overflowed");
+        assert_eq!(v[..13], (0..13).collect::<Vec<u32>>(), "each item's word from the one before");
     }
 }

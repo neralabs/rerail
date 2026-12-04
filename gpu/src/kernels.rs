@@ -24,6 +24,10 @@ pub fn preprocess_with(name: &str, text: &str, defines: &[(&str, &str)]) -> Resu
 pub fn preprocess_for(target: &rerail_ukl::Target, name: &str, text: &str, defines: &[(&str, &str)]) -> Result<String, String> {
     let path = format!("/<kernels>/{name}");
     let mut p = target.preprocess().file(&path, text);
+    // A device that does not share plain data within a dispatch, as a test makes one (`shares_within_dispatch`).
+    if !rerail_device::device::shares_within_dispatch() {
+        p = p.define("UKL_SHARE_OFF", Some("1"));
+    }
     for (n, v) in defines {
         p = p.define(n, Some(v));
     }

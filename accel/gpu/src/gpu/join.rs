@@ -604,14 +604,37 @@ enum Grid<'a> {
     Indirect { grid: &'a Buffer, offset: u64, most: usize },
 }
 
-/// How a buffer made resident on a pass is reached (`Pass::residents`): read, read and written, or read where no block
-/// or lease holds it (the binary's own memory, `Pass::use_read_fixed`).
+/// How a buffer made resident on a pass is reached (`Pass::residents`): read, read and written, read where no block
+/// or lease holds it (the binary's own memory, `Pass::use_read_fixed`), or read and written as a rolling cache at
+/// that offset (`Pass::use_cache`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Reach {
     Read,
     Write,
     Fixed,
+    Cache(u64),
 }
+
+/// The rolling cache's turn (`<ukl/reads/tape_f16z.h>`'s `clif_tc_turn`), one group: what the system runs after a
+/// launch that reads a cache, where the device does not share plain data within a dispatch (`Pass::use_cache`).
+const CACHE_TURN: &str = r#"
+#include <ukl/reads/tape_z.h>
+
+typedef struct CacheTurn {
+    uint32_t at;
+} CacheTurn;
+UKL_REFLECT_STRUCT(CacheTurn, at)
+
+UKL_DEFINE_KERNEL(join, cache_turn,
+                  ARGS,     CacheTurn, a,     ,
+                  RWBUFFER, uint8_t,   cache, "[n]",
+                  LID0,     uint32_t,  lid,   ,
+                  LSZ0,     uint32_t,  lsz,   )
+{
+    clif_tc_turn(cache + a.at, lid, lsz);
+}
+"#;
+
 
 /// A launch's tail (`Pass::launch_with`): its kernel, buffers and parameter block, and the counts the launch before it
 /// writes for it, at most `most`.
@@ -638,6 +661,9 @@ pub struct Pass {
     /// Buffers the launches after reach by address (`use_read`, `use_read_write`), bound by none, each with whether
     /// the launches write it.
     resident: RefCell<Vec<(Buffer, Reach)>>,
+    /// The rolling caches the launches after read (`use_cache`), each a buffer and the cache's offset in it, where the
+    /// device does not share plain data within a dispatch: each turned after each launch.
+    caches: RefCell<Vec<(Buffer, u64)>>,
     /// The queue's residency span (`ComputeQueue::residency_span`) its last launch was in, and how many of
     /// `resident` were made resident in it: a chain's thousands of dispatches make them resident once (decision 0641).
     applied: Cell<(u64, usize)>,
@@ -649,7 +675,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), caches: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -749,7 +775,7 @@ impl Pass {
             let (was, done) = self.applied.get();
             let resident = self.resident.borrow();
             for (b, reach) in &resident[if was == span { done } else { 0 }..] {
-                l = if *reach == Reach::Write { l.uses(b) } else { l.uses_read(b) };
+                l = if matches!(reach, Reach::Write | Reach::Cache(_)) { l.uses(b) } else { l.uses_read(b) };
             }
             self.applied.set((span, resident.len()));
             match (grid, tail) {
@@ -776,10 +802,31 @@ impl Pass {
             }
             .map_err(|e| format!("the kernel {}: {e}", pipe.name))
         })();
+        let made = made.and_then(|()| self.turn_caches());
         if let Err(e) = made {
             *self.error.borrow_mut() = Some(e);
         }
         self.dispatches.set(self.dispatches.get() + launches);
+    }
+
+    /// Each rolling cache the launches read (`use_cache`) turned, after a launch, where the device does not share plain
+    /// data within a dispatch: the entries the launch filled published for the next, and the cache turned where the
+    /// launch asked to or its head is half full (`clif_tc_turn`). The system's step: not the work's, so not charged to
+    /// the budget (the same work charges the same on every device). None where the device shares (`caches` is empty).
+    fn turn_caches(&self) -> Result<(), String> {
+        let caches = self.caches.borrow();
+        if caches.is_empty() {
+            return Ok(());
+        }
+        // A join pipe, as every launch of the pass is: made for the join layer's device, whose queue the pass is on
+        // (a kernel of the process's device's program kept its own image of the cache on a synced OpenCL device, and
+        // its copy back lost a launch's writes before it).
+        let turn = pipeline("cache turn", "cache_turn", || CACHE_TURN.to_owned())?;
+        for (cache, at) in caches.iter() {
+            let at = u32::try_from(*at).map_err(|_| format!("a rolling cache at byte {at} of its buffer"))?;
+            rerail_gpu::kernels::launch(&self.queue, &turn.function).buffer("cache", cache).bytes("a", &at.to_ne_bytes()).run(&[1, 1, 1], &[group(), 1, 1])?;
+        }
+        Ok(())
     }
 
     /// `groups` threadgroups of 256 threads over `buffers`, `bytes` its parameter block (the kernel's `ARGS`
@@ -887,6 +934,21 @@ impl Pass {
             Reach::Read => self.use_read(&[buffer]),
             Reach::Write => self.use_read_write(buffer),
             Reach::Fixed => self.use_read_fixed(&[buffer]),
+            Reach::Cache(at) => self.use_cache(buffer, at),
+        }
+    }
+
+    /// Makes `buffer` resident for the launches after it, to be read and written, as a rolling cache at byte `at` of it
+    /// (`view::cache`: a batch's 16z cache, the store's kept texts and verdicts). Where the device does not share
+    /// plain data within a dispatch (`shares_within_dispatch`), the cache is turned after each launch (`turn_caches`).
+    pub fn use_cache(&self, buffer: &Buffer, at: u64) {
+        self.holds(buffer, "a rolling cache", 0, true);
+        let mut resident = self.resident.borrow_mut();
+        if !resident.iter().any(|(b, r)| *r == Reach::Cache(at) && b.contents() == buffer.contents()) {
+            resident.push((buffer.clone(), Reach::Cache(at)));
+            if !rerail_device::device::shares_within_dispatch() {
+                self.caches.borrow_mut().push((buffer.clone(), at));
+            }
         }
     }
 
@@ -2141,6 +2203,64 @@ mod tests {
     fn read(b: &Held, n: usize) -> Vec<u32> {
         // SAFETY: the buffer holds at least `n` words, written by a completed submission.
         unsafe { std::slice::from_raw_parts(b.buffer.contents().cast::<u32>(), n) }.to_vec()
+    }
+
+    /// Verdicts put by one launch, each got by another invocation in the next (the CLIF builder's rolling cache reads,
+    /// `<ukl/reads/relation.h>`).
+    const KEPT: &str = r#"
+#include <ukl/reads/relation.h>
+
+typedef struct KeptPut {
+    uint32_t v;
+} KeptPut;
+UKL_REFLECT_STRUCT(KeptPut, v)
+
+UKL_DEFINE_KERNEL(kept_tests, kept_put,
+                  ARGS,     KeptPut,  a,     ,
+                  RWBUFFER, uint8_t,  cache, "[n]",
+                  GID0,     uint32_t, i,     )
+{
+    if (i < 64u)
+        clif_verdict_put(cache, 0ul, 7u, i * 64u, a.v);
+}
+
+UKL_DEFINE_KERNEL(kept_tests, kept_get,
+                  RWBUFFER, uint8_t,  cache, "[n]",
+                  RWBUFFER, uint32_t, out,   "[64]",
+                  GID0,     uint32_t, i,     )
+{
+    if (i < 64u)
+        out[i] = clif_verdict_get(cache, 0ul, 7u, ((i + 1u) % 64u) * 64u);
+}
+"#;
+
+    /// A rolling cache a pass declares (`Pass::use_cache`) is read by its next launch as the last left it, on every
+    /// device: where plain data is shared within a dispatch, as it is; where it is not (WebGPU; `RERAIL_UKL_SHARE=0`
+    /// on OpenCL or CUDA), because the pass turns it after each launch (`turn_caches`), publishing what the launch
+    /// filled. Without the turn, each verdict there is its putter's alone, and every get is unknown.
+    #[test]
+    fn a_pass_turns_the_rolling_caches_it_declares_between_launches() {
+        use rerail_reads::view::cache::{PASSES, Spec};
+        if device().is_err() {
+            return;
+        }
+        let _evaluation = launch::LaunchScope::enter();
+        let spec = Spec::new(3, 256, 32);
+        let cache = Held::zeroed(spec.bytes()).unwrap();
+        // SAFETY: the cache's bytes, in its lease, read by no one yet.
+        spec.init(unsafe { std::slice::from_raw_parts_mut(cache.buffer.contents().cast::<u8>(), spec.bytes()) }).unwrap();
+        let out = Held::zeroed(4 * 64).unwrap();
+        let put = pipeline("kept tests", "kept_put", || KEPT.to_owned()).unwrap();
+        let get = pipeline("kept tests", "kept_get", || KEPT.to_owned()).unwrap();
+        let pass = Pass::new().unwrap();
+        pass.use_cache(&cache.buffer, 0);
+        let groups = 64usize.div_ceil(group() as usize);
+        pass.run_bytes(&put, &[&cache.buffer], &PASSES.to_ne_bytes(), groups);
+        pass.run_bytes(&get, &[&cache.buffer, &out.buffer], &[], groups);
+        pass.commit_wait().unwrap();
+        let got = read(&out, 64);
+        eprintln!("{}, sharing {}: {got:?}", rerail_gpu::device::backend(), rerail_device::device::shares_within_dispatch());
+        assert!(got.iter().all(|&v| v == PASSES), "every verdict put is got by another invocation in the next launch: {got:?}");
     }
 
     /// A pass's launches are the evaluation's (`launch`): charged as they are made, so passes share one budget and
