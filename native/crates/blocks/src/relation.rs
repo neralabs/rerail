@@ -1740,6 +1740,11 @@ impl<'a> View<'a> {
     }
 
 
+    /// A trace's state as the floor reads it (`chain`): `None` for a relation's view.
+    pub fn floor(&self) -> Option<rerail_delta_core::trace::State<'a>> {
+        self.chain
+    }
+
     /// Whether it is a trace's state (`chain`).
     #[inline]
     pub fn is_chain(&self) -> bool {

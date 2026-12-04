@@ -4,6 +4,7 @@
 // item). Every value lies in the chain block or the K-form's states: a chain is its own binding table, read back as it
 // is written, and no private array holds a step's columns.
 #include <ukl/delta/trace.h>
+#include <ukl/delta/price.h>
 #include <ukl/delta/atoms.h>
 #include <ukl/delta/rr.h>
 

@@ -401,6 +401,28 @@ impl<'a> Layer<'a> {
         Some(&run[..partition_point(run.len(), |i| self.get(run[i], lc as usize) < cap)])
     }
 
+    /// Whether an index of its own rows answers a key on `cols` (`State::probe_price`; `ukl/delta/trace.h`'s
+    /// `layer_serves`): the canonical order beginning with them, a sorted order whose key begins with them, a packed
+    /// layer's permutation index on its one column, or a hashed index on exactly them.
+    pub fn serves(&self, cols: &[u16]) -> bool {
+        if cols.is_empty() {
+            return false;
+        }
+        let order = self.head.shape.order();
+        let rows = self.rows;
+        let leads = |k: &[u16]| cols.len() <= k.len() && k[..cols.len()] == *cols;
+        (cols.len() <= order.len() && order[..cols.len()].iter().zip(cols).all(|(&o, &c)| u16::from(o) == c))
+            || rows.orders().any(|x| {
+                let ix = rows.index_at(x);
+                leads(&ix.key[..ix.ncols as usize])
+            })
+            || (cols.len() == 1 && self.own.packed().is_some_and(|p| p.indexes.as_slice().iter().any(|ix| ix.col == u32::from(cols[0]))))
+            || (0..(rows.nindex.load(core::sync::atomic::Ordering::Acquire) as usize).min(rows.indexes.len())).any(|x| {
+                let ix = rows.index_at(x);
+                ix.ordered == crate::relation::HASHED && ix.ncols as usize == cols.len() && ix.key[..cols.len()] == *cols
+            })
+    }
+
     /// The own rows whose `cols` equal `key` by a sorted order whose key starts with `cols` (`Relation::add_order`):
     /// its ids, found by `order::find` (fences, prints, then bisection). `None` without such an order.
     pub fn order_range(&self, cols: &[u16], key: &[i64]) -> Option<&'a [u32]> {

@@ -505,6 +505,11 @@ impl<'a> Runs<'a> {
     /// The first place of the last value linked in key `v`'s bucket on column `c` plus one (0: none), when it indexes
     /// `c` by key (`kix_at`): the head of a walk by `key_next`, each a value's first place, of `v` or another key of
     /// its bucket.
+    /// Whether it keeps a key index on column `c` (`key_first` finds a key's places by it).
+    pub fn keyed(&self, c: usize) -> bool {
+        self.head.kix_at.get(c).is_some_and(|&k| k != 0)
+    }
+
     pub fn key_first(&self, c: usize, v: i64) -> Option<u32> {
         let kix = *self.head.kix_at.get(c)?;
         (kix != 0).then(|| word::<u32>(self.bytes, kix as usize + 4 * key_slot(v, self.head.mask)))

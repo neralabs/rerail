@@ -63,53 +63,71 @@ pub fn kept(rel: &Relation, c: usize) -> Option<&[u8]> {
     dir.get(c).filter(|s| !s.is_empty()).map(RelSpan::as_slice)
 }
 
-/// `2^-rank`, exactly (a power of two's bits).
-fn pow2_neg(rank: u8) -> f64 {
-    f64::from_bits((1023 - u64::from(rank)) << 52)
+/// The registers' sum is counted in units of `2^-HLL_UNIT`: a register of rank `r` adds `2^(HLL_UNIT - r)`, and none
+/// past `HLL_UNIT` (a column of some `2^40` values). Integers throughout, so a device (no `f64` on Metal) reads the
+/// same estimate as the host (`ukl/delta/sketch.h`'s `sk_reading`).
+pub const HLL_UNIT: u32 = 40;
+/// HyperLogLog's `0.7213 / (1 + 1.079 / m) * m * m`, `m` the registers, in units of `2^-HLL_UNIT`.
+pub const HLL_A: u64 = 51_756_994_932_945_512;
+/// `m ln 2` in units of `2^-16` (the small-range correction's `m ln (m / zeros)`, as `m ln 2 (log2 m - log2 zeros)`).
+pub const HLL_M_LN2: u64 = 11_629_080;
+
+/// A register of rank `rank`'s share of the registers' sum, in units of `2^-HLL_UNIT`.
+pub const fn register_share(rank: u8) -> u64 {
+    if rank as u32 > HLL_UNIT { 0 } else { 1u64 << (HLL_UNIT - rank as u32) }
 }
 
-/// `ln x` for `x >= 1`: its power of two's, then `2 atanh((f - 1) / (f + 1))` of the rest (`f` in `[1, 2)`), within an
-/// ulp or two of the platform's. (`core` has no `ln`; the floor links no math library.)
-fn ln(x: f64) -> f64 {
-    debug_assert!(x >= 1.0 && x.is_finite());
-    let bits = x.to_bits();
-    let e = ((bits >> 52) & 0x7ff) as i64 - 1023;
-    let f = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
-    let s = (f - 1.0) / (f + 1.0);
-    let (s2, mut term, mut sum) = (s * s, s, 0.0);
-    for k in 0..30 {
-        sum += term / f64::from(2 * k + 1);
-        term *= s2;
+/// `log2 z` for `1 <= z < 2^32`, in units of `2^-30`: its integer part, then thirty bits by squaring.
+pub const fn log2_q30(z: u64) -> u64 {
+    let ip = 63 - z.leading_zeros() as u64;
+    let mut y = (z << 30) >> ip;
+    let mut f = 0u64;
+    let mut i = 0;
+    while i < 30 {
+        y = (y * y) >> 30;
+        f <<= 1;
+        if y >= 1 << 31 {
+            y >>= 1;
+            f |= 1;
+        }
+        i += 1;
     }
-    e as f64 * core::f64::consts::LN_2 + 2.0 * sum
+    ip << 30 | f
 }
 
-/// `x` rounded half away from zero, for `0 <= x < 2^63`.
-fn round_pos(x: f64) -> u64 {
-    let t = x as u64;
-    if x - t as f64 >= 0.5 { t + 1 } else { t }
-}
-
-/// Distinct values from the registers (HyperLogLog, with its small-range correction), at least 1 and at most `rows`.
-fn estimate(registers: &[u8; REGISTERS], rows: u64) -> u64 {
+/// Distinct values from the registers' sum (units of `2^-HLL_UNIT`) and their zeros (HyperLogLog, with its small-range
+/// correction), at least 1 and at most `rows`.
+pub const fn estimate_of(sum: u64, zeros: u32, rows: u64) -> u64 {
     if rows == 0 {
         return 0;
     }
-    let m = REGISTERS as f64;
-    let (mut sum, mut zeros) = (0.0, 0u32);
-    for &rank in registers {
-        sum += pow2_neg(rank);
+    let m = REGISTERS as u64;
+    let est = if sum == 0 {
+        rows
+    } else if zeros > 0 && 2 * HLL_A <= 5 * m * sum {
+        // `raw <= 2.5 m`: `m ln (m / zeros)`, `m` a power of two.
+        let lm = (m.trailing_zeros() as u64) << 30;
+        ((lm - log2_q30(zeros as u64)) * HLL_M_LN2 + (1 << 45)) >> 46
+    } else {
+        (HLL_A + sum / 2) / sum
+    };
+    if est < 1 { 1 } else if est > rows { rows } else { est }
+}
+
+/// Distinct values from the registers.
+pub fn estimate(registers: impl IntoIterator<Item = u8>, rows: u64) -> u64 {
+    let (mut sum, mut zeros) = (0u64, 0u32);
+    for rank in registers {
+        sum += register_share(rank);
         zeros += u32::from(rank == 0);
     }
-    let raw = 0.7213 / (1.0 + 1.079 / m) * m * m / sum;
-    let est = if raw <= 2.5 * m && zeros > 0 { m * ln(m / f64::from(zeros)) } else { raw };
-    round_pos(est).clamp(1, rows)
+    estimate_of(sum, zeros, rows)
 }
 
 /// The sum of squares from join counters, at least a row a value and at most every row one value.
-fn sq_of(counters: &[i32; BUCKETS], rows: u64) -> u64 {
-    let est: f64 = counters.iter().map(|&c| f64::from(c) * f64::from(c)).sum();
-    round_pos(est).clamp(rows, rows.saturating_mul(rows))
+pub fn sq_of(counters: impl IntoIterator<Item = i64>, rows: u64) -> u64 {
+    let est = counters.into_iter().fold(0u64, |a, c| a.saturating_add(c.unsigned_abs().saturating_mul(c.unsigned_abs())));
+    est.clamp(rows, rows.saturating_mul(rows))
 }
 
 /// The reading of a kept sketch's bytes (`Sketch::encode`'s), as its decoded sketch reads: `None` when they are not a
@@ -126,13 +144,17 @@ pub fn reading(bytes: &[u8]) -> Option<Reading> {
     }
     let form = next()?;
     let rows = read_varint(&mut next)?;
-    let mut registers = [0u8; REGISTERS];
-    for r in registers.iter_mut() {
-        *r = next()?;
+    // The registers' sum and zeros, and the counters' squares, as they stream (`estimate`, `sq_of`).
+    let (mut sum, mut zeros) = (0u64, 0u32);
+    for _ in 0..REGISTERS {
+        let rank = next()?;
+        sum += register_share(rank);
+        zeros += u32::from(rank == 0);
     }
-    let mut counters = [0i32; BUCKETS];
-    for c in counters.iter_mut() {
-        *c = unzigzag(read_varint(&mut next)?) as i32;
+    let mut squares = 0u64;
+    for _ in 0..BUCKETS {
+        let c = i64::from(unzigzag(read_varint(&mut next)?) as i32).unsigned_abs();
+        squares = squares.saturating_add(c * c);
     }
     let count = read_varint(&mut next)? as usize;
     let (ndv, sq) = match form {
@@ -192,7 +214,7 @@ pub fn reading(bytes: &[u8]) -> Option<Reading> {
                 }
                 read_varint(&mut next)?;
             }
-            (estimate(&registers, rows), sq_of(&counters, rows))
+            (estimate_of(sum, zeros, rows), squares.clamp(rows, rows.saturating_mul(rows)))
         }
         _ => return None,
     };

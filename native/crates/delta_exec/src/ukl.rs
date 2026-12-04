@@ -1991,6 +1991,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("INDEX_PRINTS_AT", offset_of!(Index, prints)),
         // A sorted order's entry (`Relation::try_add_order`), its fences' spacing and its prints' hash.
         ("INDEX_ORDER", rerail_blocks::relation::ORDER as usize),
+        ("INDEX_ORDER_ROWS", rerail_blocks::relation::ORDER_ROWS as usize),
         ("ORDER_FENCE", rerail_blocks::order::FENCE),
         ("ORDER_PRINT_SEED", rerail_blocks::order::PRINT_SEED as usize),
         ("ORDER_PRINT_MUL", rerail_blocks::order::PRINT_MUL as usize),
@@ -2113,6 +2114,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("SKETCH_FORMAT", usize::from(kept_form::SKETCH_FORMAT)),
         ("SKETCH_LABEL_LIMIT", kept_form::LABEL_LIMIT as usize),
         ("SKETCH_WORK", rerail_blocks::sketch::WORK_BYTES.next_multiple_of(64)),
+        // Its distinct values' integer estimate (`sketch::estimate_of`).
+        ("SKETCH_HLL_UNIT", kept_form::HLL_UNIT as usize),
+        ("SKETCH_HLL_A", kept_form::HLL_A as usize),
+        ("SKETCH_HLL_M_LN2", kept_form::HLL_M_LN2 as usize),
         // `rerail_delta_twins::drop`'s parts block.
         ("PARTS_N_AT", drop_twin::N_AT),
         ("PARTS_AT", drop_twin::PARTS_AT),

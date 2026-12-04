@@ -1,0 +1,74 @@
+// ukl/delta/price.h: what a plan prices a chain's steps by (the *Priced Chain Orders* page, §4), read from the traces
+// in place: a probe's cost, member by member, from their indexes alone (`State::probe_price`), and a column's
+// statistics from the newest layer's kept sketch (`State::stats`' reading).
+#pragma once
+#include <ukl/delta/trace.h>
+#include <ukl/delta/sketch.h>
+
+// Whether an index of layer `l`'s own rows answers a key on the `n` columns `cols` (4 bits a column; `Layer::serves`):
+// the canonical order beginning with them, a sorted order whose key begins with them, a packed layer's permutation
+// index on its one column, or a hashed index on exactly them.
+UKL_INLINE bool layer_serves(Layer l, uint64_t cols, uint32_t n) {
+    if (n == 0u) return false;
+    bool lead = n <= l.arity;
+    for (uint32_t j = 0u; j < n && lead; j++) lead = l.order[j] == ((uint32_t)(cols >> (4u * j)) & (MAX_COLS - 1u));
+    if (lead) return true;
+    if (n == 1u && l.enc != (CBlk)0 && l.encoding != ENC_RANGED && packed_perm(l.enc, (uint32_t)cols & (MAX_COLS - 1u)) != (CBlk)0) return true;
+    for (uint32_t x = 0u, ne = layer_entries(l); x < ne; x++) {
+        CBlk ix = layer_entry(l, x);
+        uint32_t nk = U32(ix, INDEX_NCOLS_AT), ord = U32(ix, INDEX_ORDERED_AT);
+        bool same = (ord == INDEX_ORDER || ord == INDEX_ORDER_ROWS) ? nk >= n : ord == 0u && nk == n;
+        for (uint32_t t = 0u; t < n && same; t++) same = entry_col(ix, t) == ((uint32_t)(cols >> (4u * t)) & (MAX_COLS - 1u));
+        if (same) return true;
+    }
+    return false;
+}
+
+// What a probe of the state at `head` by the `n` columns `cols` costs (`State::probe_price`): 1 a member whose index
+// answers the key (a delta's key index on its first column, a layer's `layer_serves`), else each of its rows. Of no
+// key, every row.
+UKL_INLINE uint64_t probe_price(CBlk t, uint32_t head, uint64_t cols, uint32_t n) {
+    uint64_t total = 0u;
+    for (uint32_t k = head; k != NONE;) {
+        Layer l = layer_of(t, k);
+        uint32_t c0 = (uint32_t)cols & (MAX_COLS - 1u);
+        bool served = l.delta ? n > 0u && U64(l.rows, RUNS_KIX_AT + 8u * c0) != 0u : layer_serves(l, cols, n);
+        total += served ? 1u : (uint64_t)(l.end - l.start);
+        k = l.below;
+    }
+    return total;
+}
+
+// Column `c`'s reading in layer `l`'s kept sketch (`Layer::reading`): false when it keeps none.
+UKL_INLINE bool layer_reading(Layer l, uint32_t c, UKL_PRIVATE SkReading* r) {
+    if (l.delta) return false;
+    uint32_t len = span_len(l.rows, REL_SKETCHES_AT);
+    if (len == 0u || 8u * (c + 1u) > len) return false;
+    uint32_t e = span_at(l.rows, REL_SKETCHES_AT, 8u) + 8u * c;
+    uint32_t n = span_len(l.rows, e);
+    if (n == 0u) return false;
+    uint32_t at = span_at(l.rows, e, 1u);
+    return sk_reading(l.rows, at, at + n, r);
+}
+
+// Column `c`'s reading of the state at `head` (`State::reading`): its newest layer's sketch, a delta's rows not in it
+// (an estimate); all 0 when it keeps none.
+UKL_INLINE SkReading state_reading(CBlk t, uint32_t head, uint32_t c) {
+    SkReading r;
+    r.rows = 0u;
+    r.ndv = 0u;
+    r.sq = 0u;
+    for (uint32_t k = head; k != NONE;) {
+        Layer l = layer_of(t, k);
+        if (!l.delta) {
+            if (!layer_reading(l, c, &r)) {
+                r.rows = 0u;
+                r.ndv = 0u;
+                r.sq = 0u;
+            }
+            return r;
+        }
+        k = l.below;
+    }
+    return r;
+}

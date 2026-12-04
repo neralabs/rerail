@@ -662,7 +662,6 @@ impl<'a> State<'a> {
         }
         self.head?;
         let (mut min, mut max) = (i64::MAX, i64::MIN);
-        let mut top = None;
         for (_, m) in self.members() {
             match m {
                 Member::Layer(l) => {
@@ -670,7 +669,6 @@ impl<'a> State<'a> {
                         min = min.min(s.min);
                         max = max.max(s.max);
                     }
-                    top = top.or(Some(l));
                 }
                 // A delta's: the bounds its writers kept of the rows it added (`RunsHead::bounds`).
                 Member::Delta(d) => {
@@ -681,8 +679,7 @@ impl<'a> State<'a> {
                 }
             }
         }
-        // The newest layer's sketch: a delta's rows are not in it (an estimate).
-        let r = top.and_then(|l| l.reading(c.get())).unwrap_or_default();
+        let r = self.reading(c.get());
         Some(ColStats { min, max, rows: r.rows, ndv: r.ndv, sq: r.sq })
     }
 
@@ -701,6 +698,26 @@ impl<'a> State<'a> {
         let k: [i64; MAX_COLS] = core::array::from_fn(|i| key.get(i).copied().unwrap_or(0));
         let below = below.map(|(c, v)| (c.get() as u16, v));
         ProbeIter { chain: *self, cs, k, n: cols.len(), below, inner: None, layer: self.head }
+    }
+
+    /// Column `c`'s reading (`stats`' rows, ndv and sq; `ukl/delta/price.h`'s `state_reading`): its newest layer's
+    /// sketch, a delta's rows not in it (an estimate); all 0 when it keeps none.
+    pub fn reading(&self, c: usize) -> crate::sketch::Reading {
+        let top = self.members().find_map(|(_, m)| if let Member::Layer(l) = m { Some(l) } else { None });
+        top.and_then(|l| l.reading(c)).unwrap_or_default()
+    }
+
+    /// What a probe by the columns `cols` costs, from its members' indexes alone (the *Priced Chain Orders* page, §4;
+    /// `ukl/delta/trace.h`'s `probe_price`): 1 a member whose index answers the key (a delta's key index on its first
+    /// column; a layer's, `Layer::serves`), else each of its rows, walked. Of no key, every row.
+    pub fn probe_price(&self, cols: &[u16]) -> u64 {
+        self.members()
+            .map(|(_, m)| match m {
+                Member::Delta(d) if cols.first().is_some_and(|&c| d.runs.keyed(c as usize)) => 1,
+                Member::Layer(l) if l.serves(cols) => 1,
+                m => m.n() as u64,
+            })
+            .sum()
     }
 
     /// An upper bound on the rows `matching(cols, key)` gives, from its indexes alone (the joins design pass's F6: a
