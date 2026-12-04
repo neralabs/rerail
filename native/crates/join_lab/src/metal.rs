@@ -32,7 +32,7 @@ impl Wraps {
             let b = match m {
                 // SAFETY: the reservation outlives the wrap (`Loaded` releases its wraps first), read and written by
                 // the device only while the lab waits for it.
-                Mem::Reserved { p, len } => unsafe { rerail_device::device::wrap_host_memory(&shared.device, *p, *len) }?,
+                Mem::Reserved { p, len, .. } => unsafe { rerail_device::device::wrap_host_memory(&shared.device, *p, *len) }?,
                 // A block mapped from its file: wrapped over its whole pages (its file's tail page mapped whole), as a
                 // no-copy wrap is of whole pages.
                 // SAFETY: the mapping outlives the wrap, which the device only reads.

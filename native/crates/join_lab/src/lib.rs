@@ -380,7 +380,9 @@ fn read_runs(path: &Path, mut put: impl FnMut(usize, &[u8])) -> io::Result<()> {
 
 /// A region's memory in the lab: a reservation of its own (fresh pages read as zero), or a block mapped from a file.
 pub enum Mem {
-    Reserved { p: *mut u8, len: usize },
+    /// Its pages, found by their addresses while it lives (`held`, a ledger as a pool's lease has): a launch that binds
+    /// them (the `metal` engine's) holds them as it holds an engine's blocks (decision 0491 step 2).
+    Reserved { p: *mut u8, len: usize, held: Option<rerail_blocks::ledger::Tracked<()>> },
     Mapped(Block),
     /// A range of region `parent`'s memory (`Region::within`), at `at` there.
     Within { p: *mut u8, len: usize, parent: usize, at: usize },
@@ -389,7 +391,8 @@ pub enum Mem {
 impl Mem {
     fn reserve(len: usize) -> Mem {
         let len = len.max(1).next_multiple_of(PAGE);
-        Mem::Reserved { p: rerail_blocks::mem::reserve(len), len }
+        let p = rerail_blocks::mem::reserve(len);
+        Mem::Reserved { p, len, held: Some(rerail_blocks::ledger::Tracked::new((), p, len)) }
     }
 
     pub fn base(&self) -> usize {
@@ -407,7 +410,7 @@ impl Mem {
     }
 
     fn write(&self, at: usize, bytes: &[u8]) {
-        let (Mem::Reserved { p, len } | Mem::Within { p, len, .. }) = self else { panic!("a write into a mapped block") };
+        let (Mem::Reserved { p, len, .. } | Mem::Within { p, len, .. }) = self else { panic!("a write into a mapped block") };
         assert!(at + bytes.len() <= *len, "a write past a region: {at} + {} of {len}", bytes.len());
         // SAFETY: within the reservation, which only the lab's thread touches while it is loaded.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.add(at), bytes.len()) };
@@ -422,7 +425,9 @@ impl Mem {
 
 impl Drop for Mem {
     fn drop(&mut self) {
-        if let Mem::Reserved { p, len } = self {
+        if let Mem::Reserved { p, len, held } = self {
+            // Its ledger first: nothing finds the pages by their addresses once they are released.
+            drop(held.take());
             // SAFETY: the reservation's, released once, nothing reading it after.
             unsafe { rerail_blocks::mem::release(*p, *len) };
         }
