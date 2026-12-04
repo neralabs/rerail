@@ -28,9 +28,22 @@ Each cone lists its exits, inputs (derived relations outside it that it reads) a
 it (`parent`), and the cones it reads exits of (`Call`). `RERAIL_CONES_REPORT=FILE` writes a run's table, before the
 stage cut.
 
-Each relation's **digest** (`Graph::digest`) is its name and its rules as written: each rule's text (`show_rule`) with
-the split's id-range guards (`$d < 1610612736`) dropped and its body's literals sorted (`cones::canonical`). The same
-rules give the same digest in every program; the guards differed between two programs holding the same cone.
+Each relation's **digest** (`Graph::digest`) is its content, not its names: its rules' texts (`show_rule`) with the
+split's id-range guards (`$d < 1610612736`) dropped and its body's literals sorted (`cones::canonical`), its own name
+as `rr_self`, each derived relation it reads outside its recursive component as that relation's digest (`rr_d…`), and
+the literals sorted again under those names; a relation with no rules is its name. Components are digested in
+dependency order, over the whole program, whatever an executor takes. The same rules give the same digest in every
+program:
+
+- the guards differed between two programs holding the same cone;
+- a program holding two identical relations merges them (`MergeIdentical`) under one name: the dead-code program's
+  python.refs `rf_start` is its `start`, read so by every reader, and a digest by name matched none of python.refs'
+  cones there. Names left in, a read's new name also moved it in the sorted body;
+- a stage's copy (`staged_<hash>__NAME`) is the relation it copies: the stage cut records each copy's relation's digest
+  in the program reading it (setting `cone_copy_digest`, `cones::COPY_DIGEST`), and the copy digests as that;
+- an executor's reads are its inputs however the program makes them: in the swap's graph they digest by their name
+  (`Graph::taking_named`), as do their copies. `rf_module_alias`, derived across files in one program and a copy in
+  another, gave python.refs' readers of it two digests.
 
 ## Executors
 
@@ -52,10 +65,12 @@ and `.references` are stated: for each registered executor, those with no calls 
 2. every relation of the cone must be in the executor's table with an equal digest, else the cone runs by its rules
    (with `RERAIL_CONES_REPORT` set, the cone, its relations' digests and its rules are written, to pin a table). A
    stage holds some of an executor's relations; matching by relation, one table serves every stage;
-3. its reads are resolved against the cone's inputs and bases, and those of the executors it calls: by name, or by a
+3. a cone input that is one of the executor's relations by digest (`start`, which other rules read too) is no read: it
+   makes it itself. Any other input it does not read refuses the cone: the exits need what it would not have;
+4. its reads are resolved against the cone's inputs and bases, and those of the executors it calls: by name, or by a
    stage's copy (`staged_…__NAME`). One no cone reaches here is not given (`ExecCall::read_opt` is `None`): what
    reads it is not made here;
-4. every matched cone's relations lose their rules (and any `.form` of theirs), but for its exits that a rule left
+5. every matched cone's relations lose their rules (and any `.form` of theirs), but for its exits that a rule left
    reads, or that leave the program: each of those is a `.form`, with the reads it is given. An exit read only by an
    executor that calls it is not made as rows: the caller reads the callee's value (`ExecCall::value`), typed.
 

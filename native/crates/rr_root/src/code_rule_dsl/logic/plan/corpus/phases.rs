@@ -1237,12 +1237,21 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                 .collect();
             b.fields().set_qualifiers(&words);
         }
+        // Each copy's relation's digest here (`cones::COPY_DIGEST`): a cone reading the copy is the one reading the relation.
+        let cone_graph = {
+            use crate::code_rule_dsl::logic::program_image::cones;
+            let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+            cones::Graph::of(v, &about, &|_| false, &|_| None).map_err(|e| Error::Plan(format!("stage {name}: the cones: {e}")))?
+        };
         for e in &exports {
             let cols = v.columns_of(e).ok_or_else(|| Error::Plan(format!("stage {name}: {e} is not declared")))?;
             let cols: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
             let read = format!("{name}{}{e}", crate::code_rule_dsl::logic::plan::phased::SEP);
             b.fields().declare(&read, &cols);
             b.fields().add_input(&read);
+            if let Some(r) = v.find(e).and_then(|a| v.rel_of(a)) {
+                b.fields().add_setting(crate::code_rule_dsl::logic::program_image::cones::COPY_DIGEST, &format!("{read} {:016x}", cone_graph.digest(r)));
+            }
         }
         let mut rw = Renamed { v, staged: &exported, name: &name };
         // A rule the stage alone needs goes with it, a reader of a staged relation too: `pub_member`'s count helper

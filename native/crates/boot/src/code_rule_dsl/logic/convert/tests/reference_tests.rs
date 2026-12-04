@@ -773,6 +773,9 @@ def top():
         run(&dir.path().join("out-exec"))
     };
     let reported = std::fs::read_to_string(&report).unwrap_or_default();
+    if let Ok(to) = std::env::var("RERAIL_CONES_KEEP") {
+        std::fs::write(&to, &reported).unwrap();
+    }
     assert!(!reported.contains("# executor "), "an executor's cone has another key:\n{}", reported.split("# executor ").skip(1).map(|e| e.split("\n# program:").next().unwrap_or_default()).collect::<Vec<_>>().join("\n# executor "));
     assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
     assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");

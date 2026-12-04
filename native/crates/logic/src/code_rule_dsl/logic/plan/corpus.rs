@@ -13855,7 +13855,10 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             downstream.extend(more);
         }
         let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
-        let g = cones::Graph::taking(v, &about, &|_| false, &|_| None, &|r| taken.contains(&r) || reads_as_rows.contains(&r)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+        // A read of the executor's the program derives from its relations leaves the cone, as an output does: never in
+        // it. (Only those: a dead relation reading its internals, taken for leaving, would push them out of the cone.)
+        let read_downstream: std::collections::BTreeSet<RelId> = e.reads().iter().filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| downstream.contains(r)).collect();
+        let g = cones::Graph::taking_named(v, &about, &|r| read_downstream.contains(&r), &|_| None, &|r| taken.contains(&r) || reads_as_rows.contains(&r), &|n| e.reads().contains(&n)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
         let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| g.rel(n)).filter(|r| g.derived(*r)).collect();
         if exits.is_empty() {
             continue;
@@ -13869,9 +13872,12 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             .relations
             .iter()
             .filter_map(|r| {
+                // By content: a relation a merge of identical relations renamed (`rf_start` as `start`) is the same one.
                 let (n, d) = (g.name(*r), g.digest(*r));
+                if table.iter().any(|(_, k)| *k == d) {
+                    return None;
+                }
                 match table.iter().find(|(x, _)| *x == n) {
-                    Some((_, k)) if *k == d => None,
                     Some(_) => Some(format!("{n} (other rules)")),
                     None => Some(format!("{n} (not the executor's)")),
                 }
@@ -13886,6 +13892,9 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
                 let mut text = format!("# executor {}: the program's cone holds relations it does not make: {}\nexits: {}\ninputs: {}\nbases: {}\n", e.name(), off.join(", "), names(&cone.exits), names(&cone.inputs), names(&cone.bases));
                 for r in &cone.relations {
                     text.push_str(&format!("pin (\"{}\", 0x{:016x}),\n", g.name(*r), g.digest(*r)));
+                }
+                for r in &cone.inputs {
+                    text.push_str(&format!("input (\"{}\", 0x{:016x}),\n", g.name(*r), g.digest(*r)));
                 }
                 for r in v.rules().filter(|r| cone.relations.binary_search(&r.head().rel()).is_ok()) {
                     text.push_str(&v.show_rule(r));
@@ -13913,6 +13922,32 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             if let Some(p) = reach.iter().find(|p| p.as_str() == n).or_else(|| reach.iter().find(|p| p.starts_with("staged_") && p.ends_with(&staged))) {
                 reads.push((n, p.clone()));
             }
+        }
+        // Where RERAIL_CONES_REPORT names a file, a matched cone's relations and rules too, to compare a program's with
+        // another's (the digests are of these texts).
+        if let Ok(to) = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT") {
+            let names = |rs: &[RelId]| rs.iter().map(|r| g.name(*r)).collect::<Vec<_>>().join(" ");
+            let mut text = format!("# matched executor {}\nexits: {}\ninputs: {}\nbases: {}\nreads: {}\n", e.name(), names(&cone.exits), names(&cone.inputs), names(&cone.bases), reads.iter().map(|(n, p)| format!("{n}={p}")).collect::<Vec<_>>().join(" "));
+            for r in &cone.relations {
+                text.push_str(&format!("pin (\"{}\", 0x{:016x}),\n", g.name(*r), g.digest(*r)));
+            }
+            for r in &cone.inputs {
+                text.push_str(&format!("input (\"{}\", 0x{:016x}),\n", g.name(*r), g.digest(*r)));
+            }
+            for r in v.rules().filter(|r| cone.relations.binary_search(&r.head().rel()).is_ok()) {
+                text.push_str(&v.show_rule(r));
+                text.push('\n');
+            }
+            use std::io::Write as _;
+            std::fs::OpenOptions::new().create(true).append(true).open(&to).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{to}: {e}")))?;
+        }
+        // An input it does not read is one its exits need and it would not have: the cone is not its to make.
+        // One of its own relations (by content) is no read: it makes it itself, though the program, whose other rules
+        // read it, makes it too (`start`, merged with python.refs' `rf_start`).
+        let unread: Vec<&str> = cone.inputs.iter().filter(|r| !table.iter().any(|(_, k)| *k == g.digest(**r))).map(|r| g.name(*r)).filter(|n| !reads.iter().any(|(_, p)| p == n)).collect();
+        if !unread.is_empty() {
+            crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || format!("{}: reads {} it does not read", e.name(), unread.join(", ")));
+            continue;
         }
         taken.extend(cone.exits.iter().copied());
         matched.push((e, cone, reads));

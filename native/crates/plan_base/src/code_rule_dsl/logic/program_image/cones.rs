@@ -89,6 +89,8 @@ pub struct Graph {
     module: Vec<Option<usize>>,
     /// Each relation's rules' canonical texts, sorted (`canonical`).
     rule_texts: Vec<Vec<String>>,
+    /// Each relation's content digest (`digest`).
+    contents: Vec<u64>,
     names: Vec<String>,
 }
 
@@ -104,6 +106,13 @@ impl Graph {
     /// `of`, the relations `taken` names read as inputs: exits another cone's executor makes (decision 0765 §3), which
     /// no cone of this graph holds and whose rules it does not follow.
     pub fn taking(v: &Version, about: &About, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>, taken: &dyn Fn(RelId) -> bool) -> Result<Graph, crate::code_rule_dsl::logic::front::Error> {
+        Self::taking_named(v, about, leaves, module_of, taken, &|_| false)
+    }
+
+    /// `taking`, the relations `named` names (by name, a stage's copy by the name of what it copies) digested by their
+    /// names alone (`digest`): an executor's reads, made outside its cone however the program makes them, are its inputs
+    /// by name (`rf_module_alias`, made across files from what the stage before it handed on).
+    pub fn taking_named(v: &Version, about: &About, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>, taken: &dyn Fn(RelId) -> bool, named: &dyn Fn(&str) -> bool) -> Result<Graph, crate::code_rule_dsl::logic::front::Error> {
         let n = v.rel_end() as usize;
         let s = strata(v, about)?;
         let mut comp = vec![NONE; n];
@@ -128,9 +137,15 @@ impl Graph {
                 reads[comp[nat.rel.index()]].extend(nat.reads.iter().copied());
             }
         }
+        // A relation's rules are a set: two that print alike once guards drop are one (`rf_start`'s two copies).
         for t in &mut rule_texts {
             t.sort_unstable();
+            t.dedup();
         }
+        // Digests over the whole program's components, whatever is taken: an exit another executor makes is digested
+        // after what it reads, as in any other program.
+        let all: Vec<Vec<RelId>> = s.sccs.iter().map(|c| c.iter().copied().collect()).collect();
+        let contents = content_digests(v, &all, &rule_texts, &copies(v), named);
         let reads: Vec<Vec<RelId>> = reads.into_iter().map(|r| r.into_iter().collect()).collect();
         let mut readers: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); m];
         for (c, rs) in reads.iter().enumerate() {
@@ -151,7 +166,7 @@ impl Graph {
         }
         let names: Vec<String> = (0..n as u32).map(|r| v.rel_name(RelId(r)).to_owned()).collect();
         let module = names.iter().map(|n| module_of(n)).collect();
-        Ok(Graph { comp, comps, readers, reads, leaving, live, module, rule_texts, names })
+        Ok(Graph { comp, comps, readers, reads, leaving, live, module, rule_texts, contents, names })
     }
 
     pub fn name(&self, r: RelId) -> &str {
@@ -247,20 +262,15 @@ impl Graph {
         h.finalize().into()
     }
 
-    /// Relation `r`'s digest: its name and its rules' canonical texts (`canonical`), as `key` digests each, 64 bits. An
-    /// executor names the relations whose rules it makes by these (`cones::Executor::relations`): any cone made of them
-    /// alone is its to make, whichever of them a program or a stage cut from it holds (decision 0765).
+    /// Relation `r`'s digest, 64 bits, of its content and not its names (`content_digests`): its rules' canonical texts
+    /// (`canonical`), its own name left out and each derived relation it reads (but those of its recursive component)
+    /// by that relation's digest. An executor names the relations whose rules it makes by these
+    /// (`cones::Executor::relations`): any cone made of them alone is its to make, whichever of them a program or a stage
+    /// cut from it holds, and whatever names the program gave them. A program that holds two identical relations
+    /// merges them (`merge::MergeIdentical`): the dead-code program's `rf_start` is its `start`, and every rule reading it
+    /// reads `start` (decision 0765).
     pub fn digest(&self, r: RelId) -> u64 {
-        use sha2::Digest as _;
-        let mut h = sha2::Sha256::new();
-        h.update(self.name(r).as_bytes());
-        h.update([0]);
-        for k in &self.rule_texts[r.index()] {
-            h.update(k.as_bytes());
-            h.update([0]);
-        }
-        let d: [u8; 32] = h.finalize().into();
-        u64::from_le_bytes(d[..8].try_into().unwrap_or_default())
+        self.contents[r.index()]
     }
 
     /// Every cone the three proposals find (module docs), each once by its relations, with parents and calls.
@@ -488,6 +498,151 @@ pub fn table(g: &Graph, cones: &Cones) -> String {
 /// A rule's text (`Version::show_rule`) as a cone's key reads it: the engine's own id-range tests that the split adds
 /// (`$d < 1610612736`, `$n < 6917529027641081856`; `profile::dropped`'s `engine_test`) dropped, and the body's
 /// literals sorted: the rule as written, whatever passes ordered or guarded it in a program.
+/// Each relation's content digest (`Graph::digest`), components in dependency order: a rule's text with its head's
+/// name as `rr_self` and each read of a derived relation outside the head's component as `rr_d` and that relation's
+/// digest, canonical again (`canonical`) under those names.
+fn content_digests(v: &Version, comps: &[Vec<RelId>], rule_texts: &[Vec<String>], copies: &std::collections::HashMap<String, u64>, named: &dyn Fn(&str) -> bool) -> Vec<u64> {
+    use sha2::Digest as _;
+    let n = rule_texts.len();
+    let mut comp = vec![NONE; n];
+    for (i, c) in comps.iter().enumerate() {
+        for r in c {
+            comp[r.index()] = i;
+        }
+    }
+    let mut out = vec![0u64; n];
+    let mut by_name: std::collections::HashMap<&str, RelId> = std::collections::HashMap::new();
+    for r in 0..n as u32 {
+        by_name.insert(v.rel_name(RelId(r)), RelId(r));
+    }
+    let mut order: Vec<RelId> = comps.iter().flatten().copied().collect();
+    // A relation in no component (one with no rules) is digested first, by name.
+    let placed: BTreeSet<RelId> = order.iter().copied().collect();
+    let mut first: Vec<RelId> = (0..n as u32).map(RelId).filter(|r| !placed.contains(r)).collect();
+    first.append(&mut order);
+    for r in first {
+        let plain = copied(v.rel_name(r));
+        if named(plain) {
+            let d: [u8; 32] = sha2::Sha256::new().chain_update(b"input\0").chain_update(plain.as_bytes()).finalize().into();
+            out[r.index()] = u64::from_le_bytes(d[..8].try_into().unwrap_or_default());
+            continue;
+        }
+        if let Some(d) = copies.get(v.rel_name(r)) {
+            // A stage's copy is the relation it copies.
+            out[r.index()] = *d;
+            continue;
+        }
+        let mine = comp[r.index()];
+        let mut h = sha2::Sha256::new();
+        if rule_texts[r.index()].is_empty() {
+            // A base relation: its name is its content (a stage's copy by the relation's name, `staged_…__NAME`).
+            h.update(unstaged(v.rel_name(r)).as_bytes());
+        }
+        let mut texts: Vec<String> = rule_texts[r.index()]
+            .iter()
+            .map(|t| {
+                rename_atoms(t, &|name, head| {
+                    if head {
+                        return Some("rr_self".to_owned());
+                    }
+                    let x = *by_name.get(name)?;
+                    if rule_texts[x.index()].is_empty() && !copies.contains_key(name) && !named(copied(name)) {
+                        return (unstaged(name) != name).then(|| unstaged(name));
+                    }
+                    (mine == NONE || comp[x.index()] != mine).then(|| format!("rr_d{:016x}", out[x.index()]))
+                })
+            })
+            // Its body literals sorted again under the new names: a renamed read (`start` for `rf_start`) sorts elsewhere.
+            .map(|t| canonical(&t))
+            .collect();
+        texts.sort_unstable();
+        texts.dedup();
+        for t in &texts {
+            h.update(t.as_bytes());
+            h.update([0]);
+        }
+        let d: [u8; 32] = h.finalize().into();
+        out[r.index()] = u64::from_le_bytes(d[..8].try_into().unwrap_or_default());
+    }
+    out
+}
+
+/// The setting that names a stage's copy of a relation (`staged_<hash>__NAME`, an input of the program reading it) and
+/// that relation's digest in the program the stage was cut from (`Graph::digest`), as `COPY DIGEST` in hex: the copy is
+/// digested as the relation it copies, and so is each of its readers whatever stage made it (decision 0765).
+pub const COPY_DIGEST: &str = "cone_copy_digest";
+
+/// The program's copies and their relations' digests (`COPY_DIGEST`).
+fn copies(v: &Version) -> std::collections::HashMap<String, u64> {
+    use super::fields::ProgramFields as _;
+    v.setting_values(COPY_DIGEST).iter().filter_map(|t| t.split_once(' ')).filter_map(|(n, d)| Some((n.to_owned(), u64::from_str_radix(d.trim(), 16).ok()?))).collect()
+}
+
+/// The name of the relation a stage's copy copies (`staged_<hash>__NAME`: `NAME`), else `name`.
+fn copied(name: &str) -> &str {
+    match name.strip_prefix("staged_").and_then(|r| r.split_once("__")) {
+        Some((h, rest)) if h.bytes().all(|b| b.is_ascii_hexdigit()) => rest,
+        _ => name,
+    }
+}
+
+/// A stage's copy's name (`staged_<hash>__NAME`) without the stage's hash, which differs from program to program:
+/// `staged__NAME`.
+fn unstaged(name: &str) -> String {
+    match name.strip_prefix("staged_").and_then(|r| r.split_once("__")) {
+        Some((h, rest)) if h.bytes().all(|b| b.is_ascii_hexdigit()) => format!("staged__{rest}"),
+        _ => name.to_owned(),
+    }
+}
+
+/// `rule`'s text with each atom's relation name (an identifier before `(`, not a function's `@f(` nor in a string)
+/// replaced by `to(name, is_head)` where it answers.
+fn rename_atoms(rule: &str, to: &dyn Fn(&str, bool) -> Option<String>) -> String {
+    let bytes = rule.as_bytes();
+    let body_at = rule.find(" :- ").unwrap_or(rule.len());
+    let mut out: Vec<u8> = Vec::with_capacity(rule.len());
+    let (mut i, mut quoted) = (0usize, false);
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quoted {
+            out.push(c);
+            if c == b'\\' && i + 1 < bytes.len() {
+                out.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                quoted = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            quoted = true;
+            out.push(b'"');
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &rule[start..i];
+            let prev = if start > 0 { bytes[start - 1] } else { b' ' };
+            let atom = i < bytes.len() && bytes[i] == b'(' && prev != b'@' && prev != b'$';
+            match atom.then(|| to(word, start < body_at)).flatten() {
+                Some(t) => out.extend_from_slice(t.as_bytes()),
+                None => out.extend_from_slice(word.as_bytes()),
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 pub fn canonical(rule: &str) -> String {
     let Some((head, body)) = rule.split_once(" :- ") else { return rule.to_owned() };
     let mut lits: Vec<&str> = Vec::new();
