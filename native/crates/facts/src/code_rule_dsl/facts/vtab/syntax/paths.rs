@@ -518,7 +518,7 @@ fn cuts_of(lens: &[Option<(Len, bool)>]) -> Vec<usize> {
     cuts
 }
 
-/// A document's E ordinals where they are not its nodes' held places (0765): format 17's list (`g17::e_list`, its
+/// A document's E ordinals where they are not its nodes' held places (TS-001): format 17's list (`g17::e_list`, its
 /// writer's), read in place, or, for a tape without one (format 16's, or a writer given no plan), the same list made
 /// here by one pass over its parents. The nodes whose step codes an ordinal (in a kind-grouped slot, or a slot holding
 /// more than one child) and whose E ordinal (0722 §2: among their slot's children of their kind where the slot is
@@ -531,7 +531,7 @@ pub struct EOrds {
     tape: bool,
 }
 
-/// Language `tag`'s plan for format 17's writer (`g17::EPlan`, 0765): each slot by its parent's kind and the child's
+/// Language `tag`'s plan for format 17's writer (`g17::EPlan`, TS-001): each slot by its parent's kind and the child's
 /// field, from its node path tables (`Codes`). Registered by boot (`g17::set_e_planner`).
 pub fn e_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::EPlan> {
     let d = super::Dialect::new(tag).ok()?;
@@ -660,7 +660,7 @@ fn prev_path_sibling(f: FactsIn<'_>, q: u32, mut c: u32) -> Option<u32> {
 
 /// The step from parent `q` to its path child `c` (0722 §2's form E, `steps_of`'s for that child), written into `B`,
 /// and whether `c` is `q`'s only child (its step no bits). `None` where `c` is no path child of `q`. Reads, no sibling
-/// counted (0765): the child's field and slot, its kind and rank, its ordinal (its held place, or its entry in the
+/// counted (TS-001): the child's field and slot, its kind and rank, its ordinal (its held place, or its entry in the
 /// document's `EOrds`), whether its slot holds more than one (an entry, or a path sibling next to it in its field),
 /// the parent's escape (`EOrds`).
 fn step_at<B: Sink>(f: FactsIn<'_>, dialect: &super::Dialect, eo: &EOrds, q: u32, c: u32) -> Option<(B, bool)> {
@@ -835,7 +835,7 @@ pub fn root_of(text: &str) -> Option<&str> {
     unit_of(text)?.rsplit_once('\t').map(|(root, _)| root)
 }
 
-/// One document's node paths (decision 0722, 0765), held with its projection (`Projected::doc_paths`), which holds
+/// One document's node paths (decision 0722, TS-001), held with its projection (`Projected::doc_paths`), which holds
 /// its granules and their keys (`path_keyed`): its root, its granules' base atoms, its keys found by key for a path
 /// read back, and its E ordinals where its tape holds none. Nothing of a node is kept: a path is made from the node's
 /// chain on each ask, each step a few reads.

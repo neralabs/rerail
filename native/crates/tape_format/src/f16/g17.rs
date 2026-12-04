@@ -33,7 +33,7 @@ pub(crate) const BLOCKS: usize = 52;
 pub(crate) const CODES_AT: usize = 56;
 pub(crate) const PLACES_HELD: usize = 60;
 pub(crate) const LINE_GROUPS_AT: usize = 64;
-/// Where its E list (0765) and granule list (0766) lie in its home, past its presence and index (`e_list`); 0 for none.
+/// Where its E list (TS-001) and granule list (TS-002) lie in its home, past its presence and index (`e_list`); 0 for none.
 pub const E_AT: usize = 68;
 /// The view's format number.
 pub const FORMAT: u32 = rerail_reads::view::F17_FORMAT;
@@ -720,7 +720,7 @@ impl Tape for F17<'_> {
 
 /// What a language's node path tables (decision 0722) say of each slot, by its parent's kind code and the child's
 /// field: 0 the parent's table lacks the field, 1 listed, 2 listed and kind-grouped; a kind with no table has no row.
-/// Made by the engine from its path tables (`set_e_planner`), read by the writer's E list (`e_list`, 0765).
+/// Made by the engine from its path tables (`set_e_planner`), read by the writer's E list (`e_list`, TS-001).
 pub struct EPlan {
     pub fields: usize,
     /// Each kind code's row in `slots`, `u32::MAX` for a kind with no table.
@@ -739,7 +739,7 @@ static E_PLANNER: std::sync::OnceLock<fn(u8) -> Option<EPlan>> = std::sync::Once
 
 /// What each kind is to a document's granules (decision 0083 §3; facts' `granules::kind_flags`: 1 a definition, 2 a
 /// wrapper, 4 a body, 8 a container's owner), by kind code. Made by the engine (`set_g_planner`), read by the writer's
-/// granule list (`lists`, 0766).
+/// granule list (`lists`, TS-002).
 pub struct GPlan {
     pub flags: Vec<u8>,
 }
@@ -817,13 +817,13 @@ fn e_find(b: &[u8], e: usize, k: usize, i: u32) -> Option<u32> {
 /// or `None` for a language without an `EPlan`. Its header: the E list's two (starts, entries) pairs, then the granule
 /// list's (entries, count), entries 0 for none.
 ///
-/// - The E list (0765): each path child's E ordinal (decision 0722 §2: among its slot's children of its kind where
+/// - The E list (TS-001): each path child's E ordinal (decision 0722 §2: among its slot's children of its kind where
 ///   the slot is kind-grouped, else among its slot's), listed where its step codes one and it is not its held place,
 ///   or its path siblings either side do not show that its slot holds more than one (its field's others past
 ///   another's); each listed parent with a path child in a field its table lacks. Each list's starts a block of
 ///   `SIDE_BLOCK` nodes, then its entries, as the side lists are laid. A node path's step is then a few reads
 ///   (`paths::step_at`).
-/// - The granule list (0766): each granule's start past the root's and its parent granule (0 the root's), in
+/// - The granule list (TS-002): each granule's start past the root's and its parent granule (0 the root's), in
 ///   preorder: the granules of decision 0083 §3, unfolded, as facts' `granules::cut` makes them over the document's
 ///   named nodes. A document's node paths read them (`granules::granule_cut`), no walk of its nodes.
 ///

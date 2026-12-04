@@ -402,14 +402,14 @@ impl PathCut {
     }
 }
 
-/// Language `tag`'s `GPlan`: each kind code's granule flags, for format 17's writer's granule list (0766,
+/// Language `tag`'s `GPlan`: each kind code's granule flags, for format 17's writer's granule list (TS-002,
 /// `g17::set_g_planner`).
 pub fn g_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::GPlan> {
     let d = Dialect::new(tag).ok()?;
     Some(rerail_tape_format::f16::g17::GPlan { flags: (0..d.names.len()).map(|k| d.granule_kind(k as u16) & (DEF | WRAPPER | BODY | OWNER)).collect() })
 }
 
-/// The granules node paths are read by and their keys (`Table::keys`, 0766): the tape's granule list and keys made
+/// The granules node paths are read by and their keys (`Table::keys`, TS-002): the tape's granule list and keys made
 /// a granule at a time (`granule_cut`) where it holds one, else `number_keyed`'s.
 pub fn path_keyed(p: &Projected, dialect: &Dialect) -> (PathCut, Vec<String>) {
     granule_cut(p, dialect).unwrap_or_else(|| table_cut(p, dialect))

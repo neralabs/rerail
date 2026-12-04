@@ -19,9 +19,9 @@ pub enum Format {
 /// (decision 0656 step 3): the tape's auxiliary index after its presence, in its home (`lay_aux`). Layout 9: its
 /// SIBLINGS of named children (version 2) and its NAMED section. Layout 10: its COUNTS' strays (version 2). Layout 11:
 /// its COMMENTS section, and every home with its index (a home without one is refused). Its format 16 key (1116) is a
-/// 16z home's of layout 1, which holds no index: refused, so read cold. Layout 12 (0765): a format 17 home's E list
+/// 16z home's of layout 1, which holds no index: refused, so read cold. Layout 12 (TS-001): a format 17 home's E list
 /// after its index, for node paths' steps. Layout 13: the list also holds a node whose slot holds more than one where
-/// its path siblings either side do not show it. Layout 14 (0766): the granule list after the E list, its header 24
+/// its path siblings either side do not show it. Layout 14 (TS-002): the granule list after the E list, its header 24
 /// bytes.
 const F16_LAYOUT: u32 = 14;
 

@@ -1,11 +1,11 @@
-# 0766: Node paths' granules are read from format 17, and the writer makes both lists in one walk
+# TS-002: Node paths' granules are read from format 17, and the writer makes both lists in one walk
 
 Status: built (2026-12-04). Design page "Granules from the Tape" (https://claude.ai/artifact/GmimSecXQFdRCiCHYvHqKW).
-Follows 0765.
+Follows TS-001.
 
 ## Intro
 
-After 0765 about half of `@node_path` was a document's granule cut: `number_keyed`, the node numbering's own
+After TS-001 about half of `@node_path` was a document's granule cut: `number_keyed`, the node numbering's own
 function (decision 0083 §3), which walks every node of the projection, places each granule in a slot and builds the id
 table (counts, runs, jumps). Node paths read three things of it: a node's granule, a granule's start and parent, and
 the keys. The spike (b1b51c864b) measured two ways to cut less:

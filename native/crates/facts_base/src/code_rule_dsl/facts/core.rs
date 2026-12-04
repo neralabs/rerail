@@ -1052,22 +1052,22 @@ impl<'a> FactsIn<'a> {
         let index = self.index();
         on_tape!(self, |t| index.place(t, id))
     }
-    /// `Tape::held_e` (0765).
+    /// `Tape::held_e` (TS-001).
     #[inline]
     pub fn held_e(&self, id: u32) -> Option<Option<u32>> {
         on_tape!(self, |t| t.held_e(id as usize))
     }
-    /// `Tape::held_e_escaped` (0765).
+    /// `Tape::held_e_escaped` (TS-001).
     #[inline]
     pub fn held_e_escaped(&self, id: u32) -> Option<bool> {
         on_tape!(self, |t| t.held_e_escaped(id as usize))
     }
-    /// `Tape::held_g_len` (0766).
+    /// `Tape::held_g_len` (TS-002).
     #[inline]
     pub fn held_g_len(&self) -> Option<usize> {
         on_tape!(self, |t| t.held_g_len())
     }
-    /// `Tape::held_g` (0766).
+    /// `Tape::held_g` (TS-002).
     #[inline]
     pub fn held_g(&self, k: usize) -> (u32, u32) {
         on_tape!(self, |t| t.held_g(k))
