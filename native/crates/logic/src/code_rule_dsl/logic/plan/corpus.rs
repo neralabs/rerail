@@ -651,9 +651,9 @@ fn chunk_mix<'a>(docs: impl Iterator<Item = (&'a str, usize)>) -> String {
 }
 
 /// How many chunks evaluate at once: `RERAIL_CHUNKS_AT_ONCE`, else the pool's threads less the main thread's (which
-/// files them), at most 16. One is the main thread alone, on its own connection, as before.
+/// files them), at most 8. One is the main thread alone, on its own connection, as before.
 pub fn chunks_at_once() -> usize {
-    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(16)).max(1)
+    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(8)).max(1)
 }
 
 /// Q88: what chunk `n` plans with is the run's as filed once chunks `0..=n - plan_window()` were, whether the chunks
@@ -6192,19 +6192,8 @@ fn run_observed_within(
             start.total() >> 20, start.heap >> 20, start.host_blocks >> 20, h[0].1 >> 20, h[1].1 >> 20, h[2].1 >> 20, start.leased >> 20, start.idle >> 20, start.ledger >> 20
         )
     });
-    // Scale down the first window's chunk size on small/medium corpora so the first window does not swallow the corpus
-    // into fewer than `SPREAD * chunks_at_once` chunks (decision 0690, Q314: deterministic in `docs.len()` and
-    // `chunks_at_once`). Large corpora (`>= 1,400` files) keep `FIRST_NODES` unchanged.
-    let first_nodes = if std::env::var_os("RERAIL_PROBE_NODES").is_some() {
-        probe_nodes()
-    } else if !docs.is_empty() {
-        let est = docs.len().saturating_mul(1_500) / (sizing::SPREAD * chunks_at_once).max(1);
-        est.clamp(16_384, sizing::FIRST_NODES)
-    } else {
-        sizing::FIRST_NODES
-    };
     let schedule = parking_lot::Mutex::new(sizing::Schedule::new(
-        first_nodes,
+        probe_nodes(),
         chunk_nodes,
         plan_window,
         chunks_at_once,
