@@ -316,8 +316,9 @@ by hand but ssh without a password:
   `cargo-nextest` at this Mac's version (`setup` records both in the installed farm's `provision.json`);
 - the farm's sccache ("A host's compile cache").
 
-The first two need sudo; on a machine whose user has none (an owner's own), it says what is
-missing and changes nothing there. Each step is checked first, so a provisioned host costs one ssh
+The first two need root: sudo, or where the user has none but is in the `docker` group (the
+Sparks), the packages are installed through docker, by apt run in the host's own root from a
+container (`chroot /host`). With neither, it says what is missing. Each step is checked first, so a provisioned host costs one ssh
 round trip. `setup` runs it on every running Linux host, and the farm on each guest it starts,
 before the guest takes a command. Until farm 75 `setup` skipped a stopped guest ("checked when it
 runs") and nothing else did, so a cloud host made after the last `setup`, or stopped at it, ran

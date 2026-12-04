@@ -4,7 +4,8 @@
     scripts/build/farm/provision.py [HOST...]   (default: every enabled Linux host that runs now)
 
 - the build packages (`PACKAGES`) and docker, with the host user in its group, where the user has
-  sudo (an owner's machine without it is told what is missing, never changed);
+  sudo, else through docker (apt in the host's root, from a container) where the user is in its
+  group;
 - with sudo, no unattended upgrades (a background apt run is noise in a benchmark);
 - rustup, the toolchain of rust-toolchain.toml with aarch64-apple-darwin's std (the Mac compiles),
   and cargo-nextest at this Mac's version (`setup` records both in `provision.json`);
@@ -51,8 +52,15 @@ if command -v dpkg >/dev/null 2>&1; then
     if [ -n "$su" ]; then
       sudo -n apt-get update -qq >/dev/null 2>&1
       if sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $miss >/dev/null 2>&1; then echo "installed: $miss"; else echo "FAILED: apt-get install $miss"; fi
+    elif id -nG "$(id -un)" | grep -qw docker; then
+      # No sudo, but docker: apt as root in the host's own root, from a container (the farm's image).
+      if docker run --rm --network host -v /:/host ubuntu:24.04 chroot /host sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $miss" >/dev/null 2>&1; then
+        echo "installed (through docker): $miss"
+      else
+        echo "FAILED: apt-get install $miss (through docker)"
+      fi
     else
-      echo "MISSING (no sudo): $miss"
+      echo "MISSING (no sudo, no docker): $miss"
     fi
   fi
 fi
