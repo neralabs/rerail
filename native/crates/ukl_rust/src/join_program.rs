@@ -621,7 +621,8 @@ struct ProgP {
     phases: u32,
     dispatches: u32,
     end: u32,
-    pad: u32,
+    /// The launch's chain's stamp (`ctl[5]`; not 0).
+    stamp: u32,
 }
 #[repr(C)]
 struct SizeOp {
@@ -6090,8 +6091,9 @@ impl Prog {
         let (d, p, mode, back) = (self.ctl(1).load(SeqCst), self.ctl(0).load(SeqCst), self.ctl(3).load(SeqCst), self.ctl(2).load(SeqCst));
         if d == 0 {
             let pp = self.ctl(9).load(SeqCst);
-            let n = if self.ctl(5).load(SeqCst) == 0 {
-                self.ctl(5).store(1, SeqCst);
+            let began = self.ctl(5).load(SeqCst) != 0;
+            self.ctl(5).store(self.a.stamp, SeqCst);
+            let n = if !began {
                 self.phase_enter(1)
             } else if pp >> 30 == 1 {
                 self.ctl(9).store(0, SeqCst);
