@@ -13,10 +13,11 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use crate::code_rule_dsl::workspace::secret_names::SecretNamePatterns;
 
 /// The run's own settings in the options a run is given (`corpus`, `tools`): no policy option takes one's name
 /// (`describe::options`).
-pub(super) const RUN_SETTINGS: [&str; 9] = ["inputFiles", "dialect", "toolCalls", "reuse", "memo", "env", "factorize", "phase_dir", "phase_no_loads"];
+pub(super) const RUN_SETTINGS: [&str; 10] = ["inputFiles", "dialect", "toolCalls", "reuse", "memo", "env", "factorize", "phase_dir", "phase_no_loads", "secretNames"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -31,6 +32,10 @@ struct Request {
     /// The tool calls the run is given (`[{"id", "tool", "input"}]`, the `toolCalls` setting: `corpus::added`).
     #[serde(default)]
     tool_calls: Option<Value>,
+    /// The names the host judges secret-like (`SENSITIVE_FILE_NAMES` and `SENSITIVE_FOLDER_NAMES`): a file so named, or
+    /// that links to one, is read by no policy of the run (`corpus::withheld`), so no finding carries its text.
+    #[serde(default)]
+    secret_names: Option<SecretNamePatterns>,
     /// Option values by policy (its path, as in `policies`); a policy not named takes its declared defaults.
     #[serde(default)]
     options: BTreeMap<PathBuf, Map<String, Value>>,
@@ -54,7 +59,11 @@ pub fn run(request: &str) -> Result<String, String> {
 pub fn run_kept(request: &str) -> Result<String, String> {
     let request = read(request)?;
     let listed = crate::code_rule_dsl::logic::plan::corpus::corpus_files(&request.root).map_err(|e| e.to_string())?;
-    let paths: Vec<&String> = listed.by_label.values().flatten().chain(&listed.text).collect();
+    let secret = request.secret_names.as_ref().map(SecretNamePatterns::compiled).transpose().map_err(|e| e.reason)?;
+    let at = secret.as_ref().map(|names| names.at(&request.root));
+    let paths: Vec<&String> = listed.by_label.values().flatten().chain(&listed.text)
+        .filter(|path| at.as_ref().is_none_or(|at| !at.withholds(path)))
+        .collect();
     let ran = ran(&request)?;
     serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "files": ran.files, "paths": paths})).map_err(|e| e.to_string())
 }
@@ -152,6 +161,9 @@ fn run_options(request: &Request, mut options: Map<String, Value>) -> Value {
     }
     if let Some(calls) = &request.tool_calls {
         options.insert("toolCalls".to_owned(), calls.clone());
+    }
+    if let Some(names) = &request.secret_names {
+        options.insert("secretNames".to_owned(), json!({"files": names.files, "folders": names.folders}));
     }
     if options.is_empty() { Value::Null } else { Value::Object(options) }
 }

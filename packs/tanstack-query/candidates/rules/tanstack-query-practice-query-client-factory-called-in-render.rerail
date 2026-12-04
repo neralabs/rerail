@@ -179,31 +179,32 @@ tqf_server(f) :- kind(k, "call_expression"), field(k, "function", e), tqf_sym(e,
 .decl tqf_test_doc(d: number)
 tqf_test_doc(d) :- doc(d, p, _), match("(.*/)?(test-?utils?|testUtils|test-helpers?|testing|mocks|\\.storybook)(/.*|\\.[a-z]+)", p).
 
-// The cases, `cases/tanstack-query-practice-query-client-factory-called-in-render/`, read as one repository: each line
-// ending in `// caught` is reported, and no other line. A line marked `// cross-lane` is a real finding the engine
-// misses today: a .tsx file's cross-file join never sees .ts files (and the reverse).
+// The cases,
+// `upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/`, read as
+// one repository: each line ending in `// caught` is reported, and no other line. A line marked `// cross-lane` is a
+// real finding the engine misses today: a .tsx file's cross-file join never sees .ts files (and the reverse).
 .test cases exactly
-    .fixture "package.json" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/package.json"
-    .fixture "tsconfig.json" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/tsconfig.json"
-    .fixture "tsconfig.base.json" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/tsconfig.base.json"
-    .fixture "src/app/dashboard/providers.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/dashboard/providers.tsx"
-    .fixture "src/app/posts/page.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/posts/page.tsx"
-    .fixture "src/app/posts/posts.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/posts/posts.tsx"
-    .fixture "src/app/providers.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/providers.tsx"
-    .fixture "src/app/settings/providers.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/settings/providers.tsx"
-    .fixture "src/app/stable-providers.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/stable-providers.tsx"
-    .fixture "src/app/users/page.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/users/page.tsx"
-    .fixture "src/components/AppShell.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/components/AppShell.tsx"
-    .fixture "src/components/Widget.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/components/Widget.tsx"
-    .fixture "src/hooks/use-app-query-client.ts" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/hooks/use-app-query-client.ts"
-    .fixture "src/lib/get-query-client.ts" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/lib/get-query-client.ts"
-    .fixture "src/lib/index.ts" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/lib/index.ts"
-    .fixture "src/lib/make-query-client.ts" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/lib/make-query-client.ts"
-    .fixture "src/lib/query-client.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/lib/query-client.tsx"
-    .fixture "src/lib/query.ts" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/lib/query.ts"
-    .fixture "src/lib/store.ts" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/lib/store.ts"
-    .fixture "src/test-utils.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/test-utils.tsx"
-    .fixture "src/app/reports/providers.tsx" from "../cases/tanstack-query-practice-query-client-factory-called-in-render/src/app/reports/providers.tsx"
+    .fixture "package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/package.json"
+    .fixture "tsconfig.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/tsconfig.json"
+    .fixture "tsconfig.base.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/tsconfig.base.json"
+    .fixture "src/app/dashboard/providers.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/dashboard/providers.tsx"
+    .fixture "src/app/posts/page.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/posts/page.tsx"
+    .fixture "src/app/posts/posts.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/posts/posts.tsx"
+    .fixture "src/app/providers.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/providers.tsx"
+    .fixture "src/app/settings/providers.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/settings/providers.tsx"
+    .fixture "src/app/stable-providers.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/stable-providers.tsx"
+    .fixture "src/app/users/page.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/users/page.tsx"
+    .fixture "src/components/AppShell.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/components/AppShell.tsx"
+    .fixture "src/components/Widget.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/components/Widget.tsx"
+    .fixture "src/hooks/use-app-query-client.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/hooks/use-app-query-client.ts"
+    .fixture "src/lib/get-query-client.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/lib/get-query-client.ts"
+    .fixture "src/lib/index.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/lib/index.ts"
+    .fixture "src/lib/make-query-client.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/lib/make-query-client.ts"
+    .fixture "src/lib/query-client.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/lib/query-client.tsx"
+    .fixture "src/lib/query.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/lib/query.ts"
+    .fixture "src/lib/store.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/lib/store.ts"
+    .fixture "src/test-utils.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/test-utils.tsx"
+    .fixture "src/app/reports/providers.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-client-factory-called-in-render/src/app/reports/providers.tsx"
     .expect _ at "src/app/dashboard/providers.tsx":8
     .expect _ at "src/app/settings/providers.tsx":8
     .expect _ at "src/components/AppShell.tsx":11

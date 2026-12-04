@@ -14,6 +14,7 @@
 use crate::kinds::{K, f};
 use crate::scan::{Found, Scanner, Valid, bit, t::*};
 use crate::{Refusal, Tape, key, stores};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Widths, Writer};
 
 type R<T> = Result<T, Refusal>;
@@ -128,6 +129,8 @@ struct P<'a> {
     /// The tokens of the gap being read (`gap_token`): written when a node ends it (`flush_gap`),
     /// a `block_continuation` among them (`next`).
     gap: Vec<(K, usize, usize)>,
+    /// The parse's budget, read as the scanner's tokens are read (`next`).
+    guard: Guard<'a>,
 }
 
 /// The parse's state, to go back to (`P::save`).
@@ -139,13 +142,14 @@ struct Saved {
     sc: crate::scan::Saved,
 }
 
-/// `src` parsed.
+/// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
-    parse_into(src, &mut Writer::<Widths>::finish_columns)
+    parse_into(src, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
 }
 
-/// [`parse`], the writer finished by `finish`: format 15's columns, or format 16 (decision 0293).
-pub fn parse_into<Out>(src: &[u8], finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
+/// (decision 0293).
+pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
     if let Some(at) = src.iter().position(|&c| c == 0) {
         return Err(Refusal::Lex(at as u32));
     }
@@ -154,8 +158,8 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn FnMut(Writer) -> Result<Out,
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P { src, sc: Scanner::new(src), at: 0, last: 0, w: Writer::new(0, widths, src.len() / 2 + 16), open: Vec::new(), title_at: usize::MAX, gap: Vec::new() };
-        p.document()?;
+        let mut p = P { src, sc: Scanner::new(src), at: 0, last: 0, w: Writer::new(0, widths, src.len() / 2 + 16), open: Vec::new(), title_at: usize::MAX, gap: Vec::new(), guard };
+        guard::run(|| p.document()).map_err(Refusal::Stopped)??;
         if p.sc.unsure {
             return Err(Refusal::Parse(0));
         }
@@ -219,11 +223,13 @@ impl<'a> P<'a> {
 
     /// The scanner's token here, given the external tokens the state takes; a
     /// `block_continuation` it finds is written in the node the parse is in, and the scan goes on.
+    /// Every token scanned passes here, so it is the guard's step.
     fn next(&mut self, valid: Valid) -> R<Option<Tok>> {
         if self.open.len() >= MAX_DEPTH {
             return self.refuse();
         }
         loop {
+            self.guard.step();
             let start = self.at;
             let Some(Found { tok, end }) = self.sc.scan_at(start, valid | bit(BLOCK_CONTINUATION)) else {
                 return Ok(None);
@@ -1448,5 +1454,33 @@ impl<'a> P<'a> {
         self.w.close(n_row, row_end as u32);
         self.last = row_end;
         Ok(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_into(src, guard, &mut Writer::<Widths>::finish_columns).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent: before the parse, or as it
+    /// goes.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"# a\n\nb\n\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
     }
 }

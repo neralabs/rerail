@@ -449,7 +449,7 @@ const times = (count: number, event: string): string[] => Array.from({ length: c
 /** A checkout of the repository at `<folder>/<name>` on a new branch from `from`, recorded as a session start does. */
 function addCheckout(ws: Workspace, name: string, from: string): string {
   git(ws.repo, "worktree", "add", "-q", "-b", name, join(ws.folder, name), from);
-  return recordCheckout(ws.database, join(ws.folder, name)).checkoutPath;
+  return recordCheckout(ws.database, join(ws.folder, name), "person").checkoutPath;
 }
 
 /** The checkout's last scan, scan mark and conflicts as a new service reads them. */
@@ -925,7 +925,7 @@ describe("Merge Assist's stop and a detection pass in flight", { timeout: 60_000
     // Another repository in the same database with Merge Assist on, its checkout's work conflicting with one peer: a
     // scan there stores what it found once Merge Assist is off in the first.
     const other = await workspace();
-    const { repositoryKey } = recordCheckout(ws.database, other.repo);
+    const { repositoryKey } = recordCheckout(ws.database, other.repo, "person");
     setUpRepository(ws.database, repositoryKey, { packs: [] });
     setRepositoryStarted(ws.database, repositoryKey, true);
     commitPeer(other, 0, "Orders, take 0");

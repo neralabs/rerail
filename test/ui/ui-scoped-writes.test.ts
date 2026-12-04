@@ -222,7 +222,6 @@ describe("the page's rule pack writes", () => {
     changeScope({ repository: "A" });
     data.repository = { setUp: false };
     ui.view = "review";
-    ui.settingUp = false;
   });
 
   it("never puts the repository it started in back on another repository's page when it fails after a switch", async () => {
@@ -240,30 +239,27 @@ describe("the page's rule pack writes", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("sends Set up with suggested packs before a review switch clicked after it, so the switch is not undone", async () => {
+  it("adds the suggested packs in one write, each at its folder, which sets the repository up; a pack removed after it is queued behind", async () => {
     data.recommendations = recommended;
-    page().setUpRecommended();
-    page().keepPack("zod", false, "Zod switched off.");
+    ui.view = "packs";
+    void page().addPacks(["tslint", "zod"], "TSLint and Zod added.", "Couldn’t add the suggested rule packs");
+    void page().removePack("zod", "Zod removed.", "Couldn’t remove Zod");
 
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]!.body).toEqual({ repository: "A", add: [pack("tslint", "web"), pack("zod", "")], configure: true });
+    expect(writes()[0]!.body).toEqual({ repository: "A", add: [pack("tslint", "web"), pack("zod", "")] });
     writes()[0]!.answer(200, {});
     await vi.waitFor(() => expect(writes()).toHaveLength(2));
     expect(writes()[1]!.body).toEqual({ repository: "A", remove: [pack("zod", "")] });
     expect([...data.attachedPacks.keys()]).toEqual(["tslint"]);
   });
 
-  it("shows the recommended packs added once they load, so a switch clicked then is queued behind the set-up", async () => {
-    page().setUpRecommended();
+  it("places the suggested packs once the recommendations load, when they are added before that", async () => {
+    ui.view = "packs";
+    void page().addPacks(["tslint", "zod"], "TSLint and Zod added.", "Couldn’t add the suggested rule packs");
     recommendationsRead().answer(200, { recommendations: recommended });
-    await vi.waitFor(() => expect(data.repository).toEqual({ setUp: true }));
-    page().keepPack("zod", false, "Zod switched off.");
 
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]!.body).toEqual({ repository: "A", add: [pack("tslint", "web"), pack("zod", "")], configure: true });
-    writes()[0]!.answer(200, {});
-    await vi.waitFor(() => expect(writes()).toHaveLength(2));
-    expect(writes()[1]!.body).toEqual({ repository: "A", remove: [pack("zod", "")] });
+    expect(writes()[0]!.body).toEqual({ repository: "A", add: [pack("tslint", "web"), pack("zod", "")] });
   });
 
   it("keeps the other recommended packs when a pack is added during the review, as from its panel", async () => {

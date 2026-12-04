@@ -4,19 +4,9 @@
  * placement and mode read before the edit. Such a rule is left out of the run, with a failure that says which file
  * changed.
  */
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { AuditFailure } from "../audit/audit.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-
-/** The SHA-256 (hex) of the file at `path`; undefined where it cannot be read. */
-function sha256Of(path: string): string | undefined {
-  try {
-    return createHash("sha256").update(readFileSync(path)).digest("hex");
-  } catch {
-    return undefined;
-  }
-}
+import { ruleFileSha256 } from "./rr-rule-reads.js";
 
 /** A `.rerail` rule as the catalog read it: its id, and its files (each of its documents, then each file they include). */
 type ReadRule = Pick<RerailRuleEntry, "id" | "files">;
@@ -27,7 +17,7 @@ type ReadRule = Pick<RerailRuleEntry, "id" | "files">;
  */
 function changedFile(rule: ReadRule, hashes: Map<string, string | undefined>): string | undefined {
   return rule.files.find(file => {
-    if (!hashes.has(file.path)) hashes.set(file.path, sha256Of(file.path));
+    if (!hashes.has(file.path)) hashes.set(file.path, ruleFileSha256(file.path));
     return hashes.get(file.path) !== file.sha256;
   })?.path;
 }

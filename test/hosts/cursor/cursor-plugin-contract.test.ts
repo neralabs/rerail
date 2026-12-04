@@ -406,7 +406,7 @@ describe("Cursor plugin contract", () => {
     const followUp = await handleCursorEvent({ ...common, loop_count: 0 }, stopLoop, storage);
     expect(stopLoop.events.map(event => event.kind)).toEqual(["turn-end"]);
     expect(followUp).toEqual({ followup_message: expect.stringMatching(/^Rerail finished checking your earlier edits/u) });
-    expect(followUp.followup_message).toContain("- a.ts:2:7 — Do not write bad. [test:no-bad]");
+    expect(followUp.followup_message).toContain("- `a.ts:2:7` — Do not write bad. [test:no-bad]");
     // The person sees none of a hook's text in Cursor, so the agent is asked to relay the rule's line (with no dashboard
     // running here, the rule stays unlinked and the line carries no link).
     expect(followUp.followup_message).toContain("Begin your next reply with these lines, exactly as written:\n`◆ Rerail · test:no-bad  steered`");
@@ -417,7 +417,7 @@ describe("Cursor plugin contract", () => {
     expect(await handleCursorEvent({ ...common, loop_count: CURSOR_FOLLOWUP_LOOP_LIMIT }, stopLoop, storage)).toEqual({});
     const toolResult = { ...common, hook_event_name: "postToolUse", tool_use_id: "read-1", tool_name: "Read", tool_output: "ok" };
     expect(await handleCursorEvent(toolResult, scriptedLoop({}), storage)).toEqual({
-      additional_context: expect.stringContaining("- a.ts:2:7 — Do not write bad. [test:no-bad]"),
+      additional_context: expect.stringContaining("- `a.ts:2:7` — Do not write bad. [test:no-bad]"),
     });
   });
 

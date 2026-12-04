@@ -1,0 +1,17 @@
+package a
+
+/** x */
+@InternalApi
+private[akka] case class B(x: Int)
+
+trait C { self: D =>
+
+  /** doc */
+  final def e: Int = 1
+  def f: Boolean
+
+  /** doc */
+  def g: Int = 2
+  type ===[A, B] = A Is B
+  def h(p: String): AbstractFile | Null = k(p)
+}

@@ -146,6 +146,7 @@ export const GROUPS = {
 export const UNGUARDED = {
   "release-pr": "whether this is the Release pull request, which its branch decides, no file path",
   rust: "the Rust jobs build and test crates; cargo's inputs are no TypeScript import closure",
+  fuzz: "the lean parser fuzzing builds crates with cargo-fuzz; cargo's inputs are no TypeScript import closure",
   "rust-all": "scripts/check/ci/rust-selection.mjs selects from cargo's packages and module trees, no import closure",
   "rust-packages": "scripts/check/ci/rust-selection.mjs, as rust-all",
   "rust-cargo-args": "scripts/check/ci/rust-selection.mjs, as rust-all",

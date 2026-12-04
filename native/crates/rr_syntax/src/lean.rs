@@ -22,9 +22,12 @@
 //!   before the operand: the nodes from there on move up one.
 //! - **Comments** are placed as the parse passes them, by `tape::flatten`'s rules; the next
 //!   one's start is kept, so a node costs one compare for them.
-//! - **Backtracking** cuts the tape, the stack and the comments back to a mark.
+//! - **Backtracking** cuts the tape, the stack and the comments back to a mark. What a choice
+//!   decided is kept by its token (`syntax::Choices`), so a parse back at that token goes
+//!   straight down the path the first chose.
 
 use crate::micro;
+use crate::syntax::Choices;
 use crate::tape::{ERROR, FIRST_ANONYMOUS, Field, Kind, code, kind_field};
 use rerail_tape_format::{CODE_EXTRA, Finish, Layout, Narrow, Redo, Widths, Writer};
 
@@ -601,6 +604,8 @@ struct Parser<'s, L: Layout> {
     /// The next comment to place, and where it starts (`u32::MAX`: none left).
     comment: usize,
     next_comment: u32,
+    /// What each backtracking choice decided, by the token it was made at (`syntax::Choices`).
+    choices: Choices,
 }
 
 /// The lexer alone (its tokens' count), to measure apart from the parse.
@@ -641,7 +646,7 @@ fn tape_at<L: Layout, F: Finish>(src: &str, lexed: &Lexed, layout: L, finish: &m
     let mut out = Writer::new(rerail_tape_format::RR_TAG, layout, n + n / 2 + comments.len() + 8);
     out.push(code(Kind::SourceFile as u16, 0, false), 0);
     let next_comment = comments.first().map_or(u32::MAX, |c| c.0);
-    let mut p = Parser { b: src.as_bytes(), t: toks, n: *n, i: 0, no_named: false, out, open: vec![(0, 0)], kids: Vec::with_capacity(64), comments, comment: 0, next_comment };
+    let mut p = Parser { b: src.as_bytes(), t: toks, n: *n, i: 0, no_named: false, out, open: vec![(0, 0)], kids: Vec::with_capacity(64), comments, comment: 0, next_comment, choices: Choices::default() };
     while p.kind() != EOF {
         let save = p.mark();
         if p.statement().is_err() {
@@ -1459,7 +1464,8 @@ impl<L: Layout> Parser<'_, L> {
             self.close();
             return if inner == Lit::Cmp { Err(()) } else { Ok(inner) };
         }
-        if self.is_p(LPAREN) {
+        let term = Choices::of(Choices::GROUP_IS_TERM, self.no_named);
+        if self.is_p(LPAREN) && !self.choices.get(self.i, term) {
             let save = self.mark();
             self.open(Kind::Group);
             self.implied();
@@ -1474,6 +1480,7 @@ impl<L: Layout> Parser<'_, L> {
                 return Ok(Lit::Other);
             }
             self.reset(save);
+            self.choices.set(self.i, term);
         }
         let from = self.here();
         let call = self.term()?;
@@ -1616,6 +1623,10 @@ impl<L: Layout> Parser<'_, L> {
     }
 
     fn call_or_aggregate(&mut self) -> R<Call> {
+        let aggregate = Choices::of(Choices::CALL_IS_AGGREGATE, self.no_named);
+        if self.choices.get(self.i, aggregate) {
+            return self.aggregate();
+        }
         let save = self.mark();
         self.open(Kind::Call);
         self.bump_as(Kind::Identifier);
@@ -1624,6 +1635,7 @@ impl<L: Layout> Parser<'_, L> {
         self.close();
         if self.is_p(COLON) {
             self.reset(save);
+            self.choices.set(self.i, aggregate);
             return self.aggregate();
         }
         Ok(true)
@@ -1685,10 +1697,16 @@ impl<L: Layout> Parser<'_, L> {
                 } else if aggregate_word
                     && !(self.kind_at(1) >= P0 && matches!(self.kind_at(1) - P0, COMMA | RPAREN | EQ | NE | LT | GT | LE | GE | PLUS | MINUS | STAR | SLASH | PERCENT | DOT | SEMI | RBRACE))
                 {
-                    let save = self.mark();
-                    self.i += 1;
-                    let aggregate = self.agg_part().is_ok() && (self.is_p(COLON) || self.is_id(W_BY) || self.is_id(W_SEP));
-                    self.reset(save);
+                    let aggregate = if self.choices.get(self.i, Choices::AGGREGATE_KNOWN) {
+                        self.choices.get(self.i, Choices::AGGREGATE)
+                    } else {
+                        let save = self.mark();
+                        self.i += 1;
+                        let aggregate = self.agg_part().is_ok() && (self.is_p(COLON) || self.is_id(W_BY) || self.is_id(W_SEP));
+                        self.reset(save);
+                        self.choices.set(self.i, if aggregate { Choices::AGGREGATE_KNOWN | Choices::AGGREGATE } else { Choices::AGGREGATE_KNOWN });
+                        aggregate
+                    };
                     if aggregate {
                         return self.aggregate();
                     }
@@ -1901,6 +1919,38 @@ mod tests {
             }
         }
         eprintln!("{} files, {checked} edited texts", files.len());
+    }
+
+    /// A choice is tried once at its token, not again under each enclosing choice that reads its text twice:
+    /// forty levels of each nesting the parsers choose in (a `(` that is a term and not a group, an aggregate's
+    /// word with no `(`, `min (…)` that is an aggregate and not a call, plain parentheses) parse within a second,
+    /// by the engine's parser and the lean one alike, to the same tape. Run on a thread, so a parse that does
+    /// not end fails the test rather than holding it.
+    #[test]
+    fn deep_nesting_parses_within_a_second() {
+        const DEPTH: usize = 40;
+        let rules = [
+            format!("r(x) :- {}a(x){}.\n", "(count: {".repeat(DEPTH), "}) = 1".repeat(DEPTH)),
+            format!("r(y) :- y = {}x{}.\n", "sum ".repeat(DEPTH), " : {a(x)}".repeat(DEPTH)),
+            format!("r(y) :- y = {}x{}.\n", "min (".repeat(DEPTH), ") : {a(x)}".repeat(DEPTH)),
+            format!("r(x) :- {}a(x){}.\n", "(".repeat(DEPTH), ")".repeat(DEPTH)),
+            format!("r(x) :- {}x{} = 1.\n", "(".repeat(DEPTH), ")".repeat(DEPTH)),
+        ];
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let parsed: Vec<Result<(), String>> = rules
+                .iter()
+                .map(|src| {
+                    crate::syntax::Parser::new(src).and_then(|mut p| p.statements()).map_err(|e| format!("{src}: {e:?}"))?;
+                    lean_tape_or_difference(src).map(|_| ()).map_err(|diff| format!("{src}: {diff}"))
+                })
+                .collect();
+            let _ = done.send(parsed);
+        });
+        let parsed = finished.recv_timeout(std::time::Duration::from_secs(1)).expect("forty levels of nesting parse within a second");
+        for p in parsed {
+            p.unwrap_or_else(|e| panic!("{e}"));
+        }
     }
 
     /// `text`'s length and the seven points at its eighths, each moved back to a character boundary.

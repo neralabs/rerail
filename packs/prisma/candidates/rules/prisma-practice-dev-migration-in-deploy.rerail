@@ -254,30 +254,30 @@ dmid_guarded(p, i) :- dmid_line(p, _, i, _), file_line(p, j, tj), j < i, match("
 .decl dmid_indent(p: symbol, k: number, ind: symbol, w: symbol)
 dmid_indent(p, k, ind, w) :- dmid_file(p, _), file_line(p, k, t), match("(?<ind>[ \\t]*)(?<w>if|fi)\\b.*", t).
 
-// The cases, `cases/prisma-practice-dev-migration-in-deploy/`, read as one repository. Shell, YAML and TOML lines the
-// rule reports end in `# caught`; JSON, Dockerfile and Procfile lines cannot carry a comment, so the list below is the
-// record: nothing else may be reported.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/`, read as one repository.
+// Shell, YAML and TOML lines the rule reports end in `# caught`; JSON, Dockerfile and Procfile lines cannot carry a
+// comment, so the list below is the record: nothing else may be reported.
 .test cases exactly
-    .fixture ".github/workflows/ci.yml" from "../cases/prisma-practice-dev-migration-in-deploy/.github/workflows/ci.yml"
-    .fixture ".github/workflows/deploy.yml" from "../cases/prisma-practice-dev-migration-in-deploy/.github/workflows/deploy.yml"
-    .fixture "Dockerfile.dev" from "../cases/prisma-practice-dev-migration-in-deploy/Dockerfile.dev"
-    .fixture "Procfile" from "../cases/prisma-practice-dev-migration-in-deploy/Procfile"
-    .fixture "apps/api/Dockerfile" from "../cases/prisma-practice-dev-migration-in-deploy/apps/api/Dockerfile"
-    .fixture "apps/api/package.json" from "../cases/prisma-practice-dev-migration-in-deploy/apps/api/package.json"
-    .fixture "apps/api/railway.json" from "../cases/prisma-practice-dev-migration-in-deploy/apps/api/railway.json"
-    .fixture "apps/web/Dockerfile" from "../cases/prisma-practice-dev-migration-in-deploy/apps/web/Dockerfile"
-    .fixture "apps/web/e2e/package.json" from "../cases/prisma-practice-dev-migration-in-deploy/apps/web/e2e/package.json"
-    .fixture "apps/web/package.json" from "../cases/prisma-practice-dev-migration-in-deploy/apps/web/package.json"
-    .fixture "apps/web/vercel.json" from "../cases/prisma-practice-dev-migration-in-deploy/apps/web/vercel.json"
-    .fixture "docker-compose.prod.yml" from "../cases/prisma-practice-dev-migration-in-deploy/docker-compose.prod.yml"
-    .fixture "docker-compose.yml" from "../cases/prisma-practice-dev-migration-in-deploy/docker-compose.yml"
-    .fixture "docker/dev/Dockerfile" from "../cases/prisma-practice-dev-migration-in-deploy/docker/dev/Dockerfile"
-    .fixture "fly.toml" from "../cases/prisma-practice-dev-migration-in-deploy/fly.toml"
-    .fixture "package.json" from "../cases/prisma-practice-dev-migration-in-deploy/package.json"
-    .fixture "packages/db/package.json" from "../cases/prisma-practice-dev-migration-in-deploy/packages/db/package.json"
-    .fixture "scripts/dev-setup.sh" from "../cases/prisma-practice-dev-migration-in-deploy/scripts/dev-setup.sh"
-    .fixture "scripts/docker-entrypoint.sh" from "../cases/prisma-practice-dev-migration-in-deploy/scripts/docker-entrypoint.sh"
-    .fixture "scripts/seed-local.sh" from "../cases/prisma-practice-dev-migration-in-deploy/scripts/seed-local.sh"
+    .fixture ".github/workflows/ci.yml" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/.github/workflows/ci.yml"
+    .fixture ".github/workflows/deploy.yml" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/.github/workflows/deploy.yml"
+    .fixture "Dockerfile.dev" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/Dockerfile.dev"
+    .fixture "Procfile" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/Procfile"
+    .fixture "apps/api/Dockerfile" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/apps/api/Dockerfile"
+    .fixture "apps/api/package.json" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/apps/api/package.json"
+    .fixture "apps/api/railway.json" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/apps/api/railway.json"
+    .fixture "apps/web/Dockerfile" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/apps/web/Dockerfile"
+    .fixture "apps/web/e2e/package.json" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/apps/web/e2e/package.json"
+    .fixture "apps/web/package.json" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/apps/web/package.json"
+    .fixture "apps/web/vercel.json" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/apps/web/vercel.json"
+    .fixture "docker-compose.prod.yml" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/docker-compose.prod.yml"
+    .fixture "docker-compose.yml" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/docker-compose.yml"
+    .fixture "docker/dev/Dockerfile" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/docker/dev/Dockerfile"
+    .fixture "fly.toml" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/fly.toml"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/package.json"
+    .fixture "packages/db/package.json" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/packages/db/package.json"
+    .fixture "scripts/dev-setup.sh" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/scripts/dev-setup.sh"
+    .fixture "scripts/docker-entrypoint.sh" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/scripts/docker-entrypoint.sh"
+    .fixture "scripts/seed-local.sh" from "../../upstream/prisma-practice/authored/prisma-practice-dev-migration-in-deploy/scripts/seed-local.sh"
     .expect _ at ".github/workflows/ci.yml":11
     .expect _ at ".github/workflows/deploy.yml":18
     .expect _ at ".github/workflows/deploy.yml":27

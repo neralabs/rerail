@@ -109,9 +109,9 @@ A steer has two parts: a block only the coding agent reads, and one line per rul
 
 ```text
 <lead>
-- <path>:<line>:<col> — <message> [<rule id>]
+- `<path>:<line>:<col>` — <message> [<rule id>]
   Suggested fix: replace 14:3–14:12 with `logger.info(user)`
-- <path> — <message> [<rule id>]
+- `<path>` — <message> [<rule id>]
 - <message> [<rule id>]
 <latitude>
 ```
@@ -121,13 +121,13 @@ A lead says what Rerail did. Each finding gives its place, message and rule id, 
 <details>
 <summary>Finding format and limits</summary>
 
-Findings appear in the order found. The place is `path:line:col`, the bare path for a whole-file finding, or omitted without a path.
+Findings appear in the order found. The place is `path:line:col`, the bare path for a whole-file finding, or omitted without a path; it is written as inline code, so a file name cannot read as a finding of its own. A finding in a file named like one holding secrets (`.env`, `secrets.yaml`) shows its rule and bare path only, once per rule and file, saying its message, fix and line are withheld.
 
 A suggested fix follows its finding: `Suggested fix: delete <range>`, `Suggested fix: replace <range> with <code>`, or, over several lines, `Suggested fix, replacing <range>:` and a `~~~` fence. Ranges use an en dash (`3:1–5:2`). Fixes over 240 characters end in `… (truncated)`.
 
 The block has no Rerail vocabulary: no glyphs, modes, packs or links.
 
-Repository text (paths, captured code, fixes) is cleaned: control and invisible characters go, and line breaks inside a line become spaces. Parts are capped and marked `…`: places, rule ids and tool names at 300 characters, message lines at 600, a whole message at 2,000, and snippets at their first line and 80 characters.
+Repository text (paths, captured code, fixes) is cleaned: control and invisible characters go (zero-width and other format characters, Hangul fillers, stray variation selectors, the braille blank, private-use characters), other spaces become plain spaces, and line breaks inside a line become spaces. A message's blank lines are dropped, and a message line worded like Rerail's own lead or closing line reads `(a line worded as Rerail's own is left out)`. Parts are capped and marked `…`: places, rule ids and tool names at 300 characters, message lines at 600, a whole message at 2,000, and snippets at their first line and 80 characters, in JSON and `.rerail` rules alike.
 
 </details>
 

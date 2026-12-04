@@ -1,2 +1,0 @@
-release: npx prisma migrate deploy
-web: npm run db:migrate && node apps/web/server.js

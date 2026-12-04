@@ -34,7 +34,7 @@ pub fn encode(grammar: &Grammar, source: &str, budget: &dyn Fn() -> bool) -> Res
         let kind = kinds[usize::from(kind)].ok_or_else(|| format!("tree-sitter-md-inline lacks the lean parser's kind {kind}"))?;
         Code::plain(kind, 0, &[])
     };
-    rerail_markdown_inline_lean::tape_into(source.as_bytes(), &mut super::formats::lean(grammar, source, budget, &code_of))
+    rerail_markdown_inline_lean::tape_into(source.as_bytes(), budget, &mut super::formats::lean(grammar, source, budget, &code_of))
 }
 
 /// The inline grammar's tree parser: the lean parser, standing in for tree-sitter-md-inline where it

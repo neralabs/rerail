@@ -65,6 +65,8 @@ export const presentationReadSchema = z.object({
   presence: z.enum(PRESENTATION_PRESENCES),
   repositoryState: repositoryStateSchema,
   scope: presentationScopeSchema,
+  // False where the daemon reads the checkout as one a coding agent's session recorded by its remote alone (`presentation_get`).
+  accepted: z.literal(false).optional(),
   context: z.object({ daemon: presentationDaemonSchema, session: presentedSessionSchema.nullable() }).optional(),
 });
 export type PresentationRead = z.infer<typeof presentationReadSchema>;

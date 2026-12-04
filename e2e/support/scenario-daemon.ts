@@ -103,6 +103,19 @@ export function scenarioDashboardUrl(origin: string, repository: ScenarioReposit
   return url.href;
 }
 
+/**
+ * `page` with a one-time code the daemon at `origin` issued for it, as the link `rerail manage` opens: asked for with
+ * the capability (`POST /access/code`), exchanged once by the page for the capability.
+ */
+export async function oneTimeLink(origin: string, accessToken: string, page: string): Promise<string> {
+  const answer = await fetch(`${origin}/access/code`, { method: "POST", headers: { "x-rerail-access": accessToken } });
+  if (!answer.ok) throw new Error(`the scenario daemon issued no code: ${answer.status}`);
+  const { code } = await answer.json() as { code: string };
+  const link = new URL(page);
+  link.searchParams.set("rerail-access", code);
+  return link.href;
+}
+
 export interface RunningScenario {
   readonly manifest: ScenarioManifest;
   /** `http://127.0.0.1:<port>`. */

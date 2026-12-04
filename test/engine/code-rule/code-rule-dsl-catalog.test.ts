@@ -455,7 +455,7 @@ describe("checkout code-rule catalog", () => {
     const catalogs = new CheckoutCatalogs(databasePath, { ruleCatalog: loadRuleCatalog() });
     const database = openRerailDatabase(databasePath);
     try {
-      const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, 'clone', NULL, ?, 1)");
+      const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, 'clone', NULL, ?, 1, 1)");
       // A checkout recorded while the clock ran ahead, then one recorded after the clock was set back.
       insert.run(join(root, "ahead"), key, Date.now() + 86_400_000);
       insert.run(join(root, "b"), key, 5);
@@ -618,7 +618,7 @@ describe("checkout code-rule catalog of a checkout replaced at its path while it
     const database = openRerailDatabase(databasePath);
     try {
       gitIn(other, "worktree", "add", "-q", "-b", "side", replaced);
-      recordCheckout(database, replaced);
+      recordCheckout(database, replaced, "person");
 
       expect(catalogs.refreshAll([replaced]).get(replaced)).toBe("ok");
       expect(catalogs.checkout(replaced)?.repositoryKey).toBe(otherKey);
@@ -661,7 +661,7 @@ function recordCheckoutRows(databasePath: string, repositoryKey: string, paths: 
   const database = openRerailDatabase(databasePath);
   try {
     const insert = database.$client.prepare(
-      "INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, ?, NULL, 1, 1)",
+      "INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, ?, NULL, 1, 1, 1)",
     );
     const cloneIds = paths.map(path => (existsSync(path) ? resolveCloneId(path).cloneId : "clone"));
     // One transaction: the database syncs every commit to disk, and 300 commits on a busy disk outlast the test's limit.

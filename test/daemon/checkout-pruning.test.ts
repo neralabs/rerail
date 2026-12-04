@@ -38,7 +38,7 @@ describe("the daemon's checkout pruning", () => {
     git(main, "worktree", "add", "-q", "-b", "after", join(home, "after"));
     const database = openRerailDatabase(databasePath);
     cleanups.push(() => { database.$client.close(); });
-    const [kept, before, after] = [main, join(home, "before"), join(home, "after")].map(path => recordCheckout(database, path).checkoutPath);
+    const [kept, before, after] = [main, join(home, "before"), join(home, "after")].map(path => recordCheckout(database, path, "person").checkoutPath);
     const recorded = (): string[] => listRepositories(database).flatMap(repository => repository.checkouts.map(row => row.checkoutPath));
     git(main, "worktree", "remove", before!);
 

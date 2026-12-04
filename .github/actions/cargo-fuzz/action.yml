@@ -1,0 +1,24 @@
+name: cargo-fuzz
+description: >-
+  Installs what native/fuzz/run.sh needs: the dated nightly toolchain native/fuzz/rust-toolchain.toml names (cargo-fuzz
+  builds with `-Zsanitizer=address`, a nightly flag; the repository's own toolchain stays the stable one
+  rust-toolchain.toml names), and cargo-fuzz, built from crates.io at one version with its own lockfile.
+
+runs:
+  using: composite
+  steps:
+    - id: channel
+      name: Read the fuzz targets' nightly toolchain
+      shell: bash
+      run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' native/fuzz/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+    - name: Install the nightly toolchain
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      with:
+        toolchain: ${{ steps.channel.outputs.channel }}
+
+    - name: Install cargo-fuzz
+      shell: bash
+      env:
+        CHANNEL: ${{ steps.channel.outputs.channel }}
+      run: cargo "+$CHANNEL" install cargo-fuzz --version =0.13.2 --locked

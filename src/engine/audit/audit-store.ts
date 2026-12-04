@@ -296,6 +296,12 @@ export interface RepositoryAuditEntryQuery {
   q?: string;
   limit?: number;
   offset?: number;
+  /**
+   * Violations at these paths (as the audit records them) as a coding agent reads them: by rule and file only, once per
+   * rule and path, with `message` and an empty code and clause. `code` and `q` match them, and the page orders and
+   * counts them, as they read (`withheldViolation` in `code-rule.ts`).
+   */
+  withheld?: { readonly paths: readonly string[]; readonly message: string };
 }
 
 export interface RepositoryAuditEntry {
@@ -386,6 +392,8 @@ export interface AuditReader {
   listViolationHistory(query: ViolationHistoryQuery, repositoryIds?: readonly string[]): ViolationHistoryPage;
   /** The folder each audit of `auditIds` ran in, which its violations' paths are relative to; an unknown id has none. */
   workspaceRoots(auditIds: readonly string[]): Map<string, string>;
+  /** The distinct paths of a repository audit's violations, as it records them; none for an unknown or unreadable one. */
+  repositoryAuditViolationPaths(auditId: string): string[];
   /** The agents each audit of `auditIds` steered, in the order recorded; an id with none is absent. */
   claimants(auditIds: readonly string[]): Map<string, AgentRef[]>;
   /** Distinct sessions with a violation from an audit started at or after `since`. */
@@ -717,11 +725,21 @@ function listRepositoryAudits(
  * NULL for (`listLengths`).
  */
 function unreadableEntries(): SQL {
-  return sql.join(LIST_NAMES.map(list => {
+  return sql.join(LIST_NAMES.map((list, index) => {
     const failure = unreadable(list);
-    return sql`SELECT 'failure' AS kind, ${JSON.stringify(failure)} AS payload, NULL AS mode, ${failure.code} AS code, NULL AS path,
-      ${failure.message} AS message, NULL AS ruleId, ${failure.clauseId} AS clauseId FROM lists WHERE lists.${sql.identifier(list)} IS NULL`;
+    return sql`SELECT 'failure' AS kind, ${JSON.stringify(failure)} AS payload, ${-1 - index} AS ordinal, NULL AS mode, ${failure.code} AS code,
+      NULL AS path, ${failure.message} AS message, NULL AS ruleId, ${failure.clauseId} AS clauseId FROM lists WHERE lists.${sql.identifier(list)} IS NULL`;
   }), sql` UNION ALL `);
+}
+
+/** The distinct paths of repository audit `auditId`'s violations; none where its violation list does not read. */
+function repositoryAuditViolationPaths(database: RerailDatabase, auditId: string): string[] {
+  const rows = database.all<{ path: string }>(sql`
+    WITH lists AS MATERIALIZED (SELECT ${listLengths()} FROM ${audits} WHERE ${audits.auditId} = ${auditId})
+    SELECT DISTINCT json_extract(violation.value, '$.path') AS path
+    FROM ${audits} audit, lists, json_each(CASE WHEN lists.violations IS NULL THEN '[]' ELSE audit.violations_json END) violation
+    WHERE audit.audit_id = ${auditId} AND json_extract(violation.value, '$.path') IS NOT NULL`);
+  return rows.map(row => row.path);
 }
 
 /**
@@ -742,12 +760,18 @@ function listRepositoryAuditEntries(
   const code = query.code?.trim() || null;
   const path = query.path?.trim() || null;
   const text = query.q?.trim() || null;
+  const withheldPaths = JSON.stringify(query.withheld?.paths ?? []);
+  const withheldMessage = query.withheld?.message ?? "";
+  // `viewed`: each entry as the query's reader reads it. A withheld violation reads as its rule and path only, and the
+  // first of a rule's at a path stands for all of them (`shown`); every other entry is its own.
   const rows = database.all<{ kind: "violation" | "failure"; payload: string; total: number }>(sql`
     WITH lists AS MATERIALIZED (SELECT ${listLengths()} FROM ${audits} WHERE ${audits.auditId} = ${query.auditId}),
+    withheld_paths AS MATERIALIZED (SELECT value AS path FROM json_each(${withheldPaths})),
     entries AS (
       SELECT
         'violation' AS kind,
         violation.value AS payload,
+        violation.key AS ordinal,
         json_extract(violation.value, '$.mode') AS mode,
         json_extract(violation.value, '$.code') AS code,
         json_extract(violation.value, '$.path') AS path,
@@ -760,6 +784,7 @@ function listRepositoryAuditEntries(
       SELECT
         'failure' AS kind,
         failure.value AS payload,
+        failure.key AS ordinal,
         NULL AS mode,
         json_extract(failure.value, '$.code') AS code,
         json_extract(failure.value, '$.path') AS path,
@@ -770,10 +795,26 @@ function listRepositoryAuditEntries(
       WHERE audit.audit_id = ${query.auditId}
       UNION ALL
       ${unreadableEntries()}
+    ),
+    judged AS (
+      SELECT entries.*, (kind = 'violation' AND path IN (SELECT path FROM withheld_paths)) AS withheld FROM entries
+    ),
+    viewed AS (
+      SELECT
+        kind, payload, mode, path, ruleId,
+        CASE WHEN withheld THEN '' ELSE code END AS code,
+        CASE WHEN withheld THEN ${withheldMessage} ELSE message END AS message,
+        CASE WHEN withheld THEN '' ELSE clauseId END AS clauseId,
+        ROW_NUMBER() OVER (
+          PARTITION BY CASE WHEN withheld THEN 'withheld' || char(31) || coalesce(ruleId, '') || char(31) || path ELSE kind || char(31) || ordinal END
+          ORDER BY ordinal
+        ) AS shown
+      FROM judged
     )
     SELECT kind, payload, count(*) OVER () AS total
-    FROM entries
-    WHERE (${kind} IS NULL OR kind = ${kind})
+    FROM viewed
+    WHERE shown = 1
+      AND (${kind} IS NULL OR kind = ${kind})
       AND (${mode} IS NULL OR mode = ${mode})
       AND (${code} IS NULL OR code = ${code})
       AND (${path} IS NULL OR path LIKE '%' || ${path} || '%')
@@ -1207,6 +1248,9 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   listRepositoryAuditEntries(query: RepositoryAuditEntryQuery): RepositoryAuditEntryPage | undefined {
     return listRepositoryAuditEntries(this.#recorded(), query);
   }
+  repositoryAuditViolationPaths(auditId: string): string[] {
+    return repositoryAuditViolationPaths(this.#recorded(), auditId);
+  }
   ruleActivity(since: number, repositoryIds?: readonly string[]): Map<string, RuleActivityTotals> {
     return ruleActivity(this.#recorded(), since, repositoryIds);
   }
@@ -1286,6 +1330,10 @@ export class SqliteAuditReader implements AuditReader {
   listRepositoryAuditEntries(query: RepositoryAuditEntryQuery): RepositoryAuditEntryPage | undefined {
     const database = this.#database.open();
     return database === undefined ? undefined : listRepositoryAuditEntries(database, query);
+  }
+  repositoryAuditViolationPaths(auditId: string): string[] {
+    const database = this.#database.open();
+    return database === undefined ? [] : repositoryAuditViolationPaths(database, auditId);
   }
   ruleActivity(since: number, repositoryIds?: readonly string[]): Map<string, RuleActivityTotals> {
     const database = this.#database.open();

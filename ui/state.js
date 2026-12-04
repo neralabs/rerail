@@ -124,7 +124,6 @@ export const RANGES = [[0, "Today"], [7, "7 days"], [30, "30 days"], [ALL_TIME, 
 export const ui = {
   /** Set by `setScope` before the first poll; `null` lists repositories. */
   scope: null,
-  settingUp: false,
   /** The open view (`routes.js`), and the pack the `pack` view shows. */
   view: "overview",
   pack: null,
@@ -144,8 +143,8 @@ export const ui = {
   histOutcome: "all",
   /** History: "unattributed" lists only the shown rule's violations no agent claimed (`?attribution=`); null lists them all. */
   histAttribution: null,
-  /** Rule packs page: list or cards, and the pack whose Remove waits for its second click. */
-  catView: "list",
+  /** Rule packs page: cards (as it opens) or list, and the pack whose Remove waits for its second click. */
+  catView: "cards",
   removeAsk: null,
   /** Packs removed from the catalog during this visit: their row reads Removed with Undo until the page is left. */
   removedPacks: new Set(),
@@ -345,3 +344,63 @@ export const ruleFindingsTotal = id => (data.ruleFindings.owner === id ? data.ru
 
 /** The rule a panel shows, when the panel shows one. */
 export const panelRuleId = () => (ui.panel?.kind === "rule" ? ui.panel.id : null);
+
+/* ---------- rules Undo put back ---------- */
+
+/**
+ * Rules created by you that the rule sheet deleted and its toast's Undo put back (`rule-remove.js`). Undo adds the
+ * rule's attachments again, and the daemon dates them as new, so the rule would read as just added: Overview would
+ * say it was added, its details would give the Undo as when it was added and drop Last edited, and Newest first would
+ * put it at the top. Undo keeps, per repository in this browser's storage, when it put the rule back and when the rule
+ * was first added; the page dates the rule as first added for as long as its date is no later than the Undo's.
+ */
+const restoresKey = repositoryKey => `rerail-rule-restores:${repositoryKey}`;
+/** What Undo put back in this visit, by repository, which holds when storage is blocked. */
+const restoresHere = new Map();
+
+/** A record as stored: both times are numbers. */
+const isRestore = value => Number.isFinite(value?.at) && Number.isFinite(value?.addedAt);
+
+/** Rule id → `{ at, addedAt }`: when Undo put it back in repository `repositoryKey`, and when it was first added. */
+function restoresIn(repositoryKey) {
+  const key = restoresKey(repositoryKey);
+  if (restoresHere.has(key)) return restoresHere.get(key);
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return new Map(Object.entries(stored ?? {}).filter(([, value]) => isRestore(value)));
+  } catch { return new Map(); /* storage blocked, or not JSON */ }
+}
+
+function keepRestores(repositoryKey, restores) {
+  const key = restoresKey(repositoryKey);
+  restoresHere.set(key, restores);
+  try {
+    if (restores.size === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(Object.fromEntries(restores)));
+  } catch { /* private mode: kept for this visit */ }
+}
+
+/**
+ * Undo put rule `ruleId` back in repository `repositoryKey`, which need not be the one shown now; `addedAt` is when
+ * it was first added there, as the page knew it before the delete.
+ */
+export function noteRestored(repositoryKey, ruleId, addedAt) {
+  keepRestores(repositoryKey, new Map(restoresIn(repositoryKey)).set(ruleId, { at: Date.now(), addedAt }));
+}
+
+/**
+ * `rules` (as `toStoredRules` maps them, from a read sent at `readAt`) with each rule Undo put back in repository
+ * `repositoryKey` dated as when it was first added. A record goes once it no longer applies: its rule is dated after
+ * its Undo (added again since, from outside the dashboard, and that date stands), or a read sent after the Undo does
+ * not hold it (deleted again). A read sent before the Undo may not hold the rule yet, and keeps the record.
+ */
+export function keepRestoredDates(rules, repositoryKey, readAt) {
+  const restores = restoresIn(repositoryKey), applying = new Map();
+  for (const [id, restore] of restores) {
+    const stored = rules.get(id), dated = stored !== undefined && stored.addedAt !== null;
+    if (dated && stored.addedAt <= restore.at) stored.addedAt = restore.addedAt;
+    if (dated ? stored.addedAt <= restore.at : readAt <= restore.at) applying.set(id, restore);
+  }
+  if (applying.size !== restores.size) keepRestores(repositoryKey, applying);
+  return rules;
+}

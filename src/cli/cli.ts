@@ -22,7 +22,7 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  idRefusedStatus, onRuleCount, readOnlyStartState, stopRerail, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  idRefusedStatus, onRuleCount, readOnlyStartState, stopRerail, unacceptedStatus, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
 import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
@@ -41,39 +41,42 @@ import {
   parsePublicHosts,
   type ParsedArguments,
 } from "../daemon/daemon.js";
-import { commitEveryWriteDurably, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
+import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
 import {
-  accessTokenKept,
-  BROWSER_OFF_NOTE,
+  commandOpeningLine,
   dashboardAccessLink,
+  dashboardCode,
   dashboardLink,
+  DASHBOARD_CODE_TTL_MS,
   daemonNotRunningMessage,
+  daemonUpgrading,
   foundRunning,
   homeDaemonInStart,
   lookupDaemon,
   NOT_HOME_DAEMON_NOTE,
   olderDaemonMessage,
   olderDaemonReplacedMessage,
-  openInBrowser,
   openDashboard,
+  openDashboardFromCommand,
   startDaemon,
   startingDaemonNoticeTo,
+  upgradingWords,
+  HOOK_EVENTS_KEPT,
   STOP_ANSWERS,
   stopDaemon,
   keepAutostartClaim,
-  DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   type DaemonLaunchOptions,
   type DaemonLookup,
   type DaemonState,
-  type PageOpening,
+  type CommandOpening,
   type RunningDaemon,
 } from "../runtime/daemon-control.js";
 import { deviceSecretStore } from "../activation/device-keystore.js";
 import { runRerailMcpBridge } from "../api/mcp-bridge.js";
 import { runResetCommand, runRulesCommand, updateWithSnapshot } from "./project-cli.js";
 import { runScrubCommand } from "./scrub-cli.js";
-import { lookupCheckout, parentCheckouts, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { cliRecordedBy, lookupCheckout, parentCheckouts, recordCheckout, refuseUnacceptedForAgent } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES, seedRerailDatabase } from "./seed.js";
@@ -279,6 +282,16 @@ function printDaemon(daemon: RunningDaemon): void {
   process.stdout.write(`${modelStatusLine(health.model)}\n`);
   // Started with a TLS key others can read, it serves this computer alone, over plain http, until the key is fixed.
   if (state.remoteRefused !== undefined) process.stdout.write(`${loopbackOnlyNotice(state.remoteRefused)}\n`);
+  if (state.portTaken !== undefined) process.stdout.write(`${portTakenNotice(state.portTaken, state.port)}\n`);
+}
+
+/**
+ * What `rerail status` and `rerail daemon start` say of a daemon that found the port it tried first held by another
+ * process: dashboard tabs and links still point there, at that process.
+ */
+function portTakenNotice(taken: number, port: number): string {
+  return `Port ${taken}, where dashboard links and open dashboard tabs point, is held by another process, so the daemon listens on ${port}. `
+    + `Close dashboard tabs still open on port ${taken}, and find out what holds it.`;
 }
 
 async function runDaemonStartCommand(args: readonly string[], home: string): Promise<number> {
@@ -294,9 +307,8 @@ async function runDaemonStartCommand(args: readonly string[], home: string): Pro
   if (!result.started) process.stdout.write("The Rerail daemon is already running.\n");
   printDaemon(result.daemon);
   process.stdout.write(`Logs: ${join(home, DAEMON_LOG_FILE)}\n`);
-  const link = dashboardLink(result.daemon.state);
-  printDashboardLink(home, result.daemon.state, link);
-  if (parsed.flags.has("--open") && !openInBrowser(link)) process.stdout.write(`${BROWSER_OFF_NOTE}\n`);
+  await printDashboardLink(result.daemon.state);
+  if (parsed.flags.has("--open")) reportOpening(await openDashboardFromCommand(result.daemon.state.url, process.stdout), result.daemon.state.url);
   return remoteAccessExit(launch, result.daemon.state);
 }
 
@@ -344,18 +356,20 @@ function daemonStartReach({ flags, options }: ParsedArguments): Pick<DaemonLaunc
 }
 
 /**
- * The dashboard link, with how long it lasts, for the person at a terminal, starting or finding the daemon. `rerail
- * status` never prints it, and neither does a start whose output is piped, as a coding agent's shell would be: the link
- * would land in its transcript and its provider's logs.
+ * The dashboard link for the person at a terminal, starting or finding the daemon: it carries a one-time code the
+ * daemon issued for it, never the capability. `rerail status` never prints it, and neither does a start whose output is
+ * piped, as a coding agent's shell would be: the link would land in its transcript and its provider's logs.
  */
-function printDashboardLink(home: string, state: DaemonState, link: string): void {
+async function printDashboardLink(state: DaemonState): Promise<void> {
   if (state.accessToken === undefined) return;
-  const lifetime = accessTokenKept(home, state)
-    ? `it is kept until you delete ${join(home, DAEMON_ACCESS_TOKEN_FILE)}`
-    : "it changes on every start";
-  process.stdout.write(process.stdout.isTTY
-    ? `Dashboard link (anyone holding it can read and change your rules; ${lifetime}): ${link}\n`
-    : "The dashboard needs its access link in a browser; rerail manage opens it, or run rerail daemon start in a terminal to see it.\n");
+  if (!process.stdout.isTTY) {
+    process.stdout.write("The dashboard needs its access link in a browser; rerail manage opens it, or run rerail daemon start in a terminal to see it.\n");
+    return;
+  }
+  const code = await dashboardCode(state);
+  process.stdout.write(code === undefined
+    ? `Dashboard: ${state.url} (the daemon gave no access link; rerail manage opens it)\n`
+    : `Dashboard link (opens the dashboard once, within ${DASHBOARD_CODE_TTL_MS / 60_000} minutes; until then anyone holding it can read and change your rules): ${dashboardLink(state, code)}\n`);
 }
 
 /** Whether a Git Rerail can run is installed, and where it looked when none is. */
@@ -379,7 +393,7 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  process.stdout.write(workspaceStatus(process.cwd()));
+  process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
@@ -414,6 +428,20 @@ function neverSetUp(home: string, lookup: DaemonLookup, install: ManagedInstall)
   return lookup.status === "absent" && install === "absent" && !existsSync(join(home, RERAIL_DATABASE_FILE));
 }
 
+/**
+ * {@link workspaceStatus}, or, while another process holds the database's write lock to upgrade it, that it cannot tell
+ * yet and why. Only this line reads the database, so the rest of the status still prints.
+ */
+function workspaceStatusBesideUpgrade(workspace: string): string {
+  try {
+    return workspaceStatus(workspace);
+  } catch (error) {
+    if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
+    const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
+    return `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`;
+  }
+}
+
 /** What `rerail status` says of Rerail in `workspace`. */
 function workspaceStatus(workspace: string): string {
   const state = workspaceStartState(workspace);
@@ -421,6 +449,8 @@ function workspaceStatus(workspace: string): string {
   const name = repositoryFolderName(location);
   const refused = idRefusedStatus(location, name, state);
   if (refused !== undefined) return refused;
+  const unaccepted = unacceptedStatus(workspace, name, state);
+  if (unaccepted !== undefined) return unaccepted;
   // Without a Git Rerail can run, every folder reads as no repo; say what is actually missing.
   if (!location.git && state === "stopped") return noRepoStatus(workspace);
   if (state === "stopped") return `Rerail is stopped in ${name}. Start it with rerail start.\n`;
@@ -465,7 +495,9 @@ function printCodingAgentDataAccess(agents: readonly CodingAgentState[]): void {
 function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
   const log = readHookFailures(home, Date.now() - HOOK_FAILURE_WINDOW_MS);
   const recorded = log.failures.length === 0 ? null : lastObservedEventAt(join(home, RERAIL_DATABASE_FILE));
-  const waiting = lookup.status === "absent" ? [] : untakenWaitingLines(home, lookup.state.pid);
+  // A daemon in its start has no daemon.json yet, but takes the events left for it once it answers.
+  const daemonPid = lookup.status === "absent" ? homeDaemonInStart(home) : lookup.state.pid;
+  const waiting = daemonPid === undefined ? [] : untakenWaitingLines(home, daemonPid);
   return [...claudeScriptLines(install, agents), ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log)];
 }
 
@@ -487,8 +519,8 @@ function claudeScriptLines(install: ManagedInstall, agents: readonly CodingAgent
 
 /**
  * What `rerail status` says of a daemon still in its start that does not answer yet, with the exit code of a daemon that
- * does not answer: that it is starting, never to stop it, after the note that the lookup removed a daemon.json naming
- * another process when it did. Undefined when the lookup found it answering, found one of a release before the
+ * does not answer: that it is starting (and upgrading the database, if it is), never to stop it, after the note that
+ * the lookup removed a daemon.json naming another process when it did. Undefined when the lookup found it answering, found one of a release before the
  * engine's proof, which holds no lock and so can run beside a daemon in its start, or none is in its start.
  */
 function printStartingDaemon(home: string, lookup: DaemonLookup): number | undefined {
@@ -496,8 +528,16 @@ function printStartingDaemon(home: string, lookup: DaemonLookup): number | undef
   const pid = homeDaemonInStart(home);
   if (pid === undefined) return undefined;
   if (lookup.status === "absent" && lookup.notDaemon !== undefined) process.stdout.write(`${NOT_HOME_DAEMON_NOTE}\n`);
-  process.stdout.write(`Rerail daemon (pid ${pid}) is still starting and does not answer yet. See ${join(home, DAEMON_LOG_FILE)}\n`);
+  process.stdout.write(`Rerail daemon (pid ${pid})${startingWords(home, pid)}. See ${join(home, DAEMON_LOG_FILE)}\n`);
   return 4;
+}
+
+/** What the daemon `pid`, in its start in `home`, is doing: upgrading the database, or starting. */
+function startingWords(home: string, pid: number): string {
+  const upgrade = daemonUpgrading(home);
+  return upgrade?.pid === pid
+    ? `: starting, ${upgradingWords(upgrade)}. ${HOOK_EVENTS_KEPT}`
+    : " is still starting and does not answer yet";
 }
 
 /** What `rerail status` says of the daemon, and the exit code that goes with it. */
@@ -542,7 +582,10 @@ function runSeedCommand(args: readonly string[]): number {
   const database = openRerailDatabase(databasePath);
   let result;
   try {
-    const { repositoryKey } = recordCheckout(database, process.cwd());
+    const by = cliRecordedBy();
+    const checkout = recordCheckout(database, process.cwd(), by);
+    refuseUnacceptedForAgent(database, checkout, by);
+    const { repositoryKey } = checkout;
     result = seedRerailDatabase(databasePath, { repositoryId: repositoryKey });
     setUpRepository(database, repositoryKey, {
       packs: [],
@@ -562,19 +605,16 @@ function runSeedCommand(args: readonly string[]): number {
   return 0;
 }
 
-/**
- * What a command says once it asked for a page to open: that it is in the Orca window, or that `BROWSER=none` kept any
- * browser from opening, with `link` when the command has not printed it. The desktop browser needs no word.
- */
-function reportOpening(opening: PageOpening, link?: string): void {
-  if (opening === "orca-tab") process.stdout.write("Opened in the Orca window.\n");
-  if (opening === "not-opened") process.stdout.write(`${BROWSER_OFF_NOTE}${link === undefined ? "" : ` Open ${link}`}\n`);
+/** What a command says once it asked for `page` to open ({@link commandOpeningLine}). */
+function reportOpening(opening: CommandOpening, page: string): void {
+  process.stdout.write(`${commandOpeningLine(opening, page)}\n`);
 }
 
 /**
- * The rules page of the daemon serving this checkout; `--print` only reports the URL. At a terminal the printed URL
- * carries the daemon's capability, so it opens in any browser of this machine; piped, as a coding agent runs it, the
- * URL is the plain one.
+ * The rules page of the daemon serving this checkout, opened in a browser; `--print` only reports the URL. At a
+ * terminal the printed URL carries a one-time access code, so it opens once in any browser of this machine, and the
+ * page opens here with a code of its own. Piped, as a coding agent runs it, the URL is the plain one and the daemon
+ * opens the page, so the code never reaches the agent's output.
  */
 async function runManageCommand(args: readonly string[]): Promise<number> {
   const { flags } = parseArguments(args, { flags: ["--print"], options: [] }, argument => `Unknown manage option: ${argument}\n\n${usage()}`);
@@ -584,7 +624,7 @@ async function runManageCommand(args: readonly string[]): Promise<number> {
     return 3;
   }
   process.stdout.write(`${process.stdout.isTTY ? await dashboardAccessLink(page.url, defaultRerailHome()) : page.url}\n`);
-  if (!flags.has("--print")) reportOpening(await openDashboard(page.url));
+  if (!flags.has("--print")) reportOpening(await openDashboardFromCommand(page.url, process.stdout), page.url);
   return 0;
 }
 
@@ -702,7 +742,7 @@ function summaryCounts({ presentation, repositoryState }: RerailSummaryRead, cwd
 async function openSessionPage({ presentation, rulesUrl }: RerailSummaryRead, cwd: string): Promise<number> {
   const page = presentation?.url ?? rulesUrl ?? (await readRulesDashboard({ cwd })).url;
   if (page === null) return 3;
-  reportOpening(await openDashboard(page), page);
+  reportOpening({ opening: await openDashboard(page) }, page);
   return 0;
 }
 

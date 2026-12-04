@@ -4,10 +4,9 @@
  * one engine build and for the bytes of the rule file and of every file it includes: each is hashed again on every
  * read, so an edit to any of them, core's library after an update among them, asks the engine again.
  */
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { z } from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
+import { ruleFileSha256 } from "../../rr/rr-rule-reads.js";
 import { describeRerailRules, type RerailDescriber, type RerailDescription, type RerailRuleFile } from "./rerail-rule.js";
 import { RULE_MODES } from "../rule-mode.js";
 
@@ -41,20 +40,11 @@ export const keptDescriptionSchema = z.object({
   files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),
 }) satisfies z.ZodType<RerailDescription>;
 
-/** The SHA-256 of the file at `path` in hex, or undefined when it cannot be read. */
-export function sha256Of(path: string): string | undefined {
-  try {
-    return createHash("sha256").update(readFileSync(path)).digest("hex");
-  } catch {
-    return undefined;
-  }
-}
-
 /** Whether a file still has the bytes it was read with, each file hashed once per call however many rules include it. */
 function unchangedFiles(): (file: RerailRuleFile) => boolean {
   const digests = new Map<string, string | undefined>();
   return file => {
-    if (!digests.has(file.path)) digests.set(file.path, sha256Of(file.path));
+    if (!digests.has(file.path)) digests.set(file.path, ruleFileSha256(file.path));
     return digests.get(file.path) === file.sha256;
   };
 }
