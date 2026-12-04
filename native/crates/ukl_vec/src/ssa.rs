@@ -341,6 +341,8 @@ const TEMP: u64 = 2 << 32;
 /// An aliased variable's address (`Fb::aliasable`), by its offset and size.
 const ALIAS: u64 = 1 << 62;
 /// `Fb`'s error where an `aliasable` variable is copied from other than a kernel's buffer.
+/// `Fb::alias_root`'s buffer of a copy's source not yet known (`Fb::pending`).
+const PENDING: u32 = u32::MAX;
 const NOT_ALIASED: &str = "a structure copied whole from other than a kernel's buffer";
 fn alias_var(o: u32, s: u32) -> u64 {
     ALIAS | u64::from(s) << 32 | u64::from(o)
@@ -497,11 +499,13 @@ pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn
         b.alias_ok = alias_ok;
         b.region = region;
         b.promote(root, &args);
+        let name_of = name.clone();
         let func = match b.function(at as u32, name, region, FnSig { args: &args, uni: &uni, ret }, root) {
             Err(e) if alias_ok && e.0.contains(NOT_ALIASED) => {
                 alias_ok = false;
                 continue 'built;
             }
+            Err(e) if e.0.starts_with("over ") => return Err(Error(format!("{name_of}: {}", e.0))),
             r => r?,
         };
         if func.insts.len() > MAX_VALUES {
@@ -695,6 +699,9 @@ struct Fb<'a, 't> {
     /// The addresses in a kernel's buffer a variable is read at (an `aliasable` copy's source, and offsets into it):
     /// the buffer's argument.
     alias_root: HashMap<V, u32>,
+    /// Copies' sources read in place whose buffer the builder could not yet tell (a loop's parameter, its back edge
+    /// not built): `function` checks each is in one kernel buffer's once built, else `NOT_ALIASED`.
+    pending: Vec<V>,
     /// The kernel's arguments whose buffers its variables are read in (`alias_root`'s), `build`'s.
     aliased: &'a std::cell::RefCell<std::collections::BTreeSet<u32>>,
     /// Each function's version with its pointer arguments uniform (`build`'s `uniform`).
@@ -774,6 +781,7 @@ impl<'a, 't> Fb<'a, 't> {
             aliasable: std::collections::HashSet::new(),
             escaped: std::collections::HashSet::new(),
             alias_root: HashMap::new(),
+            pending: Vec::new(),
             aliased,
             uniform,
             bytes_at: HashMap::new(),
@@ -954,6 +962,17 @@ impl<'a, 't> Fb<'a, 't> {
                 Kind::Call => return true,
                 _ => return false,
             }
+        }
+    }
+
+    /// Whether address `x` is a block parameter's, plus or minus offsets (`pending`).
+    fn of_param(&self, x: V) -> bool {
+        let i = &self.insts[x as usize];
+        match i.op {
+            O::Param => true,
+            O::Cast => self.of_param(i.a),
+            O::Bin if i.m == M::PTR && matches!(Op::of(u32::from(i.sub)), Op::Add | Op::Sub) => self.of_param(i.a) || self.of_param(i.b),
+            _ => false,
         }
     }
 
@@ -1306,15 +1325,32 @@ impl<'a, 't> Fb<'a, 't> {
     fn try_trivial(&mut self, p: V) -> V {
         let ops = self.phis[&p].ops.clone();
         let mut same = NONE;
+        // Operands that are the phi with lanes taken out (`p & !b`, a loop's mask at its back edge, `b` the lanes
+        // that returned): the phi itself where its one other operand is without those lanes already.
+        let mut strip: Vec<V> = Vec::new();
         for o in ops {
             let o = self.resolve(o);
             if o == same || o == p {
+                continue;
+            }
+            let oi = self.insts[o as usize];
+            if oi.op == O::MAndNot && self.resolve(oi.a) == p {
+                strip.push(self.resolve(oi.b));
                 continue;
             }
             if same != NONE {
                 return p;
             }
             same = o;
+        }
+        if !strip.is_empty() {
+            let without = |me: &Self, b: V| {
+                let si = me.insts[same as usize];
+                same != NONE && si.op == O::MAndNot && me.resolve(si.b) == b
+            };
+            if !strip.iter().all(|&b| without(self, b)) {
+                return p;
+            }
         }
         if same == NONE {
             let m = self.insts[p as usize].m;
@@ -2323,7 +2359,17 @@ impl<'a, 't> Fb<'a, 't> {
                     .filter(|key| self.aliasable.contains(key));
                 if let Some((off, size)) = key {
                     let s = self.value(kids[1])?;
-                    if let Some(k) = self.root_arg(s) {
+                    let k = self.root_arg(s).or_else(|| (self.kernel && self.of_param(s)).then_some(PENDING));
+                    if k == Some(PENDING) {
+                        // Of a buffer the finished function tells (`pending`).
+                        let var = alias_var(off, size);
+                        self.var_m.insert(var, M::PTR);
+                        self.write(var, s);
+                        self.alias_root.insert(s, PENDING);
+                        self.pending.push(s);
+                        return Ok(Some(s));
+                    }
+                    if let Some(k) = k {
                         // A copy of the whole of a kernel buffer's bytes into a variable only read after: the
                         // variable read where they lie (`build` checks that the kernel writes no such buffer).
                         let var = alias_var(off, size);
@@ -2841,6 +2887,9 @@ impl<'a, 't> Fb<'a, 't> {
                     O::MOr | O::MAndNot if no(i.b) => Some(i.a),
                     O::MOr if no(i.a) => Some(i.b),
                     O::MAnd | O::MOr if i.a == i.b => Some(i.a),
+                    // Lanes taken out twice: `(a & !b) & !b` is `a & !b` (the lanes that returned, out of a mask
+                    // already without them: a loop's lanes after an early return).
+                    O::MAndNot if { let a = self.insts[self.resolve(i.a) as usize]; a.op == O::MAndNot && self.resolve(a.b) == self.resolve(i.b) } => Some(i.a),
                     O::Select if i.a == self.entry => Some(i.b),
                     // Under the lanes that had the variable at its declaration (a loop's counter, declared and
                     // stepped where the same lanes run): no lane that has it keeps its old value.
@@ -3091,7 +3140,20 @@ impl<'a, 't> Fb<'a, 't> {
         } else {
             blocks.iter().filter_map(|b| b.insts.last()).map(|&t| insts[t as usize]).filter(|i| i.op == O::Ret && i.a != NONE).map(|i| insts[i.a as usize].shape).max().unwrap_or(Shape::Uniform)
         };
-        Ok(Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false })
+        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false };
+        if !self.pending.is_empty() {
+            // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
+            let r = roots_of(&func);
+            for x in self.pending.iter().copied() {
+                let y = map(&self, &num, x);
+                let Some(ro) = r.get(y as usize) else { continue };
+                if ro.unknown || ro.args.count_ones() != 1 {
+                    return Err(Error(NOT_ALIASED.to_string()));
+                }
+                self.aliased.borrow_mut().insert(ro.args.trailing_zeros());
+            }
+        }
+        Ok(func)
     }
 }
 

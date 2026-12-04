@@ -23,6 +23,7 @@ pub mod lower;
 pub mod ops;
 pub mod pressure;
 pub mod rs;
+pub mod rsa;
 pub mod sig;
 pub mod simplify;
 pub mod run;

@@ -50,7 +50,7 @@ impl Target {
         }
     }
     /// The module whose operations the Rust's are.
-    fn arch(self) -> &'static str {
+    pub(crate) fn arch(self) -> &'static str {
         match self {
             Target::Neon => "core::arch::aarch64::*",
             Target::Avx2 => "rerail_ukl_lanes::x86::avx2::*",
@@ -603,14 +603,14 @@ fn var_off(name: &str) -> u32 {
 /// Kernel `k` as Rust at `w` lanes on target `t` (`kernel`'s, of `t`'s registers and its features, `for_target`):
 /// a module's text, its entry `pub unsafe fn {name}_w{w}(argv: *const *const u8, l: &Launch)`.
 pub fn kernel_for(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Target) -> R<String> {
-    Ok(for_target(&emit(prog, k, w, t, false, &Joins::default(), false, &mut None)?.0, t))
+    crate::rsa::kernel_for(prog, k, w, t)
 }
 
 /// Kernel `name`'s vector tape `k` (of program `prog`, whose constant memory it reads) as Rust at `w` lanes (4, 8, 16
 /// or 32): a module's text, its entry
 /// `pub unsafe fn {name}_w{w}(argv: *const *const u8, l: &Launch)`.
 pub fn kernel(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -> R<String> {
-    Ok(emit(prog, k, w, Target::Neon, false, &Joins::default(), false, &mut None)?.0)
+    crate::rsa::kernel_for(prog, k, w, Target::Neon)
 }
 
 /// The operations of each lane's 64 bits in kernel `k`'s Rust of groups of one SIMD group of `w` lanes
@@ -625,7 +625,7 @@ pub fn wide_ops(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32)
 /// takes, a called function), are met in step, and its SIMD groups' operations are the chunk's. A launch of other
 /// groups is refused where it runs.
 pub fn kernel_group(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -> R<String> {
-    Ok(emit(prog, k, w, Target::Neon, true, &Joins::default(), false, &mut None)?.0)
+    crate::rsa::kernel_for(prog, k, w, Target::Neon)
 }
 
 /// `kernel_group`'s Rust, each function written once for its calls (`Em::joins`) of the shapes `seed` joined with
@@ -1662,7 +1662,8 @@ fn module_items(out: &str) -> Vec<(Option<String>, String)> {
     let mut i = 0;
     while i < lines.len() {
         let mut j = i;
-        while j < lines.len() && (lines[j].starts_with("/// `") || lines[j].starts_with("#[inline")) {
+        // An instance's doc, then its attributes (`#[inline`, and a target's `#[target_feature`: `for_target`).
+        while j < lines.len() && (lines[j].starts_with("/// `") || lines[j].starts_with("#[inline") || lines[j].starts_with("#[target_feature")) {
             j += 1;
         }
         let name = lines.get(j).and_then(|l| l.strip_prefix("unsafe fn ")).filter(|l| is_instance(l)).map(|l| l[..l.find('(').unwrap_or(l.len())].to_string());
@@ -8779,20 +8780,17 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         o.push_str(&format!("/// `{op}` over the registers.\n#[inline(always)]\nunsafe fn {}<const N: usize>({}) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| {op}({}))\n}}\n", each_name(op), args.join(", "), at.join(", ")));
     }
     o.push_str(&format!("/// The lanes' indexes `a` where mask `k` is on, else the largest of those (a lane that does not run loads where one that does\n/// does).\n#[inline(always)]\nunsafe fn ix_on(k: [uint32x4_t; {p}], a: [uint32x4_t; {p}]) -> [uint32x4_t; {p}] {{\n\tlet s = vdupq_n_u32(maxv_on(&k, &a));\n\tcore::array::from_fn(|r| vbslq_u32(k[r], a[r], s))\n}}\n"));
-    // Each lane's element at `b` plus its index times `s`: one load where every lane's index is one.
+    // Each lane's element at `b` plus its index times `s`: a load a lane, into its lane (no test of whether the lanes'
+    // indexes are one: a gather's are each lane's own, and its test cost more than the loads it saved).
     for (name, ty, ext) in [("u8", "u8", ""), ("i8", "i8", " as i32"), ("u16", "u16", ""), ("i16", "i16", " as i32"), ("u32", "u32", ""), ("u64", "u64", "")] {
         let wide = ty == "u64";
         let (n, w) = if wide { (2 * p, 2 * l * p) } else { (p, l * p) };
-        let (one, put) = if wide {
-            ("let v = (b.add(u as usize * s) as *const u64).read_unaligned();\n\t\treturn core::array::from_fn(|r| vdupq_n_u32(if r < P { v as u32 } else { (v >> 32) as u32 }));".replace('P', &p.to_string()), format!("g[j] = v as u32;\n\t\tg[{} + j] = (v >> 32) as u32;", l * p))
-        } else {
-            (format!("return [vdupq_n_u32((b.add(u as usize * s) as *const {ty}).read_unaligned(){ext} as u32); {p}];"), format!("g[j] = v{ext} as u32;"))
-        };
+        let put = if wide { format!("g[j] = v as u32;\n\t\tg[{} + j] = (v >> 32) as u32;", l * p) } else { format!("g[j] = v{ext} as u32;") };
         // A function of a loop over the lanes is `#[inline]`, not always: LLVM simplifies it (unrolls its loop) on its
         // own before inlining it. Inlined first, each of its loops was unrolled in the kernel's function, every unroll
         // walking that function's values (`ScalarEvolution::forgetLoop`): `join_run` did not compile in 15 minutes,
         // and compiles in 158 s so.
-        o.push_str(&format!("#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tlet u = minv(&ix);\n\tif u == maxv(&ix) {{\n\t\t{one}\n\t}}\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
+        o.push_str(&format!("#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
     }
     // Each lane's element at its address (`at(j)`, lane `j`'s), and stores there: in the lanes mask `k` has on (a
     // lane off writes a word of the stack's, no branch: its address opaque, so the select stays one), or in all.
