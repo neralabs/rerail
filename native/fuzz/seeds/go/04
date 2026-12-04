@@ -1,0 +1,7 @@
+package a
+
+func F[T any, U comparable](x T, ys ...U) (r T) {
+	return x
+}
+
+func (r *R[T]) M() {}

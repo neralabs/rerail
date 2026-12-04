@@ -17,9 +17,10 @@
 // the `gen-*.py` beside them that writes them; they are workbench records, never engine or host sources.
 // Exemption `engine-layout`: the engine line's files ENGINE_LAYOUT lists by exact path, with their reasons, until
 // they are settled with their owner in a follow-up.
-// Exemption `rule-cases`: a pack rule's cases (`packs/<id>/cases/<rule>/`, `packs/<id>/candidates/cases/<rule>/`) are
-// the small repository its `.test` blocks read, written as the code they stand for: a Prisma `migration_lock.toml` or a
-// generated API client carries its tool's own marker there, and no generator here writes it (#24 exempts them likewise).
+// Exemption `pack-data-waiting`: a file in a tool-pack's publish request (`packs/<id>/upstream/<tool>/publish/`) is pack
+// test data on its way to S3, written as the code it stands for: a rule case's Prisma `migration_lock.toml` or generated
+// API client carries its tool's own marker, and no generator here writes it. #3 fails while any publish/ is tracked, so
+// it cannot merge in git (#19 exempts it likewise).
 // The manifest itself and this gate's own sources and tests (which spell out the marker) are not scanned.
 
 import { finding, sortFindings } from "../lib.mjs";
@@ -31,8 +32,8 @@ export const target = "100%";
 
 /** Exemption `workbench`. */
 const WORKBENCH = "docs/rule-syntax/";
-/** Exemption `rule-cases`. */
-const RULE_CASES = /^packs\/[^/]+(?:\/candidates)?\/cases\//;
+/** Exemption `pack-data-waiting`. */
+const PUBLISH_REQUEST = /^packs\/[^/]+\/upstream\/[^/]+\/publish\//;
 
 /** Exemption `engine-layout`: a generated file and why it is left as it is. */
 const ENGINE_LAYOUT = new Map([
@@ -42,9 +43,9 @@ const ENGINE_LAYOUT = new Map([
   ],
 ]);
 
-/** A path this gate leaves alone: the engine layout's, the workbench's, or a rule's cases. */
+/** A path this gate leaves alone: the engine layout's, the workbench's, or a publish request's. */
 function exempt(path) {
-  return ENGINE_LAYOUT.has(path) || path.startsWith(WORKBENCH) || RULE_CASES.test(path);
+  return ENGINE_LAYOUT.has(path) || path.startsWith(WORKBENCH) || PUBLISH_REQUEST.test(path);
 }
 
 /** The findings on a generated file's header, where its format takes a comment: it names its generator, a tracked file. */

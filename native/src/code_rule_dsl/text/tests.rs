@@ -343,3 +343,24 @@ fn a_glob_spans_line_breaks() {
     assert_eq!(found[1], vec![1]);
     assert!(gs("**", b"a\nb") && gs("a*c", b"a\nc") && !gs("a*c", b"a/c"));
 }
+
+/// A pattern whose automaton passes the NFA size limit is refused where it is lowered, as an error that names it, and
+/// through the rules' `@rx`; a builder that takes such a plan as it is stops at the limit too (the vocabulary's group
+/// runs lazily, not determinized). Every compile here stops at the limit, so the test takes no more memory than it.
+#[test]
+fn an_automaton_too_large_to_compile_is_refused() {
+    // The limit first: without it, the patterns below would compile to gigabytes.
+    assert_eq!(scan::nfa_config(false).get_nfa_size_limit(), Some(scan::NFA_SIZE_LIMIT));
+    assert_eq!(scan::nfa_config(true).get_nfa_size_limit(), Some(scan::NFA_SIZE_LIMIT));
+    let pattern = r"(?:\w{1000}){1000}";
+    let error = lower(&Source::regex(pattern), Domain::ANY).expect_err("a pattern too large to compile");
+    assert!(error.0.contains("too large") && error.0.contains("{1000}"), "{error:?}");
+    let error = crate::code_rule_dsl::logic::strings::Matcher::new("rx", &[pattern.to_owned()]).err().expect("@rx refuses it");
+    assert!(error.starts_with("@rx:") && error.contains("too large"), "{error}");
+    // A million states: past the limit, and a few dozen megabytes were it not there.
+    let core = regex_syntax::ParserBuilder::new().build().parse("(?-u:[a-z]){1000000}").expect("parses");
+    assert!(scan::too_large(&core).is_some());
+    let plan = Plan::Automaton { anchor: Anchor::Within, core };
+    let searchers = vocabulary::Searchers::new(&[&plan], None, true);
+    assert_eq!((searchers.compiling.built, searchers.compiling.lazy), (0, 1));
+}

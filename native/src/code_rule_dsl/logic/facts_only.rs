@@ -351,6 +351,8 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/profile.rs", "DECIDING"),
     ("code_rule_dsl/logic/profile.rs", "RUN_PHASES"),
     ("code_rule_dsl/logic/profile/life.rs", "ENTERED"),
+    // A test's step between a connection's read of its identity and the read's keeping (`#[cfg(test)]`): a hook.
+    ("content_store/atoms.rs", "AFTER_IDENTITY_READ"),
     ("content_store/atoms.rs", "CANONICAL"),
     // Each database file's identity, read once a file: a registry, as CANONICAL is.
     ("content_store/atoms.rs", "IDENTITIES"),

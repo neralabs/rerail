@@ -409,6 +409,18 @@ describe("/rerail-start", () => {
     expect(reattach).not.toHaveBeenCalled();
   });
 
+  it("runs the person's start without the marks of the agent's shell, which the host's own process carries", async () => {
+    // OMP's extension marks OMP's environment for its agent's shell; the person's `/rerail-start` is still the person's.
+    vi.stubEnv("OMP_CODING_AGENT", "1");
+    vi.stubEnv("PI_CODING_AGENT", "1");
+    const root = await launcherPackage(
+      `printf '{"step":"done","screen":"omp=%s pi=%s","question":null}\\n' "\${OMP_CODING_AGENT:-none}" "\${PI_CODING_AGENT:-none}"`,
+    );
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root });
+    await run("rerail-start");
+    expect(notices).toEqual([{ message: "omp=none pi=none", level: "info" }]);
+  });
+
   it("hands over to the launcher's text without a UI (print mode)", async () => {
     const root = await launcher(question);
     const reattach = vi.fn();

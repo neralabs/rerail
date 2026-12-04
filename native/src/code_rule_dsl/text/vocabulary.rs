@@ -94,10 +94,11 @@ fn group_key(hirs: &[regex_syntax::hir::Hir]) -> String {
     format!("dfa1:{}", crate::code_rule_dsl::prof::lower_hex(&hash.finalize()))
 }
 
-/// `hirs` determinized into one DFA over all of them, if it fits in `DFA_LIMIT`.
+/// `hirs` determinized into one DFA over all of them, if it fits in `DFA_LIMIT` (and its NFA in the scan's
+/// `NFA_SIZE_LIMIT`, so a group too large to compile runs lazily, where `meta` keeps the same limit).
 fn determinize(hirs: &[regex_syntax::hir::Hir]) -> Option<Dfa> {
     use regex_automata::dfa::dense;
-    let nfa = regex_automata::nfa::thompson::Compiler::new().build_many_from_hir(hirs).ok()?;
+    let nfa = regex_automata::nfa::thompson::Compiler::new().configure(super::scan::nfa_config(false)).build_many_from_hir(hirs).ok()?;
     dense::Builder::new()
         .configure(
             dense::Config::new()

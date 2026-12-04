@@ -1,0 +1,2 @@
+class A { String s = "a\n\u0041" + "" + """
+  block \""""; char c = '\''; long n = 0x1FL + 017 + 0b1 + 1_000; double d = .5e-3 + 0x1.8p1; }

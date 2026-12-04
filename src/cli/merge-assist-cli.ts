@@ -10,6 +10,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArguments } from "../daemon/daemon.js";
 import { repositoryFolderName, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import { cliRecordedBy } from "../engine/catalog/repository-registry.js";
 import { experimentOffMessage, mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { sideName } from "../engine/merge-assist/conflict-note.js";
 import {
@@ -395,19 +396,21 @@ async function hookChange(service: MergeAssistService, root: string, request: Se
 /** The settings after the request's change; the current ones when it changes nothing. */
 async function settingsAfter(service: MergeAssistService, root: string, request: SettingsRequest): Promise<MergeAssistSettings> {
   if (!changesSettings(request)) return await service.settings(root);
-  return (await service.updateSettings(root, await hookChange(service, root, request))).settings;
+  return (await service.updateSettings(root, await hookChange(service, root, request), cliRecordedBy())).settings;
 }
 
 /**
  * The status a step leaves. A scan or a dismissal hands its conflict events to the person's hook command: its status is
- * read again once the command answered, so it shows the hook's outcome.
+ * read again once the command answered, so it shows the hook's outcome. A change records the checkout as whoever runs
+ * the command (`cliRecordedBy`): a coding agent can run it too.
  */
 async function run(session: MergeAssistCommandSession, step: StatusStep, root: string): Promise<MergeAssistStatus> {
   const { service } = session;
   if (step.action === "status" || step.action === "conflicts") return await service.status(root);
-  if (step.action === "on" || step.action === "off") return await service.setEnabled(root, step.action === "on");
-  if (step.action === "dismiss") await service.dismissConflict(root, step.id);
-  else await service.scan(root);
+  const by = cliRecordedBy();
+  if (step.action === "on" || step.action === "off") return await service.setEnabled(root, step.action === "on", by);
+  if (step.action === "dismiss") await service.dismissConflict(root, step.id, by);
+  else await service.scan(root, by);
   await session.settled();
   return await service.status(root);
 }

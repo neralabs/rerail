@@ -12,10 +12,10 @@ import semver from "semver";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
 import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
-import { sha256Of } from "./rerail-rules/kept-rerail-descriptions.js";
 import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 import { CURRENT_LINK, defaultRerailHome } from "../storage/rerail-home.js";
+import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
 import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
@@ -28,6 +28,7 @@ import {
   type RulePackLocalSource,
 } from "./rule-packs.js";
 import { packCompileChecks, type PackCompileChecks, type PackVerdict } from "./pack-compile-checks.js";
+import { readRuleFileText } from "./rule-documents.js";
 import { engineRegexIssues } from "./rule-regexes.js";
 import type { ConversationRule } from "./rule-schema.js";
 import type { RuleDocument } from "./rule-store.js";
@@ -358,7 +359,7 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {
-    const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { peerDependencies?: Record<string, unknown> } | null;
+    const manifest = JSON.parse(readRuleFileText(join(directory, "package.json"))) as { peerDependencies?: Record<string, unknown> } | null;
     range = manifest?.peerDependencies?.[RERAIL_PACKAGE_NAME];
   } catch {
     return undefined;
@@ -375,7 +376,7 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
   let packageName: string | null = null;
   let version: string | null = null;
   try {
-    const manifest = JSON.parse(readFileSync(join(path, "package.json"), "utf8")) as unknown;
+    const manifest = JSON.parse(readRuleFileText(join(path, "package.json"))) as unknown;
     if (typeof manifest === "object" && manifest !== null) {
       if ("name" in manifest && typeof manifest.name === "string") packageName = manifest.name;
       if ("version" in manifest && typeof manifest.version === "string") version = manifest.version;
@@ -512,7 +513,7 @@ function rerailFilesStamp(catalog: RuleCatalog): string {
 
 /** Whether every `.rerail` rule file of `catalog`, and every file it includes, still has the bytes the engine read. */
 function rerailFilesAsRead(catalog: RuleCatalog): boolean {
-  return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => sha256Of(file.path) === file.sha256));
+  return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => ruleFileSha256(file.path) === file.sha256));
 }
 
 /**
@@ -525,7 +526,7 @@ function readRerailFilesStamp(catalog: RuleCatalog): string {
   return rerailFilesAsRead(catalog) ? stamp : "";
 }
 
-let installed: { readonly stamp: string; readonly rerailFiles: string; readonly catalog: RuleCatalog } | undefined;
+let installed: { readonly stamp: string; readonly rerailFiles: string; readonly readings: number; readonly catalog: RuleCatalog } | undefined;
 
 /**
  * The catalog of the packs installed in the Rerail home `home`, checked against its active core and the engine. It is
@@ -540,11 +541,14 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
   const directories = installedPackDirectories(home);
   const coreVersion = activeCoreVersion(home);
   const stamp = installedStamp(home, packDirectoriesOnDisk(home), coreVersion);
-  if (installed?.stamp !== stamp || installed.rerailFiles !== rerailFilesStamp(installed.catalog)) {
+  // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads
+  // now, and every catalog built on this one is read again with it.
+  if (installed?.stamp !== stamp || installed.rerailFiles !== rerailFilesStamp(installed.catalog) || installed.readings !== ruleFilesGeneration()) {
+    const readings = ruleFilesGeneration();
     const compileChecks = packCompileChecks(home);
     const catalog = readRuleCatalog(directories, { coreVersion, compile: true, compileChecks, localSources: localSources(home, directories) });
     compileChecks.save();
-    installed = { stamp, rerailFiles: readRerailFilesStamp(catalog), catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
+    installed = { stamp, rerailFiles: readRerailFilesStamp(catalog), readings, catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
   }
   return installed.catalog;
 }

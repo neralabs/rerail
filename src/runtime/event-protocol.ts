@@ -133,10 +133,15 @@ const EventFrameSchema = z.object({ event: AdapterEventSchema }).strict();
 export const EVENT_ANSWER_HEADER = "x-rerail-event-answer";
 /** The answer version that adds `dashboard` and `sessionNote`. */
 export const EVENT_ANSWER_WITH_FACTS = 2;
+/**
+ * The answer version whose `sessionNote` may say `accepted: false` (`SessionNoteRules`); a daemon tells a hook that
+ * reads an older one the note of a checkout not set up instead, which that hook's strict schema takes.
+ */
+export const EVENT_ANSWER_WITH_UNACCEPTED_NOTE = 3;
 
 const SessionNoteRulesSchema: z.ZodType<SessionNoteRules> = z.discriminatedUnion("setUp", [
   z.object({ setUp: z.literal(true), ruleCount: z.number().int().nonnegative().nullable() }).strict(),
-  z.object({ setUp: z.literal(false) }).strict(),
+  z.object({ setUp: z.literal(false), accepted: z.literal(false).exactOptional() }).strict(),
 ]);
 
 const EventSuccessFrameSchema = z.object({

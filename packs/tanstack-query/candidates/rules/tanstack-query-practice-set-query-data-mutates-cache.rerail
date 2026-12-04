@@ -171,16 +171,16 @@ smc_mutator("push"). smc_mutator("pop"). smc_mutator("shift"). smc_mutator("unsh
 smc_mutator("sort"). smc_mutator("reverse"). smc_mutator("fill"). smc_mutator("copyWithin").
 smc_mutator("set"). smc_mutator("add"). smc_mutator("delete"). smc_mutator("clear").
 
-// The cases, `cases/tanstack-query-practice-set-query-data-mutates-cache/`, read as one repository: each line ending
-// in `// caught` is reported, and no other line.
+// The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/`, read as
+// one repository: each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/tanstack-query-practice-set-query-data-mutates-cache/package.json"
-    .fixture "src/components/post-list.tsx" from "../cases/tanstack-query-practice-set-query-data-mutates-cache/src/components/post-list.tsx"
-    .fixture "src/features/review-rank.ts" from "../cases/tanstack-query-practice-set-query-data-mutates-cache/src/features/review-rank.ts"
-    .fixture "src/hooks/use-feed.ts" from "../cases/tanstack-query-practice-set-query-data-mutates-cache/src/hooks/use-feed.ts"
-    .fixture "src/hooks/use-todos.ts" from "../cases/tanstack-query-practice-set-query-data-mutates-cache/src/hooks/use-todos.ts"
-    .fixture "tools/grid-store/package.json" from "../cases/tanstack-query-practice-set-query-data-mutates-cache/tools/grid-store/package.json"
-    .fixture "tools/grid-store/src/rows.ts" from "../cases/tanstack-query-practice-set-query-data-mutates-cache/tools/grid-store/src/rows.ts"
+    .fixture "package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/package.json"
+    .fixture "src/components/post-list.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/src/components/post-list.tsx"
+    .fixture "src/features/review-rank.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/src/features/review-rank.ts"
+    .fixture "src/hooks/use-feed.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/src/hooks/use-feed.ts"
+    .fixture "src/hooks/use-todos.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/src/hooks/use-todos.ts"
+    .fixture "tools/grid-store/package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/tools/grid-store/package.json"
+    .fixture "tools/grid-store/src/rows.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-set-query-data-mutates-cache/tools/grid-store/src/rows.ts"
     .expect _ at "src/features/review-rank.ts":17
     .expect _ at "src/features/review-rank.ts":32
     .expect _ at "src/features/review-rank.ts":41

@@ -25,7 +25,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from "../engine/audit/audit.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
-import { checkoutStatus, lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { acceptCheckout, checkoutStatus, cliRecordedBy, createCheckoutResolver, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
@@ -350,8 +350,8 @@ function copyTables(home: RerailDatabase, scratch: RerailDatabase, tables: reado
 
 /**
  * Sets up the scan's own database. With the home's configuration (`useHome`), a copy of it with `root` recorded, as a
- * session started there records its folder. Otherwise a throwaway configuration (`setUpThrowawayConfiguration`).
- * Returns the ids of the rules read from the ref.
+ * session started there records its folder, and accepted where the home places a coding agent there. Otherwise a
+ * throwaway configuration (`setUpThrowawayConfiguration`). Returns the ids of the rules read from the ref.
  */
 function prepareScratchDatabase(
   databasePath: string, root: string, home: RerailDatabase | undefined, useHome: boolean,
@@ -362,9 +362,14 @@ function prepareScratchDatabase(
   try {
     if (!useHome || home === undefined) return setUpThrowawayConfiguration(database, root, packs, ruleConfigs, refRules, ruleDocuments, catalog);
     copyTables(home, database, CONFIGURATION_TABLES);
-    // A copy of a started checkout made with its `.git` has no row: the home finds it by its clone id, but no session
-    // recorded it. Recorded here, it runs the home's rules as a session started in it would.
-    recordCheckout(database, root);
+    // A copy of a started checkout made with its `.git`, or a linked worktree no session recorded, has no row: the home
+    // finds it by its clone id or its remote. Recorded here as the command runs (`cliRecordedBy`), it runs the home's
+    // rules where the recording accepts it, as a session started in it would. The home's own acceptance decides too: a
+    // checkout its records place (its own accepted row, or a worktree an accepted checkout of its clone lists) is
+    // accepted here. Anywhere else a coding agent's scan runs no rules, and its failure says a person runs rerail start there.
+    const placedByHome = placedCheckout(createCheckoutResolver(home), root)?.recorded === true;
+    const recorded = recordCheckout(database, root, cliRecordedBy());
+    if (placedByHome) acceptCheckout(database, recorded.checkoutPath);
     return new Set();
   } finally {
     database.$client.close();
@@ -382,7 +387,7 @@ function setUpThrowawayConfiguration(
   ruleDocuments: Map<string, RuleDocument> | undefined, catalog: RuleCatalog,
 ): Set<string> {
   const refRuleIds = new Set<string>();
-  const { repositoryKey } = recordCheckout(database, root);
+  const { repositoryKey } = recordCheckout(database, root, cliRecordedBy());
   const libraryRules: Array<{ sourceKind: "library_rule"; sourceId: string; folder: string }> = [];
   if (refRules !== undefined) {
     for (const document of refRules.documents) {
@@ -555,7 +560,7 @@ async function runScanAudits(
     if (paths === null) await router.audit(sessionId, { scope: "repository", mode: "log" });
     else if (paths.length > 0) await router.audit(sessionId, { scope: "touched-files", mode: "log", paths: [...paths] });
     const nothingRan = audits.length === 0 && paths?.length !== 0;
-    return { audits, unaudited: nothingRan ? unauditedCheckouts(router, start, paths) : [], notRun: rulesNotRun(catalogs, start, audits) };
+    return { audits, unaudited: nothingRan ? unauditedCheckouts(router, catalogs, start, paths) : [], notRun: rulesNotRun(catalogs, start, audits) };
   } finally {
     await router.close();
     catalogs.close();
@@ -580,10 +585,10 @@ function rulesNotRun(catalogs: CheckoutCatalogs, start: string, audits: readonly
  * A `checkout-not-audited` failure for each checkout a scan that ran no audit meant to audit: the one it starts in, or
  * those that own `paths` (a submodule's own, say), each with why the router runs no rules there.
  */
-function unauditedCheckouts(router: CheckoutCodeRuleRouter, start: string, paths: readonly string[] | null): ScanFailure[] {
+function unauditedCheckouts(router: CheckoutCodeRuleRouter, catalogs: CheckoutCatalogs, start: string, paths: readonly string[] | null): ScanFailure[] {
   const owners = (paths ?? []).map(path => router.sourceRoot(path)).filter((owner): owner is string => owner !== undefined);
   const checkouts = owners.length === 0 ? [start] : [...new Set(owners)].sort((left, right) => left.localeCompare(right));
-  return checkouts.map(checkout => notAudited(checkout, router.whyNoRules(checkout)));
+  return checkouts.map(checkout => notAudited(checkout, router.whyNoRules(checkout), catalogs));
 }
 
 /** Why the router runs no rules in a checkout, as that checkout's eligibility says. */
@@ -593,9 +598,15 @@ const NO_RULES_BECAUSE: Record<Exclude<CheckoutEligibility, "ok">, (checkout: st
   "not-set-up": checkout => `Rerail is not set up in ${checkout}'s repository`,
 };
 
+/** Why no rules run in a checkout recorded where no person accepted it into its repository ({@link CheckoutCatalogs.unaccepted}). */
+const unacceptedBecause = (checkout: string): string =>
+  `no person accepted ${checkout} into the repository it is recorded under, so Rerail checks nothing there until a person runs rerail start there, in a terminal of their own`;
+
 /** The failure that stands for a checkout a scan meant to audit and did not, so no rules ran there. */
-function notAudited(checkout: string, why: ReturnType<CheckoutCodeRuleRouter["whyNoRules"]>): ScanFailure {
-  const reason = why === undefined ? "Rerail runs in it, but no audit started" : NO_RULES_BECAUSE[why.eligibility](why.checkoutRoot);
+function notAudited(checkout: string, why: ReturnType<CheckoutCodeRuleRouter["whyNoRules"]>, catalogs: CheckoutCatalogs): ScanFailure {
+  const reason = why === undefined ? "Rerail runs in it, but no audit started"
+    : why.eligibility === "unrecorded" && catalogs.unaccepted(why.checkoutRoot) ? unacceptedBecause(why.checkoutRoot)
+      : NO_RULES_BECAUSE[why.eligibility](why.checkoutRoot);
   return { code: "checkout-not-audited", message: `${checkout} was not audited, so no rules ran: ${reason}`, path: null, ruleId: null };
 }
 

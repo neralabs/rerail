@@ -133,8 +133,8 @@ describe("audit controls", () => {
         try { return work(database); } finally { database.$client.close(); }
       };
       const sql = (statement: string, ...values: unknown[]) => inDatabase(database => database.$client.prepare(statement).run(...values));
-      const recorded = inDatabase(database => recordCheckout(database, spelled));
-      if (!git) sql("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, ?, NULL, 1, 1)", earlierKey, recorded.repositoryKey, recorded.cloneId);
+      const recorded = inDatabase(database => recordCheckout(database, spelled, "person"));
+      if (!git) sql("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, ?, NULL, 1, 1, 1)", earlierKey, recorded.repositoryKey, recorded.cloneId);
       if (!recordedHere) sql("DELETE FROM checkouts WHERE checkout_path = ?", stored);
       sessionStore.openSession({ host: "claude-code", sessionId: "spelled", cwd: spelled }, 1, recorded.repositoryKey);
       const rows = () => inDatabase(database => Object.fromEntries(database.select().from(auditSettings).all().map(row => [row.workspaceRoot, row.settings])));
@@ -430,7 +430,7 @@ describe("audit controls", () => {
     await writeFile(join(root, "recorded/kept.ts"), "export const kept = 1;\n");
     const database = openRerailDatabase(join(root, "rerail.sqlite"));
     try {
-      recordCheckout(database, join(root, "recorded"));
+      recordCheckout(database, join(root, "recorded"), "person");
     } finally {
       database.$client.close();
     }

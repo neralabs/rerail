@@ -17,6 +17,7 @@ import {
   loadNativeBinding,
   type NativeCompiledCodeRuleDsl,
   listedDocumentPaths,
+  parseRulePackPackage,
   rulePackFileSchema,
   rulePackPackageName,
   rulePackPackageSchema,
@@ -1311,7 +1312,7 @@ function readPackageManifest(validation: Validation): PackPackage | undefined {
   const named = dependencies.success ? Object.keys(dependencies.data.dependencies ?? {}) : [];
   if (named.length > 0) fail("package", `package.json: has dependencies (${named.join(", ")}); a pack has none`);
   if (raw === undefined) return undefined;
-  const parsed = rulePackPackageSchema.safeParse(raw);
+  const parsed = parseRulePackPackage(raw);
   if (parsed.success) return parsed.data;
   fail("package", `package.json: ${z.prettifyError(parsed.error)}`);
   return undefined;
@@ -1429,7 +1430,10 @@ function checkPackage(validation: Validation, read: ReadPack, sources: Sources):
   if (manifest !== undefined) {
     checkPublishing(validation, manifest);
     checkPublishedFiles(validation, manifest);
-    const failure = packageLicenceFailure(manifest.license, sources.recorded);
+    // Core loads a pack without a licence (a team's own); one Rerail publishes names every licence its files carry.
+    const failure = manifest.license === undefined
+      ? "package.json: license is missing; a pack Rerail publishes names every licence its files carry"
+      : packageLicenceFailure(manifest.license, sources.recorded);
     if (failure !== undefined) fail("package", failure);
     checkCoreRange(validation, manifest, read);
   }

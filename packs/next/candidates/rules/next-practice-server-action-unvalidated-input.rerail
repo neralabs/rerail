@@ -376,25 +376,25 @@ sau_dir(c, k + 1) :- sau_dir(p, k), k > 0, k < 6, dir_entry(p, n, 1), !sau_skip_
 sau_skip_dir(n) :- dir_entry(_, n, 1), (match("\\..*", n) ; n = "node_modules" ; n = "dist" ; n = "build" ;
     n = "coverage" ; n = "out").
 
-// The cases, `cases/next-practice-server-action-unvalidated-input/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/next-practice/authored/next-practice-server-action-unvalidated-input/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "tsconfig.json" from "../cases/next-practice-server-action-unvalidated-input/tsconfig.json"
-    .fixture "package.json" from "../cases/next-practice-server-action-unvalidated-input/package.json"
-    .fixture "prisma/schema.prisma" from "../cases/next-practice-server-action-unvalidated-input/prisma/schema.prisma"
-    .fixture "rr-app/package.json" from "../cases/next-practice-server-action-unvalidated-input/rr-app/package.json"
-    .fixture "rr-app/react-router.config.ts" from "../cases/next-practice-server-action-unvalidated-input/rr-app/react-router.config.ts"
-    .fixture "rr-app/app/routes/invites/actions.ts" from "../cases/next-practice-server-action-unvalidated-input/rr-app/app/routes/invites/actions.ts"
-    .fixture "src/lib/db.ts" from "../cases/next-practice-server-action-unvalidated-input/src/lib/db.ts"
-    .fixture "src/lib/auth.ts" from "../cases/next-practice-server-action-unvalidated-input/src/lib/auth.ts"
-    .fixture "src/lib/invites.ts" from "../cases/next-practice-server-action-unvalidated-input/src/lib/invites.ts"
-    .fixture "src/lib/projects.ts" from "../cases/next-practice-server-action-unvalidated-input/src/lib/projects.ts"
-    .fixture "src/lib/tokens.ts" from "../cases/next-practice-server-action-unvalidated-input/src/lib/tokens.ts"
-    .fixture "src/lib/questions.ts" from "../cases/next-practice-server-action-unvalidated-input/src/lib/questions.ts"
-    .fixture "src/lib/archive/index.ts" from "../cases/next-practice-server-action-unvalidated-input/src/lib/archive/index.ts"
-    .fixture "src/app/invites/actions.ts" from "../cases/next-practice-server-action-unvalidated-input/src/app/invites/actions.ts"
-    .fixture "src/app/projects/page.tsx" from "../cases/next-practice-server-action-unvalidated-input/src/app/projects/page.tsx"
-    .fixture "src/app/roadmaps/actions.ts" from "../cases/next-practice-server-action-unvalidated-input/src/app/roadmaps/actions.ts"
+    .fixture "tsconfig.json" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/tsconfig.json"
+    .fixture "package.json" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/package.json"
+    .fixture "prisma/schema.prisma" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/prisma/schema.prisma"
+    .fixture "rr-app/package.json" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/rr-app/package.json"
+    .fixture "rr-app/react-router.config.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/rr-app/react-router.config.ts"
+    .fixture "rr-app/app/routes/invites/actions.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/rr-app/app/routes/invites/actions.ts"
+    .fixture "src/lib/db.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/lib/db.ts"
+    .fixture "src/lib/auth.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/lib/auth.ts"
+    .fixture "src/lib/invites.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/lib/invites.ts"
+    .fixture "src/lib/projects.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/lib/projects.ts"
+    .fixture "src/lib/tokens.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/lib/tokens.ts"
+    .fixture "src/lib/questions.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/lib/questions.ts"
+    .fixture "src/lib/archive/index.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/lib/archive/index.ts"
+    .fixture "src/app/invites/actions.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/app/invites/actions.ts"
+    .fixture "src/app/projects/page.tsx" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/app/projects/page.tsx"
+    .fixture "src/app/roadmaps/actions.ts" from "../../upstream/next-practice/authored/next-practice-server-action-unvalidated-input/src/app/roadmaps/actions.ts"
     .expect _ at "src/app/invites/actions.ts":15
     .expect _ at "src/app/invites/actions.ts":25
     .expect _ at "src/app/invites/actions.ts":29

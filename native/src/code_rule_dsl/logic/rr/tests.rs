@@ -177,7 +177,9 @@ Bad(n, "second", 8) :- kind(n, "identifier").
         assert_eq!(row["path"], "a.py");
         assert_eq!(row["line"], 1);
         assert_eq!(row["tag"], row["parameters"]["why"]);
-        assert_eq!(row["message"], format!("{}:{}:1", row["tag"].as_str().unwrap(), row["parameters"]["count"].as_i64().unwrap()));
+        // The tag and parameters keep the value whole; the message shows it as a capture: its first line, cut.
+        let why = crate::code_rule_dsl::lines::message_capture(row["tag"].as_str().unwrap()).into_owned();
+        assert_eq!(row["message"], format!("{why}:{}:1", row["parameters"]["count"].as_i64().unwrap()));
     }
 }
 
@@ -208,7 +210,8 @@ selected(d, t) :- source(d, sp), text(sp, t), contains("marker", t).
 Seen(n, t) :- selected(d, t), kind(n, "identifier"), docof(n, d).
 "#);
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| row["message"] == "# marker\nx = y\n"));
+    // The message shows the symbol as a capture: its first line, cut.
+    assert!(rows.iter().all(|row| row["message"] == "# marker…"), "{rows:?}");
 }
 
 fn repo() -> PathBuf {

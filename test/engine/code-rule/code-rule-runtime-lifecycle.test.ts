@@ -158,7 +158,7 @@ describe("source-scoped steers", () => {
         expect.objectContaining({ scope: "ai-output", status: "completed" }),
         expect.objectContaining({ scope: "repository", status: "running" }),
       ])));
-      expect(editDeliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      expect(editDeliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       expect(await runtime.ingest({
         kind: "user-prompt", eventId: "poll", sessionId: session.sessionId, text: "continue",
       })).toEqual([]);
@@ -280,7 +280,7 @@ describe("source-scoped steers", () => {
         }),
         ...await runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "done" }),
       ];
-      expect(deliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      expect(deliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual([
         expect.objectContaining({ scope: "ai-output", status: "completed", paths: ["edited.py"] }),
       ]);
@@ -342,7 +342,7 @@ describe("source-scoped steers", () => {
 
       const deliveries = await command("edit", () => writeFile(join(root, "existing.py"), "NEEDLE\nsafe\nNEEDLE\n"));
       const steered = deliveries.map(delivery => delivery.content).join("\n");
-      expect(steered).toContain("- existing.py:3:1 — No needle [");
+      expect(steered).toContain("- `existing.py:3:1` — No needle [");
       expect(steered).not.toContain("existing.py:1:1");
       expect(audits.list({ sessionId: ran.sessionId }).audits).toEqual([
         expect.objectContaining({ scope: "ai-output", status: "completed", paths: ["existing.py"] }),
@@ -379,7 +379,7 @@ describe("source-scoped steers", () => {
       expect(await runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       let ended = false;
       const turnEnd = runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "done" })
         .finally(() => { ended = true; });
@@ -1126,7 +1126,7 @@ describe("source-scoped steers", () => {
       expect(await runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual(expect.arrayContaining([
         expect.objectContaining({ scope: "ai-output", status: "completed", paths: ["edited.py"] }),
       ]));
@@ -1244,7 +1244,7 @@ describe("source-scoped steers", () => {
         test.attachments.workspaces[0]!.release();
         // Opened: the call it answered is not begun or finished late. The evaluator's first walk still sees the file
         // changed while it ran, and the call's window, opened as it was answered, makes the change the session's own.
-        expect(await test.steers()).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+        expect(await test.steers()).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
 
       } finally { await test.close(); }
     });
@@ -1299,7 +1299,7 @@ describe("source-scoped steers", () => {
     });
 
     /** The steer the needle rule gives for `file`. */
-    const needle = (file: string) => expect.objectContaining({ content: expect.stringContaining(`- ${file}:1:1 — No needle [`) });
+    const needle = (file: string) => expect.objectContaining({ content: expect.stringContaining(`- \`${file}:1:1\` — No needle [`) });
 
     /**
      * A Claude Code session whose rules opened, then a runtime of its own: `restart` gives the session to a second one,

@@ -368,7 +368,7 @@ describe("the system files a kept remote rests on, as the engine's owner of its 
     expect(readRemoteAddress(at.main)).toEqual(gitsRemote(at.main));
     const database = openRerailDatabase(join(at.root, "rerail.sqlite"));
     try {
-      expect(recordCheckout(database, at.main).repositoryKey).toBe(key);
+      expect(recordCheckout(database, at.main, "person").repositoryKey).toBe(key);
       expect(lookupCheckout(database, at.main)?.repositoryKey).toBe(key);
     } finally {
       database.$client.close();

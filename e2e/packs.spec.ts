@@ -180,12 +180,12 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await page.goto(url);
 
     const group = (title: string) => page.locator("#content .groups > .ghead.grp", { hasText: title }).locator("xpath=following-sibling::div[1]");
-    const django = group("Other rule packs").locator(".prow2.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) });
+    const django = group("Other rule packs").locator(".pcard.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) });
     await expect(django.locator(".pstate")).toHaveText("v0.2.0Not installed");
     await expect(django).toContainText("25 rules");
     await expect(django).toContainText("Install it with rerail packs add django@0.2.0, then add it here.");
     await expect(django.getByRole("button", { name: "Copy command" })).toHaveAttribute("data-i", "rerail packs add django@0.2.0");
-    const react = group("Suggested for").locator(".prow2.pub").filter({ has: page.locator("b", { hasText: /^React$/u }) });
+    const react = group("Suggested for").locator(".pcard.pub").filter({ has: page.locator("b", { hasText: /^React$/u }) });
     await expect(react.locator(".whybox")).toContainText("matches the react dependency in package.json");
     // Not installed, so no sheet: its rules are read once it is.
     await react.locator("b", { hasText: /^React$/u }).click();
@@ -194,7 +194,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
     answer = { repositoryKey: "unused", checkoutPath: "/unused", readAt: null, unread: "could not reach the npm registry (ENOTFOUND)", packs: [] };
     await page.reload();
     await expect(page.locator("#content .pubnote")).toHaveText("Couldn’t read the other rule packs published on npm. Could not reach the npm registry (ENOTFOUND).");
-    await expect(page.locator("#content .prow2.pub")).toHaveCount(0);
+    await expect(page.locator("#content .pcard.pub")).toHaveCount(0);
 
     // A read that failed is tried again on the next visit.
     answer = read;
@@ -207,6 +207,8 @@ test.describe("rule pack pages and the catalog over mature", () => {
   test("a catalog row asks on a line of its own, then reads Removed with Undo until the page is left", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature", { hash: "packs" });
     await page.goto(url);
+    // The catalog opens as cards; this is its list, which the page keeps until it is reloaded.
+    await page.locator('#content .viewctl [data-i="list"]').click();
     const row = page.locator("#content .prow2").filter({ has: page.locator("b", { hasText: /^Python$/u }) });
     await row.getByRole("button", { name: "Add pack" }).click();
     await expect.poll(async () => (await packRulesAt(rerail, url, "python")).length).toBeGreaterThan(0);
@@ -274,7 +276,7 @@ test("multi-repo: switching repository while the published packs are read asks a
   await pill.click();
   await page.locator(`#repolayer .repomenu [role="option"][data-i="${billing.repositoryKey}"]`).click();
   await page.locator('#sidenav [data-i="packs"]').click();
-  await expect(page.locator("#content .prow2.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) })).toBeVisible();
+  await expect(page.locator("#content .pcard.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) })).toBeVisible();
   await expect(page.locator("#content .pubnote")).toHaveCount(0);
   release();
 });

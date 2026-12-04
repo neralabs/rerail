@@ -428,7 +428,7 @@ describe("CheckoutCodeRuleRouter", () => {
     const database = openRerailDatabase(databasePath);
     try {
       // Recorded and started through its parent, but its own repository was never set up.
-      recordCheckout(database, sub);
+      recordCheckout(database, sub, "person");
     } finally {
       database.$client.close();
     }
@@ -581,8 +581,8 @@ describe("CheckoutCodeRuleRouter", () => {
     const vendored = await repository(join(session, "vendored"));
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, worktree), false);
-      recordCheckout(database, vendored);
+      setCheckoutStarted(database, recordCheckout(database, worktree, "person"), false);
+      recordCheckout(database, vendored, "person");
     } finally {
       database.$client.close();
     }
@@ -803,7 +803,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
 
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, worktree), false);
+      setCheckoutStarted(database, recordCheckout(database, worktree, "person"), false);
     } finally {
       database.$client.close();
     }
@@ -848,7 +848,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
   function setStarted(databasePath: string, checkout: string, started: boolean): void {
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, checkout), started);
+      setCheckoutStarted(database, recordCheckout(database, checkout, "person"), started);
     } finally {
       database.$client.close();
     }
@@ -1057,7 +1057,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     git(session, "worktree", "add", "--quiet", "-b", "sibling", sibling);
     const database = openRerailDatabase(databasePath);
     try {
-      recordCheckout(database, worktree);
+      recordCheckout(database, worktree, "person");
     } finally {
       database.$client.close();
     }
@@ -1169,7 +1169,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     const { databasePath, session, worktree } = await repositoryWithWorktree(outside);
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, worktree), false);
+      setCheckoutStarted(database, recordCheckout(database, worktree, "person"), false);
     } finally {
       database.$client.close();
     }
@@ -1191,7 +1191,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     await auditor.openWorkspace("stopped-repository");
     const database = openRerailDatabase(databasePath);
     try {
-      setRepositoryStarted(database, recordCheckout(database, session).repositoryKey, false);
+      setRepositoryStarted(database, recordCheckout(database, session, "person").repositoryKey, false);
     } finally {
       database.$client.close();
     }
@@ -1233,7 +1233,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     await writeFile(join(session, "forged", ".git"), `gitdir: ${join(session, ".git")}\n`);
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, stopped), false);
+      setCheckoutStarted(database, recordCheckout(database, stopped, "person"), false);
     } finally {
       database.$client.close();
     }
@@ -1724,7 +1724,7 @@ describe("CheckoutCodeRuleRouter lanes after review", () => {
     for (const checkout of [session, service, inner]) setUpTestRepository(checkout, { library: [file(needle("test:x", "X"))] }, databasePath);
     const database = openRerailDatabase(databasePath);
     try {
-      recordCheckout(database, vendored);
+      recordCheckout(database, vendored, "person");
     } finally {
       database.$client.close();
     }

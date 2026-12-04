@@ -738,7 +738,12 @@ describe("Claude Code hook with a running daemon", () => {
       const loop = startChurn(churn);
       let rounds = 0;
       try {
-        for (let turn = 0; turn < 30; turn += 1) expect(await session.turn()).toEqual({});
+        for (let turn = 0; turn < 30; turn += 1) {
+          expect(await session.turn()).toEqual({});
+          // The next turn end meets folders and files the process made and removed since this one. Without the wait the
+          // 30 turn ends ran before the process's first round on a Windows runner (0 rounds, #1413).
+          await loop.after(1);
+        }
       } finally {
         rounds = await loop.stop();
       }

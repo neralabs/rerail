@@ -3,6 +3,7 @@
 use crate::code_rule_dsl::language::Family;
 use crate::code_rule_dsl::language::GrammarDialect;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// A diagnostic span: the byte offsets of its start and end, and their 0-based lines and byte
 /// columns. It serializes as the JSON object of those six fields, its fields declared in key
@@ -158,6 +159,35 @@ impl LineTable {
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn len(&self) -> usize {
         self.starts.len()
+    }
+}
+
+/// Longest capture text a message interpolates before it is cut with an ellipsis: a JSON rule's `$NAME` and a
+/// `.rerail` finding's `{c}` of a node's text alike.
+pub const MESSAGE_CAPTURE_CHARS: usize = 80;
+
+/// A capture's text as a message shows it: the first line, at most `MESSAGE_CAPTURE_CHARS`
+/// characters, with `…` marking anything cut. A message steers an agent, and a capture is the checkout's text.
+pub fn message_capture(text: &str) -> Cow<'_, str> {
+    let first = text.split('\n').next().unwrap_or("");
+    let cut_line = first.len() < text.len();
+    if !cut_line && first.chars().count() <= MESSAGE_CAPTURE_CHARS {
+        return Cow::Borrowed(text);
+    }
+    let kept = first
+        .chars()
+        .take(MESSAGE_CAPTURE_CHARS - 1)
+        .collect::<String>();
+    Cow::Owned(format!("{}…", kept.trim_end()))
+}
+
+/// A rule's own text as a message interpolates it (a `.rerail` finding's value that is one of its program's literals
+/// whole: an advice): its first line, `…` marking anything cut, however long. No value adds a line of its own to a
+/// message; the steer caps each line's length.
+pub fn message_line(text: &str) -> Cow<'_, str> {
+    match text.split_once('\n') {
+        None => Cow::Borrowed(text),
+        Some((first, _)) => Cow::Owned(format!("{}…", first.trim_end())),
     }
 }
 

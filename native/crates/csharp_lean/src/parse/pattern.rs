@@ -713,9 +713,11 @@ impl<'a> P<'a> {
         let mut depth = 0u32;
         loop {
             match self.kind_at(k) {
+                // The file's end ends the look ahead at any depth: past it the buffer only repeats it.
+                T::Eof => return false,
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace if depth > 0 => depth -= 1,
-                T::RParen | T::RBracket | T::RBrace | T::Semi | T::Comma | T::Colon | T::FatArrow | T::Eof if depth == 0 => return false,
+                T::RParen | T::RBracket | T::RBrace | T::Semi | T::Comma | T::Colon | T::FatArrow if depth == 0 => return false,
                 T::Name if depth == 0 && self.is_word_at(k, w::IS) => return true,
                 _ => {}
             }

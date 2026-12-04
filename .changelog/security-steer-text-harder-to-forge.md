@@ -1,0 +1,1 @@
+Steer text now shows each finding's file name as code, drops a message's blank lines and any line worded as Rerail's own, removes more invisible characters, and cuts every value a `.rerail` rule's message quotes to one line of 80 characters, so repository text is harder to pass off as Rerail's instructions.

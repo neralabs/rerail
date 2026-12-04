@@ -272,35 +272,35 @@ rac_file(b, d2) :- doc(d2, f, _), rac_ext_name(e), strlen(f) > strlen(e), b = su
 rac_ext_name(""). rac_ext_name(".ts"). rac_ext_name(".tsx"). rac_ext_name(".js"). rac_ext_name(".jsx"). rac_ext_name(".mts").
 rac_ext_name("/index.ts"). rac_ext_name("/index.tsx"). rac_ext_name("/index.js").
 
-// The cases, `cases/next-practice-request-api-in-cache-scope/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/next-practice/authored/next-practice-request-api-in-cache-scope/`, read as one repository: each
+// line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "tsconfig.json" from "../cases/next-practice-request-api-in-cache-scope/tsconfig.json"
-    .fixture "package.json" from "../cases/next-practice-request-api-in-cache-scope/package.json"
-    .fixture "rr-app/package.json" from "../cases/next-practice-request-api-in-cache-scope/rr-app/package.json"
-    .fixture "rr-app/react-router.config.ts" from "../cases/next-practice-request-api-in-cache-scope/rr-app/react-router.config.ts"
-    .fixture "rr-app/app/blog/page.tsx" from "../cases/next-practice-request-api-in-cache-scope/rr-app/app/blog/page.tsx"
-    .fixture "src/app/blog/[slug]/page.tsx" from "../cases/next-practice-request-api-in-cache-scope/src/app/blog/[slug]/page.tsx"
-    .fixture "src/app/blog/page.tsx" from "../cases/next-practice-request-api-in-cache-scope/src/app/blog/page.tsx"
-    .fixture "src/app/page.tsx" from "../cases/next-practice-request-api-in-cache-scope/src/app/page.tsx"
-    .fixture "src/components/cached-form.tsx" from "../cases/next-practice-request-api-in-cache-scope/src/components/cached-form.tsx"
-    .fixture "src/components/greeting.tsx" from "../cases/next-practice-request-api-in-cache-scope/src/components/greeting.tsx"
-    .fixture "src/components/user-name.tsx" from "../cases/next-practice-request-api-in-cache-scope/src/components/user-name.tsx"
-    .fixture "src/lib/auth/index.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/auth/index.ts"
-    .fixture "src/lib/auth/tenant.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/auth/tenant.ts"
-    .fixture "src/lib/auth/viewer.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/auth/viewer.ts"
-    .fixture "src/lib/crypto.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/crypto.ts"
-    .fixture "src/lib/dashboard.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/dashboard.ts"
-    .fixture "src/lib/data.test.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/data.test.ts"
-    .fixture "src/lib/data.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/data.ts"
-    .fixture "src/lib/db.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/db.ts"
-    .fixture "src/lib/http.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/http.ts"
-    .fixture "src/lib/locale.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/locale.ts"
-    .fixture "src/lib/menu.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/menu.ts"
-    .fixture "src/lib/next-auth.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/next-auth.ts"
-    .fixture "src/lib/profile.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/profile.ts"
-    .fixture "src/lib/session.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/session.ts"
-    .fixture "src/lib/settings.ts" from "../cases/next-practice-request-api-in-cache-scope/src/lib/settings.ts"
+    .fixture "tsconfig.json" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/tsconfig.json"
+    .fixture "package.json" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/package.json"
+    .fixture "rr-app/package.json" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/rr-app/package.json"
+    .fixture "rr-app/react-router.config.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/rr-app/react-router.config.ts"
+    .fixture "rr-app/app/blog/page.tsx" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/rr-app/app/blog/page.tsx"
+    .fixture "src/app/blog/[slug]/page.tsx" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/app/blog/[slug]/page.tsx"
+    .fixture "src/app/blog/page.tsx" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/app/blog/page.tsx"
+    .fixture "src/app/page.tsx" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/app/page.tsx"
+    .fixture "src/components/cached-form.tsx" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/components/cached-form.tsx"
+    .fixture "src/components/greeting.tsx" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/components/greeting.tsx"
+    .fixture "src/components/user-name.tsx" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/components/user-name.tsx"
+    .fixture "src/lib/auth/index.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/auth/index.ts"
+    .fixture "src/lib/auth/tenant.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/auth/tenant.ts"
+    .fixture "src/lib/auth/viewer.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/auth/viewer.ts"
+    .fixture "src/lib/crypto.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/crypto.ts"
+    .fixture "src/lib/dashboard.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/dashboard.ts"
+    .fixture "src/lib/data.test.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/data.test.ts"
+    .fixture "src/lib/data.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/data.ts"
+    .fixture "src/lib/db.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/db.ts"
+    .fixture "src/lib/http.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/http.ts"
+    .fixture "src/lib/locale.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/locale.ts"
+    .fixture "src/lib/menu.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/menu.ts"
+    .fixture "src/lib/next-auth.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/next-auth.ts"
+    .fixture "src/lib/profile.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/profile.ts"
+    .fixture "src/lib/session.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/session.ts"
+    .fixture "src/lib/settings.ts" from "../../upstream/next-practice/authored/next-practice-request-api-in-cache-scope/src/lib/settings.ts"
     .expect _ at "src/app/blog/page.tsx":6
     .expect _ at "src/components/greeting.tsx":7
     .expect _ at "src/lib/dashboard.ts":7
