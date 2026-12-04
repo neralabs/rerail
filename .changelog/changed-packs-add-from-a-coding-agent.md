@@ -1,0 +1,1 @@
+A coding agent can now add rule packs to the repository it works in, set up or not, through `rerail packs add` and MCP alike, and to no other. Run in a Git repository Rerail does not know yet, `rerail packs add` records and sets it up with the pack instead of only installing it.

@@ -193,26 +193,26 @@ ucck_top(r, t) :- ucck_up(r, m, t), !ucck_member_parent(m).
 ucck_path_covered(c, s, t) :- ucck_read(c, r, s), ucck_top(r, t), ucck_key_ref(c, s, k), ucck_top(k, kt),
     (kt = t ; prefix(cat(kt, "."), t) ; prefix(cat(t, "."), kt)).
 
-// The cases, `cases/next-practice-unstable-cache-closure-key/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/next-practice/authored/next-practice-unstable-cache-closure-key/`, read as one repository: each
+// line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/next-practice-unstable-cache-closure-key/package.json"
-    .fixture "rr-app/package.json" from "../cases/next-practice-unstable-cache-closure-key/rr-app/package.json"
-    .fixture "rr-app/react-router.config.ts" from "../cases/next-practice-unstable-cache-closure-key/rr-app/react-router.config.ts"
-    .fixture "rr-app/app/routes/dashboard.tsx" from "../cases/next-practice-unstable-cache-closure-key/rr-app/app/routes/dashboard.tsx"
-    .fixture "tsconfig.json" from "../cases/next-practice-unstable-cache-closure-key/tsconfig.json"
-    .fixture "lib/db.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/db.ts"
-    .fixture "lib/auth.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/auth.ts"
-    .fixture "lib/cache.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/cache.ts"
-    .fixture "lib/data/invoices.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/data/invoices.ts"
-    .fixture "lib/data/invoices.test.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/data/invoices.test.ts"
-    .fixture "lib/data/projects.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/data/projects.ts"
-    .fixture "app/dashboard/page.tsx" from "../cases/next-practice-unstable-cache-closure-key/app/dashboard/page.tsx"
-    .fixture "app/orgs/page.tsx" from "../cases/next-practice-unstable-cache-closure-key/app/orgs/page.tsx"
-    .fixture "app/teams/[teamId]/page.tsx" from "../cases/next-practice-unstable-cache-closure-key/app/teams/[teamId]/page.tsx"
-    .fixture "lib/content-cache.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/content-cache.ts"
-    .fixture "lib/with-cache.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/with-cache.ts"
-    .fixture "lib/leaderboard.ts" from "../cases/next-practice-unstable-cache-closure-key/lib/leaderboard.ts"
+    .fixture "package.json" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/package.json"
+    .fixture "rr-app/package.json" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/rr-app/package.json"
+    .fixture "rr-app/react-router.config.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/rr-app/react-router.config.ts"
+    .fixture "rr-app/app/routes/dashboard.tsx" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/rr-app/app/routes/dashboard.tsx"
+    .fixture "tsconfig.json" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/tsconfig.json"
+    .fixture "lib/db.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/db.ts"
+    .fixture "lib/auth.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/auth.ts"
+    .fixture "lib/cache.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/cache.ts"
+    .fixture "lib/data/invoices.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/data/invoices.ts"
+    .fixture "lib/data/invoices.test.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/data/invoices.test.ts"
+    .fixture "lib/data/projects.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/data/projects.ts"
+    .fixture "app/dashboard/page.tsx" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/app/dashboard/page.tsx"
+    .fixture "app/orgs/page.tsx" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/app/orgs/page.tsx"
+    .fixture "app/teams/[teamId]/page.tsx" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/app/teams/[teamId]/page.tsx"
+    .fixture "lib/content-cache.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/content-cache.ts"
+    .fixture "lib/with-cache.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/with-cache.ts"
+    .fixture "lib/leaderboard.ts" from "../../upstream/next-practice/authored/next-practice-unstable-cache-closure-key/lib/leaderboard.ts"
     .expect _ at "app/dashboard/page.tsx":10
     .expect ClosureKeyField at "app/orgs/page.tsx":10
     .expect _ at "app/teams/[teamId]/page.tsx":10

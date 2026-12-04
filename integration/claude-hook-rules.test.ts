@@ -346,7 +346,7 @@ function expectSteeredInOne(answers: readonly HookAnswer[], file: string): void 
  * agent (`answersFrom`), up to the Stop's, which answered without an error: `answers` holds the edits' answers in the
  * order of `files`, then the Stop's. An edit's result waits at most a second for its check, and while a check runs past
  * that the results behind it answer at once, so a slow check's steer rides a later answer, a later edit's PreToolUse
- * among them. The Stop waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its answer is the last a
+ * among them. The Stop waits for every check of the turn (within `RUN_END_WAIT_MS`), so its answer is the last a
  * steer of the session's own agent needs; a subagent's steer rides that subagent's answers alone, up to its stop
  * (`endSubagent`), which a case sends before the Stop.
  */

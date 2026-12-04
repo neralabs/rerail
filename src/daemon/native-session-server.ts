@@ -13,6 +13,7 @@ import { NativeSemanticRuntime } from "../runtime/native-semantic-runtime.js";
 import { ConversationRuleRegistry, type RuleMatch } from "../engine/catalog/registry.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { openCheckoutConversationRules } from "../engine/code-rule/code-rule-dsl-catalog.js";
+import { withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import type { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { MATCH_ENTRY_TYPE, MUTATION_ENTRY_TYPE, replaySessionState, TURN_ENTRY_TYPE, type DroppedEvents, type RuleMutation } from "../runtime/session-state.js";
 import { RerailRuntime } from "../runtime/runtime.js";
@@ -341,7 +342,8 @@ export class NativeSessionServer {
       session.pendingDeliveries.push(...await session.runtime.yieldDeliveries(input.sessionId));
       return this.#reply(session);
     }
-    session.ruleSync.refresh();
+    // Its `.rerail` tool-call rules whose files the daemon is still reading wait for those reads (`withRuleFilesRead`).
+    await withRuleFilesRead(() => session.ruleSync.refresh());
     if (input.operation === "ingest") {
       const event = input.eventEncoding === "superjson"
         ? superjson.deserialize(input.event as Parameters<typeof superjson.deserialize>[0])
@@ -398,13 +400,13 @@ export class NativeSessionServer {
     const options = initializeInputSchema.parse(input.input ?? {}) as InitializeOptions;
     const cwd = resolve(options.cwd ?? this.#workspaceRoot);
     const existing = this.#sessions.get(input.sessionId);
-    if (existing !== undefined && existing.session.cwd === cwd && options.rebuild !== true) return this.#resume(existing, branch);
+    if (existing !== undefined && existing.session.cwd === cwd && options.rebuild !== true) return await this.#resume(existing, branch);
     return this.#attach(input, options, cwd, branch, existing);
   }
 
   /** A session initialized again in the same cwd, and not asked to rebuild, keeps its runtime and replays the host's branch. */
-  #resume(existing: NativeSession, branch: SessionEntry[]): NativeSessionResponse {
-    existing.ruleSync.prime();
+  async #resume(existing: NativeSession, branch: SessionEntry[]): Promise<NativeSessionResponse> {
+    await withRuleFilesRead(() => existing.ruleSync.prime());
     existing.turn = replaySessionState(existing.registry, branch);
     existing.runtime.restoreNativeTurn(existing.session.sessionId, existing.turn);
     existing.entries = branch;
@@ -430,7 +432,7 @@ export class NativeSessionServer {
     let runtime: RerailRuntime | undefined;
     let semantic: NativeSemanticRuntime | undefined;
     try {
-      ruleSync.prime();
+      await withRuleFilesRead(() => ruleSync.prime());
       const turn = replaySessionState(registry, branch);
       semantic = new NativeSemanticRuntime({ modelPath, sourceId: input.host === "omp" ? "omp:message" : "pi:message" });
       runtime = new RerailRuntime({
@@ -512,7 +514,7 @@ export class NativeSessionServer {
     }
     if (input.action === "list") return { rules: registry.inspect(), modelFingerprint: registry.fingerprint() };
     if (input.action === "test") return this.#test(registry, session.turn, input.sample);
-    if (input.action === "command") return this.#command(session, input.args);
+    if (input.action === "command") return await this.#command(session, input.args);
     throw new TypeError(`unsupported cosine action: ${input.action}`);
   }
 
@@ -525,13 +527,13 @@ export class NativeSessionServer {
     return { matches: registry.match({ ...parsed, source: parseSampleSource(parsed.source, "sample.source") } as AdapterSample, { turn, respectRepeat: false }), modelFingerprint: registry.fingerprint() };
   }
 
-  #command(session: NativeSession, raw: unknown): unknown {
+  async #command(session: NativeSession, raw: unknown): Promise<unknown> {
     if (typeof raw !== "string") throw new TypeError("command args must be a string");
     const [operation = "list", ...rest] = (raw.trim() || "list").split(/\s+/);
     if (operation === "list") return { operation, rules: session.registry.inspect() };
     if (operation === "model") return { operation, modelFingerprint: session.registry.fingerprint() };
     if (operation === "reload") {
-      session.ruleSync.prime();
+      await withRuleFilesRead(() => session.ruleSync.prime());
       session.turn = replaySessionState(session.registry, session.entries);
       return { operation, reloaded: session.registry.inspect().length };
     }

@@ -1,0 +1,4 @@
+package a.b;
+import java.util.*;
+import static a.B.c;
+@A(x = 1, y = {2, 3}) public final class C<T extends D & E> extends F<T> implements G {}

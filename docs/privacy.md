@@ -125,6 +125,7 @@ repository's `.rerail/sessions/`.
 | `~/.rerail/claude-status-lines/` | One file per Claude Code session, named by its session id: the status line the daemon last drew for it. That is its rule and steer counts, any problem state, the newest open Merge Assist conflict's line, and dashboard links naming the repository's key and the checkout's path. No prompts, replies or code |
 | `~/.rerail/untaken-events/` | One file per agent event a hook left while the daemon ran but did not read: the event as the database keeps it (a prompt, a reply, a tool's input), its recognized secrets redacted and a tool's output left out. At most 256 events and 16 MiB. Each file goes once the daemon reads again and takes it, or gives it up after three passes over a minute could not read it. A file a hook left part written as it ended goes at a later pass of the daemon. A file the daemon cannot remove stays until it can, and `daemon.log` names it once; on Windows, a file the daemon may not remove, or one another program holds open, stays without a line in `daemon.log`. Also two marks: the newest event taken and the folder's id |
 | `~/.rerail/rerail.sqlite-receipts/` | One file per steer whose hook handed its receipt to the daemon while another process held the database: the session's id, host and folder, the receipt's id and the rules it credits. Each goes once its record is in `rerail.sqlite`; the daemon's next start records any left. No prompts, replies or code |
+| `~/.rerail/rr/` | One folder per running `.rerail` rule child, named for the Rerail process that started it (`run-<pid>-…`, `session-<pid>-…`): its request, the run's outputs and a session's store, which hold copies of the source the rules read and what they found, unredacted. Private to you. Each goes when its child ends; one a killed daemon or command left goes at the next daemon start or `rerail scrub`. Earlier releases kept these folders in the system's temporary folder as `rerail-rr-*`, where the system's own cleanup removes them |
 | `~/.cache/rerail/` (Windows: `%USERPROFILE%\AppData\Local\rerail`) | `content-v5.sqlite`: source files Rerail read, with syntax trees and check results. Sources and syntax trees from a scan are kept uncompressed in the `content-v5.sqlite.objects` folder beside it, and the facts derived from them in the `.frames` and `.memo` folders. `content-v5.sqlite.files` records the paths, sizes and times of the files Rerail looked at, with their contents' digests, so it can tell an unchanged file without reading it. On Windows, the copy an earlier release kept in `~/.cache/rerail` stays until `rerail install --remove` deletes it. Rerail 0.1.5 and earlier kept the source files it read, compressed, with syntax trees and check results, in `content-v1.sqlite` (with `-wal` and `-shm`): 0.2.0 no longer reads it and leaves it in place, so delete it yourself, or `rerail install --remove` deletes it with the rest of the content cache |
 | `<your repository>/.rerail/sessions/` | One ledger per session: events and pre-edit file text. Its `.gitignore` of `*` keeps it out of Git |
 
@@ -135,10 +136,11 @@ Steer feedback is the agent's one-line reason for ignoring a steer (`rerail feed
 
 ### Secrets
 
-Rerail redacts recognized secrets before they reach disk and skips output of secret-like files; unknown formats, and a
-rule's own text, can still be stored.
+Rerail redacts recognized secrets before they reach disk, skips output of secret-like files, and keeps rules from
+reading them; unknown formats, and a rule's own text, can still be stored.
 
-`rerail scrub` redacts older history, then rewrites the database file.
+`rerail scrub` redacts older history, removes rule child folders a stopped process left, then rewrites the database
+file.
 
 <details>
 <summary>How redaction works</summary>
@@ -147,14 +149,17 @@ Redaction covers stored events, session ledgers, findings, work-link URLs, steer
 not a rule's own text, which is stored as written and which `rerail scrub` leaves. Rules and steers still see the
 original text in memory (`src/engine/secret-scrub.ts`).
 
-- **Known formats** (cloud, Git host, chat, payment and AI keys and tokens; private keys; JWTs; URL passwords;
-  `Authorization` credentials) become `[redacted:<kind>:<6 hex>]`. The hex starts the secret's SHA-256, so a secret
-  always gets the same marker.
-- **Secret-like keys** (`password`, `api_key`, `token`) with long, random values become `[redacted:<kind>]`, unhashed
-  since they may be passwords.
+- **Known formats** (cloud, Git host, chat, payment and AI keys and tokens; Slack webhook URLs; PEM and PGP private
+  keys; JWTs; URL passwords; `Authorization` credentials under any scheme) become `[redacted:<kind>:<6 hex>]`. The hex
+  starts the secret's SHA-256, so a secret always gets the same marker.
+- **Secret-like keys** (`password`, `api_key`, `token`, also as the word before a last one: `SECRET_KEY_BASE`,
+  `AUTH_TOKEN_PROD`) with long, random values, or values of 12 or more digits, become `[redacted:<kind>]`, unhashed
+  since they may be passwords. Values in JSON text, escaped once or twice, and quoted values with escapes such as
+  `\n` count.
 
-Hashes, UUIDs, lockfile integrity strings and code are kept. Secrets in unknown formats can still be stored.
-`rerail scrub` covers the database, its pre-update copy, recorded checkouts' ledgers and held steers, and `daemon.log`.
+Hashes, UUIDs, lockfile integrity strings and code are kept, except as an `Authorization` credential. Secrets in
+unknown formats can still be stored. `rerail scrub` covers the database, its pre-update copy, recorded checkouts'
+ledgers and held steers, `daemon.log`, and the rule child folders in `~/.rerail/rr/` a stopped process left.
 In a records folder it may not list, it covers only the sessions the database records, and its summary names that
 folder.
 
@@ -170,6 +175,12 @@ Secret-like file names match `SENSITIVE_FILE_NAMES` in `src/engine/path-boundary
   size, the ledger the sample without text, and the call itself is kept. Paths built at run time are not seen.
 - **Pre-edit text** of such a file, or one holding a recognized secret, is kept only as SHA-256 and size. A session
   resumed from the ledger cannot rewind it.
+- **Rules** written in `.rerail` never read such a file, wherever their findings point, nor one reached through a link
+  (judged where the link leads) or one outside the checkout. JSON rules a coding agent last wrote, through its tools or
+  `rerail rules add` in its session, and a checkout's own rules (`.rerail/rules/`, and packs its `.rerail/packs.json`
+  lists), skip them too.
+- **Findings** in such a file reach your coding agent, and its provider, as the rule and the file only: no message,
+  fix, line or matched code. You see them whole in the dashboard.
 
 </details>
 
@@ -222,8 +233,8 @@ is left as it is when that account also owns the `sessions` folder, and rewritte
 The daemon serves the dashboard, API and an MCP endpoint on loopback, behind an access capability.
 
 - **Address:** `127.0.0.1:4737` by default; other addresses need `--allow-remote` (`src/daemon/daemon.ts`).
-- **Capability:** a random value readable only by you; your browser gets it from the link `rerail daemon start` prints
-  or `rerail manage` opens.
+- **Capability:** a random value readable only by you, new at every daemon start; your browser gets it through a
+  one-time code in the link `rerail daemon start` prints or `rerail manage` opens.
 
 <details>
 <summary>Status codes, capability scope and remote exposure</summary>
@@ -232,13 +243,14 @@ The daemon serves the dashboard, API and an MCP endpoint on loopback, behind an 
 - **`403`** for cross-origin API writes (`src/api/http.ts`).
 - **`401`** without the capability (`access-token` in `~/.rerail`, and `daemon.json`).
 
-The browser keeps the capability in that page's storage, unreadable by other sites or local servers.
+The browser keeps the capability in that page's storage, unreadable by other sites or local servers. The link's code
+opens the dashboard once, within 5 minutes, so a link your browser's history keeps opens nothing later.
 
 This blocks other users and sandboxed programs that reach localhost from reading your history or changing your rules.
 It does not block programs running as you; they can read the file.
 
-`--allow-remote` or `--public-host` exposes the daemon with a fresh capability per start. It serves HTTPS with
-`--tls-cert` and `--tls-key`, and refuses plain HTTP without `--insecure-http`. Rerail's clients verify the
+`--allow-remote` or `--public-host` exposes the daemon, its capability new at each start as on loopback. It serves
+HTTPS with `--tls-cert` and `--tls-key`, and refuses plain HTTP without `--insecure-http`. Rerail's clients verify the
 certificate's recorded fingerprint before sending the capability. A `--tls-key` other accounts can read is never
 served with: the daemon then serves this computer alone, over plain HTTP on loopback, and a start that asked for
 `--allow-remote` or `--public-host` exits 1 ([reference](reference.md#network-binding-and-tls)).

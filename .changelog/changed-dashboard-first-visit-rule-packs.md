@@ -1,0 +1,1 @@
+The dashboard's first visit points at rule packs more plainly. A repo that is not set up has one button, to Add rule packs, where "Add all" adds the packs Rerail suggests in one click. Add rule packs opens as cards. The day-one welcome says where your added packs are in the menu, and its button opens one.

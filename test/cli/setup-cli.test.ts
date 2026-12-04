@@ -43,12 +43,13 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
     },
   };
 });
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { CONSENT_FILE, cleanupCommand, runInstallCommand, setupEnvironment, type SetupContext } from "../../src/cli/setup-cli.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
+import { holdHomeAsDaemon } from "../support/processes/home-lock.js";
 import {
   CLAUDE_STATUS_DATABASE_FILE,
   CURRENT_LINK,
@@ -64,13 +65,14 @@ import {
 } from "../../src/setup/index.js";
 import { ACTIVE_PROFILE_FILE, DEVICE_SECRETS_DIR, PROFILES_DIR } from "../../src/activation/index.js";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
-import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RR_CHILDREN_FOLDER, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
 import { CURSOR_CLOUD_MARKER } from "../../src/hosts/cursor/index.js";
 import {
   AUTOSTART_CLAIM_FILE,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  DaemonStillStartingError,
   START_LOCK_DIR,
   WAITED_START_FAILED_FILE,
   type DaemonHealth,
@@ -145,7 +147,7 @@ function recordCheckouts(home: string, checkouts: readonly string[]): void {
   const database = openRerailDatabase(join(home, "rerail.sqlite"));
   try {
     database.$client.exec("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0)");
-    const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES (?, 'repo', ?, 0, 0)");
+    const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES (?, 'repo', ?, 0, 0, 1)");
     checkouts.forEach((path, index) => insert.run(path, `clone-${index}`));
   } finally {
     database.$client.close();
@@ -768,7 +770,7 @@ describe("rerail install --root", () => {
   it("counts every name a Rerail writer gives an entry in its home as Rerail's, and what a write cut short leaves beside it", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
-    const folders = [PROFILES_DIR, DEVICE_SECRETS_DIR, LOCKS_DIR, START_LOCK_DIR, UPDATE_LOCK_DIR, VERSIONS_DIR, INSTALLED_PACKS_DIR, LAUNCHER_DIR];
+    const folders = [PROFILES_DIR, DEVICE_SECRETS_DIR, LOCKS_DIR, START_LOCK_DIR, UPDATE_LOCK_DIR, VERSIONS_DIR, INSTALLED_PACKS_DIR, LAUNCHER_DIR, RR_CHILDREN_FOLDER];
     const files = [
       CONSENT_FILE, SEEN_AGENTS_FILE, LAUNCHER_PATH_FILE, DAEMON_STATE_FILE, DAEMON_PORT_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, AUTOSTART_CLAIM_FILE,
       RULES_DUMP_FILE, ACTIVE_PROFILE_FILE, UPDATE_STATE_FILE, RERAIL_DATABASE_FILE, `${RERAIL_DATABASE_FILE}-wal`, `${RERAIL_DATABASE_FILE}.pre-update`,
@@ -1255,6 +1257,64 @@ describe("rerail install --refresh", () => {
       expect(await runInstallCommand(["--refresh"], context)).toBe(0);
 
       expect(output.stderr()).toContain(said);
+    });
+
+    // #1392: the new daemon is upgrading and has no daemon.json yet. While its pid runs, the replacement is under way.
+    it("says the replacement is under way while the daemon the start left running still runs, never to start one", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      const starting = "Rerail daemon (pid 4343) has not answered within 15s and may still be starting; this start leaves it running. "
+        + "Once it answers, rerail status shows it running. See ~/.rerail/daemon.log";
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError(starting, process.pid);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain(`rerail: Rerail is replacing the daemon of Rerail 0.9.0. ${starting}\n`);
+      expect(output.stderr()).not.toContain("run rerail daemon start");
+    });
+
+    it("says the new daemon is upgrading the database, and for how long, when it is", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      // The test's parent process stands in for the new daemon, upgrading in its start; this process holds the home for it.
+      const upgrader = process.ppid;
+      const releaseHome = holdHomeAsDaemon(context.home);
+      writeFileSync(join(context.home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: upgrader, starting: true }));
+      writeFileSync(join(context.home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: upgrader, since: Date.now() - 15_000, what: "this Rerail's schema steps (audit-attribution)" }));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError("unused", upgrader);
+      };
+      const output = captureOutput();
+      try {
+        expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+      } finally {
+        releaseHome();
+      }
+
+      expect(output.stderr().replace(/\(1[56] s so far/u, "(15 s so far")).toContain(
+        `rerail: Replacing the Rerail 0.9.0 daemon. The new one (pid ${upgrader}) is upgrading the database (15 s so far; this can take minutes). `
+          + `Hook events are kept until it's ready. See ${join(context.home, DAEMON_LOG_FILE)}\n`,
+      );
+    });
+
+    it("says none runs once the daemon the start left running has exited too", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        // No process holds a pid this high.
+        throw new DaemonStillStartingError("Rerail daemon (pid 2147483646) has not answered within 15s", 2_147_483_646);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain("rerail: Rerail could not replace the daemon (Rerail daemon (pid 2147483646) has not answered within 15s), and none is running now; run rerail daemon start.\n");
     });
   });
 });

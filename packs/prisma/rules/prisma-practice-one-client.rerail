@@ -164,31 +164,31 @@ poc_offline(d) :- poc_ctor(_, d), path_part(d, s),
 poc_offline_name("script"). poc_offline_name("scripts"). poc_offline_name("bin"). poc_offline_name("cli").
 poc_offline_name("tools"). poc_offline_name("playwright"). poc_offline_name("cypress").
 
-// The cases, `cases/prisma-practice-one-client/`, read as one repository: each line ending in `// caught` is
-// reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-one-client/`, read as one repository: each line ending
+// in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-one-client/package.json"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-one-client/tsconfig.json"
-    .fixture "prisma/seed.ts" from "../cases/prisma-practice-one-client/prisma/seed.ts"
-    .fixture "prisma/set-default-plan.ts" from "../cases/prisma-practice-one-client/prisma/set-default-plan.ts"
-    .fixture "scripts/rename-labels.ts" from "../cases/prisma-practice-one-client/scripts/rename-labels.ts"
-    .fixture "src/app/actions.ts" from "../cases/prisma-practice-one-client/src/app/actions.ts"
-    .fixture "src/app/api/users/route.ts" from "../cases/prisma-practice-one-client/src/app/api/users/route.ts"
-    .fixture "src/jobs/nightly-cleanup.ts" from "../cases/prisma-practice-one-client/src/jobs/nightly-cleanup.ts"
-    .fixture "src/lib/analytics-db.ts" from "../cases/prisma-practice-one-client/src/lib/analytics-db.ts"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-one-client/src/lib/db.ts"
-    .fixture "src/lib/reports-db.ts" from "../cases/prisma-practice-one-client/src/lib/reports-db.ts"
-    .fixture "src/lib/tenant-clients.ts" from "../cases/prisma-practice-one-client/src/lib/tenant-clients.ts"
-    .fixture "src/pages/api/legacy.ts" from "../cases/prisma-practice-one-client/src/pages/api/legacy.ts"
-    .fixture "src/server/audit-service.ts" from "../cases/prisma-practice-one-client/src/server/audit-service.ts"
-    .fixture "src/server/legacy-handler.js" from "../cases/prisma-practice-one-client/src/server/legacy-handler.js"
-    .fixture "worker/package.json" from "../cases/prisma-practice-one-client/worker/package.json"
-    .fixture "worker/src/db.ts" from "../cases/prisma-practice-one-client/worker/src/db.ts"
-    .fixture "src/lib/latest/feed.ts" from "../cases/prisma-practice-one-client/src/lib/latest/feed.ts"
-    .fixture "src/lib/edge-db.ts" from "../cases/prisma-practice-one-client/src/lib/edge-db.ts"
-    .fixture "packages/db/package.json" from "../cases/prisma-practice-one-client/packages/db/package.json"
-    .fixture "packages/db/src/client.ts" from "../cases/prisma-practice-one-client/packages/db/src/client.ts"
-    .fixture "apps/web/package.json" from "../cases/prisma-practice-one-client/apps/web/package.json"
+    .fixture "package.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/package.json"
+    .fixture "tsconfig.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/tsconfig.json"
+    .fixture "prisma/seed.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/prisma/seed.ts"
+    .fixture "prisma/set-default-plan.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/prisma/set-default-plan.ts"
+    .fixture "scripts/rename-labels.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/scripts/rename-labels.ts"
+    .fixture "src/app/actions.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/app/actions.ts"
+    .fixture "src/app/api/users/route.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/app/api/users/route.ts"
+    .fixture "src/jobs/nightly-cleanup.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/jobs/nightly-cleanup.ts"
+    .fixture "src/lib/analytics-db.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/lib/analytics-db.ts"
+    .fixture "src/lib/db.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/lib/db.ts"
+    .fixture "src/lib/reports-db.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/lib/reports-db.ts"
+    .fixture "src/lib/tenant-clients.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/lib/tenant-clients.ts"
+    .fixture "src/pages/api/legacy.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/pages/api/legacy.ts"
+    .fixture "src/server/audit-service.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/server/audit-service.ts"
+    .fixture "src/server/legacy-handler.js" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/server/legacy-handler.js"
+    .fixture "worker/package.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/worker/package.json"
+    .fixture "worker/src/db.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/worker/src/db.ts"
+    .fixture "src/lib/latest/feed.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/lib/latest/feed.ts"
+    .fixture "src/lib/edge-db.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/src/lib/edge-db.ts"
+    .fixture "packages/db/package.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/packages/db/package.json"
+    .fixture "packages/db/src/client.ts" from "../upstream/prisma-practice/authored/prisma-practice-one-client/packages/db/src/client.ts"
+    .fixture "apps/web/package.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/apps/web/package.json"
     .expect _ at "src/app/api/users/route.ts":4
     .expect _ at "src/app/actions.ts":7
     .expect _ at "src/pages/api/legacy.ts":7

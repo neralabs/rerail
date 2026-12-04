@@ -1,0 +1,1 @@
+class A { void F() { a = p || b is null || c > 1; b = p || b is X || c; c = p && b is X && c == 1; d = b is X || c > 1; e = b is X ? 1 : 2; f = c is > 0 ? 1 : 2; g = p || b is X || c.d; h = p && b is X && c is Y; i = p || b is X || typeof(T); } }

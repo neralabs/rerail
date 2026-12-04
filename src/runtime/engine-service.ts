@@ -17,6 +17,7 @@ import {
   encodeRerailEventResult,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_FACTS,
+  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
   RERAIL_EVENT_MAX_FRAME_BYTES,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
@@ -289,7 +290,12 @@ function answerFactsReader(incoming: IncomingMessage, event: AdapterEvent, optio
   const version = Number(incoming.headers[EVENT_ANSWER_HEADER]);
   const { answerFacts } = options;
   if (!Number.isInteger(version) || version < EVENT_ANSWER_WITH_FACTS || answerFacts === undefined) return undefined;
-  return (runtime, deliveries) => answerFacts(event, deliveries, () => runtime.heldSession(event));
+  return (runtime, deliveries) => {
+    const facts = answerFacts(event, deliveries, () => runtime.heldSession(event));
+    // A hook older than the note of a checkout no person accepted refuses it: it gets the note of one not set up.
+    if (version >= EVENT_ANSWER_WITH_UNACCEPTED_NOTE || facts?.sessionNote?.setUp !== false) return facts;
+    return { ...facts, sessionNote: { setUp: false } };
+  };
 }
 
 /**
@@ -1664,7 +1670,7 @@ export async function ingestEngineEventAnswer(
   agent: Agent | false = false,
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
-  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_FACTS) } }, written);
+  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } }, written);
 }
 
 async function postEngineEvent(

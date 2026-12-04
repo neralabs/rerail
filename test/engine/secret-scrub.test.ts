@@ -428,6 +428,10 @@ describe("scrubSecrets", () => {
     `-sk_live_${"a".repeat(300)}_`, "glpat-", "xoxb-", "pypi-", "a.a.a.a.a.a.a.a.a.a://u:", `a://${"a".repeat(255)}:${"a".repeat(255)} `,
     "Bearer ", "token=", "aws_secret_access_key=", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----!",
     `token=\\"${"a".repeat(600)} `, '\\"token\\":\\"',
+    // JSON inside a string kept as JSON text, escaped values, a key's last word, any `Authorization` scheme, a Slack
+    // webhook route with no path and PGP key headers.
+    '\\\\\\"password\\\\\\":\\\\\\"', 'password="a\\n', 'token=\\"a\\\\n', "AUTH_TOKEN_", "Authorization: ", "Authorization: Token ",
+    "hooks.slack.com/services/", "-----BEGIN PGP PRIVATE KEY BLOCK-----!",
     // Key headers before an END line 32 KiB on, past the 20,000 characters a block may span: the loop finds that line
     // once, and each header too far from it for one block reuses it.
     `-----END RSA PRIVATE KEY-----${"-----BEGIN RSA PRIVATE KEY-----!".repeat(1024)}`,

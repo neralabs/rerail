@@ -309,7 +309,7 @@ describe("rerail reset", () => {
     const secret = `distinctive-${randomUUID()}`;
     const live = openRerailDatabase(path);
     try {
-      const { repositoryKey } = recordCheckout(live, checkout);
+      const { repositoryKey } = recordCheckout(live, checkout, "person");
       const session = live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES (?, 'omp', ?, ?, 1, 2)");
       session.run("s1", checkout, repositoryKey);
       const event = live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES (?, ?, 'user-prompt', 1, ?)");
@@ -341,7 +341,7 @@ describe("rerail reset", () => {
     const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const live = openRerailDatabase(join(root, "home", "rerail.sqlite"));
     try {
-      const { repositoryKey } = recordCheckout(live, checkout);
+      const { repositoryKey } = recordCheckout(live, checkout, "person");
       live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES ('s1', 'omp', ?, ?, 1, 2)")
         .run(checkout, repositoryKey);
       live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES ('s1', 'e1', 'user-prompt', 1, '{}')").run();
@@ -369,7 +369,7 @@ describe("rerail reset", () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const live = openRerailDatabase(join(root, "home", "rerail.sqlite"));
     try {
-      const { repositoryKey } = recordCheckout(live, checkout);
+      const { repositoryKey } = recordCheckout(live, checkout, "person");
       const session = live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES (?, 'claude-code', ?, ?, 1, ?)");
       session.run("ended-here", checkout, repositoryKey, 2);
       session.run("running-here", checkout, repositoryKey, null);

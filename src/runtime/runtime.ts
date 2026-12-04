@@ -54,7 +54,7 @@ import { keepFolderPrivate } from "../engine/storage/private-files.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { callNamesSecretPath, WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
-import { mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { AutomaticRecordingRefused, mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { placeCheckout, placeReached } from "../engine/catalog/checkouts/checkout-placement.js";
 import { GitReads } from "../engine/git.js";
 import type { CheckoutContext } from "../engine/catalog/repository-model.js";
@@ -67,10 +67,11 @@ import { LiveConversationRules } from "../engine/catalog/conversation-rule-sync.
 import type { RuleMode } from "../engine/catalog/rule-mode.js";
 import { rerailToolCallFindings } from "../engine/rr/rr-tool-calls.js";
 import type { RrToolCall } from "../engine/rr/rr-runner.js";
+import { withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
-import { rewoundSteer, steerBlock, steerRules, steerShell, subagentSteer, type SteerShell } from "../engine/code-rule/rerail-steer.js";
+import { asLateSteer, rewoundSteer, steerBlock, steerRules, steerShell, subagentSteer, type SteerShell } from "../engine/code-rule/rerail-steer.js";
 import { steerOrigin, steerTitle } from "../engine/code-rule/steer-origin.js";
 import { checkoutPathBoundary } from "../engine/path-boundary.js";
 import { SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
@@ -157,13 +158,15 @@ function editCheckWaitMs(host: RerailHost): number {
 }
 
 /**
- * The longest a hook host's stop waits, in all, for the session's edit checks and then the `.rerail` checks no boundary
- * waited for (`settleUnwaitedChecks`): 15 s, one budget for both. Its answer is waited for 30 s
- * (`ENGINE_ANSWER_WAIT_MS`), and a stop still waiting then answers nothing, the steers of the checks it did wait for
- * included; a check that outlasts this (one behind a checkout's cold run, or the Python pack's, about 15 s a check)
- * steers at the session's next event. Half the answer's wait leaves the source walk before it the rest.
+ * The longest the end of an agent's run waits, in all, for the session's edit checks and then the `.rerail` checks no
+ * boundary waited for (`settleUnwaitedChecks`): 15 s, one budget for both, in every host. A hook host's stop is that
+ * end: its answer is waited for 30 s (`ENGINE_ANSWER_WAIT_MS`), and a stop still waiting then answers nothing, the
+ * steers of the checks it did wait for included; half the answer's wait leaves the source walk before it the rest. OMP
+ * and Pi end their run after their last turn end (`yieldDeliveries`), whose walk has already answered, inside the 25 s
+ * their hook holds it for (`HOOK_BUDGET_MS`). A check that outlasts this (one behind a checkout's cold run, or the
+ * Python pack's, about 15 s a check) steers at the session's next event.
  */
-const HOOK_TURN_END_WAIT_MS = 15_000;
+const RUN_END_WAIT_MS = 15_000;
 
 /**
  * The longest a user prompt waits for the run of the checkout's `.rerail` rules that the rules it read again started,
@@ -1013,7 +1016,7 @@ interface RuntimeSessionState {
   overdueEditChecks: OverdueEditChecks;
   /**
    * The boundaries of this session waiting for its edit checks right now: a generated-edit steer that arrives while
-   * one waits rides that boundary's answer, and one that arrives while none does is held for the yield digest.
+   * one waits for its edit rides that boundary's answer, and any other is held for the yield digest (`#boundaryPassed`).
    */
   editCheckWaits: number;
   /**
@@ -1021,6 +1024,12 @@ interface RuntimeSessionState {
    * steer belongs to a step the agent has left, so only a yield carries it as it comes; any other boundary holds it.
    */
   yieldWaits: number;
+  /**
+   * The code-rule revision as the session's own agent's last yield stopped waiting: that yield waited for the checks of
+   * every edit up to it, so a steer of one of them that comes later reaches a later turn (`#boundaryPassed`). A
+   * subagent's stop answers that subagent alone, so it leaves the revision as it is.
+   */
+  yieldRevision: number;
   /** Generated-edit findings no boundary waited for, in the order they arrived, until the session's next yield. */
   missedFindings: MissedFinding[];
   owed: OwedState;
@@ -1659,6 +1668,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #audits: SqliteAuditStore;
   /** The database's record writer, for the seen time of the checkout a session starts in (`#startingCheckout`). */
   readonly #checkoutRecords: RecordWriter;
+  /**
+   * The checkouts a session's start could not record, whose recorded row their clone id file no longer names
+   * ({@link AutomaticRecordingRefused}): no repository's rules run there, and the session's note says a person records
+   * it, until a later start records it.
+   */
+  readonly #refusedCheckouts = new Set<string>();
   readonly #steersInFlight = new Set<Promise<AdapterDelivery | undefined>>();
   /** The steer each answer's delivery came from, and its session, until the answer reaches its asker or comes back (`returnUndelivered`). */
   readonly #handedOut = new WeakMap<AdapterDelivery, HandedOut>();
@@ -1945,10 +1960,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   async #ingestInSession(state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
-    state.ruleSync?.refresh();
+    // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
+    await withRuleFilesRead(() => state.ruleSync?.refresh());
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
     const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event) : state.codeRuleBridge;
-    bridge?.refreshCodeRules();
+    // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
+    // checkout's rules asked for, and no other session waits with it.
+    await withRuleFilesRead(() => bridge?.refreshCodeRules());
     if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     await this.#noteTurnWindow(state, event);
     await this.#ingestEventWork(state, bridge, event, yields, signal);
@@ -2019,8 +2037,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       this.#reportSlowTurnEndWait(sessionId, "the source walk", walkStartedAt);
       // The turn's own edits, not unrelated audits: the session-start repository audit runs for minutes on a
       // large checkout, and a turn boundary that waited for it held the session's request lane past the host's timeout.
-      // A hook host's stop hook carries the turn's steers, so it waits for them within its budget
-      // (`HOOK_TURN_END_WAIT_MS`); OMP and Pi wait within the cap.
+      // A hook host's stop hook ends the agent's run and carries the turn's steers, so it waits for them within the
+      // budget of a run's end (`RUN_END_WAIT_MS`); OMP and Pi, whose turn ends at every model call, wait within the cap.
       const settleStartedAt = performance.now();
       if (yields) await this.#settleWhileAnswerWaited(state, bridge, signal);
       else await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
@@ -2039,7 +2057,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     await this.#waitingForEditChecks(state, true, async () => {
       await this.#walksWithin(bridge);
       await this.#settleWhileAnswerWaited(state, bridge, signal);
-    });
+    }, /* ownYield */ false);
   }
 
   /** The bridge's walks (`awaitWalks`), waited for as long as a turn end waits for its walk; past that they carry on. */
@@ -2135,8 +2153,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
-  /** Runs `wait` as a boundary waiting for the session's edit checks: the steers they produce meanwhile ride its answer. */
-  async #waitingForEditChecks(state: RuntimeSessionState, yields: boolean, wait: () => Promise<void>): Promise<void> {
+  /**
+   * Runs `wait` as a boundary waiting for the session's edit checks: the steers they produce meanwhile ride its answer.
+   * A yield of the session's own agent (`ownYield`) marks the revision it waited for (`yieldRevision`); a subagent's stop
+   * answers that subagent alone, so it marks none.
+   */
+  async #waitingForEditChecks(state: RuntimeSessionState, yields: boolean, wait: () => Promise<void>, ownYield = yields): Promise<void> {
     state.editCheckWaits += 1;
     if (yields) state.yieldWaits += 1;
     try {
@@ -2144,6 +2166,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     } finally {
       state.editCheckWaits -= 1;
       if (yields) state.yieldWaits -= 1;
+      if (ownYield) state.yieldRevision = state.codeRuleRevision;
     }
   }
 
@@ -2162,7 +2185,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * A hook host's stop waits for every edit check of the session, so the turn's steers ride its answer, then for the
    * `.rerail` checks no boundary waited for (`settleUnwaitedChecks`), the two within one budget
-   * (`HOOK_TURN_END_WAIT_MS`) and while its answer is waited for (`signal`): past either, the stop answers with what
+   * (`RUN_END_WAIT_MS`) and while its answer is waited for (`signal`): past either, the stop answers with what
    * has come, and the session's next event runs at once. The edit checks carry on, overdue as past a cap
    * (`#awaitEditChecks`); the `.rerail` checks are never overdue, so no later boundary stops waiting for any check
    * behind them. Their steers wait for that next event.
@@ -2170,7 +2193,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   async #settleWhileAnswerWaited(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, signal: AbortSignal | undefined): Promise<void> {
     if (bridge === undefined) return;
     const spent = Promise.withResolvers<false>();
-    const budget = setTimeout(() => spent.resolve(false), HOOK_TURN_END_WAIT_MS);
+    const budget = setTimeout(() => spent.resolve(false), RUN_END_WAIT_MS);
     const inBudget = async (work: Promise<unknown>): Promise<boolean> => {
       const ended = Promise.race([work.then(() => true, () => true), spent.promise]);
       return (await settledBefore(ended.then(() => undefined), signal)) && (await ended);
@@ -2365,10 +2388,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * The end of an OMP or Pi agent's run, which their turn end is not (they end a turn at every model call). Finishes
-   * the calls still waiting for their result, as a hook host's stop does; waits, as a turn end does, for the session's
-   * edit checks within `NATIVE_EDIT_CHECK_MS`, and for what is left of it for the `.rerail` checks no boundary waited
-   * for (`settleUnwaitedChecks`, never overdue), then answers with the steers still pending and the digest of the
-   * findings no earlier boundary waited for. Findings that arrive later wait for the session's next yield.
+   * the calls still waiting for their result, as a hook host's stop does; waits within a stop's budget
+   * (`RUN_END_WAIT_MS`) for the session's edit checks, and for what is left of it for the `.rerail` checks no boundary
+   * waited for (`settleUnwaitedChecks`, never overdue), then answers with the steers still pending and the digest of
+   * the findings no earlier boundary waited for. Unlike a stop, it does not wait again for edit checks its last turn
+   * end stopped waiting for (`waitsBehind`). Findings that arrive later wait for the session's next yield.
    */
   yieldDeliveries(sessionId: string): Promise<AdapterDelivery[]> {
     if (this.#stopped()) return Promise.resolve([]);
@@ -2379,8 +2403,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       await this.#waitingForEditChecks(state, true, async () => {
         await this.#settleUnresolvedCalls(state);
         const startedAt = performance.now();
-        await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
-        const leftMs = NATIVE_EDIT_CHECK_MS - (performance.now() - startedAt);
+        await this.#awaitEditChecks(state, bridge, RUN_END_WAIT_MS);
+        const leftMs = RUN_END_WAIT_MS - (performance.now() - startedAt);
         if (bridge !== undefined && leftMs > 0) await settledWithin(bridge.settleUnwaitedChecks(), leftMs);
       });
       const deliveries = await this.#collectPendingSteers(state);
@@ -2841,9 +2865,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * What the session-start note says of `state`'s rules, as the session's footer reads its coverage
    * (`SqliteSessionReader.hud`): its checkout is not set up; the rules it runs while they are current; or no count where
    * the checkout is stopped or the rules were loaded before the configuration last changed, which the session's next
-   * tool call loads again. Asked once the session's start is taken, when its coverage is recorded.
+   * tool call loads again. Asked once the session's start is taken, when its coverage is recorded. A checkout no person
+   * accepted into the repository its remote names runs none of its rules, and reads as not set up, as the status line
+   * shows it: Rerail checks nothing there until the person runs `rerail start` there.
    */
   #sessionNoteRules(state: RuntimeSessionState): SessionNoteRules {
+    if (this.#refusedCheckouts.has(state.checkout.root) || this.#catalogs.unaccepted(state.checkout.root)) return { setUp: false, accepted: false };
     const eligibility = this.#catalogs.eligibility(state.checkout.root);
     if (eligibility === "not-set-up") return { setUp: false };
     return { setUp: true, ruleCount: eligibility === "ok" ? this.#currentRuleCount(state) : null };
@@ -3389,6 +3416,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       overdueEditChecks: {},
       editCheckWaits: 0,
       yieldWaits: 0,
+      yieldRevision: 0,
       missedFindings: [],
       owed: restoredOwed(ledger.entries),
       keepsOwed: false,
@@ -4114,7 +4142,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Where a steer waits: for its rollback, in the pending steers, or with the findings held for the digest. A steer a
-   * newer revision has overtaken is discarded.
+   * newer revision has overtaken is discarded; an edit's steer that comes after its boundary answered is led late.
    */
   async #placeSteer(
     state: RuntimeSessionState, pending: PendingSteer, content: string, metadata: SteerMetadata | undefined, isRetired: () => boolean,
@@ -4129,7 +4157,20 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     if (window !== undefined) pending.delivery = { ...pending.delivery, toolCallId: window.toolCallId };
     if (state.steerStrategy === "rewind" && window !== undefined) return await this.#rewindSteer(state, window, pending, metadata!, isRetired);
     if (this.#holdForDigest(state, pending, metadata)) return "queued";
+    this.#leadLateOncePassed(state, pending, metadata);
     return this.#pendSteer(state, pending, metadata);
+  }
+
+  /**
+   * A generated edit's steer (a re-check's too) that comes once the boundary that waited for its edit has answered,
+   * the steer the experimental digest would hold for the session's own agent, reaches the agent (a subagent too) at a
+   * later step, after the agent moved on, maybe
+   * past other edits or none: it goes out with the late lead, as a steer a turn's end held does (`holdStopSteers`), in
+   * every coding agent, and is kept so while it waits (`asLateSteer`, which changes only an edit's or a re-check's lead).
+   */
+  #leadLateOncePassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): void {
+    if (metadata?.generatedEdit === undefined || !this.#boundaryPassed(state, pending, metadata)) return;
+    pending.delivery = { ...pending.delivery, content: asLateSteer(pending.delivery.content) };
   }
 
   /**
@@ -4180,10 +4221,16 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Whether the boundary that waited for this edit has already answered, so a steer now would reach the agent at some
-   * later step: none waits, or the one that does skipped its wait behind an overdue `steering` wait (`waitsBehind`).
+   * later step: a tool result waits for its own edit only. The session's own agent's last yield waited for every edit up
+   * to `yieldRevision`, a subagent's too, so their steers are late at any later boundary, an OMP or Pi turn end at a
+   * model call too; a yield waits for the edits since. Otherwise none waits, or the one that does skipped its wait
+   * behind an overdue `steering` wait (`waitsBehind`).
    */
-  #boundaryPassed(state: RuntimeSessionState): boolean {
-    return state.editCheckWaits === 0 || (state.overdueEditChecks.steering !== undefined && state.yieldWaits === 0);
+  #boundaryPassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
+    if (state.resultWindow !== undefined) return this.#ownResultWindow(state, pending, metadata) === undefined;
+    if (pending.revision <= state.yieldRevision) return true;
+    if (state.yieldWaits > 0) return false;
+    return state.editCheckWaits === 0 || state.overdueEditChecks.steering !== undefined;
   }
 
   /**
@@ -4193,7 +4240,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   #holdForDigest(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
     const findings = metadata?.generatedEdit;
-    if (findings === undefined || pending.delivery.agentId !== undefined || !this.#boundaryPassed(state) || !missedSteerDigestEnabled()) return false;
+    if (findings === undefined || pending.delivery.agentId !== undefined || !this.#boundaryPassed(state, pending, metadata) || !missedSteerDigestEnabled()) return false;
     this.#holdFindings(state, pending, findings);
     return true;
   }
@@ -4292,7 +4339,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /** A session's start, which happened at `observedAt` when it reaches the runtime later (`IngestOptions.observedAt`). */
   async #ingestSessionStart(event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined): Promise<readonly AdapterDelivery[]> {
     const { session } = event;
-    this.#sessions.get(session.sessionId)?.ruleSync?.refresh();
+    await withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh());
     assertEventHost(session.host);
     if (this.#autostart) autostartDaemon();
     await this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event));
@@ -4322,10 +4369,21 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // A folder that does not exist fails here (ENOENT), before anything is recorded or created for it.
     const cwd = checkoutRealpath(session.cwd);
     // A checkout recorded already is only seen again, a record write that never waits here for another process's lock,
-    // but for the first adoption of a remote its clone-keyed repository gained (`recordCheckout`).
-    const known = recordCheckout(this.#catalogs.database, cwd, Date.now(), this.#checkoutRecords);
-    if (known !== undefined && !known.git) this.#owners.addPlainRoot(known.checkoutPath);
+    // but for the first adoption of a remote its clone-keyed repository gained (`recordCheckout`). No person asked for
+    // this recording, so it never moves a recorded path to another repository: refused, the session runs as in a
+    // checkout not recorded, its rules none, and the daemon's log and the session's note say why.
+    let refused = false;
+    try {
+      const known = recordCheckout(this.#catalogs.database, cwd, "automatic", Date.now(), this.#checkoutRecords);
+      if (!known.git) this.#owners.addPlainRoot(known.checkoutPath);
+    } catch (error) {
+      if (!(error instanceof AutomaticRecordingRefused)) throw error;
+      refused = true;
+      process.stderr.write(`rerail: session ${session.sessionId}: ${error.message}\n`);
+    }
     const start = startingCheckout(this.#owners, cwd);
+    if (refused) this.#refusedCheckouts.add(start.checkoutRoot);
+    else this.#refusedCheckouts.delete(start.checkoutRoot);
     // The session's rule coverage reads the checkout's catalog before its evaluator opens. Other sessions' lanes in the
     // checkout share that catalog and read it again only at their own use, so its rules are read here. A catalog not
     // built yet is built off the daemon's thread before the coverage reads it (`#sessionRulesBuilt`).
@@ -4344,7 +4402,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       return { registry, turn: 0, ruleSync: undefined };
     }
     const ruleSync = new LiveConversationRules(this.#catalogs.conversationRules(checkout.root, checkout.folder), registry);
-    ruleSync.prime();
+    // Its `.rerail` tool-call rules whose files the daemon is still reading load once those reads are done.
+    await withRuleFilesRead(() => ruleSync.prime());
     return {
       registry,
       turn: replayLedger(registry, ledger),

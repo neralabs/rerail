@@ -95,7 +95,7 @@ function seedSmokeRules(rerailHome: string, project: string, conversationRule: C
     const ruleCatalog = loadRuleCatalog();
     upsertLibraryRule(database, ruleCatalog, rule, "code");
     upsertLibraryRule(database, ruleCatalog, conversationRule, "conversation");
-    const { repositoryKey } = recordCheckout(database, project);
+    const { repositoryKey } = recordCheckout(database, project, "person");
     setUpRepository(database, repositoryKey, {
       packs: [],
       rules: [rule.id, conversationRule.id].map(sourceId => ({ sourceKind: "library_rule" as const, sourceId, folder: "" })),

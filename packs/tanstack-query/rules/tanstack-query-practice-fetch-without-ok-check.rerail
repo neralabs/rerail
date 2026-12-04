@@ -389,26 +389,26 @@ fwoc_fk_clater(fk, w) :- fwoc_fk_crow(fk, w, _), fwoc_fk_crow(fk, w2, _), w2 < w
 fwoc_fk_cite(fk, k, p, l) :- fwoc_fk_lfirst(fk, k, p, l).
 fwoc_fk_cite(fk, k, p, l) :- fwoc_fk_crow(fk, w, e), !fwoc_fk_clater(fk, w), fwoc_cite(e, p, k, l).
 
-// The cases, `cases/tanstack-query-practice-fetch-without-ok-check/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/`, read as one
+// repository: each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/tanstack-query-practice-fetch-without-ok-check/package.json"
-    .fixture "src/features/board/board-api.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/features/board/board-api.ts"
-    .fixture "src/features/board/use-board.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/features/board/use-board.ts"
-    .fixture "src/features/inbox/inbox.tsx" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/features/inbox/inbox.tsx"
-    .fixture "src/features/onboarding/reachability.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/features/onboarding/reachability.ts"
-    .fixture "src/features/todos/save-todo.tsx" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/features/todos/save-todo.tsx"
-    .fixture "src/features/todos/use-todos.test.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/features/todos/use-todos.test.ts"
-    .fixture "src/features/todos/use-todos.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/features/todos/use-todos.ts"
-    .fixture "src/lib/api/board.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/lib/api/board.ts"
-    .fixture "src/lib/api/inbox.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/lib/api/inbox.ts"
-    .fixture "src/lib/api/index.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/lib/api/index.ts"
-    .fixture "src/lib/api/service.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/lib/api/service.ts"
-    .fixture "src/lib/api/todos.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/lib/api/todos.ts"
-    .fixture "src/lib/api/types.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/lib/api/types.ts"
-    .fixture "src/lib/http.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/lib/http.ts"
-    .fixture "src/store/api.ts" from "../cases/tanstack-query-practice-fetch-without-ok-check/src/store/api.ts"
-    .fixture "tsconfig.json" from "../cases/tanstack-query-practice-fetch-without-ok-check/tsconfig.json"
+    .fixture "package.json" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/package.json"
+    .fixture "src/features/board/board-api.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/features/board/board-api.ts"
+    .fixture "src/features/board/use-board.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/features/board/use-board.ts"
+    .fixture "src/features/inbox/inbox.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/features/inbox/inbox.tsx"
+    .fixture "src/features/onboarding/reachability.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/features/onboarding/reachability.ts"
+    .fixture "src/features/todos/save-todo.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/features/todos/save-todo.tsx"
+    .fixture "src/features/todos/use-todos.test.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/features/todos/use-todos.test.ts"
+    .fixture "src/features/todos/use-todos.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/features/todos/use-todos.ts"
+    .fixture "src/lib/api/board.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/lib/api/board.ts"
+    .fixture "src/lib/api/inbox.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/lib/api/inbox.ts"
+    .fixture "src/lib/api/index.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/lib/api/index.ts"
+    .fixture "src/lib/api/service.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/lib/api/service.ts"
+    .fixture "src/lib/api/todos.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/lib/api/todos.ts"
+    .fixture "src/lib/api/types.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/lib/api/types.ts"
+    .fixture "src/lib/http.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/lib/http.ts"
+    .fixture "src/store/api.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/src/store/api.ts"
+    .fixture "tsconfig.json" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-fetch-without-ok-check/tsconfig.json"
     .expect _ at "src/features/board/board-api.ts":2
     .expect _ at "src/features/onboarding/reachability.ts":32
     .expect _ at "src/features/board/use-board.ts":20

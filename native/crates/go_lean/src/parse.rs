@@ -20,6 +20,7 @@
 use crate::kinds::{K, f};
 use crate::lex::{Extra, Lexer, NO_NL, R, Refusal, T, Tok, w};
 use crate::{Tape, key, unkey};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Widths, Writer};
 
 mod decl;
@@ -161,10 +162,12 @@ struct P<'a> {
     /// In an `if`, `for` or `switch` header, outside brackets: a type name before `{` is no
     /// composite literal's (the `{` is the body's).
     no_literal: bool,
+    /// The parse's token cap and budget, checked as the parse moves and as tokens are buffered.
+    guard: Guard<'a>,
 }
 
-/// `src` parsed.
-pub fn parse(src: &[u8]) -> R<Tape> {
+/// `src` parsed within `guard`.
+pub fn parse(src: &[u8], guard: Guard<'_>) -> R<Tape> {
     let lx = Lexer::new(src);
     if let Some(at) = lx.blocks.first_nul() {
         return Err(Refusal::Lex(at as u32));
@@ -187,9 +190,13 @@ pub fn parse(src: &[u8]) -> R<Tape> {
             far: 0,
             nl_ends: true,
             no_literal: false,
+            guard,
         };
-        p.ahead();
-        if let Err(r) = p.program() {
+        let parsed = guard::run(|| {
+            p.ahead();
+            p.program()
+        });
+        if let Err(r) = parsed.map_err(Refusal::Stopped)? {
             return Err(match r {
                 Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
                 r => r,
@@ -304,8 +311,10 @@ fn reserved(code: u8) -> bool {
 impl<'a> P<'a> {
     // ---- Tokens.
 
+    /// The buffer filled to token `k` ahead: a step of the guard (as `ahead` is).
     #[inline(always)]
     fn fill(&mut self, k: usize) {
+        self.guard.step();
         while self.toks.len() <= self.i + k {
             self.lex_batch();
         }
@@ -330,6 +339,7 @@ impl<'a> P<'a> {
         const BATCH: usize = 16;
         if let Some(t) = self.toks.last().filter(|t| t.kind == T::Eof) {
             let t = *t;
+            self.guard.tokens(self.toks.len());
             self.toks.push(t);
             return;
         }
@@ -339,9 +349,10 @@ impl<'a> P<'a> {
                 Ok(t) => t,
                 // A token the lexer refuses is refused where the parser reads it.
                 Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, start: at, end: at, nl: NO_NL, nl_last: NO_NL },
-                Err(Refusal::TooLarge) => Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0, nl: NO_NL, nl_last: NO_NL },
+                Err(Refusal::TooLarge | Refusal::Stopped(_)) => Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0, nl: NO_NL, nl_last: NO_NL },
             };
             self.next = t.end as usize;
+            self.guard.tokens(self.toks.len());
             self.toks.push(t);
             if t.kind == T::Eof {
                 return;
@@ -350,9 +361,11 @@ impl<'a> P<'a> {
     }
 
     /// The buffer holds the next token and `AHEAD` more, from the moment the parse moves
-    /// (`bump`): a look that near needs no check.
+    /// (`bump`): a look that near needs no check. Every move passes here, so it is the guard's
+    /// step.
     #[inline(always)]
     fn ahead(&mut self) {
+        self.guard.step();
         if self.toks.len() <= self.i + AHEAD {
             self.refill();
         }
@@ -716,6 +729,31 @@ fn kind_of(k: u16) -> K {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse(src, guard).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent (before the parse, or as it
+    /// goes) or its buffer holds the guard's cap.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"package a\nvar b int\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        assert_eq!(guarded(one, Guard::with_cap(3, &never)), Some(Refusal::Stopped(Stop::Runaway)));
+        let mut many = b"package a\n".to_vec();
+        many.extend(b"var b int\n".repeat(4000));
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
+    }
 
     /// The hash table holds `kinds::DROPPED`'s keys, and no other key.
     #[test]

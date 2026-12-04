@@ -5,7 +5,7 @@
  */
 import { data, ui, packById, packFolder, isSetUp, keptPacks } from "./state.js";
 import { recommendationsFor, captureScope, inScope, queueInScope, refreshNow } from "./poll.js";
-import { andList, failed as failedText } from "./format.js";
+import { failed as failedText } from "./format.js";
 import { madeButUnconfirmed } from "./api.js";
 
 const ATTACHMENTS = "/api/repository/attachments";
@@ -22,13 +22,6 @@ function recommendedFor(scope) {
   return loaded === null
     ? recommendationsFor(scope).catch(error => { throw new Error(`couldn’t read the repo to place it (${error.message})`); })
     : Promise.resolve(loaded);
-}
-
-/** After set-up: the packs it added, by name (their folders show on each pack page). */
-function setUpMessage(added) {
-  const repo = data.repository?.name ?? "This repo";
-  return added.length === 0 ? `${repo} is set up. No rule pack matches what it’s built with.`
-    : `${repo} is set up with ${andList(added.map(({ sourceId }) => packName(sourceId)))}.`;
 }
 
 /** After a failed write: the packs and set-up shown `before` it, unless its change was made (`madeButUnconfirmed`). */
@@ -126,31 +119,6 @@ export function attachmentWrites({ toast, invalidate }) {
   }
 
   /**
-   * "Set up with recommended packs": the packs recommended for this checkout, each added at its folder, and set up,
-   * in one write that takes its place among the attachment writes at the click. The page shows them added as soon
-   * as they are known (at once when it has them), so a change clicked after it is a single-pack write queued
-   * behind it rather than a second set-up it would undo.
-   */
-  async function setUpRecommended() {
-    if (ui.settingUp) return;
-    ui.settingUp = true;
-    const scope = captureScope();
-    const loaded = data.recommendations;
-    const recommendations = recommendedFor(scope);
-    const asAttached = r => new Map([...r.map(({ packId, folder }) => [packId, [folder]]), ...data.attachedPacks]);
-    let added = [];
-    const body = recommendations.then(r => {
-      if (!stillShown(scope)) return null;
-      added = r.map(({ packId, folder }) => packAttachment(packId, folder));
-      return { add: added, configure: true };
-    });
-    const attached = loaded === null ? recommendations.then(asAttached) : asAttached(loaded);
-    await setAttachments(scope, { body, attached, configure: true }, () => setUpMessage(added), "Couldn’t set up the repo");
-    ui.settingUp = false;
-    invalidate();
-  }
-
-  /**
    * Keep a pack on or off: from the review's switch, or from its panel during the review. While the repository is
    * not set up, the change writes the whole kept set (`keptPacks()`, the recommended packs until then) with that pack
    * in or out, and sets it up, so the packs kept alongside it stay; once it is, it adds or removes that pack alone.
@@ -163,5 +131,5 @@ export function attachmentWrites({ toast, invalidate }) {
     return keep ? addPacks([id], message, failed) : removePack(id, message, failed);
   }
 
-  return { addPacks, removePack, setUpRecommended, keepPack };
+  return { addPacks, removePack, keepPack };
 }

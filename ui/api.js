@@ -1,15 +1,19 @@
 /**
  * The daemon serves this page, so every request is same-origin and relative, and carries the daemon's access
- * capability as `x-rerail-access`, from this origin's storage (index.html keeps it there from the link that opened
- * the page). A custom header cannot cross origins without a preflight the daemon never grants, so no other site can
- * send it. A conditional GET that answers 304 reports no body; the caller keeps what it has.
+ * capability as `x-rerail-access`, from this origin's storage. The link that opened the page carries a one-time code
+ * instead (index.html takes it from the address); the page exchanges it for the capability before its first request
+ * (`adoptAccessCode`). A custom header cannot cross origins without a preflight the daemon never grants, so no other
+ * site can send it. A conditional GET that answers 304 reports no body; the caller keeps what it has.
  */
 
-/** What a request without the capability is told: the page has to be opened from its link once. */
-export const ACCESS_HINT = "Open the dashboard with rerail manage: this browser does not have its access link yet.";
+/** What a request without the capability is told: the page has to be opened from a fresh link. */
+export const ACCESS_HINT = "Open the dashboard with rerail manage: this browser has no access link to the daemon now running.";
 
-/** Where this origin's storage keeps the capability; index.html writes it there under the same name. */
+/** Where this origin's storage keeps the capability. */
 export const ACCESS_KEY = "rerail-access";
+
+/** Where the page exchanges its link's one-time code for the capability, sent in `x-rerail-access-code`. */
+const ACCESS_EXCHANGE_PATH = "/access/token";
 
 /** A `401`: the daemon is up and this browser lacks its capability, which is not a lost connection. */
 function accessRequired() {
@@ -22,6 +26,40 @@ function apiUrl(path) {
   if (url.origin !== location.origin || !(url.pathname.startsWith("/api/") || url.pathname === "/healthz")) throw new Error(`refusing request outside /api/: ${path}`);
   return url;
 }
+
+/**
+ * Exchanges `code`, the one-time code of the link that opened the page, for the daemon's capability, and keeps that in
+ * this origin's storage; whether it did. Only the daemon's answer is stored: a code it refuses (used already, expired,
+ * or never issued, as a link another site sent the browser to carries) leaves the capability this browser holds in
+ * place, so it keeps working.
+ */
+export async function adoptAccessCode(code) {
+  if (typeof code !== "string" || code === "") return false;
+  try {
+    const response = await fetch(new URL(ACCESS_EXCHANGE_PATH, location.origin), { method: "POST", headers: { "x-rerail-access-code": code } });
+    if (!response.ok) return false;
+    const body = await response.json();
+    if (typeof body?.accessToken !== "string" || body.accessToken === "") return false;
+    localStorage.setItem(ACCESS_KEY, body.accessToken);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The exchange of the code index.html took from the address, while it is in flight; undefined once it settled, or when
+ * the page opened without one. A request waits for it before it reads the stored capability; with none pending, a
+ * request calls `fetch` before its first await, so requests go out in the order they were made.
+ */
+let accessAdopting = (() => {
+  const code = globalThis.rerailAccessCode;
+  delete globalThis.rerailAccessCode;
+  if (typeof code !== "string" || code === "") return undefined;
+  return adoptAccessCode(code).finally(() => {
+    accessAdopting = undefined;
+  });
+})();
 
 function accessHeaders() {
   let access = null;
@@ -58,6 +96,7 @@ async function refused(path, response) {
 
 /** A failed read throws as `refused` says; callers match its `message`. */
 export async function get(path, { etag } = {}) {
+  if (accessAdopting !== undefined) await accessAdopting;
   const response = await fetch(apiUrl(path), {
     headers: { ...accessHeaders(), ...(etag === undefined ? {} : { "if-none-match": etag }) },
   });
@@ -95,6 +134,7 @@ function deliver(text, onMessage) {
  * `signal` ends it here. However it ends, the stream is let go of, so its connection closes.
  */
 export async function follow(path, onMessage, signal) {
+  if (accessAdopting !== undefined) await accessAdopting;
   const response = await fetch(apiUrl(path), { headers: accessHeaders(), signal });
   if (!response.ok) throw await refused(path, response);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -134,6 +174,7 @@ export const madeButUnconfirmed = error => error?.name === "NotOnDisk";
 
 /** `signal`, when given, aborts the request: `send` then rejects with the signal's reason. */
 export async function send(method, path, body, { signal } = {}) {
+  if (accessAdopting !== undefined) await accessAdopting;
   const response = await fetch(apiUrl(path), {
     method,
     headers: { ...accessHeaders(), "content-type": "application/json" },

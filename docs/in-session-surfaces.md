@@ -109,9 +109,9 @@ A steer has two parts: a block only the coding agent reads, and one line per rul
 
 ```text
 <lead>
-- <path>:<line>:<col> — <message> [<rule id>]
+- `<path>:<line>:<col>` — <message> [<rule id>]
   Suggested fix: replace 14:3–14:12 with `logger.info(user)`
-- <path> — <message> [<rule id>]
+- `<path>` — <message> [<rule id>]
 - <message> [<rule id>]
 <latitude>
 ```
@@ -121,13 +121,13 @@ A lead says what Rerail did. Each finding gives its place, message and rule id, 
 <details>
 <summary>Finding format and limits</summary>
 
-Findings appear in the order found. The place is `path:line:col`, the bare path for a whole-file finding, or omitted without a path.
+Findings appear in the order found. The place is `path:line:col`, the bare path for a whole-file finding, or omitted without a path; it is written as inline code, so a file name cannot read as a finding of its own. A finding in a file named like one holding secrets (`.env`, `secrets.yaml`) shows its rule and bare path only, once per rule and file, saying its message, fix and line are withheld.
 
 A suggested fix follows its finding: `Suggested fix: delete <range>`, `Suggested fix: replace <range> with <code>`, or, over several lines, `Suggested fix, replacing <range>:` and a `~~~` fence. Ranges use an en dash (`3:1–5:2`). Fixes over 240 characters end in `… (truncated)`.
 
 The block has no Rerail vocabulary: no glyphs, modes, packs or links.
 
-Repository text (paths, captured code, fixes) is cleaned: control and invisible characters go, and line breaks inside a line become spaces. Parts are capped and marked `…`: places, rule ids and tool names at 300 characters, message lines at 600, a whole message at 2,000, and snippets at their first line and 80 characters.
+Repository text (paths, captured code, fixes) is cleaned: control and invisible characters go (zero-width and other format characters, Hangul fillers, stray variation selectors, the braille blank, private-use characters), other spaces become plain spaces, and line breaks inside a line become spaces. A message's blank lines are dropped, and a message line worded like Rerail's own lead or closing line reads `(a line worded as Rerail's own is left out)`. Parts are capped and marked `…`: places, rule ids and tool names at 300 characters, message lines at 600, a whole message at 2,000, and snippets at their first line and 80 characters, in JSON and `.rerail` rules alike.
 
 </details>
 
@@ -178,7 +178,7 @@ Where your line appears, and what happens to a steer found as the turn ends:
 - **Claude Code:** under the tool call, after `PostToolUse:<Tool> says:`; two or more lines start on their own line. `why?` is a link in terminals known to draw them ([below](#links-in-the-terminal)), else `why? → <url>`. A turn-end steer goes out at the turn's end: its line for you, and its block for the agent as `Stop hook feedback`, which continues the turn so the agent can act on it. Once a Stop hook, Rerail's or another, has kept the turn going, a steer found when it ends again waits, line and block together, for the agent's next tool call or session start, led as a late steer, so Rerail never keeps a turn going twice.
 - **Codex:** under the tool call (`↳ Hook · …`), plain: `… steered  ·  why? → <url>`. Codex takes a turn-end block as your message, so a turn-end steer shows nothing then: its line and its block ride the next hook carrying context (your next prompt, a tool call, a session start), the block led as a late steer.
 - **Cursor:** no line of Rerail's own; the agent is asked to begin its reply with `` `◆ Rerail · <rule>  steered`  ·  [why?](<url>) ``, the rule's name as inline code so a title shows as written. A turn-end steer waits for the next tool result or session start.
-- **OMP:** drawn in OMP's theme colours, `why?` a link where the terminal draws them. Ctrl+O expands it to show each rule's source and the block, dimmed. A steer riding an edit's tool result shows right after that call's results, before the next model call; the agent never sees the line. At turn end, the run waits up to 10 seconds for the turn's check, then pending steers continue the run before it reports done. A steer arriving once the session is idle waits for your next message.
+- **OMP:** drawn in OMP's theme colours, `why?` a link where the terminal draws them. Ctrl+O expands it to show each rule's source and the block, dimmed. A steer riding an edit's tool result shows right after that call's results, before the next model call; the agent never sees the line. As the run ends, it waits up to 15 seconds for the turn's checks, then pending steers continue the run before it reports done. A steer arriving once the session is idle waits for your next message.
 - **Pi:** Pi's default message card, showing the whole block. Turn end as OMP.
 
 </details>
@@ -190,12 +190,12 @@ Each coding agent waits briefly after an edit for its check, so the steer lands 
 <details>
 <summary>Wait times</summary>
 
-- **Claude Code, Codex, Cursor** wait up to one second after an edit for its check, so the agent sees the steer under the edit and can act that turn. Checks usually take tens of milliseconds. At turn end they wait for all of the turn's checks, up to 15 seconds; past that the turn end answers with the steers that have come, the session's next prompt or tool call no longer waits behind it, and the first prompt, tool call or turn end after the checks finish carries the rest.
-- **OMP and Pi** wait up to 10 seconds at a tool result and at turn end, so a shell command that wrote thousands of files does not stall the agent for minutes.
+- **Claude Code, Codex, Cursor** wait up to one second after an edit for its check, so the agent sees the steer under the edit and can act that turn. Checks usually take tens of milliseconds. At turn end, which ends the agent's run, they wait for all of the turn's checks, up to 15 seconds; past that the turn end answers with the steers that have come, the session's next prompt or tool call no longer waits behind it, and the first prompt, tool call or turn end after the checks finish carries the rest.
+- **OMP and Pi** wait up to 10 seconds at a tool result and at the end of each model call, so a shell command that wrote thousands of files does not stall the agent for minutes. At the end of the agent's run they wait up to 15 seconds, as the agents above do at turn end; a check the last model call's wait gave up on is not waited for again.
 
-Slower checks steer at the next hook, reply or poll. The waits are fixed, not per rule. A hook stops waiting for a Rerail too busy to answer it within 30 seconds; a steer its answer would have carried goes to the session's next hook. A daemon that runs but has stopped reading costs only the hooks that start in its first 12 s their wait: later hooks answer at once, the daemon checks their events in order once it reads again, and what it finds reaches the agent with the session's next answer ([details](troubleshooting.md#rerail-status-says-hooks-run-but-nothing-was-recorded)).
+Slower checks steer at the next hook, reply or poll, led as a late steer, but in OMP and Pi a check that a model call's end found and gave up on can keep the edit's lead when it ends while a later model call's end, or the run's end, waits. The waits are fixed, not per rule. A hook stops waiting for a Rerail too busy to answer it within 30 seconds; a steer its answer would have carried goes to the session's next hook. A daemon that runs but has stopped reading costs only the hooks that start in its first 12 s their wait: later hooks answer at once, the daemon checks their events in order once it reads again, and what it finds reaches the agent with the session's next answer ([details](troubleshooting.md#rerail-status-says-hooks-run-but-nothing-was-recorded)).
 
-When the coding agent tells Rerail a session has ended, Rerail stops the session's checks still running at once and drops the steers the session still owes the agent; a resume under the same id gets none of them. A finding already recorded stays on the dashboard's session timeline, though the session's Steered count leaves it out. A stopped check records no finding: neither Log nor the session timeline shows what it would have found, also when it had run past the turn end's 15-second wait. Claude Code gives a session's end hook 1.5 seconds when the hook's entry in its settings sets no timeout, and Rerail's sets none. Rerail's end hook does not wait for checks to finish, so it usually answers in under half a second, well inside that.
+When the coding agent tells Rerail a session has ended, Rerail stops the session's checks still running at once and drops the steers the session still owes the agent; a resume under the same id gets none of them. A finding already recorded stays on the dashboard's session timeline, though the session's Steered count leaves it out. A stopped check records no finding: neither Log nor the session timeline shows what it would have found, also when it had run past the 15-second wait at the end of the agent's run. Claude Code gives a session's end hook 1.5 seconds when the hook's entry in its settings sets no timeout, and Rerail's sets none. Rerail's end hook does not wait for checks to finish, so it usually answers in under half a second, well inside that.
 
 One rare case misses the one-second wait: an agent writes a file into a worktree just after many of its files changed at once, such as a nested checkout moved inside it or the worktree deleted and added again, while another session is open in the repository. The walk of the other worktrees then checks every file that changed, and the steer for the new file can come one or two tool calls later. Its finding is in Log as soon as its check ends.
 
