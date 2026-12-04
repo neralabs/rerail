@@ -474,3 +474,5 @@ export class CustomerActivationManager {
     await this.store.remove(profileName);
   }
 }
+
+// reviewer-check demo: throwaway change, never merged.
