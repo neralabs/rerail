@@ -148,12 +148,17 @@ impl CpuInterpreter for Interpreted {
             rerail_ukl_vec::run::compiled_kept(&vk, || rerail_device::store::load("vec", &key, "jit"), |b| rerail_device::store::save("vec", &key, "jit", b)).map_err(|e| e.0)?;
         }
         if exec == rerail_ukl_vec::run::Exec::Ssa {
-            // Its SSA's compiled code: the store's (`cl::load` links it), else compiled and kept there.
-            // The key is made only for a kernel not compiled yet in this process (`compiled_kept` calls neither
+            // Its SSA's compiled code: keyed by the kernel's own vectorized tape and referenced globals (not the
+            // whole program's text), so a kernel unchanged by another specialization's defines hits the in-process
+            // or disk store (`cl::load` links it).
+            // The key is made only for a kernel not compiled yet on this `Kernel` (`compiled_kept` calls neither
             // closure once it is).
+            static MEM_SSA: std::sync::OnceLock<Mutex<HashMap<String, Vec<u8>>>> = std::sync::OnceLock::new();
             let key = || {
+                let digest = rerail_ukl_vec::exec::kernel_digest(&self.program, &vk);
                 let width = rerail_ukl_vec::exec::kept_width().to_string();
-                rerail_device::store::key(&[self.key.as_bytes(), kernel.as_bytes(), b"ssa", width.as_bytes(), rerail_ukl_vec::cl::host().as_bytes()])
+                let budget = rerail_ukl_vec::exec::kept_inline().to_string();
+                rerail_device::store::key(&[b"ssa", digest.as_bytes(), width.as_bytes(), budget.as_bytes(), rerail_ukl_vec::cl::host().as_bytes()])
             };
             let saved = std::cell::RefCell::new(None);
             rerail_ukl_vec::exec::compiled_kept(
@@ -161,11 +166,18 @@ impl CpuInterpreter for Interpreted {
                 &vk,
                 || {
                     let k = key();
-                    let b = rerail_device::store::load("vec", &k, "ssa");
+                    let mem = MEM_SSA.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&k).cloned());
+                    let b = mem.or_else(|| rerail_device::store::load("vec", &k, "ssa"));
                     *saved.borrow_mut() = Some(k);
                     b
                 },
-                |b| rerail_device::store::save("vec", saved.borrow().as_ref().expect("the key, made by the load"), "ssa", b),
+                |b| {
+                    let k = saved.borrow().as_ref().expect("the key, made by the load").clone();
+                    if let Ok(mut m) = MEM_SSA.get_or_init(Default::default).lock() {
+                        m.insert(k.clone(), b.to_vec());
+                    }
+                    rerail_device::store::save("vec", &k, "ssa", b);
+                },
             )
             .map_err(|e| e.0)?;
         }

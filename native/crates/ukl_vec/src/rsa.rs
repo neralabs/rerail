@@ -58,6 +58,12 @@ const INLINE_LINES: usize = 12;
 /// the compiler chose not to inline, the gate's records went from 95.7 to 97.0 instructions a node.
 pub const INLINED_VALUES: usize = 4096;
 
+/// `INLINED_VALUES` for the CPU's own Cranelift JIT (`exec::compiled_kept`): priced separately from rustc/LLVM
+/// because Cranelift's compile time grows superlinearly with per-function size. At 256 (with `TINY_VALUES = 32`
+/// still inlined everywhere), Cranelift compile time on JSON tier 2 drops 2.6x vs 4096 with slightly faster
+/// execution (`json_tier2_part1` launch sum 1.085 s vs 1.099 s; at 0 execution slows down ~1.35x).
+pub const JIT_INLINED_VALUES: usize = 256;
+
 /// `INLINED_VALUES` of kernels that share their functions' text (`one_group`, the delta operations'): none but the tiny
 /// ones (`TINY_VALUES`), the rest the compiler's to inline, as the tree printer's were. Their Rust was 13 MB a target,
 /// built in 30 s (the tree printer's 6.3 MB, 31 s); at 1,024 values it was 13 MB and at 4,096 18 MB, and rustc crashed
@@ -296,6 +302,107 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
         }
     }
     Ok(Lib { calls, uniform, same })
+}
+
+/// One kernel's SSA for the CPU's JIT (`exec::compiled_kept`), choosing which functions are calls by `budget` (as
+/// `library` does) and returning the built SSA directly instead of discarding it and rebuilding.
+pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
+    type Key = (String, usize);
+    type Calls = HashMap<Key, usize>;
+    let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
+    let cands = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called);
+    if cands.is_empty() {
+        return crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called);
+    }
+    let first = crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || cands.contains_key(&id))?;
+    let mut may: HashSet<Key> = cands.keys().map(|&id| key(prog, id)).collect();
+    let cands_all = may.clone();
+    let arity: HashMap<&str, usize> = prog.funcs.iter().map(|f| (f.name.as_str(), f.params.len())).collect();
+    let key_of = |f: &Func| (f.name.clone(), arity.get(f.name.as_str()).copied().unwrap_or(f.args.len()));
+    let v = View::new(&k.tape);
+    let body_by_id: HashMap<u32, usize> = v.children(0).skip(1).map(|b| (v.w(b, 0), b)).collect();
+    let calls_in = |b: usize| {
+        let mut m: Calls = HashMap::new();
+        for j in b..b + v.size(b) {
+            if v.kind(j) == Kind::Call
+                && let Some(&cb) = body_by_id.get(&v.w(j, 3))
+            {
+                *m.entry(key(prog, v.w(cb, 1))).or_default() += 1;
+            }
+        }
+        m
+    };
+    let mut funcs: HashMap<Key, ((usize, usize), Calls)> = HashMap::new();
+    for f in &first.funcs[1..] {
+        let e = funcs.entry(key_of(f)).or_insert_with(|| ((0, 0), HashMap::new()));
+        e.0 = (e.0.0.max(f.insts.len()), e.0.1.max(f.made));
+    }
+    for b in v.children(0).skip(1) {
+        let e = funcs.entry(key(prog, v.w(b, 1))).or_insert_with(|| ((0, 0), HashMap::new()));
+        for (c, cnt) in calls_in(b) {
+            let x = e.1.entry(c).or_default();
+            *x = (*x).max(cnt);
+        }
+    }
+    let kernel_calls = calls_in(v.children(0).next().expect("the kernel's body"));
+    let mut sites: Calls = kernel_calls.clone();
+    for (_, cs) in funcs.values() {
+        for (c, &n) in cs {
+            *sites.entry(c.clone()).or_default() += n;
+        }
+    }
+    fn size(key: &Key, funcs: &HashMap<Key, ((usize, usize), Calls)>, sites: &Calls, may: &HashSet<Key>, budget: usize, done: &mut HashMap<Key, (usize, usize, bool)>) -> (usize, usize, bool) {
+        if let Some(&r) = done.get(key) {
+            return r;
+        }
+        done.insert(key.clone(), (0, 0, false));
+        let Some(((own, made), calls)) = funcs.get(key) else { return (0, 0, false) };
+        let (mut n, mut m) = (*own, *made);
+        for (c, &cnt) in calls {
+            let (cn, cm, inlined) = size(c, funcs, sites, may, budget, done);
+            if inlined {
+                n += cnt * cn;
+                m += cnt * cm;
+            }
+        }
+        let inlined = may.contains(key) && (n <= TINY_VALUES || n * sites.get(key).copied().unwrap_or(0) <= budget);
+        done.insert(key.clone(), (n, m, inlined));
+        (n, m, inlined)
+    }
+    let mut done = HashMap::new();
+    let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+    if calls.len() == cands_all.len() {
+        return Ok(first);
+    }
+    loop {
+        done.clear();
+        let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        match crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || calls.contains(&key(prog, id))) {
+            Ok(ssa) => return Ok(ssa),
+            Err(e) if e.0.contains("too large to compile") => {
+                let at = e.0.split(": ").next().unwrap_or_default().to_string();
+                let start: Vec<Key> = if at == k.name { kernel_calls.keys().cloned().collect() } else { funcs.iter().filter(|(fk, _)| fk.0 == at).flat_map(|(_, (_, c))| c.keys().cloned()).collect() };
+                let mut stack = start;
+                let mut seen = HashSet::new();
+                let mut best: Option<(usize, Key)> = None;
+                while let Some(c) = stack.pop() {
+                    let (cn, _, yes) = size(&c, &funcs, &sites, &may, budget, &mut done);
+                    if !seen.insert(c.clone()) || !(yes || !may.contains(&c) && !calls.contains(&c)) {
+                        continue;
+                    }
+                    if yes && best.as_ref().is_none_or(|b| (cn, &c) > (b.0, &b.1)) {
+                        best = Some((cn, c.clone()));
+                    }
+                    if let Some((_, cc)) = funcs.get(&c) {
+                        stack.extend(cc.keys().cloned());
+                    }
+                }
+                let Some((_, c)) = best else { return err(format!("{}: {at} too large to compile, and it inlines no function a library's may be", k.name)) };
+                may.remove(&c);
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Kernel `k` of program `prog` as Rust at `w` lanes on target `t`, alone: its own library (`library`).
