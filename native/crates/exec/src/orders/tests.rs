@@ -96,12 +96,12 @@ fn a_writers_head_order_extends_by_one_run_steps_only() {
     let spec = spec_of("pos d0 v0 v1\npos c1 v1 v2\nhead v0 v1 v2");
     let plan = plan_of(&spec, &[0, 1]);
     let probe = |order: Arrives| Step::Atom { keyed: true, listing: Listing::Led { cols: vec![1], runs: 1, past: false }, order: Some(order), scan: Scan::Input(Err("probed".into())) };
-    let w = |p: Step| Writer { plan: Some(plan), head: 0, rows: 10.0, steps: vec![scan(&[0, 1]), p] };
+    let w = |p: Step| Writer { plan: Some(plan), head: 0, rows: 10.0, steps: vec![scan(&[0, 1]), p], layouts: Vec::new() };
     let rels = [Rel { k: 3, planned: true, orders: vec![vec![0, 1, 2]] }];
     let firsts = [vec![0, 1, 2]];
     assert_eq!(w(probe(on(&[1]))).arrives(&rels, &firsts), Ok(on(&[0, 1, 2])));
     assert_eq!(w(probe(many(&[1]))).arrives(&rels, &firsts), Ok(on(&[0, 1])), "a probe's rows over several runs");
-    let reads_first = Writer { plan: Some(plan), head: 0, rows: 10.0, steps: vec![Step::Reads, scan(&[0, 1])] };
+    let reads_first = Writer { plan: Some(plan), head: 0, rows: 10.0, steps: vec![Step::Reads, scan(&[0, 1])], layouts: Vec::new() };
     assert!(reads_first.arrives(&rels, &firsts).is_err(), "a step before the scan reads rows");
 }
 
@@ -112,7 +112,7 @@ fn a_relation_takes_its_writers_order() {
     // The writer's rows arrive on its head's columns 1 then 0 (`head v1 v0` of rows in order on v0, v1).
     let spec = spec_of("pos d0 v0 v1\nhead v1 v0");
     let plan = plan_of(&spec, &[0]);
-    let writer = Writer { plan: Some(plan), head: 0, rows: 1000.0, steps: vec![scan(&[0, 1])] };
+    let writer = Writer { plan: Some(plan), head: 0, rows: 1000.0, steps: vec![scan(&[0, 1])], layouts: Vec::new() };
     let planned = [Rel { k: 2, planned: true, orders: vec![vec![0, 1]] }];
     assert_eq!(heads(&planned, std::slice::from_ref(&writer)), vec![(vec![1, 0], Some(0.0))]);
     let kept = [Rel { k: 2, planned: false, orders: vec![vec![0, 1]] }];
@@ -129,7 +129,7 @@ fn a_relation_takes_its_writers_order() {
 fn the_plans_digest_is_its_value() {
     let spec = spec_of("pos d0 v0 v1\nhead v1 v0");
     let plan = plan_of(&spec, &[0]);
-    let writer = Writer { plan: Some(plan), head: 0, rows: 1000.0, steps: vec![scan(&[0, 1])] };
+    let writer = Writer { plan: Some(plan), head: 0, rows: 1000.0, steps: vec![scan(&[0, 1])], layouts: Vec::new() };
     let rels = [Rel { k: 2, planned: true, orders: vec![vec![0, 1]] }];
     let a = super::plan(&rels, std::slice::from_ref(&writer), Vec::new(), Vec::new(), Vec::new()).0;
     let b = super::plan(&rels, std::slice::from_ref(&writer), Vec::new(), Vec::new(), Vec::new()).0;

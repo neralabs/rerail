@@ -96,6 +96,8 @@ impl OrderPlan {
 /// A writer's plan: its head relation, each step that reads rows and its read's listing (`orders::Listing`), its
 /// head rows' order (`None`: they carry no head column, `why`), and its write (the planner's: `Planned`, `Led(m)` or
 /// `WriterSorted`).
+/// Its `layouts`: each step that reads rows (an atom, an aggregate), its read as a join class's part reads it
+/// (`StepRead`), from which a class's signature is made (`rule::sig`).
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub struct WriterPlan {
     pub head: usize,
@@ -103,6 +105,24 @@ pub struct WriterPlan {
     pub arrives: Option<arrives::Arrives>,
     pub why: Option<String>,
     pub emit: Emit,
+    pub layouts: Vec<(usize, StepRead)>,
+}
+
+/// A step's read as a join class's part reads it (the Class Executor plan, S4c): the layouts a part's form is chosen
+/// by, stated by the planner at the open from the facts its listing is stated from, nothing made (an order not made
+/// yet as it will be made). Each `Err` is why no form reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StepRead {
+    /// Its rows read where they lie: `Err` for a view's.
+    pub rows: Result<(), &'static str>,
+    /// A one-column key read by value: its input's value-keyed index, as its open decided.
+    pub by_value: bool,
+    /// Its key's rows in one run of a key-led order led by every key column, every row of an input in it: the
+    /// order's column after the key's (a range's, where it is the step's).
+    pub key_led: Result<Option<usize>, &'static str>,
+    /// A first scan's rows under its range (where the step has one): through one run of an order led by the range's
+    /// column (`true`), or laid in its order, or every row (`false`).
+    pub ranged: Option<Result<bool, &'static str>>,
 }
 
 /// A keyed read of a derived input: the input (its name and width), its key set, and the form it is made by: the one

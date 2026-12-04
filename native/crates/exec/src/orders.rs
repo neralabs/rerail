@@ -143,6 +143,8 @@ pub struct Writer<'a> {
     /// Its rows as its plan estimates them (at least one).
     pub rows: f64,
     pub steps: Vec<Step>,
+    /// Each step that reads rows, its read as a class's part reads it (`StepRead`).
+    pub layouts: Vec<(usize, crate::StepRead)>,
 }
 
 /// A relation of the component, as the order planner reads it.
@@ -307,6 +309,7 @@ pub fn writer_plan(w: &Writer<'_>, rels: &[Rel], heads: &[Vec<usize>]) -> crate:
         arrives: arrives.as_ref().ok().cloned(),
         why: arrives.err(),
         emit,
+        layouts: w.layouts.clone(),
     }
 }
 

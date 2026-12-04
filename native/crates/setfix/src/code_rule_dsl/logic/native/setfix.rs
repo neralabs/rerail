@@ -8438,6 +8438,46 @@ impl Csr {
             None => self.chain.map(|i| of(&rel.chains[i])),
         }
     }
+    /// The order a probe of it walks (`runs`) as the class's probe reads it (`class_site::key_led`), stated without
+    /// making it (`runs_stated`): its key columns, where one run of it holds every row of `rel` and leads with no
+    /// hash; `Err`, why no form reads it.
+    pub(super) fn key_led_stated(&self, rel: &InRel) -> std::result::Result<Vec<usize>, &'static str> {
+        const SEVERAL: &str = "an order of several runs, or hash-led: no Runs or HashLed form";
+        const OTHER_ROWS: &str = "an input's order holding other rows than the input's: no form";
+        let index = match self.ordered {
+            Some(_) => self.order.get(),
+            None => Some(&rel.chains[self.chain.ok_or("an input's probe by no order: no form")?]),
+        };
+        match index {
+            Some(ix) => {
+                let run = ix.key_led_run(None).ok_or(SEVERAL)?;
+                if run.ids.len() != rel.len() {
+                    return Err(OTHER_ROWS);
+                }
+                Ok(ix.key_cols().to_vec())
+            }
+            // Not made yet: as it will be made, on its columns and a range's after them.
+            None => match self.runs_stated(rel) {
+                Some((_, 1, true)) => Ok(self.cols.iter().copied().chain(self.then).collect()),
+                Some((_, 1, false)) => Err(OTHER_ROWS),
+                _ => Err(SEVERAL),
+            },
+        }
+    }
+    /// Whether a ranged scan of it on column `c` reads one run of its order (`class_site::scan_lay`, through `runs`),
+    /// stated without making it: `None` where its order is not on `c` alone after its key (`then`) or it has none.
+    pub(super) fn ranged_run_stated(&self, rel: &InRel, c: usize) -> Option<bool> {
+        if self.then != Some(c) {
+            return None;
+        }
+        match self.ordered {
+            Some(_) => Some(match self.order.get() {
+                Some(ix) => ix.key_led_run(None).is_some(),
+                None => self.runs_stated(rel).is_some_and(|(_, runs, _)| runs == 1),
+            }),
+            None => self.chain.map(|i| rel.chains[i].key_led_run(None).is_some()),
+        }
+    }
     /// Its value-keyed index (`by_value`'s), read in place: a reader of many keys resolves it once.
     pub(super) fn by_value_index<'a>(&'a self, rel: &InRel) -> Option<rerail_blocks::relation::NodeIndex<'a>> {
         if !self.by_value_kind() {
@@ -14086,7 +14126,8 @@ fn input_scan(rel: &InRel) -> std::result::Result<crate::code_rule_dsl::logic::p
 
 /// Writer `j` of relation `head` as the order planner reads it (`orders::Writer`): its plan, its rows as estimated,
 /// and each step: a positive atom's read's listing and order (`listing_of`, the class's reads where its class runs),
-/// and what a first scan reads; another step that reads rows; or one that reads none.
+/// and what a first scan reads; another step that reads rows; or one that reads none. Each step that reads rows, its
+/// read as a class's part reads it (`layout_of`).
 fn writer_of<'a>(j: &'a JoinRule, store: &Store, head: usize) -> rerail_exec::orders::Writer<'a> {
     use rerail_exec::orders::{Scan, Step as Read, Writer, read_order};
     let class = j.class_runs.get() > 0;
@@ -14108,7 +14149,8 @@ fn writer_of<'a>(j: &'a JoinRule, store: &Store, head: usize) -> rerail_exec::or
         _ => Read::Other,
     }).collect();
     let rows = j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
-    Writer { plan: join_plan(j), head, rows, steps }
+    let layouts = (0..j.steps.len()).filter_map(|k| Some((k, layout_of(j, store, k)?))).collect();
+    Writer { plan: join_plan(j), head, rows, steps, layouts }
 }
 
 /// The component's relations as the order planner reads them (`orders::Rel`): each one's width, whether it takes a
@@ -14305,6 +14347,78 @@ pub(super) fn listing_of(j: &JoinRule, store: &Store, class: bool, step: usize) 
             Some((listing, rel.k, lying))
         }
     }
+}
+
+/// Step `step`'s read as a join class's part reads it (`StepRead`, the Class Executor plan S4c), stated from the facts
+/// its listing is stated from (`listing_of`), nothing made: as `class_site`'s `rel_rows`, `by_value`, `key_led` and
+/// `scan_lay` find them at a run. `None`: the step reads no rows (an atom's or an aggregate's do).
+pub(super) fn layout_of(j: &JoinRule, store: &Store, step: usize) -> Option<rerail_exec::StepRead> {
+    let (Step::Atom { src, keys, .. } | Step::Scalar { src, keys, .. }) = j.steps.get(step)? else { return None };
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    let rows = match src {
+        Src::In(r, _) if j.bound(r).view.is_some() => Err("a view's rows: no form reads a view yet"),
+        _ => Ok(()),
+    };
+    // A one-column key read by value: the input's value-keyed index, as its open decided (`Csr::decide_by_value`).
+    let by_value = rows.is_ok() && kcols.len() == 1 && match src {
+        Src::In(r, x) => {
+            let (rel, ix) = j.src_in(r, x);
+            ix.by_value_kind() && ix.cols.first() == kcols.first() && ix.by_value_found(rel)
+        }
+        _ => false,
+    };
+    let key_led = rows.and_then(|()| {
+        if kcols.is_empty() {
+            return Err("a probe of no key: no form reads every row a binding");
+        }
+        let key_cols = match src {
+            Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => {
+                let rel = &store.rels[*r];
+                let wave = matches!(src, Src::Delta(_)).then_some(rel.wave);
+                let (ix, _) = best_order(&rel.idx, &kcols).ok_or("a probe by no order: no form")?;
+                if wave.is_none() && rel.indexed < rel.n {
+                    return Err("rows no order holds yet: no Runs form");
+                }
+                ix.key_led_run(wave).ok_or("an order of several runs, or hash-led: no Runs or HashLed form")?;
+                ix.key_cols().to_vec()
+            }
+            Src::In(r, x) => {
+                let (rel, ix) = j.src_in(r, x);
+                ix.key_led_stated(rel)?
+            }
+        };
+        let lead = key_cols.iter().take_while(|c| kcols.contains(c)).count();
+        if lead != kcols.len() {
+            return Err("keys its order leads with only some of: no form checks the rest");
+        }
+        Ok(key_cols.get(lead).copied())
+    });
+    // A first scan under a later comparison's range of its column.
+    let ranged = j.ranges.get(step).copied().flatten().filter(|_| kcols.is_empty()).map(|g| {
+        let c = g.col;
+        match src {
+            Src::Delta(r) | Src::Full(r) => {
+                let rel = &store.rels[*r];
+                let Some(ix) = rel.idx.iter().find(|ix| ix.cols.first() == Some(&c)) else { return Ok(false) };
+                let wave = matches!(src, Src::Delta(_)).then_some(rel.wave);
+                if wave.is_none() && rel.indexed < rel.n {
+                    return Err("a ranged scan's rows no order holds yet: no Runs form");
+                }
+                ix.key_led_run(wave).map(|_| true).ok_or("a ranged scan's order of several runs, or hash-led: no Runs or HashLed form")
+            }
+            Src::In(r, x) => {
+                let (rel, ix) = j.src_in(r, x);
+                match ix.ranged_run_stated(rel, c) {
+                    Some(true) => Ok(true),
+                    Some(false) => Err("a ranged scan's order of several runs, or hash-led: no Runs or HashLed form"),
+                    // Its rows laid in the column's order, or every row.
+                    None => Ok(false),
+                }
+            }
+            Src::FullMulti(..) => Ok(false),
+        }
+    });
+    Some(rerail_exec::StepRead { rows, by_value, key_led, ranged })
 }
 
 /// The order step `step`'s read gives a key's rows in (`orders::read_order` over `listing_of`): `None` where it reads

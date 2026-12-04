@@ -11,7 +11,10 @@ needs its symbol ids dense enough, `node_bits_chunk`), are its facts too. A pair
 are not is a failure, listed. Exit status 1 when there is one. A plan line another process's output cut (Relax's
 background build prints compiler errors and its own messages to the same stream) is counted apart, not compared.
 
-Usage: plan_pairs.py <run A's log> <run B's log> [--show N]
+A field one run's plans hold and the other's do not (a field a move adds) is set aside in both with `--set-aside
+<field>` (a writer's `layouts`, S4c's).
+
+Usage: plan_pairs.py <run A's log> <run B's log> [--show N] [--set-aside FIELD]...
 """
 
 import collections
@@ -40,6 +43,28 @@ def plans(path):
     return by
 
 
+def set_aside(plan, field):
+    """`plan` without each `, <field>: [...]` (its brackets matched, quoted text skipped)."""
+    out, at, key = [], 0, f", {field}: ["
+    while (start := plan.find(key, at)) >= 0:
+        out.append(plan[at:start])
+        i, depth, quoted = start + len(key), 1, False
+        while i < len(plan) and depth:
+            ch = plan[i]
+            if quoted:
+                quoted = ch != '"' or plan[i - 1] == "\\"
+            elif ch == '"':
+                quoted = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+            i += 1
+        at = i
+    out.append(plan[at:])
+    return "".join(out)
+
+
 def laid(plan):
     m = LAID.search(plan)
     return m.group(1) if m else ""
@@ -47,6 +72,11 @@ def laid(plan):
 
 def main(argv):
     show = 0
+    aside = []
+    while "--set-aside" in argv:
+        at = argv.index("--set-aside")
+        aside.append(argv[at + 1])
+        argv = argv[:at] + argv[at + 2:]
     if "--show" in argv:
         at = argv.index("--show")
         show = int(argv[at + 1])
@@ -62,6 +92,8 @@ def main(argv):
             counts["not paired (a stratum named or opened otherwise)"] += len(xs)
             continue
         for (x, vx), (y, vy) in zip(xs, ys):
+            for field in aside:
+                x, y = set_aside(x, field), set_aside(y, field)
             counts["paired"] += 1
             if x == y:
                 counts["equal"] += 1
