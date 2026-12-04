@@ -172,3 +172,31 @@ class CampaignTest(unittest.TestCase):
                 self.assertEqual(campaign.choose_target(db, cfg, set(), 3), "python")
                 # Respects held set.
                 self.assertEqual(campaign.choose_target(db, cfg, {"python"}, 3), "rust")
+
+    def test_sync_new_targets_adopts_aot_and_bootstraps_corpus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "json/corpus").mkdir(parents=True)
+            sample = b'{"x": [1, 2]}'
+            sample_sha1 = hashlib.sha1(sample).hexdigest()
+            (out / "json/corpus" / sample_sha1).write_bytes(sample)
+            cfg = {"version": 1, "targets": ["json"], "all_targets": True}
+            with contextlib.closing(sqlite3.connect(out / campaign.DB)) as db:
+                db.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
+                with db:
+                    db.execute("INSERT INTO settings VALUES (1, ?)", ('{"version":1,"targets":["json"],"all_targets":true}',))
+                seed_data = b'{"a":1}'
+                seed_sha = hashlib.sha256(seed_data).hexdigest()
+                added = campaign.sync_new_targets(
+                    db,
+                    out,
+                    cfg,
+                    lambda _: {
+                        "json": {seed_sha: ("json", seed_data)},
+                        "aot-json": {seed_sha: ("json/seed", seed_data)},
+                    },
+                )
+            self.assertEqual(added, ["aot-json"])
+            self.assertEqual(cfg["targets"], ["json", "aot-json"])
+            self.assertEqual((out / "aot-json/seeds" / seed_sha).read_bytes(), seed_data)
+            self.assertEqual((out / "aot-json/corpus" / sample_sha1).read_bytes(), sample)

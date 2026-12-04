@@ -23,6 +23,7 @@ enum Target {
     Tree(Arc<Grammar>, u32),
     Fragment(Arc<Grammar>, &'static str),
     Literal(crate::code_rule_dsl::literal::Grammar),
+    Aot(aot_fuzz::AotTarget),
     Tape,
 }
 
@@ -131,7 +132,7 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
     // assumptions and control-char parity bugs are fuzzed; keep printable/whitespace filter for
     // fragment/literal targets where grammars expect source slices.
     if !binary
-        && !matches!(state.target, Target::File(_))
+        && !matches!(state.target, Target::File(_) | Target::Aot(_))
         && bytes
             .iter()
             .any(|&b| b < 32 && !matches!(b, b'\t' | b'\r' | b'\n'))
@@ -207,6 +208,17 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
             }
         }
         Target::Tape => tape_model::check(bytes),
+        Target::Aot(aot) => aot_fuzz::check_aot(aot, text).map(|(valid, fell_back)| {
+            if fell_back {
+                state.fallbacks += 1;
+            }
+            if valid {
+                state.valid_texts += 1;
+                if fell_back {
+                    state.valid_fallbacks += 1;
+                }
+            }
+        }),
         Target::Literal(grammar) => check_literal(grammar, text),
         Target::Fragment(grammar, start) => check_fragment(&grammar, text, start).map(|refused| {
             state.refused_fragments += usize::from(refused);
@@ -267,6 +279,11 @@ fn source_and_tape() {
                 .filter(|name| *name != "testChars")
                 .map(|name| format!("literal-{name}")),
         );
+        names.extend(
+            aot_fuzz::AotTarget::ALL
+                .iter()
+                .map(|t| t.label().to_owned()),
+        );
         names.push("tape".into());
         names.sort();
         println!("FUZZ_TARGETS {}", serde_json::to_string(&names).unwrap());
@@ -274,6 +291,8 @@ fn source_and_tape() {
     }
     let target = if label == "tape" {
         Target::Tape
+    } else if let Some(aot) = aot_fuzz::AotTarget::from_label(&label) {
+        Target::Aot(aot)
     } else if let Some(name) = label.strip_prefix("tree-") {
         let dialect = *GrammarDialect::all()
             .iter()

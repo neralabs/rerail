@@ -171,6 +171,48 @@ EXTRA_TOKENS = {
         b"calc(",
         b"var(--",
     ],
+    "uglycl": [
+        b"(define (",
+        b"(word ",
+        b"(room ",
+        b"(queue ",
+        b"(do ((",
+        b"(loop ",
+        b"(break)",
+        b"(when ",
+        b"(unless ",
+        b"(if ",
+        b"(begin ",
+        b"(seed ",
+        b"(drain ",
+        b"(by-kind ",
+        b"(phase ",
+        b"(call ",
+        b"(at ",
+        b"(quotient ",
+        b"(min ",
+        b"(max ",
+        b"(scan ",
+        b"(segmented-scan ",
+        b"(compact ",
+        b"(histogram ",
+        b"(radix-sort ",
+        b"#:most ",
+        b"#:until ",
+        b"#:over ",
+        b"#:capacity ",
+        b"#:from ",
+        b"#:count ",
+        b"#:kinds ",
+        b"#:n ",
+        b"#:form ",
+        b"#:accumulates ",
+        b"...",
+        b"; ",
+        b"uint32_t",
+        b"compacted",
+        b"strided",
+    ],
     "literal-regex": [
         b"(?:",
         b"(?=",
@@ -246,12 +288,12 @@ def build_dictionary(target: str) -> str | None:
     if target == "tape" or target.startswith("tree-") or target.startswith("reader-"):
         return None
     base_dialect = target
-    if target.startswith("fragment-"):
+    if target.startswith(("fragment-", "aot-")):
         base_dialect = target.split("-", 1)[1]
     tokens = list(ADVERSARIAL_TOKENS)
     if crate := LEX_CRATES.get(base_dialect):
         tokens.extend(_extract_lex_tokens(crate))
-    if target == "rr":
+    if base_dialect == "rr":
         tokens.extend(_extract_rr_tokens())
     tokens.extend(EXTRA_TOKENS.get(target, ()))
     tokens.extend(EXTRA_TOKENS.get(base_dialect, ()))

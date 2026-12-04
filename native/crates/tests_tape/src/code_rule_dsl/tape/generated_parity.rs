@@ -12,6 +12,9 @@ mod scaling;
 #[path = "large_trees.rs"]
 mod large_trees;
 
+#[path = "aot_fuzz.rs"]
+mod aot_fuzz;
+
 #[path = "fuzz_regressions.rs"]
 mod fuzz_regressions;
 

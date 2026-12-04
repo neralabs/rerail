@@ -40,6 +40,10 @@ Every bug discovered by fuzzing becomes a permanent regression testcase AND a mu
   - Every `Target::File` callback enforces a **linear-work oracle** via counting `budget()` ticks (catching `O(n²)` and `O(2^d)` backtracking in milliseconds on small inputs) and randomly exercises early budget cancellation.
   - File targets allow control bytes (`\0`, `\x0b`, `\x0c`, `\x1b`) to catch lexer sentinel bugs.
   - The `rr` target also exercises full `.rerail` rule lowering (`RrFile::read` -> `lower_module_in_written`), and `literal-regex` exercises `rerail_facts_base::code_rule_dsl::text::check_regex_compile` (verifying the 10 MiB Thompson NFA limit).
+- **`.bitlex`-generated AOT parser targets (`aot-json`, `aot-kotlin`, `aot-python`, `aot-rr`, `aot-uglycl`)**:
+  - `build.py` instruments all five generated AOT crates (`rerail-json-aot`, `rerail-kotlin-aot`, `rerail-python-aot`, `rerail-rr-aot`, `rerail-uglycl`) with LLVM edge counters and `-C overflow-checks=on`.
+  - Each `aot-*` target checks tier-1 serial (`lex`) vs. parallel chunked (`lex_chunked` across 1/2/3-block chunk edges) parity, Python `strata` SIMD lexer parity, `.rerail` CPU (`parse`) vs. device single-loop (`parse_loop`) parity, full format-16 tape round-trip & oracle parity against tree-sitter (or `.rerail` lean / UglyCL structural invariants), and valid-vs-malformed fallback rates.
+  - Existing full-target continuous campaigns automatically adopt newly added `aot-*` targets on resume and bootstrap their corpora from the corresponding language corpora.
 - **Per-language dictionaries, wide lines, & smart campaign scheduling**:
   - `dictionaries.py` auto-generates a libFuzzer `-dict=dict.txt` per target from each `*_lean` crate's lexer tables plus shared Unicode/delimiter/backtracking tokens.
   - Every 4th turn on file targets raises `max_len` to 131,072 bytes to stress `u16::MAX` column/delta/offset boundaries.

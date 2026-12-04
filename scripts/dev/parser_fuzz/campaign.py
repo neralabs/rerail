@@ -34,6 +34,7 @@ TREES = PRIORITY + [
     "php",
     "sql",
 ]
+AOT_TARGETS = ["aot-rr", "aot-python", "aot-json", "aot-kotlin", "aot-uglycl"]
 READERS = {"reader-vector": "vector", "reader-metal": "device", "reader-cuda": "device"}
 PREFIX = "RERAIL_FUZZ_EVENT "
 DB = "campaign.sqlite3"
@@ -96,6 +97,10 @@ def initialize(db, out, args, load_seeds):
                 )
         if args.import_corpus or args.additional_seeds:
             raise ValueError("Seed imports apply when the campaign starts.")
+        # If this campaign tracks the full default target set, seamlessly adopt newly added
+        # targets (such as newly registered `aot-*` Bitlex targets) on resume.
+        if cfg.get("all_targets") or (args.dialect is None and len(cfg["targets"]) >= 50):
+            sync_new_targets(db, out, cfg, load_seeds)
         return cfg
     if pending.exists():
         saved = json.loads(pending.read_bytes())
@@ -130,6 +135,7 @@ def initialize(db, out, args, load_seeds):
         "tree-rust",
         "tape",
         *READERS,
+        *AOT_TARGETS,
         "rr",
         "tree-python",
         "json",
@@ -142,6 +148,7 @@ def initialize(db, out, args, load_seeds):
     cfg = dict(
         version=1,
         targets=targets,
+        all_targets=args.dialect is None,
         seconds=args.turn_seconds or 600,
         seed=args.seed or 19701,
         max_len=args.max_len or 2048,
@@ -264,6 +271,39 @@ def status(out):
             indent=2,
         )
     )
+
+
+def sync_new_targets(db, out, cfg, load_seeds):
+    """Adopt newly registered default targets into an existing full-target campaign."""
+    seeds = load_seeds(None)
+    existing = set(cfg["targets"])
+    new_targets = [t for t in AOT_TARGETS if t in seeds and t not in existing]
+    new_targets.extend(sorted(t for t in seeds if t not in existing and t not in new_targets))
+    if not new_targets:
+        return []
+    for target in new_targets:
+        base = out / target
+        (base / "corpus").mkdir(parents=True, exist_ok=True)
+        manifest = []
+        for digest, (origin, data) in sorted(seeds[target].items()):
+            atomic(base / "seeds" / digest, data)
+            manifest.append(dict(sha256=digest, origin=origin, bytes=len(data)))
+        atomic(base / "seeds.json", json.dumps(manifest).encode())
+        # Bootstrap `aot-<lang>` corpus from the already-evolved `<lang>` corpus when present.
+        if target.startswith("aot-"):
+            src_corpus = out / target.split("-", 1)[1] / "corpus"
+            if src_corpus.is_dir():
+                for path in src_corpus.iterdir():
+                    if path.is_file() and not path.name.startswith("."):
+                        data = path.read_bytes()
+                        dest = base / "corpus" / hashlib.sha1(data).hexdigest()
+                        if not dest.exists():
+                            atomic(dest, data)
+    cfg["targets"] = [*cfg["targets"], *new_targets]
+    cfg["all_targets"] = True
+    with db:
+        db.execute("UPDATE settings SET config=? WHERE id=1", (json.dumps(cfg),))
+    return new_targets
 
 
 def sync_seeds(out, targets, load_seeds):

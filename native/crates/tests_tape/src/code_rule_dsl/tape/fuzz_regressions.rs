@@ -34,6 +34,17 @@ fn load_regressions() -> Vec<RegressionCase> {
 }
 
 fn check_regression(case: &RegressionCase, max_ms: u128) -> Result<(), String> {
+    if let Some(aot) = aot_fuzz::AotTarget::from_label(&case.dialect) {
+        let started = Instant::now();
+        aot_fuzz::check_aot(aot, &case.text)?;
+        let elapsed_ms = started.elapsed().as_millis();
+        if elapsed_ms > max_ms {
+            return Err(format!(
+                "exceeded latency budget: {elapsed_ms} ms > {max_ms} ms"
+            ));
+        }
+        return Ok(());
+    }
     let dialect = *GrammarDialect::all()
         .iter()
         .find(|d| d.built() && language::label(**d) == Some(case.dialect.as_str()))
@@ -300,6 +311,78 @@ fn valid_inputs_do_not_fall_back() {
     }
 }
 
+/// Smoke, chunk-boundary, control-byte, deep-nesting, and wide-line tests for all five
+/// `.bitlex`-generated AOT parsers (`aot-json`, `aot-kotlin`, `aot-python`, `aot-rr`, `aot-uglycl`).
+#[test]
+fn aot_bitlex_parsers_smoke_and_adversarial() {
+    let valid_cases: &[(aot_fuzz::AotTarget, &str, &str)] = &[
+        (
+            aot_fuzz::AotTarget::Json,
+            "nested-object-array",
+            "{\"a\": [1, 2.5e3, -0, true, false, null], \"b\": \"x\\\"y\\\\\\u00e9\", \"c\": {\"d\": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}}\n",
+        ),
+        (
+            aot_fuzz::AotTarget::Kotlin,
+            "fun-and-templates",
+            "fun main() {\n    val name = \"world\"\n    val msg = \"hello ${name} and ${1 + 2}\"\n    /* nested /* block */ comment */\n    println(msg)\n}\n",
+        ),
+        (
+            aot_fuzz::AotTarget::Python,
+            "def-fstring-blocks",
+            "def greet(name: str, items: list[int]) -> str:\n    total = sum(x * 2 for x in items if x > 0)\n    return f\"hi {name!r}: {total:>4}\"\n",
+        ),
+        (
+            aot_fuzz::AotTarget::Rr,
+            "decl-rule-violation",
+            ".decl call(f: symbol, n: number)\n.violation \"bad\" (f: symbol)\ncall(f, n) :- f = \"eval\", n = 1.\n",
+        ),
+        (
+            aot_fuzz::AotTarget::Uglycl,
+            "define-do-kernel",
+            "; a program\n(define (levels n-levels naf nab buckets depth)\n  (word w)\n  (do ((d 0 (+ d 1)))\n      ((= d n-levels))\n    (splitKernel #:buckets buckets #:depthInfo depth #:naf naf)))\n",
+        ),
+    ];
+
+    for &(target, name, text) in valid_cases {
+        let (valid, fell_back) = aot_fuzz::check_aot(target, text)
+            .unwrap_or_else(|e| panic!("{} ({name}) parity failed: {e}", target.label()));
+        assert!(valid, "{} ({name}) should be valid syntax", target.label());
+        assert!(
+            !fell_back,
+            "{} ({name}) should be accepted directly by AOT parser without fallback",
+            target.label()
+        );
+    }
+
+    // Multi-chunk (>192B), control-byte, unclosed, deep-nesting, and wide-line (>66KB) inputs
+    // must never panic, overflow, or disagree between serial, chunked, strata, loop, and oracle.
+    let pad = " ".repeat(70);
+    let wide = "a".repeat(66_000);
+    let adversarial: Vec<(aot_fuzz::AotTarget, &str, String)> = vec![
+        (aot_fuzz::AotTarget::Json, "chunk-edges", format!("{pad}[\"a\\\"b\", {pad}123, {pad}true, null]\n")),
+        (aot_fuzz::AotTarget::Json, "control-bytes", "\u{feff}{\"k\":\"\x00\x0b\x1b\"}\r\n".into()),
+        (aot_fuzz::AotTarget::Json, "deep-nesting", format!("{}0{}", "[".repeat(1200), "]".repeat(1200))),
+        (aot_fuzz::AotTarget::Json, "wide-line", format!("{{\"k\":\"{wide}\"}}")),
+        (aot_fuzz::AotTarget::Kotlin, "chunk-edges", format!("{pad}val s = \"a${{f(\"b{pad}${{x}}\")}}\"\n{pad}/* c */\n")),
+        (aot_fuzz::AotTarget::Kotlin, "control-unclosed", "\x00val s = \"unclosed\r\n/* unclosed".into()),
+        (aot_fuzz::AotTarget::Kotlin, "wide-line", format!("val s = \"{wide}\"\n")),
+        (aot_fuzz::AotTarget::Python, "chunk-edges", format!("def f():\n    x = f\"{pad}{{a!r}}{pad}\"\n    return ({pad}1,\n            2)\n")),
+        (aot_fuzz::AotTarget::Python, "control-bom-fstring", "f'{\u{feff}\x00\x0b".into()),
+        (aot_fuzz::AotTarget::Python, "wide-line", format!("s = \"{wide}\"\n")),
+        (aot_fuzz::AotTarget::Rr, "chunk-edges", format!("{pad}a(\"x\\\"y{pad}\") :- b(1, 2.5).\n{pad}/* block */\n")),
+        (aot_fuzz::AotTarget::Rr, "control-deep", format!(".policy {}{}\n\x00", "{\"a\":".repeat(140), "}".repeat(140))),
+        (aot_fuzz::AotTarget::Rr, "wide-line", format!(".decl p(s: symbol)\np(\"{wide}\").\n")),
+        (aot_fuzz::AotTarget::Uglycl, "chunk-edges", format!("(define (p a){pad}\n  ; comment {pad}\n  (k #:x a #:y 123))\n")),
+        (aot_fuzz::AotTarget::Uglycl, "control-unclosed", "(define (p\x00\x0b [k #:x\r\n".into()),
+        (aot_fuzz::AotTarget::Uglycl, "wide-line", format!("(define (p {wide}) (k #:x 1))\n")),
+    ];
+
+    for (target, name, text) in &adversarial {
+        aot_fuzz::check_aot(*target, text)
+            .unwrap_or_else(|e| panic!("{} ({name}) failed: {e}", target.label()));
+    }
+}
+
 /// Pure-Rust corpus replay harness for ASan + UBSan + overflow-checks verification across all
 /// persisted fuzzing corpora (`RERAIL_REPLAY_ROOT`), also reporting exact valid-vs-malformed
 /// lean-parser fallback rates across the entire corpus.
@@ -379,7 +462,51 @@ fn replay_corpus_dir() {
         let valid_fallbacks = AtomicUsize::new(0);
         let diffs = AtomicUsize::new(0);
 
-        if label == "tape" {
+        if let Some(aot) = aot_fuzz::AotTarget::from_label(&label) {
+            files.par_iter().for_each(|path| {
+                let bytes = std::fs::read(path).expect("read aot input");
+                let Ok(text) = std::str::from_utf8(&bytes) else {
+                    return;
+                };
+                match aot_fuzz::check_aot(aot, text) {
+                    Ok((valid, fell_back)) => {
+                        if fell_back {
+                            fallbacks.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if valid {
+                            valid_texts.fetch_add(1, Ordering::Relaxed);
+                            if fell_back {
+                                let n = valid_fallbacks.fetch_add(1, Ordering::Relaxed);
+                                if std::env::var_os("RERAIL_DUMP_VALID_FALLBACKS").is_some()
+                                    && n < 40
+                                {
+                                    let cut = text.floor_char_boundary(text.len().min(240));
+                                    eprintln!(
+                                        "VALID_FALLBACK {label} #{n} ({}B) {:?}: {:?}",
+                                        bytes.len(),
+                                        path.file_name().unwrap_or_default(),
+                                        &text[..cut]
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let d = diffs.fetch_add(1, Ordering::Relaxed);
+                        if std::env::var_os("RERAIL_DUMP_VALID_FALLBACKS").is_some() && d < 10 {
+                            let cut = text.floor_char_boundary(text.len().min(240));
+                            eprintln!(
+                                "REPLAY_DIFF {label} #{d} ({}B) {:?}: {err} | {:?}",
+                                bytes.len(),
+                                path.file_name().unwrap_or_default(),
+                                &text[..cut]
+                            );
+                        }
+                    }
+                }
+                checked.fetch_add(1, Ordering::Relaxed);
+            });
+        } else if label == "tape" {
             files.par_iter().for_each(|path| {
                 let bytes = std::fs::read(path).expect("read tape input");
                 if tape_model::check(&bytes).is_err() {
