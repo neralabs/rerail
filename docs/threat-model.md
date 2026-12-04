@@ -1053,9 +1053,12 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
   included, gives a fork pull request the model key or the app key.
 - **Reviewer approval is bounded.** `reviewer.yml` sets `allow_approve: true`, and main requires one approval with no
   code-owner requirement, so the bot's approval is enough to merge. The verdict is the reviewer's own policy, not the
-  model's: it approves only with nothing blocking, CI passed, and no high-risk path from REVIEW.md touched, which keeps
-  `.github/`, packaging, migrations and release scripts in front of a person. Only contributors push branches here, so
-  a prompt injection in a pull request's text needs a contributor to open it.
+  model's: it approves only with nothing blocking, CI passed, no high-risk path from REVIEW.md touched, and no
+  escalation, which keeps `.github/`, packaging, migrations, release scripts and the user-facing surfaces (the
+  dashboard, tray, terminal status, command line, skills and plugins) in front of a person. A user-facing change
+  outside those paths reaches a person only when the model escalates it (REVIEW.md, "User-facing changes"), a judgement,
+  not a path rule. Only contributors push branches here, so a prompt injection in a pull request's text needs a
+  contributor to open it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
