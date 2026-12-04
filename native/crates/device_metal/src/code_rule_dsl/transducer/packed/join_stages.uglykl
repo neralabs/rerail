@@ -19,6 +19,7 @@
 // The views' reads in place, written once for the program and the classes.
 #include <ukl/view_walks.h>
 #include <ukl/bits.h>
+#include <ukl/msg.h>
 
 #define NONE 0xffffffffu
 // The space the kernels read and write their tables, counts, places and texts in, their blocks' (`<ukl/clif.h>`): a
@@ -795,6 +796,7 @@ UKL_INLINE int64_t arena_value(uint32_t off, uint32_t len) { return (int64_t)(0x
 // after) whose bytes are its, else its own, put there. Every lane of the SIMD group calls it, its bytes written by
 // them. A table with no place for it in `CANON_PROBES`: its full word, the program's flag 64 and -1, and its phase
 // parks until the host grows it.
+#if UKL_SHARE
 UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t off, uint32_t len, UKL_GLOBAL uint32_t* ctl, uint32_t lane __UKL_PARAMS)
 {
     JSPACE const uint8_t* mine = arena_bytes(A) + off;
@@ -807,7 +809,7 @@ UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t o
     for (uint32_t k = lane; k < len + 4u; k += SGW) ukl_stc_u8((UKL_COHERENT uint8_t*)arena_bytes(A), off - 4u + k, (uint64_t)mine[(int32_t)k - 4]);
     ukl_sg_barrier();
 #endif
-    ukl_fence_device();
+    ukl_share_release();
     uint32_t h = 0x811c9dc5u;
     if (lane == 0) for (uint32_t i = 0; i < len; i++) h = (h ^ (uint32_t)mine[i]) * 0x01000193u;
     h = ukl_sg_shuffle(h, 0u __UKL_ARGS);
@@ -845,6 +847,59 @@ UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t o
     }
     return -1;
 }
+#else
+// Where plain data is not shared within a dispatch (`UKL_SHARE` 0: WebGPU, OpenCL C 1.2), a text another group made in
+// this dispatch cannot be read here. A place is claimed with the dispatch's stamp (its top bit, then the chain's stamp
+// `ctl[5]` and the dispatch `ctl[1]`), and the text's offset and one is put in the place's word of the offsets after
+// the places (the host lays them out: `Arena::canonical`). A text that meets its own dispatch's stamp cannot compare:
+// it takes its own value, and the program's flag 256 has the phase's finisher, a dispatch later, run the phase's texts
+// again (`prog_finished`), where that text is seen. A place of an earlier dispatch's stamp: its offset, seen now, made
+// its word (the stamp only ever its claim's dispatch's, so a stamp not this dispatch's is an earlier one's).
+UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t off, uint32_t len, UKL_GLOBAL uint32_t* ctl, uint32_t lane __UKL_PARAMS)
+{
+    JSPACE const uint8_t* mine = arena_bytes(A) + off;
+    // Its bytes seen by the group.
+    ukl_sg_barrier();
+    uint32_t h = 0x811c9dc5u;
+    if (lane == 0) for (uint32_t i = 0; i < len; i++) h = (h ^ (uint32_t)mine[i]) * 0x01000193u;
+    h = ukl_sg_shuffle(h, 0u __UKL_ARGS);
+    uint32_t mask = T[0];
+    JSPACE uint32_t* offs = T + 4u + mask + 1u;
+    uint32_t stamp = 0x80000000u | ((ukl_atomic_poll(&ctl[5]) + ukl_atomic_poll(&ctl[1])) & 0x7fffffffu);
+    for (uint32_t p = 0; p < CANON_PROBES && p <= mask; p++) {
+        uint32_t i = (h + p) & mask;
+        uint32_t e = 0;
+        if (lane == 0) {
+            e = ukl_atomic_cas(&T[4 + i], 0u, stamp);
+            if (e == 0u) {
+                ukl_atomic_store(&offs[i], off + 1u);
+                ukl_atomic_add(&T[1], 1u);
+            } else if (e != stamp && (e & 0x80000000u) != 0u) {
+                uint32_t claimed = e;
+                e = ukl_atomic_load(&offs[i]);
+                ukl_atomic_cas(&T[4 + i], claimed, e);
+            }
+        }
+        e = ukl_sg_shuffle(e, 0u __UKL_ARGS);
+        if (e == 0u) return arena_value(off, len);
+        if (e == stamp) {
+            if (lane == 0) ukl_atomic_or(&ctl[6], 256u);
+            return arena_value(off, len);
+        }
+        JSPACE const uint8_t* theirs = arena_bytes(A) + (e - 1u);
+        uint32_t elen = (uint32_t)theirs[-4] | ((uint32_t)theirs[-3] << 8) | ((uint32_t)theirs[-2] << 16) | ((uint32_t)theirs[-1] << 24);
+        if (elen != len) continue;
+        bool diff = false;
+        for (uint32_t k = lane; k < len; k += SGW) diff = diff || theirs[k] != mine[k];
+        if (ukl_sg_ballot(diff __UKL_ARGS) == 0u) return arena_value(e - 1u, len);
+    }
+    if (lane == 0) {
+        ukl_atomic_or(&T[2], 1u);
+        ukl_atomic_or(&ctl[6], 64u);
+    }
+    return -1;
+}
+#endif
 
 // A 64-bit value of lane `from`, to every lane.
 UKL_INLINE int64_t sg_shuffle64(int64_t v, uint32_t from __UKL_PARAMS) {
@@ -1262,8 +1317,16 @@ UKL_INLINE int64_t strcmp_value(Bases JB, StageP s, Longs L, uint32_t t, JSPACE 
 // its first row that matches; `NONE` for none. A witness's atom is probed the same way (`probes_pass`): its keys and walk its own,
 // the row returned. Found in place in a stage's scatter, the lookups read every row as none on G13 and G15 (a
 // recursive component's set head, decision 0661's tests), and right again with unrelated code added: the back end's,
-// shape-sensitive; this shape reads them right.
-UKL_LARGE uint32_t look_probe(Bases JB, StageP b, Longs L, uint32_t t, StageP s, RelB R, uint32_t r, RelB Rk, Looks lk) {
+// shape-sensitive; this shape reads them right. On OpenCL it is inlined (`LOOK_PROBE`): called, both OpenCL compilers
+// (Apple's and NVIDIA's) gave it lookups that found no row, where the same probe inline in `stage_one` found it (a
+// test's word, 2026-12-04; its lookups passed by address, still none), and every lookup step of
+// `a_strata_seeds_on_the_device_are_the_cpus_rows_and_counts` was empty. CUDA's call (`UKL_LARGE`) reads them right.
+#if defined(UKL_OPENCL)
+#define LOOK_PROBE UKL_INLINE
+#else
+#define LOOK_PROBE UKL_LARGE
+#endif
+LOOK_PROBE uint32_t look_probe(Bases JB, StageP b, Longs L, uint32_t t, StageP s, RelB R, uint32_t r, RelB Rk, Looks lk) {
     int64_t kv[8];
     for (uint32_t i = 0; i < b->nkeys && i < 8; i++) {
         uint32_t kk = b->key_kind[i];
@@ -3552,7 +3615,11 @@ UKL_LARGE void round_one(Bases JB, JSPACE const RoundP* p, UKL_GLOBAL uint32_t* 
         else if (op == 5u) for (uint32_t k = 0u; k < n; k++) to[k] += from[k];
     }
     *REF(JSPACE uint32_t*, p->round) = cur + 1u;
-    ukl_fence_device();
+    // Read by the phases after it. Where plain data is not shared within a dispatch, its phase's finisher is a later
+    // dispatch's (`UKL_CHAIN_LATER`), whose start orders these writes.
+#if UKL_SHARE
+    ukl_share_release();
+#endif
     if (!any) { ukl_atomic_or(&ctl[6], 16u); ukl_atomic_store(&ctl[7], 0xFFFFFFFFu); return; }
     if (cur + 1u > p->max) { ukl_atomic_or(&ctl[6], 4u); ukl_atomic_store(&ctl[7], 0xFFFFFFFFu); return; }
     if (work < (uint64_t)p->narrow) { ukl_atomic_or(&ctl[6], 8u); ukl_atomic_store(&ctl[7], 0xFFFFFFFFu); return; }
@@ -3676,8 +3743,9 @@ typedef struct SortPass {
 UKL_STATIC_ASSERT(sizeof(SortPass) == 64, "SortPass: size");
 // The program's phases, its chain's dispatches past its start (decision 0674), and the phases its walk takes: those
 // below `end`, its tail's past it reached by a jump alone (`phase_after`).
-typedef struct ProgP { uint32_t phases; uint32_t dispatches; uint32_t end; uint32_t pad; } ProgP;
-UKL_REFLECT_STRUCT(ProgP, phases, dispatches, end, pad)
+// `stamp`: the launch's chain's, not 0, which no chain before it used (`ctl[5]`).
+typedef struct ProgP { uint32_t phases; uint32_t dispatches; uint32_t end; uint32_t stamp; } ProgP;
+UKL_REFLECT_STRUCT(ProgP, phases, dispatches, end, stamp)
 
 // A level's sizes (decision 0603 step 5): one thread runs a script of `ops` (`Item::group` of them from
 // `Item::what`'s index), over 64-bit registers `r`, in order. Each op's `k` its result's register, `x`/`y` its
@@ -4098,9 +4166,8 @@ UKL_INLINE uint32_t phase_after(UKL_GLOBAL uint32_t* ctl, uint32_t p, uint32_t e
 
 // Phase `next - 1` (0: none) reset (`phase_reset`) and made the one running (`ctl[0]`, `ctl[3]` its `none`); its
 // groups. A phase whose segments' counts start no group (`SEG_EMPTY`) is passed over as run, to the one after it: its
-// count its items', as a phase run whole has it (the host's check of the program's last phase). A call on NVIDIA's
-// OpenCL (`UKL_OPENCL_NV_APART`).
-UKL_OPENCL_NV_APART uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
+// count its items', as a phase run whole has it (the host's check of the program's last phase).
+UKL_INLINE uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
                                 UKL_GLOBAL uint32_t* target, uint32_t next, uint32_t end, uint32_t nphases)
 {
     for (uint32_t k = 0u; k <= nphases && next != 0u; k++) {
@@ -4145,7 +4212,59 @@ UKL_INLINE bool phase_light(Bases JB, UKL_GLOBAL const uint32_t* phases, UKL_GLO
 // (`slot` of dispatch `d + 1`), or, where they are few and light enough to run here and `inline` allows, none
 // written: the phase and one, for this group to run each of its items itself. 0 where the group is done with the
 // phase: not its finisher, a park, the program's end, or the next dispatch's.
-UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
+// The finisher of phase `p` (dispatch `d`'s): the phase after it entered, and its groups given.
+UKL_INLINE uint32_t prog_finished(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, UKL_GLOBAL uint32_t* ctl,
+                                  UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
+                                  UKL_GLOBAL uint32_t* target, UKL_GLOBAL uint32_t* slot, uint32_t p, uint32_t d, uint32_t end,
+                                  uint32_t nphases, bool inline_ok)
+{
+    ukl_atomic_add(&ctl[8], 1u);
+    uint32_t flags = ukl_atomic_poll(&ctl[6]), n = 0u;
+    // A gate's room mapped past (flag 128): where no check stopped the program, it parks after the gate's phase
+    // (`ctl[9]`: the phase, its top two bits), and the host maps the rooms and releases it (bit 29).
+    if ((flags & 128u) != 0u) ukl_atomic_and(&ctl[6], ~128u);
+    if ((flags & 128u) != 0u && (flags & 2u) == 0u) {
+        ukl_atomic_store(&ctl[9], 0xC0000000u | p);
+        ukl_atomic_or(&ctl[6], 32u);
+    } else if ((flags & 64u) != 0u) {
+        // Its texts found the text arena full (`row_text`'s flag 64): the phase parks (`ctl[9]`'s top bit), and the
+        // host maps the arena further and launches the program again, whose start runs its texts again. Its rows are
+        // each written again whole, so the phase runs again as it ran.
+        ukl_atomic_and(&ctl[6], ~(64u | 256u));
+        ukl_atomic_store(&ctl[9], 0x80000000u | p);
+        ukl_atomic_or(&ctl[6], 32u);
+#if !UKL_SHARE
+    } else if ((flags & 256u) != 0u) {
+        // A text met a canonical place its own dispatch claimed (`canon_text`'s flag 256): the phase's texts run
+        // again, here, a dispatch on, where that place's text is seen; then the phases after it.
+        ukl_atomic_and(&ctl[6], ~256u);
+        n = phase_texts(JB, jobs, items, phases, segs, done, target, p);
+        ukl_atomic_store(&ctl[0], p);
+        ukl_atomic_store(&ctl[3], 2u);
+#endif
+    } else {
+        n = phase_enter(JB, ctl, phases, segs, done, target, phase_after(ctl, p, end, nphases), end, nphases);
+    }
+#if UKL_SHARE
+    if (inline_ok && (n == 1u || (n != 0u && n <= JOIN_INLINE_GROUPS && phase_light(JB, phases, segs, ukl_atomic_poll(&ctl[0]))))) {
+        ukl_share_release();
+        return ukl_atomic_poll(&ctl[0]) + 1u;
+    }
+#else
+    (void)inline_ok;
+#endif
+    ukl_atomic_store(&ctl[4], n);
+    ukl_chain_set(slot + 4u * (d + 1u), n);
+    ukl_atomic_store(&ctl[1], d + 1u);
+    return 0u;
+}
+
+// Lane 0 of a group whose item `item` of phase `p` ran (`whole`: not a size script parked; `back`: an item put back):
+// the item counted, and where it finishes its phase, `prog_finished`, or (`UKL_CHAIN_LATER`) the next dispatch, one
+// group, marked to (`ctl[3]`'s bit 2). The writes the parks and the next dispatch's counts tell of are read by the
+// host or a later dispatch: the dispatch's end orders them.
+UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const Item* items, UKL_GLOBAL uint32_t* ctl,
+                                UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs,
                                 UKL_GLOBAL uint32_t* done, UKL_GLOBAL uint32_t* target, UKL_GLOBAL uint32_t* slot, uint32_t p, uint32_t item,
                                 bool whole, uint32_t back, uint32_t d, uint32_t end, uint32_t nphases, bool inline_ok)
 {
@@ -4154,41 +4273,20 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL c
     // mapped the arena's pages.
     if (!whole) {
         ukl_atomic_store(&ctl[9], item + 1u);
-        ukl_fence_device();
         ukl_atomic_or(&ctl[6], 32u);
         return 0u;
     }
     uint32_t want = ukl_atomic_poll(&target[p]);
-    if (!ukl_chain_finish(&done[p], want != 0u ? want : phases[4u * p + 1u])) return 0u;
-    ukl_atomic_add(&ctl[8], 1u);
-    uint32_t flags = ukl_atomic_poll(&ctl[6]), n = 0u;
-    // A gate's room mapped past (flag 128): where no check stopped the program, it parks after the gate's phase
-    // (`ctl[9]`: the phase, its top two bits), and the host maps the rooms and releases it (bit 29).
-    if ((flags & 128u) != 0u) ukl_atomic_and(&ctl[6], ~128u);
-    if ((flags & 128u) != 0u && (flags & 2u) == 0u) {
-        ukl_atomic_store(&ctl[9], 0xC0000000u | p);
-        ukl_fence_device();
-        ukl_atomic_or(&ctl[6], 32u);
-    } else if ((flags & 64u) != 0u) {
-        // Its texts found the text arena full (`row_text`'s flag 64): the phase parks (`ctl[9]`'s top bit), and the
-        // host maps the arena further and launches the program again, whose start runs its texts again. Its rows are
-        // each written again whole, so the phase runs again as it ran.
-        ukl_atomic_and(&ctl[6], ~64u);
-        ukl_atomic_store(&ctl[9], 0x80000000u | p);
-        ukl_fence_device();
-        ukl_atomic_or(&ctl[6], 32u);
-    } else {
-        n = phase_enter(JB, ctl, phases, segs, done, target, phase_after(ctl, p, end, nphases), end, nphases);
+    uint32_t f = ukl_chain_count(&done[p], want != 0u ? want : phases[4u * p + 1u], slot + 4u * (d + 1u));
+    if (f == UKL_CHAIN_NOT) return 0u;
+    if (f == UKL_CHAIN_LATER) {
+        // One group (`ctl[4]` too: a chain that starts again there runs one).
+        ukl_atomic_or(&ctl[3], 4u);
+        ukl_atomic_store(&ctl[4], 1u);
+        ukl_atomic_store(&ctl[1], d + 1u);
+        return 0u;
     }
-    if (inline_ok && (n == 1u || (n != 0u && n <= JOIN_INLINE_GROUPS && phase_light(JB, phases, segs, ukl_atomic_poll(&ctl[0]))))) {
-        ukl_fence_device();
-        return ukl_atomic_poll(&ctl[0]) + 1u;
-    }
-    ukl_atomic_store(&ctl[4], n);
-    ukl_chain_set(slot + 4u * (d + 1u), n);
-    ukl_atomic_store(&ctl[1], d + 1u);
-    ukl_fence_device();
-    return 0u;
+    return prog_finished(JB, jobs, items, ctl, phases, segs, done, target, slot, p, d, end, nphases, inline_ok);
 }
 
 // The program (decisions 0603, 0674): a chain of dispatches, a phase's groups a dispatch, a group of `JOIN_TG` threads
@@ -4205,11 +4303,12 @@ UKL_INLINE uint32_t prog_finish(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL c
 // released (bit 29; the host's jump in `ctl[7]` where its tail runs first).
 //
 // `ctl`: 0 the phase running, 1 the dispatch (0 the start; the host empties it at each chain), 2 an item put back and
-// one, 3 the phase's `none` (bit 0) and whether its groups run its texts (bit 1), 4 the groups its finisher gave the
-// next dispatch, 5 whether the program began, 6 the program's flags (2: a gate stopped it; 4, 16: a round's end
+// one, 3 the phase's `none` (bit 0), whether its groups run its texts (bit 1) and whether the dispatch, one group, finishes
+// the phase (bit 2: `UKL_CHAIN_LATER`, where plain data is not shared within a dispatch), 4 the groups its finisher gave the
+// next dispatch, 5 the chain's stamp (`ProgP::stamp`; 0: the program not begun), 6 the program's flags (2: a gate stopped it; 4, 16: a round's end
 // stopped it past its rounds, ended it; 8: a round's end handed it back to the CPU, decision 0657; 32: a size script
 // or a phase parked, its claims past its arena's room; 64: a text found the text arena full; 128: a gate's room mapped
-// past), 7 a round's end's jump, 8 the dispatches its phases ran, 9 the parked item and one, or a parked phase with its
+// past; 256: a text met a canonical place of its own dispatch, where plain data is not shared within one), 7 a round's end's jump, 8 the dispatches its phases ran, 9 the parked item and one, or a parked phase with its
 // top bit (released by the host, bit 30), or a phase parked after its gate's rooms with its top two bits (released,
 // bit 29); then each phase's items done, each phase's groups as reset (0: all its items; a phase of segments, theirs),
 // then each dispatch's counts. `phases`: each phase's first item, its items, its first segment and its segments
@@ -4260,8 +4359,9 @@ UKL_DEFINE_KERNEL(join, join_run,
         // The chain's start: one group, its first thread.
         if (l != 0u) return;
         uint32_t n = 0u, pp = ukl_atomic_poll(&ctl[9]);
-        if (ukl_atomic_poll(&ctl[5]) == 0u) {
-            ukl_atomic_store(&ctl[5], 1u);
+        bool began = ukl_atomic_poll(&ctl[5]) != 0u;
+        ukl_atomic_store(&ctl[5], a.stamp);
+        if (!began) {
             n = phase_enter(JB, ctl, phases, segs, done, target, 1u, a.end, a.phases);
         } else if ((pp >> 30) == 1u) {
             ukl_atomic_store(&ctl[9], 0u);
@@ -4278,7 +4378,16 @@ UKL_DEFINE_KERNEL(join, join_run,
         ukl_atomic_store(&ctl[4], n);
         ukl_chain_set(slot + 4u, n);
         ukl_atomic_store(&ctl[1], 1u);
-        ukl_fence_device();
+        return;
+    }
+    if ((mode & 4u) != 0u) {
+        // A dispatch of one group that finishes the phase the dispatch before ran (`UKL_CHAIN_LATER`): its first thread.
+        if (l != 0u) return;
+        ukl_atomic_and(&ctl[3], ~4u);
+        // Its dispatch counted with the phase's (`ctl[8]`: the programs' dispatches, `prog_finished` counting the one
+        // its groups ran): the phase took two.
+        ukl_atomic_add(&ctl[8], 1u);
+        prog_finished(JB, jobs, items, ctl, phases, segs, done, target, slot, p, d, a.end, a.phases, false);
         return;
     }
     uint32_t group = 0u;
@@ -4299,7 +4408,7 @@ UKL_DEFINE_KERNEL(join, join_run,
         // The group's writes, then the item counted (`prog_finish`, lane 0's `whole`, a size script's).
         ukl_tg_barrier_device();
         if (l == 0u) {
-            uint32_t q = prog_finish(JB, ctl, phases, segs, done, target, slot, p, item, whole, back, d, a.end, a.phases, ph + 1u < JOIN_INLINE);
+            uint32_t q = prog_finish(JB, jobs, items, ctl, phases, segs, done, target, slot, p, item, whole, back, d, a.end, a.phases, ph + 1u < JOIN_INLINE);
             if (q != 0u) {
                 took[0] = q;
                 took[2] = 0u;

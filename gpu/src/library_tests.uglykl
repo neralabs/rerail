@@ -269,6 +269,8 @@ UKL_INLINE UklWorkQueue test_queue(UKL_GLOBAL uint32_t* slots, UKL_GLOBAL uint32
     q.capacity = 4u * args.w;
     q.ring = 0u;
     q.budget = args.b;
+    // The takes' reach (read only where plain data is not shared within a launch): a word the control keeps free.
+    q.limit = control + 7u;
     return q;
 }
 

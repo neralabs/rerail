@@ -31,6 +31,12 @@
 // then reuses held a position below the head, taken and exchanged before the pause, so no taker sees another
 // position's item. The queue's room is then the most items queued between two pauses, not all items ever pushed.
 //
+// Where plain data is not shared within a dispatch (`UKL_SHARE` 0, `<ukl/msg.h>`: WebGPU), what a pusher wrote before
+// its push is seen only a dispatch later. There a take reaches only the positions below `*limit`, the tail as the
+// host wrote it before the launch (each launch's host loop writes it, every backend's: `limit` = `control[1]`), so a
+// taker reads only what earlier launches wrote; what this launch pushes is the next's, which the host launches as
+// for any item left. Elsewhere `limit` is never read.
+//
 // Two ways to take: a thread at a time (`ukl_wq_take`), or a SIMD group at a time (`ukl_wq_take_sg`, the group's lanes
 // ending together when none took any: `ukl_sg_count`), where one lane claims up to a group's worth of items with one compare-and-swap and hands them
 // out. Every taker contends for the head: a thread at a time, thousands of workers make each item cost thousands of
@@ -53,11 +59,38 @@ typedef struct UklWorkQueue {
     uint32_t ring;
     // A worker's items in a launch at most (a SIMD group's takes, for `ukl_wq_take_sg`); 0, the capacity's.
     uint32_t budget;
+    // The positions a take reaches in this launch, where plain data is not shared within one (`UKL_SHARE` 0): the
+    // host's copy of the tail before the launch. A word of the queue's layout.
+    UKL_GLOBAL uint32_t* limit;
 } UklWorkQueue;
 
 // The positions' end: a push takes positions below it.
 UKL_INLINE uint32_t ukl_wq_end(UklWorkQueue q) { return q.ring != 0u ? ukl_atomic_poll(&q.control[4]) + q.capacity : q.capacity; }
 
+// The positions a take reaches: those pushed (`control[1]`), below the end; where plain data is not shared within a
+// launch, those the host saw pushed before it (`*limit`).
+UKL_INLINE uint32_t ukl_wq_reach(UklWorkQueue q)
+{
+    uint32_t tail = ukl_atomic_poll(&q.control[1]), end = ukl_wq_end(q);
+#if !UKL_SHARE
+    uint32_t limit = ukl_atomic_poll(q.limit);
+    tail = tail < limit ? tail : limit;
+#endif
+    return tail < end ? tail : end;
+}
+// What a pusher wrote before its push, seen by its taker: the pusher's `ukl_wq_release()` before the push (or the
+// count that leads to it), the taker's `ukl_wq_acquire()` after the take (`ukl_wq_fence()`: both). The share's fences
+// (`<ukl/msg.h>`); where plain data is not shared within a launch, nothing: a take reaches only what earlier launches
+// pushed, and a launch's end orders their writes.
+#if UKL_SHARE
+UKL_INLINE void ukl_wq_release() { ukl_share_release(); }
+UKL_INLINE void ukl_wq_acquire() { ukl_share_acquire(); }
+UKL_INLINE void ukl_wq_fence() { ukl_share_fence(); }
+#else
+UKL_INLINE void ukl_wq_release() {}
+UKL_INLINE void ukl_wq_acquire() {}
+UKL_INLINE void ukl_wq_fence() {}
+#endif
 // Position `p`'s slot.
 UKL_INLINE uint32_t ukl_wq_slot(UklWorkQueue q, uint32_t p) { return q.ring != 0u ? p % q.capacity : p; }
 
@@ -86,8 +119,7 @@ UKL_INLINE bool ukl_wq_take(UklWorkQueue q, UKL_PRIVATE uint32_t* item)
     uint32_t head = ukl_atomic_poll(&q.control[0]);
     bool claimed = false;
     for (uint32_t attempt = 0u; attempt < UKL_WQ_TURNS && !claimed; attempt++) {
-        uint32_t tail = ukl_atomic_poll(&q.control[1]), end = ukl_wq_end(q);
-        tail = tail < end ? tail : end;
+        uint32_t tail = ukl_wq_reach(q);
         if (head >= tail)
             return false;
         uint32_t seen = ukl_atomic_cas(&q.control[0], head, head + 1u);
@@ -111,8 +143,7 @@ UKL_INLINE bool ukl_wq_take_sg(UklWorkQueue q, uint32_t lane, UKL_PRIVATE uint32
     if (lane == 0u) {
         head = ukl_atomic_poll(&q.control[0]);
         for (uint32_t attempt = 0u; attempt < UKL_WQ_TURNS; attempt++) {
-            uint32_t tail = ukl_atomic_poll(&q.control[1]), end = ukl_wq_end(q);
-            tail = tail < end ? tail : end;
+            uint32_t tail = ukl_wq_reach(q);
             if (head >= tail)
                 break;
             uint32_t want = tail - head < UKL_SIMD_WIDTH ? tail - head : UKL_SIMD_WIDTH;

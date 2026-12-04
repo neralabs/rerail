@@ -97,6 +97,7 @@ impl Target {
             Backend::OpenCl => "opencl",
             Backend::Cpu => "cpu",
             Backend::Vec => "vec",
+            Backend::WebGpu => "webgpu",
             Backend::Metal { .. } => "metal-local",
             Backend::Cuda { .. } => "cuda-local",
             Backend::Hip { .. } => "hip-local",
@@ -120,7 +121,7 @@ impl Target {
             Backend::Cuda { .. } if self.name.starts_with("compute_") => "ptx",
             Backend::Cuda { .. } => "cubin",
             Backend::Hip { .. } => "hsaco",
-            Backend::OpenCl | Backend::Cpu | Backend::Vec => return None,
+            Backend::OpenCl | Backend::Cpu | Backend::Vec | Backend::WebGpu => return None,
         })
     }
 

@@ -29,6 +29,7 @@ pub mod run;
 pub mod ssa;
 pub mod ty;
 pub mod vector;
+pub mod wgsl;
 
 /// A failure on the way: the preprocessor's errors, or the parser's refusal, with where.
 #[derive(Debug)]
@@ -357,6 +358,8 @@ pub fn c_tape(source: &Source) -> Result<Tape, Error> {
 mod tests;
 #[cfg(test)]
 mod simplify_tests;
+#[cfg(test)]
+mod wgsl_tests;
 #[cfg(test)]
 mod aux_index_tests;
 #[cfg(test)]

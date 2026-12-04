@@ -2237,7 +2237,7 @@ UKL_INLINE uint32_t {p}s2_start(uint32_t k) {{ return {of_kind}{}u; }}
 #define UKL_S2_LB(k, a, b) ((uint32_t){p}S2_LB[((k) * (UKL_S2_IDS + 1u) + (a)) * UKL_S2_IDS + (b)])
 #include <ukl/part2_struct.h>
 
-DEFINE_KERNEL2(tier2, {p}s2,
+UKL_DEFINE_KERNEL(tier2, {p}s2,
                ARGS,     {p}BArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[n]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
@@ -2273,7 +2273,7 @@ DEFINE_KERNEL2(tier2, {p}s2,
 // frames each run leaves open) or B (the cells).
 #include <ukl/part2_chunk.h>
 
-DEFINE_KERNEL2(tier2, {p}c2,
+UKL_DEFINE_KERNEL(tier2, {p}c2,
                ARGS,     {p}BArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[n]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",

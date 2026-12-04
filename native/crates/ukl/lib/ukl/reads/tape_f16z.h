@@ -9,6 +9,7 @@
 #pragma once
 #include <ukl/reads/tape_common.h>
 #include <ukl/reads/tape_f16.h>
+#include <ukl/msg.h>
 
 // ---- the rolling cache (`view::cache`) ----------------------------------------------------------------------------
 
@@ -29,6 +30,71 @@ UKL_INLINE uint32_t clif_tc_read(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint3
 UKL_INLINE void clif_tc_store(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { ukl_atomic_store_at(zc, a, x); }
 UKL_INLINE uint32_t clif_tc_add(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { return ukl_atomic_add_at(zc, a, x); }
 UKL_INLINE uint32_t clif_tc_cas(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t e, uint32_t n) { return ukl_atomic_cas_at(zc, a, e, n); }
+
+// The cache's protocol where plain data is shared between groups within a dispatch (`<ukl/msg.h>`'s `UKL_SHARE`): its
+// fences order each entry's bytes against the words that publish it, and it turns when its head is full.
+//
+// Where it is not (WebGPU), its own: within a dispatch it never turns, and an entry is read only by the invocation that
+// filled it, or, once the dispatch's turn (`clif_tc_turn`, the system's step between dispatches) has published it, by
+// any. Until then its completion word holds its filler's mark (`clif_tc_mine`: the writing bit and the invocation), a
+// claim of another's is passed over, never waited for, and a miss decodes into an entry of its own. A generation is
+// cleared only at a turn, so an entry published is not written again while any dispatch reads it, and the dispatch's
+// end orders every write before the next's reads. No fence is needed, and none is made (`clif_tc_fence`).
+#if UKL_SHARE
+UKL_INLINE void clif_tc_fence() { ukl_share_fence(); }
+#else
+UKL_INLINE void clif_tc_fence() {}
+UKL_INLINE uint32_t clif_tc_mine() { return CLIF_T_C_WRITING | ukl_invocation(); }
+// The base of the head's probes of this invocation's own entries, past the key's (`h`). Every invocation that misses
+// a block in a dispatch decodes it into an entry of its own; the first takes a slot of the key's probes, which the
+// turn publishes, the rest slots of their own probes, where their own lookups find them.
+UKL_INLINE uint32_t clif_tc_own(uint32_t h) { return h + (ukl_invocation() + 1u) * 0x9E3779B9u; }
+#endif
+
+// An entry's completion word while it is filled at `epoch`, and once it is filled.
+UKL_INLINE uint32_t clif_tc_filling(uint32_t epoch)
+{
+#if UKL_SHARE
+    return epoch | CLIF_T_C_WRITING;
+#else
+    (void)epoch;
+    return clif_tc_mine();
+#endif
+}
+UKL_INLINE uint32_t clif_tc_filled(uint32_t epoch)
+{
+#if UKL_SHARE
+    return epoch;
+#else
+    (void)epoch;
+    return clif_tc_mine();
+#endif
+}
+
+// A generation's writers counted (`d`: 1 or ~0u), where it may be cleared within a dispatch: where data is shared.
+UKL_INLINE void clif_tc_writers(UKL_GLOBAL const uint8_t* zc, uint64_t gen, uint32_t d)
+{
+#if UKL_SHARE
+    clif_tc_add(zc, gen + CLIF_T_G_WRITERS, d);
+#else
+    (void)zc;
+    (void)gen;
+    (void)d;
+#endif
+}
+
+// A slot of the head's index written: where data is not shared within a dispatch, only where the entry has one
+// (`indexed`: a miss whose probes were all taken has an entry with none, `clif_tc_take`).
+UKL_INLINE void clif_tc_index(UKL_GLOBAL const uint8_t* zc, uint64_t slot, uint32_t x, uint32_t indexed)
+{
+#if UKL_SHARE
+    (void)indexed;
+    clif_tc_store(zc, slot, x);
+#else
+    if (indexed != 0u)
+        clif_tc_store(zc, slot, x);
+#endif
+}
 
 // The cache's dead entry: what a read with no entry of its own reads (its zeros).
 UKL_INLINE uint64_t clif_tc_dead(UKL_GLOBAL const uint8_t* zc) { return clif_tc_load(zc, CLIF_T_C_DEAD); }
@@ -59,6 +125,11 @@ UKL_INLINE void clif_tc_decoded(UKL_GLOBAL const uint8_t* zc, uint32_t size)
     if (low + size < low)
         clif_tc_add(zc, CLIF_T_C_BYTES + 4u, 1u);
 }
+
+// A key's slot, the high bits of a multiplicative hash; its tag in a slot, 16 bits of a second hash, never 0, so a
+// pending slot (no entry yet) is not empty. The reads' (`reads::cache_lookup`) and the host's (`view::cache`) alike.
+UKL_INLINE uint32_t clif_tc_hash(uint64_t key) { return (uint32_t)((key * 0x9E3779B97F4A7C15ul) >> 32); }
+UKL_INLINE uint32_t clif_tc_tag(uint64_t key) { return ((uint32_t)((key * 0xC2B2AE3D27D4EB4Ful) >> 48) | 1u) << CLIF_T_C_TAG_SHIFT; }
 
 // A cache's shape, from its header.
 typedef struct ClifTCache {
@@ -107,7 +178,7 @@ UKL_INLINE void clif_tc_clear(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64
         clif_tc_store(zc, gen + (uint64_t)(j * 4u) + CLIF_T_G_INDEX, 0u);
     clif_tc_store(zc, gen + CLIF_T_G_USED, 0u);
     clif_tc_store(zc, gen + CLIF_T_G_BUMP, 0u);
-    ukl_fence_device();
+    clif_tc_fence();
     clif_tc_store(zc, gen + CLIF_T_G_STAMP, stamp);
 }
 
@@ -116,6 +187,12 @@ UKL_INLINE void clif_tc_clear(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64
 // uncleared (stamped 0: its writers were not done when its turn came) cleared now, if they are.
 UKL_INLINE void clif_tc_full(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint32_t epoch)
 {
+#if !UKL_SHARE
+    // Turned only between dispatches: the dispatch's turn asked to.
+    (void)c;
+    (void)epoch;
+    clif_tc_store(zc, CLIF_T_C_TURN, 1u);
+#else
     uint32_t next = epoch + 1u;
     uint64_t spare = clif_tc_gen(c, next);
     uint32_t ready = clif_tc_poll(zc, spare + CLIF_T_G_STAMP);
@@ -129,8 +206,9 @@ UKL_INLINE void clif_tc_full(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint32_
     clif_tc_add(zc, CLIF_T_C_ROTATED, 1u);
     uint64_t gen = clif_tc_gen(c, epoch + 2u);
     clif_tc_store(zc, gen + CLIF_T_G_STAMP, 0u);
-    ukl_fence_device();
+    clif_tc_fence();
     clif_tc_clear(zc, c, gen, epoch + 2u);
+#endif
 }
 
 // `n` bytes from the tape's `s` to the entry's `d`: 8 a copy, then 4, 2 and 1, so no load passes `s + n` (the last
@@ -314,7 +392,7 @@ UKL_INLINE uint32_t clif_tc_copy(UKL_GLOBAL const uint8_t* zc, uint64_t from, ui
 {
     for (uint64_t at = CLIF_T_E_PAYLOAD; at < (uint64_t)len; at += 8u)
         ukl_stc_u64(clif_written(zc), e + at, ukl_ldc_u64(clif_coherent(zc), from + at));
-    ukl_fence_device();
+    clif_tc_fence();
     return clif_tc_poll(zc, from + CLIF_T_E_READY) == stamp ? 1u : 0u;
 }
 
@@ -342,32 +420,60 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
     // lookup, tried again, finds it). No slot free: the head full.
     if (clif_tc_load(zc, head + CLIF_T_G_STAMP) == epoch) {
         uint32_t looking = 1u;
+#if UKL_SHARE
+        uint32_t base = h;
+#else
+        // A miss that finds the key's probes holding another's claim goes on in its own window (`clif_tc_own`).
+        uint32_t base = h, win = 0u;
+#endif
         for (uint32_t p = 0u; looking != 0u && p < CLIF_T_C_PROBES; p++) {
-            slot = clif_tc_slot(c, head, h, p);
+            slot = clif_tc_slot(c, head, base, p);
             uint32_t was = clif_tc_cas(zc, slot, 0u, tag);
             if (was == 0u) {
                 won = 1u;
                 looking = 0u;
+#if !UKL_SHARE
+            } else if (own != 0u && win == 0u && (was & ~CLIF_T_C_NUMBER) == tag) {
+                win = 1u;
+                base = clif_tc_own(h);
+                p = ~0u;
+#endif
             } else if (own == 0u && (was & ~CLIF_T_C_NUMBER) == tag) {
                 uint32_t number = was & CLIF_T_C_NUMBER;
+#if UKL_SHARE
                 // A numbered slot fenced before its entry is read, as the lookup's.
-                if (number != 0u) ukl_fence_device();
+                if (number != 0u) clif_tc_fence();
+#endif
                 if (number == 0u || ukl_ldc_u64(clif_coherent(zc), clif_tc_entry(zc, c, head, number - 1u) + CLIF_T_E_KEY) == key)
                     looking = 0u;
             }
         }
         full = looking;
     }
-    // The claimant counted a writer of the head, the head checked still its epoch's.
+#if UKL_SHARE
+    uint32_t indexed = 1u;
+#else
+    // A miss (`own`) whose probes, the key's and its own, were all taken: an entry still, unindexed, which only this
+    // lookup reads and the turn never publishes. Only the head's entries or arena run out make it full.
+    uint32_t indexed = won;
+    if (full != 0u && own != 0u) {
+        won = 1u;
+        full = 0u;
+    }
+#endif
+    // The claimant counted a writer of the head, the head checked still its epoch's. (Where data is not shared
+    // within a dispatch, no generation is cleared in it: no writer is counted.)
+#if UKL_SHARE
     if (won != 0u) {
         clif_tc_add(zc, head + CLIF_T_G_WRITERS, 1u);
-        ukl_fence_device();
+        clif_tc_fence();
         if (clif_tc_poll(zc, head + CLIF_T_G_STAMP) != epoch) {
             clif_tc_store(zc, slot, 0u);
             clif_tc_add(zc, head + CLIF_T_G_WRITERS, ~0u);
             won = 0u;
         }
     }
+#endif
     // An entry's number, then its bytes, rounded to the arena's alignment: past either's end, the slot given back and
     // the head full.
     uint32_t n = 0u, at = 0u;
@@ -380,8 +486,8 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
             room = (uint64_t)at + (uint64_t)rounded <= (uint64_t)(c.stride - c.first) ? 1u : 0u;
         }
         if (room == 0u) {
-            clif_tc_store(zc, slot, 0u);
-            clif_tc_add(zc, head + CLIF_T_G_WRITERS, ~0u);
+            clif_tc_index(zc, slot, 0u, indexed);
+            clif_tc_writers(zc, head, ~0u);
             won = 0u;
             full = 1u;
         }
@@ -392,17 +498,17 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
     if (won != 0u) {
         clif_tc_store(zc, clif_tc_offset_at(c, head, n), at);
         uint64_t entry = clif_tc_entry(zc, c, head, n);
-        clif_tc_store(zc, entry + CLIF_T_E_READY, epoch | CLIF_T_C_WRITING);
+        clif_tc_store(zc, entry + CLIF_T_E_READY, clif_tc_filling(epoch));
         clif_tc_store(zc, entry + CLIF_T_E_LEN, size);
-        ukl_fence_device();
+        clif_tc_fence();
         ukl_stc_u64(clif_written(zc), entry + CLIF_T_E_KEY, key);
-        ukl_fence_device();
-        clif_tc_store(zc, slot, tag | (n + 1u));
+        clif_tc_fence();
+        clif_tc_index(zc, slot, tag | (n + 1u), indexed);
         uint32_t fits = from != 0u ? clif_tc_copy(zc, from, from_stamp, entry, size) : clif_tz_decode(t, v, zc, block, entry, (uint64_t)size);
-        ukl_fence_device();
+        clif_tc_fence();
         if (fits != 0u) {
-            clif_tc_store(zc, entry + CLIF_T_E_READY, epoch);
-            ukl_fence_device();
+            clif_tc_store(zc, entry + CLIF_T_E_READY, clif_tc_filled(epoch));
+            clif_tc_fence();
             e = entry;
         } else {
             // Not filled (too large for its entry, or a promotion whose source turned under its copy): the entry
@@ -411,11 +517,11 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
             // this epoch found it neither complete nor pending, and its take found the block's slot taken: TRIES
             // tries, and a failure (on the Mac mini's Metal, 897,947 lookups of a turning cache, decision 0540).
             clif_tc_store(zc, entry + CLIF_T_E_READY, 0u);
-            ukl_fence_device();
-            clif_tc_store(zc, slot, n + 1u);
-            ukl_fence_device();
+            clif_tc_fence();
+            clif_tc_index(zc, slot, n + 1u, indexed);
+            clif_tc_fence();
         }
-        clif_tc_add(zc, head + CLIF_T_G_WRITERS, ~0u);
+        clif_tc_writers(zc, head, ~0u);
     }
     if (full != 0u)
         clif_tc_full(zc, c, epoch);
@@ -438,11 +544,12 @@ UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* zc, ClifTCache c, ui
         if (x == 0u) {
             looking = 0u;
         } else if ((x & ~CLIF_T_C_NUMBER) == tag) {
+#if UKL_SHARE
             if ((x & CLIF_T_C_NUMBER) == 0u) {
                 found = CLIF_T_C_PENDING;
             } else {
                 // The number read, then its entry: the fence pairs the writer's before the number (48ce04a06b).
-                ukl_fence_device();
+                clif_tc_fence();
                 uint64_t entry = clif_tc_entry(zc, c, gen, (x & CLIF_T_C_NUMBER) - 1u);
                 if (ukl_ldc_u64(clif_coherent(zc), entry + CLIF_T_E_KEY) == key) {
                     uint32_t ready = clif_tc_read(zc, entry + CLIF_T_E_READY, fresh);
@@ -456,6 +563,22 @@ UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* zc, ClifTCache c, ui
                     }
                 }
             }
+#else
+            // Another's claim (no entry yet) passed over, and another's entry being filled: neither is read in this
+            // dispatch. An entry complete where a turn published it (its stamp) or this invocation filled it.
+            if ((x & CLIF_T_C_NUMBER) != 0u) {
+                uint64_t entry = clif_tc_entry(zc, c, gen, (x & CLIF_T_C_NUMBER) - 1u);
+                if (ukl_ldc_u64(clif_coherent(zc), entry + CLIF_T_E_KEY) == key) {
+                    uint32_t ready = clif_tc_read(zc, entry + CLIF_T_E_READY, fresh);
+                    if (ready == stamp || ready == clif_tc_mine()) {
+                        clif_tc_hit(zc, h, stamp);
+                        *e = entry;
+                        found = CLIF_T_C_FOUND;
+                        looking = 0u;
+                    }
+                }
+            }
+#endif
         }
     }
     return found;
@@ -479,13 +602,11 @@ UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* zc, ClifTCache c, ui
 // block that one of those others had claimed ran its wait to its end while the claimant stood before its decode,
 // and every one gave up. A turn so ends for every lane of the group before any begins the next, and a claim of the
 // group's is decoded within the turn that made it: a lane never waits for its own group.
+#if UKL_SHARE
 UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32_t block)
 {
     ClifTCache c = clif_tc_open(zc);
-    // The key's slot, the high bits of a multiplicative hash; its tag in a slot, 16 bits of a second hash, never 0,
-    // so a pending slot (no entry yet) is not empty.
-    uint32_t h = (uint32_t)((key * 0x9E3779B97F4A7C15ul) >> 32);
-    uint32_t tag = ((uint32_t)((key * 0xC2B2AE3D27D4EB4Ful) >> 48) | 1u) << CLIF_T_C_TAG_SHIFT;
+    uint32_t h = clif_tc_hash(key), tag = clif_tc_tag(key);
     uint32_t live = c.gens - 1u;
     clif_tc_sample(zc, h, CLIF_T_C_LOOKUPS);
     uint32_t tries = 0u, waits = 0u, waited = 0u;
@@ -524,7 +645,7 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32
                 own = 1u;
                 found = CLIF_T_C_NOT_HERE;
             } else {
-                ukl_fence_device();
+                clif_tc_fence();
             }
         }
         if (found == CLIF_T_C_FOUND) {
@@ -567,6 +688,148 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32
     }
     return got;
 }
+#else
+// Where plain data is not shared within a dispatch: one look, since nothing changes the cache within a dispatch that
+// this lookup could wait for (its epoch is fixed until the dispatch's turn, and another's entry is not read). A hit
+// (a published entry, or this invocation's own), a hit in the oldest generation copied into the head; a miss, the
+// block decoded into an entry of its own; a full head, a failure (the turn turns it: `CLIF_T_C_TURN`).
+UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32_t block)
+{
+    ClifTCache c = clif_tc_open(zc);
+    uint32_t h = clif_tc_hash(key), tag = clif_tc_tag(key);
+    uint32_t live = c.gens - 1u;
+    clif_tc_sample(zc, h, CLIF_T_C_LOOKUPS);
+    uint32_t epoch = clif_tc_load(zc, CLIF_T_C_EPOCH);
+    uint32_t found = CLIF_T_C_NOT_HERE;
+    uint64_t e = 0u;
+    uint32_t k = 0u, stamp = 0u;
+    for (uint32_t j = 0u; found == CLIF_T_C_NOT_HERE && j < live; j++) {
+        uint32_t want = epoch - j;
+        uint64_t gen = clif_tc_gen(c, want);
+        if (clif_tc_load(zc, gen + CLIF_T_G_STAMP) == want) {
+            found = clif_tc_probe(zc, c, gen, want, key, h, tag, 0u, &e);
+            // In the head, this invocation's own entries' window too.
+            if (found == CLIF_T_C_NOT_HERE && j == 0u)
+                found = clif_tc_probe(zc, c, gen, want, key, clif_tc_own(h), tag, 0u, &e);
+            k = j;
+            stamp = want;
+        }
+    }
+    uint64_t got = 0u;
+    if (found == CLIF_T_C_FOUND) {
+        got = e;
+        if (k == live - 1u && live > 1u) {
+            uint64_t copied = clif_tc_take(t, v, zc, c, epoch, key, h, tag, clif_tc_load(zc, e + CLIF_T_E_LEN), block, e, stamp, 0u);
+            if (copied != 0u) {
+                clif_tc_add(zc, CLIF_T_C_PROMOTED, 1u);
+                got = copied;
+            }
+        }
+    } else if (size == 0u) {
+        got = clif_tc_dead(zc);
+    } else if (size <= c.max) {
+        got = clif_tc_take(t, v, zc, c, epoch, key, h, tag, size, block, 0u, 0u, 1u);
+        if (got != 0u)
+            clif_tc_decoded(zc, size);
+    }
+    if (got == 0u) {
+        clif_tc_add(zc, CLIF_T_C_FAILED, 1u);
+        got = clif_tc_dead(zc);
+    }
+    return got;
+}
+#endif
+
+#if !UKL_SHARE
+// Generation `gen`'s index and counts cleared by a group's lanes (`lid` of `lsz`), at a turn.
+UKL_INLINE void clif_tc_clear_by(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64_t gen, uint32_t lid, uint32_t lsz)
+{
+    for (uint32_t j = lid; j < c.slots; j += lsz)
+        clif_tc_store(zc, gen + (uint64_t)(j * 4u) + CLIF_T_G_INDEX, 0u);
+    if (lid == 0u) {
+        clif_tc_store(zc, gen + CLIF_T_G_USED, 0u);
+        clif_tc_store(zc, gen + CLIF_T_G_BUMP, 0u);
+        clif_tc_store(zc, gen + CLIF_T_G_WRITERS, 0u);
+    }
+}
+
+// An entry `e` of the head filled in the dispatch now ending, in a cache that holds verdicts (`CLIF_T_C_VERDICTS`):
+// where its key is a verdict's (bit 63 clear: a text's has it) and `e` is an invocation's own entry, not the one its
+// key's lookups find (the first of the key's probes that holds an entry of the key), its masks are ORed into that
+// one. A verdict put by an invocation other than the key's entry's filler lands in an entry of its own
+// (`clif_tc_own`), which no lookup of the key reaches; so it is kept. None where the key has no entry on its probes
+// (its claim given back: the head ran out of room), as where data is shared.
+UKL_INLINE void clif_tc_merge(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64_t head, uint64_t e)
+{
+    uint64_t key = ukl_ldc_u64(clif_coherent(zc), e + CLIF_T_E_KEY);
+    uint32_t h = clif_tc_hash(key), tag = clif_tc_tag(key);
+    uint64_t to = 0u;
+    uint32_t looking = (key >> 63) == 0u ? 1u : 0u;
+    for (uint32_t p = 0u; looking != 0u && p < CLIF_T_C_PROBES; p++) {
+        uint32_t x = clif_tc_load(zc, clif_tc_slot(c, head, h, p));
+        if (x == 0u) {
+            looking = 0u;
+        } else if ((x & ~CLIF_T_C_NUMBER) == tag && (x & CLIF_T_C_NUMBER) != 0u) {
+            uint64_t k = clif_tc_entry(zc, c, head, (x & CLIF_T_C_NUMBER) - 1u);
+            if (ukl_ldc_u64(clif_coherent(zc), k + CLIF_T_E_KEY) == key) {
+                to = k;
+                looking = 0u;
+            }
+        }
+    }
+    if (to != 0u && to != e) {
+        for (uint32_t w = 0u; w < 16u; w += 4u) {
+            uint32_t m = clif_tc_load(zc, e + CLIF_T_V_YES + w);
+            if (m != 0u)
+                ukl_atomic_or_at(zc, to + CLIF_T_V_YES + w, m);
+        }
+    }
+}
+
+// The cache's turn at a dispatch's end, where plain data is not shared within a dispatch: the system's step between
+// a dispatch that reads the cache and the next (one group, its lanes `lid` of `lsz`, every lane calling it). First the
+// head's entries filled in the dispatch are published (each indexed entry still marked: its completion word the
+// head's epoch), an invocation's own verdict entries merged into their keys' where the cache holds verdicts
+// (`clif_tc_merge`). Then the cache turns, as a full head turns it where it is shared (`clif_tc_full`), where a lookup
+// found the head full or it is past half its entries or its arena: the spare, cleared if it is not, becomes the head,
+// and the generation it retires is cleared as the next spare. Its barriers are each lane's, its choices every lane's
+// alike (made from words no lane writes before them), so it runs in WGSL's uniform control.
+UKL_INLINE void clif_tc_turn(UKL_GLOBAL const uint8_t* zc, uint32_t lid, uint32_t lsz)
+{
+    ClifTCache c = clif_tc_open(zc);
+    uint32_t epoch = clif_tc_load(zc, CLIF_T_C_EPOCH), next = epoch + 1u;
+    uint64_t head = clif_tc_gen(c, epoch), spare = clif_tc_gen(c, next), retired = clif_tc_gen(c, epoch + 2u);
+    uint32_t verdicts = clif_tc_load(zc, CLIF_T_C_VERDICTS);
+    for (uint32_t j = lid; j < c.slots; j += lsz) {
+        uint32_t x = clif_tc_load(zc, head + (uint64_t)(j * 4u) + CLIF_T_G_INDEX);
+        if ((x & CLIF_T_C_NUMBER) != 0u && (x & ~CLIF_T_C_NUMBER) != 0u) {
+            uint64_t e = clif_tc_entry(zc, c, head, (x & CLIF_T_C_NUMBER) - 1u);
+            if ((clif_tc_load(zc, e + CLIF_T_E_READY) & CLIF_T_C_WRITING) != 0u) {
+                if (verdicts != 0u)
+                    clif_tc_merge(zc, c, head, e);
+                clif_tc_store(zc, e + CLIF_T_E_READY, epoch);
+            }
+        }
+    }
+    uint32_t bump_room = (c.stride - c.first) / 2u;
+    bool turn = clif_tc_load(zc, CLIF_T_C_TURN) != 0u || clif_tc_load(zc, head + CLIF_T_G_USED) >= c.entries / 2u ||
+                clif_tc_load(zc, head + CLIF_T_G_BUMP) >= bump_room;
+    bool clear = clif_tc_load(zc, spare + CLIF_T_G_STAMP) != next;
+    ukl_tg_barrier_device();
+    if (turn && clear)
+        clif_tc_clear_by(zc, c, spare, lid, lsz);
+    if (turn && retired != spare)
+        clif_tc_clear_by(zc, c, retired, lid, lsz);
+    ukl_tg_barrier_device();
+    if (turn && lid == 0u) {
+        clif_tc_store(zc, spare + CLIF_T_G_STAMP, next);
+        clif_tc_store(zc, CLIF_T_C_EPOCH, next);
+        clif_tc_add(zc, CLIF_T_C_ROTATED, 1u);
+        clif_tc_store(zc, retired + CLIF_T_G_STAMP, epoch + 2u);
+        clif_tc_store(zc, CLIF_T_C_TURN, 0u);
+    }
+}
+#endif
 
 // ---- a block, found ---------------------------------------------------------------------------------------------------
 
@@ -593,7 +856,7 @@ UKL_INLINE uint32_t clif_z_shared(CLIF_VIEW_SPACE const uint32_t* v) { return cl
 UKL_INLINE uint32_t clif_z_epoch(CLIF_T_ARGS)
 {
     uint32_t epoch = clif_tc_load(zc, CLIF_T_C_EPOCH);
-    ukl_fence_device();
+    clif_tc_fence();
     return epoch;
 }
 
@@ -606,7 +869,7 @@ UKL_INLINE uint32_t clif_z_kept(CLIF_T_ARGS, UKL_PRIVATE uint32_t* epoch, uint32
 {
     if (clif_z_shared(v) == 0u)
         return 1u;
-    ukl_fence_device();
+    clif_tc_fence();
     uint32_t now = clif_tc_load(zc, CLIF_T_C_EPOCH);
     if (now == *epoch)
         return 1u;

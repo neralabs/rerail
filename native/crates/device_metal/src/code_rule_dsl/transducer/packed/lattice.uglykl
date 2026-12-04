@@ -9,6 +9,18 @@
 // (the writer pushes the cell's dependents once it is published), and a raise that finds 1
 // pushes its cell again rather than wait. So no value falls and none is read half written.
 
+// Where plain data is not shared within a dispatch (`UKL_SHARE` 0: WebGPU, OpenCL C 1.2), no fence orders one word
+// against another, so the form below keys every hand-off on the launch (`control[5]`, the host's count of them, from
+// 1): a take reaches only what earlier launches pushed (`<ukl/workqueue.h>`), and
+// - a constant's state is its claim, 4 + the launch it was claimed in, and its value is read only in a later launch,
+//   whose start orders its write; in its own launch it reads BOT, and its claimer pushes its dependents for the next;
+// - TOP is 3, by exchange (it ends a cell: a claim's later value is never read);
+// - `queued` is a word a cell: the launch it is pushed for. A raise in launch E pushes each dependent for E + 1 unless
+//   it is already (`ukl_atomic_max`), and nothing clears it, so no taker's clearing races a raiser's push (the shared
+//   form's store-then-load, which needs a full fence): every cell whose input rose in E is evaluated in a launch after
+//   E, and sees the rise.
+// The values only rise, so a launch's stale BOTs are made good by the evaluations the next launch runs.
+
 // A cell's value is read and written through the coherent loads and stores (`<ukl/memory.h>`): another worker's
 // write is seen once its state says so, on a backend whose plain loads may be answered by a stale cache too.
 
@@ -35,11 +47,12 @@ UKL_INLINE int64_t transfer(uint32_t op,int64_t a,int64_t b){
 
 UKL_INLINE int64_t value_of(UKL_COHERENT uint8_t* values,uint32_t cell){ return (int64_t)ukl_ldc_u64(values,cell*8u); }
 
+#if UKL_SHARE
 UKL_INLINE int64_t read_cell(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* values,uint32_t cell){
   uint32_t s=ukl_atomic_load(&state[cell]);
   if(s==3u)return TOP;
   if(s!=2u)return BOT;
-  ukl_fence_device();
+  ukl_share_acquire();
   return value_of(values,cell);
 }
 
@@ -51,7 +64,7 @@ UKL_INLINE uint32_t raise(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* value
   bool claimed=seen==0u;
   if(claimed){
     ukl_stc_u64(values,cell*8u,(uint64_t)value);
-    ukl_fence_device();
+    ukl_share_release();
     // Fails only where TOP was raised meanwhile, which stands; a swap that failed spuriously (a value no state
     // takes, `ukl_atomic_cas`) is tried again.
     for(uint32_t attempt=0u;attempt<UKL_WQ_TURNS;attempt++){
@@ -63,7 +76,7 @@ UKL_INLINE uint32_t raise(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* value
   if(seen==3u)return 0u;
   // Being published by another worker, or a claim that failed spuriously: evaluated again later.
   if(seen!=2u)return 2u;
-  ukl_fence_device();
+  ukl_share_acquire();
   if(value_of(values,cell)==value)return 0u;
   return ukl_atomic_max(&state[cell],3u)==3u?0u:1u;
 }
@@ -73,6 +86,36 @@ UKL_INLINE void enqueue(UklWorkQueue q,UKL_GLOBAL uint32_t* queued,uint32_t cell
   uint32_t bit=1u<<(cell%32u);
   if((ukl_atomic_or(&queued[cell/32u],bit)&bit)==0u)ukl_wq_push(q,cell);
 }
+#else
+// The launches' form (above): `epoch` is this launch's.
+UKL_INLINE int64_t read_cell(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* values,uint32_t cell,uint32_t epoch){
+  uint32_t s=ukl_atomic_load(&state[cell]);
+  if(s==3u)return TOP;
+  if(s==2u||(s>=4u&&s-4u<epoch))return value_of(values,cell);
+  return BOT;
+}
+
+// 0: unchanged; 1: risen; 2: claimed in this launch by another worker, evaluated again in the next.
+UKL_INLINE uint32_t raise(UKL_GLOBAL uint32_t* state,UKL_COHERENT uint8_t* values,uint32_t cell,int64_t value,uint32_t epoch){
+  if(value==BOT)return 0u;
+  if(value==TOP)return ukl_atomic_exchange(&state[cell],3u)==3u?0u:1u;
+  uint32_t seen=ukl_atomic_cas(&state[cell],0u,4u+epoch);
+  if(seen==0u){
+    ukl_stc_u64(values,cell*8u,(uint64_t)value);
+    return 1u;
+  }
+  if(seen==3u)return 0u;
+  // Claimed in this launch (its value not yet seen), or a claim that failed spuriously: evaluated again.
+  if(seen!=2u&&!(seen>=4u&&seen-4u<epoch))return 2u;
+  if(value_of(values,cell)==value)return 0u;
+  return ukl_atomic_exchange(&state[cell],3u)==3u?0u:1u;
+}
+
+// Queues `cell` for the next launch unless it is queued for it already.
+UKL_INLINE void enqueue(UklWorkQueue q,UKL_GLOBAL uint32_t* queued,uint32_t cell,uint32_t epoch){
+  if(ukl_atomic_max(&queued[cell],epoch+1u)<epoch+1u)ukl_wq_push(q,cell);
+}
+#endif
 
 // `bins`: four words a binary transfer (op, left, right, unused).
 UKL_DEFINE_KERNEL(lattice, lattice_queue,
@@ -86,22 +129,31 @@ UKL_DEFINE_KERNEL(lattice, lattice_queue,
                   ROBUFFER, uint32_t,    bins,      "[4 * bins]",
                   ROBUFFER, uint32_t,    outStart,  "[args.cells + 1]",
                   ROBUFFER, uint32_t,    outs,      "[outStart[args.cells]]",
-                  RWBUFFER, uint32_t,    queued,    "[(args.cells + 31) / 32]",
+                  RWBUFFER, uint32_t,    queued,    "[UKL_SHARE ? (args.cells + 31) / 32 : args.cells]",
                   RWBUFFER, uint32_t,    slots,     "[args.capacity]",
-                  RWBUFFER, uint32_t,    control,   "[4]",
+                  RWBUFFER, uint32_t,    control,   "[6]",
                   RWBUFFER, uint32_t,    stats,     "[4]",
                   ARGS,     LatticeArgs, args,      ,
                   GID0,     uint32_t,    worker,    )
 {
   (void)worker;
   UKL_COHERENT uint8_t* cells=(UKL_COHERENT uint8_t*)values;
-  UklWorkQueue q={slots,control,args.capacity,0u,args.budget};
+  UklWorkQueue q;
+  q.slots=slots;
+  q.control=control;
+  q.capacity=args.capacity;
+  q.ring=0u;
+  q.budget=args.budget;
+  q.limit=control+4u;
   uint32_t visits=0u,retries=0u,cell=0u;
+#if UKL_SHARE
   for(uint32_t turn=0u;turn<UKL_WQ_TURNS&&!ukl_wq_spent(q,visits);turn++){
     // None to take: the worker ends (decision 0540 step 7); a cell's pusher is running and takes on.
     if(!ukl_wq_take(q,&cell))break;
+    // The bit cleared before the inputs' states are read, as a raise's state is before its dependents' bits (a
+    // store, then a load of another word, each side: a full fence, `ukl_share_fence`).
     ukl_atomic_and(&queued[cell/32u],~(1u<<(cell%32u)));
-    ukl_fence_device();
+    ukl_share_fence();
     visits++;
     int64_t value=seeds[cell];
     for(uint32_t e=copyStart[cell];e<copyStart[cell+1u];e++)value=lub(value,read_cell(state,cells,copies[e]));
@@ -112,7 +164,7 @@ UKL_DEFINE_KERNEL(lattice, lattice_queue,
     }
     uint32_t risen=raise(state,cells,cell,value);
     if(risen==1u){
-      ukl_fence_device();
+      ukl_share_fence();
       for(uint32_t e=outStart[cell];e<outStart[cell+1u];e++)enqueue(q,queued,outs[e]);
     }else if(risen==2u){
       retries++;
@@ -120,6 +172,28 @@ UKL_DEFINE_KERNEL(lattice, lattice_queue,
     }
     ukl_wq_done(q);
   }
+#else
+  uint32_t epoch=ukl_atomic_load(&control[5]);
+  for(uint32_t turn=0u;turn<UKL_WQ_TURNS&&!ukl_wq_spent(q,visits);turn++){
+    if(!ukl_wq_take(q,&cell))break;
+    visits++;
+    int64_t value=seeds[cell];
+    for(uint32_t e=copyStart[cell];e<copyStart[cell+1u];e++)value=lub(value,read_cell(state,cells,copies[e],epoch));
+    for(uint32_t e=binStart[cell];e<binStart[cell+1u];e++){
+      UKL_GLOBAL const uint32_t* bin=bins+4u*binIndex[e];
+      int64_t a=read_cell(state,cells,bin[1],epoch),b=read_cell(state,cells,bin[2],epoch);
+      if(a!=BOT&&b!=BOT)value=lub(value,transfer(bin[0],a,b));
+    }
+    uint32_t risen=raise(state,cells,cell,value,epoch);
+    if(risen==1u){
+      for(uint32_t e=outStart[cell];e<outStart[cell+1u];e++)enqueue(q,queued,outs[e],epoch);
+    }else if(risen==2u){
+      retries++;
+      enqueue(q,queued,cell,epoch);
+    }
+    ukl_wq_done(q);
+  }
+#endif
   ukl_atomic_add(&stats[0],visits);
   ukl_atomic_add(&stats[1],retries);
 }
