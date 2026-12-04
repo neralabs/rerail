@@ -1029,12 +1029,18 @@ impl Probed for Ordered<'_> {
         }
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        if self.repeat.is_empty() {
-            return self.found(nkeys, kv, n, spans);
-        }
         let from = spans.len();
         self.found(nkeys, kv, n, spans);
-        self.pass_repeats(spans, from);
+        if !self.repeat.is_empty() {
+            self.pass_repeats(spans, from);
+        }
+        // `RERAIL_PROFILE_PROBES=1`: the keys it was asked and the rows it found, under its span's name less the keys a
+        // call (`found`), so its span's CPU divides by its keys.
+        if let Some(l) = &self.label {
+            let rows: usize = spans[from..].iter().map(|&(_, lo, hi)| (hi - lo) as usize).sum();
+            crate::code_rule_dsl::prof::count_named_args(format_args!("class probe keys: {} {l}", self.form_name()), n);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("class probe rows: {} {l}", self.form_name()), rows);
+        }
     }
 }
 
@@ -2103,6 +2109,15 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         if witness.is_none() && i > 0 && witness_at(j, i, cut, &bound) {
             witness = Some((kinds.len(), i));
         }
+        // A negated first step keyed by the run's bindings or constants (rf_head_open's `!kind(h, …)`): a scan of the
+        // bindings first (`Kind::Bindings`, no step of its own), each tested by the step's anti-join (`part_at`).
+        if i == 0 && matches!(&steps[0], Step::Atom { neg: true, keys, .. } if !keys.is_empty()) {
+            before.push(Vec::new());
+            kinds.push(Kind::Bindings);
+            spans.push((0, 0));
+            fuseds.push(None);
+            texts.push(None);
+        }
         // A text step's parts (`text_step`, the device's staging of it), else the step's part.
         let made = match text_step(j, i, &bound, &mut ts) {
             Some(r) => r.map(|ps| ps.into_iter().map(|(k, n, t)| (k, n, None, t)).collect::<Vec<_>>()),
@@ -2745,7 +2760,8 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                     // A first step's key is the walk's preset slots' or constants: its rows found by the probe
                     // (`run_into`).
                     (0, false) => Kind::Scan,
-                    (0, true) => return Err("a negated first step"),
+                    // Keyed, the bindings' scan before it tests each (`chain`); with no key it walks.
+                    (0, true) if keys.is_empty() => return Err("a negated first step with no key"),
                     (_, true) if viewed => Kind::ViewAnti,
                     (_, true) => Kind::Anti,
                     // An atom that binds nothing is a test: the rest runs once if a row matches (the walk's `exists`).
@@ -3855,11 +3871,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     (None, None) => unreachable!("a leading filter's slot a binding's or preset"),
                 };
                 let cols_at = RefCell::new(&mut cols);
-                let made = record_prog(fused.expect("the leading filters' program"), &mut |s| place(&mut cols_at.borrow_mut(), s), &mut |k| Ok(match k {
-                    Key::Const(v) => Col::Const(v),
-                    Key::Slot(s) => place(&mut cols_at.borrow_mut(), s),
-                }), true, &mut prog);
-                made.expect("a planned filter's program fits its record (`chain`)");
+                // Before a negated first step (`chain`) it has no filter: its program binds the bindings' slots alone.
+                if let Some(fused) = fused {
+                    let made = record_prog(fused, &mut |s| place(&mut cols_at.borrow_mut(), s), &mut |k| Ok(match k {
+                        Key::Const(v) => Col::Const(v),
+                        Key::Slot(s) => place(&mut cols_at.borrow_mut(), s),
+                    }), true, &mut prog);
+                    made.expect("a planned filter's program fits its record (`chain`)");
+                }
                 prog.docs = docs_of(j);
                 for (k, &y) in ys.iter().enumerate() {
                     let p = cols.iter().position(|&x| x == BIND + k).unwrap_or_else(|| {
@@ -4338,7 +4357,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let mut done_rows = 0u64;
     // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
     // a cut left where the run goes on from one (decision 0206).
-    let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
+    let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, neg: false, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
     // Windowed where it has a budget, runs for each value, or reads the rows a cut left (a checked class run aside
     // from a cut walk's rerun, whose budget is unspent: read whole, it made every row of the scan again).
     let windowed = budget != u64::MAX || !ys.is_empty() || view_only.is_some();

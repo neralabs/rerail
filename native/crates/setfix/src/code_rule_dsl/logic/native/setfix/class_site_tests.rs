@@ -877,6 +877,55 @@ fn a_rest_leading_with_filters_of_its_rows_runs_by_its_class_over_the_batch() {
     }
 }
 
+/// A keyed closure's rests leading with negations keyed by the row's slots (rf_head_open's `!kind(h, …)` twice)
+/// run by their class over the batch of rows: a scan of the bindings with no filter (`Kind::Bindings`), each binding
+/// tested by the negations' anti-joins, then the probe by the slots they kept. Its rows and its steps' counts are the
+/// walk's.
+#[test]
+fn a_rest_leading_with_negations_of_its_rows_runs_by_its_class_over_the_batch() {
+    let run_as = |mode: class_site::Mode| {
+        class_site::with_mode(mode, || {
+            let db = connection();
+            let seeds: Vec<String> = (0..400).map(|i| format!("({}, {})", (i * 7919) % 97, i % 40)).collect();
+            let edges = (0..60i64).map(|i| format!("({i}, {})", (i * 13 + 1) % 60)).collect::<Vec<_>>().join(", ");
+            let ones = |m: i64| (0..100i64).filter(|i| i % m == 0).map(|i| format!("({i})")).collect::<Vec<_>>().join(", ");
+            db.execute_batch(&format!(
+                "CREATE TABLE s(c0, c1); INSERT INTO s VALUES {};\nCREATE TABLE e(c0, c1); INSERT INTO e VALUES {edges};\nCREATE TABLE b(c0); INSERT INTO b VALUES {};\nCREATE TABLE c(c0); INSERT INTO c VALUES {};\nCREATE TABLE lead(c0, c1);",
+                seeds.join(", "),
+                ones(3),
+                ones(7)
+            ))
+            .unwrap();
+            let src = |t: &str| format!("t:b:{}:{}:ii", hex(t), hex("c0, c1"));
+            let one = |t: &str| format!("t:b:{}:{}:i", hex(t), hex("c0"));
+            let seed = format!("pos {} v0 v1\nhead v0 v1", src("s"));
+            let walk = format!("pos d0 v0 v1\nneg {} v1\nneg {} v0\npos {} v1 v2\nhead v0 v2", one("b"), one("c"), src("e"));
+            open(&db, &format!("name lead\nrel lead ii empty\nseed 0 {}\njoin 0 0 {}", hex(&seed), hex(&walk))).unwrap();
+            run(&db, "lead", 0).unwrap();
+            let rests: Vec<(Vec<[u64; 2]>, u64)> = {
+                let comp = component(&db, "lead").unwrap();
+                let comp = comp.lock().unwrap();
+                let form = comp.form.as_ref().expect("the closure's form");
+                form.joins().into_iter().filter(|&(_, _, what)| what == "keyed probe").map(|(j, _, _)| (j.counts.iter().map(|c| [c[0].get(), c[1].get()]).collect(), j.class_runs.get())).collect()
+            };
+            close(&db, "lead").unwrap();
+            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT * FROM lead").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            (rows, rests)
+        })
+    };
+    let (walked, walks) = run_as(class_site::Mode::Off);
+    let (classed, classes) = run_as(class_site::Mode::On);
+    assert!(walked.len() > 400, "the walk made rows past its seeds: {}", walked.len());
+    assert_eq!(classed, walked, "the class's rows are the walk's");
+    assert_eq!(walks.len(), 1, "one keyed rest");
+    let ((wc, wruns), (cc, cruns)) = (&walks[0], &classes[0]);
+    assert_eq!(*wruns, 0, "walked with classes off");
+    assert!(*cruns > 0, "the rest ran by its class: {classes:?}");
+    assert_eq!(cc, wc, "its steps' counts are the walk's, the negations' too");
+    assert!(wc[0][1] < wc[0][0] && wc[1][1] < wc[1][0], "each negation dropped bindings: {wc:?}");
+}
+
 /// A closure's reader (decision 0561) whose rest's first atom is a view a constant filters (`main.lab WHERE c2 = 1`, a
 /// bound source's), probed by the walked column for each row the walk made (`run_join_each_row`): the probe gives the
 /// view's source's rows (`Form::Source`, as the walk's `Rows::Source`), which the scan reads as they are, not as the
