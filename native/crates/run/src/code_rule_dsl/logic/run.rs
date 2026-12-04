@@ -114,6 +114,18 @@ pub fn scope_in(shared: Option<&Arc<Shared>>, settings: impl FnOnce() -> width::
     Scope { run, outer: true, was }
 }
 
+/// The scope of a run of its own starting here, apart from the run under way on this thread, which it does not join:
+/// an evaluation of a tree of its own inside a command over many (`test-rr`'s each test, as it runs alone). It holds
+/// the shared object of the run under way (what runs share by design), and nothing of that run's own (`local`: a
+/// path's content is one within a run, `matcher_roots`). The run under way is put back as it ends.
+pub fn apart(settings: impl FnOnce() -> width::Settings) -> Scope {
+    let shared = current().map_or_else(|| shared_object().unwrap_or_else(super::profile::default_shared), |r| Arc::clone(&r.shared));
+    let run = Arc::new(Run::new(settings(), shared));
+    width::watch(&run);
+    let was = super::profile::RUN.with(|r| r.replace(Some(Arc::clone(&run) as Arc<dyn super::profile::RunOwn>)));
+    Scope { run, outer: true, was }
+}
+
 impl Scope {
     pub fn run(&self) -> &Arc<Run> {
         &self.run
@@ -163,6 +175,25 @@ mod tests {
         let later = b.finish().expect("a new run");
         assert!(later.width.cuts.is_empty(), "a later run starts with nothing of the last");
         assert!(!width::Limits::here().cutting(), "a walk with no run stops at the cap");
+    }
+
+    /// A run apart inside a run under way (`test-rr`'s each test): its own values are its own, its shared object the
+    /// outer run's, and the outer run is the thread's again as it ends, its values as they were.
+    #[test]
+    fn a_run_apart_holds_nothing_of_the_run_under_way() {
+        #[derive(Default)]
+        struct Own(parking_lot::Mutex<u64>);
+        let outer = scope(cutting(10));
+        *local::<Own>().0.lock() = 1;
+        {
+            let inner = apart(cutting(10));
+            assert!(!Arc::ptr_eq(inner.run(), outer.run()), "a run of its own");
+            assert!(Arc::ptr_eq(&inner.run().shared, &outer.run().shared), "on the outer run's shared object");
+            assert_eq!(*local::<Own>().0.lock(), 0, "none of the outer run's own values");
+            *local::<Own>().0.lock() = 2;
+        }
+        assert!(current().is_some_and(|r| Arc::ptr_eq(&r, outer.run())), "the outer run put back");
+        assert_eq!(*local::<Own>().0.lock(), 1, "its own values as they were");
     }
 
     /// Decision 0442: what is shared by design reaches only the runs handed the same object. Two runs handed one see

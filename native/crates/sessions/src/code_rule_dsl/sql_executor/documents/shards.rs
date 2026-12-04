@@ -40,7 +40,7 @@ impl Stats {
                         max_single: single,
                         max_batch: batch,
                         no_index: usize::from(!s.indexed(c)),
-                        no_range: usize::from(!s.range_indexed(c)),
+                        no_range: usize::from(s.range_indexed(c).is_none()),
                         no_doc: usize::from(!s.kept_to_doc(c)),
                     }
                 })
@@ -446,11 +446,14 @@ impl Source for Family {
         self.stats()
             .map_or_else(|| self.empty.indexed(c), |s| s.columns[c].no_index == 0)
     }
-    fn range_indexed(&self, c: usize) -> bool {
-        self.stats().map_or_else(
-            || self.empty.range_indexed(c),
+    /// Where every shard's is, for SQL's plan; no range lookup (`range_lookup`'s `None`): read as a scan, in row
+    /// order.
+    fn range_indexed(&self, c: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
+        let indexed = self.stats().map_or_else(
+            || self.empty.range_indexed(c).is_some(),
             |s| s.columns[c].no_range == 0,
-        )
+        );
+        indexed.then_some(crate::code_rule_dsl::facts::vtab::RangeListing::Rows)
     }
     fn made_on_lookup(&self) -> bool {
         self.lazy()
@@ -604,8 +607,8 @@ pub mod tests {
         fn indexed(&self, _: usize) -> bool {
             true
         }
-        fn range_indexed(&self, _: usize) -> bool {
-            true
+        fn range_indexed(&self, _: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
+            Some(crate::code_rule_dsl::facts::vtab::RangeListing::Rows)
         }
         fn range_lookup(
             &self,

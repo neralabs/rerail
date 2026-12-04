@@ -32,7 +32,6 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, ffi};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -60,7 +59,7 @@ const READ_RUN: usize = 256;
 /// The fixed hash every string key uses: the interner's table, and the dependency keys of
 /// probes (`Engine::probe`), which must agree for strings that are not (yet) interned.
 pub fn hash_str(s: &str) -> u64 {
-    foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(s)
+    rerail_blocks::atoms::text_hash(s.as_bytes())
 }
 
 /// The atoms a process holds: the store's, read where they lie in its mapped blocks (decision 0401, `Stored`), and

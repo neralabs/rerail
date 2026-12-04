@@ -2013,6 +2013,11 @@ impl Part {
         Part { held: self.held.clone(), cap: self.cap, skip: self.skip + lo, end: self.skip + hi }
     }
 
+    /// Its first row's row in its relation: its row `i` is the relation's `skip() + i` (a range's first, else 0).
+    pub fn skip(&self) -> u32 {
+        self.skip
+    }
+
     /// Whether it is a range of its relation (`range`).
     pub fn is_range(&self) -> bool {
         self.end != u32::MAX
@@ -3141,6 +3146,14 @@ impl Rows {
         Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
     }
 
+    /// `in_one_block` by how the rows lie alone: the one part, or segments that read as one relation (`one_unmerged`),
+    /// never the links a reader made (`links`). A read's form is chosen by this, so it is the same whichever reader
+    /// linked the parts first (the Class Executor plan, S3: the same facts give the same plan).
+    pub fn in_one_block_unlinked(&self) -> Option<InBlock> {
+        let (one, rows) = self.one_unmerged()?;
+        Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
+    }
+
     /// The relation that holds its last rows, in its block, whatever its parts: where its sorted orders' directory
     /// is (decision 0478 step 5b). Its rows are that part's own, not the relation's.
     pub fn last_in_block(&self) -> Option<InBlock> {
@@ -3346,6 +3359,12 @@ impl Rows {
     /// (`append_part`) holds the rows where they lie.
     pub fn parts(&self) -> impl Iterator<Item = &Part> {
         self.segs.iter().map(|(_, p)| p).chain(self.tail.iter().filter(|t| t.len() > 0))
+    }
+
+    /// Its parts as a reader in place takes them (`join_site::Segs`), in id order: each part's first id, the row of
+    /// its relation that id is, and its columns' readers (its own, resolved once).
+    pub fn segs(&self) -> impl Iterator<Item = (u32, u32, &[rerail_blocks::rows::ColRead])> {
+        self.segs.iter().map(|(first, p)| (*first, p.skip, &p.cols[..])).chain(self.tail.iter().filter(|t| t.len() > 0).map(|t| (self.from, t.skip, &t.cols[..])))
     }
 
     /// Column `c`'s values at ids `lo..lo + out.len()`, each part's run read as a range of it (`Part::read_range`).

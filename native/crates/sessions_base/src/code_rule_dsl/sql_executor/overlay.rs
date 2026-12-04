@@ -86,7 +86,10 @@ impl Source for Overlay {
         ))
     }
 
-    fn range_indexed(&self, c: usize) -> bool {
+    /// The current rows' range lookup's, the deleted ones' after it. Its lookups list probe handles (`ids`), in the
+    /// order the current source lists its rows, then the deleted ones: an incremental statement's old input, read by
+    /// SQL alone, never by a native rule's plan.
+    fn range_indexed(&self, c: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.current.range_indexed(c)
     }
     fn range_lookup(

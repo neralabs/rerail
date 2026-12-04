@@ -2046,6 +2046,25 @@ impl Index {
     pub(super) fn runs_held(&self) -> usize {
         self.runs.len()
     }
+    /// Its one run a probe reads (`runs_of`: wave `delta`'s, or all), as a key-led order's run lies for a class's
+    /// probe (`join_site::Run`): its ids, fences and prints where they lie. None where it reads several runs or none,
+    /// or its order leads with a hash (a hash-led order's is no key-led one).
+    pub(super) fn key_led_run(&self, delta: Option<u32>) -> Option<rerail_join_classes::parts::Run<'_>> {
+        use rerail_join_classes::parts as site;
+        if self.hashed > 0 {
+            return None;
+        }
+        let mut of = self.runs.iter().filter(|(_, w)| delta.is_none_or(|d| d == *w));
+        let (run, _) = of.next()?;
+        if of.next().is_some() {
+            return None;
+        }
+        let ids = match &run.ids {
+            Ids::List(v) => site::Ids::List(&v[..]),
+            &Ids::Rows(lo, hi) => site::Ids::Rows(lo, hi),
+        };
+        Some(site::Run { ids, fences: &run.fences[..], prints: &run.prints[..], printed: self.printed })
+    }
     /// The key columns its prints are of (0: none).
     pub(super) fn printed_cols(&self) -> usize {
         self.printed

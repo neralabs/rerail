@@ -2762,7 +2762,9 @@ impl Source for MadeRows {
             None => self.template().range_upper_compatible(_lower, _upper),
         }
     }
-    fn range_indexed(&self, _column: usize) -> bool {
+    /// The made relation's, or before it is made, its template's: a document's range (`range_lookup`) lists its rows
+    /// as they do.
+    fn range_indexed(&self, _column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         match self.done() {
             Some(t) => t.range_indexed(_column),
             None => self.template().range_indexed(_column),
@@ -2788,7 +2790,11 @@ impl Source for MadeRows {
             for g in groups {
                 rows.extend(g.ranges[self.rel].clone().filter(|&row| within(Source::value(r.as_ref(), row, _column))));
             }
-            rows.sort_unstable();
+            // Listed as the relation's range lookup lists them (`range_indexed`): by value where its index does.
+            match self.range_indexed(_column) {
+                Some(crate::code_rule_dsl::facts::vtab::RangeListing::Value) => rows.sort_unstable_by_key(|&row| (Source::value(r.as_ref(), row, _column), row)),
+                _ => rows.sort_unstable(),
+            }
             return Some(rows);
         }
         self.target().range_lookup(_column, _lower, _upper)

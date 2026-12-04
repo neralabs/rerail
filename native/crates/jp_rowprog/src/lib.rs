@@ -36,24 +36,11 @@ impl Range {
     }
 }
 
-/// The document of a node a `doc` read reads where the node is a based cell (`0 <= v < 1 << 32`, a node of a chunk's
-/// batch, decision 0724 §9): the chunk's cells' (the walk's `JoinRule::document`). Any other value's is its top half.
-#[derive(Clone)]
-pub struct Docs(pub std::sync::Arc<dyn Fn(i64) -> i64 + Send + Sync>);
-
-impl core::fmt::Debug for Docs {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("Docs")
-    }
-}
-
-/// The document of `v`: through `docs` where it is a based cell and they are given, else its top half.
+/// The document of `v`: its top half (a located id's). A based cell's (a chunk's cells') has no form yet: a class
+/// that reads one is unfit.
 #[inline(always)]
-pub fn doc_of(docs: Option<&Docs>, v: i64) -> i64 {
-    match docs {
-        Some(d) if (0..1i64 << 32).contains(&v) => (d.0)(v),
-        _ => v >> 32,
-    }
+pub fn doc_of(v: i64) -> i64 {
+    v >> 32
 }
 
 /// A bind of a match into a slot: a column of its row, a read (`col_kind`'s or `par_kind`'s), or arithmetic `j`.
@@ -64,7 +51,7 @@ pub enum Bind {
 }
 
 /// The most matches a pass takes.
-pub const BATCH: usize = crate::chunk::CHUNK;
+pub const BATCH: usize = rerail_join_chunk::CHUNK;
 
 /// A stage's row program, set up from its record: what of a match its program reads. Empty (`is_empty`), its matches
 /// are its rows out and its binds its relation's columns.
@@ -86,8 +73,6 @@ pub struct RowProg {
     pub passed: Vec<Option<u32>>,
     /// Its binds, each into its slot.
     pub binds: Vec<(Bind, usize)>,
-    /// A based cell's document, where its rule's chunk has cells (`Docs`).
-    pub docs: Option<Docs>,
 }
 
 /// What a pass reads of its matches: match `j`'s binding's slot `k`, and its row's table column `c`.
@@ -130,7 +115,7 @@ impl RowProg {
             Src::Slot(k) => r.slot(j, k),
             Src::Const(v) => v,
         };
-        if x.doc { doc_of(self.docs.as_ref(), v) } else { v }
+        if x.doc { doc_of(v) } else { v }
     }
 
     /// Of `m` matches, those whose rows pass its tests, a bit each (`matches`'s tests), into `keep`.

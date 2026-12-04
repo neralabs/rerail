@@ -7,7 +7,6 @@
 use rerail_blocks::vector::Vector;
 use rerail_section::{Archive, Bound, Handle, Section, Tuple2};
 use std::fmt::Write as _;
-use std::sync::Arc;
 
 /// A value position: `_`, `v<slot>`, `i:<int>` or `x:<hex symbol>`.
 #[derive(Archive)]

@@ -1,0 +1,8 @@
+[package]
+name = "rerail-join-chunk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A join class's chunk: CHUNK rows of S slots, a column a slot, and a live mask (join class crates, step b)."
+
+[dependencies]

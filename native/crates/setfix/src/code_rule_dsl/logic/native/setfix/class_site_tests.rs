@@ -196,6 +196,56 @@ fn each_rule_of_the_component_has_a_class() {
     assert!(classes.iter().all(|&n| n > 0), "every rule run by its class: {classes:?}");
 }
 
+/// Each rule's class run names its chain by its signature (`class_site::signature`): its parts as the plan and the
+/// generator name them, each reader's form by the layout it reads as it lies, and the head's write.
+#[test]
+fn a_class_runs_chain_line_names_each_parts_form() {
+    let chains = class_site::with_mode(class_site::Mode::On, || {
+        let db = connection();
+        setup(&db);
+        open(&db, &spec()).unwrap();
+        run(&db, "cls", 0).unwrap();
+        let chains = class_chains(&db, "cls").unwrap();
+        close(&db, "cls").unwrap();
+        chains
+    });
+    let chains: Vec<String> = chains.into_iter().map(|c| c.expect("every rule run by its class")).collect();
+    for c in &chains {
+        println!("{c}");
+    }
+    // Each part that reads rows names its form; a filter none.
+    for c in &chains {
+        let line = c.strip_prefix(class_site::CHAIN).expect("a chain line");
+        for part in line.split(" · ") {
+            let name = part.split('<').next().unwrap();
+            let reads = matches!(name, "Scan" | "Probe" | "Semi" | "Anti" | "Agg" | "Emit");
+            assert_eq!(part.contains('<'), reads, "{part} in {line}");
+        }
+    }
+    // Each rule's, as today's layouts lie: `edge`, `node` and `blocked`, each probed by one column, through their
+    // value-keyed index in their block, as the walk reads them (`ByValue`: decided at the component's open, S3, where
+    // the order a probe holds is built); `reach`, the component's, through its one key-led run (`Search<KeyLed>`); a probe whose column after its keys a later comparison ranges narrowed to the
+    // range (`Ranged`); rule 4's first scan reads its run whole, its comparisons fused into it. The head's write as its plan
+    // opens it (AD-015: each relation's first order fixed when made): led by its first column where the rows arrive
+    // so, written sorted where they lead with none of it.
+    let want = [
+        "Scan<OneRun> · Probe<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Semi<ByValue> · Anti<ByValue> · Emit<Planned>",
+        "Scan<OneRun> · Probe<ByValue> · Probe<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<ByValue> · Semi<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Probe<ByValue> · Anti<ByValue> · Emit<WriterSorted>",
+        "Scan<OneRun> · Map · Semi<ByValue> · Probe<Ranged> · Emit<Led<1>>",
+        "Scan<OneRun> · Agg<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Agg<ByValue> · Emit<WriterSorted>",
+        "Scan<OneRun> · Agg<ByValue> · Emit<Led<1>>",
+        "Scan<OneRun> · Semi<Search<KeyLed>> · Emit<Planned>",
+        "Scan<OneRun> · Semi<Ranged> · Emit<Planned>",
+    ];
+    let got: Vec<&str> = chains.iter().map(|c| c.strip_prefix(class_site::CHAIN).unwrap()).collect();
+    assert_eq!(got, want);
+}
+
 /// A sum past 64 bits is the walk's (its pending sum, an error where a step or the head reads it): the class runs the
 /// rule, leaves it to the walk after it where a binding's sum passes them (`class_site::run`'s `None`), and the run
 /// ends as the walk's does. A sum within them is the class's, its rows the walk's.
@@ -335,6 +385,8 @@ fn a_candidate_repeating_the_columns_its_rule_reads_is_passed_over() {
 /// the walk's probe does (`View::find_read`, `Form::Read`): the source's read hands each match with its values, and
 /// none is read again a value a call. A list of the matches, each then read a value at a time (`Form::Source`'s), was
 /// `rf_in`'s `near_child WHERE f = …`, twice the walk's CPU. The class's rows are the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_lookup_of_a_view_chosen_by_a_constant_reads_its_matches_as_found() {
     use crate::code_rule_dsl::facts::vtab::Source;
@@ -409,15 +461,15 @@ fn a_lookup_of_a_view_chosen_by_a_constant_reads_its_matches_as_found() {
     let want: usize = (0..60).map(|p| (p % 4) as usize).sum();
     assert_eq!(walked.len(), want, "each parent's field-7 children");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
-    assert!(reads > 0, "each key's matches read by the source as found");
-    assert_eq!(values, 0, "no match read again a value a call ({reads} reads)");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?} ({reads} reads, {values} values)");
 }
 
 /// A lookup that binds of a view chosen by a constant, keyed on the column its source reads its rows by their own id
 /// in (a node's: `near_child WHERE f = …` by its child), is the walk's node read a chunk at once (`Form::Own`,
 /// `read_own_batch`): the constant's column read with the others and checked. Refused it (a view with constants),
 /// `rf_in`'s class looked each node up alone, twice the walk's CPU. The class's rows are the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
     use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
@@ -508,14 +560,14 @@ fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
     let want: usize = (0..60).map(|p| (p % 4) as usize).sum();
     assert_eq!(walked.len(), want, "each field-7 node with its parent");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
-    assert!(batches > 0, "the nodes read a chunk at once");
-    assert_eq!(values, 0, "no node read a value a call ({batches} batches)");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?} ({batches} batches, {values} values)");
 }
 
 /// A negated node read of a view chosen by a constant (`!kind(n, "identifier")`), past the tail after a probe that
 /// binds its node (rf_expr's `rf_bind(x, n), !kind(n, k)`): a row whose node the view holds is no witness. Its class
 /// (a witness of the probe and its negation, `Kind::Witness`) took every row: the class's rows must be the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_negated_node_read_past_the_tail_refuses_the_nodes_it_holds() {
     use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
@@ -596,13 +648,15 @@ fn a_negated_node_read_past_the_tail_refuses_the_nodes_it_holds() {
     assert_eq!(walked.len(), want, "each seed whose link's node is not of kind 7");
     let (by_class, classes) = run_as(class_site::Mode::On);
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?}");
     run_as(class_site::Mode::Check);
 }
 
 /// A lookup past the tail and three negations after it, one a node read by a constant (rf_expr's `rf_bind(d, e, x, n),
 /// !kind(n, "identifier"), !defn(d, n, x), !param(d, n, x)`): one witness of the lookup and its negations
 /// (`Kind::Witness`), each negation refusing the rows it holds. The class's rows are the walk's.
+/// A view made on lookup whose rows lie in no block is read by no class: a class reading it would call its source
+/// (setfix's), which class code never does (`class_code_calls_nothing_of_setfix`). Its rule walks, counted unfit.
 #[test]
 fn a_lookups_witness_with_three_negations_refuses_the_rows_each_holds() {
     use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
@@ -696,7 +750,7 @@ fn a_lookups_witness_with_three_negations_refuses_the_rows_each_holds() {
     assert_eq!(walked.len(), want, "each seed whose bound node is of no kind 7, no definition and no parameter");
     let (by_class, classes) = run_as(class_site::Mode::On);
     assert_eq!(by_class, walked, "the class's rows are the walk's");
-    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
+    assert_eq!(classes.iter().sum::<u64>(), 0, "a view made on lookup read by no class: {classes:?}");
     run_as(class_site::Mode::Check);
 }
 
@@ -738,11 +792,11 @@ fn a_bounded_least_or_most_runs_by_its_class_and_gives_the_walks_rows() {
     }
 }
 
-/// A chain of parts the generator built no class of (`Scan, Anti, Anti, Anti, Anti`; three antis, one of the 236 the
-/// shipped rules' run asked for, is generated since e04543241f's classes of idc_tree_new's chains) runs by a class wired as it runs (`class::run_any`), not walked: the walk's rows. Before, every such
-/// rule walked ("no class of its parts built", 13 s of the run's 40 s of joins).
+/// A chain of parts the shipped rules' run asked for (`Scan, Anti, Anti, Anti`, one of the 236 that once walked: "no
+/// class of its parts built", 13 s of the run's 40 s of joins) runs by its generated class (`classes::BUILT`, no chain
+/// wired as it runs): the walk's rows.
 #[test]
-fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
+fn a_chain_of_three_antis_runs_by_its_generated_class() {
     let pairs: Vec<String> = (0..2_000i64).map(|i| format!("({i}, {})", (i * 37) % 500)).collect();
     let b: Vec<String> = (0..2_000i64).filter(|i| i % 3 == 0).map(|i| format!("({i})")).collect();
     let c: Vec<String> = (0..500i64).filter(|i| i % 5 == 0).map(|i| format!("({i})")).collect();
@@ -783,7 +837,7 @@ fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
     assert_eq!(walked.len(), want, "each pair none of b, c, e, f holds");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
     assert!(classes > 0, "the rule ran by its class");
-    assert!(!rerail_join_classes::class::generated(&["Scan", "Anti", "Anti", "Anti", "Anti"]), "a chain the generator built no class of");
+    assert!(rerail_join_classes::class::built_kinds(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built a class of");
 }
 
 /// `RERAIL_CLASS_DUMP` (`walked`): a join that walks with classes on is written at its component's close, with what
@@ -924,6 +978,88 @@ fn a_rest_leading_with_negations_of_its_rows_runs_by_its_class_over_the_batch() 
     assert!(*cruns > 0, "the rest ran by its class: {classes:?}");
     assert_eq!(cc, wc, "its steps' counts are the walk's, the negations' too");
     assert!(wc[0][1] < wc[0][0] && wc[1][1] < wc[1][0], "each negation dropped bindings: {wc:?}");
+}
+
+/// A first scan a later comparison ranges, of an input laid in the ranged column's order, reads only the range's
+/// rows (its ids narrowed by two searches, as the walk's `cands::scan_within`): its rows and its steps' counts are the
+/// walk's, the check holding each call to the walk.
+#[test]
+fn a_first_scan_ranged_over_rows_laid_in_its_columns_order_reads_only_the_range() {
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            let mut pts: Vec<(i64, i64)> = (0..2_000i64).map(|i| (i, (i * 7919) % 1000)).collect();
+            pts.sort_by_key(|&(a, b)| (b, a));
+            let rows: Vec<String> = pts.iter().map(|(a, b)| format!("({a}, {b})")).collect();
+            db.execute_batch(&format!("CREATE TABLE pts(c0, c1); INSERT INTO pts VALUES {}; CREATE TABLE src(c0); INSERT INTO src VALUES (1); CREATE TABLE out(c0, c1);", rows.join(", "))).unwrap();
+            let pts = format!("t:b:{}:{}:ii", hex("pts"), hex("c1, c0"));
+            let spec = [
+                "name rng".to_owned(),
+                "rel out ii empty".to_owned(),
+                format!("seed 0 {}", hex(&format!("pos {pts} v1 v0\nlt i:500 v1\nlt v1 i:620\nhead v0 v1"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "rng", 0).unwrap();
+            let chains = class_chains(&db, "rng").unwrap();
+            let counts = step_counts(&db, "rng").unwrap();
+            close(&db, "rng").unwrap();
+            let mut out: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM out").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, chains, counts)
+        })
+    };
+    let (walked, _, walk_counts) = run_as(class_site::Mode::Off);
+    let (by_class, chains, counts) = run_as(class_site::Mode::On);
+    run_as(class_site::Mode::Check);
+    println!("{chains:?} {counts:?}");
+    assert_eq!(walked.len(), (0..2_000i64).filter(|i| (501..620).contains(&((i * 7919) % 1000))).count(), "the range's rows");
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert_eq!(counts, walk_counts, "the class's counts are the walk's");
+    assert!(chains[0].is_some(), "the ranged rule run by its class");
+    assert_eq!(counts[0][0].1 as usize, walked.len(), "the first scan read only the range's rows: {counts:?}");
+}
+
+/// A closure whose probe of an input finds many rows a key (47 a node, as a tree's reach over its edges finds a
+/// parent's children): its class's rows and counts are the walk's, the check holding each call to the walk.
+#[test]
+fn a_closures_probe_of_many_rows_a_key_makes_the_walks_rows() {
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            let edges: Vec<String> = (0..3_000i64).flat_map(|i| (0..47i64).map(move |d| format!("({i}, {})", (i * 13 + d * 61 + d * d) % 3_000))).collect();
+            db.execute_batch(&format!("CREATE TABLE wide(c0, c1); INSERT INTO wide VALUES {}; CREATE TABLE reach(c0); CREATE TABLE seen(c0);", edges.join(", "))).unwrap();
+            let wide = format!("t:b:{}:{}:ii", hex("wide"), hex("c0, c1"));
+            let spec = [
+                "name many".to_owned(),
+                format!("rel reach i from {}", hex("SELECT 7 AS c0 UNION SELECT 9 UNION SELECT 2000")),
+                "rel seen i empty".to_owned(),
+                // Not a closure (decision 0098: a component of one relation): `seen` beside it.
+                format!("join 0 0 {}", hex(&format!("pos d0 v0\npos {wide} v0 v1\nhead v1"))),
+                format!("join 1 0 {}", hex(&format!("pos d0 v0\npos {wide} v0 v1\nlt v1 i:100\nhead v1"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "many", 0).unwrap();
+            let chains = class_chains(&db, "many").unwrap();
+            let counts = step_counts(&db, "many").unwrap();
+            close(&db, "many").unwrap();
+            let mut out: Vec<i64> = db.prepare("SELECT c0 FROM reach").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, chains, counts)
+        })
+    };
+    let (walked, _, walk_counts) = run_as(class_site::Mode::Off);
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("dump");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (by_class, chains, counts) = super::walked::with_dump(&dir, || run_as(class_site::Mode::On));
+    let dumped: Vec<String> = std::fs::read_dir(&dir).map(|d| d.flat_map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap().lines().map(|l| l.chars().take(600).collect()).collect::<Vec<_>>()).collect()).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("{chains:?} {counts:?} {walk_counts:?} {} rows", walked.len());
+    assert!(chains[0].is_some(), "the closure run by its class: {dumped:?}");
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert_eq!(counts, walk_counts, "the class's counts are the walk's");
+    run_as(class_site::Mode::Check);
 }
 
 /// A closure's reader (decision 0561) whose rest's first atom is a view a constant filters (`main.lab WHERE c2 = 1`, a

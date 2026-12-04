@@ -49,7 +49,7 @@ pub mod code_rule_dsl {
         pub mod plan {
             pub use rerail_run::code_rule_dsl::logic::plan::*;
             /// The order a relation's rows arrive in, carried from what its writer reads (AD-005).
-            pub mod arrives;
+            pub use rerail_exec::arrives;
             pub mod statkeep {
                 pub use rerail_run::code_rule_dsl::logic::plan::statkeep::*;
                 /// The statistics' tests, which measure setfix's column sources.

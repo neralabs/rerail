@@ -2,16 +2,20 @@
 use rerail_context::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::*;
-use crate::code_rule_dsl::logic::analysis::{
-    bags,
-    scalars::{Expression as E, Kind, Scalar},
-};
+use crate::code_rule_dsl::logic::analysis::scalars::{Expression as E, Kind, Scalar};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Bag {
     columns: Vector<usize>,
     tests: Vec<(usize, usize)>,
     pub value: Option<usize>,
+}
+
+impl From<rerail_exec::rule::analyse::Bag> for Bag {
+    /// A scalar step's bag as the analysis found it (`rule::analyse::bags`).
+    fn from(b: rerail_exec::rule::analyse::Bag) -> Bag {
+        Bag { columns: b.columns, tests: b.tests, value: b.value }
+    }
 }
 
 impl Bag {
@@ -497,117 +501,6 @@ pub(super) fn register(p: &Section<steps::Plan>, store: Option<&Store>) {
             }
         }
     }
-}
-
-/// Adapt physical steps to the same bag proof used by SQL. Lookup slots stay local to the consumer.
-/// Each scalar step's bag, by the same proof SQL's uses (`Edit::Bag`).
-pub(super) fn plan(p: &Section<steps::Plan>) -> Vec<Edit> {
-    let steps = &p.steps;
-    let mut previous = std::collections::BTreeSet::new();
-    let mut positions = Vec::new();
-    let mut inputs = Vec::new();
-    for (step, s) in steps.iter().enumerate() {
-        match s {
-            Step::Func { out, .. }
-            | Step::Cat { out, .. }
-            | Step::DocOf { out, .. }
-            | Step::StrJoin { out, .. } => {
-                previous.insert(*out);
-            }
-            Step::Split { a, b, .. } => {
-                previous.extend(a.iter().chain(b).copied());
-            }
-            Step::Let { a, b: Key::Slot(b) } if previous.contains(b) => {
-                previous.insert(*a);
-            }
-            // A bounded min or max (decision 0511) depends on its probe's bound: it shares no bag.
-            Step::Scalar { bound: Some(_), out, .. } => {
-                previous.insert(*out);
-                continue;
-            }
-            _ => {}
-        }
-        let Step::Scalar {
-            src,
-            keys,
-            tests,
-            col,
-            kind,
-            out,
-            ..
-        } = s
-        else {
-            continue;
-        };
-        let source = match src {
-            Src::In(rel, _) => format!("input:{:p}", Arc::as_ptr(p.bound(rel))),
-            Src::Full(r) | Src::FullMulti(r, _) => format!("full:{r}"),
-            Src::Delta(r) => format!("delta:{r}"),
-        };
-        let dependent = keys
-            .iter()
-            .any(|(_, k)| matches!(k, Key::Slot(s) if previous.contains(s)));
-        previous.insert(*out);
-        positions.push(step);
-        inputs.push((
-            bags::Site {
-                rule: 0,
-                head: "native join".into(),
-                scalar: step,
-            },
-            Scalar {
-                kind: *kind,
-                source,
-                keys: keys.iter().map(|(c, _)| E::Column(*c)).collect(),
-                lookup: keys
-                    .iter()
-                    .map(|(_, k)| match k {
-                        Key::Slot(s) => E::Column(*s),
-                        Key::Const(v) => E::Integer(*v),
-                    })
-                    .collect(),
-                predicates: tests
-                    .iter()
-                    .map(|(a, b)| E::Apply("=".into(), vec![E::Column(*a), E::Column(*b)]))
-                    .collect(),
-                value: col.map_or(E::Integer(1), E::Column),
-                dependent,
-                non_null: true,
-            },
-        ));
-    }
-    let analysis = bags::analyze(inputs);
-    let mut edits = Vec::new();
-    for family in &analysis.bags.families {
-        if !analysis.bags.inputs[family.witness]
-            .same_bag(&analysis.bags.inputs[family.witness])
-            .proven
-        {
-            continue;
-        }
-        let value = match analysis.bags.inputs[family.witness].value {
-            E::Column(c) => Some(c),
-            _ => None,
-        };
-        for &member in &family.members {
-            if let Step::Scalar { keys, tests, .. } = &steps[positions[member]] {
-                edits.push(Edit::Bag(positions[member], Arc::new(Bag {
-                    columns: keys.iter().map(|(c, _)| *c).collect(),
-                    tests: tests.to_vec(),
-                    value,
-                })));
-            }
-        }
-    }
-    crate::code_rule_dsl::logic::profile::decision("native scalar summaries", || {
-        serde_json::json!({
-        "analysis":analysis,
-        "execution":"One count, exact sum and extrema fold per demanded bag and lookup key; pure compatible consumers reuse it",
-        "storage_boundary":"Immutable input object, or component row count and visible delta range; dependent consumers do not reuse summaries",
-        "sum_range_check":"At each scalar use, after exact accumulation",
-    }).to_string()
-    });
-    edits
 }
 
 #[cfg(test)]

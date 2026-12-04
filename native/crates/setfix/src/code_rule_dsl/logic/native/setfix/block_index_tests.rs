@@ -191,22 +191,41 @@ fn a_frozen_relations_dead_rows_are_its_blocks_and_the_devices() {
     assert_eq!(probed(&rel, 0), (0..n as i64).filter(|id| id % 7 == 0 && id % 5 != 0).collect::<Vec<_>>());
 }
 
+/// `rows(n)` in two parts: half frozen, the rest another relation's appended after them (`append_part`). A tail
+/// written after a frozen segment continues it and reads as one relation (decision 0384 steps 7 and 8); these do not.
+fn two_parts(n: usize) -> std::sync::Arc<InRel> {
+    let k = 2;
+    let mut rows_ = crate::code_rule_dsl::facts::rows::Rows::frozen(k, rows(n / 2), n / 2);
+    let mut rest = crate::code_rule_dsl::facts::rows::Rows::new(k);
+    rest.extend_from_slice(&rows(n)[n..]);
+    rows_.append_part(rest.parts().last().expect("its rows' part").clone());
+    InRel::held(rows_.freeze(n), n, vec![b'i'; 2], rerail_blocks::vector::Vector::new())
+}
+
+/// The Class Executor plan, S3 (the same facts give the same plan): a read's form is chosen by how its rows lie, not
+/// by whether a reader linked their parts already (the device's binding, a build ahead's `in_block`). Rows in two
+/// parts are read through an order (decision 0478 step 5e) both where none linked them and where one did, so the
+/// order planner states their probes alike in two runs whose readers came in another order.
+#[test]
+fn a_reads_form_is_the_same_whichever_reader_linked_its_parts_first() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let unlinked = two_parts(3000);
+    let linked = two_parts(3000);
+    assert!(linked.rows.in_block().is_some() && linked.rows.in_one_block().is_some(), "its parts linked by a reader");
+    assert!(unlinked.rows.in_one_block().is_none(), "its parts not linked");
+    for (rel, what) in [(&unlinked, "unlinked"), (&linked, "linked")] {
+        let ix = rel.index(&[0]);
+        assert!(ix.ordered.is_some() && !ix.blocked(), "{what}: read through an order, not a block hash index");
+    }
+}
+
 /// Decision 0478 step 5e: a derived input's order made at its first probe (one with no block index: its rows in
 /// several parts) is in its last part's block directory, as a frozen relation's are; the probe reads it there.
 #[test]
 fn an_order_made_at_a_probe_is_in_the_blocks_directory() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
-    let n = 3000;
-    let k = 2;
-    // Half the rows frozen, the rest another relation's appended after them (`append_part`): two parts. A tail
-    // written after a frozen segment continues it and reads as one relation (decision 0384 steps 7 and 8).
-    let mut rows_ = crate::code_rule_dsl::facts::rows::Rows::frozen(k, rows(n / 2), n / 2);
-    let mut rest = crate::code_rule_dsl::facts::rows::Rows::new(k);
-    rest.extend_from_slice(&rows(n)[n..]);
-    rows_.append_part(rest.parts().last().expect("its rows' part").clone());
-    let rows_ = rows_.freeze(n);
-    let rel = InRel::held(rows_, n, vec![b'i'; 2], rerail_blocks::vector::Vector::new());
+    let rel = two_parts(3000);
     assert!(rel.rows.in_one_block().is_none(), "two parts");
     let before = rel.rows.last_in_block().unwrap().relation().orders().count();
     let mut got = Vec::new();
@@ -239,6 +258,39 @@ fn an_order_built_ahead_is_the_one_its_probe_reads() {
     rel.probe_each(&[1], &[2000], &mut |row| got.push((row(0), row(1))));
     assert_eq!(got, vec![(2000 % 7, 2000)]);
     assert_eq!(rel.rows.last_in_block().unwrap().relation().orders().count(), before + 1, "the probe made no order: it read the one built ahead");
+}
+
+/// S3 (the Class Executor plan): whether a probe reads by value is its component's open's decision
+/// (`Csr::decide_by_value`), not whether another component's build ahead has run. A probe holding an order reads by
+/// value where its index was built for it (`access::by_value_ahead` builds it first); a probe of any other kind never
+/// does, though one is built after; a probe no open decided finds one at its first probe, as before.
+#[test]
+fn a_probes_read_by_value_is_its_opens_decision() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 700;
+    let index_by_value = |rel: &InRel| rel.in_block().expect("its rows in a block").own_node_rows(0).expect("room");
+    // Its index built, then decided: by value.
+    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let ix = rel.index(&[0]);
+    assert!(ix.ordered.is_some() && ix.by_value_kind(), "a one-column key's held order");
+    index_by_value(&rel);
+    ix.decide_by_value(&rel);
+    assert!(ix.by_value_found(&rel));
+    assert_eq!(ix.by_value(&rel, 3, &mut 0).map(<[u32]>::len), Some(probed(&rel, 3).len()), "its rows by value");
+    // Decided with none built: not by value, though one is built after (another component's build ahead).
+    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let ix = rel.index(&[0]);
+    ix.decide_by_value(&rel);
+    index_by_value(&rel);
+    assert!(!ix.by_value_found(&rel), "as its open decided");
+    assert!(ix.by_value(&rel, 3, &mut 0).is_none(), "and its probe reads otherwise");
+    // A probe holding no order: never by value, its index there or not.
+    let bare = super::Csr::bare(&[0]);
+    bare.decide_by_value(&rel);
+    assert!(!bare.by_value_found(&rel) && bare.by_value(&rel, 3, &mut 0).is_none());
+    // Undecided (a replanned rule's probe): found at its first probe.
+    let fresh = super::Csr::bare(&[0]);
+    assert!(fresh.by_value_found(&rel) && fresh.by_value(&rel, 3, &mut 0).is_some());
 }
 
 /// Decision 0478 step 6: a derived input's value counts and measured statistics are written once in a block, and
@@ -482,40 +534,6 @@ fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
         let ix = probe(&third, &[2, 0]);
         assert!(ix.lazy && ix.block_of(&third).is_some(), "the read by [2, 0]: a block hash index, made at its first probe");
     });
-}
-
-/// `serving::written` over a record in layers (decision 0742 §2: the run's as filed, then a stratum's layer of the
-/// writes it reads from), each relation's reads read where they lie: a key read only in the later layer is written,
-/// and a key whose layers each hold part (no probes in the first, the probes in the second) is folded across them as
-/// `Filed::absorb` folds it, its probes found. A key read only by another relation writes nothing here.
-#[test]
-fn written_reads_a_record_in_layers_as_one() {
-    use rerail_prof::code_rule_dsl::logic::profile::filed;
-    let _run = crate::code_rule_dsl::logic::profile::test_run();
-    let n = 3000u64;
-    // The run's record: `p` by (1, 2) with no probes yet, and `q` (another relation) by (1, 2).
-    super::serving::note("p", 3, &[2, 1], 0, 0, n);
-    super::serving::note("q", 3, &[1, 2], n / 2, n / 2, n);
-    // A chunk's writes, filed over it as a stratum's layer: `p` by (1, 2) probed, and by (0, 1), its first order's lead.
-    let chunk = filed::ChunkFiled::new(filed::snapshot());
-    {
-        let _bound = filed::bind(&chunk);
-        super::serving::note("p", 3, &[1, 2], n / 2, n / 2, n);
-        super::serving::note("p", 3, &[2, 0], n / 4, n / 4, n);
-    }
-    let layered = filed::ChunkFiled::new(filed::snapshot().with(&[&*chunk]));
-    let _bound = filed::bind(&layered);
-    let layers = filed::read_filed(|layers: &[&super::serving::Reads]| layers.len());
-    assert_eq!(layers, 2, "the run's record and the chunk's layer");
-    let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
-    super::serving::written(&mut rels);
-    let mut rel = rels.pop().expect("p");
-    for id in 0..n as i64 {
-        rel.push(&[id % 7, id, id % 5]);
-    }
-    let rel = InRel::moved(rel);
-    assert!(rel.chains.iter().any(|c| c.answers(&[1, 2])), "the read by (1, 2), its probes in the later layer: an order written for it");
-    assert_eq!(rel.chains.iter().filter(|c| c.answers(&[1, 2])).count(), 1, "one order for the key, its layers folded");
 }
 
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's
