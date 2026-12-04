@@ -5824,6 +5824,36 @@ fn a_doc_keyed_recursions_nearest_is_read_from_its_near_end() {
     assert!(recursive.iter().all(|x| x.contains("rr_near0_rr_dk($rr_dk,") && !x.contains("nearest") && !x.contains("def_rr_dk(")), "the recursion reads the helper: {recursive:#?}");
 }
 
+/// A join shape directive on doc-keyed relations is on their keyed forms (`doc_key::DocKey`): its head, the literal it
+/// holds back and the one it waits after are renamed as their rules are. Before, a `.shape` on a per-file relation
+/// named rules the keyed program no longer had, and held nothing (scopes' `.shape swalk bound s0, x` in `look`).
+#[test]
+fn a_shape_on_doc_keyed_relations_is_on_their_keyed_forms() {
+    let src = concat!(
+        "#include \"python/compare.rerail\"\n",
+        ".decl dk(k: symbol)\ndk(\"function_definition\"). dk(\"class_definition\").\n",
+        ".decl def(f: node, x: symbol)\n.decl qn(f: node, q: symbol)\n",
+        ".output qn\n",
+        "def(f, x) :- kind(f, k), dk(k), field(f, \"name\", n), text(n, x).\n",
+        "qn(f, x) :- def(f, x), !nearest(f, _, dk).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), qn(s, p), q = @concat(p, \".\", x).\n",
+        ".shape qn after def\n",
+    );
+    let files = super::read_text(src).unwrap().files().expect("a modular text");
+    let library = super::lower_library(&files, None).unwrap();
+    let scoped = library.scoped(&files);
+    let lowered = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
+    let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("shapes, doc keyed", lowered);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::DocKey);
+    let (v, _) = p.finish().unwrap();
+    let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
+    assert!(rules.iter().any(|x| x.starts_with("qn_rr_dk(")), "DocKey keyed qn: {rules:#?}");
+    let shapes = ProgramFields::shapes(&*v);
+    let s = shapes.iter().find(|s| s.text.contains("qn after def")).unwrap_or_else(|| panic!("the directive kept: {shapes:#?}"));
+    assert_eq!((s.head.as_str(), s.lit.as_str()), ("qn_rr_dk", "qn_rr_dk"), "{s:?}");
+    assert!(matches!(&s.wait, crate::code_rule_dsl::logic::front::ShapeWait::After(a) if a == "def_rr_dk"), "{s:?}");
+}
+
 /// The same recursion keyed by its document first (decision 0729 rule 2, `doc_key::DocKey`, which runs before
 /// `NearEnds` as a program is prepared): every keyed atom of a rule reads one document variable, `rr_dk`, the
 /// recursive atom's too, and that shared column is no read of the recursion's. The near end's part is still made once,
