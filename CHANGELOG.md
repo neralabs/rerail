@@ -6,7 +6,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-0.2.4 makes `.rerail`, Rerail's own rule language, the way rules are written. It can express architectural, higher-level rules, more powerful than linter rules, as the new Prisma, Postgres migrations, TanStack Query and Python packs show. Every other pack now ships its rules in `.rerail` too, and `/rerail-create` writes your code rules in it, with no pack needed. Rules and packs now run as set, with no approval step. The dashboard now says what changed in the rules you created. Checks after an edit answer sooner and steer only the agent that made the change, subagents included, and `rerail update` brings your packs along.
+0.2.4 makes `.rerail`, Rerail's own rule language, the way rules are written. It can express architectural, higher-level rules, more powerful than linter rules, as the new Prisma, Postgres migrations, TanStack Query and Python packs show. Every other pack now ships its rules in `.rerail` too, and `/rerail-create` writes your code rules in it, with no pack needed. Rules and packs now run as set, with no approval step. Security fixes keep each coding agent to its own repository and out of files that hold secrets. Checks after an edit answer sooner and steer only the agent that made the change, subagents included, and `rerail update` brings your packs along.
 
 ## 0.2.3 (2026-12-02)
 

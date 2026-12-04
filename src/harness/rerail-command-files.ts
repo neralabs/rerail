@@ -56,10 +56,11 @@ const CODEX_APPROVAL = [
 
 /**
  * The dashboard URL a coding agent reads carries no access capability (only the browser `rerail manage` opens gets
- * it), so it shows the dashboard only in a browser already connected to Rerail. Said wherever an agent relays it, so
- * nobody copies it into another browser expecting the same page.
+ * it), so it shows the dashboard only in a browser connected to Rerail since the daemon last started, which makes a new
+ * capability at every start. Said wherever an agent relays it, so nobody copies it into another browser, or keeps it
+ * across a restart, expecting the same page.
  */
-const OTHER_BROWSER = "The URL shows the dashboard only in a browser already connected to Rerail. For another browser, run `rerail manage` in a terminal.";
+const OTHER_BROWSER = "The URL shows the dashboard only in a browser connected to Rerail since its daemon last started. For another browser, run `rerail manage` in a terminal.";
 
 function runOne(command: string, lead: string, shell: Shell): string {
   return [lead, "", "Run exactly this and report its output verbatim:", "", commandFence(shell), command, "```", "", REPORT_VERBATIM].join("\n");

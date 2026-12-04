@@ -7,6 +7,11 @@ export interface RerailSummaryInput {
   presentation: SessionPresentation | null;
   /** The repository's state when there is no session presentation; ignored otherwise. */
   repositoryState: SummaryState;
+  /**
+   * False where a coding agent's session recorded this checkout and no person accepted it, which reads as not set up;
+   * the session presentation's own `accepted` decides when there is one.
+   */
+  accepted?: false;
   /** Rules on in this repository, for the no-session form. */
   ruleCount: number | null;
   /** The dashboard's rules page, when a daemon answers. */
@@ -28,8 +33,20 @@ const NOT_ANSWERING: readonly string[] = [
 const notOnLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>
   [`○ Rerail is not on in ${repositoryName}.`, `  Start it with ${sigil}rerail-start.`];
 
-const notSetUpLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>
-  [`○ Rerail is on in ${repositoryName}, which is not set up yet: no rules are checked.`, `  Set it up with ${sigil}rerail-start (rerail start).`];
+/**
+ * A checkout no person accepted reads as not set up, but `/rerail-start` run in the agent's session cannot accept it
+ * (`refuseUnacceptedForAgent`): only `rerail start` in the person's own terminal does, so that is what it says.
+ */
+const notSetUpLines = (input: RerailSummaryInput): string[] => {
+  const { repositoryName, sigil } = input;
+  if ((input.presentation === null ? input.accepted : input.presentation.accepted) === false) {
+    return [
+      `○ Rerail is on in ${repositoryName}, but no rules are checked: a coding agent's session recorded this checkout, and no person accepted it.`,
+      "  Accept it with `rerail start` here, in a terminal of your own.",
+    ];
+  }
+  return [`○ Rerail is on in ${repositoryName}, which is not set up yet: no rules are checked.`, `  Set it up with ${sigil}rerail-start (rerail start).`];
+};
 
 const onLine = ({ repositoryName }: RerailSummaryInput): string => `● Rerail is on in this repo · ${repositoryName}`;
 

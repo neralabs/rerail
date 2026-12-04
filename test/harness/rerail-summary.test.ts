@@ -38,6 +38,22 @@ describe("/rerail for a session Rerail has not read", () => {
   });
 });
 
+const NOT_ACCEPTED_LINES = [
+  "○ Rerail is on in acme-web, but no rules are checked: a coding agent's session recorded this checkout, and no person accepted it.",
+  "  Accept it with `rerail start` here, in a terminal of your own.",
+];
+
+describe("/rerail in a checkout no person accepted", () => {
+  it("says to run rerail start in the person's own terminal, not /rerail-start, which the agent's session cannot use", () => {
+    const text = renderRerailSummary({
+      presentation: { status: "not-set-up", accepted: false } as SessionPresentation,
+      repositoryState: null, ruleCount: null, rulesUrl: null, repositoryName: "acme-web", sigil: "/",
+    });
+    expect(text.split("\n").slice(0, 2)).toEqual(NOT_ACCEPTED_LINES);
+    expect(text.split("\n\n")[0]).not.toContain("rerail-start");
+  });
+});
+
 describe("/rerail without a session", () => {
   const headline = (repositoryState: RerailSummaryInput["repositoryState"]): string[] => renderRerailSummary({
     presentation: null, repositoryState, ruleCount: 26, rulesUrl: "http://127.0.0.1:4737/#rules", repositoryName: "acme-web", sigil: "/",
@@ -50,6 +66,10 @@ describe("/rerail without a session", () => {
       "○ Rerail is on in acme-web, which is not set up yet: no rules are checked.", "  Set it up with /rerail-start (rerail start).",
     ]);
     expect(headline("stopped")).toEqual(["○ Rerail is not on in acme-web.", "  Start it with /rerail-start."]);
+    const notAccepted = renderRerailSummary({
+      presentation: null, repositoryState: "not-set-up", accepted: false, ruleCount: null, rulesUrl: null, repositoryName: "acme-web", sigil: "/",
+    }).split("\n").slice(0, 2);
+    expect(notAccepted).toEqual(NOT_ACCEPTED_LINES);
     expect(headline("started")).toEqual([
       "● Rerail is on in this repo · acme-web",
       "  26 rules",
