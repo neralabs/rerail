@@ -1,5 +1,5 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
-import { renameWithRetrySync, replaceFileSync } from "../engine/file-replace.js";
+import { placeFileSync, replaceFileSync } from "../engine/file-replace.js";
 import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -104,8 +104,9 @@ export async function updateWithSnapshot(
 }
 
 /**
- * After a version change, the copy `staged` before it becomes `rerail.sqlite.pre-update`. With no copy, or one that
- * cannot be kept, the last one is removed: it is not the database as it was before this change.
+ * After a version change, the copy `staged` before it becomes `rerail.sqlite.pre-update`, synced to the disk first
+ * ({@link placeFileSync}), as `VACUUM INTO` syncs none of it. With no copy, or one that cannot be kept, the last one is
+ * removed: it is not the database as it was before this change.
  */
 function keepSnapshot(staged: string | undefined, databasePath: string): void {
   if (staged === undefined) {
@@ -114,9 +115,8 @@ function keepSnapshot(staged: string | undefined, databasePath: string): void {
   }
   const target = preUpdateSnapshotPath(databasePath);
   try {
-    renameWithRetrySync(staged, target);
+    placeFileSync(staged, target);
   } catch (error) {
-    removeQuietly(staged);
     process.stderr.write(`rerail: could not keep the copy of ${databasePath} taken before the update: ${(error as Error).message}\n`);
     discardSnapshot(databasePath);
     return;

@@ -5,16 +5,14 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   readSync,
-  unlinkSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { writeNewFileSync } from "../file-replace.js";
+import { linkNewFileSync } from "../file-replace.js";
 import { checkoutRealpath, physicalPath, storedForm, storedPath } from "./checkout-control.js";
 import {
   filePlacementInputs,
@@ -1018,25 +1016,15 @@ function readIdentityFile(identityPath: string): string | undefined {
 }
 
 /**
- * Publish complete identity bytes with an atomic no-clobber link; `candidate` is asked only when no id file is there.
- * The bytes reach the disk before the link ({@link writeNewFileSync}): a crash just after it would otherwise leave an
- * empty id file, which every reader refuses.
+ * Publish complete identity bytes with an atomic no-clobber link ({@link linkNewFileSync}); `candidate` is asked only
+ * when no id file is there. The bytes reach the disk before the link: a crash just after it would otherwise leave an
+ * empty id file, which every reader refuses. Where another process made the id file first, its id is the clone's.
  */
 function readOrCreateIdentity(identityPath: string, candidate: () => string): string {
   const existing = readIdentityFile(identityPath);
   if (existing !== undefined) return existing;
-  const temporaryPath = `${identityPath}.${process.pid}.${randomUUID()}.tmp`;
   // The newline ends every id written, so a reader takes a text that ends with one as written whole (holdsCloneId).
-  writeNewFileSync(temporaryPath, `${candidate()}\n`, 0o600);
-  try {
-    try {
-      linkSync(temporaryPath, identityPath);
-    } catch (error) {
-      if (errorCode(error) !== "EEXIST") throw error;
-    }
-  } finally {
-    unlinkSync(temporaryPath);
-  }
+  linkNewFileSync(identityPath, `${candidate()}\n`, 0o600);
   const cloneId = readIdentityFile(identityPath);
   if (cloneId === undefined) throw new Error(`Rerail repository identity at ${identityPath} disappeared`);
   chmodSync(identityPath, 0o600);

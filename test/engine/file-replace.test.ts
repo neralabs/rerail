@@ -1,5 +1,5 @@
 // node:fs is spied on, as itself, so a case can see replaceFileSync sync its new file.
-import { existsSync, fsyncSync, readdirSync, readFileSync, renameSync, type RmOptions } from "node:fs";
+import { existsSync, fdatasyncSync, fsyncSync, linkSync, readdirSync, readFileSync, renameSync, type RmOptions, statSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +8,8 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FOLDER_REMOVAL_RETRIES,
+  linkNewFileSync,
+  placeFileSync,
   removeScratch,
   removeWithRetry,
   renameWithRetry,
@@ -15,6 +17,7 @@ import {
   replaceFile,
   replaceFileSync,
 } from "../../src/engine/file-replace.js";
+import { watchDescriptorSyncs } from "../support/platform/durable-writes.js";
 import { REMOVAL_RETRIES, removeFolder } from "../support/platform/remove-folder.js";
 
 vi.mock("node:fs", { spy: true });
@@ -233,6 +236,117 @@ describe("replaceFileSync", () => {
     } })).toThrow(expect.objectContaining(heldTooLong));
     expect(readdirSync(root)).toEqual(["remote.json"]);
     expect(readFileSync(target, "utf8")).toBe("{\"remotes\":[]}\n");
+  });
+});
+
+/** The syncs a case watches: a sync and a datasync each make a file's text durable. */
+const descriptorSyncs = () => [vi.mocked(fsyncSync), vi.mocked(fdatasyncSync)];
+
+/** A failure the system gives, with its code, as Node's errors carry it. */
+const failure = (message: string): Error => Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
+
+describe("linkNewFileSync", () => {
+  it("syncs its new file to the disk before it links the file in where no file is there, and leaves only that file", async () => {
+    const root = await scratch();
+    const target = join(root, "repository-id");
+    const seen = watchDescriptorSyncs(descriptorSyncs(), target);
+
+    linkNewFileSync(target, "git:1\n", 0o600);
+
+    // A sync of the file the link then put in place, holding all of its text, while no file stood at its path.
+    const placed = statSync(target, { bigint: true });
+    expect(seen).toContainEqual({ ino: placed.ino, size: 6n, there: undefined });
+    expect(readFileSync(target, "utf8")).toBe("git:1\n");
+    expect(readdirSync(root)).toEqual(["repository-id"]);
+  });
+
+  it("leaves a file already there as it was, and removes its new file", async () => {
+    const root = await scratch();
+    const target = join(root, "repository-id");
+    await writeFile(target, "git:first\n");
+    const before = statSync(target, { bigint: true });
+
+    linkNewFileSync(target, "git:second\n", 0o600);
+
+    expect(readFileSync(target, "utf8")).toBe("git:first\n");
+    expect(statSync(target, { bigint: true })).toMatchObject({ ino: before.ino, mode: before.mode, nlink: 1n });
+    expect(readdirSync(root)).toEqual(["repository-id"]);
+  });
+
+  it.skipIf(process.platform === "win32")("gives the file exactly its mode, which the umask does not narrow", async () => {
+    const root = await scratch();
+    const target = join(root, "repository-id");
+    const umask = process.umask(0o077);
+    try {
+      linkNewFileSync(target, "git:1\n", 0o640);
+    } finally {
+      process.umask(umask);
+    }
+    expect(statSync(target).mode & 0o777).toBe(0o640);
+  });
+
+  it.for([
+    ["write", "ENOSPC: no space left on device, write"],
+    ["sync", "EIO: i/o error, fsync"],
+    ["link", "EPERM: operation not permitted, link"],
+  ] as const)("throws the %s's failure, puts no file in place and removes its new file", async ([step, message]) => {
+    const root = await scratch();
+    const target = join(root, "repository-id");
+    const error = failure(message);
+    const fail = (): never => {
+      throw error;
+    };
+    if (step === "write") vi.mocked(writeFileSync).mockImplementationOnce(fail);
+    if (step === "sync") vi.mocked(fsyncSync).mockImplementationOnce(fail);
+    if (step === "link") vi.mocked(linkSync).mockImplementationOnce(fail);
+
+    expect(() => linkNewFileSync(target, "git:1\n", 0o600)).toThrow(error);
+    expect(readdirSync(root)).toEqual([]);
+  });
+});
+
+describe("placeFileSync", () => {
+  /** A folder holding the last copy at `target` and a new one another writer made at `staged`. */
+  async function copies(): Promise<{ root: string; target: string; staged: string }> {
+    const root = await scratch();
+    const target = join(root, "rerail.sqlite.pre-update");
+    const staged = `${target}.${process.pid}.tmp`;
+    await writeFile(target, "last copy");
+    await writeFile(staged, "new copy");
+    return { root, target, staged };
+  }
+
+  it("syncs a file another writer made to the disk before it moves the file over the one at its path", async () => {
+    const { root, target, staged } = await copies();
+    const last = statSync(target, { bigint: true });
+    const seen = watchDescriptorSyncs(descriptorSyncs(), target);
+
+    placeFileSync(staged, target);
+
+    // A sync of the file the rename then put in place, holding all of its text, while the last copy still stood there.
+    const placed = statSync(target, { bigint: true });
+    expect(seen).toContainEqual({ ino: placed.ino, size: 8n, there: last.ino });
+    expect(readFileSync(target, "utf8")).toBe("new copy");
+    expect(readdirSync(root)).toEqual(["rerail.sqlite.pre-update"]);
+  });
+
+  it("throws the sync's or the rename's failure, keeps the file at its path and removes the one it was given", async () => {
+    const synced = await copies();
+    const error = failure("EIO: i/o error, fsync");
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(() => placeFileSync(synced.staged, synced.target)).toThrow(error);
+    expect(readdirSync(synced.root)).toEqual(["rerail.sqlite.pre-update"]);
+    expect(readFileSync(synced.target, "utf8")).toBe("last copy");
+
+    const renamed = await copies();
+    const refused = failure("EXDEV: cross-device link not permitted, rename");
+    expect(() => placeFileSync(renamed.staged, renamed.target, { rename: () => {
+      throw refused;
+    } })).toThrow(refused);
+    expect(readdirSync(renamed.root)).toEqual(["rerail.sqlite.pre-update"]);
+    expect(readFileSync(renamed.target, "utf8")).toBe("last copy");
   });
 });
 

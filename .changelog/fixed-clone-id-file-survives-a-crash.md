@@ -1,1 +1,0 @@
-A power cut or crash just after Rerail first records a clone no longer leaves the clone's id file empty: Rerail now syncs the id to the disk before it puts the file in place. Rerail refuses an empty id file, so `rerail start` failed in that checkout and nothing new was recorded there until someone wrote the id back.

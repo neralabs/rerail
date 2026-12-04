@@ -248,10 +248,13 @@ Rerail runs Git for Windows' own `git.exe`, not its launcher, and reads Git's gl
 
 ## Renames and removals
 
-Every rename in `src/` goes through `src/engine/file-replace.ts`, and the `file-replace` row of
-`npm run check:owned-builtins` fails on any other. To make text the whole of a file, Rerail calls `replaceFile` or
-`replaceFileSync`; `renameWithRetry` and `renameWithRetrySync` move a file or folder that already exists, or a file a
-writer must open itself. A removal that waits out a held file calls `removeWithRetry`, and the `folder-removal` row
+Every rename in `src/` goes through `src/engine/file-replace.ts`, and so does every link but the remote sink's machine
+id: the `file-replace` and `file-link` rows of `npm run check:owned-builtins` fail on any other. Each of its helpers that puts a file in place syncs the file
+to the disk first, so a power cut or a crash just after the rename or link cannot leave it empty: `replaceFile` and
+`replaceFileSync` make text the whole of a file, `linkNewFileSync` makes a file only where none is there, and
+`placeFileSync` puts in place a file another writer made. `renameWithRetry` and `renameWithRetrySync` move a file or
+folder the caller did not just write, and the `file-place` row fails on them outside the files its `LEFT_OUT` table
+names, each with its reason. A removal that waits out a held file calls `removeWithRetry`, and the `folder-removal` row
 fails on an `rm` given `maxRetries` anywhere else.
 
 On Windows, renaming a file onto or from one another process holds open fails with `EPERM`, `EACCES` or `EBUSY`. The

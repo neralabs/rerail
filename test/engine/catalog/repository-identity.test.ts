@@ -15,19 +15,45 @@ import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 /** When set, the next `mkdirSync` of a `.rerail` folder loses a race: another process creates it first. */
 const race = vi.hoisted(() => ({ armed: false }));
-/** When set, the next `openSync` or `readSync` throws this error, as the system (a code) or a fault (none) would. */
-const failing = vi.hoisted(() => ({ next: undefined as { readonly call: "openSync" | "readSync"; readonly error: Error } | undefined }));
-/** A watched call: a sync, with the synced file's inode and size at that moment, or a link, with its new name. */
-type PlacingCall = { readonly call: "fsyncSync"; readonly ino: bigint; readonly size: bigint } | { readonly call: "linkSync"; readonly to: string };
-/** When set, each `fsyncSync` and each `linkSync`, in order. */
+/** A call a case can make fail once. */
+type FailingCall = "openSync" | "readSync" | "writeFileSync" | "fsyncSync";
+/** When set, the next call it names throws this error, as the system (a code) or a fault (none) would. */
+const failing = vi.hoisted(() => ({ next: undefined as { readonly call: FailingCall; readonly error: Error } | undefined }));
+/**
+ * A watched call: a sync or a datasync, either of which makes a file's text durable, with the synced file's inode and
+ * size at that moment, or a link, with its new name.
+ */
+type PlacingCall = { readonly call: "sync"; readonly ino: bigint; readonly size: bigint } | { readonly call: "linkSync"; readonly to: string };
+/** When set, each `fsyncSync`, `fdatasyncSync` and `linkSync`, in order. */
 const placing = vi.hoisted(() => ({ calls: undefined as PlacingCall[] | undefined }));
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  const fsyncSync = ((descriptor: number) => {
+  const fail = (call: FailingCall): void => {
+    const next = failing.next;
+    if (next?.call !== call) return;
+    failing.next = undefined;
+    throw next.error;
+  };
+  const synced = (descriptor: number): void => {
     const { ino, size } = fs.fstatSync(descriptor, { bigint: true });
-    placing.calls?.push({ call: "fsyncSync", ino, size });
+    placing.calls?.push({ call: "sync", ino, size });
+  };
+  const fsyncSync = ((descriptor: number) => {
+    fail("fsyncSync");
+    synced(descriptor);
     fs.fsyncSync(descriptor);
   }) as typeof fs.fsyncSync;
+  const fdatasyncSync = ((descriptor: number) => {
+    synced(descriptor);
+    fs.fdatasyncSync(descriptor);
+  }) as typeof fs.fdatasyncSync;
+  // A write that fails once its file is open: the file is there, without the text.
+  const writeFileSync = ((...parameters: Parameters<typeof fs.writeFileSync>) => {
+    const [file, , options] = parameters;
+    if (failing.next?.call === "writeFileSync") fs.writeFileSync(file, "", options);
+    fail("writeFileSync");
+    fs.writeFileSync(...parameters);
+  }) as typeof fs.writeFileSync;
   const linkSync = ((existingPath: Parameters<typeof fs.linkSync>[0], newPath: Parameters<typeof fs.linkSync>[1]) => {
     placing.calls?.push({ call: "linkSync", to: String(newPath) });
     fs.linkSync(existingPath, newPath);
@@ -40,12 +66,6 @@ vi.mock("node:fs", async importOriginal => {
     }
     return fs.mkdirSync(path, options);
   }) as typeof fs.mkdirSync;
-  const fail = (call: "openSync" | "readSync"): void => {
-    const next = failing.next;
-    if (next?.call !== call) return;
-    failing.next = undefined;
-    throw next.error;
-  };
   const openSync = ((...parameters: Parameters<typeof fs.openSync>) => {
     fail("openSync");
     return fs.openSync(...parameters);
@@ -54,7 +74,7 @@ vi.mock("node:fs", async importOriginal => {
     fail("readSync");
     return fs.readSync(...parameters);
   }) as typeof fs.readSync;
-  const own = { mkdirSync, openSync, readSync, fsyncSync, linkSync };
+  const own = { mkdirSync, openSync, readSync, writeFileSync, fsyncSync, fdatasyncSync, linkSync };
   return { ...fs, ...own, default: { ...fs, ...own } };
 });
 
@@ -121,6 +141,7 @@ describe("clone identity files", () => {
   const roots: string[] = [];
   afterEach(() => {
     placing.calls = undefined;
+    failing.next = undefined;
     for (const root of roots.splice(0)) removeFolderSync(root);
   });
   const folder = (): string => {
@@ -129,11 +150,8 @@ describe("clone identity files", () => {
     return root;
   };
 
-  // Without the sync, a power cut or system crash just after the link can leave the clone's id file empty, which every
-  // reader refuses until the person writes the id back.
-  it("syncs a clone's new id file to the disk before it links the file in as the clone's id file", () => {
-    const root = folder();
-    execFileSync("git", ["init", "-q"], { cwd: root });
+  /** Records `root`'s clone id for the first time and checks its id file was synced, holding the whole id, before its link. */
+  const expectSyncedBeforeLink = (root: string): void => {
     placing.calls = [];
     const { cloneId, location } = resolveCloneId(root);
     const calls = placing.calls;
@@ -144,8 +162,34 @@ describe("clone identity files", () => {
     const placed = statSync(location.identityPath, { bigint: true });
     const upToLink = calls.slice(0, calls.findIndex(call => call.call === "linkSync" && call.to === location.identityPath) + 1);
     expect(upToLink.at(-1)).toEqual({ call: "linkSync", to: location.identityPath });
-    expect(upToLink).toContainEqual({ call: "fsyncSync", ino: placed.ino, size: BigInt(Buffer.byteLength(`${cloneId}\n`)) });
+    expect(upToLink).toContainEqual({ call: "sync", ino: placed.ino, size: BigInt(Buffer.byteLength(`${cloneId}\n`)) });
     expect(readCloneId(root)).toBe(cloneId);
+  };
+
+  // Without the sync, a power cut or system crash just after the link can leave the clone's id file empty, which every
+  // reader refuses until the person writes the id back.
+  it("syncs a clone's new id file to the disk before it links the file in as the clone's id file", () => {
+    const root = folder();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    expectSyncedBeforeLink(root);
+  });
+
+  it("syncs a folder's new id file outside Git to the disk before it links the file in as .rerail/repository-id", () => {
+    expectSyncedBeforeLink(folder());
+  });
+
+  // Nothing in Rerail removes a file left beside the id file later.
+  it.for([
+    ["writeFileSync", "ENOSPC: no space left on device, write"],
+    ["fsyncSync", "EIO: i/o error, fsync"],
+  ] as const)("throws %s's failure for a clone's new id and leaves no file of it in .git", ([call, message]) => {
+    const root = folder();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const error = Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
+    failing.next = { call, error };
+
+    expect(() => resolveCloneId(root)).toThrow(error);
+    expect(readdirSync(join(root, ".git")).filter(name => name.startsWith("rerail-repository-id"))).toEqual([]);
   });
 
   it("refuses an identity that is a symlink, malformed, or kept in a symlinked .rerail, and never follows one", context => {

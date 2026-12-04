@@ -16,6 +16,14 @@
 //   file-replace    rename and renameSync of node:fs, anywhere in src/. On Windows renaming onto or from a file another
 //                   process holds open fails with EPERM, EACCES or EBUSY for a moment; one unretried rename failed the
 //                   daemon's start and another left an agent's edit in place after a rewind.
+//   file-link       link and linkSync of node:fs, anywhere in src/ but the files LEFT_OUT names. A file linked into
+//                   place with no sync before the link can be left empty by a power cut or a crash just after it, as
+//                   the link may reach the disk before the text: the clone's id file was, and Rerail then refused it.
+//   file-place      renameWithRetry and renameWithRetrySync of src/engine/file-replace.ts, anywhere in src/ but the
+//                   files LEFT_OUT names. A writer that opens its own new file and hands it to them puts it in place
+//                   unsynced, as session records were: writeLedgerFile kept its own copy of replaceFile's write, and
+//                   the copy missed the sync replaceFile gained. Each helper of the owner that puts a file in place
+//                   syncs it first.
 //   checkout-paths  realpath and realpathSync of node:fs, in the modules that key records by a checkout path or look
 //                   a caller's folder up in its checkout (KEYED). On Windows the JS realpath keeps the caller's
 //                   spelling (`c:\work\app`, VS Code's, or 8.3 short names, `C:\Users\RUNNER~1`) while Git prints
@@ -32,10 +40,11 @@
 // `module.require`, `process.getBuiltinModule`), then member access, destructuring and aliases of those
 // (`fs.promises.rename`, `const { renameSync } = fs`, `(await import("node:fs/promises")).rename`). Handing a name on
 // is a finding too: `export ... from` the module (named, `*` or `* as`), or a local `export` of a binding that holds
-// it. Type-only imports and `typeof import(...)` load nothing.
+// it. Type-only imports and `typeof import(...)` load nothing. A module of the repository is named by its path from the
+// root with no extension, which a relative specifier resolves to from the file that names it.
 //
 //   node scripts/check/check-owned-builtins.mjs   (npm run check:owned-builtins; part of npm run check)
-import { dirname, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { CODE, codeFiles, eachNode, FS_MODULES as FS, lineOf, originalName, parseSource } from "./source-files.mjs";
@@ -59,6 +68,37 @@ export const KEYED = [
 const inSrc = path => path.startsWith("src/");
 const keyed = path => KEYED.some(entry => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
 
+/** The module that puts files in place, as a rule names a module of the repository. */
+const FILE_REPLACE = "src/engine/file-replace";
+
+/** Why the remote sink's configuration module is left out: it is the whole of the sink's own writes. */
+const REMOTE_SINK = "the remote sink's machine id, written to its own file and linked or renamed into place unsynced:"
+  + " the sink is in internal testing, and nothing writes the file unless RERAIL_EXPERIMENTAL_REMOTE_SINK is set"
+  + " (docs/internal-testing.md)";
+
+/**
+ * The files a rule leaves out, each with its reason: each moves a file or folder it did not just write, or writes one
+ * only for a feature a regular install does not run. Each path names a file in src/, which the check's tests hold.
+ */
+export const LEFT_OUT = {
+  "file-link": {
+    "src/runtime/remote-config.ts": REMOTE_SINK,
+  },
+  "file-place": {
+    "src/runtime/remote-config.ts": REMOTE_SINK,
+    "src/engine/code-rule/code-rule-bridge.ts": "the rollback of a person's file (#writeSource), written to its own file"
+      + " and renamed over it unsynced: only the rewind steer strategy runs it, in internal testing behind"
+      + " RERAIL_EXPERIMENTAL_STEER_STRATEGIES (docs/internal-testing.md)",
+    "src/cli/setup-cli.ts": "the uninstall moves Rerail's database files into its backup as they are",
+    "src/harness/hook-failures.ts": "moves the full hook failure log aside as it is",
+    "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place: a folder, which no helper of the owner places",
+    "src/setup/updater.ts": "moves an installed version's folder and the current link into place: a folder and a link, not a file's text",
+  },
+};
+
+/** A rule's files: src/, but the owner and the files {@link LEFT_OUT} names for it. */
+const outside = id => path => inSrc(path) && !Object.hasOwn(LEFT_OUT[id], path);
+
 /**
  * One owned built-in: `names` are dotted paths inside each of `modules` (`constants.O_NOFOLLOW`); without them every
  * value use of the module is the owner's. With `options`, reaching the names is free and only a call of one given any of
@@ -79,7 +119,23 @@ export const RULES = [
     modules: FS,
     names: ["rename", "renameSync"],
     covers: inSrc,
-    message: "renames a file directly; use replaceFile, replaceFileSync, renameWithRetry or renameWithRetrySync from src/engine/file-replace.ts, which retry a file Windows holds for a moment",
+    message: "renames a file directly; use replaceFile or replaceFileSync from src/engine/file-replace.ts, which sync the new file to the disk first and retry a file Windows holds for a moment, or placeFileSync for a file another writer made",
+  },
+  {
+    id: "file-link",
+    owner: "src/engine/file-replace.ts",
+    modules: FS,
+    names: ["link", "linkSync"],
+    covers: outside("file-link"),
+    message: "links a file into place directly; use linkNewFileSync from src/engine/file-replace.ts, which syncs the new file to the disk before the link and removes it whatever fails",
+  },
+  {
+    id: "file-place",
+    owner: "src/engine/file-replace.ts",
+    modules: [FILE_REPLACE],
+    names: ["renameWithRetry", "renameWithRetrySync"],
+    covers: outside("file-place"),
+    message: "puts a file in place with renameWithRetry, which syncs nothing; write it with replaceFile, replaceFileSync or linkNewFileSync, or place a file another writer made with placeFileSync, each of which syncs it first; a move of what this file did not just write goes in LEFT_OUT with its reason",
   },
   {
     id: "checkout-paths",
@@ -174,12 +230,20 @@ function loadsValues(node) {
   return ts.isExportDeclaration(node) ? exportLoadsValues(node) : importLoadsValues(node.importClause);
 }
 
-/** The module an import, export or `import = require` declaration names, when it is one of `modules`. */
-function declaredModule(node, modules) {
+/**
+ * What `specifier` names from the file at `from`: a module of the repository by its path from the root with no
+ * extension (`../file-replace.js` from `src/engine/storage/a.ts` is `src/engine/file-replace`), anything else as written.
+ */
+function moduleNamed(specifier, from) {
+  return specifier.startsWith(".") ? posix.join(posix.dirname(from), specifier).replace(CODE, "") : specifier;
+}
+
+/** The watched module an import, export or `import = require` declaration names, as `watched` gives it. */
+function declaredModule(node, watched) {
   const specifier = ts.isImportEqualsDeclaration(node)
     ? (ts.isExternalModuleReference(node.moduleReference) ? node.moduleReference.expression : undefined)
     : node.moduleSpecifier;
-  return specifier !== undefined && ts.isStringLiteralLike(specifier) && modules.has(specifier.text) ? specifier.text : undefined;
+  return specifier !== undefined && ts.isStringLiteralLike(specifier) ? watched(specifier.text) : undefined;
 }
 
 const isImport = node => ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node);
@@ -288,9 +352,15 @@ class Walk {
     for (const rule of this.rules) if (rule.names === undefined && reaches(rule, { module, path: [] })) this.report(node, rule);
   }
 
+  /** The watched module `specifier` names from this file, if it names one. */
+  watched(specifier) {
+    const module = moduleNamed(specifier, this.source.fileName);
+    return this.modules.has(module) ? module : undefined;
+  }
+
   /** Whether `node` is a string naming a watched module. */
   namesModule(node) {
-    return ts.isStringLiteralLike(node) && this.modules.has(node.text);
+    return ts.isStringLiteralLike(node) && this.watched(node.text) !== undefined;
   }
 
   /** What `node` evaluates to inside a watched module, if the walk can tell. */
@@ -313,7 +383,7 @@ class Walk {
   /** The watched module a call loads by naming it as an argument (`require`, `import()`, `process.getBuiltinModule`). */
   loaded(call) {
     const named = call.arguments.find(argument => this.namesModule(argument));
-    return named === undefined ? undefined : { module: named.text, path: [] };
+    return named === undefined ? undefined : { module: this.watched(named.text), path: [] };
   }
 
   /** What a variable's value reaches inside a watched module, if it has one the walk can tell. */
@@ -342,7 +412,7 @@ class Walk {
   /** Each name an import, `import = require` or variable binds to a watched module, with what it reaches there. */
   declared(node) {
     if (ts.isVariableDeclaration(node)) return this.initialized(node);
-    const module = isImport(node) ? declaredModule(node, this.modules) : undefined;
+    const module = isImport(node) ? declaredModule(node, specifier => this.watched(specifier)) : undefined;
     return module === undefined ? [] : importBindings(node).map(([name, path]) => [name, { module, path }]);
   }
 
@@ -390,7 +460,7 @@ class Walk {
 
   /** An import, export or `import = require` that loads a watched module as a value, and what an export hands on. */
   checkLoad(node) {
-    const module = declaredModule(node, this.modules);
+    const module = declaredModule(node, specifier => this.watched(specifier));
     if (module === undefined || !loadsValues(node)) return;
     this.reportLoad(node, module);
     if (ts.isExportDeclaration(node)) this.checkReexport(node, module);
@@ -404,7 +474,7 @@ class Walk {
   /** A watched module named as an argument of any call loads it, reported at the statement the call is in. */
   checkLoadingArgument(node) {
     if (!this.namesModule(node) || !isArgument(node)) return;
-    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, node.text);
+    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, this.watched(node.text));
   }
 
   /** A member read of an owned name: `fs.rename`, `fs["rename"]`, `fs.promises.rename`. */
