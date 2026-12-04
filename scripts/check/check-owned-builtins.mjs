@@ -135,7 +135,7 @@ export const RULES = [
     modules: [FILE_REPLACE],
     names: ["renameWithRetry", "renameWithRetrySync"],
     covers: outside("file-place"),
-    message: "puts a file in place with renameWithRetry, which syncs nothing; write it with replaceFile, replaceFileSync or linkNewFileSync, or place a file another writer made with placeFileSync, each of which syncs it first; a move of what this file did not just write goes in LEFT_OUT with its reason",
+    message: "puts a file in place with renameWithRetry, which syncs nothing; write it with src/engine/file-replace.ts's replaceFile, replaceFileSync or linkNewFileSync, or place a file another writer made with placeFileSync, each of which syncs it first; a move of what this file did not just write goes in LEFT_OUT with its reason",
   },
   {
     id: "checkout-paths",

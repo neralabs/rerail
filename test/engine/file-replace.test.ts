@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   FOLDER_REMOVAL_RETRIES,
   linkNewFileSync,
@@ -245,6 +245,11 @@ const descriptorSyncs = () => [vi.mocked(fsyncSync), vi.mocked(fdatasyncSync)];
 /** A failure the system gives, with its code, as Node's errors carry it. */
 const failure = (message: string): Error => Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
 
+/** Drops a failure a case armed and no call took, so no later case meets it; each call is node:fs's own again. */
+function forgetFailures(): void {
+  for (const call of [vi.mocked(writeFileSync), vi.mocked(fsyncSync), vi.mocked(linkSync)]) call.mockReset();
+}
+
 describe("linkNewFileSync", () => {
   it("syncs its new file to the disk before it links the file in where no file is there, and leaves only that file", async () => {
     const root = await scratch();
@@ -299,6 +304,7 @@ describe("linkNewFileSync", () => {
     if (step === "write") vi.mocked(writeFileSync).mockImplementationOnce(fail);
     if (step === "sync") vi.mocked(fsyncSync).mockImplementationOnce(fail);
     if (step === "link") vi.mocked(linkSync).mockImplementationOnce(fail);
+    onTestFinished(forgetFailures);
 
     expect(() => linkNewFileSync(target, "git:1\n", 0o600)).toThrow(error);
     expect(readdirSync(root)).toEqual([]);
@@ -336,6 +342,7 @@ describe("placeFileSync", () => {
     vi.mocked(fsyncSync).mockImplementationOnce(() => {
       throw error;
     });
+    onTestFinished(forgetFailures);
     expect(() => placeFileSync(synced.staged, synced.target)).toThrow(error);
     expect(readdirSync(synced.root)).toEqual(["rerail.sqlite.pre-update"]);
     expect(readFileSync(synced.target, "utf8")).toBe("last copy");
