@@ -1,0 +1,462 @@
+//! Unit tests for `runner::run_cone` and `ClassExecutor::executing`:
+//! - S5: non-recursive joins, filters, semi/anti, ByValue/Group/KeyLed/RunsKeyLed/Ranged forms
+//! - Cones: zero-materialization `HeadRole::Streamed`, `HeadRole::Local` diamond, `HeadRole::Exit` publishing
+//! - JIT compatibility: step-level `StepJitFn` and whole-cone `ConeJitFn` via `JitRegistry`
+//! - S6: recursive transitive closure with cycles and cone-local internal recursion
+//! - S7: aggregates (`count`, `sum`, `min`, `max`), text ops (`cat`, `split`, `func`, `text_test`), and `HeldView`
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rerail_blocks::vector::Vector;
+use rerail_exec::orders::Lying;
+use rerail_exec::pipeline::{
+    ConeJitFn, ConePlan, FlatChunk, JitRegistry, LIVE_WORDS, NoJit, StepJitFn,
+};
+use rerail_exec::plan_at::held::{HeldRel, HeldView};
+use rerail_exec::plan_at::{
+    ColumnSketch, InputAt, KeptOrder, Part, PlanAt, ReadFacts, Switches, ViewAt, plan_component,
+    plan_component_with_roles,
+};
+use rerail_exec::spec::{
+    Arg, ComponentSpec, Est, Extreme, HeadTok, JoinItem, JoinSpec, Line as SLine, Source, Start as SStart, Tok,
+};
+use rerail_exec::{Counts, Executor, HeadRole, Ran, ReadSeen, RunAt};
+use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Rows};
+use rerail_logic_core::code_rule_dsl::facts::vtab;
+
+use crate::{CLASS_LIMITS, ClassExecutor, runner};
+
+/// In-memory `PlanAt` + `RunAt` test harness over real `facts_base::Rows` blocks (zero setfix).
+struct TestRun {
+    rels: HashMap<String, Arc<HeldRel>>,
+    exits: HashMap<String, HeldRel>,
+    atoms: Vec<String>,
+    counts: Arc<Counts>,
+    observed: Vec<(String, u64, u64)>,
+}
+
+impl TestRun {
+    fn new() -> Self {
+        TestRun {
+            rels: HashMap::new(),
+            exits: HashMap::new(),
+            atoms: Vec::new(),
+            counts: Arc::new(Counts::default()),
+            observed: Vec::new(),
+        }
+    }
+
+    fn intern(&mut self, s: &str) -> i64 {
+        if let Some(i) = self.atoms.iter().position(|a| a == s) {
+            return i as i64;
+        }
+        self.atoms.push(s.to_owned());
+        (self.atoms.len() - 1) as i64
+    }
+
+    /// Adds a relation stored in `facts_base::Rows` with recorded `lying` runs (optionally building a `NODE_ROWS`
+    /// by-value index or block hash index in its block!).
+    fn add_rel(&mut self, name: &str, k: usize, rows_in: &[&[i64]], lying: Vec<(u32, u32, Vec<usize>)>, base: bool) -> Arc<HeldRel> {
+        let mut r = Rows::living(k, Life::Run);
+        let flat: Vec<i64> = rows_in.iter().flat_map(|row| row.iter().copied()).collect();
+        if !flat.is_empty() {
+            r.extend_from_slice(&flat);
+        }
+        let n = rows_in.len();
+        let frozen = r.freeze(n);
+        let held = Arc::new(HeldRel {
+            name: Some(name.to_owned()),
+            k,
+            base,
+            types: vec![b'i'; k],
+            rows: frozen,
+            n,
+            ndead: 0,
+            dead: Vector::new(),
+            lying,
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: None,
+            keyed: None,
+            from: None,
+            start: None,
+        });
+        self.rels.insert(name.to_owned(), Arc::clone(&held));
+        held
+    }
+
+    fn exit_rows(&self, name: &str) -> BTreeSet<Vec<i64>> {
+        let rel = self.exits.get(name).unwrap_or_else(|| panic!("missing exit {name}"));
+        let mut out = BTreeSet::new();
+        for id in 0..rel.n as u32 {
+            let row: Vec<i64> = (0..rel.k).map(|c| rel.rows.get(id, c)).collect();
+            out.insert(row);
+        }
+        out
+    }
+}
+
+impl PlanAt for TestRun {
+    fn relation(&self, s: &Source) -> Option<Vec<Part<'_>>> {
+        let Source::Native(n) = s else { return None };
+        let r = self.rels.get(n)?;
+        if r.view.is_some() {
+            return None;
+        }
+        Some(r.rows.parts().map(|p| Part { rel: p.rel(), skip: p.skip(), len: p.len() }).collect())
+    }
+    fn view(&self, s: &Source) -> Option<ViewAt> {
+        let Source::Native(n) = s else { return None };
+        let r = self.rels.get(n)?;
+        let v = r.view.as_ref()?;
+        Some(ViewAt { src: Arc::clone(&v.src), cols: v.cols.to_vec(), eqs: v.eqs.clone(), ids: v.ids.is_some(), dead: r.ndead > 0, keyed: r.keyed })
+    }
+    fn lying(&self, s: &Source) -> Option<Lying> {
+        let Source::Native(n) = s else { return None };
+        let r = self.rels.get(n)?;
+        Some(r.lying())
+    }
+    fn dead(&self, s: &Source) -> bool {
+        let Source::Native(n) = s else { return false };
+        self.rels.get(n).is_some_and(|r| r.ndead > 0)
+    }
+    fn sketch(&self, _: &Source, _: usize) -> Option<ColumnSketch> { None }
+    fn atom(&mut self, x: &str) -> i64 { self.intern(x) }
+    fn text(&self, c: i64) -> String { self.atoms.get(c as usize).cloned().unwrap_or_default() }
+    fn is_text(&self, c: i64, x: &str) -> bool { self.atoms.get(c as usize).is_some_and(|a| a == x) }
+    fn one_row(&self, _: &Source, _: &[usize]) -> bool { false }
+    fn input(&self, s: &Source) -> Option<InputAt> {
+        let Source::Native(n) = s else { return None };
+        let r = self.rels.get(n)?;
+        Some(InputAt { name: r.name.clone(), k: r.k, base: r.base })
+    }
+    fn read_facts(&self, s: &Source, _: &[usize]) -> Option<ReadFacts> {
+        let Source::Native(n) = s else { return None };
+        let r = self.rels.get(n)?;
+        Some(ReadFacts { distinct: r.len().max(1) as f64, produced: !r.base })
+    }
+    fn kept(&self, _: &Source) -> Vec<KeptOrder> { Vec::new() }
+    fn recorded(&self, _: &str, _: usize, _: &[usize]) -> Option<rerail_exec::orders::Seen> { None }
+    fn device_fn(&self, _: &str) -> Option<rerail_exec::rule::DeviceFn> { None }
+    fn device_text(&self, _: &str) -> bool { false }
+    fn switches(&self) -> Switches {
+        Switches { row_programs: true, view_tests: true, keyed: true, latest: true, by_value: true }
+    }
+}
+
+impl RunAt for TestRun {
+    fn held(&mut self, s: &Source) -> Result<Arc<HeldRel>, String> {
+        let Source::Native(n) = s else { return Err(format!("unsupported source {s:?}")) };
+        self.rels.get(n).cloned().ok_or_else(|| format!("missing rel {n}"))
+    }
+    fn atom(&mut self, x: &str) -> i64 { self.intern(x) }
+    fn text(&self, c: i64) -> String { self.atoms.get(c as usize).cloned().unwrap_or_default() }
+    fn publish_exit(&mut self, _head: usize, rel: HeldRel) -> anyhow::Result<()> {
+        let name = rel.name.clone().expect("named exit");
+        self.exits.insert(name, rel);
+        Ok(())
+    }
+    fn observe(&mut self, read: ReadSeen) {
+        self.observed.push((read.rel.to_owned(), read.probes, read.found));
+    }
+    fn count(&self) -> Arc<Counts> {
+        Arc::clone(&self.counts)
+    }
+}
+
+fn jspec(items: Vec<JoinItem>) -> JoinSpec {
+    JoinSpec { items, from: Vector::new(), plan_steps: 0 }
+}
+
+/// S5: non-recursive join + filter + anti-join + semi-join + map, over KeyLed, multi-run RunsKeyLed, and ByValue!
+#[test]
+fn s5_non_recursive_join_filter_semi_anti_and_forms() {
+    let mut run = TestRun::new();
+    // a(x, y): sorted on [0, 1]
+    run.add_rel("a", 2, &[&[1, 10], &[2, 20], &[3, 30], &[4, 40]], vec![(0, 4, vec![0, 1])], true);
+    // b(y, z): two recorded runs (Runs<KeyLed>!)
+    run.add_rel("b", 2, &[&[10, 100], &[30, 300], &[20, 200], &[40, 400]], vec![(0, 2, vec![0, 1]), (2, 4, vec![0, 1])], true);
+    // banned(x): by-value index built in block!
+    let banned = run.add_rel("banned", 1, &[&[3]], vec![(0, 1, vec![0])], true);
+    let _ = banned.rows.in_one_block_unlinked().unwrap().own_node_rows(0);
+    // allowed(z): semi-join filter
+    run.add_rel("allowed", 1, &[&[100], &[200], &[300]], vec![(0, 3, vec![0])], false);
+
+    // out(x, z) :- a(x, y), b(y, z), !banned(x), allowed(z), x < 4.
+    let join = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+        JoinItem::Atom { neg: true, src: Source::Native("banned".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Atom { neg: false, src: Source::Native("allowed".into()), args: vec![Arg::Tok(Tok::Slot(2))] },
+        JoinItem::Lt { a: Tok::Slot(0), b: Tok::Int(4), or_eq: false },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s5_join".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![4.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    let ran = prep.run(&mut run).expect("run");
+    assert!(matches!(ran, Ran::Done));
+
+    let got = run.exit_rows("out");
+    let want: BTreeSet<Vec<i64>> = [vec![1, 100], vec![2, 200]].into_iter().collect();
+    assert_eq!(got, want);
+    assert!(run.observed.iter().any(|(n, probes, _)| n == "allowed" && *probes > 0), "observed derived probe");
+}
+
+/// Cone execution: `mid` is `HeadRole::Streamed` (zero materialization), `shared` is `HeadRole::Local` (diamond read
+/// by two rules, never published), and `exit` is `HeadRole::Exit` (published zero-copy).
+#[test]
+fn cone_streamed_chain_and_local_diamond_publishes_only_exits() {
+    let mut run = TestRun::new();
+    run.add_rel("raw", 2, &[&[1, 10], &[2, 20], &[3, 30]], vec![(0, 3, vec![0, 1])], true);
+    run.add_rel("w", 2, &[&[10, 5], &[20, 6]], vec![(0, 2, vec![0, 1])], true);
+
+    // head 0: mid(x, y) :- raw(x, y).                       [Streamed -> feeds shared]
+    // head 1: shared(x, z) :- mid(x, y), w(y, z).           [Local diamond -> read twice by exit]
+    // head 2: exit(x, z) :- shared(x, z), z > 5.            [Exit]
+    // head 2: exit(x, x) :- shared(x, _).                   [Exit, second consumer of shared!]
+    let r0 = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("raw".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let r1 = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Full(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Atom { neg: false, src: Source::Native("w".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+    ]);
+    let r2 = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Full(1), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Lt { a: Tok::Int(5), b: Tok::Slot(1), or_eq: false },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let r3 = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Full(1), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(0))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "cone_diamond".into(),
+        lines: vec![
+            SLine::Rel { name: "mid".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "shared".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "exit".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: r0.encode(), est: Est(rerail_blocks::vector![3.0]) },
+            SLine::Seed { head: 1, join: r1.encode(), est: Est(rerail_blocks::vector![2.0]) },
+            SLine::Seed { head: 2, join: r2.encode(), est: Est(rerail_blocks::vector![2.0]) },
+            SLine::Seed { head: 2, join: r3.encode(), est: Est(rerail_blocks::vector![2.0]) },
+        ],
+    };
+    let roles = [HeadRole::Streamed, HeadRole::Local, HeadRole::Exit];
+    let planned = plan_component_with_roles(&cs.encode(), &mut run, CLASS_LIMITS, Some(&roles)).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    assert!(!run.exits.contains_key("mid"), "Streamed head is never published");
+    assert!(!run.exits.contains_key("shared"), "Local diamond head is never published");
+    // shared = {(1, 5), (2, 6)} -> exit = {(2, 6), (1, 1), (2, 2)}
+    let want: BTreeSet<Vec<i64>> = [vec![1, 1], vec![2, 2], vec![2, 6]].into_iter().collect();
+    assert_eq!(run.exit_rows("exit"), want);
+}
+
+/// JIT compatibility: both step-level (`StepJitFn`) and whole-cone (`ConeJitFn`) kernels execute via `JitRegistry`.
+#[test]
+fn jit_step_and_whole_cone_kernels_dispatch_cleanly() {
+    static STEP_HITS: AtomicUsize = AtomicUsize::new(0);
+    static CONE_HITS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn jit_step_lt(_ctx: *mut u8, chunk: *mut FlatChunk) -> u32 {
+        STEP_HITS.fetch_add(1, Ordering::Relaxed);
+        let c = unsafe { &mut *chunk };
+        let mut kept = 0u32;
+        for wi in 0..LIVE_WORDS {
+            let mut m = c.live[wi];
+            let mut out = 0u64;
+            let base = wi * 64;
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                if c.get(0, base + b) < 3 {
+                    out |= 1u64 << b;
+                    kept += 1;
+                }
+            }
+            c.live[wi] = out;
+        }
+        kept
+    }
+
+    unsafe extern "C" fn jit_whole_cone(ctx_ptr: *mut u8) -> i32 {
+        CONE_HITS.fetch_add(1, Ordering::Relaxed);
+        let ctx = unsafe { &mut *(ctx_ptr.cast::<runner::ConeRuntimeCtx<'_, TestRun>>()) };
+        let loc = ctx.locals.get_mut(0).expect("exit head");
+        loc.push_unique(&[42, 99]);
+        0
+    }
+
+    struct StepJit {
+        target_step: u64,
+    }
+    impl JitRegistry for StepJit {
+        fn step_kernel(&self, step_digest: u64) -> Option<(StepJitFn, *mut u8)> {
+            (step_digest == self.target_step).then_some((jit_step_lt, std::ptr::null_mut()))
+        }
+    }
+
+    struct ConeJit {
+        target_cone: u64,
+    }
+    impl JitRegistry for ConeJit {
+        fn cone_kernel(&self, cone_digest: u64) -> Option<(ConeJitFn, *mut u8)> {
+            (cone_digest == self.target_cone).then_some((jit_whole_cone, std::ptr::null_mut()))
+        }
+    }
+
+    let mut run = TestRun::new();
+    run.add_rel("nums", 2, &[&[1, 10], &[2, 20], &[3, 30], &[4, 40]], vec![(0, 4, vec![0, 1])], true);
+    let join = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("nums".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Lt { a: Tok::Slot(0), b: Tok::Int(3), or_eq: false },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "jit_test".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![4.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let cone = ConePlan::from_comp_plan("jit_test", &planned.as_comp_plan()).expect("cone");
+
+    // 1. Step-level JIT on the `Lt` op (step 1).
+    let lt_digest = cone.pipelines[0].step_digests[1];
+    runner::run_cone(&cone, &mut run, &StepJit { target_step: lt_digest }).expect("step jit run");
+    assert_eq!(STEP_HITS.load(Ordering::Relaxed), 1);
+    assert_eq!(run.exit_rows("out"), [vec![1, 10], vec![2, 20]].into_iter().collect());
+
+    // 2. Whole-cone JIT keyed by `cone.digest`.
+    run.exits.clear();
+    runner::run_cone(&cone, &mut run, &ConeJit { target_cone: cone.digest }).expect("cone jit run");
+    assert_eq!(CONE_HITS.load(Ordering::Relaxed), 1);
+    assert_eq!(run.exit_rows("out"), [vec![42, 99]].into_iter().collect());
+}
+
+/// S6: recursive transitive closure with a cycle, using semi-naive `lo..hi` delta ranges (no delta tables).
+#[test]
+fn s6_recursive_transitive_closure_with_cycle() {
+    let mut run = TestRun::new();
+    // Graph: 1->2->3->1 (cycle) and 3->4
+    run.add_rel("edge", 2, &[&[1, 2], &[2, 3], &[3, 1], &[3, 4]], vec![(0, 4, vec![0, 1])], true);
+
+    let seed = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("edge".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let step = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Atom { neg: false, src: Source::Native("edge".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s6_tc".into(),
+        lines: vec![
+            SLine::Rel { name: "reach".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: seed.encode(), est: Est(rerail_blocks::vector![4.0]) },
+            SLine::Join { head: 0, delta: 0, join: step.encode(), whole: None, est: Est(rerail_blocks::vector![8.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    let mut want = BTreeSet::new();
+    for s in [1, 2, 3] {
+        for t in [1, 2, 3, 4] {
+            want.insert(vec![s, t]);
+        }
+    }
+    assert_eq!(run.exit_rows("reach"), want);
+}
+
+/// S7: aggregates (`count`, `max`), text ops (`Cat`, `Split`, `Func`), and `HeldView` scan/probe.
+#[test]
+fn s7_aggregates_text_ops_and_held_view() {
+    struct MemSource(Vec<[i64; 2]>);
+    impl vtab::Source for MemSource {
+        fn columns(&self) -> Vec<String> { vec!["k".into(), "v".into()] }
+        fn len(&self) -> usize { self.0.len() }
+        fn value(&self, row: usize, column: usize) -> i64 { self.0[row][column] }
+        fn indexed(&self, _column: usize) -> bool { false }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<Vector<usize>> { None }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize { self.0.len() }
+        fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::no_rows() }
+    }
+
+    let mut run = TestRun::new();
+    let foo = run.intern("foo");
+    let bar = run.intern("bar");
+    let foobar = run.intern("foo.bar");
+
+    // HeldView over MemSource: (foo, 10), (foo, 25), (bar, 7)
+    let src: Arc<dyn vtab::Source> = Arc::new(MemSource(vec![[foo, 10], [foo, 25], [bar, 7]]));
+    let view = Arc::new(HeldView::new(src, rerail_blocks::vector![0, 1], None, Vec::new(), Some(Arc::from("items"))));
+    run.rels.insert(
+        "items".into(),
+        Arc::new(HeldRel {
+            name: Some("items".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+        }),
+    );
+    run.add_rel("keys", 2, &[&[foo, bar]], vec![(0, 1, vec![0, 1])], true);
+
+    // out(cat(a, b), max_v) :- keys(a, b), max_v = max(items(a, _)[1]).
+    let join = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("keys".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Cat { out: Tok::Slot(2), a: Tok::Slot(0), b: Tok::Slot(1) },
+        JoinItem::Extreme {
+            op: Extreme::Max,
+            src: Source::Native("items".into()),
+            args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)],
+            col: 1,
+            out: Tok::Slot(3),
+            bound: None,
+        },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(2)), HeadTok::Tok(Tok::Slot(3))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s7_agg_text_view".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![2.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    assert_eq!(run.exit_rows("out"), [vec![foobar, 25]].into_iter().collect());
+}

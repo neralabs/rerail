@@ -9,6 +9,13 @@
 //! - In S4d6c (`ClassExecutor::declining()`), `Prepared::run` returns `Ran::Declined` so setfix still executes
 //!   every stratum while signature coverage and unfit/unbuilt counts are gathered.
 
+pub mod runner;
+#[cfg(test)]
+mod runner_tests;
+
+use std::sync::Arc;
+
+use rerail_exec::pipeline::{ConePlan, JitRegistry, NoJit};
 use rerail_exec::rule::sig::{Sig, SigRun, signature};
 use rerail_exec::{CompPlan, Executor, Prepared, Ran, RulePlan, RunAt, Unfit, WriterPlan};
 use rerail_logic_core::code_rule_dsl::logic::access::{ClassPrices, Prices};
@@ -53,19 +60,26 @@ pub fn sign_rule(rp: &RulePlan, wp: &WriterPlan, lattice: bool) -> Result<Signed
 }
 
 /// The class/cone executor behind `rerail_exec::Executor`.
-#[derive(Clone, Copy, Debug)]
 pub struct ClassExecutor {
     /// When `false` (S4d6c), `prepare` computes signatures and `Unfit` counts, and `run` returns `Ran::Declined`.
     pub execute: bool,
-    /// When `true`, rules with a valid signature that are not in `BUILT` still prepare (for the generic chunk-pipeline
-    /// runner in S5+). When `false` (S4d6c), unbuilt signatures return `Err(Unfit::Unbuilt)`.
+    /// When `true` (S5+ / non-specialized cones), rules and cones not in `BUILT` run via the JIT-compatible generic
+    /// chunk-pipeline runner (`runner::run_cone`). When `false` (S4d6c), unbuilt signatures return `Err(Unfit::Unbuilt)`.
     pub allow_generic: bool,
+    /// Optional JIT registry for step-level (`StepJitFn`) and whole-cone (`ConeJitFn`) native kernels.
+    pub jit: Arc<dyn JitRegistry>,
 }
 
 impl ClassExecutor {
     /// S4d6c mode: signs every rule, counts `class unfit` and `class unbuilt`, and declines every stratum.
-    pub const fn declining() -> Self {
-        ClassExecutor { execute: false, allow_generic: false }
+    pub fn declining() -> Self {
+        ClassExecutor { execute: false, allow_generic: false, jit: Arc::new(NoJit) }
+    }
+
+    /// S5+ / Cone execution mode: executes strata and non-specialized cones via the JIT-compatible chunk runner
+    /// (with optional step-level and whole-cone JIT kernels from `jit`).
+    pub fn executing(jit: Arc<dyn JitRegistry>) -> Self {
+        ClassExecutor { execute: true, allow_generic: true, jit }
     }
 }
 
@@ -74,6 +88,18 @@ struct PreparedDecline;
 impl<R: RunAt + ?Sized> Prepared<R> for PreparedDecline {
     fn run(&mut self, _at: &mut R) -> anyhow::Result<Ran> {
         Ok(Ran::Declined)
+    }
+}
+
+struct PreparedCone {
+    plan: ConePlan,
+    jit: Arc<dyn JitRegistry>,
+}
+
+impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
+    fn run(&mut self, at: &mut R) -> anyhow::Result<Ran> {
+        runner::run_cone(&self.plan, at, &*self.jit)?;
+        Ok(Ran::Done)
     }
 }
 
@@ -90,21 +116,28 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
         if c.planned.is_empty() {
             return Err(Unfit::Unbuilt { rule: 0, names: "unplanned".to_owned() });
         }
-        for rp in c.planned {
-            let Some(wp) = c.orders.writers.get(rp.writer) else {
-                return Err(Unfit::Unbuilt { rule: rp.rule, names: "no writer plan".to_owned() });
-            };
-            let is_lattice = c.lattice.get(rp.head).and_then(Option::as_ref).is_some();
-            let signed = sign_rule(rp, wp, is_lattice)?;
-            if !signed.built && !self.allow_generic {
-                return Err(Unfit::Unbuilt { rule: rp.rule, names: signed.names.join(",") });
+        // Reject lattices/gates/requests until S8 handles them.
+        if c.lattice.iter().any(Option::is_some) || !c.gates.is_empty() || !c.requests.is_empty() {
+            return Err(Unfit::Unbuilt { rule: 0, names: "lattice/gate/request".to_owned() });
+        }
+        if !self.allow_generic {
+            for rp in c.planned {
+                let Some(wp) = c.orders.writers.get(rp.writer) else {
+                    return Err(Unfit::Unbuilt { rule: rp.rule, names: "no writer plan".to_owned() });
+                };
+                let is_lattice = c.lattice.get(rp.head).and_then(Option::as_ref).is_some();
+                let signed = sign_rule(rp, wp, is_lattice)?;
+                if !signed.built {
+                    return Err(Unfit::Unbuilt { rule: rp.rule, names: signed.names.join(",") });
+                }
             }
         }
         if !self.execute {
             return Ok(Box::new(PreparedDecline));
         }
-        // S5 will wire execution here.
-        Ok(Box::new(PreparedDecline))
+        let name = c.heads.first().map_or("cone", |h| h.name.as_str());
+        let plan = ConePlan::from_comp_plan(name, c)?;
+        Ok(Box::new(PreparedCone { plan, jit: Arc::clone(&self.jit) }))
     }
 }
 
