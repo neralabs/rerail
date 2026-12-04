@@ -529,12 +529,32 @@ pub trait DeltaOp {
         Self::Ports::ports()
     }
 
+    /// The patterns' table its traces' folds read their sorted orders from, and each port's relation in it: a
+    /// program's wave's (the *Priced Chain Orders* page, §5). Its output traces are made reading it (`Instance::new`),
+    /// and a driver makes its input traces so (`in_patterns`). `None`: each trace folds to its own shape.
+    fn patterns(&self) -> Option<Patterns> {
+        None
+    }
+
     /// L1: equal to `run` on both sides, diffed. P1: its work follows the deltas. `want` is the demand on its outputs
     /// (`None`: all of them); `asks` its demand on its inputs.
     fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, Self::Ports>, want: Option<&Bistate<View<'_>>>, cache: &mut CacheW<Self::Cache>, out: &mut Out<Self::Ports>, asks: &mut Asks<Self::Ports>) -> Result<Work, String>;
 
     /// The plain function: the reference path, and the tests' oracle.
     fn run(&self, cx: &mut Cx<'_>, ins: &At<'_, Self::Ports>, out: &mut Out<Self::Ports>) -> Result<(), String>;
+}
+
+/// An operator's patterns' table (a chain block) and each port's relation in it (`DeltaOp::patterns`; `None`, a port
+/// whose trace folds to its own shape).
+pub struct Patterns {
+    pub table: BlockId,
+    pub ins: Vec<Option<u32>>,
+    pub outs: Vec<Option<u32>>,
+}
+
+/// Operator `op`'s input ports' patterns, a port each (`None`: its own shape): what its input traces are made reading.
+pub fn in_patterns<O: DeltaOp>(op: &O) -> Vec<Option<(BlockId, u32)>> {
+    op.patterns().map_or_else(|| vec![None; O::Ports::INS], |p| p.ins.iter().map(|s| s.map(|s| (p.table, s))).collect())
 }
 
 /// Operator `O`'s ports, declared, checked against its port set's counts.
@@ -605,7 +625,14 @@ pub type WantIn = Option<(Option<BlockId>, Option<BlockId>)>;
 impl Instance {
     pub fn new<O: DeltaOp>(op: &O, dir: &mut Directory) -> Result<Instance, String> {
         let ports = ports_of(op)?;
-        let outs = ports.outs.iter().map(|p| Trace::new(&p.shape)).collect::<Result<_, _>>()?;
+        let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape)).collect::<Result<_, _>>()?;
+        if let Some(p) = op.patterns() {
+            for (t, s) in outs.iter_mut().zip(&p.outs) {
+                if let Some(s) = *s {
+                    t.set_patterns(p.table, s);
+                }
+            }
+        }
         // A requests trace is read as a chain, as the want is: the document set reads its change since it last let
         // documents go (`DocSet::forget_unasked`); rolled up at a run's end (`roll_up_asks`).
         let asks = (0..ports.ins.len()).map(|p| O::Ports::ASKED.contains(&p).then(|| Trace::new(&asks_shape()).map(|t| t.with_roll_up(RollUp::Never))).transpose()).collect::<Result<_, _>>()?;
@@ -1156,21 +1183,26 @@ pub struct Piped {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// L6 over any wiring of operators: `stages`, in an order where each reads only the pipeline's inputs `ins` and
+/// L6 over any wiring of operators: `stages`, in an order where each reads only the pipeline's inputs `feed` and
 /// earlier stages (its ports wired by `wires`) and the pipeline's globals `gwires` names (at each state, `globals`'),
-/// stepped state by state of `heads` (the first state ∅), each stage's step over its sources' change. At every state
+/// stepped state by state of `feed` (the first state ∅, each next one's change fed as its step runs), each stage's
+/// step over its sources' change. At every state
 /// each stage's output is the composed function's: its plain function on its sources' composed outputs, the pipeline
 /// run cold from the inputs. A stage whose every input and global is the identity cuts off (L4 of the next): checks
 /// only, no launch, its output where it was. The first breach is returned.
 #[allow(clippy::too_many_arguments)]
-pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], stages: &mut [Box<dyn Stage + '_>], wires: &[Vec<Wire>], gwires: &[Vec<usize>]) -> Result<Piped, Broken> {
-    pipeline_laws_with(bench, ins, heads, globals, stages, wires, gwires, &mut |_, _, _, _| Ok(()))
+pub fn pipeline_laws(bench: &mut Bench, feed: &mut Feed<'_>, globals: &[Vec<Global>], stages: &mut [Box<dyn Stage + '_>], wires: &[Vec<Wire>], gwires: &[Vec<usize>]) -> Result<Piped, Broken> {
+    pipeline_laws_with(bench, feed, globals, stages, wires, gwires, &mut |_, _, _, _| Ok(()), &mut |_, _, _| Ok(()))
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
 /// A stage's step at a state: its work, its launches, in the validation mode its phases' ledger (`take_work`), and
 /// where the turn log is on its turns (`dir::take_turns`).
 pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>, Vec<crate::dir::TurnWork>);
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A pipeline's work at each step's end (`pipeline_laws_with`), over its inputs and its stages.
+pub type StepEnd<'c, 's> = dyn FnMut(&mut Cx<'_>, &mut Feed<'_>, &mut [Box<dyn Stage + 's>]) -> Result<(), String> + 'c;
 
 #[cfg(any(test, feature = "test-hooks"))]
 /// A pipeline's check at each state (`pipeline_laws_with`): the state, each stage's composed outputs, each stage's step,
@@ -1180,20 +1212,23 @@ pub type StateCheck<'c> = dyn FnMut(usize, &[Vec<BTreeSet<Vec<i64>>>], &[StageSt
 #[cfg(any(test, feature = "test-hooks"))]
 /// `pipeline_laws`, and at each state `check` given the state, each stage's composed outputs (the cold reference) and
 /// each stage's step: a caller's own laws over them (the delta join ladder's oracle, its work over a doubled state).
+/// Then, at each step's end (every stage's reader done, its folds due made), `end` over the inputs and the stages: a
+/// program's planning for the next step (the *Priced Chain Orders* page: its lines planned, the traces they are to
+/// probe by a new pattern folded whole).
 #[allow(clippy::too_many_arguments)]
-pub fn pipeline_laws_with(
+pub fn pipeline_laws_with<'s>(
     bench: &mut Bench,
-    ins: &[Trace],
-    heads: &[Vec<Option<BlockId>>],
+    feed: &mut Feed<'_>,
     globals: &[Vec<Global>],
-    stages: &mut [Box<dyn Stage + '_>],
+    stages: &mut [Box<dyn Stage + 's>],
     wires: &[Vec<Wire>],
     gwires: &[Vec<usize>],
     check: &mut StateCheck<'_>,
+    end: &mut StepEnd<'_, 's>,
 ) -> Result<Piped, Broken> {
     let fail = |law, step, what: String| Broken { law, step, what };
     let ports: Vec<Ports> = stages.iter().map(|s| s.ports()).collect::<Result<_, _>>().map_err(|e| fail("setup", 0, e))?;
-    if gwires.len() != stages.len() || globals.len() != heads.len() {
+    if gwires.len() != stages.len() || globals.len() != feed.states() {
         return Err(fail("setup", 0, "a global wiring a stage, and the globals at each state".into()));
     }
     for (s, g) in gwires.iter().enumerate() {
@@ -1204,7 +1239,7 @@ pub fn pipeline_laws_with(
     for (s, w) in wires.iter().enumerate() {
         let wrong = w.len() != ports[s].ins.len()
             || w.iter().any(|w| match *w {
-                Wire::Input(p) => p >= ins.len(),
+                Wire::Input(p) => p >= feed.ins().len(),
                 Wire::Stage(t, o) => t >= s || o >= ports[t].outs.len(),
             });
         if wrong {
@@ -1218,8 +1253,12 @@ pub fn pipeline_laws_with(
         c.iter().for_each(|&o| st.instance_mut().read_as_chain(o));
     }
     let mut seen = Piped::default();
-    for k in 0..heads.len() {
+    for k in 0..feed.states() {
         let mut cx = bench.cx();
+        // The step's change fed: the inputs' heads before it, and after.
+        let before_in = if k == 0 { feed.heads.clone() } else { feed.push(cx.ops, cx.dir, k - 1).map_err(|e| fail("setup", k, e))? };
+        let after_in = feed.heads.clone();
+        let ins = feed.ins();
         // The composed reference: each stage's plain function on its sources' composed outputs, in traces of its own.
         let mut composed: Vec<Vec<BTreeSet<Vec<i64>>>> = Vec::new();
         let mut built: Vec<(Vec<Trace>, Vec<Option<BlockId>>)> = Vec::new();
@@ -1228,7 +1267,7 @@ pub fn pipeline_laws_with(
                 let srcs: Vec<(&Trace, Option<BlockId>)> = wires[s]
                     .iter()
                     .map(|w| match *w {
-                        Wire::Input(p) => (&ins[p], heads[k][p]),
+                        Wire::Input(p) => (&ins[p], after_in[p]),
                         Wire::Stage(t, o) => (&built[t].0[o], built[t].1[o]),
                     })
                     .collect();
@@ -1266,7 +1305,7 @@ pub fn pipeline_laws_with(
             let src: Vec<InPort<'_>> = wires[s]
                 .iter()
                 .map(|w| match *w {
-                    Wire::Input(p) => (&ins[p], if k == 0 { None } else { heads[k - 1][p] }, heads[k][p]),
+                    Wire::Input(p) => (&ins[p], if k == 0 { None } else { before_in[p] }, after_in[p]),
                     Wire::Stage(t, o) => (&done[t].instance().outs[o], befores[t][o], done[t].instance().heads()[o]),
                 })
                 .collect();
@@ -1300,6 +1339,7 @@ pub fn pipeline_laws_with(
         for (s, st) in stages.iter_mut().enumerate() {
             st.instance_mut().roll_up_outs(&mut cx, &chained[s]).map_err(|e| fail("L6", k, format!("stage {s}'s roll-up: {e}")))?;
         }
+        end(&mut cx, feed, stages).map_err(|e| fail("L6", k, format!("the step's end: {e}")))?;
         seen.steps += 1;
     }
     Ok(seen)
@@ -1380,7 +1420,7 @@ impl Bench {
 #[allow(clippy::type_complexity)]
 fn inputs<O: DeltaOp>(op: &O, bench: &mut Bench, chain: &Chain) -> Result<Inputs, String> {
     let shapes: Vec<Shape> = ports_of(op)?.ins.into_iter().map(|p| p.shape).collect();
-    inputs_of(bench, &shapes, chain)
+    inputs_with(bench, &shapes, &in_patterns(op), chain)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1391,8 +1431,31 @@ pub type Inputs = (Vec<Trace>, Vec<Vec<Option<BlockId>>>);
 /// A trace a shape of `shapes`, each state of `chain` a layer on it: the traces, and their heads at each state (the
 /// first, ∅).
 pub fn inputs_of(bench: &mut Bench, shapes: &[Shape], chain: &Chain) -> Result<Inputs, String> {
+    inputs_with(bench, shapes, &[], chain)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// The input traces of `shapes`, each reading its patterns of `patterns` (`Trace::set_patterns`; none past its end):
+/// unrolled, as a harness's inputs are.
+fn input_traces(shapes: &[Shape], patterns: &[Option<(BlockId, u32)>]) -> Result<Vec<Trace>, String> {
+    shapes
+        .iter()
+        .enumerate()
+        .map(|(p, s)| {
+            let mut t = Trace::new(s)?.with_roll_up(RollUp::Never);
+            if let Some(&Some((table, sym))) = patterns.get(p) {
+                t.set_patterns(table, sym);
+            }
+            Ok(t)
+        })
+        .collect()
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `inputs_of`, each trace reading its patterns of `patterns` (`in_patterns`).
+pub fn inputs_with(bench: &mut Bench, shapes: &[Shape], patterns: &[Option<(BlockId, u32)>], chain: &Chain) -> Result<Inputs, String> {
     let Bench { ops, dir, .. } = &mut *bench;
-    let mut ins: Vec<Trace> = shapes.iter().map(|s| Trace::new(s).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
+    let mut ins = input_traces(shapes, patterns)?;
     let mut heads: Vec<Vec<Option<BlockId>>> = vec![vec![None; ins.len()]];
     for step in chain {
         let mut now = heads.last().cloned().expect("a state");
@@ -1405,6 +1468,86 @@ pub fn inputs_of(bench: &mut Bench, shapes: &[Shape], chain: &Chain) -> Result<I
         heads.push(now);
     }
     Ok((ins, heads))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// Input traces fed a step at a time, as a driver feeds them: each step's change pushed on its trace when the step
+/// runs, so a trace folded whole between steps (`Feed::fold_whole`) carries the next change on its fold.
+pub struct Feed<'c> {
+    ins: FeedIns<'c>,
+    steps: FeedSteps<'c>,
+    /// Each trace's head now.
+    pub heads: Vec<Option<BlockId>>,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A feed's traces: its own, or a caller's whose states are already made (`Feed::kept`).
+enum FeedIns<'c> {
+    Own(Vec<Trace>),
+    Lent(&'c [Trace]),
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A feed's steps: a chain's changes, pushed as they run, or heads already made, the first state's first.
+#[derive(Clone, Copy)]
+enum FeedSteps<'c> {
+    Chain(&'c Chain),
+    Kept(&'c [Vec<Option<BlockId>>]),
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl<'c> Feed<'c> {
+    /// A trace a shape of `shapes`, each reading its patterns of `patterns`, at ∅; `chain`'s steps to feed.
+    pub fn new(shapes: &[Shape], patterns: &[Option<(BlockId, u32)>], chain: &'c Chain) -> Result<Feed<'c>, String> {
+        Ok(Feed { ins: FeedIns::Own(input_traces(shapes, patterns)?), steps: FeedSteps::Chain(chain), heads: vec![None; shapes.len()] })
+    }
+
+    /// Traces `ins` whose states are made, `heads` at each (the first state's first): each step moves to the next.
+    pub fn kept(ins: &'c [Trace], heads: &'c [Vec<Option<BlockId>>]) -> Feed<'c> {
+        Feed { ins: FeedIns::Lent(ins), steps: FeedSteps::Kept(heads), heads: heads.first().cloned().unwrap_or_else(|| vec![None; ins.len()]) }
+    }
+
+    /// Its traces.
+    pub fn ins(&self) -> &[Trace] {
+        match &self.ins {
+            FeedIns::Own(t) => t,
+            FeedIns::Lent(t) => t,
+        }
+    }
+
+    /// Its states: the first, then one a step.
+    pub fn states(&self) -> usize {
+        match self.steps {
+            FeedSteps::Chain(c) => c.len() + 1,
+            FeedSteps::Kept(h) => h.len(),
+        }
+    }
+
+    /// Step `k`'s change pushed, a layer on each trace it changes (or its made state taken): the heads before it.
+    pub fn push(&mut self, ops: &Runner, dir: &mut Directory, k: usize) -> Result<Vec<Option<BlockId>>, String> {
+        let before = self.heads.clone();
+        match (&mut self.ins, self.steps) {
+            (FeedIns::Own(ins), FeedSteps::Chain(chain)) => {
+                for (p, pairs) in chain[k].iter().enumerate() {
+                    if !pairs.is_empty() {
+                        self.heads[p] = Some(push_layer(ops, dir, &mut ins[p], pairs)?);
+                    }
+                }
+            }
+            (_, FeedSteps::Kept(heads)) => self.heads.clone_from(&heads[k + 1]),
+            (FeedIns::Lent(_), FeedSteps::Chain(_)) => return Err("a chain fed on lent traces".into()),
+        }
+        Ok(before)
+    }
+
+    /// Input `p` folded whole (`Trace::fold_whole`): the same state, its head the fold's. Its own traces' alone.
+    pub fn fold_whole(&mut self, ops: &Runner, dir: &mut Directory, p: usize) -> Result<(), String> {
+        let FeedIns::Own(ins) = &mut self.ins else { return Err("a lent trace folded".into()) };
+        if let Some(h) = ins[p].fold_whole(ops, dir, Tiling::WHOLE)? {
+            self.heads[p] = Some(h);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

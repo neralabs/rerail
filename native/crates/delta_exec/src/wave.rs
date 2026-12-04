@@ -553,28 +553,23 @@ pub struct Cross<P> {
     pub ports: core::marker::PhantomData<fn() -> P>,
 }
 
-/// `shape` with an index for each pattern of `patterns` (a chain block's: relation, arity, bound columns) that probes
-/// relation `sym` by columns its canonical order does not begin with: an `Order` on the pattern's columns (the *Join
-/// Phase Build* page, §7: every pattern a chain probes on a trace is an index of that trace's shape). So each probe of
-/// a pattern reads its key's rows through an index, never a scan of its layers. A recursive relation's (`levels`) key is
-/// the pattern's columns then its level column (0364; the joins design pass's §4.6 and §4.8): a removal check's probe,
-/// capped below a level, reads the run's rows below it alone (`State::matching_below`), and the others the key's run.
-pub fn indexed(mut shape: rerail_blocks::layer::Shape, sym: u32, patterns: &[(u32, u32, u32)]) -> rerail_blocks::layer::Shape {
-    for &(r, _, mask) in patterns {
-        if r != sym {
-            continue;
-        }
-        let mut key: Vec<u16> = (0..shape.columns.len() as u16).filter(|&c| mask >> c & 1 != 0).collect();
-        if shape.levels {
-            key.push(shape.columns.len() as u16 - 1);
-        }
-        let led = shape.order.get(..key.len()).is_some_and(|o| o == key.as_slice());
-        let has = shape.indexes.iter().any(|ix| matches!(ix, rerail_blocks::layer::IndexSpec::Order { key: k, .. } if *k == key));
-        if !key.is_empty() && !led && !has {
-            shape.indexes.push(rerail_blocks::layer::IndexSpec::Order { key, fences: false, prints: false });
-        }
-    }
-    shape
+/// A program's planning at a step's end, for the next (the *Priced Chain Orders* page; decided 2026-12-04: plan after
+/// the wave, whose probes read the before states too): its lines' measures folded and those due listed
+/// (`chains::plan_lines`), each listed line priced and put in its cheapest order and the patterns' table rebuilt
+/// (`chains::plan_order`), over `rels`, each relation the program's waves read or write (its symbol, arity, and its
+/// heads before and after the step). The relations to fold whole, by symbol: those a pattern of the table finds a
+/// member of their state no index answers it by, so the next step's line probes none by a scan.
+pub fn plan_step(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[(u32, usize, Option<BlockId>, Option<BlockId>)]) -> Result<Vec<u32>, String> {
+    use rerail_delta_twins::chains as ch;
+    let binds: Vec<Bind> = rels.iter().map(|&(sym, arity, before, after)| Bind { sym, arity, before, after, out: None, docs: None, counts: None }).collect();
+    let id = rels_block(dir, &binds, &[], None)?;
+    let ran = crate::chains::plan_lines(ops, dir, chains, id, false).and_then(|()| crate::chains::plan_order(ops, dir, chains, id, 0, true));
+    dir.release(id);
+    ran?;
+    let l = dir.read("the fold list", &[chains.block, chains.memo])?;
+    let (b, memo) = (l.block(0), l.block(1));
+    let at = ch::memo_folds_at(ch::answer(b).chains as usize);
+    Ok((0..word::<u32>(memo, ch::MH_FOLDS_AT) as usize).map(|i| word::<u32>(memo, at + 4 * i)).collect())
 }
 
 impl<P: crate::contract::PortSet> Cross<P> {
@@ -604,19 +599,11 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
     type Cache = ();
     const READS_STATES: bool = false;
 
-    /// Its port set's ports, each relation's shape indexed by the patterns its chains probe it by (`indexed`; the
-    /// document set's port as it is: its columns are not the rule's).
-    fn ports(&self) -> crate::contract::Ports {
-        let mut p = P::ports();
-        for (k, port) in p.ins.iter_mut().enumerate() {
-            if self.docs != Some(k) {
-                port.shape = indexed(port.shape.clone(), self.ins[k], &self.chains.patterns);
-            }
-        }
-        for (k, port) in p.outs.iter_mut().enumerate() {
-            port.shape = indexed(port.shape.clone(), self.outs[k], &self.chains.patterns);
-        }
-        p
+    /// Its traces' patterns: its chain block's table, each port's relation by its symbol (the document set's port its
+    /// own shape: its columns are not the rule's). Each fold of a trace builds the orders its lines probe it by.
+    fn patterns(&self) -> Option<crate::contract::Patterns> {
+        let ins = self.ins.iter().enumerate().map(|(k, &s)| (self.docs != Some(k)).then_some(s)).collect();
+        Some(crate::contract::Patterns { table: self.chains.block, ins, outs: self.outs.iter().map(|&s| Some(s)).collect() })
     }
 
     fn delta(

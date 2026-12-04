@@ -452,5 +452,6 @@ pub fn l1_pipeline(bench: &mut Bench, base: &Path) -> Result<crate::contract::Pi
     let (docs, _, heads, globals) = crate::boot::l0_edit_chain(bench, base, false)?;
     let mut stages: Vec<Box<dyn Stage>> = vec![Box::new(Staged::new(&L1, &mut bench.dir)?), Box::new(Staged::new(&crate::toys::Heads, &mut bench.dir)?)];
     let wires = [vec![Wire::Input(0)], vec![Wire::Stage(0, 0)]];
-    pipeline_laws(bench, std::slice::from_ref(&docs.tape), &heads, &globals, &mut stages, &wires, &[vec![0], Vec::new()]).map_err(|b| format!("{b:?}"))
+    let mut feed = crate::contract::Feed::kept(std::slice::from_ref(&docs.tape), &heads);
+    pipeline_laws(bench, &mut feed, &globals, &mut stages, &wires, &[vec![0], Vec::new()]).map_err(|b| format!("{b:?}"))
 }
