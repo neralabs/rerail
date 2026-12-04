@@ -1351,6 +1351,12 @@ impl Gen<'_> {
                 free_all(self, held);
                 d
             }
+            Builtin::ClockNs => {
+                // The SIMD group's one read (`run`'s `lane_builtin`), a scalar.
+                let d = self.alloc(Class::S, m);
+                self.emit(I::SBuiltin, fields(b as u32, m.0, 0), [d.r, 0, 0, 0]);
+                d
+            }
             Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups => {
                 let dim = self.scalar(args[0]);
                 let d = self.alloc(Class::S, m);

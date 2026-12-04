@@ -143,6 +143,8 @@ pub enum O {
     Bar,
     /// A poll of another group's progress.
     Yield,
+    /// The device's clock (`Builtin::ClockNs`), of `m`: the SIMD group's one read, each its own.
+    Clock,
     /// A SIMD group barrier: what its lanes wrote before it, each lane reads after it (cross-lane: a chunk of fewer
     /// lanes than the group's ends at it).
     SgBar,
@@ -202,7 +204,7 @@ impl Inst {
     pub fn uses(&self) -> impl Iterator<Item = V> {
         let (a, b, c, d) = (self.a, self.b, self.c, self.d);
         let u: [Option<V>; 4] = match self.op {
-            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => [None; 4],
+            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::Clock | O::SgBar | O::Jump | O::Halt => [None; 4],
             O::Bin => [Some(a), Some(b), Some(c), None],
             O::MAnd | O::MOr | O::MAndNot => [Some(a), Some(b), None, None],
             O::Un | O::Cast | O::MaskOf | O::Any | O::AnyGroup | O::Bits | O::Lid | O::Gid | O::GroupInfo => [Some(a), None, None, None],
@@ -224,7 +226,7 @@ impl Inst {
         let op = self.op;
         let Inst { a, b, c, d, .. } = self;
         let v: Vec<&mut u32> = match op {
-            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => vec![],
+            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::Clock | O::SgBar | O::Jump | O::Halt => vec![],
             O::Bin => vec![a, b, c],
             O::MAnd | O::MOr | O::MAndNot | O::First | O::Load | O::Zero | O::Reduce => vec![a, b],
             O::LaneOp => vec![a, b, d],
@@ -418,8 +420,10 @@ fn lane_is(insts: &[Inst], c: V) -> Option<V> {
 pub const MAX_VALUES: usize = 20_000;
 
 /// The most values a function's builder may make (dead ones and those simplified away among them, which `finish`
-/// drops): a function past it would be past `MAX_VALUES`, its build stopped there.
-const MAX_MADE: usize = 8 * MAX_VALUES;
+/// drops): a function past it would be past `MAX_VALUES`, its build stopped there. Builds make many times what they
+/// keep: JSON's tier 1 kernels 16 times (`json_t1_carry`, 51,593 made, 3,147 kept) and 29 times (`json_t1_write_g`,
+/// 169,810 made, 5,838 kept), in 0.2 s each (`RERAIL_UKL_VEC_TIMES`).
+const MAX_MADE: usize = 32 * MAX_VALUES;
 
 
 /// The most masks and values `Fb::one_lane`'s walk looks at (`Fb::frame_free`'s too): past them, not one lane.
@@ -2180,6 +2184,37 @@ impl<'a, 't> Fb<'a, 't> {
         self.insts[self.resolve(x) as usize].shape
     }
 
+    /// `x`'s value where it is known as it is built: a constant, or a cast, `!` or operation of known values, by the
+    /// rules `simplify` folds them by (none where it would not).
+    fn static_of(&self, x: V) -> Option<u64> {
+        self.static_at(x, 32)
+    }
+
+    fn static_at(&self, x: V, depth: u32) -> Option<u64> {
+        use crate::simplify::{fold_bin, small};
+        let i = self.insts[self.resolve(x) as usize];
+        if i.op == O::Const {
+            return Some(u64::from(i.a) | u64::from(i.b) << 32);
+        }
+        let d = depth.checked_sub(1)?;
+        match i.op {
+            O::Cast => {
+                let v = self.static_at(i.a, d).filter(|&v| small(v, M(i.b)))?;
+                let r = if i.m == M::B { u64::from(v != 0) } else { v };
+                small(r, i.m).then_some(r)
+            }
+            O::Bin => {
+                let (a, b) = (self.static_at(i.a, d)?, self.static_at(i.b, d)?);
+                if !(small(a, M(i.d)) && small(b, M(i.d))) {
+                    return None;
+                }
+                fold_bin(Op::of(u32::from(i.sub)), a, b).filter(|&r| small(r, i.m))
+            }
+            O::Un if Op::of(u32::from(i.sub)) == Op::LNot => self.static_at(i.a, d).map(|v| u64::from(v == 0)),
+            _ => None,
+        }
+    }
+
     fn m_of(&self, x: V) -> M {
         self.insts[self.resolve(x) as usize].m
     }
@@ -2213,6 +2248,11 @@ impl<'a, 't> Fb<'a, 't> {
     /// A branch on uniform `c` to blocks `t` and `e`, which other branches may reach too (sealed by the caller): a
     /// branch's own blocks (a branch's targets have no other predecessor), each a jump on.
     fn br_to(&mut self, c: V, t: u32, e: u32) {
+        // A known condition: a jump to its side, the other side's block reached by no branch of it.
+        if let Some(k) = self.static_of(c) {
+            self.jump(if k != 0 { t } else { e });
+            return;
+        }
         let (a, b) = self.br(c);
         self.switch_to(a);
         self.jump(t);
@@ -2232,6 +2272,10 @@ impl<'a, 't> Fb<'a, 't> {
             let mid = self.block();
             if and { self.cond_to(site, kids[0], mid, e)? } else { self.cond_to(site, kids[0], t, mid)? }
             self.seal(mid);
+            // Its left side decided it (a known value): the right side is never evaluated.
+            if self.preds[mid as usize].is_empty() {
+                return Ok(());
+            }
             self.switch_to(mid);
             return self.cond_to(site, kids[1], t, e);
         }
@@ -2770,6 +2814,12 @@ impl<'a, 't> Fb<'a, 't> {
 
     fn stmt(&mut self, n: usize) -> R<()> {
         let v = self.v;
+        // A block no branch reaches (sealed with no predecessor, past the entry: a known condition's side not taken,
+        // or what follows a side that left): its statements are not built.
+        let b = self.cur as usize;
+        if b != 0 && self.sealed[b] && self.preds[b].is_empty() {
+            return Ok(());
+        }
         // Only a block's and a uniform branch's sides' ends may go past the statements that follow (`dead`): a
         // loop's, a switch's, a call's, a masked branch's join them.
         let skips = self.skips;
@@ -2906,6 +2956,21 @@ impl<'a, 't> Fb<'a, 't> {
         let direct = !check && v.kind(self.logic_of(kids[0])) == Kind::Logic && self.agreed_cond(kids[0]);
         let c = if direct { NONE } else { self.cond(kids[0])? };
         let c = if !direct && self.agreed_cond(kids[0]) { self.assumed(kids[0], c) } else { c };
+        // A known condition (a constant, as a kernel's own phase passed down): its side alone is built, here.
+        if let Some(k) = (!direct).then(|| self.static_of(c)).flatten() {
+            let skips = self.skips;
+            if let Some(&side) = if k != 0 { kids.get(1) } else { kids.get(2) } {
+                self.stmt(side)?;
+            }
+            // A side whose lanes have all left: what follows is reached by no branch (`dead`, as below).
+            if skips && self.cur() == self.none() {
+                self.dead.push(self.cur);
+                let after = self.block();
+                self.seal(after);
+                self.switch_to(after);
+            }
+            return Ok(());
+        }
         if direct || self.is_uniform(c) {
             let skips = self.skips;
             let (t, e) = if direct {
@@ -2920,22 +2985,28 @@ impl<'a, 't> Fb<'a, 't> {
             };
             let join = self.block();
             // A side whose lanes have all left goes past the statements that follow, where they do (`dead`); one
-            // side at least joins.
-            self.switch_to(t);
-            self.stmt(kids[1])?;
-            let t_dead = skips && self.cur() == self.none();
-            let t_end = self.cur;
-            if !t_dead {
-                self.jump(join);
+            // side at least joins. A side no branch reaches (its condition known) is not built.
+            let (t_on, e_on) = (!self.preds[t as usize].is_empty(), !self.preds[e as usize].is_empty());
+            let (mut t_dead, mut t_end) = (false, t);
+            if t_on {
+                self.switch_to(t);
+                self.stmt(kids[1])?;
+                t_dead = skips && self.cur() == self.none();
+                t_end = self.cur;
+                if !t_dead {
+                    self.jump(join);
+                }
             }
-            self.switch_to(e);
-            if kids.len() > 2 {
-                self.stmt(kids[2])?;
-            }
-            if skips && !t_dead && self.cur() == self.none() {
-                self.dead.push(self.cur);
-            } else {
-                self.jump(join);
+            if e_on {
+                self.switch_to(e);
+                if kids.len() > 2 {
+                    self.stmt(kids[2])?;
+                }
+                if skips && !t_dead && self.cur() == self.none() {
+                    self.dead.push(self.cur);
+                } else {
+                    self.jump(join);
+                }
             }
             if t_dead {
                 self.dead.push(t_end);
@@ -3901,6 +3972,10 @@ impl<'a, 't> Fb<'a, 't> {
                 let c = self.cur();
                 let r = self.ins_sub(O::Atomic, b as u32, m, [ops[0], ops[1], ops[2], c]);
                 set(self, r, if one { Shape::Uniform } else { Shape::Lanes })
+            }
+            Builtin::ClockNs => {
+                let r = self.ins(O::Clock, m, 0, 0, 0, 0);
+                set(self, r, Shape::Uniform)
             }
             Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups => {
                 let dim = self.scalar(args[0]);

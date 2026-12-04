@@ -4168,7 +4168,7 @@ impl Em<'_> {
             }
             Kind::Builtin => {
                 let b = Builtin::of(self.v.w(i, 0));
-                matches!(b, Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::MemFence) || b as u32 >= Builtin::Popcount as u32
+                matches!(b, Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::MemFence) || (b as u32 >= Builtin::Popcount as u32 && b != Builtin::ClockNs)
             }
             _ => true,
         })
@@ -8321,6 +8321,8 @@ impl Em<'_> {
                 V::S(format!("(l.groups[{d}] * l.block[{d}])"), M::U32)
             }
             Builtin::Yield => V::None,
+            // A trace's clock: the JIT's and the interpreter's only (a kernel's Rust has none to read).
+            Builtin::ClockNs => return err("the device's clock"),
             // A group of one chunk: its threads in step.
             Builtin::Barrier | Builtin::SubGroupBarrier if self.one => V::None,
             // The thread's lane in its SIMD group of 32: its chunk's lanes from `lid0`'s (a chunk lies in one group).

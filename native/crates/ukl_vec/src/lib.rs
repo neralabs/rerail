@@ -91,6 +91,13 @@ impl Source {
 /// The preprocessing of this path (`rerail_ukl::Preprocess::vector`): the `Vec` backend's, its SIMD groups the
 /// program's (`UKL_SIMD_WIDTH`, which a program may define before its includes: a delta program for the CPU's groups of
 /// 8, rerail-delta-device's `program_text`), else the shim's 32 lanes.
+/// The vector path's device clock (`Builtin::ClockNs`): nanoseconds of the host's monotonic clock since the process's
+/// first read of it.
+pub fn clock_ns() -> u64 {
+    static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BASE.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
 pub fn preprocess() -> rerail_ukl::Preprocess {
     rerail_ukl::Preprocess::vector()
 }

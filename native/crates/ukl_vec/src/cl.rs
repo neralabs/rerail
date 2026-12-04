@@ -79,7 +79,8 @@ pub const H_AGREE: i32 = 2;
 pub const H_FAIL: i32 = 3;
 pub const H_COPY: i32 = 4;
 pub const H_ZERO: i32 = 5;
-pub const HELPERS: usize = 6;
+pub const H_CLOCK: i32 = 6;
+pub const HELPERS: usize = 7;
 
 /// An exchange area's half: the lanes' values (8 bytes a lane), then their bits at `XWORD`.
 pub const XHALF: i32 = 512;
@@ -5383,6 +5384,10 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let sg = self.sg;
                 self.helper(H_YIELD, 1, 0, &[sg]);
                 Rp::None
+            }
+            O::Clock => {
+                let t = self.helper(H_CLOCK, 0, 1, &[])[0];
+                Rp::U(norm_u(&mut self.b, i.m, t))
             }
             O::Call => {
                 let callee = &self.ssa.funcs[i.a as usize];

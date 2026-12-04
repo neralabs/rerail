@@ -1762,8 +1762,8 @@ UKL_DEFINE_KERNEL(tier1, {p}carry,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_CARRY);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_CARRY __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}count,
@@ -1775,8 +1775,8 @@ UKL_DEFINE_KERNEL(tier1, {p}count,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_COUNT);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_COUNT __UKL_ARGS);
 }}
 
 // The masks' shape's (`<ukl/warp.h>`'s `UKL_T1_SHAPE` 2) chunks' first records (`<ukl/lex_run.h>`'s BASES).
@@ -1789,8 +1789,8 @@ UKL_DEFINE_KERNEL(tier1, {p}bases,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_BASES);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_BASES __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}write,
@@ -1802,8 +1802,8 @@ UKL_DEFINE_KERNEL(tier1, {p}write,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_WRITE __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}write_g,
@@ -1818,10 +1818,10 @@ UKL_DEFINE_KERNEL(tier1, {p}write_g,
                LID0,     uint32_t, lid,    )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_G);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
     r.uni = uni + (UKL_T1_UNI == 1 ? (lid / UKL_SIMD_WIDTH) * UKL_T1_UNI_N : 0u);
     r.gst = gst + (UKL_T1_STAGE ? (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES : 0u);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_WRITE_G __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}write_l,
@@ -1835,9 +1835,9 @@ UKL_DEFINE_KERNEL(tier1, {p}write_l,
                LID0,     uint32_t, lid,    )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_L);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
     r.stage = stage + lid * UKL_LEX_RING;
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_WRITE_L __UKL_ARGS);
 }}
 "#
     );

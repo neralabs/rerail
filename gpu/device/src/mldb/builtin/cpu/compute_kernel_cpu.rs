@@ -96,7 +96,8 @@ fn visual_studio_clang() -> Option<String> {
     String::from_utf8_lossy(&o.stdout).lines().next().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string)
 }
 
-/// The CPU device: the host, with its C++ compiler.
+/// The CPU device: the host. Its kernels run as their Rust or on the vector path (`rerail_gpu::vec`); the host's
+/// C++ compiler (`compile_from_source`) is the ahead-of-time build's and the tests', never a run's.
 #[derive(Clone, Copy, Debug)]
 pub struct CpuDevice {
     _private: (),
@@ -105,9 +106,9 @@ pub struct CpuDevice {
 pub type CpuDeviceRef = CpuDevice;
 
 impl CpuDevice {
-    /// The CPU device, where the host has a C++ compiler.
+    /// The CPU device: every host has one.
     pub fn system_default() -> Option<CpuDevice> {
-        compiler().ok().map(|_| CpuDevice { _private: () })
+        Some(CpuDevice { _private: () })
     }
 
     /// The CPU device whatever compiler the host has: its kernels their Rust where they have it, the rest by the
@@ -970,10 +971,11 @@ mod tests {
     /// A kernel of `text` compiled for the CPU, apart from the process's device (these tests run whatever
     /// `RERAIL_GPU` is).
     fn compile(name: &str, text: &str) -> Option<(CpuDevice, CpuComputeFunctionLibrary)> {
-        let Some(device) = CpuDevice::system_default() else {
+        if compiler().is_err() {
             eprintln!("no C++ compiler: skipped");
             return None;
-        };
+        }
+        let device = CpuDevice::host();
         let path = format!("/<tests>/{name}");
         let source = rerail_ukl::Preprocess::new(rerail_ukl::Backend::Cpu).file(&path, text).run(&path).unwrap_or_else(|e| panic!("{e}"));
         Some((device, CpuComputeFunctionLibrary::compile_from_source(&device, &source, name).unwrap_or_else(|e| panic!("{e}"))))
