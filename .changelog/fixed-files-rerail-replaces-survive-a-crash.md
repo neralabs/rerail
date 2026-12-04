@@ -1,1 +1,0 @@
-A power cut or system crash just after Rerail rewrites one of its files, such as the daemon's state or its record of how far it read a Cursor transcript, no longer leaves that file empty or cut short: Rerail flushes the new file to the disk first.

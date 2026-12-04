@@ -208,7 +208,8 @@ secret-like files. These controls bind only an agent that reaches Rerail through
     session. A Rerail command run inside one (the CLI reads the session from the variable the agent's host sets,
     `cliRecordedBy`) records as a session's start does, and is refused where it would start, stop, set up or add
     rules to a repository its checkout is not accepted into (`refuseUnacceptedForAgent`); so `/rerail-start` accepts
-    nothing. An automatic recording never makes a repository keyed by a remote: a new repository it makes is keyed
+    nothing in Claude Code, Cursor or Codex. In OMP and Pi it is a slash command the person types, run without the
+    agent's variables (`withoutAgentMarkers`), and records as the person. An automatic recording never makes a repository keyed by a remote: a new repository it makes is keyed
     by the clone id (`clone:<id>`) and accepted, as is a worktree an accepted checkout lists. One that files a checkout
     under a repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it
     under, is kept not accepted (`checkouts.accepted`) until a person runs `rerail start` there in a terminal of their
@@ -467,6 +468,10 @@ Rerail's files are private to the person's OS user: folders 0700, files 0600 (ex
 - A steer's receipt the daemon took while another process held the database waits in `rerail.sqlite-receipts/`
   beside it, 0700 with files 0600, until its record is made; the next daemon records what is left
   (`keepReceipt` in `src/runtime/session-store.ts`).
+- A `.rerail` rule created by you is written out for the engine under `created-rules/` beside the database, 0700 with
+  files 0600. Each folder and file an earlier build left there open to others is tightened at the database's next
+  writable open, and a file found there with group or other access when it is written again
+  (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`).
 - An event a hook left while the daemon ran but did not read (a prompt, a reply or a tool's input, its recognized
   secrets redacted and a tool's output left out) waits in `untaken-events/` in the home, 0700 with files 0600, until
   the daemon takes it (`src/engine/storage/untaken-events.ts`). A process that can write there can already read
@@ -600,7 +605,7 @@ write the database, and act as the person through `/api` or the CLI. Any agent c
 - An agent can add a rule whose message reaches every later session in the repository, change a rule created by you
   in place, or save a copy of a By Rerail rule that checks less and turns the original off.
 - The CLI tells a coding agent's session from a person's terminal by an environment variable the agent's host sets,
-  which an agent with a shell can unset, and which OMP does not set at all. A `rerail start` run so counts as the
+  which an agent with a shell can unset; OMP sets none, so Rerail's OMP extension sets `OMP_CODING_AGENT` for its shell. A `rerail start` run so counts as the
   person's and accepts its checkout into the repository the folder names, and a `rerail rules add` run so writes a
   rule that counts as the person's, so it runs on secret-like files too. The host's permission flow decides whether
   the person is asked first.
@@ -1106,8 +1111,11 @@ alone, and a records folder another program made one under which each record is 
 
 - The content store's folder is created 0700 and its database 0600; SQLite gives `-wal` and `-shm` the same mode.
 - On open, Rerail tightens the home and these files if other users could read them and the person owns them:
-  `rerail.sqlite*`, `harness.sqlite*`, `daemon.json*`, `access-token*`, `daemon.log*`, `claude-status-lines/`, `*.pre-update`. It
-  never follows a symlink to do so.
+  `rerail.sqlite*`, `harness.sqlite*`, `daemon.json*`, `access-token*`, `daemon.log*`, `claude-status-lines/`, `created-rules/`, `*.pre-update`. It
+  never follows a symlink to do so. `claude-status-lines/` or `created-rules/`, when other users could enter it, is
+  tightened with all it holds, what is in it first; a folder whose name only starts with one of these names, as a
+  backup folder beside the database, is tightened alone. A folder named with `--database` keeps the mode it has unless
+  Rerail makes it; these files in it are tightened all the same.
 - The rule-pack staging folder is created 0700.
 
 **Mitigated on every system** (`src/daemon/daemon.ts:loadDaemonTls`): a daemon TLS key other accounts can read, by its
@@ -1317,11 +1325,12 @@ Minor ways another OS user on the same machine could see Rerail's secrets or sta
 - `openInBrowser` puts the dashboard link in `argv` (`/usr/bin/open`, `xdg-open`), readable by other users via `ps`
   while the process runs. The link carries a one-time code, which the first browser to use it spends. Accepted: the
   window is short. The opener runs by its absolute path on macOS. On Linux `xdg-open` is taken only from `PATH`
-  entries Git's search trusts, and runs with only those entries on `PATH` and the desktop session's own variables
-  (display, D-Bus, `XDG_*`, `HOME`, locale; no `BROWSER`, no `LD_PRELOAD`), so a repository's environment cannot put
-  its own program there to receive the link
-  (`browserOpener`, `src/runtime/daemon-control.ts`). `rerail manage` and `rerail daemon start --open` open no browser
-  when their output is not a terminal, as a coding agent's shell runs them.
+  entries Git's search trusts, and runs with only those entries on `PATH`, the caller's other variables less `BROWSER`, the loader and toolkit
+  plugin variables (`OPENER_DROPPED_VARIABLES`) and any `XDG_CONFIG_*` or `XDG_DATA_*` handler folder outside the
+  trusted entries, so a repository's environment cannot put its own program there to receive the link
+  (`browserOpener`, `openerEnvironment`, `src/runtime/daemon-control.ts`). When their output is not a terminal, as a
+  coding agent's shell runs them, `rerail manage` and `rerail daemon start --open` ask the daemon to open the page, so
+  the code never reaches their output.
 - The enforcer's spool in `tmpdir()` survives a crash.
 - On Windows a hook learns that the pipe `RERAIL_ENGINE_SOCKET` names is the home's daemon on one connection (Windows
   names the process serving the pipe, or the engine there proves it holds the capability) and sends the event, with

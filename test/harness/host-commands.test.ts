@@ -166,6 +166,17 @@ describe("/rerail", () => {
     ]);
   });
 
+  it("says /rerail-start accepts a checkout no person accepted, since it runs as the person here", async () => {
+    const read = withSession({ status: "not-set-up", repositoryState: "not-set-up" });
+    mocks.summary.mockResolvedValueOnce({ ...read, presentation: { ...read.presentation, accepted: false } });
+    const { run, notices } = commandHarness();
+    await run("rerail");
+    expect(notices[0]?.message.split("\n").slice(0, 2)).toEqual([
+      "○ Rerail is on in acme-web, but no rules are checked: a coding agent's session recorded this checkout, and no person accepted it.",
+      "  Accept it with /rerail-start, or `rerail start` here in a terminal of your own.",
+    ]);
+  });
+
   it("says a daemon that did not answer in time is running, and asks it nothing more", async () => {
     mocks.summary.mockResolvedValueOnce(withSession({ status: "not-answering", repositoryState: null }));
     const session = commandHarness();
