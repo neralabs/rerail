@@ -1,0 +1,58 @@
+.policy "bandit-b607-start-process-with-partial-path" revision 3
+.description "Use a full path for the executable when starting a process; a bare program name is looked up on PATH and can be hijacked."
+.language python
+.mode steer
+.scope include "**/*.py"
+// Bandit's B607 (start_process_with_partial_path): a call to any of the shell_injection functions (subprocess,
+// shell and no_shell groups) whose first positional argument, or that argument's first element when it is a list,
+// is a str constant that does not start with a drive letter and colon, `/`, `\` or `.`.
+//   subprocess.call(["ls", "-l"])          B607
+//   os.system("ls")                        B607
+//   subprocess.call(["/bin/ls", "-l"])     not reported (a full path)
+//   subprocess.call(cmd)                   not reported (not a constant)
+//   subprocess.call(("ls", "-l"))          not reported (a tuple: Bandit looks into lists only)
+
+#include "python/security.rerail"   // qual_call, process_fn, pos_arg (and python/ast: str_const, unparen)
+
+.violation B607(at: node) code "B607"
+    "Use an absolute path for this executable; a bare program name is looked up on PATH and can be hijacked."
+    suppress nosec "B607"
+B607(c) :- qual_call(c, q), process_fn(_, q), pos_arg(c, 0, a), program(a, p), !full_path(p).
+
+// program(a, p): the executable Bandit reads from first argument a: a itself, or the first element of a list, when it
+// is a str `ast.Constant` (python/ast's str_const: plain or implicitly concatenated, decoded; no bytes or f-string).
+.decl program(a: node, p: symbol)
+program(a, p) :- str_const(a, p).
+program(a, p) :- kind(a, "list"), child(a, e0, j), !kind(e0, "comment"),
+    j = min k : { child(a, x, k), !kind(x, "comment") }, unparen(e0, e), str_const(e, p).
+// full_path(p): Bandit's `^(?:[A-Za-z](?=\:)|[\\\/\.])`, matched at the start.
+.decl full_path(p: symbol)
+full_path(p) :- program(_, p), match("(?s)(?:[A-Za-z]:|[\\\\/.]).*", p).
+
+// Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise.
+.test bare_program_names_are_reported
+    .fixture "app/run.py" ```
+        import os
+        import subprocess
+        subprocess.call(["ls", "-l"])
+        os.system("ls")
+        subprocess.Popen("git status", shell=True)
+        ```
+    .expect B607 at "app/run.py":3
+    .expect B607 at "app/run.py":4
+    .expect B607 at "app/run.py":5
+.end
+
+.test full_paths_and_non_constants_pass exactly
+    .fixture "app/run.py" ```
+        import os
+        import subprocess
+        subprocess.call(["/bin/ls", "-l"])
+        os.system("./build.sh")
+        os.startfile("C:\\tools\\app.exe")
+        subprocess.call(cmd)
+        subprocess.call(("ls", "-l"))
+        subprocess.call([prog, "ls"])
+        subprocess.call(f"ls {d}")
+        ```
+.end

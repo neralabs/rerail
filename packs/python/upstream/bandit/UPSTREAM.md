@@ -14,6 +14,7 @@ The fixtures listed below were written by Rerail for the pinned tool to score, b
 | `upstream/bandit/fixtures/rerail/nosec/B112.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B113.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B201.py` | written by Rerail |
+| `upstream/bandit/fixtures/rerail/nosec/B202.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B301.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B302.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B303.py` | written by Rerail |
@@ -50,6 +51,7 @@ The fixtures listed below were written by Rerail for the pinned tool to score, b
 | `upstream/bandit/fixtures/rerail/nosec/B508.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B509.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B606.py` | written by Rerail |
+| `upstream/bandit/fixtures/rerail/nosec/B607.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B609.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B610.py` | written by Rerail |
 | `upstream/bandit/fixtures/rerail/nosec/B612.py` | written by Rerail |

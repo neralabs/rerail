@@ -7,6 +7,7 @@ import pickle
 import random
 import ssl
 import subprocess
+import tarfile
 import telnetlib
 import tempfile
 import urllib.request
@@ -49,6 +50,7 @@ for _ in range(1):
         continue
 requests.get("https://example.com")
 Flask(__name__).run(debug=True)
+tarfile.open("x").extractall()
 pickle.loads(b"")
 marshal.loads(b"")
 hashes.MD5()
@@ -75,6 +77,7 @@ paramiko.SSHClient().set_missing_host_key_policy(paramiko.AutoAddPolicy())
 CommunityData("public", mpModel=0)
 UsmUserData("u")
 os.execl("/bin/ls", "ls")
+os.execlp("ls", "ls")
 subprocess.Popen("/bin/chown * /tmp", shell=True)
 User.objects.filter(username="a").extra(dict(could_be="insecure"))
 logging.config.listen(9999)

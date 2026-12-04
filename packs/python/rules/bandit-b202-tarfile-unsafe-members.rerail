@@ -1,0 +1,53 @@
+.policy "bandit-b202-tarfile-unsafe-members" revision 3
+.description "Validate members before calling extractall() on an archive from tarfile.open; crafted entries can write files outside the target directory."
+.language python
+.mode steer
+.scope include "**/*.py"
+// Bandit's B202 (tarfile_unsafe_members): a call whose function name contains `extractall`, once the file has
+// imported `tarfile` exactly (`import tarfile`, aliased or not, or `from . import tarfile`), unless its `filter=`
+// keyword is the str constant "data" (a name `data` or an attribute `tarfile.data` does not count). Bandit does not
+// trace the receiver, so any `extractall` counts, `zipfile`'s included. Its severity levels for `members=` are not
+// modelled: every finding has one message.
+//   import tarfile
+//   tar.extractall(path)                    B202
+//   tar.extractall(path, filter="data")     not reported
+//   from tarfile import open                does not count as importing tarfile
+
+#include "python/security.rerail"   // call_leaf, import_entry, kwarg, literal
+
+.violation B202(at: node) code "B202"
+    "Pass filter=\"data\" to this extractall call, or validate each member's path, so entries can't escape the target directory."
+    suppress nosec "B202"
+B202(c) :- call_leaf(c, x), contains("extractall", x), docof(c, d), tarfile_imported(d, k), visit_index(c, j), k < j,
+    !data_filter(c).
+
+// tarfile_imported(d, k): document d's first `import tarfile` (security's import_entry "tarfile", which `from . import
+// tarfile` also gives) is at visit index k, in Bandit's walk order; a call after it sees `tarfile` in Bandit's
+// `imports` (its is_module_imported_exact).
+.decl tarfile_imported(d: number, k: number)
+tarfile_imported(d, k) :- import_entry(i, "tarfile"), docof(i, d),
+    k = min j : { import_entry(i2, "tarfile"), docof(i2, d), visit_index(i2, j) }.
+
+// data_filter(c): c passes `filter=` the str constant "data" (parenthesized, or implicitly concatenated).
+.decl data_filter(c: node)
+data_filter(c) :- kwarg(c, "filter", v), literal(v, "str", "data"), (kind(v, "string") ; kind(v, "concatenated_string")).
+
+// Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise.
+.test extractall_after_a_tarfile_import_is_reported
+    .fixture "app/unpack.py" ```
+        import tarfile
+        with tarfile.open(path) as tar:
+            tar.extractall(dest)
+            tar.extractall(dest, filter="data")
+        ```
+    .expect B202 at "app/unpack.py":3
+    .expect no B202 at "app/unpack.py":4
+.end
+
+.test no_tarfile_import_passes exactly
+    .fixture "app/unpack.py" ```
+        from tarfile import open
+        with open(path) as tar:
+            tar.extractall(dest)
+        ```
+.end
