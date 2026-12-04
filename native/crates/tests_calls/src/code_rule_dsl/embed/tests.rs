@@ -133,10 +133,7 @@ fn scope_and_usage_read_an_embedded_program() {
         Some(Form::Definition)
     );
     let usage = Usage::build(&table, &doc.root(), usize::MAX, &|| false).expect("usage");
-    let scope = table
-        .scopes
-        .iter()
-        .position(|scope| scope.bindings.contains_key("go"))
+    let scope = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, "go").is_some())
         .expect("go is bound");
     let go = BindingId {
         scope: scope as u32,

@@ -375,10 +375,9 @@
             let table =
                 ScopeTable::build(root, dialect, usize::MAX, &|| false).expect("scope table");
             let mut names = table
-                .scopes
-                .iter()
-                .flat_map(|scope| scope.bindings.iter())
-                .flat_map(|(name, bindings)| {
+                .bindings
+                .every()
+                .flat_map(|(_, name, bindings)| {
                     bindings.iter().filter_map(|binding| {
                         let span = binding.name?;
                         Some((

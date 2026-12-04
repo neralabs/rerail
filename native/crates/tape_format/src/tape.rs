@@ -122,7 +122,64 @@ pub struct CodeTable {
     /// the matcher wave's per-node `TapeDoc::entry` was 0.8 µs a node on the M3 with them, t57 §8).
     at: *const u32,
     n: usize,
+    /// Each code's fact word (`facts`), made once with the table: what a point read of a node's kind, field or
+    /// alias asks, in one load, not the code's record and its alias and classes slices (design "Reference Graph in
+    /// One Sweep", T2).
+    facts: Box<[u64]>,
+    /// The codes whose nodes are not named (`unnamed`), made the first time a reader asks.
+    unnamed: std::sync::OnceLock<CodeBits>,
 }
+
+/// A set of a code table's codes (design "Reference Graph in One Sweep", V1): a bit a code; and, for a format that
+/// keeps a node's code in a byte (format 17's column), the bytes it covers, made once: a byte below the cutoff is its
+/// code; one past it stands for `per` codes, and is in the set only if they all are.
+#[derive(Clone)]
+pub struct CodeBits {
+    bits: Box<[u64]>,
+    bytes: std::sync::OnceLock<(u32, u32, [u8; 32])>,
+}
+
+impl CodeBits {
+    /// The codes below `n` that `has`.
+    pub fn new(n: usize, has: impl Fn(u32) -> bool) -> Self {
+        let mut bits = vec![0u64; n.div_ceil(64)].into_boxed_slice();
+        for code in (0..n as u32).filter(|&code| has(code)) {
+            bits[code as usize / 64] |= 1 << (code % 64);
+        }
+        CodeBits { bits, bytes: std::sync::OnceLock::new() }
+    }
+
+    #[inline(always)]
+    pub fn has(&self, code: u32) -> bool {
+        self.bits.get(code as usize / 64).is_some_and(|word| word >> (code % 64) & 1 != 0)
+    }
+
+    /// The code bytes in the set, bit `b & 7` of byte `b >> 3`, for a cutoff `cut` and `per` codes a byte past it.
+    pub fn bytes(&self, cut: u32, per: u32) -> [u8; 32] {
+        let made = |cut: u32, per: u32| {
+            let mut set = [0u8; 32];
+            for b in 0..256u32 {
+                let has = if b < cut {
+                    self.has(b)
+                } else {
+                    let base = cut + (b - cut) * per;
+                    per > 0 && (base..base + per).all(|code| self.has(code))
+                };
+                if has {
+                    set[b as usize >> 3] |= 1 << (b & 7);
+                }
+            }
+            set
+        };
+        let &(c, p, set) = self.bytes.get_or_init(|| (cut, per, made(cut, per)));
+        if (c, p) == (cut, per) { set } else { made(cut, per) }
+    }
+}
+
+/// A fact word (`CodeTable::facts`): the kind in bits 0–15, the field in 16–31, the flags in 32–39, then whether the
+/// code has an alias, and whether that alias is named.
+pub const FACT_ALIAS: u64 = 1 << 40;
+pub const FACT_ALIAS_NAMED: u64 = 1 << 41;
 
 // SAFETY: `at` and `n` are `words`' slice, which the `Arc` keeps alive and no one writes (`Words` is a shared,
 // read-only `AsRef`); the table is as `Send` and `Sync` as its `Words`.
@@ -162,7 +219,28 @@ impl CodeTable {
             let w: &[u32] = (*words).as_ref();
             (w.as_ptr(), w.len())
         };
-        CodeTable { _words: words, at, n }
+        let mut table = CodeTable { _words: words, at, n, facts: Box::default(), unnamed: std::sync::OnceLock::new() };
+        table.facts = (0..table.len() as u32)
+            .map(|number| {
+                let r = table.rec(number);
+                let alias = r[1] >> 8 & 1 != 0;
+                u64::from(r[0]) | u64::from(r[1] as u8) << 32
+                    | if alias { FACT_ALIAS } else { 0 }
+                    | if alias && r[1] >> 9 & 1 != 0 { FACT_ALIAS_NAMED } else { 0 }
+            })
+            .collect();
+        table
+    }
+
+    /// Code `number`'s fact word: its kind (`as u16`), field (`>> 16`), flags (`>> 32`) and alias bits.
+    #[inline(always)]
+    pub fn facts(&self, number: u32) -> u64 {
+        self.facts[number as usize]
+    }
+
+    /// The codes whose nodes are not named, `unnamed` asked of each the first time (it is the grammar's to say).
+    pub fn unnamed(&self, unnamed: impl Fn(u32) -> bool) -> &CodeBits {
+        self.unnamed.get_or_init(|| CodeBits::new(self.len(), unnamed))
     }
 
     /// The words of the table of `entries` (`over` reads them).
@@ -635,6 +713,32 @@ pub trait Tape {
     #[inline(always)]
     fn end_with_start(&self, i: usize, _start: u64) -> u64 {
         self.end(i)
+    }
+    /// `first`'s subtree read in order (design "Reference Graph in One Sweep", T1, T5): each node's code, the id just
+    /// past its subtree, and its start. A format that stores starts relatively reads each from the one before.
+    /// `first`'s subtree in order, each node whole (`f17::Read`: id, code, subtree end, span, parent), without the
+    /// leaves whose code is in `pass` (design "Reference Graph in One Sweep", V1, V5); `first` itself always.
+    fn preorder_kept<'s>(&'s self, first: usize, pass: &'s CodeBits) -> impl Iterator<Item = crate::reads::f17::Read> + 's {
+        (first..self.subtree_end(first)).filter_map(move |i| {
+            let (code, end) = self.code_and_end(i);
+            (i == first || end != i + 1 || !pass.has(code)).then(|| {
+                let start = self.start(i);
+                crate::reads::f17::Read {
+                    id: i as u32,
+                    code,
+                    end: end as u32,
+                    start: start as u32,
+                    stop: self.end_with_start(i, start) as u32,
+                    parent: self.parent(i).map_or(crate::reads::NONE, |p| p as u32),
+                }
+            })
+        })
+    }
+    fn preorder_reads(&self, first: usize) -> impl Iterator<Item = (u32, usize, u64)> + '_ {
+        (first..self.subtree_end(first)).map(move |i| {
+            let (code, end) = self.code_and_end(i);
+            (code, end, self.start(i))
+        })
     }
     /// `match_groups` over the blocks `block` admits alone (block `b`: nodes `f16::Z * b ..`), as a planner tells
     /// them from the tape's presence (`has_kind`): a format 16 or 16z tape reads no codes of a block left out.

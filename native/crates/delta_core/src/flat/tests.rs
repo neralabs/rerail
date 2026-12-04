@@ -408,3 +408,31 @@ fn a_range_filled_is_its_values_got() {
         assert!(tags.contains(&t), "tag {t} among {tags:?}");
     }
 }
+
+/// A block's run starts (`starts_of`): each value not the one before it, bit for bit what a compare a value at a time
+/// finds, for every length to 64, with a value before the block or none, runs of every length.
+#[test]
+fn a_blocks_run_starts_are_its_values_unlike_the_one_before() {
+    use super::encode::starts_of;
+    let mut z = 0x1234_5678_9abc_def1u64;
+    let mut next = || {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        z
+    };
+    for spread in [1u64, 2, 3, 1 << 40] {
+        for len in 1..=64usize {
+            let xs: std::vec::Vec<i64> = (0..len).map(|_| if next() % 3 == 0 { 7 } else { (next() % spread) as i64 * 1_000_003 }).collect();
+            for before in [None, Some(7i64), Some(xs[0])] {
+                let mut want = 0u64;
+                for (j, &x) in xs.iter().enumerate() {
+                    let prev = if j == 0 { before } else { Some(xs[j - 1]) };
+                    want |= u64::from(prev != Some(x)) << j;
+                }
+                assert_eq!(starts_of(before, &xs), want, "length {len}, before {before:?}");
+            }
+        }
+    }
+}
+

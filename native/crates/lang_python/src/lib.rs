@@ -31,6 +31,8 @@ pub mod code_rule_dsl {
             #[allow(unused_imports)]
             use crate::code_rule_dsl::calls::names::Name;
             #[allow(unused_imports)]
+            use crate::code_rule_dsl::calls::link_names::{LinkId, LinkNames};
+            #[allow(unused_imports)]
             use crate::code_rule_dsl::calls::summary::{BASE, CLASS, DECORATED, METACLASS, OPEN, Summary, UNKNOWN_BASE};
             #[allow(unused_imports)]
             use crate::code_rule_dsl::language::Family;
@@ -53,6 +55,8 @@ pub mod code_rule_dsl {
             use crate::code_rule_dsl::tree::Tree;
             #[allow(unused_imports)]
             use crate::code_rule_dsl::calls::names::Name;
+            #[allow(unused_imports)]
+            use crate::code_rule_dsl::calls::link_names::{LinkId, LinkNames};
             #[allow(unused_imports)]
             use crate::code_rule_dsl::language::Family;
             #[allow(unused_imports)]
@@ -85,6 +89,8 @@ pub mod code_rule_dsl {
         use crate::code_rule_dsl::calls::closure::{DefRef, Graph, Hop};
         #[allow(unused_imports)]
         use crate::code_rule_dsl::calls::names::Name;
+        #[allow(unused_imports)]
+        use crate::code_rule_dsl::calls::link_names::{LinkId, LinkNames};
         #[allow(unused_imports)]
         use napi::Result;
         #[allow(unused_imports)]
@@ -384,6 +390,8 @@ pub mod code_rule_dsl {
                 use crate::code_rule_dsl::calls::closure::{Graph, Link};
                 #[allow(unused_imports)]
                 use crate::code_rule_dsl::calls::names::Name;
+                #[allow(unused_imports)]
+                use crate::code_rule_dsl::calls::link_names::{LinkId, LinkNames};
                 #[allow(unused_imports)]
                 use crate::code_rule_dsl::calls::summary::{Callee, SHADOWED, Summary};
                 #[allow(unused_imports)]

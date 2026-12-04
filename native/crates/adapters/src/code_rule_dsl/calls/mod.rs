@@ -6,6 +6,7 @@
 
 pub mod closure;
 pub mod contracts;
+pub mod link_names;
 pub mod names;
 // cratify: `php` is rerail-lang-php's (it mounts it)
 // cratify: `python` is rerail-lang-python's (it mounts it)
@@ -861,14 +862,14 @@ impl CallsView {
     }
 
     /// Term `term`'s answer for a call of `name`.
-    pub fn verdict(&self, name: &Name, term: TermId) -> Verdict {
+    pub fn verdict(&self, name: impl closure::AsLink, term: TermId) -> Verdict {
         let (defs, open) = self.graph(term).link_of(name);
         self.verdict_of(&defs, open, term)
     }
 
     /// The definitions a call of `name` reaches `term`'s seed through, along a shortest chain:
     /// `a.fetch -> b.pause`.
-    pub fn chain(&self, name: &Name, term: TermId) -> String {
+    pub fn chain(&self, name: impl closure::AsLink, term: TermId) -> String {
         let graph = self.graph(term);
         let (defs, _) = graph.link_of(name);
         let answer = self.answer(term);
@@ -1255,6 +1256,26 @@ pub fn summarize<D: Doc>(
     bytes: usize,
     known: Option<&ScopeTable>,
 ) -> (Summary, Option<ScopeTable>) {
+    // The table and the summary from one read, where the language makes them so.
+    if known.is_none() {
+        let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| "W's reference graph: a file's table and summary".into());
+        let pack = language_pack::pack(Family::of(language));
+        let both = language_pack::calls_summarize(
+            pack,
+            &root,
+            language,
+            path,
+            module,
+            has_errors,
+            MAX_TABLE_NODES,
+            &crate::code_rule_dsl::budget::matcher_budget_exhausted,
+            reading(path),
+        );
+        if let Some((mut summary, table)) = both {
+            summary.bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+            return (summary, table);
+        }
+    }
     let built = known.is_none().then(|| {
         let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| "W's reference graph: a file's scope table".into());
         ScopeTable::build_in(

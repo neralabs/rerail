@@ -1,19 +1,45 @@
 //! Python's summary of a file (`Summary`): its definitions and what each calls, read through its scope table.
 
 use super::*;
-use crate::code_rule_dsl::identifier::{python_identifier, python_name};
+use crate::code_rule_dsl::identifier::python_name;
+use crate::code_rule_dsl::scope::python::{fields, identifier};
+use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::scope::options::{DEFAULT_PYTHON_MINOR, PythonOptions};
 
+mod chains;
+mod names;
+use chains::{Chains, Expr, Head, NO_EXPR, Shape, shapes};
+use names::{NameTree, ROOT};
+
+/// No number yet (`Extractor::number`).
+const NONE: u32 = u32::MAX;
+
 /// Extracts `root`'s summary through its scope table; without one (it could not be built), a
-/// summary of its definitions alone, which is open.
-pub fn extract<D: Doc>(
-    root: &Node<'_, D>,
+/// summary of its definitions alone, which is open. The summary's handler swept alone: where the table is built
+/// here too, one sweep makes both (`CallRules::summarize`).
+pub fn extract<'r, S: Syntax<'r>>(
+    root: &S,
     table: Option<&ScopeTable>,
     module: Option<&ModulePath>,
     has_errors: bool,
 ) -> Summary {
-    let mut extractor = Extractor::new(table, module);
-    extractor.walk(root);
+    let mut recorder = Recorder::for_root(root);
+    let _ = crate::code_rule_dsl::scope::sweep::sweep(root, &mut recorder);
+    extract_recorded(root, recorder, table, module, has_errors)
+}
+
+/// Extracts `root`'s summary from a sweep's events (`Recorder`) through the table the same sweep built (`extract`'s
+/// summary, from the events).
+pub fn extract_recorded<'r, S: Syntax<'r>>(
+    root: &S,
+    recorder: Recorder<S>,
+    table: Option<&ScopeTable>,
+    module: Option<&ModulePath>,
+    has_errors: bool,
+) -> Summary {
+    let resolver = table.map(Resolver::new);
+    let mut extractor = Extractor::new(resolver.as_ref(), module);
+    extractor.replay(root, recorder);
     if let Some(table) = table {
         extractor.members(root, table);
     }
@@ -23,12 +49,396 @@ pub fn extract<D: Doc>(
     summary
 }
 
+/// The kinds of node the summary reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Definition,
+    Call,
+    Identifier,
+    Attribute,
+    Other,
+}
+
+impl Kind {
+    /// By the node's shape, which is one kind's for each of these.
+    fn of_shape(shape: Shape) -> Kind {
+        match shape {
+            Shape::Function | Shape::Class => Kind::Definition,
+            Shape::Call => Kind::Call,
+            Shape::Identifier => Kind::Identifier,
+            Shape::Attribute => Kind::Attribute,
+            _ => Kind::Other,
+        }
+    }
+}
+
+/// Where an event's node is (`Event::Node`): an attribute's object, a call's function, in a loop.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    head_of_attribute: bool,
+    call_target: bool,
+    in_loop: bool,
+}
+
+/// What the replay carries from event to event: calls and references of local definitions, named at its end; the
+/// references' cursor (`reference_at`).
+#[derive(Default)]
+struct Walk {
+    local: Vec<(Option<u32>, u32, Vec<String>)>,
+    local_references: Vec<(Option<u32>, u32, Vec<String>, Option<u32>)>,
+    cursor: usize,
+}
+
+
+/// A node the summary reads, as the sweep met it: its context slot (a definition's body opens a new one), and its
+/// place in its parent.
+pub(crate) enum Event<S> {
+    Definition { node: S, slot: u32, inner: u32 },
+    /// `expr`: the node's expression (`Recorder::chains`), a call's its function's (`NO_EXPR`: none; an identifier's
+    /// is made where `Extractor::at` reads it, `in_loop` its loop).
+    Node { node: S, kind: Kind, slot: u32, head_of_attribute: bool, call_target: bool, in_loop: bool, expr: u32 },
+}
+
+/// The summary's handler on the sweep (`scope::sweep`): it records the nodes the summary reads, in node order, for
+/// `extract_recorded` to read once the table the same sweep builds is done (a callee may be bound later in the file).
+pub struct Recorder<S> {
+    events: Vec<Event<S>>,
+    slots: u32,
+    /// The starts of the function definitions open around the node being read, innermost last.
+    functions: Vec<u32>,
+    /// Each function's and lambda's parameter list, in node order: its span and the start of the innermost function
+    /// definition around it (`NO_OWNER`: none), a parameter's owner (`Extractor::parameter_owner`).
+    parameter_lists: Vec<(u32, u32, u32)>,
+    /// The recorded nodes' expressions, made as their parts are swept.
+    chains: Chains<S>,
+    shapes: &'static crate::code_rule_dsl::scope::Grammar<Shape>,
+    /// The open nodes' frames, innermost last (V6).
+    frames: Vec<RecorderFrame>,
+}
+
+impl<S> Recorder<S> {
+    /// A recorder for `root`'s subtree: its events and expressions, at most one of each a node as the sweep makes
+    /// them, held from the start where the reader knows the subtree's nodes (`Syntax::subtree_len`), not grown as
+    /// they come (V6: growth was 48 samples under the sweep's loop).
+    pub fn for_root<'r>(root: &S) -> Self
+    where
+        S: Syntax<'r>,
+    {
+        let mut recorder = Recorder::default();
+        if let Some(nodes) = root.subtree_len() {
+            recorder.events.reserve(nodes);
+            recorder.chains.reserve(nodes);
+        }
+        recorder
+    }
+}
+
+/// A parameter list no function definition holds (a lambda's at the top level).
+const NO_OWNER: u32 = u32::MAX;
+
+impl<S> Default for Recorder<S> {
+    fn default() -> Self {
+        Recorder {
+            events: Vec::new(),
+            slots: 1,
+            functions: Vec::new(),
+            parameter_lists: Vec::new(),
+            chains: Chains::default(),
+            shapes: shapes(),
+            frames: Vec::new(),
+        }
+    }
+}
+
+/// An open node's facts for its children and its close: their context slot, a definition's body (which opens
+/// `inner`), an attribute's object and name, a call's function, a function's parameters (node ids, `NO_NODE`: none);
+/// what its parts made of the expression it is (`part`, `parts`, `name`).
+pub struct RecorderFrame {
+    slot: u32,
+    inner: u32,
+    body: u32,
+    object: u32,
+    attribute: u32,
+    function: u32,
+    parameters: u32,
+    /// The node's `Event::Node` (`NO_NODE`: none).
+    event: u32,
+    /// The expression of an attribute's object, a call's function, a parenthesized expression's last named part.
+    part: u32,
+    /// A parenthesized expression's named parts.
+    parts: u32,
+    /// An attribute's name (`Chains::name`; `NO_NODE`: none yet).
+    name: (u32, u32),
+    shape: Shape,
+    /// The node's parent reads its expression (an attribute's object, a call's function, a parenthesized part).
+    wanted: bool,
+    /// Whether a loop holds the node in its scope (`in_loop`); `loops`, whether one holds its children.
+    in_loop: bool,
+    loops: bool,
+    /// A function definition, whose start `functions` holds until it closes.
+    opens_function: bool,
+}
+
+/// No node.
+const NO_NODE: u32 = u32::MAX;
+
+impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Recorder<S> {
+    type Error = crate::code_rule_dsl::scope::BuildError;
+
+    #[inline(always)]
+    fn open(&mut self, node: &S, up: Option<&S>) -> Result<(), Self::Error> {
+        let id = node.node_id() as u32;
+        let shape = self.shapes.tag_of(node.kind_id());
+        let mut wanted = false;
+        let (slot, object, function, parameters, in_loop) = match up.zip(self.frames.last_mut()) {
+            Some((up, parent)) => {
+                // The parent's fields, each claimed by the first child that fills it (`child_by_field_id`'s), as the
+                // children open (T3).
+                let fields = fields();
+                match parent.shape {
+                    Shape::Attribute if parent.object == NO_NODE && node.fills(up, fields.object) => {
+                        parent.object = id;
+                        wanted = true;
+                    }
+                    Shape::Attribute if parent.attribute == NO_NODE && node.fills(up, fields.attribute) => {
+                        parent.attribute = id;
+                        parent.name = self.chains.name(node);
+                    }
+                    Shape::Call if parent.function == NO_NODE && node.fills(up, fields.function) => {
+                        parent.function = id;
+                        wanted = true;
+                    }
+                    Shape::Parenthesized if node.is_named() && shape != Shape::Comment => {
+                        parent.parts += 1;
+                        wanted = true;
+                    }
+                    Shape::Function | Shape::Class if parent.body == NO_NODE && node.fills(up, fields.body) => {
+                        parent.body = id;
+                    }
+                    _ => {}
+                }
+                if matches!(parent.shape, Shape::Function | Shape::Lambda)
+                    && parent.parameters == NO_NODE
+                    && node.fills(up, fields.parameters)
+                {
+                    parent.parameters = id;
+                }
+                (
+                    if parent.body == id { parent.inner } else { parent.slot },
+                    parent.object,
+                    parent.function,
+                    parent.parameters,
+                    parent.loops,
+                )
+            }
+            None => (0, NO_NODE, NO_NODE, NO_NODE, false),
+        };
+        if parameters == id {
+            let range = node.range();
+            let owner = self.functions.last().copied().unwrap_or(NO_OWNER);
+            self.parameter_lists.push((range.start as u32, range.end as u32, owner));
+        }
+        let mut frame = RecorderFrame {
+            slot,
+            inner: 0,
+            body: NO_NODE,
+            object: NO_NODE,
+            attribute: NO_NODE,
+            function: NO_NODE,
+            parameters: NO_NODE,
+            event: NO_NODE,
+            part: NO_EXPR,
+            parts: 0,
+            name: (NO_NODE, NO_NODE),
+            shape,
+            wanted,
+            in_loop,
+            loops: shape.loops(in_loop),
+            opens_function: false,
+        };
+        if shape == Shape::Function {
+            self.functions.push(node.range().start as u32);
+            frame.opens_function = true;
+        }
+        let kind = Kind::of_shape(shape);
+        match kind {
+            Kind::Definition => {
+                let inner = self.slots;
+                self.slots += 1;
+                frame.inner = inner;
+                self.events.push(Event::Definition { node: node.clone(), slot, inner });
+            }
+            Kind::Call | Kind::Identifier | Kind::Attribute => {
+                frame.event = self.events.len() as u32;
+                self.events.push(Event::Node {
+                    node: node.clone(),
+                    kind,
+                    slot,
+                    head_of_attribute: kind == Kind::Identifier && object == id,
+                    call_target: kind != Kind::Call && function == id,
+                    in_loop,
+                    expr: NO_EXPR,
+                });
+            }
+            Kind::Other => {}
+        }
+        self.frames.push(frame);
+        Ok(())
+    }
+
+    /// An unnamed leaf is no shape the recorder reads (its shapes are named kinds', and a parenthesized expression
+    /// counts named parts), fills none of the fields it waits for, and records nothing.
+    fn unnamed_leaves(&self) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn close(&mut self, node: &S) -> Result<(), Self::Error> {
+        let frame = self.frames.pop().expect("an open node's frame");
+        let parent = self.frames.last_mut();
+        if frame.opens_function {
+            self.functions.pop();
+        }
+        // The node's expression, where its parent or an attribute's event reads it; a call's event reads its
+        // function's.
+        let own = frame.event != NO_NODE && frame.shape == Shape::Attribute;
+        if frame.wanted || own {
+            let expr = match frame.shape {
+                Shape::Attribute => self.chains.attribute(frame.part, (frame.name.0 != NO_NODE).then_some(frame.name)),
+                Shape::Parenthesized => self.chains.wrap(frame.parts, frame.part),
+                shape => self.chains.leaf(node, shape, Some(frame.in_loop)),
+            };
+            if own && let Event::Node { expr: at, .. } = &mut self.events[frame.event as usize] {
+                *at = expr;
+            }
+            if frame.wanted && let Some(parent) = parent {
+                parent.part = expr;
+            }
+        }
+        if frame.shape == Shape::Call
+            && frame.event != NO_NODE
+            && let Event::Node { expr: at, .. } = &mut self.events[frame.event as usize]
+        {
+            *at = frame.part;
+        }
+        Ok(())
+    }
+}
+
+/// `table.reference_index(range)` for a replay in order of start: `cursor` moves past the references that start
+/// before `range`; where one reference starts there it is the answer, where several do the table's search decides,
+/// as it always has.
+fn reference_at(table: &ScopeTable, range: &std::ops::Range<usize>, cursor: &mut usize) -> Option<usize> {
+    let references = &table.references;
+    while *cursor < references.len() && references[*cursor].start < range.start {
+        *cursor += 1;
+    }
+    let at = *cursor;
+    if at < references.len()
+        && references[at].start == range.start
+        && references.get(at + 1).is_some_and(|next| next.start == range.start)
+    {
+        return table.reference_index(range);
+    }
+    let reference = references.get(at).filter(|reference| reference.start == range.start)?;
+    (reference.end == range.end && reference.access != crate::code_rule_dsl::scope::Access::Nonlocal).then_some(at)
+}
+
+/// The file's table as the summary reads it: each reference's binding resolved once, by its name's id, in the
+/// references' order (`ScopeTable::resolve_python_named`); `lazy`, each resolved where it is read (a query's
+/// `callee_at`). A reference that recorded no name is resolved by its text where it is read.
+pub(crate) struct Resolver<'t> {
+    table: &'t ScopeTable,
+    resolved: Vec<Option<(u32, u32)>>,
+    /// Whether each of the file's names (by id) is a builtin's (`PythonOptions::declares`); empty where `lazy`.
+    builtins: Vec<bool>,
+}
+
+impl std::ops::Deref for Resolver<'_> {
+    type Target = ScopeTable;
+    fn deref(&self) -> &ScopeTable {
+        self.table
+    }
+}
+
+/// What a reference reads: its name, and the binding it resolves to (its scope, its index in its chain, the chain).
+struct Read<'t> {
+    name: std::borrow::Cow<'t, str>,
+    /// The name's id among the file's names (`NO_NAME`: the reference recorded none).
+    id: u32,
+    found: Option<((u32, usize), &'t [Binding])>,
+    /// The name is a builtin's.
+    builtin: bool,
+}
+
+impl<'t> Read<'t> {
+    fn binding(&self) -> Option<((u32, usize), &'t Binding)> {
+        self.found.map(|(found, chain)| (found, &chain[found.1]))
+    }
+}
+
+impl<'t> Resolver<'t> {
+    pub(crate) fn new(table: &'t ScopeTable) -> Self {
+        let resolved = table
+            .references
+            .iter()
+            .map(|reference| {
+                table.resolve_python_named(reference).flatten().map(|(scope, index)| (scope, index as u32))
+            })
+            .collect();
+        let options = PythonOptions::new(DEFAULT_PYTHON_MINOR);
+        let names = &table.bindings.names;
+        let builtins = (0..names.len() as u32).map(|id| options.declares(names.text(id))).collect();
+        Resolver { table, resolved, builtins }
+    }
+
+    /// The table, as long as it lives.
+    fn get(&self) -> &'t ScopeTable {
+        self.table
+    }
+
+    pub(crate) fn lazy(table: &'t ScopeTable) -> Self {
+        Resolver { table, resolved: Vec::new(), builtins: Vec::new() }
+    }
+
+    /// Reference `at`'s read; `text`, its name where the reference recorded none.
+    fn read(&self, at: usize, text: impl FnOnce() -> String) -> Read<'t> {
+        let table = self.table;
+        let reference = &table.references[at];
+        if reference.name == crate::code_rule_dsl::scope::NO_NAME {
+            let name = text();
+            let found = table.resolve_python_index(reference, &name).map(|found| {
+                (found, table.bindings.of(found.0, &name).expect("a bound name"))
+            });
+            let builtin = PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(&name);
+            return Read { name: std::borrow::Cow::Owned(name), id: crate::code_rule_dsl::scope::NO_NAME, found, builtin };
+        }
+        let found = if self.resolved.is_empty() {
+            table.resolve_python_named(reference).flatten()
+        } else {
+            self.resolved[at].map(|(scope, index)| (scope, index as usize))
+        };
+        let name = table.bindings.names.text(reference.name);
+        let builtin = match self.builtins.get(reference.name as usize) {
+            Some(&builtin) => builtin,
+            None => PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(name),
+        };
+        Read {
+            name: std::borrow::Cow::Borrowed(name),
+            id: reference.name,
+            found: found.map(|found| (found, table.bindings.of_id(found.0, reference.name).expect("a bound name"))),
+            builtin,
+        }
+    }
+}
+
 /// A method's receiver: its first parameter, the class whose body holds the method, and whether
 /// the parameter is the class (a classmethod's `cls`) rather than an instance.
 #[derive(Clone)]
 struct Receiver {
     parameter: String,
-    class: String,
+    /// The class's name (`NameTree`).
+    class: u32,
     class_bound: bool,
 }
 
@@ -36,11 +446,14 @@ impl Receiver {
     /// A call through the receiver, late bound (`pkg.C.m^`): `self.m()` and `cls.m()` the method,
     /// `cls()` the class (`pkg.C.^`), `self()` its `__call__`. A deeper attribute is an
     /// attribute's value: unknown.
-    fn late(&self, tail: &[String]) -> Found {
+    fn late(&self, tail: &[String], names: &mut NameTree) -> Found {
         match tail {
-            [] if self.class_bound => Found::Name(format!("{}.^", self.class)),
-            [] => Found::Name(format!("{}.__call__^", self.class)),
-            [method] => Found::Name(format!("{}.{method}^", self.class)),
+            [] if self.class_bound => Found::Name(names.child(self.class, "^")),
+            [] => Found::Name(names.child(self.class, "__call__^")),
+            [method] => {
+                let method = names.child(self.class, method);
+                Found::Name(names.suffix(method, "^"))
+            }
             _ => Found::Open,
         }
     }
@@ -53,17 +466,18 @@ struct Context {
     owner: Option<u32>,
     reference_owner: Option<u32>,
     reference_receiver: Option<Receiver>,
-    reference_class: Option<String>,
-    /// Prepended to a definition's name here.
-    prefix: String,
+    reference_class: Option<u32>,
+    /// The parent of a definition's name here (`ROOT`: none).
+    prefix: u32,
     /// In a class body: the class's qualified name.
-    class: Option<String>,
+    class: Option<u32>,
     receiver: Option<Receiver>,
 }
 
 /// A callee before the file's definitions are all named.
 enum Found {
-    Name(String),
+    /// A name (`NameTree`).
+    Name(u32),
     /// A definition of this file, by its node's start, followed by attribute names.
     Local(u32, Vec<String>),
     Open,
@@ -71,26 +485,6 @@ enum Found {
 
 /// Names followed through bindings (`run = helper`) before a callee is unknown.
 const MAX_FOLLOW: u8 = 4;
-
-/// Expression kinds whose value is a builtin type's: their methods name nothing.
-const LITERALS: [&str; 16] = [
-    "string",
-    "concatenated_string",
-    "integer",
-    "float",
-    "true",
-    "false",
-    "none",
-    "ellipsis",
-    "list",
-    "dictionary",
-    "set",
-    "tuple",
-    "list_comprehension",
-    "dictionary_comprehension",
-    "set_comprehension",
-    "generator_expression",
-];
 
 /// Constructs whose parts may not run whenever the statement around them does.
 const CONDITIONAL: [&str; 18] = [
@@ -115,13 +509,20 @@ const CONDITIONAL: [&str; 18] = [
 ];
 
 struct Extractor<'t> {
-    table: Option<&'t ScopeTable>,
+    table: Option<&'t Resolver<'t>>,
     /// The file's module path, against which relative imports resolve.
     path: Option<&'t ModulePath>,
     /// The name others import the module by, which qualifies its definitions.
     module: Option<String>,
-    names: Vec<Box<str>>,
-    ids: HashMap<Box<str>, u32>,
+    /// The module's name (`NameTree`).
+    module_name: Option<u32>,
+    /// The names made, as parent and segment; `used`, those the summary holds in the order it numbers them, and
+    /// `number`, each made name's number there (`NONE`: none).
+    tree: NameTree<'t>,
+    used: Vec<u32>,
+    number: Vec<u32>,
+    /// A name read unqualified's prefix (`unqualified`), by the class it is read in and the name's id.
+    unqualified: HashMap<(u32, u32), Option<u32>>,
     defs: Vec<Def>,
     edges: Vec<(u32, u32)>,
     references: Vec<(u32, u32)>,
@@ -134,16 +535,22 @@ struct Extractor<'t> {
     stars: Vec<u32>,
     supers: Vec<(u32, u32, u8)>,
     open_sites: bool,
+    /// The parameter lists the sweep met (`Recorder::parameter_lists`).
+    parameter_lists: Vec<(u32, u32, u32)>,
 }
 
 impl<'t> Extractor<'t> {
-    fn new(table: Option<&'t ScopeTable>, module: Option<&'t ModulePath>) -> Self {
+    fn new(table: Option<&'t Resolver<'t>>, module: Option<&'t ModulePath>) -> Self {
         Self {
             table,
             path: module,
             module: module.and_then(ModulePath::import_name),
-            names: Vec::new(),
-            ids: HashMap::new(),
+            module_name: None,
+            // A name or two per reference read, at most: made once, never grown.
+            tree: NameTree::with_capacity(table.map_or(0, |table| table.get().references.len())),
+            used: Vec::new(),
+            number: Vec::with_capacity(table.map_or(0, |table| table.get().references.len())),
+            unqualified: HashMap::new(),
             defs: Vec::new(),
             edges: Vec::new(),
             references: Vec::new(),
@@ -156,18 +563,33 @@ impl<'t> Extractor<'t> {
             stars: Vec::new(),
             supers: Vec::new(),
             open_sites: false,
+            parameter_lists: Vec::new(),
         }
     }
 
-    fn intern(&mut self, name: &str) -> u32 {
-        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Intern, 1, u64::from(!self.ids.contains_key(name)));
-        if let Some(id) = self.ids.get(name) {
-            return *id;
+    /// The summary's number of the name `text`.
+    fn intern(&mut self, text: &str) -> u32 {
+        let name = self.tree.path(ROOT, text);
+        self.number(name)
+    }
+
+    /// The summary's number of `name` (`NameTree`), numbered at its first use.
+    fn number(&mut self, name: u32) -> u32 {
+        let at = name as usize;
+        if self.number.len() <= at {
+            self.number.resize(at + 1, NONE);
         }
-        let id = self.names.len() as u32;
-        self.names.push(name.into());
-        self.ids.insert(name.into(), id);
-        id
+        rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Intern, 1, u64::from(self.number[at] == NONE));
+        if self.number[at] == NONE {
+            self.number[at] = self.used.len() as u32;
+            self.used.push(name);
+        }
+        self.number[at]
+    }
+
+    /// The text of the summary's name `number`.
+    fn name_text(&mut self, number: u32) -> String {
+        self.tree.text(self.used[number as usize])
     }
 
     /// The definition whose node starts at `start`. Definitions are made in pre-order, which is
@@ -177,9 +599,15 @@ impl<'t> Extractor<'t> {
         (self.defs.get(index)?.start == start).then_some(index)
     }
 
-    /// `def`'s qualified name followed by `tail`.
-    fn def_name(&self, def: usize, tail: &[String]) -> String {
-        qualify(&self.names[self.defs[def].name as usize], tail)
+    /// `def`'s qualified name followed by `tail` (`NameTree`).
+    fn def_name(&mut self, def: usize, tail: &[String]) -> u32 {
+        let name = self.used[self.defs[def].name as usize];
+        self.tree.tail(name, tail)
+    }
+
+    /// `def_name`'s text.
+    fn def_text(&mut self, def: usize, tail: &[String]) -> String {
+        qualify(&self.name_text(self.defs[def].name), tail)
     }
 
     fn finish(mut self, family: Family) -> Summary {
@@ -204,9 +632,44 @@ impl<'t> Extractor<'t> {
             list.sort_unstable();
             list.dedup();
         }
+        // The names' texts and parents: the summary's names in their numbers' order, then each prefix no name gave,
+        // numbered as `SummaryNames::link_parents` finds them.
+        let given = self.used.len() as u32;
+        let mut order = std::mem::take(&mut self.used);
+        let mut parents = Vec::with_capacity(order.len() * 2);
+        let mut at = 0;
+        while at < order.len() {
+            let parent = self.tree.parent(order[at]);
+            parents.push(if parent == ROOT {
+                crate::code_rule_dsl::calls::summary::NO_PARENT
+            } else {
+                if self.number.len() <= parent as usize {
+                    self.number.resize(parent as usize + 1, NONE);
+                }
+                if self.number[parent as usize] == NONE {
+                    self.number[parent as usize] = order.len() as u32;
+                    order.push(parent);
+                }
+                self.number[parent as usize]
+            });
+            at += 1;
+        }
+        // `order` holds every name's parents: the texts made here are its texts.
+        self.tree.reserve(order.iter().copied(), false);
+        let mut total = 0;
+        for &name in &order {
+            self.tree.render(name);
+            total += self.tree.rendered(name).len();
+        }
+        let mut bytes = String::with_capacity(total);
+        let mut ends = Vec::with_capacity(order.len());
+        for &name in &order {
+            bytes.push_str(self.tree.rendered(name));
+            ends.push(bytes.len() as u32);
+        }
         Summary {
             module,
-            names: Name::new_all(family, self.names.iter().map(|name| &**name)),
+            names: crate::code_rule_dsl::calls::summary::SummaryNames::from_parts(family, bytes, ends, given, parents),
             defs: self.defs,
             edges: self.edges,
             references: self.references,
@@ -227,218 +690,256 @@ impl<'t> Extractor<'t> {
     /// Visits nodes in document order (pre-order), so definitions are made by node start. A
     /// lambda's calls are its enclosing definition's: it runs them when it runs the lambda, or
     /// passes the lambda on.
-    fn walk<D: Doc>(&mut self, root: &Node<'_, D>) {
-        let top = Context {
+    /// The context the module's top level is read in.
+    fn top(&mut self) -> Context {
+        self.module_name = self.module.clone().map(|module| self.tree.path(ROOT, &module));
+        Context {
             owner: None,
             reference_owner: None,
             reference_receiver: None,
             reference_class: None,
-            prefix: self
-                .module
-                .as_ref()
-                .map_or_else(String::new, |m| format!("{m}.")),
+            prefix: self.module_name.unwrap_or(ROOT),
             class: None,
             receiver: None,
-        };
-        let mut contexts = vec![top];
-        // Calls of a local definition, named once every definition is: `(owner, site, tail)`.
-        let mut local = Vec::new();
-        let mut local_references = Vec::new();
-        let mut stack = vec![(root.clone(), 0usize)];
-        while let Some((node, context)) = stack.pop() {
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryWalk, 1, 0);
-            let before = stack.len();
-            let kind = node.kind();
-            let inner = match kind.as_ref() {
-                "function_definition" | "class_definition" => {
-                    self.definition(root, &node, &contexts[context])
-                }
-                _ => None,
-            };
-            if kind == "call"
-                && let Some(table) = self.table
-            {
-                let owner = contexts[context].owner;
-                let receiver = contexts[context].receiver.as_ref();
-                match callee(table, self.path, &node, receiver) {
-                    Some(Found::Name(name)) => {
-                        let name = self.intern(&name);
-                        self.call(owner, name);
-                    }
-                    Some(Found::Local(site, tail)) => local.push((owner, site, tail)),
-                    Some(Found::Open) => self.open(owner),
-                    None => {}
-                }
-            }
-            if let Some(table) = self.table {
-                // Read only for an identifier or an attribute, the only nodes the tests below take them for: the
-                // parent read and its field's range were made for every node (0477).
-                let named = kind == "identifier" || kind == "attribute";
-                let parent = if named { node.parent() } else { None };
-                if named {
-                    rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryParentRead, 1, u64::from(parent.is_some()));
-                }
-                let head_of_attribute = kind == "identifier"
-                    && parent.as_ref().is_some_and(|parent| {
-                        parent.kind() == "attribute"
-                            && parent
-                                .field("object")
-                                .is_some_and(|object| object.range() == node.range())
-                    });
-                let call_target = parent.as_ref().is_some_and(|parent| {
-                    parent.kind() == "call"
-                        && parent
-                            .field("function")
-                            .is_some_and(|function| function.range() == node.range())
-                });
-                let parameter_value = kind == "identifier"
-                    && table.reference(&node.range()).is_some_and(|reference| {
-                        table
-                            .resolve(reference, &python_identifier(&node))
-                            .is_some_and(|binding| {
-                                binding.site.form == Form::Parameter
-                                    && parameter_owner(binding, &node).is_some_and(|start| {
-                                        contexts[context].reference_owner.is_some_and(|owner| {
-                                            self.defs[owner as usize].start == start
-                                        })
-                                    })
-                            })
-                    });
-                let expression = if kind == "call" {
-                    node.field("function")
-                } else if (kind == "attribute"
-                    && !call_target
-                    && node
-                        .field("object")
-                        .is_some_and(|object| object.kind() == "identifier"))
-                    || (kind == "identifier"
-                        && !head_of_attribute
-                        && !call_target
-                        && !parameter_value
-                        && table.reference(&node.range()).is_some_and(|reference| {
-                            matches!(reference.access, crate::code_rule_dsl::scope::Access::Load)
-                        }))
-                {
-                    Some(node.clone())
-                } else {
-                    None
-                };
-                if let Some(expression) = expression {
-                    let owner = contexts[context].reference_owner;
-                    let local_value = kind != "call"
-                        && expression.kind() == "identifier"
-                        && table
-                            .reference(&expression.range())
-                            .is_some_and(|reference| {
-                                let name = python_identifier(&expression);
-                                table.resolve_python_index(reference, &name).is_some_and(
-                                    |(scope, index)| {
-                                        let binding = &table.scopes[scope as usize].bindings
-                                            [name.as_ref()][index];
-                                        (scope != 0 || binding.deferred || binding.outer)
-                                            && !matches!(binding.site.form, Form::Definition)
-                                            && !(binding.site.form == Form::Parameter
-                                                && parameter_owner(binding, &expression)
-                                                    .is_some_and(|start| {
-                                                        owner.is_some_and(|owner| {
-                                                            self.defs[owner as usize].start != start
-                                                        })
-                                                    }))
-                                    },
-                                )
-                            });
-                    let builtin_value = kind != "call"
-                        && expression.kind() == "identifier"
-                        && PythonOptions::new(DEFAULT_PYTHON_MINOR)
-                            .declares(&python_identifier(&expression));
-                    let unqualified =
-                        (expression.kind() == "identifier" && !local_value && !builtin_value)
-                            .then(|| {
-                                let short = python_identifier(&expression);
-                                let bare = self
-                                    .module
-                                    .as_ref()
-                                    .map(|module| format!("{module}.<bare>.{short}=>"))
-                                    .unwrap_or_default();
-                                contexts[context]
-                                    .reference_class
-                                    .as_ref()
-                                    .map(|class| format!("{class}.<unqualified>.{short}=>{bare}"))
-                                    .unwrap_or(bare)
-                            })
-                            .filter(|prefix| !prefix.is_empty());
-                    if !local_value && !builtin_value {
-                        match follow_reference(
-                            table,
-                            self.path,
-                            &expression,
-                            contexts[context].reference_receiver.as_ref(),
-                            contexts[context].reference_class.as_deref(),
-                            owner.map(|owner| self.defs[owner as usize].start),
-                        ) {
-                            Some(Found::Name(name)) => {
-                                let name = unqualified.as_ref().map_or_else(
-                                    || name.clone(),
-                                    |prefix| format!("{prefix}{name}"),
-                                );
-                                self.reference_named(owner, &name);
-                            }
-                            Some(Found::Local(site, tail)) => {
-                                local_references.push((owner, site, tail, unqualified))
-                            }
-                            _ => {
-                                if let Some(name) = unqualified {
-                                    self.reference_named(owner, &name);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            match inner {
-                Some(inner) => {
-                    // A function's body runs in its own context, a class body in the class's; the
-                    // rest (decorators, defaults, bases) where the definition is.
-                    let body = node.field("body").map(|body| body.range());
-                    contexts.push(inner);
-                    let inner = contexts.len() - 1;
-                    for child in node.children() {
-                        let into = if Some(child.range()) == body {
-                            inner
-                        } else {
-                            context
-                        };
-                        stack.push((child, into));
-                    }
-                }
-                None => stack.extend(node.children().map(|child| (child, context))),
-            }
-            // Children were pushed in order; pop them in order.
-            stack[before..].reverse();
         }
-        for (owner, site, tail) in local {
+    }
+
+    /// The summary's work over a sweep's events (`Recorder`), in their order, once the table is built: each context
+    /// slot the sweep gave a definition's body made the definition's context, or its parent's where it made none.
+    fn replay<'r, S: Syntax<'r>>(&mut self, root: &S, mut recorder: Recorder<S>) {
+        self.parameter_lists = std::mem::take(&mut recorder.parameter_lists);
+        let mut contexts = vec![self.top()];
+        let mut slots = vec![0usize; recorder.slots as usize];
+        let mut walk = Walk::default();
+        let mut chains = std::mem::take(&mut recorder.chains);
+        for event in &recorder.events {
+            match event {
+                Event::Definition { node, slot, inner } => {
+                    let context = slots[*slot as usize];
+                    let at = self.at(root, node, Kind::Definition, &contexts[context], Place::default(), NO_EXPR, &mut chains, &mut walk);
+                    slots[*inner as usize] = match at {
+                        Some(made) => {
+                            contexts.push(made);
+                            contexts.len() - 1
+                        }
+                        None => context,
+                    };
+                }
+                Event::Node { node, kind, slot, head_of_attribute, call_target, in_loop, expr } => {
+                    let context = slots[*slot as usize];
+                    #[cfg(debug_assertions)]
+                    if *expr != NO_EXPR {
+                        // The recorder's expression is the tape's.
+                        let target = if *kind == Kind::Call { node.child_by_field_id(fields().function) } else { Some(node.clone()) };
+                        let tape = chains.of(&target.expect("a recorded expression's node"));
+                        assert!(chains.same(*expr, tape), "R6 chain differs at {:?}", node.range());
+                    }
+                    let place = Place { head_of_attribute: *head_of_attribute, call_target: *call_target, in_loop: *in_loop };
+                    self.at(root, node, *kind, &contexts[context], place, *expr, &mut chains, &mut walk);
+                }
+            }
+        }
+        self.locals(walk);
+    }
+
+    /// The summary's work at `node`, of `kind`, read in `context`: a definition made (its
+    /// body's context returned), a call's callee, a name's reference; `expr`, the node's expression (a call's: its
+    /// function's), `place` where it is.
+    #[allow(clippy::too_many_arguments)]
+    fn at<'r, S: Syntax<'r>>(
+        &mut self,
+        root: &S,
+        node: &S,
+        kind: Kind,
+        context: &Context,
+        place: Place,
+        expr: u32,
+        chains: &mut Chains<S>,
+        walk: &mut Walk,
+    ) -> Option<Context> {
+        let Place { head_of_attribute, call_target, in_loop } = place;
+        let inner = if kind == Kind::Definition { self.definition(root, node, context, chains) } else { None };
+        if kind == Kind::Call
+            && let Some(table) = self.table
+        {
+            let owner = context.owner;
+            let receiver = context.receiver.as_ref();
+            match callee(table, &mut self.tree, chains, self.path, root, expr, receiver) {
+                Some(Found::Name(name)) => {
+                    let name = self.number(name);
+                    self.call(owner, name);
+                }
+                Some(Found::Local(site, tail)) => walk.local.push((owner, site, tail)),
+                Some(Found::Open) => self.open(owner),
+                None => {}
+            }
+        }
+        let Some(table) = self.table else { return inner };
+        let is_identifier = kind == Kind::Identifier;
+        // An identifier's reference, its name and its binding (Python's `resolve`), resolved once for the file.
+        let at = if is_identifier { reference_at(table, &node.range(), &mut walk.cursor) } else { None };
+        let reference = at.map(|at| &table.references[at]);
+        let read = at.map(|at| table.read(at, || identifier(node).into_owned()));
+        let found = read.as_ref().and_then(Read::binding);
+        let parameter_value = is_identifier
+            && reference.is_some()
+            && found.map(|(_, binding)| binding).is_some_and(|binding| {
+                binding.site.form == Form::Parameter
+                    && self.parameter_owner(binding).is_some_and(|start| {
+                        context.reference_owner.is_some_and(|owner| self.defs[owner as usize].start == start)
+                    })
+            });
+        let expression = if expr != NO_EXPR
+            && (kind == Kind::Call || (kind == Kind::Attribute && !call_target && chains.get(expr).of_identifier()))
+        {
+            Some(expr)
+        } else if is_identifier
+            && !head_of_attribute
+            && !call_target
+            && !parameter_value
+            && reference.is_some_and(|reference| matches!(reference.access, crate::code_rule_dsl::scope::Access::Load))
+        {
+            // A name read on its own: its expression, made here.
+            Some(chains.leaf(node, Shape::Identifier, Some(in_loop)))
+        } else {
+            None
+        };
+        let Some(expression) = expression else { return inner };
+        let owner = context.reference_owner;
+        // `expression` is the node itself but at a call, whose function child these tests skip.
+        let local_value = is_identifier
+            && found.is_some_and(|((scope, _), binding)| {
+                (scope != 0 || binding.deferred || binding.outer)
+                    && !matches!(binding.site.form, Form::Definition)
+                    && !(binding.site.form == Form::Parameter
+                        && self.parameter_owner(binding).is_some_and(|start| {
+                            owner.is_some_and(|owner| self.defs[owner as usize].start != start)
+                        }))
+            });
+        let builtin_value = is_identifier && read.as_ref().is_some_and(|read| read.builtin);
+        let unqualified = if chains.get(expression).is_identifier() && !local_value && !builtin_value {
+            // The node's own name where it is the identifier; a call's function's otherwise.
+            let (short, id) = match &read {
+                Some(read) if is_identifier => (read.name.clone(), read.id),
+                _ => {
+                    let name = chains.get(expression).name().expect("a name").clone();
+                    let id = table
+                        .reference_index(&name.range())
+                        .map_or(crate::code_rule_dsl::scope::NO_NAME, |at| table.references[at].name);
+                    (identifier(&name), id)
+                }
+            };
+            self.unqualified(context.reference_class, &short, id)
+        } else {
+            None
+        };
+        if !local_value && !builtin_value {
+            match follow_reference(
+                table,
+                &mut self.tree,
+                chains,
+                self.path,
+                root,
+                expression,
+                context.reference_receiver.as_ref(),
+                context.reference_class,
+                owner.map(|owner| self.defs[owner as usize].start),
+            ) {
+                Some(Found::Name(name)) => {
+                    let name = match unqualified {
+                        Some(prefix) => self.tree.concat(prefix, name),
+                        None => name,
+                    };
+                    self.reference_named(owner, name);
+                }
+                Some(Found::Local(site, tail)) => walk.local_references.push((owner, site, tail, unqualified)),
+                _ => {
+                    if let Some(name) = unqualified {
+                        self.reference_named(owner, name);
+                    }
+                }
+            }
+        }
+        inner
+    }
+
+    /// The prefix of a name read unqualified, `short`, in a method of `class` (`C.<unqualified>.x=>`) or the
+    /// module's (`m.<bare>.x=>`), or both (`C.<unqualified>.x=>m.<bare>.x=>`); `None` with neither. `id`, `short`'s
+    /// among the file's names (`NO_NAME`: none), keys the answer.
+    fn unqualified(&mut self, class: Option<u32>, short: &str, id: u32) -> Option<u32> {
+        let key = (class.unwrap_or(ROOT), id);
+        if id != crate::code_rule_dsl::scope::NO_NAME
+            && let Some(&prefix) = self.unqualified.get(&key)
+        {
+            return prefix;
+        }
+        let bare = self.module_name.map(|module| {
+            let bare = self.tree.child(module, "<bare>");
+            let short = self.tree.child(bare, short);
+            self.tree.suffix(short, "=>")
+        });
+        let prefix = match class {
+            Some(class) => {
+                let unqualified = self.tree.child(class, "<unqualified>");
+                let short = self.tree.child(unqualified, short);
+                let short = self.tree.suffix(short, "=>");
+                Some(match bare {
+                    Some(bare) => self.tree.concat(short, bare),
+                    None => short,
+                })
+            }
+            None => bare,
+        };
+        if id != crate::code_rule_dsl::scope::NO_NAME {
+            self.unqualified.insert(key, prefix);
+        }
+        prefix
+    }
+
+    /// The start of the function definition a parameter `binding` belongs to (the innermost around its parameter
+    /// list), from the lists the sweep met: the innermost list holding the parameter is the last one starting at or
+    /// before it that ends after it.
+    fn parameter_owner(&self, binding: &Binding) -> Option<u32> {
+        let at = binding.site.node?.start;
+        let lists = &self.parameter_lists;
+        let mut index = lists.partition_point(|&(start, ..)| start <= at);
+        while index > 0 {
+            index -= 1;
+            let (start, end, owner) = lists[index];
+            if start <= at && at < end {
+                return (owner != NO_OWNER).then_some(owner);
+            }
+        }
+        None
+    }
+
+    /// Calls and references of the file's own definitions, named once every definition is.
+    fn locals(&mut self, walk: Walk) {
+        for (owner, site, tail) in walk.local {
             let Some(def) = self.def_index(site) else {
                 // The binding's site is no definition this walk made: no callee is known.
                 self.open(owner);
                 continue;
             };
             let name = self.def_name(def, &tail);
-            let name = self.intern(&name);
+            let name = self.number(name);
             self.call(owner, name);
         }
-        for (owner, site, tail, unqualified) in local_references {
+        for (owner, site, tail, unqualified) in walk.local_references {
             if let Some(def) = self.def_index(site) {
                 let name = self.def_name(def, &tail);
-                let name = unqualified
-                    .as_ref()
-                    .map_or_else(|| name.clone(), |prefix| format!("{prefix}{name}"));
-                self.reference_named(owner, &name);
+                let name = match unqualified {
+                    Some(prefix) => self.tree.concat(prefix, name),
+                    None => name,
+                };
+                self.reference_named(owner, name);
             }
         }
     }
 
-    fn reference_named(&mut self, owner: Option<u32>, name: &str) {
-        let name = self.intern(name);
+    /// A reference of `name` (`NameTree`) from `owner`.
+    fn reference_named(&mut self, owner: Option<u32>, name: u32) {
+        let name = self.number(name);
         self.reference_targets.push(name);
         if let Some(owner) = owner {
             self.references.push((owner, name));
@@ -460,19 +961,16 @@ impl<'t> Extractor<'t> {
     }
 
     /// Makes the definition `node` is and returns the context of its body.
-    fn definition<D: Doc>(
+    fn definition<'r, S: Syntax<'r>>(
         &mut self,
-        root: &Node<'_, D>,
-        node: &Node<'_, D>,
+        root: &S,
+        node: &S,
         outer: &Context,
+        chains: &mut Chains<S>,
     ) -> Option<Context> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryDefinition, 1, 1);
         let class = node.kind() == "class_definition";
-        let qualified = format!(
-            "{}{}",
-            outer.prefix,
-            python_identifier(&node.field("name")?)
-        );
+        let qualified = self.tree.child(outer.prefix, &identifier(&node.child_by_field_id(fields().name)?));
         let mut flags = if class {
             CLASS
         } else if is_async(node) {
@@ -480,11 +978,11 @@ impl<'t> Extractor<'t> {
         } else {
             0
         };
-        if self.replaced(root, node, outer) {
+        if self.replaced(root, node, outer, chains) {
             flags |= DECORATED;
         }
         let def = self.defs.len() as u32;
-        let name = self.intern(&qualified);
+        let name = self.number(qualified);
         self.defs.push(Def {
             name,
             start: node.range().start as u32,
@@ -502,38 +1000,38 @@ impl<'t> Extractor<'t> {
                 .filter(|child| child.kind() == "decorator")
             {
                 let Some(expression) = decorator
-                    .first_code()
+                    .named().find(|child| !child.kind().ends_with("comment"))
                 else {
                     continue;
                 };
                 let mut expression = unparenthesized(&expression);
                 if expression.kind() == "call" {
-                    let Some(function) = expression.field("function") else {
+                    let Some(function) = expression.child_by_field_id(fields().function) else {
                         continue;
                     };
                     expression = unparenthesized(&function);
                 }
                 let terminal = if expression.kind() == "attribute" {
-                    expression.field("attribute")
+                    expression.child_by_field_id(fields().attribute)
                 } else {
                     Some(expression)
                 };
                 if let Some(terminal) = terminal.filter(|node| node.kind() == "identifier") {
-                    let name = self.intern(&python_identifier(&terminal));
+                    let name = self.intern(&identifier(&terminal));
                     self.reference_decorators.push((def, name));
                 }
             }
         }
         if class {
-            self.bases(node, name, outer);
+            self.bases(root, node, name, outer, chains);
         }
         Some(if class {
             Context {
                 owner: outer.owner,
                 reference_owner: outer.reference_owner,
                 reference_receiver: outer.reference_receiver.clone(),
-                reference_class: outer.reference_class.clone(),
-                prefix: format!("{qualified}."),
+                reference_class: outer.reference_class,
+                prefix: qualified,
                 class: Some(qualified),
                 receiver: None,
             }
@@ -541,28 +1039,24 @@ impl<'t> Extractor<'t> {
             Context {
                 owner: Some(def),
                 reference_owner: outer.reference_owner.or(Some(def)),
-                reference_class: if outer.reference_owner.is_some() {
-                    outer.reference_class.clone()
-                } else {
-                    outer.class.clone()
-                },
+                reference_class: if outer.reference_owner.is_some() { outer.reference_class } else { outer.class },
                 reference_receiver: if outer.reference_owner.is_some() {
                     outer.reference_receiver.clone()
                 } else {
                     outer.class.as_ref().and_then(|class| {
                         receiver_parameter(node).map(|(parameter, class_bound)| Receiver {
                             parameter,
-                            class: class.clone(),
+                            class: *class,
                             class_bound,
                         })
                     })
                 },
-                prefix: format!("{qualified}.<locals>."),
+                prefix: self.tree.child(qualified, "<locals>"),
                 class: None,
                 receiver: outer.class.as_ref().and_then(|class| {
                     receiver_parameter(node).map(|(parameter, class_bound)| Receiver {
                         parameter,
-                        class: class.clone(),
+                        class: *class,
                         class_bound,
                     })
                 }),
@@ -573,11 +1067,12 @@ impl<'t> Extractor<'t> {
     /// Whether a decorator of `definition` may bind its name to another value than the
     /// definition: any but `staticmethod`, `classmethod`, the `TRANSPARENT` ones,
     /// `functools.wraps(f)`, and a function of this file that returns its argument.
-    fn replaced<D: Doc>(
-        &self,
-        root: &Node<'_, D>,
-        definition: &Node<'_, D>,
+    fn replaced<'r, S: Syntax<'r>>(
+        &mut self,
+        root: &S,
+        definition: &S,
         outer: &Context,
+        chains: &mut Chains<S>,
     ) -> bool {
         let Some(decorated) = definition
             .parent()
@@ -593,28 +1088,29 @@ impl<'t> Extractor<'t> {
             .filter(|child| child.kind() == "decorator")
             .any(|decorator| {
                 let Some(expression) = decorator
-                    .first_code()
+                    .named().find(|child| !child.kind().ends_with("comment"))
                 else {
                     return true;
                 };
                 let expression = unparenthesized(&expression);
                 let called = expression.kind() == "call";
                 let Some(callee) = (if called {
-                    expression.field("function")
+                    expression.child_by_field_id(fields().function)
                 } else {
                     Some(expression)
                 }) else {
                     return true;
                 };
                 let receiver = outer.receiver.as_ref();
-                let transparent = match follow(table, self.path, &callee, receiver, Vec::new(), 0) {
-                    Some(Found::Name(name)) if called => name == "functools.wraps",
-                    Some(Found::Name(name)) => TRANSPARENT.contains(&name.as_str()),
+                let expr = chains.of(&callee);
+                let transparent = match follow(table, &mut self.tree, chains, self.path, root, expr, receiver, Vec::new(), 0) {
+                    Some(Found::Name(name)) if called => self.tree.find("functools.wraps") == Some(name),
+                    Some(Found::Name(name)) => TRANSPARENT.iter().any(|transparent| self.tree.find(transparent) == Some(name)),
                     None => {
                         !called
                             && callee.kind() == "identifier"
                             && matches!(
-                                python_identifier(&callee).as_ref(),
+                                identifier(&callee).as_ref(),
                                 "staticmethod" | "classmethod"
                             )
                     }
@@ -629,7 +1125,7 @@ impl<'t> Extractor<'t> {
 
     /// Whether this file's function at `site` returns its first argument, as it got it, on every
     /// path.
-    fn identity<D: Doc>(&self, root: &Node<'_, D>, site: u32) -> bool {
+    fn identity<'r, S: Syntax<'r>>(&self, root: &S, site: u32) -> bool {
         let Some(def) = self.def_index(site).map(|def| self.defs[def]) else {
             return false;
         };
@@ -645,16 +1141,16 @@ impl<'t> Extractor<'t> {
     /// `class`'s bases, in order, and its metaclass, as `supers` entries: a base by the name it
     /// denotes (`builtins.X` for a builtin; `object` is every class's), and a splat or a base no
     /// name denotes as `UNKNOWN_BASE`. Other class keywords go to `__init_subclass__`.
-    fn bases<D: Doc>(&mut self, class: &Node<'_, D>, key: u32, outer: &Context) {
-        let Some(arguments) = class.field("superclasses") else {
+    fn bases<'r, S: Syntax<'r>>(&mut self, root: &S, class: &S, key: u32, outer: &Context, chains: &mut Chains<S>) {
+        let Some(arguments) = class.child_by_field_id(fields().superclasses) else {
             return;
         };
         for argument in arguments
-            .named_code()
+            .named().filter(|child| !child.kind().ends_with("comment"))
         {
             let (expression, kind) = match argument.kind().as_ref() {
-                "keyword_argument" => match (argument.field("name"), argument.field("value")) {
-                    (Some(name), Some(value)) if python_identifier(&name) == "metaclass" => {
+                "keyword_argument" => match (argument.child_by_field_id(fields().name), argument.child_by_field_id(fields().value)) {
+                    (Some(name), Some(value)) if identifier(&name) == "metaclass" => {
                         (value, METACLASS)
                     }
                     _ => continue,
@@ -668,7 +1164,7 @@ impl<'t> Extractor<'t> {
             let mut head = unparenthesized(&expression);
             // `Generic[T]`, `Base[int]`: the class the alias gives as its MRO entry.
             if head.kind() == "subscript"
-                && let Some(value) = head.field("value")
+                && let Some(value) = head.child_by_field_id(fields().value)
             {
                 head = unparenthesized(&value);
             }
@@ -684,7 +1180,7 @@ impl<'t> Extractor<'t> {
                     .trim();
                 let alias = format!(
                     "{}.<base-slot>.{}:{:010}",
-                    self.names[key as usize],
+                    self.name_text(key),
                     class.range().start,
                     self.reference_aliases.len()
                 );
@@ -692,11 +1188,15 @@ impl<'t> Extractor<'t> {
                 let pair = (self.intern(&alias), self.intern(&target));
                 self.reference_aliases.push(pair);
             }
+            let expr = chains.of(&head);
             let found = match self.table {
                 Some(table) => follow(
                     table,
+                    &mut self.tree,
+                    chains,
                     self.path,
-                    &head,
+                    root,
+                    expr,
                     outer.receiver.as_ref(),
                     Vec::new(),
                     0,
@@ -710,17 +1210,18 @@ impl<'t> Extractor<'t> {
                 }
                 Some(Found::Open) => None,
                 None if head.kind() == "identifier" => {
-                    let builtin = python_identifier(&head);
+                    let builtin = identifier(&head);
                     if builtin == "object" || (kind == METACLASS && builtin == "type") {
                         continue;
                     }
-                    Some(format!("builtins.{builtin}"))
+                    let builtins = self.tree.child(ROOT, "builtins");
+                    Some(self.tree.child(builtins, &builtin))
                 }
                 None => None,
             };
             match target {
                 Some(target) => {
-                    let target = self.intern(&target);
+                    let target = self.number(target);
                     self.supers.push((key, target, kind));
                 }
                 None => self.supers.push((key, key, UNKNOWN_BASE)),
@@ -731,23 +1232,22 @@ impl<'t> Extractor<'t> {
     /// The module's and its classes' names other code may call through (`aliases`, `opaque`),
     /// from the bindings that may be their last; and the definitions no longer bound once their
     /// scope's body has run (`SHADOWED`).
-    fn members<D: Doc>(&mut self, root: &Node<'_, D>, table: &ScopeTable) {
-        let mut aliases = Vec::new();
-        let mut reference_aliases = Vec::new();
-        let mut opaque = Vec::new();
+    fn members<'r, S: Syntax<'r>>(&mut self, root: &S, table: &ScopeTable) {
+        let mut aliases: Vec<(u32, u32)> = Vec::new();
+        let mut reference_aliases: Vec<(u32, u32)> = Vec::new();
+        let mut opaque: Vec<u32> = Vec::new();
         for (index, scope) in table.scopes.iter().enumerate() {
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Members, scope.bindings.len() as u64, 0);
+            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Members, table.bindings.in_scope(index as u32).count() as u64, 0);
             let prefix = if index == 0 {
-                self.module.clone()
+                self.module_name
             } else if scope.kind == ScopeKind::Class {
-                self.def_index(scope.range.start as u32)
-                    .map(|def| self.def_name(def, &[]))
+                self.def_index(scope.range.start as u32).map(|def| self.def_name(def, &[]))
             } else {
                 None
             };
-            for (name, bindings) in &scope.bindings {
+            for (name, bindings) in table.bindings.in_scope(index as u32) {
                 if scope.kind == ScopeKind::Class
-                    && let Some(prefix) = &prefix
+                    && let Some(prefix) = prefix
                     && let Some(annotation) = bindings
                         .iter()
                         .rev()
@@ -756,7 +1256,7 @@ impl<'t> Extractor<'t> {
                                 .then_some(binding.site.annotation)
                                 .flatten()
                                 .filter(|site| {
-                                    site.find(root.clone()).is_some_and(|annotation| {
+                                    site.locate(root).is_some_and(|annotation| {
                                         annotation
                                             .ancestors()
                                             .find(|node| node.kind() == "expression_statement")
@@ -770,12 +1270,12 @@ impl<'t> Extractor<'t> {
                                     })
                                 })
                         })
-                        .and_then(|annotation| annotation.find(root.clone()))
+                        .and_then(|annotation| annotation.locate(root))
                 {
-                    reference_aliases.push((
-                        format!("{prefix}.<field-declaration>.{}:{name}", scope.range.start),
-                        annotation_reference(&annotation.text()),
-                    ));
+                    let declarations = self.tree.child(prefix, "<field-declaration>");
+                    let alias = self.tree.child(declarations, &format!("{}:{name}", scope.range.start));
+                    let target = self.tree.path(ROOT, &annotation_reference(&annotation.text()));
+                    reference_aliases.push((alias, target));
                 }
                 let last = last_bindings(root, bindings);
                 for (at, binding) in bindings.iter().enumerate() {
@@ -789,22 +1289,22 @@ impl<'t> Extractor<'t> {
                         self.defs[def].flags |= SHADOWED;
                     }
                 }
-                let Some(prefix) = &prefix else {
+                let Some(prefix) = prefix else {
                     continue;
                 };
                 for at in last {
-                    match self.member(root, table, &bindings[at]) {
+                    match self.member(root, &bindings[at]) {
                         Some(Some(target)) => {
+                            let alias = self.tree.child(prefix, name);
                             if matches!(
                                 bindings[at].import,
                                 Some(Import::Qualified(_) | Import::Relative { .. })
                             ) {
-                                reference_aliases
-                                    .push((format!("{prefix}.{name}"), target.clone()));
+                                reference_aliases.push((alias, target));
                             }
-                            aliases.push((format!("{prefix}.{name}"), target));
+                            aliases.push((alias, target));
                         }
-                        Some(None) => opaque.push(format!("{prefix}.{name}")),
+                        Some(None) => opaque.push(self.tree.child(prefix, name)),
                         None => {}
                     }
                 }
@@ -812,42 +1312,46 @@ impl<'t> Extractor<'t> {
         }
         // The declared inventory ignores assignments and includes top-level class
         // methods in the module's short-name namespace, preferring functions.
-        if let Some(module) = &self.module {
-            let mut selected = std::collections::BTreeMap::<String, (bool, String)>::new();
+        if let Some(module) = self.module_name {
+            let mut selected = std::collections::BTreeMap::<&str, (bool, u32)>::new();
+            let mut classes = std::collections::BTreeMap::<&str, u32>::new();
             for def in &self.defs {
-                let qualified = self.names[def.name as usize].as_ref();
-                if qualified.contains(".<locals>.") {
+                let qualified = self.used[def.name as usize];
+                if def.flags & CLASS != 0 {
+                    classes.entry(self.tree.segment(qualified)).or_insert(qualified);
+                }
+                // `.<locals>.`: a `<locals>` segment neither first nor last.
+                let mut at = self.tree.parent(qualified);
+                let mut local = false;
+                while at != ROOT && self.tree.parent(at) != ROOT {
+                    if self.tree.segment(at) == "<locals>" {
+                        local = true;
+                        break;
+                    }
+                    at = self.tree.parent(at);
+                }
+                if local {
                     continue;
                 }
-                let short = qualified.rsplit('.').next().unwrap_or(qualified);
                 let function = def.flags & CLASS == 0;
-                let entry = selected
-                    .entry(short.to_owned())
-                    .or_insert((function, qualified.to_owned()));
+                let entry = selected.entry(self.tree.segment(qualified)).or_insert((function, qualified));
                 if function && !entry.0 {
-                    *entry = (true, qualified.to_owned());
+                    *entry = (true, qualified);
                 }
             }
-            for (short, (_, target)) in selected {
-                reference_aliases.push((format!("{module}.<declared>.{short}"), target));
+            let selected = selected.into_iter().map(|(short, (_, target))| (short.to_owned(), target)).collect::<Vec<_>>();
+            let classes = classes.into_iter().map(|(short, target)| (short.to_owned(), target)).collect::<Vec<_>>();
+            let declared = self.tree.child(module, "<declared>");
+            for (short, target) in selected {
+                reference_aliases.push((self.tree.child(declared, &short), target));
             }
-            let mut classes = std::collections::BTreeMap::new();
-            for def in &self.defs {
-                if def.flags & CLASS != 0 {
-                    let qualified = self.names[def.name as usize].as_ref();
-                    let short = qualified.rsplit('.').next().unwrap_or(qualified);
-                    classes
-                        .entry(short.to_owned())
-                        .or_insert_with(|| qualified.to_owned());
-                }
-            }
+            let class = self.tree.child(module, "<class>");
             for (short, target) in classes {
-                reference_aliases.push((format!("{module}.<class>.{short}"), target));
+                reference_aliases.push((self.tree.child(class, &short), target));
             }
-            let mut imports =
-                std::collections::BTreeMap::<(String, String), (usize, String)>::new();
-            for scope in &table.scopes {
-                for (name, bindings) in &scope.bindings {
+            let mut imports = std::collections::BTreeMap::<(&str, String), (usize, u32)>::new();
+            for scope in 0..table.scopes.len() as u32 {
+                for (name, bindings) in table.bindings.in_scope(scope) {
                     for binding in bindings {
                         if !matches!(
                             binding.import,
@@ -855,7 +1359,7 @@ impl<'t> Extractor<'t> {
                         ) {
                             continue;
                         }
-                        let Some(node) = binding.site.node.and_then(|site| site.find(root.clone()))
+                        let Some(node) = binding.site.node.and_then(|site| site.locate(root))
                         else {
                             continue;
                         };
@@ -868,22 +1372,15 @@ impl<'t> Extractor<'t> {
                             continue;
                         };
                         let (kind, target) = if statement.kind() == "import_from_statement" {
-                            let Some(Some(target)) = self.member(root, table, binding) else {
+                            let Some(Some(target)) = self.member(root, binding) else {
                                 continue;
                             };
-                            ("imported", target)
+                            ("<imported>", target)
                         } else {
-                            (
-                                "module-imported",
-                                node.field("name")
-                                    .unwrap_or(node.clone())
-                                    .text()
-                                    .into_owned(),
-                            )
+                            let text = node.child_by_field_id(fields().name).unwrap_or(node.clone()).text();
+                            ("<module-imported>", self.tree.path(ROOT, &text))
                         };
-                        let entry = imports
-                            .entry((kind.to_owned(), name.to_string()))
-                            .or_insert((0, String::new()));
+                        let entry = imports.entry((kind, name.to_string())).or_insert((0, ROOT));
                         if node.range().start >= entry.0 {
                             *entry = (node.range().start, target);
                         }
@@ -891,33 +1388,50 @@ impl<'t> Extractor<'t> {
                 }
             }
             for ((kind, name), (_, target)) in imports {
-                reference_aliases.push((format!("{module}.<{kind}>.{name}"), target));
+                let kind = self.tree.child(module, kind);
+                reference_aliases.push((self.tree.child(kind, &name), target));
             }
         }
-        reference_aliases.extend(self.constructor_parameters(root, table));
-        // Interned in a stable order: a summary is the same for the same file.
-        aliases.sort();
+        for (alias, target) in self.constructor_parameters(root, table) {
+            let pair = (self.tree.path(ROOT, &alias), self.tree.path(ROOT, &target));
+            reference_aliases.push(pair);
+        }
+        // Numbered in the order of their texts: a summary is the same for the same file.
+        self.tree.reserve(
+            aliases.iter().chain(&reference_aliases).flat_map(|&(alias, target)| [alias, target]).chain(opaque.iter().copied()),
+            true,
+        );
+        for &(alias, target) in aliases.iter().chain(&reference_aliases) {
+            self.tree.render(alias);
+            self.tree.render(target);
+        }
+        for &name in &opaque {
+            self.tree.render(name);
+        }
+        let tree = &self.tree;
+        let by_text = |&(a, b): &(u32, u32)| (tree.rendered(a), tree.rendered(b));
+        aliases.sort_by(|x, y| by_text(x).cmp(&by_text(y)));
+        reference_aliases.sort_by(|x, y| by_text(x).cmp(&by_text(y)));
+        opaque.sort_by(|&x, &y| tree.rendered(x).cmp(tree.rendered(y)));
         for (alias, target) in aliases {
-            let pair = (self.intern(&alias), self.intern(&target));
+            let pair = (self.number(alias), self.number(target));
             self.aliases.push(pair);
         }
-        reference_aliases.sort();
         for (alias, target) in reference_aliases {
-            let pair = (self.intern(&alias), self.intern(&target));
+            let pair = (self.number(alias), self.number(target));
             self.reference_aliases.push(pair);
         }
-        opaque.sort();
         for name in opaque {
-            let id = self.intern(&name);
+            let id = self.number(name);
             self.opaque.push(id);
         }
     }
 
     /// Constructor parameter declarations are metadata. A graph opts into a field
     /// naming convention before using them; no assignment inference is implicit.
-    fn constructor_parameters<D: Doc>(
-        &self,
-        root: &Node<'_, D>,
+    fn constructor_parameters<'r, S: Syntax<'r>>(
+        &mut self,
+        root: &S,
         table: &ScopeTable,
     ) -> Vec<(String, String)> {
         let latest = self
@@ -927,7 +1441,7 @@ impl<'t> Extractor<'t> {
             .map(|(index, def)| (def.name, index))
             .collect::<HashMap<_, _>>();
         let mut aliases = Vec::new();
-        for scope in &table.scopes {
+        for (scope_index, scope) in table.scopes.iter().enumerate() {
             if scope.kind != ScopeKind::Function {
                 continue;
             }
@@ -938,7 +1452,8 @@ impl<'t> Extractor<'t> {
             if latest.get(&def.name) != Some(&index) {
                 continue;
             }
-            let qualified = self.names[def.name as usize].as_ref();
+            let qualified = self.name_text(def.name);
+                let qualified = qualified.as_str();
             let Some(class) = qualified.strip_suffix(".__init__") else {
                 continue;
             };
@@ -961,18 +1476,18 @@ impl<'t> Extractor<'t> {
             if !method {
                 continue;
             }
-            for (name, bindings) in &scope.bindings {
+            for (name, bindings) in table.bindings.in_scope(scope_index as u32) {
                 let Some(binding) = bindings
                     .iter()
                     .find(|binding| binding.site.form == Form::Parameter)
                 else {
                     continue;
                 };
-                let Some(parameter) = binding.site.node.and_then(|site| site.find(root.clone()))
+                let Some(parameter) = binding.site.node.and_then(|site| site.locate(root))
                 else {
                     continue;
                 };
-                let splat = |node: &Node<'_, D>| {
+                let splat = |node: &S| {
                     matches!(
                         node.kind().as_ref(),
                         "list_splat_pattern" | "dictionary_splat_pattern"
@@ -999,13 +1514,13 @@ impl<'t> Extractor<'t> {
                             && (child.kind() == "keyword_separator" || splat(&child))
                     })
                 });
-                if !keyword && matches!(name.as_ref(), "self" | "cls") {
+                if !keyword && matches!(name, "self" | "cls") {
                     continue;
                 }
                 let target = match binding.site.annotation {
                     None => crate::code_rule_dsl::calls::contracts::UNANNOTATED.to_owned(),
                     Some(annotation) => annotation
-                        .find(root.clone())
+                        .locate(root)
                         .map(|annotation| annotation_reference(&annotation.text()))
                         .unwrap_or_else(|| crate::code_rule_dsl::calls::contracts::UNRESOLVED_TYPE.to_owned()),
                 };
@@ -1018,27 +1533,29 @@ impl<'t> Extractor<'t> {
     /// What a module or class member's `binding` makes it: an alias of a name (`Some(Some)`), a
     /// value no name denotes (`Some(None)`), or nothing a call follows (`None`: a definition,
     /// which the graph links by name, a literal, a builtin, a deletion).
-    fn member<D: Doc>(
-        &self,
-        root: &Node<'_, D>,
-        table: &ScopeTable,
+    fn member<'r, S: Syntax<'r>>(
+        &mut self,
+        root: &S,
         binding: &Binding,
-    ) -> Option<Option<String>> {
+    ) -> Option<Option<u32>> {
         match (&binding.import, binding.site.form) {
             (Some(Import::Definition), _) | (None, Form::Deletion) => None,
-            (Some(Import::Qualified(qualified)), _) => Some(Some(qualified.to_string())),
+            (Some(Import::Qualified(qualified)), _) => Some(Some(self.tree.path(ROOT, qualified))),
             (Some(Import::Relative { level, rest }), _) => {
-                Some(self.path.and_then(|path| path.relative(*level, rest, &[])))
+                Some(self.path.and_then(|path| path.relative(*level, rest, &[])).map(|name| self.tree.path(ROOT, &name)))
             }
             (None, Form::Assignment | Form::Annotated | Form::Named) => {
                 let Some(value) = binding
                     .site
                     .value
-                    .and_then(|value| value.find(root.clone()))
+                    .and_then(|value| value.locate(root))
                 else {
                     return Some(None);
                 };
-                match follow(table, self.path, &value, None, Vec::new(), 0)? {
+                let resolver = self.table.expect("members reads a table");
+                let mut chains = Chains::default();
+                let expr = chains.of(&value);
+                match follow(resolver, &mut self.tree, &mut chains, self.path, root, expr, None, Vec::new(), 0)? {
                     Found::Name(target) => Some(Some(target)),
                     Found::Local(site, tail) => {
                         Some(self.def_index(site).map(|def| self.def_name(def, &tail)))
@@ -1051,7 +1568,7 @@ impl<'t> Extractor<'t> {
     }
 
     /// `from m import *` at module level.
-    fn stars<D: Doc>(&mut self, root: &Node<'_, D>) {
+    fn stars<'r, S: Syntax<'r>>(&mut self, root: &S) {
         for statement in root.children() {
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Stars, 1, 0);
             if statement.kind() != "import_from_statement"
@@ -1059,7 +1576,7 @@ impl<'t> Extractor<'t> {
             {
                 continue;
             }
-            let Some(from) = statement.field("module_name") else {
+            let Some(from) = statement.child_by_field_id(fields().module_name) else {
                 continue;
             };
             let text = python_name(from.text());
@@ -1083,15 +1600,18 @@ impl<'t> Extractor<'t> {
 
 /// What the call `call` in `summary`'s file denotes: the same answer extraction recorded for it.
 /// `None` where the call can run no workspace definition.
-pub fn callee_at<D: Doc>(
+pub fn callee_at<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
     summary: &Summary,
-    call: &Node<'_, D>,
+    call: &S,
 ) -> Option<Callee> {
-    let receiver = enclosing_receiver(summary, call);
-    match callee(table, path, call, receiver.as_ref())? {
-        Found::Name(name) => Some(Callee::Name(name)),
+    let mut names = NameTree::default();
+    let receiver = enclosing_receiver(summary, call, &mut names);
+    let mut chains = Chains::default();
+    let expr = call.child_by_field_id(fields().function).map_or(NO_EXPR, |function| chains.of(&function));
+    match callee(&Resolver::lazy(table), &mut names, &mut chains, path, &call.document(), expr, receiver.as_ref())? {
+        Found::Name(name) => Some(Callee::Name(names.text(name))),
         Found::Open => Some(Callee::Open),
         Found::Local(site, tail) => Some(match summary.def_at(site) {
             Some(def) => Callee::Name(qualify(summary.name(def.name), &tail)),
@@ -1103,7 +1623,7 @@ pub fn callee_at<D: Doc>(
 /// The receiver a call inside a method reads: the method's first parameter, and its class. As in
 /// extraction's contexts, the nearest function or class whose body holds the node decides (its
 /// decorators, defaults and bases are in the context around it); a lambda passes.
-fn enclosing_receiver<D: Doc>(summary: &Summary, node: &Node<'_, D>) -> Option<Receiver> {
+fn enclosing_receiver<'r, S: Syntax<'r>>(summary: &Summary, node: &S, names: &mut NameTree) -> Option<Receiver> {
     let function = enclosing_scope(node)?;
     if function.kind() != "function_definition" {
         return None;
@@ -1116,40 +1636,41 @@ fn enclosing_receiver<D: Doc>(summary: &Summary, node: &Node<'_, D>) -> Option<R
     let (parameter, class_bound) = receiver_parameter(&function)?;
     Some(Receiver {
         parameter,
-        class: summary.name(class.name).to_owned(),
+        class: names.path(ROOT, summary.name(class.name)),
         class_bound,
     })
 }
 
 /// The nearest function or class definition whose body holds `node`.
-fn enclosing_scope<'r, D: Doc>(node: &Node<'r, D>) -> Option<Node<'r, D>> {
+fn enclosing_scope<'r, S: Syntax<'r>>(node: &S) -> Option<S> {
     let at = node.range().start;
     node.ancestors().find(|scope| {
         matches!(
             scope.kind().as_ref(),
             "function_definition" | "class_definition"
         ) && scope
-            .field("body")
+            .child_by_field_id(fields().body)
             .is_some_and(|body| body.range().contains(&at))
     })
 }
 
 /// A call's callee.
-fn callee<D: Doc>(
-    table: &ScopeTable,
+/// What a call's function `function` (`NO_EXPR`: the call has none) denotes (`follow`).
+#[allow(clippy::too_many_arguments)]
+fn callee<'r, 't, S: Syntax<'r>>(
+    table: &Resolver<'t>,
+    names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    call: &Node<'_, D>,
+    root: &S,
+    function: u32,
     receiver: Option<&Receiver>,
 ) -> Option<Found> {
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Callee, 1, 0);
-    follow(
-        table,
-        path,
-        &call.field("function")?,
-        receiver,
-        Vec::new(),
-        0,
-    )
+    if function == NO_EXPR {
+        return None;
+    }
+    follow(table, names, chains, path, root, function, receiver, Vec::new(), 0)
 }
 
 /// What a callee expression denotes, with the attribute names `after` read from it: `f`,
@@ -1161,45 +1682,41 @@ fn callee<D: Doc>(
 /// them), and they are one binding or definitions alone; or the read comes before a later binding,
 /// outside any loop, and its binding runs unconditionally. Several last bindings of a module's
 /// name are what the graph links for the module's member.
-fn follow<D: Doc>(
-    table: &ScopeTable,
+#[allow(clippy::too_many_arguments)]
+fn follow<'r, 't, S: Syntax<'r>>(
+    table: &Resolver<'t>,
+    names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    expression: &Node<'_, D>,
+    root: &S,
+    expression: u32,
     receiver: Option<&Receiver>,
     after: Vec<String>,
     depth: u8,
 ) -> Option<Found> {
-    let mut head = unparenthesized(expression);
-    let mut tail = Vec::new();
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Follow, 1, 0);
-    while head.kind() == "attribute" {
-        rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::Follow, 1, 0);
-        let (Some(attribute), Some(object)) = (head.field("attribute"), head.field("object"))
-        else {
-            return Some(Found::Open);
-        };
-        tail.push(python_identifier(&attribute).into_owned());
-        head = unparenthesized(&object);
-    }
-    tail.reverse();
-    tail.extend(after);
-    if head.kind() != "identifier" {
+    let expression = chains.get(expression).clone();
+    rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::Follow, u64::from(expression.len()), 0);
+    let mut tail = chains.tail(&expression);
+    let (head, in_loop_known) = match expression.head {
+        Head::Identifier { node, in_loop } => (node, in_loop),
+        Head::Broken => return Some(Found::Open),
         // A literal's methods are its builtin type's; any other value (a call's result, a
         // subscript, a lambda, `super()`) is known only at run time.
-        return (!LITERALS.contains(&head.kind().as_ref())).then_some(Found::Open);
-    }
-    let name = python_identifier(&head);
-    let Some(reference) = table.reference(&head.range()) else {
+        Head::Literal => return None,
+        Head::Call { .. } | Head::Other => return Some(Found::Open),
+    };
+    tail.extend(after);
+    let Some(at) = table.reference_index(&head.range()) else {
         return Some(Found::Open);
     };
-    let Some((scope, index)) = table
-        .resolve_python_index(reference, &name)
-        .filter(|found| table.binding_at(*found, &name).shadows())
-    else {
+    let reference = &table.references[at];
+    let read = table.read(at, || identifier(&head).into_owned());
+    let name = &*read.name;
+    let Some(((scope, index), bindings)) = read.found.filter(|&((_, index), chain)| chain[index].shadows()) else {
         // A builtin is outside every workspace; an unbound name a star import may bind.
-        return (!PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(&name)).then_some(Found::Open);
+        return (!read.builtin).then_some(Found::Open);
     };
-    let bindings = &table.scopes[scope as usize].bindings[name.as_ref()];
     let binding = &bindings[index];
     if binding.is_deletion() {
         return None;
@@ -1207,24 +1724,23 @@ fn follow<D: Doc>(
     if binding.site.form == Form::Parameter {
         // A method's receiver is its class's or a subclass's; any other parameter, the caller's.
         return Some(
-            match receiver.filter(|receiver| receiver.parameter == name.as_ref()) {
-                Some(receiver) => receiver.late(&tail),
+            match receiver.filter(|receiver| receiver.parameter == name) {
+                Some(receiver) => receiver.late(&tail, names),
                 None => Found::Open,
             },
         );
     }
-    let root = expression.root().root();
     if index + 1 < bindings.len() && !crosses_function(table, reference.scope, scope) {
         return if !matches!(binding.import, Some(Import::Definition))
-            && unconditional(&root, binding)
-            && !in_loop(&head)
+            && unconditional(root, binding)
+            && !in_loop_known.unwrap_or_else(|| in_loop(&head))
         {
-            bound(table, path, &root, binding, tail, receiver, depth)
+            bound(table, names, chains, path, root, binding, tail, receiver, depth)
         } else {
             Some(Found::Open)
         };
     }
-    let last = last_bindings(&root, bindings);
+    let last = last_bindings(root, bindings);
     let live = last
         .iter()
         .map(|at| &bindings[*at])
@@ -1232,16 +1748,20 @@ fn follow<D: Doc>(
         .collect::<Vec<_>>();
     match live.as_slice() {
         [] => None,
-        [only] => bound(table, path, &root, only, tail, receiver, depth),
+        [only] => bound(table, names, chains, path, root, only, tail, receiver, depth),
         several
             if several
                 .iter()
                 .all(|binding| matches!(binding.import, Some(Import::Definition))) =>
         {
-            bound(table, path, &root, binding, tail, receiver, depth)
+            bound(table, names, chains, path, root, binding, tail, receiver, depth)
         }
         _ if scope == 0 => Some(match path.and_then(ModulePath::import_name) {
-            Some(module) => Found::Name(qualify(&format!("{module}.{name}"), &tail)),
+            Some(module) => {
+                let module = names.path(ROOT, &module);
+                let name = names.child(module, name);
+                Found::Name(names.tail(name, &tail))
+            }
             None => Found::Open,
         }),
         _ => Some(Found::Open),
@@ -1250,76 +1770,72 @@ fn follow<D: Doc>(
 
 /// A declared parameter type can name the receiver of a reference. This does not
 /// change the conservative, run-time dispatch used by the ordinary call graph.
-fn follow_reference<D: Doc>(
-    table: &ScopeTable,
+#[allow(clippy::too_many_arguments)]
+fn follow_reference<'r, 't, S: Syntax<'r>>(
+    table: &Resolver<'t>,
+    names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    expression: &Node<'_, D>,
+    root: &S,
+    expression: u32,
     receiver: Option<&Receiver>,
-    class: Option<&str>,
+    class: Option<u32>,
     parameter_owner: Option<u32>,
 ) -> Option<Found> {
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::FollowReference, 1, 0);
-    if let (Some(object), Some(attribute)) =
-        (expression.field("object"), expression.field("attribute"))
-    {
-        if object.kind() == "identifier"
-            && matches!(python_identifier(&object).as_ref(), "self" | "cls")
-        {
+    let expr = chains.get(expression).clone();
+    // An attribute (not parenthesized, not broken): its object is a bare name where one link is plain over a name,
+    // `self.f` where two are plain over `self` or `cls`, `super()` where one is plain over a call.
+    let attribute = !expr.parenthesized && expr.len() >= 1 && !matches!(expr.head, Head::Broken);
+    if attribute {
+        let last = chains.link(&expr, expr.len() - 1).to_owned();
+        let receiver_name = |expr: &Expr<S>| {
+            expr.name().is_some_and(|name| matches!(identifier(name).as_ref(), "self" | "cls"))
+        };
+        if expr.of_identifier() && receiver_name(&expr) {
             return class.map(|class| {
-                Found::Name(format!("{class}.<self>.{}", python_identifier(&attribute)))
+                let own = names.child(class, "<self>");
+                Found::Name(names.child(own, &last))
             });
         }
-        if object.kind() == "attribute"
-            && object.field("object").is_some_and(|base| {
-                base.kind() == "identifier"
-                    && matches!(python_identifier(&base).as_ref(), "self" | "cls")
-            })
-            && let Some(field) = object.field("attribute")
-        {
+        if expr.len() == 2 && expr.plain >= 2 && receiver_name(&expr) {
+            let field = chains.link(&expr, 0).to_owned();
             return class.map(|class| {
-                Found::Name(format!(
-                    "{class}.<field>.{}.{}",
-                    python_identifier(&field),
-                    python_identifier(&attribute)
-                ))
+                let fields = names.child(class, "<field>");
+                let field = names.child(fields, &field);
+                Found::Name(names.child(field, &last))
             });
         }
-        if object.kind() == "call"
-            && object.field("function").is_some_and(|function| {
-                function.kind() == "identifier" && python_identifier(&function) == "super"
-            })
+        if expr.len() == 1
+            && expr.plain >= 1
+            && let Head::Call { call } = &expr.head
+            && let Some(function) = call.child_by_field_id(fields().function)
+            && function.kind() == "identifier"
+            && identifier(&function) == "super"
         {
             return class.map(|class| {
-                Found::Name(format!("{class}.<super>.{}", python_identifier(&attribute)))
+                let base = names.child(class, "<super>");
+                Found::Name(names.child(base, &last))
             });
         }
-    }
-    if let Some(object) = expression.field("object") {
-        if object.kind() != "identifier" {
+        if !expr.of_identifier() {
             return None;
         }
-        if let Some(reference) = table.reference(&object.range())
-            && let Some((scope, _)) =
-                table.resolve_python_index(reference, &python_identifier(&object))
-            && let Some(binding) = table.scopes[scope as usize]
-                .bindings
-                .get(python_identifier(&object).as_ref())
-                .and_then(|chain| {
-                    chain
-                        .iter()
-                        .find(|binding| binding.site.form == Form::Parameter)
-                })
+        let object = expr.name().expect("a name");
+        if let Some(at) = table.reference_index(&object.range())
+            && let Some((_, chain)) = table.read(at, || identifier(object).into_owned()).found
+            && let Some(binding) = chain.iter().find(|binding| binding.site.form == Form::Parameter)
         {
-            return declared_parameter_reference(table, path, expression, binding, parameter_owner);
+            return declared_parameter_reference(table, names, chains, path, root, &last, binding, parameter_owner);
         }
     }
-    let mut head = unparenthesized(expression);
-    while head.kind() == "attribute" {
-        head = unparenthesized(&head.field("object")?);
-    }
-    if head.kind() == "identifier"
-        && let Some(reference) = table.reference(&head.range())
-        && let Some(binding) = table.resolve(reference, &python_identifier(&head))
+    let head = match &expr.head {
+        Head::Broken => return None,
+        head => head,
+    };
+    if let Head::Identifier { node: head, .. } = head
+        && let Some(at) = table.reference_index(&head.range())
+        && let Some((_, binding)) = table.read(at, || identifier(head).into_owned()).binding()
         && binding.import.is_none()
         && matches!(
             binding.site.form,
@@ -1329,20 +1845,24 @@ fn follow_reference<D: Doc>(
         return None;
     }
     let receiver = receiver.filter(|receiver| {
-        expression.kind() != "identifier" && matches!(receiver.parameter.as_str(), "self" | "cls")
+        !expr.is_identifier() && matches!(receiver.parameter.as_str(), "self" | "cls")
     });
-    follow(table, path, expression, receiver, Vec::new(), 0)
+    follow(table, names, chains, path, root, expression, receiver, Vec::new(), 0)
 }
 
-fn declared_parameter_reference<D: Doc>(
-    table: &ScopeTable,
+/// A reference `x.attribute` of a parameter `binding` of a declared type.
+#[allow(clippy::too_many_arguments)]
+fn declared_parameter_reference<'r, 't, S: Syntax<'r>>(
+    table: &Resolver<'t>,
+    names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    expression: &Node<'_, D>,
+    root: &S,
+    attribute: &str,
     binding: &Binding,
     parameter_owner: Option<u32>,
 ) -> Option<Found> {
-    let attribute = expression.field("attribute")?;
-    let parameter = binding.site.node?.find(expression.root().root())?;
+    let parameter = binding.site.node?.locate(root)?;
     if parameter_owner.is_some_and(|owner| {
         parameter
             .ancestors()
@@ -1363,37 +1883,24 @@ fn declared_parameter_reference<D: Doc>(
     }) {
         return None;
     }
-    let annotation = binding.site.annotation?.find(expression.root().root())?;
+    let annotation = binding.site.annotation?.locate(root)?;
     if let Some(module) = path.and_then(ModulePath::import_name) {
         let annotation = annotation_reference(&annotation.text());
         let name = annotation.strip_prefix("<annotation>.")?;
-        return Some(Found::Name(format!(
-            "{module}.<type>.{name}.{}",
-            python_identifier(&attribute)
-        )));
+        let module = names.path(ROOT, &module);
+        let types = names.child(module, "<type>");
+        let name = names.path(types, name);
+        return Some(Found::Name(names.child(name, attribute)));
     }
-    let ty = declared_type(table, path, &expression.root().root(), &annotation)?;
+    let ty = declared_type(table, names, chains, path, root, &annotation)?;
     Some(match ty {
-        Found::Name(name) => Found::Name(qualify(
-            &name,
-            &[python_identifier(&attribute).into_owned()],
-        )),
+        Found::Name(name) => Found::Name(names.child(name, attribute)),
         Found::Local(site, mut tail) => {
-            tail.push(python_identifier(&attribute).into_owned());
+            tail.push(attribute.to_owned());
             Found::Local(site, tail)
         }
         Found::Open => Found::Open,
     })
-}
-
-fn parameter_owner<D: Doc>(binding: &Binding, node: &Node<'_, D>) -> Option<u32> {
-    binding
-        .site
-        .node?
-        .find(node.root().root())?
-        .ancestors()
-        .find(|node| node.kind() == "function_definition")
-        .map(|node| node.range().start as u32)
 }
 
 fn annotation_reference(text: &str) -> String {
@@ -1404,16 +1911,18 @@ fn annotation_reference(text: &str) -> String {
     format!("<annotation>.{name}")
 }
 
-fn declared_type<D: Doc>(
-    table: &ScopeTable,
+fn declared_type<'r, 't, S: Syntax<'r>>(
+    table: &Resolver<'t>,
+    names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    root: &Node<'_, D>,
-    annotation: &Node<'_, D>,
+    root: &S,
+    annotation: &S,
 ) -> Option<Found> {
     let text = annotation.text();
     let name = text.split(['[', '|']).next()?.trim();
     // A forward string or qualified expression does not declare a module binding.
-    let chain = table.scopes[0].bindings.get(name)?;
+    let chain = table.get().bindings.of(0, name)?;
     let ty = chain.last()?;
     if !matches!(
         ty.import,
@@ -1421,24 +1930,32 @@ fn declared_type<D: Doc>(
     ) {
         return None;
     }
-    bound(table, path, root, ty, Vec::new(), None, 0)
+    bound(table, names, chains, path, root, ty, Vec::new(), None, 0)
 }
 
 /// What one binding makes a callee with attribute names `tail`.
-fn bound<D: Doc>(
-    table: &ScopeTable,
+fn bound<'r, 't, S: Syntax<'r>>(
+    table: &Resolver<'t>,
+    names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    root: &Node<'_, D>,
-    binding: &Binding,
+    root: &S,
+    binding: &'t Binding,
     tail: Vec<String>,
     receiver: Option<&Receiver>,
     depth: u8,
 ) -> Option<Found> {
     Some(match (&binding.import, binding.site.form) {
-        (Some(Import::Qualified(qualified)), _) => Found::Name(qualify(qualified, &tail)),
+        (Some(Import::Qualified(qualified)), _) => {
+            let qualified = names.import_path(qualified);
+            Found::Name(names.tail(qualified, &tail))
+        }
         (Some(Import::Relative { level, rest }), _) => {
             match path.and_then(|path| path.relative(*level, rest, &[])) {
-                Some(name) => Found::Name(qualify(&name, &tail)),
+                Some(name) => {
+                    let name = names.path(ROOT, &name);
+                    Found::Name(names.tail(name, &tail))
+                }
                 None => Found::Open,
             }
         }
@@ -1450,9 +1967,12 @@ fn bound<D: Doc>(
             match binding
                 .site
                 .value
-                .and_then(|value| value.find(root.clone()))
+                .and_then(|value| value.locate(root))
             {
-                Some(value) => return follow(table, path, &value, receiver, tail, depth + 1),
+                Some(value) => {
+                    let value = chains.of(&value);
+                    return follow(table, names, chains, path, root, value, receiver, tail, depth + 1);
+                }
                 None => Found::Open,
             }
         }
@@ -1477,7 +1997,7 @@ fn crosses_function(table: &ScopeTable, from: u32, to: u32) -> bool {
 /// The bindings of a name that may be its last once the scope's body has run: those from the
 /// last that runs whenever the body does (`unconditional`). A bare annotation binds nothing; a
 /// binding made from a function body (`global`, `nonlocal`) may run at any time.
-fn last_bindings<D: Doc>(root: &Node<'_, D>, bindings: &[Binding]) -> Vec<usize> {
+fn last_bindings<'r, S: Syntax<'r>>(root: &S, bindings: &[Binding]) -> Vec<usize> {
     let mut last = Vec::new();
     if let [only] = bindings {
         if !only.is_annotation() {
@@ -1499,8 +2019,8 @@ fn last_bindings<D: Doc>(root: &Node<'_, D>, bindings: &[Binding]) -> Vec<usize>
 
 /// Whether `binding`'s statement runs whenever its scope's body runs to its end: no branch, loop,
 /// `try`, `with` or `match` lies between it and the scope.
-fn unconditional<D: Doc>(root: &Node<'_, D>, binding: &Binding) -> bool {
-    let Some(site) = binding.site.node.and_then(|site| site.find(root.clone())) else {
+fn unconditional<'r, S: Syntax<'r>>(root: &S, binding: &Binding) -> bool {
+    let Some(site) = binding.site.node.and_then(|site| site.locate(root)) else {
         return false;
     };
     for ancestor in site.ancestors() {
@@ -1519,7 +2039,7 @@ fn unconditional<D: Doc>(root: &Node<'_, D>, binding: &Binding) -> bool {
 }
 
 /// Whether `node` lies in a loop of the function, class or module whose body holds it.
-fn in_loop<D: Doc>(node: &Node<'_, D>) -> bool {
+fn in_loop<'r, S: Syntax<'r>>(node: &S) -> bool {
     for ancestor in node.ancestors() {
         match ancestor.kind().as_ref() {
             "for_statement" | "while_statement" => return true,
@@ -1531,11 +2051,11 @@ fn in_loop<D: Doc>(node: &Node<'_, D>) -> bool {
 }
 
 /// The node of `kind` spanning exactly `range`.
-fn node_at<'r, D: Doc>(
-    root: &Node<'r, D>,
+fn node_at<'r, S: Syntax<'r>>(
+    root: &S,
     range: std::ops::Range<usize>,
     kind: &str,
-) -> Option<Node<'r, D>> {
+) -> Option<S> {
     let mut node = root.clone();
     loop {
         if node.range() == range && node.kind() == kind {
@@ -1551,12 +2071,12 @@ fn node_at<'r, D: Doc>(
 
 /// Whether `function` returns its first parameter, unrebound, on every path: its body ends in a
 /// `return`, every `return` returns the parameter, and it neither yields nor binds the name.
-fn returns_its_argument<'r, D: Doc>(function: &Node<'r, D>) -> bool {
-    let (Some(parameter), Some(body)) = (first_parameter(function), function.field("body")) else {
+fn returns_its_argument<'r, S: Syntax<'r>>(function: &S) -> bool {
+    let (Some(parameter), Some(body)) = (first_parameter(function), function.child_by_field_id(fields().body)) else {
         return false;
     };
-    let named = |node: &Node<'r, D>| -> Vec<Node<'r, D>> {
-        node.named_code()
+    let named = |node: &S| -> Vec<S> {
+        node.named().filter(|child| !child.kind().ends_with("comment"))
             .collect::<Vec<_>>()
     };
     if named(&body)
@@ -1565,9 +2085,9 @@ fn returns_its_argument<'r, D: Doc>(function: &Node<'r, D>) -> bool {
     {
         return false;
     }
-    let is_parameter = |node: Option<Node<'r, D>>| {
+    let is_parameter = |node: Option<S>| {
         node.is_some_and(|node| {
-            node.kind() == "identifier" && python_identifier(&node) == parameter.as_str()
+            node.kind() == "identifier" && identifier(&node) == parameter.as_str()
         })
     };
     let mut stack = vec![body];
@@ -1582,11 +2102,11 @@ fn returns_its_argument<'r, D: Doc>(function: &Node<'r, D>) -> bool {
                 _ => return false,
             },
             "assignment" | "augmented_assignment" | "for_statement"
-                if is_parameter(node.field("left")) =>
+                if is_parameter(node.child_by_field_id(fields().left)) =>
             {
                 return false;
             }
-            "named_expression" if is_parameter(node.field("name")) => return false,
+            "named_expression" if is_parameter(node.child_by_field_id(fields().name)) => return false,
             _ => stack.extend(node.children()),
         }
     }
@@ -1604,11 +2124,11 @@ fn qualify(base: &str, tail: &[String]) -> String {
     name
 }
 
-fn unparenthesized<'r, D: Doc>(node: &Node<'r, D>) -> Node<'r, D> {
+fn unparenthesized<'r, S: Syntax<'r>>(node: &S) -> S {
     let mut node = node.clone();
     while node.kind() == "parenthesized_expression" {
         let mut inner = node
-            .named_code();
+            .named().filter(|child| !child.kind().ends_with("comment"));
         let (Some(expression), None) = (inner.next(), inner.next()) else {
             break;
         };
@@ -1618,7 +2138,7 @@ fn unparenthesized<'r, D: Doc>(node: &Node<'r, D>) -> Node<'r, D> {
     node
 }
 
-fn is_async<D: Doc>(function: &Node<'_, D>) -> bool {
+fn is_async<'r, S: Syntax<'r>>(function: &S) -> bool {
     function
         .children()
         .next()
@@ -1628,7 +2148,7 @@ fn is_async<D: Doc>(function: &Node<'_, D>) -> bool {
 /// A method's receiver parameter, where the method is not a `@staticmethod`, and whether it is
 /// the class: a `@classmethod`'s, or `__new__`'s, `__init_subclass__`'s and
 /// `__class_getitem__`'s, which Python passes the class.
-fn receiver_parameter<D: Doc>(function: &Node<'_, D>) -> Option<(String, bool)> {
+fn receiver_parameter<'r, S: Syntax<'r>>(function: &S) -> Option<(String, bool)> {
     let decorators = function
         .parent()
         .filter(|parent| parent.kind() == "decorated_definition")
@@ -1654,9 +2174,9 @@ fn receiver_parameter<D: Doc>(function: &Node<'_, D>) -> Option<(String, bool)> 
     let class_bound = decorators
         .iter()
         .any(|decorator| decorator == "classmethod")
-        || function.field("name").is_some_and(|name| {
+        || function.child_by_field_id(fields().name).is_some_and(|name| {
             matches!(
-                python_identifier(&name).as_ref(),
+                identifier(&name).as_ref(),
                 "__new__" | "__init_subclass__" | "__class_getitem__"
             )
         });
@@ -1664,14 +2184,14 @@ fn receiver_parameter<D: Doc>(function: &Node<'_, D>) -> Option<(String, bool)> 
 }
 
 /// A function's first parameter, where it is a plain or typed name.
-fn first_parameter<D: Doc>(function: &Node<'_, D>) -> Option<String> {
-    let parameters = function.field("parameters")?;
-    let first = parameters.first_named()?;
+fn first_parameter<'r, S: Syntax<'r>>(function: &S) -> Option<String> {
+    let parameters = function.child_by_field_id(fields().parameters)?;
+    let first = parameters.named().next()?;
     let name = match first.kind().as_ref() {
         "identifier" => first,
         "typed_parameter" => first.children().find(|c| c.kind() == "identifier")?,
-        "default_parameter" | "typed_default_parameter" => first.field("name")?,
+        "default_parameter" | "typed_default_parameter" => first.child_by_field_id(fields().name)?,
         _ => return None,
     };
-    Some(python_identifier(&name).into_owned())
+    Some(identifier(&name).into_owned())
 }
