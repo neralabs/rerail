@@ -875,6 +875,26 @@ fn r9_a_way_in_moves() {
     run_closure(&e_edits(&[path, vec![(3, 4, -1), (21, 4, 1)], vec![(0, 20, 1)]]));
 }
 
+/// R9's *ring* and *deep cut* edits (`draw::Kind::Ring`, `Kind::DeepCut`): over chains of one kind alone, every step
+/// after the first changes a row, and at least a third take a row: a ring's way in, or a long path's middle edge.
+#[test]
+fn r9_rings_and_deep_cuts_take_their_rows() {
+    use super::draw::{Kind, chain_of};
+    for kind in [Kind::Ring, Kind::DeepCut] {
+        let (mut steps, mut empty, mut taken) = (0, 0, 0);
+        for seed in 0..32 {
+            let (chain, _) = chain_of(&mut Rng::new(seed), 8, &[kind]);
+            for step in chain.iter().skip(1) {
+                steps += 1;
+                empty += usize::from(step.iter().all(Vec::is_empty));
+                taken += usize::from(step.iter().flatten().any(|(_, d)| *d < 0));
+            }
+        }
+        assert_eq!(empty, 0, "{kind:?}: {empty} of {steps} steps empty");
+        assert!(taken * 3 >= steps, "{kind:?}: {taken} of {steps} steps take a row");
+    }
+}
+
 /// R9: the closure over random chains that add and remove, every checker.
 #[test]
 fn r9_a_closure_keeps_every_invariant() {

@@ -275,6 +275,14 @@ pub enum Kind {
     /// it), goes (its last match taken), or comes on a value no input holds (a row of `e` or `f` and its key added in
     /// one step: a key labelled anew). Drawn again, or undone, a match that came in one step goes in the next.
     Flip,
+    /// The ring (R9, 0364's reason for levels), on a pair input as a graph: a live edge `(x, y)` into a cycle that
+    /// does not reach `x` taken (the ring's way in: none of its rows has support from below); where none is, a ring of
+    /// three added off a live node, for a later step to cut off.
+    Ring,
+    /// A deep cut (R9), on a pair input as a graph: the middle edge of its longest path (four edges or more) taken,
+    /// every row across the cut gone a level a round; where none is that long, a path of six edges added off a live
+    /// node. Undone, each row comes back, levelled again.
+    DeepCut,
     /// A row's support taken while another derivation holds (R10): a live row `(a, b)` of a pair input gone, and a way
     /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
     /// higher level.
@@ -290,7 +298,7 @@ pub enum Kind {
 
 /// The edit kinds a rung's chains draw after their first (§4): R1's add, remove, identity (by value too), to ∅,
 /// rewrite and undo; both sides from R2's two atoms; a relation read twice from R4's self-joins; two derivations from
-/// R5's unions; a negation's flip from R7; another support from R10; the documents' from R12. R8's
+/// R5's unions; a negation's flip from R7; the ring and a deep cut from R9's removals; another support from R10; the documents' from R12. R8's
 /// recursion only adds (Δfix's adds).
 pub fn kinds(f: Features) -> Vec<Kind> {
     if f.recursion && !f.neg {
@@ -308,6 +316,9 @@ pub fn kinds(f: Features) -> Vec<Kind> {
     }
     if f.neg {
         k.push(Kind::Flip);
+    }
+    if f.recursion {
+        k.extend([Kind::Ring, Kind::DeepCut]);
     }
     if f.mutual {
         k.push(Kind::Support);
@@ -442,6 +453,36 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     }
                 }
             }
+            Kind::Ring => {
+                let p = rng.below(2);
+                let g = &live[p];
+                let ways: Vec<Vec<i64>> = g.iter().filter(|r| on_cycle(g, r[1]) && !reaches(g, r[1], r[0])).cloned().collect();
+                if let Some(r) = ways.get(rng.below(ways.len().max(1))).cloned() {
+                    step[p].push((r, -1));
+                } else if let Some(a) = g.iter().nth(rng.below(g.len().max(1))).map(|r| r[1]) {
+                    let (b, c, d) = (rng.value(), rng.value(), rng.value());
+                    for n in [vec![a, b], vec![b, c], vec![c, d], vec![d, b]] {
+                        if !g.contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
+                            step[p].push((n, 1));
+                        }
+                    }
+                }
+            }
+            Kind::DeepCut => {
+                let p = rng.below(2);
+                let path = longest_path(&live[p]);
+                if path.len() >= 4 {
+                    step[p].push((path[path.len() / 2].clone(), -1));
+                } else if let Some(mut a) = live[p].iter().nth(rng.below(live[p].len().max(1))).map(|r| r[1]) {
+                    for _ in 0..6 {
+                        let n = vec![a, rng.value()];
+                        if !live[p].contains(&n) && !step[p].iter().any(|(x, _)| *x == n) {
+                            step[p].push((n.clone(), 1));
+                        }
+                        a = n[1];
+                    }
+                }
+            }
             Kind::Support => {
                 let p = rng.below(2);
                 if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
@@ -564,6 +605,57 @@ pub fn changes(step: &[Vec<(Vec<i64>, i32)>]) -> bool {
         }
         sum.values().any(|&d| d != 0)
     })
+}
+
+/// Whether `to` is reached from `from` along the edges `g` (pairs `(from, to)`), in one edge or more.
+fn reaches(g: &BTreeSet<Vec<i64>>, from: i64, to: i64) -> bool {
+    let (mut seen, mut next) = (BTreeSet::new(), vec![from]);
+    while let Some(v) = next.pop() {
+        for r in g.iter().filter(|r| r[0] == v) {
+            if r[1] == to {
+                return true;
+            }
+            if seen.insert(r[1]) {
+                next.push(r[1]);
+            }
+        }
+    }
+    false
+}
+
+/// Whether node `v` lies on a cycle of the edges `g`.
+fn on_cycle(g: &BTreeSet<Vec<i64>>, v: i64) -> bool {
+    reaches(g, v, v)
+}
+
+/// The longest simple path along the edges `g`, its edges in order: a search from every node, at most 16 edges deep
+/// and 4,096 edges tried in all (a generator's, over a few dozen edges).
+fn longest_path(g: &BTreeSet<Vec<i64>>) -> Vec<Vec<i64>> {
+    fn walk(g: &BTreeSet<Vec<i64>>, v: i64, path: &mut Vec<Vec<i64>>, best: &mut Vec<Vec<i64>>, budget: &mut u32) {
+        if path.len() > best.len() {
+            *best = path.clone();
+        }
+        if path.len() >= 16 {
+            return;
+        }
+        for r in g.iter().filter(|r| r[0] == v) {
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            if r[1] == r[0] || path.iter().any(|e| e[0] == r[1]) || path.first().is_some_and(|e| e[0] == r[1]) {
+                continue;
+            }
+            path.push(r.clone());
+            walk(g, r[1], path, best, budget);
+            path.pop();
+        }
+    }
+    let (mut best, mut budget) = (Vec::new(), 4096u32);
+    for v in g.iter().map(|r| r[0]).collect::<BTreeSet<_>>() {
+        walk(g, v, &mut Vec::new(), &mut best, &mut budget);
+    }
+    best
 }
 
 /// A chain as text, a case's to paste (`parse_chain`): its steps split by `;`, each a pair `+rel(v, ...)` (added) or

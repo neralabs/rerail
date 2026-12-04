@@ -806,6 +806,36 @@ fn r7_holds_on_the_device_or_mixed() {
     rung_on_the_device_or_mixed(7);
 }
 
+/// C10 at R8.
+#[test]
+fn r8_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(8);
+}
+
+/// C10 at R9.
+#[test]
+fn r9_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(9);
+}
+
+/// C10 at R10.
+#[test]
+fn r10_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(10);
+}
+
+/// C10 at R11.
+#[test]
+fn r11_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(11);
+}
+
+/// C10 at R12.
+#[test]
+fn r12_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(12);
+}
+
 /// the UKL versions give the twins' rows, work and launches wherever each launch runs).
 #[test]
 fn the_ladder_holds_on_the_device_or_mixed() {
