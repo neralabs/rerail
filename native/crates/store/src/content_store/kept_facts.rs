@@ -1719,13 +1719,25 @@ impl super::ContentStore {
     /// are kept current by its own writer alone, and another writes the store too (another shared object's writer in
     /// this process, or another process), whose next write sweeps the files its commit replaced. The store's last
     /// commit is then read, held in their place, and opened. A file its rows name that is gone is corruption.
-    pub fn open_kept(&self, space: &[u8; 32], rows: ChainRows) -> StoreResult<Option<(ChainRows, KeptSpace)>> {
-        match KeptSpace::mapped(&self.database_path, space, &rows) {
-            Ok(kept) => return Ok(Some((rows, kept))),
-            Err((path, e)) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(StoreError::Corrupt(format!("a space's kept facts: {}: {e}", path.display())));
+    pub fn open_kept(&self, space: &[u8; 32], mut rows: ChainRows) -> StoreResult<Option<(ChainRows, KeptSpace)>> {
+        loop {
+            match KeptSpace::mapped(&self.database_path, space, &rows) {
+                Ok(kept) => return Ok(Some((rows, kept))),
+                Err((path, e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(StoreError::Corrupt(format!("a space's kept facts: {}: {e}", path.display())));
+                }
+                Err(_) => {}
             }
-            Err(_) => {}
+            // A commit of this process's writer replaced the files since `rows` were read: the rows this process holds
+            // name their replacements (its writer updates them before the commit removes the files, `after_commit`),
+            // read with no SQL inside the waves. Read from the store, a reader in the waves between its rows and their
+            // files met a merge's commit and was refused (`RERAIL_SQL_STRICT`: `PRAGMA page_count`, opening the
+            // thread's connection).
+            match self.kept_row(space)? {
+                Some(now) if now != rows => rows = now,
+                None => return Ok(None),
+                Some(_) => break,
+            }
         }
         let read = {
             let connection = self.connection.lock().expect("content store mutex poisoned");

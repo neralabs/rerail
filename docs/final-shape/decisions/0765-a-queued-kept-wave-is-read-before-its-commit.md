@@ -101,3 +101,24 @@ Measured, four runs at once, `RERAIL_SQL_STRICT`: the build before, 2 of 32 runs
 After: 24 runs, none hung or refused, each 48 rows. Tests: `what_a_job_lets_go_of_runs_once_its_key_is_queued_no_more`,
 `what_a_batch_leaves_for_its_commit_runs_once_it_has_committed`; the store's `kept` and `write_back` tests, 38 pass.
 
+## Two more reads and writes inside the waves (2026-12-04)
+
+Found by the same stress, `RERAIL_SQL_STRICT`, four runs at once:
+
+- **A reader whose files a merge of this process's writer replaced** between its rows and their mapping (the cone of
+  requests' `Bound::of`, a run's waves) read the space's rows from the store, opening the thread's connection
+  (`PRAGMA page_count`). The process's rows already name the replacements: its writer updates them as its job ends,
+  before the batch commits and `after_commit` removes the files. `open_kept` asks them again (`kept_row`) and maps
+  those; the store is read only for a writer this process does not follow. Test:
+  `rows_this_processs_merge_replaced_open_by_the_rows_it_holds` (the store's chain rows deleted behind the process).
+- **A store handle with a writer, dropped while atoms were pending**, wrote them itself: its `Drop` asked whether any
+  were pending twice, and another thread's, pending an instant after the first, sent it down the branch of a handle
+  with no writer. Dropped last by a kept gather's job, the choices' handle (`choices::Durable`) wrote in another run's
+  waves; dropped by the constants' fold on a phase's preparing thread, outside them, not the writer's. A handle with a
+  writer now queues what is pending and leaves the rest to the writer's next batch or the next open (decision 0049
+  §4.3: nothing durable names them meanwhile).
+
+Measured: 2 of 4 runs refused before; after, 32 runs, none refused, each 48 rows. One run (of 40 traced since) found
+the atoms' lease not held inside the waves (`Atoms::acquire`, the cone of requests interning a kept plan's strings);
+not seen again, with every lease hand-back and take traced: not explained.
+
