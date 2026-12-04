@@ -1,0 +1,109 @@
+name: Release prep
+
+# After every rebuild of the Release pull request (release-pr.yml), and by hand, puts the release-prep agent's one
+# commit back on top of the bot's Release commit, and keeps the status comment current (docs/release.md, "Release pull
+# request"). It runs on Reviewer's task workflow (neralabs/reviewer, docs/task.md), from the task file
+# .github/release-prep.md:
+#   - agent job (a read-only token and the release-prep role through OIDC): Reviewer checks main out as the trusted copy
+#     and runs scripts/release/prep/plan.mjs, which reads the Release pull request, its status comment, the previous
+#     run's edit set and the stable release, and decides the run's kind (scripts/release/prep/rules.mjs, planKind). With
+#     nothing relevant merged since the last run, the previous edit set is applied without a model call ("reproduce");
+#     otherwise the model runs the /release-prep skill (.claude/skills/release-prep/SKILL.md) under Reviewer's tool
+#     guard, which lets its shell run only the task file's model commands. scripts/release/prep/export.mjs then writes
+#     the push set, the kept edit set, the status and the run's state.
+#   - push job (neralabs-reviewer's token, Reviewer's code only): applies the push set to the Release commit under the
+#     task file's path rules, commits as neralabs-reviewer[bot], pushes with a lease on the head it read, writes the
+#     status comment, and keeps the edit set for the next run.
+#
+# A full pass runs only by hand: `gh workflow run release-prep.yml -f full=true`. When one is due and was not asked
+# for, the run pushes nothing ("needs-full") and the status comment names that command. Before the Release pull request
+# is merged, `gh workflow run release-prep.yml -f entries=true` checks every entry since the stable release again
+# ("entries"). By hand, `-f promote=<version>` has the lead of a version being promoted checked too. CI fails the
+# Release pull request until the prep commit is on top (scripts/release/prep/guard.mjs), so a failed run holds the
+# release until it is re-run.
+#
+# Every run works from main: a rebuild counts only when release-pr.yml itself ran on a push to main in this repository
+# (a fork's pull request from a branch named main does not), and a dispatch runs only on main. A rebuild counts when
+# release-pr.yml failed too: it may fail after it rebuilt the branch (in tag-core), and the plan works from the branch
+# as it is, so an unchanged branch is only reproduced.
+#
+# One run at a time, and a running one is never cancelled: a rebuild during a run moves the branch under it, and the
+# push job then pushes nothing but keeps the run's edit set, so the next run starts from it. GitHub keeps one pending
+# run per group and cancels the older pending one, so in a burst of rebuilds only the newest waits; a queued dispatch
+# (`full=true` among them) can be replaced by a later rebuild's run and must be started again.
+
+on:
+  workflow_run:
+    workflows: ["Release pull request"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: >-
+          Run a full pass, checking every entry and checklist item since the stable release, not only what merged
+          since the last run.
+        type: boolean
+        default: false
+      entries:
+        description: >-
+          Check every entry since the stable release again, as well as what merged since the last run. Run it before
+          merging the Release pull request.
+        type: boolean
+        default: false
+      promote:
+        description: A version being promoted to latest, whose lead is checked too (empty for none).
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# One group for the runs whose jobs run, its condition the prep job's `if`: a run
+# that would do nothing, such as one started by a cancelled rebuild or by a fork's pull request, gets a group of its
+# own, so it never takes the one pending place from a real run or a dispatch.
+concurrency:
+  group: >-
+    ${{ ((github.event_name != 'workflow_run' ||
+    ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository &&
+    github.event.workflow_run.path == '.github/workflows/release-pr.yml')) &&
+    (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')) && 'release-prep' || format('release-prep-noop-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  prep:
+    name: Check and edit the release notes
+    if: >-
+      (github.event_name != 'workflow_run' ||
+      ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/release-pr.yml')) &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      id-token: write
+    # neralabs/reviewer#22's merge commit on main, until Reviewer's release: both refs move to the release tag's
+    # commit, with a `# vX.Y.Z` comment, before this workflow merges. They stay equal (docs/task.md, "Pin a release"):
+    # npm run check:pins checks it, and npm run deps:sync brings reviewer_ref along after Dependabot moves `uses:`
+    # (scripts/deps/sync-pins.mjs).
+    uses: neralabs/reviewer/.github/workflows/task.yml@8f79eace7677917d0e35c20a0fce0df1b192e45c
+    with:
+      reviewer_ref: 8f79eace7677917d0e35c20a0fce0df1b192e45c
+      task_file: .github/release-prep.md
+      app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
+      provider: bedrock
+      model: ${{ vars.RELEASE_PREP_MODEL }}
+      aws_region: us-east-1
+      aws_role_arn: ${{ vars.RELEASE_PREP_AWS_ROLE_ARN }}
+      environment: release-prep
+      max_turns: 800
+      # `inputs` is null on a workflow_run, and Reviewer takes only an object. The task file's env turns full, entries
+      # and promote into RELEASE_PREP_FULL, _ENTRIES and _PROMOTE for the plan step.
+      inputs_json: ${{ toJSON(github.event.inputs || fromJSON('{}')) }}
+    # The one secret by name: `secrets: inherit` would hand Reviewer every secret this repository can see.
+    secrets:
+      REVIEWER_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
