@@ -953,9 +953,73 @@ fn pattern_insert(ch: &mut [u8], ptable: usize, pcap: usize, rel: u32, am: u32) 
     }
 }
 
-/// Each rule not refused (of the first `rules`): its chains' trace steps' patterns into the patterns' table (those that
-/// bind a column: one that binds none reads the whole side, by no index; and a negation's key, the flip its change
-/// probes by), each once; a counted rule's recheck chains (never run) skipped. The patterns inserted (`finish`'s, and
+/// A join's group (the *Priced Chain Orders* page, §5a): bits 17 to 24 of its `wh`, a bit an offset (1 to 8) of a step
+/// after it that proposes with it, each binding's proposer the one with the fewest matches.
+pub const WH_GROUP_SHIFT: u32 = 17;
+pub const WH_GROUP_MASK: u32 = 0xFF << WH_GROUP_SHIFT;
+
+/// A step's operator, arity and `wh` at `s`, and where the next step begins.
+fn step_words(ch: &[u8], s: usize) -> (u32, u32, u32, usize) {
+    let arity = word::<u32>(ch, s + 8);
+    (word::<u32>(ch, s), arity, word::<u32>(ch, s + 12), s + 4 * (STEP_WORDS + COL_WORDS * arity as usize))
+}
+
+/// Step `s`'s columns read from frame column `f`, a bit a column of the relation that added it (its `loc_col`).
+pub fn reads_from(ch: &[u8], s: usize, f: u32) -> u32 {
+    (0..word::<u32>(ch, s + 8) as usize).fold(0, |m, c| {
+        let e = s + 4 * (STEP_WORDS + COL_WORDS * c);
+        if word::<u32>(ch, e) == TAG_READ && loc_fcol(word::<u32>(ch, e + 4)) == f { m | 1 << loc_col(word::<u32>(ch, e + 4)) } else { m }
+    })
+}
+
+/// Step `s`'s columns read from frame column `f`, a bit a column of its own.
+pub fn own_reads_from(ch: &[u8], s: usize, f: u32) -> u32 {
+    (0..word::<u32>(ch, s + 8) as usize).fold(0, |m, c| {
+        let e = s + 4 * (STEP_WORDS + COL_WORDS * c);
+        if word::<u32>(ch, e) == TAG_READ && loc_fcol(word::<u32>(ch, e + 4)) == f { m | 1 << c } else { m }
+    })
+}
+
+/// Chain `o`'s joins' groups (§5a), each in its `wh` (`WH_GROUP_*`). A join of a trace with no free column (its rows by
+/// its whole key are one at most) is grouped with each positive semi of a trace with no free column after it, before
+/// the next join, that reads its frame column for every variable it binds and probes by a column bound before it: they
+/// bind the same next variables, a member's matches by the variables bound before give each binding once (a free
+/// column would repeat it), and its probe is by a key (none would walk its relation whole, its state's size).
+fn mark_groups(ch: &mut [u8], o: usize) {
+    let steps = word::<u32>(ch, o + 24) as usize;
+    let mut s = o + 4 * CHAIN_WORDS;
+    for i in 0..steps {
+        let (op, arity, wh, next) = step_words(ch, s);
+        if op == OP_JOIN {
+            let f = word::<u32>(ch, s + 24);
+            let tag = |c: usize| word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c));
+            let free = |q: usize| (0..word::<u32>(ch, q + 8) as usize).any(|c| word::<u32>(ch, q + 4 * (STEP_WORDS + COL_WORDS * c)) == TAG_WILD);
+            let binds = (0..arity as usize).filter(|&c| tag(c) == TAG_BIND).fold(0u32, |m, c| m | 1 << c);
+            let mut group = 0u32;
+            if wh & 0xFF == WHERE_TRACE && !free(s) && binds != 0 && f != NONE32 {
+                let mut q = next;
+                for d in 1..=(steps - 1 - i).min(8) {
+                    let (qop, _, qwh, qnext) = step_words(ch, q);
+                    if !matches!(qop, OP_SEMI | OP_ANTI | OP_FILTER) {
+                        break;
+                    }
+                    let pre = word::<u32>(ch, q + 28) & !own_reads_from(ch, q, f);
+                    if qop == OP_SEMI && qwh >> 16 & 1 == 0 && qwh & 0xFF == WHERE_TRACE && !free(q) && pre != 0 && reads_from(ch, q, f) & binds == binds {
+                        group |= 1 << (d - 1);
+                    }
+                    q = qnext;
+                }
+            }
+            set_word::<u32>(ch, s + 12, wh & !WH_GROUP_MASK | group << WH_GROUP_SHIFT);
+        }
+        s = next;
+    }
+}
+
+/// Each rule not refused (of the first `rules`): its chains' joins' groups marked (`mark_groups`), and its chains' trace
+/// steps' patterns into the patterns' table (those that bind a column: one that binds none reads the whole side, by no
+/// index; a negation's key, the flip its change probes by; and a group's member's pattern before the group, which it
+/// proposes by), each once; a counted rule's recheck chains (never run) skipped. The patterns inserted (`finish`'s, and
 /// `plan_order`'s `patterns` over the chains as planned).
 fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
     let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
@@ -972,10 +1036,29 @@ fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
             if counted && list_of(ch, o) == 3 {
                 continue;
             }
+            mark_groups(ch, o);
             let steps = word::<u32>(ch, o + 24) as usize;
             let mut s = o + 4 * CHAIN_WORDS;
             for _ in 0..steps {
                 let (op, rel, arity, wh) = (word::<u32>(ch, s), word::<u32>(ch, s + 4), word::<u32>(ch, s + 8), word::<u32>(ch, s + 12));
+                // A group's members' patterns before it: each proposes by it.
+                if op == OP_JOIN && wh & WH_GROUP_MASK != 0 {
+                    let f = word::<u32>(ch, s + 24);
+                    let mut q = s + 4 * (STEP_WORDS + COL_WORDS * arity as usize);
+                    for d in 0..8 {
+                        let (_, qarity, _, qnext) = step_words(ch, q);
+                        if wh >> (WH_GROUP_SHIFT + d) & 1 != 0 {
+                            let pre = word::<u32>(ch, q + 28) & !own_reads_from(ch, q, f);
+                            if pre != 0 && pattern_insert(ch, ptable, pcap, word::<u32>(ch, q + 4), qarity | pre << 16) {
+                                patterns += 1;
+                            }
+                        }
+                        if wh >> (WH_GROUP_SHIFT + d + 1) == 0 {
+                            break;
+                        }
+                        q = qnext;
+                    }
+                }
                 if op != OP_FILTER && op != OP_GIVEN && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
                     patterns += 1;
                 }
@@ -1549,6 +1632,8 @@ struct Line<'k, 't> {
 struct Priced {
     probe: u64,
     fan: u64,
+    /// The rows walked a binding: its fan-out, or a join's group's (§5a) fewest, its members' probes added.
+    walk: u64,
     basis: u8,
     rows: u64,
     /// Its index's build, when no index answers its probe yet (§5): the rows of the members it is not built in, once.
@@ -1559,7 +1644,7 @@ impl Priced {
     /// The price `price` so far (the fixed point) with this step run over `b` bindings: its probe and fan-out a
     /// binding, its index's build once.
     fn added(&self, price: u64, b: u64) -> u64 {
-        price.saturating_add(qmul(b, self.probe.saturating_mul(Q).saturating_add(self.fan))).saturating_add(self.build.saturating_mul(Q))
+        price.saturating_add(qmul(b, self.probe.saturating_mul(Q).saturating_add(self.walk))).saturating_add(self.build.saturating_mul(Q))
     }
 }
 
@@ -1637,9 +1722,40 @@ impl Line<'_, '_> {
     fn observed(&self, x: usize, mask: u32) -> Option<u64> {
         (word::<u32>(self.memo, self.e + ME_OBS_MASK + 4 * x) == mask).then(|| word::<u64>(self.memo, self.e + ME_OBS + 8 * x))
     }
-    /// Step `x`'s price once `placed` ran (§4): its probe by its bound columns (`State::probe_price`), its fan-out by
-    /// the first rule of the sequence that applies, at most one for a test. `None`: not priced.
+    /// Step `x`'s price once `placed` ran (`priced`), a join's group's (§5a) walk its fewest: the join's and each
+    /// member's fan-out before the group by the sketches (observed fan-outs are the group's), each member's probe added.
+    /// A member: a trace atom with rows and no free column, not placed, whose variables are all bound once `x` runs,
+    /// holding every variable `x` binds, a column of it bound before `x`; `x` a trace atom with no free column.
     fn price(&self, x: usize, placed: u64) -> Option<Priced> {
+        let mut p = self.priced(x, placed, true)?;
+        let after = placed | 1 << x;
+        let free = |y: usize| (0..self.arity(y)).any(|i| self.term(y, i).0 == TAG_WILD);
+        if !self.joins(x) || self.cols(x, placed).1 || free(x) {
+            return Some(p);
+        }
+        let new = |v: i64| !self.bound(v, placed);
+        let holds = |y: usize, v: i64| (0..self.arity(y)).any(|j| self.term(y, j) == (TAG_BIND, v));
+        let (mut fewest, mut probes, mut any) = (u64::MAX, 0u64, false);
+        for y in 0..self.n {
+            if y == x || placed >> y & 1 != 0 || !self.joins(y) || free(y) || !matches!(self.head(y), Some((Some(_), _))) || !self.cols(y, after).1 || self.cols(y, placed).0 == 0 {
+                continue;
+            }
+            if (0..self.arity(x)).any(|i| matches!(self.term(x, i), (TAG_BIND, v) if new(v) && !holds(y, v))) {
+                continue;
+            }
+            let q = self.priced(y, placed, false)?;
+            (fewest, probes, any) = (fewest.min(q.fan), probes.saturating_add(q.probe), true);
+        }
+        if any {
+            p.walk = self.priced(x, placed, false)?.fan.min(fewest).saturating_add(probes.saturating_mul(Q));
+        }
+        Some(p)
+    }
+
+    /// Step `x`'s price once `placed` ran (§4): its probe by its bound columns (`State::probe_price`), its fan-out by
+    /// the first rule of the sequence that applies (an observed one only with `seen`), at most one for a test. `None`:
+    /// not priced.
+    fn priced(&self, x: usize, placed: u64, seen: bool) -> Option<Priced> {
         let (h, arity) = self.head(x)?;
         let st = rerail_blocks::layer::State::chain(self.table, h, arity).expect("a bound relation's state, its layers reached by reference");
         let (mask, test) = self.cols(x, placed);
@@ -1658,12 +1774,12 @@ impl Line<'_, '_> {
         if !self.joins(x) {
             // A comparison reads nothing; a negation probes. Neither binds: fan-out one, or what it passed.
             let cmp = self.kind(x) == self.names[N_CMP];
-            let (fan, basis) = self.observed(x, mask).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
+            let (fan, basis) = self.observed(x, mask).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
             let (probe, build) = if cmp { (0, 0) } else { (probe, build) };
-            return Some(Priced { probe, fan, basis: basis | BASIS_TEST, rows, build });
+            return Some(Priced { probe, fan, walk: fan, basis: basis | BASIS_TEST, rows, build });
         }
         let (mut fan, mut basis) = (rows.saturating_mul(Q), BASIS_CROSS);
-        if let Some(f) = self.observed(x, mask) {
+        if let Some(f) = self.observed(x, mask).filter(|_| seen) {
             (fan, basis) = (f, BASIS_OBSERVED);
         } else if mask != 0 {
             // The most selective bound column's estimate, then each other's distinct values dividing it.
@@ -1695,7 +1811,7 @@ impl Line<'_, '_> {
             fan = fan.min(Q);
             basis |= BASIS_TEST;
         }
-        Some(Priced { probe, fan, basis, rows, build })
+        Some(Priced { probe, fan, walk: fan, basis, rows, build })
     }
 }
 

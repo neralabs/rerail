@@ -322,6 +322,8 @@
 #define CH_VIEW_DOC 6u
 #define CH_OP_SOURCE 1u
 #define CH_OP_JOIN 2u
+#define CH_WH_GROUP_SHIFT 17u
+#define CH_WH_GROUP_MASK 33423360u
 #define CH_OP_SEMI 3u
 #define CH_OP_ANTI 4u
 #define CH_OP_FILTER 5u

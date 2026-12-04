@@ -470,6 +470,21 @@ fn r4_a_body_whose_term_order_differs_from_its_key_order() {
     );
 }
 
+/// A heavy key (the *Priced Chain Orders* page, §5a, P7): `e(1, _)` a hundred rows, `f(1, _)` three. `g(1)` coming
+/// binds `x`; `e` binds `y`, and `f`, which holds `y` and probes by `x`, is in its group: `f` proposes (three rows, fewer
+/// than `e`'s hundred), each probing `e` by its whole key. The term walks three rows, not a hundred: C8's k holds at N
+/// and 2N (each edit's work within six an atom of its measure), where key order's walk of `e` breaks it.
+#[test]
+fn p7_a_heavy_key_is_proposed_by_its_smaller_atom() {
+    let (program, chain, edits) = super::check::heavy_key_case();
+    named_case(
+        program,
+        &chain,
+        edits,
+        &[&[("q", &[&[2, 3]])], &[("q", &[&[1, 3], &[1, 7], &[2, 3]])], &[("q", &[&[1, 3], &[1, 9], &[2, 3]])], &[("q", &[&[2, 3]])]],
+    );
+}
+
 /// R4: five atoms round one key (`x`), each term keyed whichever atom it starts from, so C8 compares and records k at
 /// five atoms: `e` read twice, a test `g(x)`, and `h` binding the pair `e` read. A count is the pairs `(a, b)`: they go
 /// with `g`, come back swapped, and halve with one of `e`'s rows.

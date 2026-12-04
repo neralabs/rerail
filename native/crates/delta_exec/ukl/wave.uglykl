@@ -484,12 +484,17 @@ UKL_INLINE void px_insert(Blk map, uint32_t cap, uint32_t k, CBlk r, uint32_t pl
 
 // What a cross-file tuple's reads need: the table, the chain block, the relations bound, its frame and place, and the
 // run's rounds.
+// A join's group (§5a) sets two more: `uf`, a frame column whose reads are unknown (a member's matches before the
+// group: its join's column is not written yet; NONE, none); and `ps`, a member that proposed (NONE, none), with its
+// relation's entry `pe`, its head `ph`, its row `pid` and the join's frame column `pf`: the join's bound columns are
+// then known, each the member's cell that reads it.
 typedef struct Xt {
     CBlk t, ch, rels, fin;
     uint32_t i;
     Fx f;
+    uint32_t uf, ps, pe, ph, pid, pf;
 } Xt;
-UKL_INLINE Xt xt_of(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f) {
+UKL_INLINE Xt xt_full(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f, uint32_t uf, uint32_t ps, uint32_t pe, uint32_t ph, uint32_t pid, uint32_t pf) {
     Xt x;
     x.t = t;
     x.ch = ch;
@@ -497,8 +502,15 @@ UKL_INLINE Xt xt_of(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f) {
     x.fin = fin;
     x.i = i;
     x.f = f;
+    x.uf = uf;
+    x.ps = ps;
+    x.pe = pe;
+    x.ph = ph;
+    x.pid = pid;
+    x.pf = pf;
     return x;
 }
+UKL_INLINE Xt xt_of(CBlk t, CBlk ch, CBlk rels, CBlk fin, uint32_t i, Fx f) { return xt_full(t, ch, rels, fin, i, f, NONE, NONE, 0u, 0u, 0u, NONE); }
 
 // Entry `e`'s head on `side` for the tuple (the twin's `Env::head`): an output relation's its kept state (the rows of it
 // present, `wv_present`; its rows this run wrote are read only as a round's source); in a pass that reads no input's
@@ -544,6 +556,32 @@ UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
 }
 UKL_INLINE int64_t wv_xval(Xt x, uint32_t e) { return U32(x.ch, e) == CH_TAG_READ ? wv_xvalue(x, U32(x.ch, e + 4u)) : col_val(x.ch, e); }
 
+// The proposing member's column that reads the join's column `c` (NONE: none, or no member proposed).
+UKL_INLINE uint32_t wv_pcol(Xt x, uint32_t c) {
+    if (x.ps == NONE) return NONE;
+    for (uint32_t q = 0u; q < st_arity(x.ch, x.ps); q++) {
+        uint32_t en = st_col(x.ps, q), l = U32(x.ch, en + 4u);
+        if (U32(x.ch, en) == CH_TAG_READ && (l & 0xFFu) == x.pf && (l >> 16u & 0xFFu) == c) return q;
+    }
+    return NONE;
+}
+
+// Whether step `s`'s column `c` is known for the tuple (the twin's `kv_of`): its tag's (`wv_known`), less a read of
+// `uf`; a bound column a proposing member gives.
+UKL_INLINE bool wv_xknown(Xt x, uint32_t s, uint32_t c) {
+    uint32_t en = st_col(s, c), tag = U32(x.ch, en);
+    if (tag == CH_TAG_BIND) return wv_pcol(x, c) != NONE;
+    if (tag == CH_TAG_READ && (U32(x.ch, en + 4u) & 0xFFu) == x.uf) return false;
+    return wv_known(x.ch, en);
+}
+
+// Step `s`'s known column `c`'s value (`wv_xknown`).
+UKL_INLINE int64_t wv_xv(Xt x, uint32_t s, uint32_t c) {
+    uint32_t en = st_col(s, c);
+    if (U32(x.ch, en) == CH_TAG_BIND) return rl_cell(x.t, x.rels, x.pe, x.ph, x.pid, wv_pcol(x, c));
+    return wv_xval(x, en);
+}
+
 // Whether row `id` of relation `e`'s state at `h` agrees with step `s`'s known columns and its columns tested against
 // its own row.
 UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) {
@@ -551,7 +589,7 @@ UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) 
         uint32_t en = st_col(s, c);
         if (U32(x.ch, en) == CH_TAG_SAME) {
             if (rl_cell(x.t, x.rels, e, h, id, c) != rl_cell(x.t, x.rels, e, h, id, U32(x.ch, en + 4u) >> 16u & 0xFFu)) return false;
-        } else if (wv_known(x.ch, en) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xval(x, en)) {
+        } else if (wv_xknown(x, s, c) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xv(x, s, c)) {
             return false;
         }
     }
@@ -578,10 +616,10 @@ UKL_INLINE Probe wv_xprobe(Xt x, uint32_t s, uint32_t e, uint32_t h) {
     uint32_t n = 0u, c0 = 0u, c1 = 0u;
     int64_t v0 = 0, v1 = 0;
     for (uint32_t c = 0u; c < st_arity(x.ch, s) && n < 2u; c++) {
-        uint32_t en = st_col(s, c), tc = rl_col(x.rels, e, c);
-        if (tc == NONE || !wv_known(x.ch, en)) continue;
-        if (n == 0u) { c0 = tc; v0 = wv_xval(x, en); }
-        else { c1 = tc; v1 = wv_xval(x, en); }
+        uint32_t tc = rl_col(x.rels, e, c);
+        if (tc == NONE || !wv_xknown(x, s, c)) continue;
+        if (n == 0u) { c0 = tc; v0 = wv_xv(x, s, c); }
+        else { c1 = tc; v1 = wv_xv(x, s, c); }
         n++;
     }
     Probe p = probe_none(x.t, h);
@@ -862,6 +900,57 @@ UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
     return bound;
 }
 
+// Whether step `s` reads the run's own relation, or a change (a join's group's atom that never proposes, §5a: a row
+// the run added is found by its pattern index, which holds its terms' patterns, not a member's before the group).
+UKL_INLINE bool wv_xown(Xt x, uint32_t s) {
+    uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
+    return e == NONE || st_side(x.ch, s) == CH_SIDE_CHANGE || fx_own(x.rels, x.f, e) != NONE;
+}
+
+// Join `s` and its group (§5a; the twin's `proposer`): the member that proposes for the tuple, of fewest matches by
+// what is bound before the group, each counted by its runs' lengths (`wv_xbound`: no row walked; NONE: the join, also
+// on a tie); that fewest (`*n`) and the members probed (`*probed`).
+UKL_INLINE uint32_t wv_proposer(Xt x, uint32_t s, UKL_PRIVATE uint32_t* n, UKL_PRIVATE uint32_t* probed) {
+    *n = wv_xbound(x, s);
+    *probed = 0u;
+    uint32_t g = (U32(x.ch, s + 12u) & CH_WH_GROUP_MASK) >> CH_WH_GROUP_SHIFT, best = NONE, m = s;
+    if (st_op(x.ch, s) != CH_OP_JOIN || g == 0u || wv_xown(x, s)) return NONE;
+    Xt u = xt_full(x.t, x.ch, x.rels, x.fin, x.i, x.f, st_adds(x.ch, s), NONE, 0u, 0u, 0u, NONE);
+    for (uint32_t d = 0u; d < 8u && (g >> d) != 0u; d++) {
+        m += 4u * (CH_STEP_WORDS + CH_COL_WORDS * st_arity(x.ch, m));
+        if ((g >> d & 1u) == 0u || wv_xown(x, m)) continue;
+        *probed += 1u;
+        uint32_t b = wv_xbound(u, m);
+        if (b < *n) {
+            *n = b;
+            best = m;
+        }
+    }
+    return best;
+}
+
+// Join `s`'s matches proposed by its group's member `m` (§5a; the twin's `each_proposed`): `m`'s matches by what is
+// bound before the group, each giving the join's bound columns, and the join walked by its whole key for each; each
+// counted or written from place `at` of `out`. Their count.
+UKL_INLINE uint32_t wv_proposed(Xt x, uint32_t s, uint32_t m, Blk out, uint32_t at) {
+    uint32_t e = rl_find(x.rels, st_rel(x.ch, m)), side = st_side(x.ch, m), n = 0u;
+    Xt u = xt_full(x.t, x.ch, x.rels, x.fin, x.i, x.f, st_adds(x.ch, s), NONE, 0u, 0u, 0u, NONE);
+    uint32_t h = wv_rhead(u, e, side, (int32_t)FT(x.fin, x.i, T_SIGN));
+    if (h == NONE) return 0u;
+    // The kept rows: the after state's, live in the before state too.
+    bool kept = side == CH_SIDE_KEPT;
+    uint32_t b = rl(x.rels, e, RL_BEFORE);
+    if (kept && b == NONE) return 0u;
+    uint32_t bend = kept ? state_end(x.t, b) : 0u;
+    Probe p = wv_xprobe(u, m, e, h);
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        if (kept && (id >= bend || !state_live(x.t, b, id))) continue;
+        if (!wv_xfits(u, m, e, h, id)) continue;
+        n += wv_xwalk(xt_full(x.t, x.ch, x.rels, x.fin, x.i, x.f, NONE, m, e, h, id, st_adds(x.ch, s)), s, false, out, at + n);
+    }
+    return n;
+}
+
 // Whether a row of trace step `s`'s relation on side `side` matches the tuple.
 UKL_INLINE bool wv_xany(Xt x, uint32_t s, uint32_t side) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
@@ -903,7 +992,10 @@ UKL_INLINE bool wv_compare(uint32_t code, int64_t a, int64_t b) {
 // A cross-file tuple's outputs at step `s` (a cold chain's, a term's, a recheck's): their count, or (`out` not 0)
 // each written from place `at` of `out`.
 UKL_INLINE uint32_t wv_xoutputs(Xt x, CBlk cands, uint32_t s, Blk out, uint32_t at) {
-    uint32_t op = st_op(x.ch, s), n;
+    uint32_t op = st_op(x.ch, s), n, probed = 0u;
+    // A join's group's proposer (§5a): its member's matches, the join walked by its whole key for each.
+    uint32_t m = op == CH_OP_JOIN ? wv_proposer(x, s, &n, &probed) : NONE;
+    if (m != NONE) return wv_proposed(x, s, m, out, at);
     if (op == CH_OP_SOURCE || op == CH_OP_JOIN) return wv_xwalk(x, s, false, out, at);
     if (op == CH_OP_GIVEN) n = wv_given(x, cands, s) ? 1u : 0u;
     // A `not` on the kept side holds where no match is in either state.
@@ -962,9 +1054,23 @@ UKL_INLINE uint32_t wv_bound(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, C
         Rr r = wv_doc(t, docs, d, lang);
         return wv_match_bound(ch, &r, docs_module(docs, d), fin, i, s);
     }
-    if (op == CH_OP_SOURCE || op == CH_OP_JOIN) return wv_xbound(xt_of(t, ch, rels, fin, i, f), s);
+    if (op == CH_OP_SOURCE) return wv_xbound(xt_of(t, ch, rels, fin, i, f), s);
+    // A join's group: the fewest matches of its atoms (§5a).
+    if (op == CH_OP_JOIN) {
+        uint32_t n = 0u, probed = 0u;
+        wv_proposer(xt_of(t, ch, rels, fin, i, f), s, &n, &probed);
+        return n;
+    }
     if (op == CH_OP_SEMI || op == CH_OP_ANTI) return 1u;
     return wv_outputs(t, ch, docs, lang, rels, cands, f, fin, i, s, k, 0, 0u);
+}
+
+// A join's group's work past its join's probe (§5a; the twin's `extra`): its members counted, a probe each, and, where
+// a member proposed, the join's probe by its whole key for each of the member's matches (the count's bound).
+UKL_INLINE uint32_t wv_group_work(CBlk t, CBlk ch, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s) {
+    if (st_op(ch, s) != CH_OP_JOIN || wv_wave(ch, FT(fin, i, T_CHAIN)) == CH_WAVE_SINGLE) return 0u;
+    uint32_t n = 0u, probed = 0u, m = wv_proposer(xt_of(t, ch, rels, fin, i, f), s, &n, &probed);
+    return probed + (m != NONE ? n : 0u);
 }
 
 // A frame's hole at place `h` of `out`: a place a step's count gave a tuple and its write did not fill. Its chain is
@@ -1197,6 +1303,8 @@ UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t 
         uint32_t n = wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K, dest, first); \
         for (uint32_t h = first + n; h < first + bound; h++) wv_hole(dest, h);                                       \
         if (((K) == CH_OP_SOURCE || (K) == CH_OP_JOIN) && !end && n != 0u) wv_add64(SLOT(F_CANDS), CD_READ_AT, n);    \
+        uint32_t gw = (K) == CH_OP_JOIN && !end ? wv_group_work(t, ch, SLOT(F_RELS), f, fin, i, s) : 0u;              \
+        if (gw != 0u) wv_add64(SLOT(F_CANDS), CD_PROBES_AT, gw);                                                      \
     }
 
 WV_FRAME_OP(wave_source, CH_OP_SOURCE)

@@ -428,6 +428,11 @@ impl Step {
     pub fn neg(&self) -> bool {
         self.wh >> 16 & 1 != 0
     }
+
+    /// Its group (a join's, §5a): a bit an offset after it, 1 to 8 (`chains::WH_GROUP_*`).
+    pub fn group(&self) -> u32 {
+        (self.wh & ch::WH_GROUP_MASK) >> ch::WH_GROUP_SHIFT
+    }
 }
 
 /// Chain `x`'s step at position `p`: its end (its head, or a recheck's check) at its steps' count and at every
@@ -862,10 +867,19 @@ struct XKey {
     n: usize,
 }
 
-fn xkey(env: &Env<'_>, t: &[u32], st: &Step, e: usize) -> XKey {
-    let mut k = XKey { kv: [None; ch::MAX_ARITY], pc: [ColumnIndex::new(0); ch::MAX_ARITY], pv: [0i64; ch::MAX_ARITY], n: 0 };
+/// Step `st`'s known columns for tuple `t` (`xknown`), those it reads from frame column `unknown` left unknown (a group's
+/// member's before the group: its join's column is not written yet; `NONE32`, none).
+fn kv_of(env: &Env<'_>, t: &[u32], st: &Step, unknown: u32) -> [Option<i64>; ch::MAX_ARITY] {
+    core::array::from_fn(|i| match (i < st.arity).then(|| st.col(env.chb, i)) {
+        Some((ch::TAG_READ, l, _)) if ch::loc_fcol(l) == unknown => None,
+        Some(_) => xknown(env, t, st, i),
+        None => None,
+    })
+}
+
+fn xkey(env: &Env<'_>, st: &Step, e: usize, kv: [Option<i64>; ch::MAX_ARITY]) -> XKey {
+    let mut k = XKey { kv, pc: [ColumnIndex::new(0); ch::MAX_ARITY], pv: [0i64; ch::MAX_ARITY], n: 0 };
     for i in 0..st.arity {
-        k.kv[i] = xknown(env, t, st, i);
         if let (Some(v), Some(tc), true) = (k.kv[i], env.probe_col(e, i), k.n < 2) {
             (k.pc[k.n], k.pv[k.n]) = (ColumnIndex::new(tc as u16), v);
             k.n += 1;
@@ -876,8 +890,13 @@ fn xkey(env: &Env<'_>, t: &[u32], st: &Step, e: usize) -> XKey {
 
 /// `each_xmatch` on side `side`.
 fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn FnMut(u32, i32) -> bool) {
+    each_xmatch_kv(env, t, st, side, kv_of(env, t, st, NONE32), f);
+}
+
+/// `each_xmatch_on` with its known columns `kv` (`kv_of`, or a group's: §5a).
+fn each_xmatch_kv(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i64>; ch::MAX_ARITY], f: &mut dyn FnMut(u32, i32) -> bool) {
     let Some(e) = rel_find(env.rels, st.rel) else { return };
-    let XKey { kv, pc, pv, n } = xkey(env, t, st, e);
+    let XKey { kv, pc, pv, n } = xkey(env, st, e, kv);
     let fits = |s: &View<'_>, id: RowId| {
         (0..st.arity).all(|i| match st.col(env.chb, i) {
             (ch::TAG_SAME, l, _) => env.cell(e, s, id, i) == env.cell(e, s, id, ch::loc_col(l) as usize),
@@ -1084,8 +1103,13 @@ fn run_bound(env: &Env<'_>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_ARITY]
 /// bucket, the change's new ids and the members' kills or pairs above the before state (or its ids). A candidate the
 /// walk turns down is the bound's slack: a hole of the frame.
 fn xmatch_bound(env: &Env<'_>, t: &[u32], st: &Step, side: u32) -> u32 {
+    xmatch_bound_kv(env, t, st, side, kv_of(env, t, st, NONE32))
+}
+
+/// `xmatch_bound` with its known columns `kv`.
+fn xmatch_bound_kv(env: &Env<'_>, t: &[u32], st: &Step, side: u32, kv: [Option<i64>; ch::MAX_ARITY]) -> u32 {
     let Some(e) = rel_find(env.rels, st.rel) else { return 0 };
-    let XKey { kv, pc, pv, n } = xkey(env, t, st, e);
+    let XKey { kv, pc, pv, n } = xkey(env, st, e, kv);
     if side == ch::SIDE_CHANGE {
         if let Some(k) = env.own(e) {
             let (lo, n) = env.fix.source(k);
@@ -1132,6 +1156,59 @@ fn xmatch_bound(env: &Env<'_>, t: &[u32], st: &Step, side: u32) -> u32 {
         None => bound += bend,
     }
     bound
+}
+
+/// Join `st` at position `p` of tuple `t`'s chain, and its group (§5a): the atom that proposes for `t`, the one of
+/// fewest matches by what is bound before the group, each counted by its run's length (`xmatch_bound`: no row walked),
+/// the join on a tie (`None`: the join); with that fewest, and the members probed. A member or a join of the run's own
+/// relation proposes never: a row the run added is found by the run's pattern index, which holds its terms' patterns,
+/// not a member's before the group.
+fn proposer(env: &Env<'_>, t: &[u32], st: &Step, p: u32) -> (Option<Step>, u32, u32) {
+    let mine = xmatch_bound(env, t, st, st.side());
+    let own = |s: &Step| s.side() == ch::SIDE_CHANGE || rel_find(env.rels, s.rel).is_none_or(|e| env.own(e).is_some());
+    if st.op != ch::OP_JOIN || st.group() == 0 || own(st) {
+        return (None, mine, 0);
+    }
+    let (mut best, mut probed) = ((None, mine), 0);
+    for d in 0..8 {
+        if st.group() >> d & 1 == 0 {
+            continue;
+        }
+        let Some(m) = step_of(env.chb, t[T_CHAIN], p + 1 + d) else { break };
+        if own(&m) {
+            continue;
+        }
+        probed += 1;
+        let n = xmatch_bound_kv(env, t, &m, m.side(), kv_of(env, t, &m, st.adds));
+        if n < best.1 {
+            best = (Some(m), n);
+        }
+    }
+    (best.0, best.1, probed)
+}
+
+/// Each match of join `st` for tuple `t` proposed by its group's member `m` (§5a): `m`'s matches by what is bound
+/// before the group walked, each setting the join's columns it binds from `m`'s row, and the join probed by its whole
+/// key: its rows, each with its sign; until `f` says stop.
+fn each_proposed(env: &Env<'_>, t: &[u32], st: &Step, m: &Step, f: &mut dyn FnMut(u32, i32) -> bool) {
+    let Some(e) = rel_find(env.rels, m.rel) else { return };
+    let Some(s) = env.state(e, env.head(e, m.side(), t[T_SIGN] as i32)) else { return };
+    let mut go = true;
+    each_xmatch_kv(env, t, m, m.side(), kv_of(env, t, m, st.adds), &mut |b, _| {
+        let mut kv = kv_of(env, t, st, NONE32);
+        for c in 0..m.arity {
+            if let (ch::TAG_READ, l, _) = m.col(env.chb, c)
+                && ch::loc_fcol(l) == st.adds
+            {
+                kv[ch::loc_col(l) as usize] = Some(env.cell(e, &s, RowId::new(b), c));
+            }
+        }
+        each_xmatch_kv(env, t, st, st.side(), kv, &mut |id, sign| {
+            go = f(id, sign);
+            go
+        });
+        go
+    });
 }
 
 /// The lowest row of relation `e`'s state at `head` that agrees with row `id` of its state at `mine` on negated step
@@ -1445,7 +1522,7 @@ fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn F
         return;
     }
     if wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE {
-        return xoutputs(env, cands, t, cols, &st, f);
+        return xoutputs(env, cands, t, cols, &st, p, f);
     }
     let d = doc_at(env.table, env.docs, t[T_DOC] as usize);
     match k {
@@ -1511,14 +1588,16 @@ fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
         };
     }
     match st.op {
-        ch::OP_SOURCE | ch::OP_JOIN => xmatch_bound(env, t, &st, st.side()),
+        ch::OP_SOURCE => xmatch_bound(env, t, &st, st.side()),
+        // A join's group: the fewest matches of its atoms (§5a).
+        ch::OP_JOIN => proposer(env, t, &st, p).1,
         ch::OP_SEMI | ch::OP_ANTI => 1,
         _ => exact(),
     }
 }
 
-/// `outputs` of a cross-file tuple (a cold chain's, a term's, a recheck's).
-fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: &mut dyn FnMut(&[u32], i32) -> bool) {
+/// `outputs` of a cross-file tuple (a cold chain's, a term's, a recheck's) at position `p`.
+fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, p: u32, f: &mut dyn FnMut(&[u32], i32) -> bool) {
     match st.op {
         ch::OP_GIVEN => {
             // The candidate's row, when this recheck chain's head is its relation and the row fits its constants.
@@ -1547,7 +1626,7 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
             // An input's change: its tuples in the pass their sign and their chain's head take (`Fix::wants`).
             let input = st.side() == ch::SIDE_CHANGE && rel_find(env.rels, st.rel).is_some_and(|e| env.own(e).is_none());
             let own = input && own_set_chain(env, t[T_CHAIN]);
-            each_xmatch(env, t, st, &mut |id, sign| {
+            let mut emit = |id: u32, sign: i32| {
                 if neg && !flips(env, st, id, sign) {
                     return true;
                 }
@@ -1558,7 +1637,12 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
                     out[st.adds as usize] = id;
                 }
                 f(&out[..cols.len()], if neg { -sign } else { sign })
-            });
+            };
+            // A join's group's proposer (§5a): its member's matches, the join probed by its whole key for each.
+            match proposer(env, t, st, p).0 {
+                Some(m) => each_proposed(env, t, st, &m, &mut emit),
+                None => each_xmatch(env, t, st, &mut emit),
+            }
         }
         ch::OP_SEMI | ch::OP_ANTI => {
             // A `not` on the kept side holds where no match is in either state.
@@ -1689,7 +1773,7 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let table = c.table;
     let mut reads = [F_IN; 6 + OUTS];
     reads[..5 + OUTS].copy_from_slice(&FRAME_READS);
-    let mut read = 0u64;
+    let (mut read, mut extra) = (0u64, 0u64);
     {
         let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
         let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
@@ -1717,6 +1801,15 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             if probes(K) && K != K_SEMI && !end_here {
                 read += (at - first) as u64;
             }
+            // A join's group (§5a): its members' counts, a probe each, and, where a member proposed, the join's probe
+            // by its whole key for each of its matches (its count's bound).
+            if K == K_JOIN
+                && !end_here
+                && let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| st.op == ch::OP_JOIN && wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE)
+            {
+                let (m, n, probed) = proposer(&env, &t, &st, p);
+                extra += u64::from(probed) + if m.is_some() { u64::from(n) } else { 0 };
+            }
             for h in at..end {
                 let o = FR_TUPLES_AT + 4 * stride * h;
                 for w in 0..stride {
@@ -1728,6 +1821,10 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     if read > 0 {
         let ([], [cands]) = c.views([], [F_CANDS]);
         add_work(cands, CD_READ_AT, read);
+    }
+    if extra > 0 {
+        let ([], [cands]) = c.views([], [F_CANDS]);
+        add_work(cands, CD_PROBES_AT, extra);
     }
 }
 

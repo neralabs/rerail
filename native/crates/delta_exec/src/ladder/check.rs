@@ -656,6 +656,14 @@ pub const R11_PROGRAM: &str = "p(x) :- g(x).\nq(x, y) :- e(x, y), !p(y).\nq(x, z
 /// document away (counted), a closure across documents and a negation of another document's rows.
 pub const R12_PROGRAM: &str = "q(x, z) :- e(x, y), f(y, z).\np(y) :- e(_, y).\nr(x, y) :- e(x, y).\nr(x, z) :- r(x, y), e(y, z).\ns(x, y, y) :- f(x, y), !e(y, x).\n";
 
+/// P7's heavy key (the *Priced Chain Orders* page, §5a): its program, its chain and its edits (`draw::chain_text`'s
+/// form). `e(1, _)` a hundred rows, `f(1, _)` three: `g(1)` coming binds `x`, and `f`, in `e`'s group, proposes.
+pub fn heavy_key_case() -> (&'static str, String, &'static str) {
+    let heavy: String = (0..100).map(|y| format!("+e(1, {y}) ")).collect();
+    let chain = format!("{heavy}+f(1, 3) +f(1, 7) +f(1, 200) +g(2) +e(2, 3) +f(2, 3); +g(1); -f(1, 7) +f(1, 9); -g(1)");
+    ("q(x, y) :- g(x), e(x, y), f(x, y).\n", chain, "+g(1); -f(1, 3); -g(1) +f(1, 3)")
+}
+
 /// R0's programs: J3's four rules and J4's two negations, in the schema's names.
 pub const R0_PROGRAMS: [&str; 2] = [
     "q(x, z) :- e(x, y), e(y, z).\nr(x, t) :- e(x, y), f(y, t), t != 3.\ns(x, y, t) :- e(x, y), f(y, t).\np(x) :- e(x, _).\n",

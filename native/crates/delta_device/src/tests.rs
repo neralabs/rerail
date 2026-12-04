@@ -726,6 +726,25 @@ fn every_order_gives_the_same_answers_on_the_device_or_mixed() {
     }
 }
 
+/// P7's heavy key on the device and a mixed runner (the *Priced Chain Orders* page, §5a): its group's proposer gives the
+/// oracle's answers and C8's k, its work the twins' (`check::heavy_key_case`).
+#[test]
+fn p7_a_heavy_key_holds_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{heavy_key_case, named};
+    use rerail_delta_exec::sym::Atoms;
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    let (program, chain, edits) = heavy_key_case();
+    for (name, mut bench) in benches {
+        let atoms = Atoms::new(&mut bench.dir);
+        named(&mut bench, atoms, program, &chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
 /// C10 at R1.
 #[test]
 fn r1_holds_on_the_device_or_mixed() {

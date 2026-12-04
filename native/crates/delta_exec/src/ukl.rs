@@ -92,7 +92,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
-    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
     Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
@@ -1106,8 +1106,9 @@ fn rule_over(dir: &mut Directory, src: &str, ins: &[Input<'_>], arity: usize) ->
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
 
-/// A rule over two-column input relations `ins` (each `(name, its rows, its edit)`), traces indexed by their canonical
-/// order alone, its output `p` of `arity`: its chains and the wave binding them, and each input's trace by its symbol.
+/// A rule over input relations `ins` of two columns or more (each `(name, its rows, its edit)`), traces indexed by their
+/// canonical order alone, its output `p` of `arity`: its chains and the wave binding them, and each input's trace by its
+/// symbol.
 #[cfg(test)]
 fn bare_rule_over(dir: &mut Directory, src: &str, ins: &[Input<'_>], arity: usize) -> (Cross, Vec<(u32, Trace)>) {
     let p = kform_of(dir, &[("rule.rerail", src)]);
@@ -1117,13 +1118,14 @@ fn bare_rule_over(dir: &mut Directory, src: &str, ins: &[Input<'_>], arity: usiz
     let mut binds = Vec::new();
     let mut traces = Vec::new();
     for (name, rows, edit) in ins {
-        let shape = Shape::run(vec![ColType::I64, ColType::I64], vec![0, 1], None);
+        let w = rows.first().map_or(edit[0].0.len(), Vec::len);
+        let shape = Shape::run(vec![ColType::I64; w], (0..w as u16).collect(), None);
         let mut t = Trace::new(&shape).expect("a trace").with_roll_up(RollUp::Never);
         let pairs: Vec<(&[i64], i32)> = rows.iter().map(|r| (&r[..], 1)).collect();
         let before = crate::contract::push_layer(&cpu, dir, &mut t, &pairs).expect("the before state");
         let after = crate::contract::push_layer(&cpu, dir, &mut t, edit).expect("the after state");
         let s = sym(dir, name);
-        binds.push(crate::wave::Bind { sym: s, arity: 2, before: Some(before), after: Some(after), out: None, docs: None, counts: None });
+        binds.push(crate::wave::Bind { sym: s, arity: w, before: Some(before), after: Some(after), out: None, docs: None, counts: None });
         traces.push((s, t));
     }
     binds.push(crate::wave::Bind { sym: sym(dir, "p"), arity, before: None, after: None, out: Some(0), docs: None, counts: None });
@@ -1154,6 +1156,30 @@ fn fanned_rules(dir: &mut Directory) -> Cross {
         crate::wave::Bind { sym: sym(dir, "p"), arity: 4, before: None, after: None, out: Some(0), docs: None, counts: None },
     ];
     let shapes = [cols_shape(4)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
+}
+
+/// A heavy key (the *Priced Chain Orders* page, §5a): `q(x, y) :- g(x), e(x, y), f(x, y).` over `e(1, _)` a hundred rows
+/// and `f(1, _)` three; an edit adding `g(1)`, whose term's join of `e` is grouped with `f`, which proposes.
+fn heavy_rules(dir: &mut Directory) -> Cross {
+    let p = kform_of(dir, &[("heavy.rerail", "q(x, y) :- g(x), e(x, y), f(x, y).\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let e: Vec<Vec<i64>> = (0..100).map(|y| vec![1, y]).chain([vec![2, 3]]).collect();
+    let f: Vec<Vec<i64>> = vec![vec![1, 3], vec![1, 9], vec![1, 200], vec![2, 3]];
+    let eg = two_states(dir, &cols_shape(1), &[vec![2]], &[(vec![1], 1)]);
+    let ee = two_states(dir, &pair_shape(), &e, &[(vec![9, 9], 1)]);
+    let ef = two_states(dir, &pair_shape(), &f, &[(vec![9, 8], 1)]);
+    let input = |sym: u32, arity: usize, (before, after): (Option<crate::dir::BlockId>, Option<crate::dir::BlockId>)| crate::wave::Bind { sym, arity, before, after, out: None, docs: None, counts: None };
+    let binds = vec![
+        input(sym(dir, "g"), 1, eg),
+        input(sym(dir, "e"), 2, ee),
+        input(sym(dir, "f"), 2, ef),
+        crate::wave::Bind { sym: sym(dir, "q"), arity: 2, before: None, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let shapes = [cols_shape(2)];
     let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
@@ -1638,6 +1664,7 @@ cross_cases! {
     wave_source_order, order_rules, crate::wave::SOURCE;
     wave_join_two, two_rules, crate::wave::JOIN;
     wave_join_order, order_rules, crate::wave::JOIN;
+    wave_join_heavy, heavy_rules, crate::wave::JOIN;
     wave_semi_two, two_rules, crate::wave::SEMI;
     wave_filter_two, two_rules, crate::wave::FILTER;
     wave_filter_order, order_rules, crate::wave::FILTER;
@@ -2532,6 +2559,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_VIEW_DOC", ch_twin::VIEW_DOC as usize),
         ("CH_OP_SOURCE", ch_twin::OP_SOURCE as usize),
         ("CH_OP_JOIN", ch_twin::OP_JOIN as usize),
+        ("CH_WH_GROUP_SHIFT", ch_twin::WH_GROUP_SHIFT as usize),
+        ("CH_WH_GROUP_MASK", ch_twin::WH_GROUP_MASK as usize),
         ("CH_OP_SEMI", ch_twin::OP_SEMI as usize),
         ("CH_OP_ANTI", ch_twin::OP_ANTI as usize),
         ("CH_OP_FILTER", ch_twin::OP_FILTER as usize),
