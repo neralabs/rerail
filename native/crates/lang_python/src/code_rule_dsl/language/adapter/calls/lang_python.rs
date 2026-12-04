@@ -119,8 +119,8 @@ impl<D: Doc> rerail_lang::code_rule_dsl::tape::direct::OnDirect for DirectBoth<'
         self,
         tape: rerail_lang::code_rule_dsl::tape::direct::TNode<'_, T>,
     ) -> Self::Out {
-        use crate::code_rule_dsl::calls::summary::python::{Recorder, extract, extract_recorded};
-        use crate::code_rule_dsl::scope::python::{check, visit_with};
+        use crate::code_rule_dsl::calls::summary::python::{Recorder, extract_recorded};
+        use crate::code_rule_dsl::scope::python::visit_with;
         let root = tape.node(self.root.node_id() as u32);
         let mut recorder = Recorder::default();
         let mut swept = false;
@@ -142,14 +142,7 @@ impl<D: Doc> rerail_lang::code_rule_dsl::tape::direct::OnDirect for DirectBoth<'
             recorder = Recorder::default();
             let _ = crate::code_rule_dsl::scope::sweep::sweep(&root, &mut recorder);
         }
-        let summary = extract_recorded(&root, recorder, table.as_ref(), self.module, self.has_errors);
-        // The check (`RERAIL_SWEEP_CHECK`): the summary also by the walk.
-        if let Some(mode) = check::mode()
-            && extract(&root, table.as_ref(), self.module, self.has_errors) != summary
-        {
-            check::report(mode, &self.root.text(), "summary differs");
-        }
-        (summary, table)
+        (extract_recorded(&root, recorder, table.as_ref(), self.module, self.has_errors), table)
     }
 }
 

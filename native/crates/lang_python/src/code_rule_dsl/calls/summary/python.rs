@@ -7,26 +7,21 @@ use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::scope::options::{DEFAULT_PYTHON_MINOR, PythonOptions};
 
 /// Extracts `root`'s summary through its scope table; without one (it could not be built), a
-/// summary of its definitions alone, which is open.
+/// summary of its definitions alone, which is open. The summary's handler swept alone: where the table is built
+/// here too, one sweep makes both (`CallRules::summarize`).
 pub fn extract<'r, S: Syntax<'r>>(
     root: &S,
     table: Option<&ScopeTable>,
     module: Option<&ModulePath>,
     has_errors: bool,
 ) -> Summary {
-    let mut extractor = Extractor::new(table, module);
-    extractor.walk(root);
-    if let Some(table) = table {
-        extractor.members(root, table);
-    }
-    extractor.stars(root);
-    let mut summary = extractor.finish(Family::Python);
-    summary.open |= has_errors || table.is_none();
-    summary
+    let mut recorder = Recorder::default();
+    let _ = crate::code_rule_dsl::scope::sweep::sweep(root, &mut recorder);
+    extract_recorded(root, recorder, table, module, has_errors)
 }
 
 /// Extracts `root`'s summary from a sweep's events (`Recorder`) through the table the same sweep built (`extract`'s
-/// summary, its walk replaced by the events).
+/// summary, from the events).
 pub fn extract_recorded<'r, S: Syntax<'r>>(
     root: &S,
     recorder: Recorder<S>,
@@ -67,7 +62,7 @@ impl Kind {
     }
 }
 
-/// What the walk carries from node to node: calls and references of local definitions, named at its end; the
+/// What the replay carries from event to event: calls and references of local definitions, named at its end; the
 /// references' cursor (`reference_at`); the builtins.
 struct Walk {
     local: Vec<(Option<u32>, u32, Vec<String>)>,
@@ -157,7 +152,7 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
     }
 }
 
-/// `table.reference(range)` for a walk in order of start: `cursor` moves past the references that start before
+/// `table.reference(range)` for a replay in order of start: `cursor` moves past the references that start before
 /// `range`; where one reference starts there it is the answer, where several do the table's search decides, as it
 /// always has.
 fn reference_at<'t>(table: &'t ScopeTable, range: &std::ops::Range<usize>, cursor: &mut usize) -> Option<&'t crate::code_rule_dsl::scope::Reference> {
@@ -393,53 +388,6 @@ impl<'t> Extractor<'t> {
         }
     }
 
-    /// The summary's walk of `root` in node order, each node's place in its parent read from its parent (the check's
-    /// oracle for `replay`, which reads the same work from a sweep's events).
-    fn walk<'r, S: Syntax<'r>>(&mut self, root: &S) {
-        let mut contexts = vec![self.top()];
-        let mut walk = Walk::default();
-        // Node order (`Syntax::preorder`): the contexts open at a node, each from the depth of the body that opened
-        // it (the root's context under them all), and the bodies of the definitions open at it, whose children are at
-        // the depth given: (depth, body's range, the body's context).
-        let mut frames: Vec<(u32, usize)> = Vec::new();
-        let mut bodies: Vec<(u32, std::ops::Range<usize>, usize)> = Vec::new();
-        for (node, depth) in root.preorder() {
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryWalk, 1, 0);
-            while frames.last().is_some_and(|&(at, _)| at >= depth) {
-                frames.pop();
-            }
-            while bodies.last().is_some_and(|&(at, ..)| at > depth) {
-                bodies.pop();
-            }
-            // A definition's child spanning its body runs in the body's context (a function's own, a class's), its
-            // other children (decorators, defaults, bases) where the definition is.
-            if let Some(&(_, ref body, inner)) = bodies.last().filter(|&&(at, ..)| at == depth)
-                && node.range() == *body
-            {
-                frames.push((depth, inner));
-            }
-            let context = frames.last().map_or(0, |&(_, context)| context);
-            let kind = Kind::of(&node);
-            let parent = if matches!(kind, Kind::Identifier | Kind::Attribute) { node.parent() } else { None };
-            let head_of_attribute = kind == Kind::Identifier
-                && parent.as_ref().is_some_and(|parent| {
-                    parent.kind() == "attribute"
-                        && parent.child_by_field_id(fields().object).is_some_and(|object| object.range() == node.range())
-                });
-            let call_target = parent.as_ref().is_some_and(|parent| {
-                parent.kind() == "call"
-                    && parent.child_by_field_id(fields().function).is_some_and(|function| function.range() == node.range())
-            });
-            if let Some(inner) = self.at(root, &node, kind, &contexts[context], head_of_attribute, call_target, &mut walk) {
-                contexts.push(inner);
-                if let Some(body) = node.child_by_field_id(fields().body) {
-                    bodies.push((depth + 1, body.range(), contexts.len() - 1));
-                }
-            }
-        }
-        self.locals(walk);
-    }
-
     /// The summary's work over a sweep's events (`Recorder`), in their order, once the table is built: each context
     /// slot the sweep gave a definition's body made the definition's context, or its parent's where it made none.
     fn replay<'r, S: Syntax<'r>>(&mut self, root: &S, recorder: Recorder<S>) {
@@ -467,7 +415,7 @@ impl<'t> Extractor<'t> {
         self.locals(walk);
     }
 
-    /// The walk's work at `node`, of `kind`, read in `context` (`walk`'s and `replay`'s): a definition made (its
+    /// The summary's work at `node`, of `kind`, read in `context`: a definition made (its
     /// body's context returned), a call's callee, a name's reference. `head_of_attribute`: an identifier is its
     /// parent attribute's object; `call_target`: the node is its parent call's function.
     #[allow(clippy::too_many_arguments)]

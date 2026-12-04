@@ -1,22 +1,23 @@
-//! Python's scope table built by one sweep of the module in node order (design "Reference Graph in One Sweep", the
-//! sweep built properly): Ruff's visit (`Visitor::visit`) re-expressed as handlers on `scope::sweep`.
+//! Python's scope table, built by one sweep of the module in node order (design "Reference Graph in One Sweep"):
+//! Ruff's `Checker` visit expressed as handlers on `scope::sweep`, beside which other jobs' handlers run (the
+//! summary's `Recorder`: `visit_with`).
 //!
-//! The visit reads chosen children in its own order (an assignment's value before its targets, a function's defaults
-//! and annotations before its body). The sweep reads every node once, in order; what the visit did when it reached a
-//! node is done when the node opens (its tag's handler), what it did after its children when the node's subtree closes
-//! (a definition's name bound in the outer scope, its `global` placeholders, a statement's target bindings), and the
-//! state the visit held around a child (its scope, branch, `deferring`, `typing`, position, `until`, `in_literal`,
-//! `store_subscript`) is the child's frame. A child's role is decided by its parent: by a mark on its id, made when the
-//! parent opened (the handlers' look into the parent's fields, as the visit's were), or by the parent's frame when it
-//! comes, where the decision depends on what came before it (a branch's number, the function scope opening at the
-//! body, a stub's typing call once its callee is read).
+//! Ruff reads chosen children in its own order (an assignment's value before its targets, a function's defaults and
+//! annotations before its body). The sweep reads every node once, in order: what Ruff does on reaching a node is done
+//! when the node opens (its tag's handler), what it does after its children when the node's subtree closes (a
+//! definition's name bound in the outer scope, its `global` placeholders, a statement's target bindings), and the
+//! state Ruff holds around a child (its scope, branch, deferral, typing, position, `until`, `in_literal`,
+//! `store_subscript`) is the child's frame. A child's role is decided by its parent: by a mark on its id, made when
+//! the parent opened (the handlers look into the parent's fields), or by the parent's frame when it comes, where the
+//! decision depends on what came before it (a branch's number, the function scope opening at the body, a stub's typing
+//! call once its callee is read).
 //!
-//! Bindings carry their offsets, so the order they are made in does not change what they mean; where the visit made a
+//! Bindings carry their offsets, so the order they are made in does not change what they mean; where Ruff makes a
 //! statement's bindings after reading its value (an assignment's, a `for`'s, a comprehension clause's, an `as`
-//! target's), the sweep collects them as the targets pass and makes them where the visit did, so the table's reads of
+//! target's), the sweep collects them as the targets pass and makes them where Ruff does, so the table's reads of
 //! itself as it is built (a bare annotation, a `global` mark, `nonlocal` redirection, `imports_member`, a stub's
-//! `qualified`) see what they saw. Scopes may be numbered otherwise: a comprehension's scope, and a PEP 695 function's
-//! type-parameter scope, open before the scopes of a first iterable's or a default's lambdas.
+//! `qualified`) see what Ruff's see. A comprehension's scope, and a PEP 695 function's type-parameter scope, are
+//! numbered before the scopes of a first iterable's or a default's lambdas.
 
 use super::*;
 use crate::code_rule_dsl::scope::sweep::{Pair, Sweep, sweep};
@@ -41,21 +42,21 @@ struct State {
 enum Role {
     /// Nothing of the table's; its children are read as marked, or not at all.
     Inert,
-    /// Evaluated where it is (`Visitor::visit`).
+    /// Evaluated where it is (Ruff's `visit_expr`, `visit_stmt`).
     Visit,
-    /// An assignment target (`Visitor::targets`); a name binds when its statement's bindings are made (`pending`).
+    /// An assignment target; a name binds when its statement's bindings are made (`pending`).
     Targets { offset: usize, site: Site, pending: u32 },
-    /// A `del` target (`Visitor::delete_target`).
+    /// A `del` target.
     Delete { conditional: bool, site: Site },
-    /// A `case` pattern (`Visitor::case_pattern`).
+    /// A `case` pattern.
     Case { offset: usize },
     /// A name a `case` pattern captures (`Visitor::capture`).
     Capture { offset: usize },
-    /// A display whose values are types (`Visitor::dictionary_values`).
+    /// A display whose values are types.
     DictValues { splat_is_type: bool },
-    /// `NamedTuple`'s fields (`Visitor::named_tuple_fields`).
+    /// `NamedTuple`'s fields.
     NamedTupleFields,
-    /// A PEP 695 type parameter list (`Visitor::type_parameters`) of the node `owner` (spanning `start..end`).
+    /// A PEP 695 type parameter list of the node `owner` (spanning `start..end`).
     TypeParams { owner: usize, start: usize, end: usize },
     /// A comprehension's `for` clause, whose targets bind when it ends.
     ComprehensionFor { pending: u32 },
@@ -64,16 +65,16 @@ enum Role {
 /// What a mark changes of the state its node is read in.
 #[derive(Clone, Copy, Default)]
 struct Change {
-    /// Read after the module (`Visitor::lazily`).
+    /// Read after the module (Ruff's deferred visits).
     lazily: bool,
-    /// In a definition's type scope (`Visitor::in_type_scope`).
+    /// In a definition's type scope.
     typing: bool,
-    /// An annotation (`Visitor::annotation`): a type definition, read after the module under `from __future__ import
+    /// An annotation: a type definition, read after the module under `from __future__ import
     /// annotations`.
     annotation: bool,
     /// Inside a `Literal[...]` slice.
     literal: bool,
-    /// Read after the source at this offset (`Visitor::read_after`).
+    /// Read after the source at this offset.
     after: Option<usize>,
     scope: Option<u32>,
     store_subscript: bool,
@@ -109,7 +110,7 @@ struct Def<S> {
 enum Kids<S> {
     /// Not at all.
     Inert,
-    /// The named ones evaluated (`Visitor::children`).
+    /// The named ones evaluated.
     Named,
     Targets { offset: usize, site: Site, pending: u32 },
     Delete { conditional: bool, site: Site },
@@ -125,9 +126,9 @@ enum Kids<S> {
     For { body: Option<usize>, alternative: Option<usize>, pending: u32 },
     /// A type alias, whose value opens in its type parameters' scope.
     Alias { right: Option<usize>, owner: usize },
-    /// A stub's typing call (`Visitor::typing_call`), its arguments read once its callee is.
+    /// A stub's typing call, its arguments read once its callee is.
     TypingCall { function: S, arguments: Option<usize> },
-    /// A stub's typing subscript (`Visitor::typing_subscript`), its slices planned once its value is read.
+    /// A stub's typing subscript, its slices planned once its value is read.
     TypingSubscript { value: S, planned: bool },
     DictValues { splat_is_type: bool },
     NamedTuple,
@@ -173,10 +174,12 @@ pub(super) struct Sweeper<'v, 'b, 'd, S> {
     globals: Vec<(Vec<String>, u32)>,
     /// The type parameter scope each owner (by node id) opened.
     type_scopes: HashMap<usize, u32>,
+    /// A sub-document's root (`sweep_at`) is evaluated in this state; a module's root is not (`None`).
+    start: Option<State>,
     _node: std::marker::PhantomData<S>,
 }
 
-/// Builds a module's table by the sweep (`visit_module`'s work).
+/// Builds a module's table by the sweep, `extra`'s handlers beside the table's.
 pub(super) fn sweep_module<'r, S: Syntax<'r>, H: Sweep<'r, S, Error = BuildError>>(
     builder: &mut Builder,
     root: &S,
@@ -190,10 +193,11 @@ pub(super) fn sweep_module<'r, S: Syntax<'r>, H: Sweep<'r, S, Error = BuildError
         pending: Vec::new(),
         globals: Vec::new(),
         type_scopes: HashMap::new(),
+        start: None,
         _node: std::marker::PhantomData,
     };
     sweep(root, &mut Pair(&mut sweeper, extra))?;
-    // Declared in function bodies, which Ruff visits after the module (`visit_module`).
+    // Declared in function bodies, which Ruff visits after the module.
     for name in std::mem::take(&mut visitor.deferred_globals) {
         if !visitor.builder.table.bindings.of(0, name.as_str()).is_some_and(|bindings| {
             bindings.iter().any(|binding| binding.site.form != Form::Annotation)
@@ -202,6 +206,33 @@ pub(super) fn sweep_module<'r, S: Syntax<'r>, H: Sweep<'r, S, Error = BuildError
         }
     }
     Ok(())
+}
+
+/// Evaluates `root`, a sub-document's (a string annotation's: `typedefs`), in the scope, branch, position and
+/// deferral `builder` holds.
+pub(super) fn sweep_at<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading: Reading) -> Visit {
+    let start = State {
+        scope: builder.current,
+        branch: builder.branch,
+        position: builder.position,
+        deferring: builder.deferring,
+        forwarding: builder.forwarding,
+        typing: builder.typing,
+        in_literal: false,
+        store_subscript: false,
+        until: None,
+    };
+    let mut visitor = Visitor::new(builder, reading);
+    let mut sweeper = Sweeper::<S> {
+        v: &mut visitor,
+        marks: HashMap::new(),
+        pending: Vec::new(),
+        globals: Vec::new(),
+        type_scopes: HashMap::new(),
+        start: Some(start),
+        _node: std::marker::PhantomData,
+    };
+    sweep(root, &mut sweeper)
 }
 
 const ROOT: State = State {
@@ -230,7 +261,13 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
 
     fn open(&mut self, node: &S, parent: Option<&mut Frame<S>>) -> Result<Frame<S>, BuildError> {
         let Some(parent) = parent else {
-            // The module: its named children evaluated, the module itself not (`visit_module`).
+            if let Some(st) = self.start {
+                self.apply(&st);
+                let mut frame = Frame { st, kids: Kids::Inert, close: Close::None, entered: 0, globals: None };
+                self.read(node, Role::Visit, &mut frame)?;
+                return Ok(frame);
+            }
+            // The module: its named children evaluated, the module itself not.
             return Ok(Frame { st: ROOT, kids: Kids::Named, close: Close::None, entered: 0, globals: None });
         };
         let mut st = parent.st;
@@ -347,7 +384,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         }
     }
 
-    /// A new Ruff branch (`Visitor::in_branch`).
+    /// A new Ruff branch.
     fn branch(&mut self, st: &mut State) -> u32 {
         self.v.builder.branches += 1;
         st.branch = self.v.builder.branches;
@@ -623,7 +660,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         Ok(())
     }
 
-    /// A target that is no name (`Visitor::store`): evaluated, a subscript's parts as Ruff walks them.
+    /// A target that is no name: evaluated, a subscript's parts as Ruff walks them.
     fn store(&mut self, node: &S, frame: &mut Frame<S>) -> Visit {
         if self.v.tag(node) == Tag::Subscript {
             frame.st.store_subscript = true;
@@ -651,7 +688,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         }
     }
 
-    /// The visit's work on reaching an evaluated node (`Visitor::visit`'s arms).
+    /// The visit's work on reaching an evaluated node.
     fn visit_node(&mut self, node: &S, frame: &mut Frame<S>) -> Visit {
         let fields = fields();
         frame.kids = Kids::Named;
@@ -942,7 +979,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         Ok(())
     }
 
-    /// A function, class or lambda (`Visitor::function`, `class`, `lambda`): its parts read where Ruff reads them,
+    /// A function, class or lambda: its parts read where Ruff reads them,
     /// its scope opened when its body comes.
     fn open_definition(&mut self, node: &S, frame: &mut Frame<S>) {
         let fields = fields();
@@ -1013,7 +1050,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         }
     }
 
-    /// Opens a definition's own scope and binds its parameters (`Visitor::function`'s push and `bind_parameters`).
+    /// Opens a definition's own scope and binds its parameters (`bind_parameters`).
     fn open_scope(&mut self, def: &mut Def<S>, inner: u32) -> u32 {
         let kind = match def.tag {
             Tag::ClassDefinition => ScopeKind::Class,
@@ -1043,7 +1080,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
             let site = site(Form::Definition, node);
             self.v.bind_in(def.outer, &name, node.range().end, Some(Import::Definition), site);
         }
-        // Ruff's `set_globals` (`Visitor::declare_globals`), its names collected as the body passed.
+        // Ruff's `set_globals`, its names collected as the body passed.
         let Some(index) = def.globals else { return Ok(()) };
         let (declared, levels) = std::mem::take(&mut self.globals[index as usize]);
         for _ in 0..levels {
@@ -1071,7 +1108,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
 
 impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
     /// The first iterable runs in the enclosing scope; targets, conditions, later iterables and the element in the
-    /// comprehension's own (`Visitor::comprehension`).
+    /// comprehension's own.
     fn comprehension(&mut self, node: &S, frame: &mut Frame<S>) {
         let fields = fields();
         let clauses = node.named().filter(|child| self.v.tag(child) != Tag::Comment).collect::<Vec<_>>();
@@ -1116,7 +1153,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         frame.kids = Kids::Inert;
     }
 
-    /// A `case` pattern (`Visitor::case_pattern`): capture names bind for the guard and body; value patterns load.
+    /// A `case` pattern: capture names bind for the guard and body; value patterns load.
     fn case_pattern(&mut self, node: &S, offset: usize, frame: &mut Frame<S>) -> Visit {
         frame.kids = Kids::Inert;
         match self.v.tag(node) {
@@ -1176,7 +1213,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         Ok(())
     }
 
-    /// Opens a PEP 695 type parameter scope and binds its parameters (`Visitor::type_parameters`); a bound and a
+    /// Opens a PEP 695 type parameter scope and binds its parameters; a bound and a
     /// default are read lazily in it.
     fn type_parameters(&mut self, list: &S, owner: usize, range: std::ops::Range<usize>, frame: &mut Frame<S>) {
         let fields = fields();
@@ -1225,7 +1262,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         }
     }
 
-    /// A stub's typing call's arguments (`Visitor::typing_call`), once its callee is read: each a type definition
+    /// A stub's typing call's arguments, once its callee is read: each a type definition
     /// where Ruff reads one for `typing`'s special callables.
     fn typing_arguments(&mut self, function: &S, arguments: &S) -> Role {
         let callable = self
@@ -1316,12 +1353,12 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         Role::Inert
     }
 
-    /// `node` read as a type definition, after the module (`Visitor::type_definition`), or in place.
+    /// `node` read as a type definition, after the module, or in place.
     fn type_definition(&mut self, node: &S, type_definition: bool) {
         self.mark(node, Role::Visit, Change { lazily: type_definition, ..Change::default() });
     }
 
-    /// A stub's typing subscript's slices (`Visitor::typing_subscript`), once its value is read: a generic's slice is
+    /// A stub's typing subscript's slices, once its value is read: a generic's slice is
     /// a type definition, `Annotated`'s first element, a `TypedDict` display's values; a `Literal`'s defers nothing.
     fn typing_slices(&mut self, node: &S, value: &S) {
         let slices = node

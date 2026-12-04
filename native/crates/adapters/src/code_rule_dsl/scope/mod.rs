@@ -1520,54 +1520,6 @@ impl<'a> Builder<'a> {
         self.depth -= 1;
     }
 
-    /// A builder as this one was made, nothing visited: the same file, reading, budget and deadline, the module scope
-    /// pushed. For a check that builds a table two ways.
-    pub fn twin<'d>(&self) -> Builder<'d>
-    where
-        'a: 'd,
-    {
-        let table = &self.table;
-        let mut twin = Builder {
-            module: self.module.clone(),
-            table: ScopeTable {
-                language: table.language,
-                family: table.family,
-                scopes: Vec::new(),
-                bindings: flat::Bindings::default(),
-                references: Vec::new(),
-                directives: Directives::default(),
-                cost: 0,
-                reading: table.reading,
-                annotations: Vec::new(),
-                dunder_all: Vec::new(),
-                jsx: Vec::new(),
-                dynamic: Vec::new(),
-                locals_scopes: Vec::new(),
-                module_imports: Vec::new(),
-                usage: OnceLock::new(),
-                declaration_sites: OnceLock::new(),
-                flow: None,
-                sql: None,
-            },
-            current: 0,
-            position: None,
-            deferring: false,
-            forwarding: false,
-            typing: false,
-            type_roots: Vec::new(),
-            strings: HashMap::new(),
-            branch: 0,
-            branches: 0,
-            cap: self.cap,
-            depth: 0,
-            stack_base: stack_address(),
-            stack_floor: stack_floor(),
-            deadline: self.deadline,
-            php_names: None,
-        };
-        twin.push(ScopeKind::Module, table.scopes.first().map_or(0..0, |scope| scope.range.clone()));
-        twin
-    }
 
     pub fn push(&mut self, kind: ScopeKind, range: Range<usize>) -> u32 {
         let parent = (!self.table.scopes.is_empty()).then_some(self.current);

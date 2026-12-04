@@ -1110,8 +1110,7 @@ fn read(builder: &mut Builder, indices: &[usize], reading: Reading) -> Visit {
         builder.deferring = true;
         builder.forwarding = true;
         builder.position = None;
-        let mut visitor = Visitor::new(builder, reading);
-        let visited = visitor.visit(&document.root());
+        let visited = super::sweep::sweep_at(builder, &document.root(), reading);
         (
             builder.current,
             builder.deferring,
