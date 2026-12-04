@@ -346,6 +346,44 @@ fn persisted_image_round_trips_without_parsing() {
     );
 }
 
+/// A parse's tape is restored without a walk over the very bytes it was written from (`TapeImage::writer_digest`),
+/// and so is its copy in a room (`from_home`, as `placed_parse` and `housed` make it) given its writer's record
+/// (`written_as`); over another copy of the same text, or with no record (an image read from bytes), it is walked.
+#[test]
+fn a_parse_and_its_placed_copy_restore_unwalked_over_their_own_source() {
+    let source = String::from("def f(x):\n    return g(x) + 1\n");
+    let grammar = Arc::new(Grammar::new(GrammarDialect::Python).unwrap());
+    let image = TapeImage::parse(&grammar, source.as_str(), &|| false).unwrap().unwrap().primary;
+    let digest = image.writer_digest(&source, &grammar).expect("a parse's own tape");
+    let other = source.clone();
+    assert_eq!(image.writer_digest(&other, &grammar), None, "the same text elsewhere is walked");
+    let home = image.place_stored().unwrap();
+    let copy = TapeImage::from_home(home.clone(), &grammar).unwrap();
+    assert_eq!(copy.writer_digest(&source, &grammar), None, "a copy with no writer's record is walked");
+    let copy = copy.written_as(&image);
+    assert_eq!(copy.writer_digest(&source, &grammar), Some(digest), "the copy keeps its writer's record");
+    let read = TapeImage::from_bytes(&image.to_bytes().unwrap(), &grammar).unwrap();
+    assert_eq!(read.writer_digest(&source, &grammar), None, "an image read from bytes is walked");
+}
+
+/// A format 17 tape with no writer's record (read from bytes, as the store's are) restores unwalked (FQ-001), and the
+/// whole tape's checks still hold: another grammar or another source's length is refused. (Another text of the same
+/// length is not: such a tape holds no digest of its source, and the store finds it by that digest.)
+#[test]
+fn a_format_17_tape_restores_unwalked_and_its_whole_tape_checks_hold() {
+    super::formats::this_thread_stores(super::formats::Format::F17P);
+    let source = "a = foo(1)\n";
+    let grammar = Arc::new(Grammar::new(GrammarDialect::Python).unwrap());
+    let image = TapeImage::parse(&grammar, source, &|| false).unwrap().unwrap().primary;
+    let read = TapeImage::from_bytes(&image.to_bytes().unwrap(), &grammar).unwrap();
+    assert!(matches!(read.format(), super::formats::Format::F17(_)));
+    assert_eq!(read.writer_digest(source, &grammar), None, "no writer's record");
+    let doc = TapeDoc::restore(Arc::new(source.to_owned().into()), Arc::clone(&grammar), &read, &|| false).unwrap();
+    assert_eq!(doc.transducer_len(), read.node_count());
+    assert!(refused(Ok(read.clone()), &Grammar::new(GrammarDialect::TypeScript).unwrap(), source), "another grammar");
+    assert!(refused(Ok(read), &grammar, "a = foo(1)\n\n"), "another source's length");
+}
+
 /// A file that embeds a program is two documents (`FileImage`): its own tape, which holds its
 /// tree alone, and beside it the derived program's text, tape, source map and host errors, kept
 /// as the store keeps them (`file_documents`) and restored as the file's guest. A derived
@@ -926,6 +964,8 @@ fn punctuation_fields_ancestors_and_unicode_positions_match_native() {
 
 #[test]
 fn malformed_and_mismatched_images_are_not_negative_matches() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     let source = "a = foo(1)\n";
     let (_, _, image, grammar) = fixture(source, GrammarDialect::Python);
     // The tree written again as it is restores: each case below breaks one thing.
@@ -955,6 +995,8 @@ fn malformed_and_mismatched_images_are_not_negative_matches() {
 
 #[test]
 fn restore_rejects_child_subtree_escaping_parent() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     let source = "x+y\n";
     let (_, _, image, grammar) = fixture(source, GrammarDialect::Python);
     // A node whose subtree ends after its first child: its other children, inside its span, are its parent's.
@@ -1094,6 +1136,8 @@ fn cancellation_interrupts_mid_encode_without_partial_image() {
 
 #[test]
 fn cancellation_interrupts_mid_restore_after_hashing() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     use std::cell::Cell;
     let source = "x = foo(1)\n".repeat(100);
     let (_, _, image, grammar) = fixture(&source, GrammarDialect::Python);
@@ -1232,6 +1276,8 @@ fn span_varint_width_boundaries_preserve_utf8_ranges_and_captures() {
 
 #[test]
 fn large_file_roundtrips_parent_and_subtree_overflow() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     let source = "x = foo(1)\n".repeat(12_000);
     let (native, tape, image, grammar) = fixture(&source, GrammarDialect::Python);
     assert!(image.node_count() > u16::MAX as usize);
@@ -1245,6 +1291,8 @@ fn large_file_roundtrips_parent_and_subtree_overflow() {
 
 #[test]
 fn sentinel_edges_preserve_native_root_children_and_last_parent() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     for (extra_count, expected_count) in [(1, 65_534), (2, 65_535), (3, 65_536)] {
         let source = format!("{}{}", "x\n".repeat(32_766), "#é\n".repeat(extra_count));
         let (native, tape, image, grammar) = fixture(&source, GrammarDialect::Python);
@@ -1294,6 +1342,8 @@ fn sentinel_edges_preserve_native_root_children_and_last_parent() {
 /// predecessor, past the source, or ending inside a codepoint.
 #[test]
 fn restore_rejects_nodes_out_of_place_past_a_block_boundary() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     let source = format!("{}#é\n", "x\n".repeat(8));
     let (_, _, image, grammar) = fixture(&source, GrammarDialect::Python);
     assert_eq!(image.node_count(), 18);
@@ -1311,6 +1361,8 @@ fn restore_rejects_nodes_out_of_place_past_a_block_boundary() {
 
 #[test]
 fn restore_rejects_overwide_spans_and_non_utf8_or_parent_ranges() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     let source = "é = foo(1)\n";
     let (_, _, image, grammar) = fixture(source, GrammarDialect::Python);
     let len = source.len() as u64;
@@ -2336,6 +2388,8 @@ fn simdjson_tapes_over_files() {
 
 #[test]
 fn direct_facts_reject_corruption_through_the_shared_admission_contract() {
+    // Format 16: format 17 is restored unwalked (FQ-001), so a walk's refusals are shown on a walked format.
+    super::formats::this_thread_stores(super::formats::Format::F16);
     use crate::code_rule_dsl::facts::core;
     let text = "é = foo(1)\n";
     let source = Arc::new(text.to_owned());
