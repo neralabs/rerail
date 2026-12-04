@@ -196,6 +196,51 @@ unplanned path, `Arrives::none`, and `members`.
   order of their columns; statistics and leads read its groups of one column's value (`Index::groups_on`). Findings
   identical, no row out of its plan's order (release single-threaded; a debug build). The inputs' orders built at
   first probe (`Csr`) are not yet the producer's.
+- **Every planned run is checked as its rows are offered** (`Fresh::offer`, debug builds and `RERAIL_ORDER_VERIFY`):
+  each row against the last of its run, on the columns its claim names. The checks had been in the walk's and the
+  class's own head rows; the native CPU path (`rf_def_rr_dk` and its readers) opened planned runs with none, and a
+  wrong claim there changed the findings with no violation reported. With the check, a spike's wrong claim showed 8
+  relations out of order; the tree shows none.
+- **Pass 1 prices a led run's ties as a sort of its rows** (the user's decision of 2026-12-03, from the spikes of
+  "The settle's planned sorts"): the settle's ties pass costs about as much a row of a led run as a whole sort does
+  a row (about 620 instructions each), where pass 1 had priced the ties at one a row against a sort's `log2` rows.
+  A lead alone then saves its writer nothing, and a relation keeps its readers' order unless a writer's rows arrive
+  in the one chosen. Measured on m3 (`idc_tree_new`, `all`, CPU): relations moved off their readers' order 309 →
+  44; the planned sorts don't fall (rows move from ties back to whole sorts), the readers' work does (joins −1.25 G,
+  `set_delta` −0.34 G, close's tiering −0.30 G instructions); the run 407.0 / 406.1 G against 408.0 / 407.5 G.
+  Findings identical, no row out of its plan's order.
+- **A scan's runs are cut where its leading node's document falls, where that gives the head's order whole** (step 1
+  of "The settle's planned sorts", the user's choice of 2026-12-03 to read documents, not to rely on how two
+  documents' nodes compare). A syntax relation's recorded runs span documents: `Relation::push` starts a run only
+  where a row falls below the last. But a document's nodes are one range of cells (`Cells::range`, decision 0724 §9;
+  a located node's, those its key leads), so a run in order on a node holds each document's rows back to back.
+  `document_starts` cuts such a run where the next document's key is below the last's (a document at a time, its
+  rows' end by a binary search): in each run the node's document then does not fall, one value for each node.
+  `arrives::of_join_documents` takes the first atom's runs so cut (`Runs::Documents`): that node's document
+  (`docof(n, d)`, the item or the view's atom, binding `d` or testing a `d` bound before, as `module_names`'
+  `raw_module_name(w, d, n), docof(w, d)`) is fixed, in order first or after the node. A fixed column in an order is
+  passed over (`Arrives::holds`): it orders nothing. Not where a keyed batch puts the bindings in order (a batch may
+  span documents), nor in a join that reads no `docof`. `planned_arrives` takes the cut runs where they hold the
+  head's first order whole and the runs as they lie do not; a view's scan through a block's index is cut only where
+  it is windowed. Pass 1 takes that order (`natural_arrives`), with a candidate of a writer's fixed columns first.
+  A merge of pieces joins neighbours in order as they lie (`runs::joined`, a comparison a piece). Measured on m3
+  (`idc_tree_new`, `all`, CPU, two runs a side): rows sorted whole 5,396,140 → 4,881,383, their span 3.37 → 3.15 G
+  instructions, ties unchanged; the run 405.4 / 405.1 G against 407.4 / 405.7 G. Findings identical (CSV rows), no
+  row out of its plan's order. Cutting at every document, and wherever a cut lengthened a lead, were measured first:
+  the class's window a run (`run_site`) cost 0.74 G more, the merge of the pieces 0.72 G (before `joined`), short
+  ties 0.24 G, and the run gained nothing.
+- **Measured, not taken: a keyed relation read at any document as in order past its document** (step 1's B: "a
+  stored relation's leading column, read with `_`"). A rule of another relation reads a keyed relation (decision 0729
+  rule 2, `R_rr_dk`) at any document: `inventory_start(n, x) :- rr_any_inv_0_2_rr_dk(_, n, x)`. Each document's rows
+  are in order past the document, so the scan's run is one run on the rest wherever no document's first row is below
+  the last's, and is cut where one is (sound for any rows). Measured on m3 (`idc_tree_new`, `all`, two runs a side),
+  findings identical, no row out of its plan's order: cut and merged, rows sorted whole 4,881,390 → 4,708,252 but the
+  merge of the cut runs 1.13 → 1.81 G, the run 405.2 / 407.2 G against 405.3 / 405.0 G; taken only where a range
+  stays one run, rows sorted whole 4,881,386 → 4,909,540, the run 405.9 / 406.1 G against 405.5 / 406.1 G. The
+  corpus's nodes are a chunk's cells, whose documents' ranges do not rise with the documents' keys, so a keyed
+  relation in order on its key is seldom in order on its nodes past it: its runs were short, and pass 1's candidate
+  of the order past the key moved relations off their readers' for none. Kept outside the tree
+  (`tmp/ab-spike/keyed-cut-b.patch`).
 - **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
   rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
   any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first
@@ -240,8 +285,6 @@ unplanned path, `Arrives::none`, and `members`.
 - `block_index_tests::a_probe_skips_the_dead_rows_of_the_blocks_index`: a held relation's index on its first column is
   its recorded order.
 - Every walk and class run in a debug build checks each head row against its planned run's order.
-- `order_at_close_tests::a_made_heads_held_rows_start_their_planned_runs_in_place`: a class making a text over an
-  input in five runs writes five planned runs, its rows in order and recorded so.
 - `block_index_tests::a_readers_key_is_written_by_the_next_chunks_producer_and_read_by_both_strata`: the first chunk's
   reader builds an order and notes its key; the next chunk's producer writes it, and two readers read it, building none.
 - `arrives::tests::a_binding_given_again_ends_the_order_at_its_atom`: a scan skipping a column ends the head's order
@@ -249,3 +292,15 @@ unplanned path, `Arrives::none`, and `members`.
 - `runs::tests::a_hash_led_order_finds_each_keys_rows_by_its_hash`.
 - `posted_tests::indexes_are_orders_shared_by_a_maintained_relation`: a frozen hash-led order holds under 9.5 bytes a
   row (its hashes 4).
+- `posted_tests::a_planned_runs_rows_are_checked_against_its_claim_as_offered`: a row offered out of its run's claim
+  fails as it is offered.
+- `order_at_close_tests::a_lead_that_leaves_ties_does_not_move_a_relation_off_its_readers_order`: a writer led by
+  column 0 alone leaves its relation in its reader's order `[1, 0]`.
+- `arrives::tests::a_scans_runs_cut_by_document_fix_its_leading_nodes_document`: `docof` of the scan's leading node,
+  item or view atom, is fixed in a run cut by document; not without a document in the head, off the lead, or batched.
+- `order_at_close_tests::a_heads_document_of_its_scans_node_cuts_its_runs_by_document`: `head d n x :- in(n, x),
+  docof(n, d)` over three documents in one run keeps its reader's order `(d, n, x)`, no row put in order, by the walk
+  and the class; `a_runs_rows_are_cut_where_their_documents_key_falls`: the cuts.
+- `runs::tests::pieces_in_order_are_joined_not_merged`: pieces that come in order compare once a piece and move nothing.
+- `order_at_close_tests::a_made_heads_held_rows_start_their_planned_runs_in_place`: a class making a text over an
+  input in five runs writes five planned runs, its rows in order and recorded so.

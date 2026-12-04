@@ -225,6 +225,15 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix.rs", "VARIANTS"),
     // The entry of the walk a caller starts (`RERAIL_PROF`): a switch the caller sets and the walk takes.
     ("code_rule_dsl/logic/native/setfix.rs", "WALK_ENTRY"),
+    // The relations whose first row out of their plan's order a verify run said (`order_violated`, AD-012): each said
+    // once, not a result kept.
+    ("code_rule_dsl/logic/native/setfix.rs", "SAID"),
+    // Profiled: why the writer running on this thread plans no run of an order (AD-010), set and read within its own
+    // write: a reason given, not a result kept.
+    ("code_rule_dsl/logic/native/setfix.rs", "WHY_UNPLANNED"),
+    // A thread's last directory of an arena's runs, read again while no atom was added (`made_texts`): where the
+    // runs are, the arena's own, not a result kept.
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "MADE_TEXTS_DIR"),
     // A thread's tables of a wave's rows seen and its scans' view buffers, given back for the next to reuse: storage,
     // not a result kept.
     ("code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES"),
@@ -232,10 +241,6 @@ const STATE: &[(&str, &str)] = &[
     // A test process's own tape cache path (`corpus::test_tape_cache`): where the store is, not a result kept.
     ("code_rule_dsl/logic/plan/corpus/base.rs", "PATH"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "LAST"),
-    // A thread's tables of a wave's rows seen and its scans' view buffers, given back for the next to reuse: storage,
-    // not a result kept.
-    ("code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES"),
-    ("code_rule_dsl/logic/native/setfix/class_site.rs", "VIEW_BUFS"),
     // The walked joins' dump (`RERAIL_CLASS_DUMP`, the join lab's input): its directory and its open files, a
     // measuring aid's output, not a result kept.
     ("code_rule_dsl/logic/native/setfix/walked.rs", "DIR"),

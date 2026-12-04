@@ -5621,7 +5621,9 @@ dependencies = [
 name = "rerail-join-lab"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "libc",
+ "regex",
  "rerail-accel-gpu",
  "rerail-blocks",
  "rerail-context",
@@ -5635,6 +5637,7 @@ dependencies = [
  "rerail-setfix",
  "rerail-tape-format",
  "rerail-ukl-rust",
+ "rusqlite",
  "rustc-hash",
  "serde_json",
  "zstd",

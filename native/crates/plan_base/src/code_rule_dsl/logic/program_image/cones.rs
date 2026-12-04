@@ -173,6 +173,16 @@ impl Graph {
         &self.names[r.index()]
     }
 
+    /// Every relation of the program, by id.
+    pub fn relations(&self) -> impl Iterator<Item = RelId> {
+        (0..self.names.len() as u32).map(RelId)
+    }
+
+    /// `r`'s rules as a cone's key reads them (`canonical`), sorted: none for a relation of no rule.
+    pub fn rules(&self, r: RelId) -> &[String] {
+        &self.rule_texts[r.index()]
+    }
+
     /// The relation named `name`.
     pub fn rel(&self, name: &str) -> Option<RelId> {
         self.names.iter().position(|n| n == name).map(|i| RelId(i as u32))

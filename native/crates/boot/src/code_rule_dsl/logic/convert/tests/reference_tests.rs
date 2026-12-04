@@ -498,6 +498,70 @@ fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
     eprintln!("scopes' exits: {exits}");
 }
 
+/// The cone baseline lab's capture (`RERAIL_CONE_CAPTURE`) of the reference graph's run, its rules' path: the
+/// program's cones, rules, facts and names, the rows of `look` (scopes' exit) as the run made them, and each node text
+/// a join read as the text it read. A text no later step reads (`UNREAD_OUT`) or one held as text alone (`TEXT_OUT`)
+/// has no atom for its value: it was captured as "", so the lab's rules matched an identifier of no name.
+#[test]
+fn a_cone_capture_holds_the_runs_exits_and_texts() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [("pkg/__init__.py", ""), ("pkg/a.py", "def helper(n):\n    return [x for x in range(n)]\n\n\nclass Base:\n    def run(self, item: Item):\n        return helper(item.count)\n")] {
+        // Under `internal_dead_code`'s scope (`data_layer/`).
+        let at = dir.path().join("src/data_layer").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
+    let idc = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
+    let policy = idc.lines().find(|l| l.starts_with(".policy")).expect("internal_dead_code's .policy line");
+    let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
+    let capture = dir.path().join("capture");
+    let _switches = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONE_CAPTURE", capture.to_str().unwrap()), ("RERAIL_CONES", "rules")]);
+    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
+    crate::code_rule_dsl::logic::plan::corpus::run(&text, &dir.path().join("src"), None, &dir.path().join("out"), "program", Binding::Cpu, 1 << 18).unwrap();
+    // The run that made `look`: a phase's, with a folder of its own.
+    let runs: Vec<std::path::PathBuf> = std::fs::read_dir(&capture).unwrap().map(|e| e.unwrap().path()).collect();
+    let run = runs.iter().find(|r| r.join("rows/look_rr_dk.tsv").exists()).unwrap_or_else(|| {
+        let held: Vec<String> = runs
+            .iter()
+            .map(|r| {
+                let files: Vec<String> = std::fs::read_dir(r.join("rows")).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|f| f.contains("look") || f.starts_with("rf_")).take(8).collect()).unwrap_or_default();
+                format!("{}: {files:?}", r.display())
+            })
+            .collect();
+        panic!("no run holds look:\n{}", held.join("\n"))
+    });
+    for file in ["cones.tsv", "rules.tsv", "facts.tsv", "names.tsv"] {
+        let t = std::fs::read_to_string(run.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(t.starts_with("# program: "), "{file} names its program first: {}", t.lines().next().unwrap_or(""));
+    }
+    let look = std::fs::read_to_string(run.join("rows/look_rr_dk.tsv")).unwrap();
+    assert!(look.lines().count() > 1, "look's rows: {look}");
+    // Each node text read, by the text it read.
+    let symbols: std::collections::HashMap<i64, String> = std::fs::read_to_string(run.join("symbols.tsv"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(id, t)| Some((id.parse().ok()?, t.to_owned())))
+        .collect();
+    let reads = std::fs::read_to_string(run.join("rows/fn.rr_node_text_any.tsv")).unwrap();
+    let texts: Vec<(i64, i64)> = reads.lines().skip(1).filter_map(|l| l.split_once('\t')).map(|(n, v)| (n.parse().unwrap(), v.parse().unwrap())).collect();
+    // An identifier's text is never empty (a module's may be: `__init__.py`'s).
+    let identifier: std::collections::HashSet<String> = std::fs::read_to_string(run.join("names.tsv"))
+        .unwrap()
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|c| c.len() >= 3 && c[0] == "identifier" && c[2] != "-")
+        .map(|c| c[2].to_owned())
+        .collect();
+    let nodes = std::fs::read_to_string(run.join("rows/main.node.tsv")).unwrap();
+    let identifiers: std::collections::HashSet<i64> = nodes.lines().skip(1).map(|l| l.split('\t').collect::<Vec<_>>()).filter(|c| identifier.contains(c[2])).map(|c| c[1].parse().unwrap()).collect();
+    let read: Vec<&(i64, i64)> = texts.iter().filter(|(n, _)| identifiers.contains(n)).collect();
+    assert!(!read.is_empty(), "no identifier's text read");
+    let empty: Vec<&&(i64, i64)> = read.iter().filter(|(_, v)| symbols.get(v).is_none_or(String::is_empty)).collect();
+    assert!(empty.is_empty(), "identifiers' texts read as no text (node, value), of {}: {empty:?}", read.len());
+}
+
 /// A cone made by its executor (decision 0766): `fn_name` over `fn_node`, made by a toy executor (the tape's field
 /// text) whose key is the cone's. The run reads `fn_name` as its form's rows, `fn_node` (and the core's `kind`, read
 /// by it alone) is not made, no rule of it left, and the outputs are the rules' run's (`RERAIL_CONES=rules`).

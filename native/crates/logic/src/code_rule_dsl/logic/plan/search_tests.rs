@@ -143,6 +143,51 @@
         assert_eq!(order(&all), [0, 1, 2, 3]);
     }
 
+    /// The design "The Order Planner", P5: the search prices each probe of a derived relation by the form serving its
+    /// key (`serving::read_price`). `r(x, y)`, derived, lies in order on `x`; `u(x)` and `v(y)` drive it, `v` the smaller. With no
+    /// price, every probe free, the search starts from `v` and probes `r` by `y`, a key no form serves; with `r`'s
+    /// shape recorded, that order pays the form it would make, and the order probing `r` in place, by `x`, is taken.
+    #[test]
+    fn a_reader_with_two_join_orders_takes_the_one_whose_probes_are_in_place() {
+        let _run = crate::code_rule_dsl::logic::profile::test_run();
+        let prog = crate::code_rule_dsl::logic::rr::parse_version(
+            ".decl u(x: number)\n.decl v(y: number)\n.decl w(x: number, y: number)\n.input u\n.input v\n.input w\n\
+             .decl r(x: number, y: number)\n.decl o(x: number, y: number)\no(x, y) :- u(x), v(y), r(x, y).\nr(x, y) :- w(x, y).\n.output o\n",
+        )
+        .unwrap();
+        let placed = body::Placed::whole(prog.clone());
+        let b = body::nth(&prog, 0);
+        let model = model_with(&placed, &[("u", 1_000.0, &[1_000.0]), ("v", 900.0, &[900.0]), ("r", 50_000.0, &[10_000.0, 10_000.0])]);
+        let first = |model: &Model| {
+            let order: Vec<usize> = model.plan_rule_explained(placed.fields().unwrap(), &b, None).unwrap().0.0.iter().map(|s| s.at).collect();
+            order[0]
+        };
+        assert_eq!(first(&model), 1, "no price: every probe free, from the smaller v, r probed by y");
+        crate::code_rule_dsl::logic::native::setfix::serving::shape_for_tests("r", 2, 50_000, &[0], true);
+        assert_eq!(first(&model), 0, "priced: from u, r probed in place by x");
+    }
+
+    /// P5: a body's probes are priced only where every derived relation it reads has its shape (`serving::has_shape`).
+    /// `q(y)` is derived and has none (its own stratum's, say): priced where known and free where not, the search
+    /// moved probes onto the free relation, so the body is planned as it was with no price.
+    #[test]
+    fn a_body_reading_a_relation_with_no_shape_is_planned_as_with_no_price() {
+        let _run = crate::code_rule_dsl::logic::profile::test_run();
+        let prog = crate::code_rule_dsl::logic::rr::parse_version(
+            ".decl u(x: number)\n.decl v(y: number)\n.decl w(x: number, y: number)\n.input u\n.input v\n.input w\n\
+             .decl r(x: number, y: number)\n.decl q(y: number)\n.decl o(x: number, y: number)\n\
+             o(x, y) :- u(x), v(y), r(x, y), q(y).\nr(x, y) :- w(x, y).\nq(y) :- v(y).\n.output o\n",
+        )
+        .unwrap();
+        let placed = body::Placed::whole(prog.clone());
+        let b = body::nth(&prog, 0);
+        let model = model_with(&placed, &[("u", 1_000.0, &[1_000.0]), ("v", 900.0, &[900.0]), ("r", 50_000.0, &[10_000.0, 10_000.0]), ("q", 900.0, &[900.0])]);
+        let order = |model: &Model| model.plan_rule_explained(placed.fields().unwrap(), &b, None).unwrap().0.0.iter().map(|s| s.at).collect::<Vec<_>>();
+        let free = order(&model);
+        crate::code_rule_dsl::logic::native::setfix::serving::shape_for_tests("r", 2, 50_000, &[0], true);
+        assert_eq!(order(&model), free, "q has no shape: no probe priced");
+    }
+
     #[test]
     fn a_plans_step_rows_are_its_explain_records() {
         let prog = crate::code_rule_dsl::logic::rr::parse_version(

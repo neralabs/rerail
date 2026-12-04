@@ -938,16 +938,22 @@ impl Run {
         Run { prints, ..Run::fenced(data, k, cols, Ids::List(ids)) }
     }
 
-    /// Calls `f` on each group of ids equal on the first `m` columns of `cols`, in order.
-    fn each_group<D: RowData + ?Sized>(&self, data: &D, k: usize, cols: &[usize], m: usize, mut f: impl FnMut(Part<'_>)) {
-        let same = |a: u32, b: u32| cols[..m].iter().all(|&c| data.value(a, k, c) == data.value(b, k, c));
+    /// Calls `f` on each group of ids equal on the first `m` columns of `cols`, in order. Where its prints are of
+    /// those `m` columns (`printed`, its order's `Index::printed`), two ids whose prints differ differ on them: their
+    /// rows are read only where the prints agree (a print is its values', so equal keys print alike). Stops where `f`
+    /// answers `false`.
+    fn each_group<D: RowData + ?Sized>(&self, data: &D, k: usize, cols: &[usize], m: usize, printed: usize, mut f: impl FnMut(Part<'_>) -> bool) {
+        let prints = (printed == m && self.prints.len() == self.ids.len()).then_some(&self.prints[..]);
+        let same = |pa: usize, pb: usize, a: u32, b: u32| prints.is_none_or(|p| p[pa] == p[pb]) && cols[..m].iter().all(|&c| data.value(a, k, c) == data.value(b, k, c));
         let (n, mut at) = (self.ids.len(), 0);
         while at < n {
             let mut end = at + 1;
-            while end < n && same(self.ids.get(at), self.ids.get(end)) {
+            while end < n && same(at, end, self.ids.get(at), self.ids.get(end)) {
                 end += 1;
             }
-            f(self.ids.part(at, end));
+            if !f(self.ids.part(at, end)) {
+                return;
+            }
             at = end;
         }
     }
@@ -1062,7 +1068,8 @@ impl<T: rerail_blocks::Pod + Copy> Scratch<T> for Vector<T> {
 /// `a` may come before `b` (ties keep the left piece's first). Each item moves about log(pieces) times; one piece
 /// moves nothing (decision 0187: rows known sorted are merged, not sorted again). From `PAR_ROWS` items, on the pool
 /// (`merge_pieces_par`).
-pub(super) fn merge_pieces<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, mut bounds: Vector<usize>, le: impl Fn(T, T) -> bool + Sync) {
+pub(super) fn merge_pieces<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, bounds: Vector<usize>, le: impl Fn(T, T) -> bool + Sync) {
+    let mut bounds = joined(v, bounds, &le);
     if v.len() >= PAR_ROWS && on_pool() {
         return merge_pieces_par(v, bounds, le);
     }
@@ -1092,6 +1099,22 @@ pub(super) fn merge_pieces<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, mut 
         std::mem::swap(v, &mut buf);
         bounds = next;
     }
+}
+
+/// `bounds` (pieces of `v`, each in order) less each piece's start where the piece before it ends at or below its first
+/// item (`le`): the two are in order as they lie, one piece. A comparison a piece: pieces that come in order (a
+/// document's rows after another's, AD-015) move and compare nothing in the merge.
+fn joined<T: Copy, V: Scratch<T>>(v: &V, bounds: Vector<usize>, le: &impl Fn(T, T) -> bool) -> Vector<usize> {
+    let n = v.len();
+    let mut out = rerail_blocks::vector![];
+    for (i, &b) in bounds.iter().enumerate() {
+        let inner = i > 0 && i + 1 < bounds.len() && b > 0 && b < n;
+        if inner && le(v[b - 1], v[b]) {
+            continue;
+        }
+        out.push(b);
+    }
+    out
 }
 
 /// From this many items a sort or a merge of pieces runs on the pool (decision 0294); below it, a job costs more
@@ -2023,6 +2046,10 @@ impl Index {
     pub(super) fn runs_held(&self) -> usize {
         self.runs.len()
     }
+    /// The key columns its prints are of (0: none).
+    pub(super) fn printed_cols(&self) -> usize {
+        self.printed
+    }
     /// The runs a probe reads (`find_at`): those of wave `delta`, or all.
     pub(super) fn runs_of(&self, delta: Option<u32>) -> usize {
         self.runs.iter().filter(|(_, w)| delta.is_none_or(|d| d == *w)).count()
@@ -2030,11 +2057,13 @@ impl Index {
 
     /// Calls `f` on each group of ids equal on the first `m` columns, over every run, in order (the runs merged for
     /// it when there are several; the index is not changed).
-    fn each_group_rows<D: RowData + ?Sized>(&self, data: &D, k: usize, m: usize, f: impl FnMut(Part<'_>)) {
+    fn each_group_rows<D: RowData + ?Sized>(&self, data: &D, k: usize, m: usize, f: impl FnMut(Part<'_>) -> bool) {
+        // A hash-led order's prints are of none of the columns a group is of (its key's hash leads).
+        let printed = if self.hashed > 0 { 0 } else { self.printed };
         match self.runs.as_slice() {
             [] => {}
-            [(r, _)] => r.each_group(data, k, &self.cols, m, f),
-            _ => self.merged_of(data, k, self.runs.len()).each_group(data, k, &self.cols, m, f),
+            [(r, _)] => r.each_group(data, k, &self.cols, m, printed, f),
+            _ => self.merged_of(data, k, self.runs.len()).each_group(data, k, &self.cols, m, printed, f),
         }
     }
 
@@ -2148,7 +2177,14 @@ impl Index {
     }
     /// `each_group_rows` on its first `m` key columns (`key_cols`): a hash-led order's groups, of a key holding every
     /// column it hashes, in its hashes' order, not its values'.
-    pub(super) fn each_group<D: RowData + ?Sized>(&self, data: &D, k: usize, m: usize, f: impl FnMut(Part<'_>)) {
+    pub(super) fn each_group<D: RowData + ?Sized>(&self, data: &D, k: usize, m: usize, mut f: impl FnMut(Part<'_>)) {
+        self.each_group_while(data, k, m, |p| {
+            f(p);
+            true
+        })
+    }
+    /// `each_group`, stopping where `f` answers `false`.
+    pub(super) fn each_group_while<D: RowData + ?Sized>(&self, data: &D, k: usize, m: usize, f: impl FnMut(Part<'_>) -> bool) {
         if self.hashed > 0 {
             assert!(m >= self.hashed, "a hash-led order's groups hold every column it hashes");
             let key = self.hash_cols();
@@ -2330,6 +2366,25 @@ mod index_spike;
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Pieces that come in order (each ending at or below the next's first) are one piece as they lie: a merge of them
+    /// compares once a piece and moves nothing; pieces out of order are merged as before. Ties keep the left piece's.
+    #[test]
+    fn pieces_in_order_are_joined_not_merged() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let calls = AtomicUsize::new(0);
+        let le = |a: u32, b: u32| { calls.fetch_add(1, Relaxed); a / 10 <= b / 10 };
+        // Four pieces in order, ties across a boundary (10, 15: one value of `le`'s).
+        let mut v: Vec<u32> = vec![1, 2, 10, 15, 16, 30, 31, 50];
+        merge_pieces(&mut v, rerail_blocks::vector![0, 3, 5, 7, 8], le);
+        assert_eq!((v, calls.load(Relaxed)), (vec![1, 2, 10, 15, 16, 30, 31, 50], 3), "one comparison a boundary, nothing moved");
+        let mut v: Vec<u32> = vec![1, 50, 10, 20, 2, 60];
+        merge_pieces(&mut v, rerail_blocks::vector![0, 2, 4, 6], le);
+        assert_eq!(v, vec![1, 2, 10, 20, 50, 60], "out of order: merged");
+        let mut v: Vec<u32> = vec![12, 30, 11, 13];
+        merge_pieces(&mut v, rerail_blocks::vector![0, 2, 4], |a: u32, b: u32| a / 10 <= b / 10);
+        assert_eq!(v, vec![12, 11, 13, 30], "ties keep the left piece's first");
+    }
 
     /// Rows noted in one order a range at a time (`Sorted::note`): a range that goes on from the one before joins it;
     /// one whose first row is below the last's is a run of its own, in `laid` too (a recursion's rounds, each sorted).
@@ -3018,6 +3073,40 @@ pub mod tests {
             seen += ids.len();
         });
         assert_eq!((groups, seen), (1500, 20_000), "each (a, b) one group");
+    }
+
+    /// An order printed on its whole key finds its groups of that key by its prints, rows read only where two prints
+    /// agree: the same groups as an order printed on none, over keys enough that prints collide (about 26,000 keys, a
+    /// byte each), one run and several; groups of fewer columns than it prints are found by the rows alone.
+    #[test]
+    fn an_orders_groups_by_its_prints_are_its_groups_by_its_rows() {
+        let k = 3;
+        let rows: Vector<i64> = (0..30_000i64).flat_map(|i| [(i * 7919) % 1000, (i * 104_729) % 97, i]).collect();
+        let keys = |m: usize| (0..30_000usize).map(|i| rows[i * k..][..m].to_vec()).collect::<std::collections::BTreeSet<_>>().len();
+        for runs in [1usize, 3] {
+            let (mut printed, mut plain) = (Index::printed_on(rerail_blocks::vector![0, 1], 2), Index::printed_on(rerail_blocks::vector![0, 1], 0));
+            for r in 0..runs {
+                printed.add_run(&rows, k, 30_000 * r / runs, 30_000 * (r + 1) / runs, r as u32 + 1);
+                plain.add_run(&rows, k, 30_000 * r / runs, 30_000 * (r + 1) / runs, r as u32 + 1);
+            }
+            for m in [2usize, 1] {
+                let groups = |ix: &Index| {
+                    let mut g: Vec<Vec<u32>> = Vec::new();
+                    ix.each_group(&rows, k, m, |p| g.push(p.iter().collect()));
+                    g
+                };
+                let want = groups(&plain);
+                assert_eq!(groups(&printed), want, "{runs} runs, {m} columns");
+                assert_eq!(want.len(), keys(m), "{runs} runs: every key one group");
+                assert!(m == 1 || want.len() > 20_000, "keys enough that prints collide");
+                let mut seen = 0;
+                printed.each_group_while(&rows, k, m, |_| {
+                    seen += 1;
+                    seen < 3
+                });
+                assert_eq!(seen, 3, "{runs} runs, {m} columns: stopped at the third group");
+            }
+        }
     }
 
     /// A sequence of probes by their hints (`find_at`) finds what a search from scratch (`find`) finds: a sorted batch
