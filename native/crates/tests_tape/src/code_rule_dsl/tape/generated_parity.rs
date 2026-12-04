@@ -9,6 +9,9 @@ mod expression_cases;
 #[path = "scaling.rs"]
 mod scaling;
 
+#[path = "large_trees.rs"]
+mod large_trees;
+
 #[cfg(rerail_libfuzzer)]
 #[path = "libfuzzer.rs"]
 mod libfuzzer;

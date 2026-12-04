@@ -1,0 +1,434 @@
+{
+  "date": "2026-12-04",
+  "checkout_before_test": "9d51ec6da55546388a5a9d7a4a7ce84c84a16230",
+  "benchmark_tip": "bb1ef9abc9119ef9927915705ec5d7b108850fe0",
+  "benchmark_branch": "origin/jeremybarnes/benchmarks-on-integration",
+  "revision_note": "Four commits on the benchmark branch since the common base change downstream scope and reference analysis. The tested checkout includes the existing parser and reader fuzz harnesses.",
+  "coverage": {
+    "dialects": [
+      "rr",
+      "python",
+      "json",
+      "java",
+      "rust",
+      "c",
+      "cpp",
+      "csharp",
+      "go",
+      "javascript",
+      "typescript",
+      "tsx",
+      "kotlin",
+      "scala",
+      "swift",
+      "php",
+      "sql"
+    ],
+    "distinct_programs": 149,
+    "program_layout_pairs": 894,
+    "parse_round_trip_walks": 1192,
+    "differences": 0,
+    "largest_node_count": 1245198
+  },
+  "method": {
+    "platform": "Shared Linux arm64 farm, nice 19, Cargo library test profile with test-hooks. The five priority processes and the initial secondary run were submitted concurrently. Wall-clock timings include scheduler and memory pressure.",
+    "load_at_start": {
+      "priority_runs": null,
+      "secondary_run": {
+        "arch": "aarch64",
+        "load_1m": 4.09,
+        "logical_cpus": 20,
+        "os": "linux"
+      }
+    },
+    "load_note": "The initial priority runs did not capture system load. Their recorded timings should not be treated as isolated machine measurements.",
+    "stages": {
+      "parse_us": "File route from source to the encoded tape image, with a cooperative 30 second parser budget.",
+      "persist_restore_us": "Serialize the image in memory, read it back, bind the source and restore the document.",
+      "verified_walk_us": "Forward CPU tape walk, checking every code, byte span and exclusive subtree end against the first layout-16 sample. Includes a heap stack to measure width and depth, checks valid subtree intervals and counts distinct source operands."
+    },
+    "samples": "Three consecutive executions on layout 16, one on each of 16z, 17, 17p, 17l, 17b, in that order. Tables below are medians of the three layout-16 samples. Source construction, checking the syntax-error flag, and final object destruction are outside the timers.",
+    "oracle": "Each generated program has a known operand count and minimum width and depth. Every restored document must be free of syntax errors. Agreement across layouts and these invariants do not supply an independent reference for every grammar-specific node or field.",
+    "shapes": {
+      "Wide": "One sibling list. The five priority dialects reach 1,048,576 children.",
+      "Balanced": "A full binary expression or binary JSON array. The priority grammars reach 262,144 leaves, the others 65,536.",
+      "Deep": "A left-associative binary expression in Python, Java and Rust, nested arrays in JSON, or grouped expressions in Rerail. Rerail grouping stops at 192 because of the previously documented recursive stack limit.",
+      "Branches": "One list of grouped subexpressions. Secondary dialects include a single 16,384-group operand and 32 operands of 4,096 groups each.",
+      "WideAndDeep": "In the priority dialects, a million-child list with one operand of the largest selected depth."
+    }
+  },
+  "findings": {
+    "binary_chains": {
+      "operators_to_median_parse_ms": {
+        "java": {
+          "1024": 0.992,
+          "4096": 6.546,
+          "16384": 67.908,
+          "65536": 2119.055
+        },
+        "rust": {
+          "1024": 0.993,
+          "4096": 6.403,
+          "16384": 66.762,
+          "65536": 2012.839
+        },
+        "python": {
+          "1024": 0.785,
+          "4096": 3.385,
+          "16384": 13.754,
+          "65536": 78.71
+        }
+      },
+      "source": "Java and Rust wrap the growing left operand for each binary operator. Each ordinary tape insertion shifts the suffix of four columns, producing quadratic total data movement. The Python parser opens a writer chain and applies the accumulated wraps in one move.",
+      "locations": [
+        "native/crates/java_lean/src/parse/expr.rs#binary operator",
+        "native/crates/rust_lean/src/parse/expr.rs#binary operator",
+        "native/crates/tape_format/src/lib.rs#insert_node",
+        "native/crates/python_lean/src/parse.rs#binary_chain"
+      ]
+    },
+    "json": {
+      "selected_parser_accepted_layout_16": {
+        "Wide(1048576)": true,
+        "Deep(32768)": false,
+        "WideAndDeep(1048576, 32768)": false
+      },
+      "observation": "The combined JSON tree took much longer to parse than either dimension alone. The specialized parser was checked in a separate process on the same three inputs. A declined input takes the full-file tree-sitter route. See the prior boundary test for the specialized depth limit."
+    },
+    "rerail_limit_reference": "benchmark/parser-expression-boundaries.json"
+  },
+  "priority_medians": {
+    "rr": {
+      "wide": {
+        "source_bytes": 2097157,
+        "depth": 4,
+        "fanout": 1048576,
+        "nodes": 1048581,
+        "operands": 1048576,
+        "parse_ms": 503.422,
+        "persist_restore_ms": 21.881,
+        "verified_walk_ms": 13.243
+      },
+      "deep": {
+        "source_bytes": 391,
+        "depth": 196,
+        "fanout": 2,
+        "nodes": 198,
+        "operands": 1,
+        "parse_ms": 0.136,
+        "persist_restore_ms": 0.014,
+        "verified_walk_ms": 0.011
+      },
+      "combined": {
+        "source_bytes": 2097541,
+        "depth": 196,
+        "fanout": 1048576,
+        "nodes": 1048773,
+        "operands": 1048576,
+        "parse_ms": 496.557,
+        "persist_restore_ms": 22.084,
+        "verified_walk_ms": 13.141
+      }
+    },
+    "python": {
+      "wide": {
+        "source_bytes": 2097158,
+        "depth": 5,
+        "fanout": 1048576,
+        "nodes": 1048583,
+        "operands": 1048576,
+        "parse_ms": 165.56,
+        "persist_restore_ms": 21.629,
+        "verified_walk_ms": 13.059
+      },
+      "deep": {
+        "source_bytes": 131077,
+        "depth": 65539,
+        "fanout": 3,
+        "nodes": 196613,
+        "operands": 65537,
+        "parse_ms": 78.71,
+        "persist_restore_ms": 9.929,
+        "verified_walk_ms": 9.352
+      },
+      "combined": {
+        "source_bytes": 2228230,
+        "depth": 65541,
+        "fanout": 1048576,
+        "nodes": 1245191,
+        "operands": 1114112,
+        "parse_ms": 220.815,
+        "persist_restore_ms": 32.007,
+        "verified_walk_ms": 22.303
+      }
+    },
+    "json": {
+      "wide": {
+        "source_bytes": 2097153,
+        "depth": 2,
+        "fanout": 1048576,
+        "nodes": 1048578,
+        "operands": 1048576,
+        "parse_ms": 89.654,
+        "persist_restore_ms": 18.778,
+        "verified_walk_ms": 12.973
+      },
+      "deep": {
+        "source_bytes": 65537,
+        "depth": 32769,
+        "fanout": 1,
+        "nodes": 32770,
+        "operands": 1,
+        "parse_ms": 52.13,
+        "persist_restore_ms": 3.349,
+        "verified_walk_ms": 3.163
+      },
+      "combined": {
+        "source_bytes": 2162689,
+        "depth": 32770,
+        "fanout": 1048576,
+        "nodes": 1081346,
+        "operands": 1048576,
+        "parse_ms": 2599.989,
+        "persist_restore_ms": 22.447,
+        "verified_walk_ms": 16.059
+      }
+    },
+    "java": {
+      "wide": {
+        "source_bytes": 2097186,
+        "depth": 8,
+        "fanout": 1048576,
+        "nodes": 1048590,
+        "operands": 1048576,
+        "parse_ms": 145.23,
+        "persist_restore_ms": 21.995,
+        "verified_walk_ms": 13.675
+      },
+      "deep": {
+        "source_bytes": 131105,
+        "depth": 65542,
+        "fanout": 4,
+        "nodes": 196620,
+        "operands": 65537,
+        "parse_ms": 2119.055,
+        "persist_restore_ms": 10.807,
+        "verified_walk_ms": 9.497
+      },
+      "combined": {
+        "source_bytes": 2228258,
+        "depth": 65544,
+        "fanout": 1048576,
+        "nodes": 1245198,
+        "operands": 1114112,
+        "parse_ms": 1262.279,
+        "persist_restore_ms": 33.489,
+        "verified_walk_ms": 23.884
+      }
+    },
+    "rust": {
+      "wide": {
+        "source_bytes": 2097172,
+        "depth": 5,
+        "fanout": 1048576,
+        "nodes": 1048585,
+        "operands": 1048576,
+        "parse_ms": 142.125,
+        "persist_restore_ms": 21.07,
+        "verified_walk_ms": 13.029
+      },
+      "deep": {
+        "source_bytes": 131091,
+        "depth": 65539,
+        "fanout": 4,
+        "nodes": 196615,
+        "operands": 65537,
+        "parse_ms": 2012.839,
+        "persist_restore_ms": 9.869,
+        "verified_walk_ms": 9.32
+      },
+      "combined": {
+        "source_bytes": 2228244,
+        "depth": 65541,
+        "fanout": 1048576,
+        "nodes": 1245193,
+        "operands": 1114112,
+        "parse_ms": 1253.747,
+        "persist_restore_ms": 33.056,
+        "verified_walk_ms": 22.38
+      }
+    }
+  },
+  "other_dialects": {
+    "c": {
+      "max_measured_depth": 16390,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262151
+    },
+    "cpp": {
+      "max_measured_depth": 16390,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262151
+    },
+    "csharp": {
+      "max_measured_depth": 16393,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262152
+    },
+    "go": {
+      "max_measured_depth": 16390,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262148
+    },
+    "javascript": {
+      "max_measured_depth": 16389,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262147
+    },
+    "typescript": {
+      "max_measured_depth": 16389,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262147
+    },
+    "tsx": {
+      "max_measured_depth": 16389,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262147
+    },
+    "kotlin": {
+      "max_measured_depth": 16390,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262147
+    },
+    "scala": {
+      "max_measured_depth": 16390,
+      "max_measured_fanout": 131073,
+      "max_nodes_in_one_tree": 393292
+    },
+    "swift": {
+      "max_measured_depth": 16390,
+      "max_measured_fanout": 65537,
+      "max_nodes_in_one_tree": 393292
+    },
+    "php": {
+      "max_measured_depth": 16390,
+      "max_measured_fanout": 65536,
+      "max_nodes_in_one_tree": 262148
+    },
+    "sql": {
+      "max_measured_depth": 16391,
+      "max_measured_fanout": 65537,
+      "max_nodes_in_one_tree": 262148
+    }
+  },
+  "structured_reader_parity": {
+    "corpus": "scripts/dev/parser_fuzz/readers.py#large_shapes",
+    "trees": 3,
+    "nodes_total": 24836,
+    "trees_by_node_count": {
+      "wide": 8193,
+      "deep": 8194,
+      "mixed": 8449
+    },
+    "rust_and_cranelift": {
+      "platform": "Linux arm64",
+      "layouts": 6,
+      "passed": true
+    },
+    "ukl_vector": {
+      "platform": "Linux arm64",
+      "layouts": [
+        "16",
+        "17p",
+        "17",
+        "17l",
+        "17b"
+      ],
+      "offsets": [
+        0,
+        8,
+        24
+      ],
+      "modes": [
+        "interpret",
+        "jit"
+      ],
+      "passed": true
+    },
+    "metal": {
+      "platform": "macOS",
+      "layouts": 6,
+      "passed": true
+    },
+    "cuda": {
+      "platform": "Linux arm64",
+      "layouts": 6,
+      "passed": true
+    },
+    "scope": "Separate model trees exercise parent, child and other reader operations. The million-node parser cases exercise the forward, persisted CPU reader."
+  },
+  "llvm_libfuzzer": {
+    "target": "tape",
+    "platform": "Linux arm64",
+    "seed": 19737,
+    "max_source_bytes": 17000,
+    "runtime_sha256": "77fc745d17a250e0f6e034b1150f7263a3e3b371f2c27a2928ac6498c06a8539",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "target_summary": {
+      "callbacks": 2048,
+      "differences": 0,
+      "refused_fragments": 0,
+      "saved_inputs": 0,
+      "texts_checked": 796,
+      "tree_sitter_fallbacks": 0,
+      "executions": 2048,
+      "initial_edges": 1360,
+      "final_edges": 1401,
+      "initial_features": 3402,
+      "final_features": 4047,
+      "completed": true,
+      "starting_inputs": 72,
+      "corpus_files": 138,
+      "requested_executions": 2048,
+      "replayed": []
+    },
+    "retained_corpus_replay": {
+      "rust": {
+        "trees": 138,
+        "nodes": 253202,
+        "passed": true
+      },
+      "vector": {
+        "trees": 138,
+        "nodes": 253202,
+        "passed": true
+      },
+      "metal": {
+        "trees": 138,
+        "nodes": 253202,
+        "passed": true
+      },
+      "cuda": {
+        "trees": 138,
+        "nodes": 253202,
+        "passed": true
+      }
+    },
+    "corpus": "Existing CPython AST, Blade reference and boundary seeds, plus the three structured reader shapes. Input filtering in the driver admits UTF-8 text without binary control characters."
+  },
+  "samples": {
+    "archive": "parser-large-trees.zip",
+    "samples_entry": "samples.jsonl",
+    "retained_inputs_directory": "tape/corpus/",
+    "uncompressed_sha256": "bf956c4f3a0be64e8e1a7d68547d5601bf052cc8566ba21271b05d6265038028",
+    "format": "One JSON object per program and layout. Times are in microseconds."
+  },
+  "replay_from_repo_root": {
+    "all_expressions": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --memory 16 --tree native/grammars/tree-sitter-sql/src -- nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::large_trees::large_expression_trees --ignored --nocapture",
+    "json_routing": "Repeat all_expressions with the exact test name ending in large_json_selected_route.",
+    "single_dialect": "After the farm command separator, prefix nice with env RERAIL_FUZZ_DIALECT=python or another listed dialect. The value others selects the twelve secondary dialects.",
+    "model_readers": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --dir . -- nice -n 19 python3 scripts/dev/parser_fuzz/readers.py rust --large-trees",
+    "other_readers": "Use vector on Linux arm64. For Metal use device and --os macos. For CUDA use device on a CUDA-capable Linux host. To replay the retained inputs, extract the ZIP, pass its tape/corpus directory in place of --large-trees, and send that directory to the farm with --tree.",
+    "coverage_guided": "nice -n 19 scripts/dev/fuzz-parsers --farm --out tmp/large-expression-tape-fuzz --dialect tape --seed 19737 --max-len 17000 --runs 2048"
+  }
+}

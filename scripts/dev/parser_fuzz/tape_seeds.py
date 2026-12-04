@@ -3,6 +3,7 @@ import ast
 import json
 
 from .build import ROOT
+from .readers import large_shapes
 
 
 def operation(kind, children):
@@ -46,3 +47,5 @@ def seeds():
     for count in (255, 256, 257, 1023, 1024, 1025, 2049):
         # The implicit root counts as a node. Cover both sides of the existing reader-test boundaries.
         yield f"native/crates/tape_format/src/f16.rs#generated_tapes/{count}-node-flat", b"a" * (count - 1)
+    for name, shape in large_shapes().items():
+        yield f"scripts/dev/parser_fuzz/readers.py#large_shapes/{name}", shape
