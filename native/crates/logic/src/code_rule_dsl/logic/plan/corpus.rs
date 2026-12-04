@@ -13893,6 +13893,10 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         read_by_rules.extend(n.reads.iter().copied());
     }
     let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    // A matched cone's relation made by a form of the program's (`.form nameref tape.text …`) is the executor's now:
+    // its form goes with its rules.
+    let swapped: std::collections::BTreeSet<&str> = gone.iter().chain(&taken).map(|r| v.rel_name(*r)).collect();
+    b.fields().retain_settings_with(&|key, text| key != "form" || !text.split_whitespace().next().is_some_and(|r| swapped.contains(r)));
     let mut out = Vec::new();
     let mut drop: std::collections::BTreeSet<RelId> = gone.clone();
     for (e, cone, reads) in &matched {
