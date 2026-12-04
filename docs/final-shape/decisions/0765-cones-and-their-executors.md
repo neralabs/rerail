@@ -66,17 +66,30 @@ relations, from fourteen read as rows (`wstart`, the bindings, `nameref`, `tp_re
 nesting. `wstart` is read as rows: its cone holds the string annotations' guest parse, which stays rules until it has
 an executor of its own.
 
-Measured (the dead-code program over the data-layer repository, one cold run each, an x86_64 Linux host, release;
-`work.tsv` samples):
+Measured (the dead-code program over the data-layer repository, an x86_64 Linux host, release, three cold rounds of
+each mode alternated; `work.tsv` samples; rounds within 0.3 s of each other):
 
-| | wall | CPU (user + sys) | samples | `look` cone's strata |
-|---|---|---|---|---|
-| `RERAIL_CONES=rules` | 26.6 s | 136.3 s | 132.9 s | 5.87 s |
-| `python.look` | 24.7 s | 131.6 s | 127.9 s | 1.58 s (the executor) |
+| | wall | samples | `look`'s cone |
+|---|---|---|---|
+| `RERAIL_CONES=rules` | 25.1 s | 116.9 s | 5.85 s (`wstart` made inside its stratum) |
+| `python.look` | 23.1 s | 111.3 s | 1.35 s (0.78 s the executor, 0.57 s `wstart`'s own stratum) |
 
-The findings are the same (14,668 each). The cone's strata cost 4.3 s less, the run's samples 5.0 s (3.8 %). This run
-holds the cone in three programs; a fourth declares `look` but reads it nowhere, so it has no live cone and makes
-nothing. The 16.2 s the one-chunk run gave the `look` cone included `wstart`'s guest parse, still rules here.
+The findings are the same (14,668 in every round). The cone costs 4.3 times less; the run 5.6 s of samples (4.8 %) and
+2.0 s of wall (8 %). It saved less than the 16.2 s the cone was chosen by, for these reasons:
+
+- that figure was an earlier engine's, for the 27 relations of `look`'s whole cone, `wstart` and the string
+  annotations' guest parse included (9.5 s today); the executor's twelve relations cost 8.7 s then, 5.9 s today;
+- the rules made `walk` and the other internal relations inside `look`'s stratum: not making them saved what they
+  cost there (1.6 s), not a stratum or store entry each;
+- the executor's first version placed a cell on the tape at every step of every walk (8.8 million placements, about
+  120 ns each) and built each document's nearest-scope array whole: 1.58 s. Each scope is now placed once a batch
+  (about 1,000 a batch), and its `scope_up` climbs its parents: 0.78 s.
+
+The run is flat: 68 s of its samples in strata, 48 s outside them (documents made, parsed, waited for, statistics).
+The reference graph's per-file part (the group of exits under `rf_target`, 250 relations) is 46 s of the strata,
+scopes.rerail's module cone 18 s of that; no other cone in it costs over 6.4 s. An executor saves what its cone
+costs, less its own cost: a sub-cone at a time is a few per cent of the run each, and the reference graph made by
+executors, at this one's ratio, about a third of it.
 
 Tests (rerail-boot, `tests::reference_tests`):
 

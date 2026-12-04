@@ -49,8 +49,11 @@ struct Tape<'b> {
     ident: KindSet<'static>,
     lscope: KindSet<'static>,
     lfscope: KindSet<'static>,
-    /// Each document's nodes' nearest strict ancestor of an `lfscope` kind (local ids), made at the first ask.
-    up: FxHashMap<usize, Vec<u32>>,
+    /// Each scope asked of (`scope`): whether it is a class, and its `scope_up`. A walk steps the same few scopes for
+    /// every name read in them: each is placed on the tape once.
+    scopes: FxHashMap<i64, (bool, Option<i64>)>,
+    /// Cells placed (`at`): the profile's count.
+    asks: u64,
 }
 
 const LSCOPE: &[&str] = &[
@@ -74,11 +77,13 @@ impl<'b> Tape<'b> {
             ident: KindSet::new(&["identifier"]),
             lscope: KindSet::new(LSCOPE),
             lfscope: KindSet::new(LFSCOPE),
-            up: FxHashMap::default(),
+            scopes: FxHashMap::default(),
+            asks: 0,
         }
     }
     /// Cell `n`'s document and local id.
     fn at(&mut self, n: i64) -> Option<(usize, u32)> {
+        self.asks += 1;
         let batch = self.call.batch();
         let (d, _) = batch.cell_at(n, &mut self.memo)?;
         let mut hint = NONE;
@@ -109,31 +114,29 @@ impl<'b> Tape<'b> {
         let (x, y) = (p.node(lb), p.node(ln));
         y > x && y < p.f().subtree_end(x)
     }
+    /// Scope `s`: whether it is a class, and its `scope_up`.
+    fn scope(&mut self, s: i64) -> (bool, Option<i64>) {
+        if let Some(&known) = self.scopes.get(&s) {
+            return known;
+        }
+        let known = (self.is(s, |t| &mut t.class), self.scope_up(s));
+        self.scopes.insert(s, known);
+        known
+    }
     /// `scope_up(s, p)`: s of an `lscope` kind, p its nearest strict ancestor of an `lfscope` kind.
     fn scope_up(&mut self, s: i64) -> Option<i64> {
         if !self.is(s, |t| &mut t.lscope) {
             return None;
         }
+        // Its parents climbed to the first of an `lfscope` kind: a scope's depth, never its document's size.
         let (d, l) = self.at(s)?;
         let p = &self.call.batch().docs[d];
-        if !self.up.contains_key(&d) {
-            let f = p.f();
-            let mut near: Vec<u32> = Vec::with_capacity(p.len() as usize);
-            for local in 0..p.len() {
-                let up = p.parent(local as usize);
-                let at = if up == NONE {
-                    NONE
-                } else if self.lfscope.has(f.kind(p.node(up))) {
-                    up
-                } else {
-                    near[up as usize]
-                };
-                near.push(at);
-            }
-            self.up.insert(d, near);
+        let f = p.f();
+        let mut up = p.parent(l as usize);
+        while up != NONE && !self.lfscope.has(f.kind(p.node(up))) {
+            up = p.parent(up as usize);
         }
-        let u = self.up[&d][l as usize];
-        (u != NONE).then(|| p.global(u))
+        (up != NONE).then(|| p.global(up))
     }
 }
 
@@ -159,6 +162,13 @@ impl Executor for Look {
     fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
         let read = |n: &str| call.read(n).cloned();
         let mut tape = Tape::new(call);
+        // Each phase's span (the profile's work.tsv), one open at a time.
+        let mut span = None;
+        let mut phase = |name: &'static str| {
+            span = None;
+            span = Some(crate::code_rule_dsl::logic::profile::span(|| format!("python.look: {name}")));
+        };
+        phase("names and starts read");
         // nameref(n, x), wstart(n, s), tp_ref(n, x).
         let mut names: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
         for [n, x] in rows::<2>(&read("nameref")?) {
@@ -168,6 +178,7 @@ impl Executor for Look {
         starts.sort_unstable();
         starts.dedup();
         let tp_ref: FxHashSet<[i64; 2]> = rows::<2>(&read("tp_ref")?).into_iter().collect();
+        phase("bindings read");
         // The bindings by (scope, name): defn's definitions, asg's assignments; param's, otgt's and ibind's pairs.
         let mut defn: FxHashMap<[i64; 2], Vec<i64>> = FxHashMap::default();
         for [s, x, f] in rows::<3>(&read("defn")?) {
@@ -190,6 +201,7 @@ impl Executor for Look {
         let ibind = moved(rows::<3>(&read("ribind")?).into_iter().map(|[s, x, _]| [s, x]).collect());
         // gbind(s, x, b): s declares x global (decl to a module) and binds it at b: an assignment, a definition, or an
         // identifier target of x whose scope is s.
+        phase("globals");
         let mut global: FxHashSet<[i64; 2]> = FxHashSet::default();
         for [s, x, m] in rows::<3>(&read("decl")?) {
             if tape.is(m, |t| &mut t.module) {
@@ -223,18 +235,22 @@ impl Executor for Look {
                 }
             }
         }
+        phase("starts' scopes placed");
         // The names `__qualname__` and `__module__`, which a class binds: their atoms, among the names read from a class.
         let class_names: Vec<i64> = {
             let mut xs: FxHashSet<i64> = FxHashSet::default();
             for &[n, s] in &starts {
-                if tape.is(s, |t| &mut t.class) {
+                if tape.scope(s).0 {
                     xs.extend(names.get(&n).into_iter().flatten().copied());
                 }
             }
             xs.into_iter().collect()
         };
+        phase("class names' texts asked");
         let texts = (call.call.texts)(&class_names)?;
         let magic: FxHashSet<i64> = class_names.iter().zip(&texts).filter(|(_, t)| *t == "__qualname__" || *t == "__module__").map(|(&x, _)| x).collect();
+        phase("walk");
+        let (mut walked, mut steps) = (0u64, 0u64);
         let mut out: Vec<[i64; 3]> = Vec::new();
         let mut walk: Vec<i64> = Vec::new();
         for &[n, s0] in &starts {
@@ -242,13 +258,15 @@ impl Executor for Look {
                 if tp_ref.contains(&[n, x]) {
                     continue;
                 }
+                walked += 1;
                 walk.clear();
                 walk.push(s0);
                 let mut at = 0;
                 while at < walk.len() {
                     let s = walk[at];
                     at += 1;
-                    let is_class = tape.is(s, |t| &mut t.class);
+                    steps += 1;
+                    let (is_class, up) = tape.scope(s);
                     let bound = defn.contains_key(&[s, x])
                         || asg.contains_key(&[s, x])
                         || param.contains(&[s, x])
@@ -269,7 +287,7 @@ impl Executor for Look {
                         out.push([n, x, s]);
                     }
                     if ((!bound && !gbefore) || cls_late)
-                        && let Some(p) = tape.scope_up(s)
+                        && let Some(p) = up
                         && !walk.contains(&p)
                     {
                         walk.push(p);
@@ -277,8 +295,13 @@ impl Executor for Look {
                 }
             }
         }
+        phase("sorted");
         out.sort_unstable();
         out.dedup();
+        drop(span);
+        crate::code_rule_dsl::logic::profile::decision("python.look's batches", || {
+            format!("{} starts, {} names walked, {} scopes stepped, {} scopes placed, {} cells placed, {} class names texted, {} rows", starts.len(), walked, steps, tape.scopes.len(), tape.asks, class_names.len(), out.len())
+        });
         Ok(Arc::new(out))
     }
     fn rows(&self, value: &(dyn Any + Send + Sync), _exit: usize, out: &mut FormRows) -> Result<(), String> {
