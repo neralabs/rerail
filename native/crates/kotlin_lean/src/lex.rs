@@ -360,7 +360,8 @@ impl<'s> Lexer<'s> {
         }
     }
 
-    /// The comment starting at `at`, if one does; an unclosed `/*` refused. Block comments nest.
+    /// The comment starting at `at`, if one does. Block comments nest; an unclosed `/*` runs to
+    /// the file's end (matching tree-sitter-kotlin's scanner).
     #[inline]
     pub fn comment(&self, at: usize) -> R<Option<Extra>> {
         if self.at(at) != b'/' {
@@ -375,10 +376,10 @@ impl<'s> Lexer<'s> {
                 }
                 Ok(Some(Extra { start: at as u32, end: end as u32, block: false }))
             }
-            b'*' => match self.block_comment_end(at) {
-                Some(end) => Ok(Some(Extra { start: at as u32, end: end as u32, block: true })),
-                None => Err(Refusal::Lex(at as u32)),
-            },
+            b'*' => {
+                let end = self.block_comment_end(at).unwrap_or(self.src.len());
+                Ok(Some(Extra { start: at as u32, end: end as u32, block: true }))
+            }
             _ => Ok(None),
         }
     }
@@ -968,10 +969,7 @@ impl<'s> Lexer<'s> {
                             }
                             k
                         } else {
-                            match self.block_comment_end(i) {
-                                Some(e) => e,
-                                None => return (Asi::No, from as u32),
-                            }
+                            self.block_comment_end(i).unwrap_or(n)
                         };
                         from = end;
                         continue 'call;
@@ -1010,7 +1008,7 @@ impl<'s> Lexer<'s> {
                         // it marks the token's end past the comment, the comment is lost: a
                         // zero-width comment there (and the scanner asked again from there), or a
                         // semicolon there.
-                        let Some(end) = self.block_comment_end(i) else { return (Asi::No, from as u32) };
+                        let end = self.block_comment_end(i).unwrap_or(n);
                         let mut k = end;
                         while space(self.at(k)) {
                             k += 1;

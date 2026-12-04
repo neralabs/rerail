@@ -294,8 +294,19 @@ impl P<'_> {
             T::Op if t.code == op::STAR && matches!(self.kind_at(1), T::Comma | T::RBracket | T::RParen) => self.leaf(K::TypeIdentifier, f::NONE)?,
             T::LParen => self.tuple_type()?,
             T::Int | T::Float | T::Char | T::Str => {
-                // A literal type: refused.
-                return self.refuse();
+                let n = self.open(K::LiteralType);
+                self.literal()?;
+                self.close(n)
+            }
+            T::Id if matches!(t.code, w::TRUE | w::FALSE) => {
+                let n = self.open(K::LiteralType);
+                self.literal()?;
+                self.close(n)
+            }
+            T::Op if t.code == op::MINUS && matches!(self.kind_at(1), T::Int | T::Float) && self.adjacent(0) => {
+                let n = self.open(K::LiteralType);
+                self.literal()?;
+                self.close(n)
             }
             _ => return self.refuse(),
         };

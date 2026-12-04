@@ -691,7 +691,12 @@ impl<'s> Lexer<'s> {
                 while matches!(self.at(k), b' ' | b'\t') {
                     k += 1;
                 }
-                let e = self.blocks.word_end(k);
+                // tree-sitter's `preproc_directive` matches `#[ \t]*[a-zA-Z0-9]\w*` (ASCII word
+                // characters only — unlike C identifiers, `$` is not part of a directive name).
+                let mut e = k;
+                while self.at(e).is_ascii_alphanumeric() || self.at(e) == b'_' {
+                    e += 1;
+                }
                 if e == k {
                     return Ok((Directive, s + 1, 0));
                 }

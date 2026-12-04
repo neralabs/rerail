@@ -132,6 +132,14 @@ static DROP_TABLE: [u32; DROP_SLOTS] = {
     t
 };
 
+/// Kind of top-level item in `source_file`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Top {
+    Decl,
+    DeclStmt,
+    Stmt,
+}
+
 /// A node written: its index and kind.
 #[derive(Clone, Copy, Debug)]
 struct N {
@@ -676,19 +684,20 @@ impl<'a> P<'a> {
         }
     }
 
-    /// A terminator after an item of `parent`'s line list: `;` (a token in the gap), a hidden
-    /// `\n`, or none before `close` (or the end). Whether a `;` was read.
+    /// A terminator after an item of `parent`'s line list: a hidden `\n` (when a line break
+    /// precedes the next token — even if the next line starts with `;`), `;` on the same line, or
+    /// none before `close` (or the end). Whether a `;` was read.
     fn terminator(&mut self, parent: K, close: T) -> R<bool> {
         let t = self.tok();
-        if t.kind == T::Semi {
-            self.tk(parent, K::TSemi)?;
-            return Ok(true);
-        }
         if t.nl != NO_NL {
             // The hidden `\n`: no node, but its list's span takes it, and the comments before it.
             self.flush(t.nl_last);
             self.last_end = t.nl_last + 1;
             return Ok(false);
+        }
+        if t.kind == T::Semi {
+            self.tk(parent, K::TSemi)?;
+            return Ok(true);
         }
         if t.kind == close || t.kind == T::Eof {
             return Ok(false);
@@ -703,17 +712,34 @@ impl<'a> P<'a> {
         // the end in a file of white space alone).
         let first = self.tok().start.min(self.extras.first().map_or(u32::MAX, |x| x.start));
         let root = self.w.push(key(K::SourceFile, f::NONE, C_NONE, false), first);
-        loop {
-            match self.peek() {
-                T::Eof => break,
-                T::Semi => {
-                    self.leaf(K::TSemi, f::NONE, C_NONE)?;
-                    continue;
+        while self.peek() != T::Eof {
+            let top = self.toplevel()?;
+            match top {
+                Top::Decl => {
+                    self.terminator(K::SourceFile, T::Eof)?;
                 }
-                _ => {}
+                Top::DeclStmt => {
+                    let t = self.tok();
+                    if t.nl == NO_NL && t.kind == T::Eof {
+                        // `const`/`var`/`type` at EOF without a newline or semicolon: tree-sitter
+                        // matches the `\0` alternative (`kind 4`, `""`) in `source_file`.
+                        self.flush(u32::MAX);
+                        let eof = self.src.len() as u32;
+                        let n = self.w.push(key(K::TNul, f::NONE, C_NONE, false), eof);
+                        self.w.close(n, eof);
+                        self.last_end = eof;
+                    } else {
+                        self.terminator(K::SourceFile, T::Eof)?;
+                    }
+                }
+                Top::Stmt => {
+                    let t = self.tok();
+                    if t.nl == NO_NL && t.kind != T::Semi {
+                        return self.refuse();
+                    }
+                    self.terminator(K::SourceFile, T::Eof)?;
+                }
             }
-            self.toplevel()?;
-            self.terminator(K::SourceFile, T::Eof)?;
             // A top-level declaration is final: its nodes are committed (passed to format 16's ops; decision 0434 §2).
             self.w.commit();
         }

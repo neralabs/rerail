@@ -320,7 +320,15 @@ impl P<'_> {
                     break;
                 }
                 if self.layout(AFTER_OPERAND)?.is_some_and(|x| matches!(x, Ext::PostfixOp | Ext::PostfixStar)) {
-                    return self.refuse();
+                    if min != 0 || self.right_operand {
+                        return self.refuse();
+                    }
+                    self.take();
+                    self.t.refield(n, f::NONE);
+                    let x = self.t.wrap(m, K::PostfixExpression, f::NONE);
+                    self.leaf(K::OperatorIdentifier, f::NONE)?;
+                    n = self.close(x);
+                    break;
                 }
                 if !nx.nl {
                     return self.refuse();
@@ -358,9 +366,14 @@ impl P<'_> {
             if t.code == op::MINUS && matches!(nx.kind, T::Int | T::Float) && nx.start == t.end {
                 return self.simple();
             }
-            if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket | T::Eof) || nx.kind == T::Op && op::is_reserved(nx.code) {
+            if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
                 // The operator alone (`reduce(_ + _)`'s `+`): an operator name.
                 return self.simple();
+            }
+            if nx.kind == T::Eof {
+                // A bare prefix operator at EOF (e.g. `-\n` or `-//...`) is ambiguous with a
+                // missing operand in tree-sitter-scala: refuse to preserve exact parity.
+                return self.refuse();
             }
             // Type arguments after the operand are the prefix expression's (`!x.is[T]`), or an
             // infix expression's around it.

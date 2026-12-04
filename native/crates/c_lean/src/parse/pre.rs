@@ -104,7 +104,6 @@ impl<'a> P<'a> {
             w::INCLUDE => self.include(),
             w::DEFINE => self.define(),
             w::IF | w::IFDEF | w::IFNDEF => self.conditional(level),
-            _ if self.is_branch_word(t.word) => self.refuse(),
             _ => {
                 // Tree-sitter's `preproc_directive` requires `#[ \t]*[a-zA-Z0-9]\w*`; a bare `#`
                 // (or `#_…`) is not a `preproc_call` in tree-sitter-c/cpp.

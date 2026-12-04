@@ -251,6 +251,55 @@ fn wide_single_lines_never_overflow_or_panic() {
     }
 }
 
+/// Valid real-world inputs previously refused by lean parsers must now be accepted directly by
+/// their lean parser (zero fallback) AND produce byte-identical tapes to tree-sitter across all
+/// 6 tape layouts.
+#[test]
+fn valid_inputs_do_not_fall_back() {
+    let cases: &[(&str, &str, &str)] = &[
+        // Kotlin: unclosed block comments at EOF (both after newline and on the same line).
+        ("kotlin", "unclosed-block-comment", "// only a comment\n/* block *\n"),
+        ("kotlin", "unclosed-kdoc", "// only a comment\n/**\n\nf\n"),
+        ("kotlin", "unclosed-nested-block-comment", "val x = 1 /* outer /* inner\n"),
+        ("kotlin", "unclosed-block-after-stmt", "val x = 1\n/* trailing"),
+        // Go: top-level statements, var/const at EOF without newline, and empty statements after newline.
+        ("go", "top-level-expr-stmt", "pa\n"),
+        ("go", "top-level-unary-stmt", "// comment\n- c\n"),
+        ("go", "top-level-stmt-before-package", "// c\n/* b */\npackt\npackage a\n"),
+        ("go", "top-level-var-and-assign", "package a\n\nvar // c\n\tc = f[i](x, y)\n\td = G[*p:- T](x, y)\n"),
+        ("go", "var-eof-no-newline", "package a\nvar x = 2E0"),
+        ("go", "empty-statements-after-newline", "package main\n\n;;;;import \"os\"\n"),
+        // C: orphan #elif / #else / #endif outside conditionals parsed as preproc_call.
+        ("c", "orphan-elif-endif", "#define F(x, y) ((x) + (y))\n#elif B\nint b;\n#endif\n"),
+        ("c", "orphan-endif", "#endif\n"),
+        ("c", "preproc-directive-dollar", "#defiine$F(x) (x)\n"),
+        // Scala: Scala 3 literal types, postfix operators, and `|` infix patterns in val definitions.
+        ("scala", "literal-type-infix", "class C {\n  def f(y: Int): In + 1\n}\n"),
+        ("scala", "literal-type-union", "type Status = \"ok\" | \"err\"\n"),
+        ("scala", "literal-type-val", "val x: 1 = 1\nval b: true = true\n"),
+        ("scala", "postfix-operator", "// comment\nob~"),
+        ("scala", "val-pipe-infix-pattern", "val xs | xs = List(0, 2).map { x => x > 1 }\n"),
+        // Markdown-inline: prose with unclosed `!`/`<`, shortcut links, emphasis, and strong emphasis.
+        ("markdown-inline", "prose-lr1-pruning", "! hello [a] *b* **c** <x>y</x>"),
+    ];
+
+    for (idx, &(label, name, text)) in cases.iter().enumerate() {
+        let dialect = *GrammarDialect::all()
+            .iter()
+            .find(|d| d.built() && language::label(**d) == Some(label))
+            .unwrap_or_else(|| panic!("unknown or unbuilt dialect {label}"));
+        let grammar = Grammar::embedded(dialect).expect("embedded grammar");
+        let parser = tree_parser(dialect)
+            .unwrap_or_else(|| panic!("{label} ({name}): no lean parser registered"));
+        assert!(
+            parser.parse(&grammar, &text.into(), &|| false).is_some(),
+            "{label} ({name}): lean parser fell back on valid input {text:?}"
+        );
+        check_case(&grammar, text, idx as u64)
+            .unwrap_or_else(|e| panic!("{label} ({name}): parity mismatch on {text:?}: {e}"));
+    }
+}
+
 /// Pure-Rust corpus replay harness for ASan + UBSan + overflow-checks verification across all
 /// persisted fuzzing corpora (`RERAIL_REPLAY_ROOT`), also reporting exact valid-vs-malformed
 /// lean-parser fallback rates across the entire corpus.
@@ -427,9 +476,25 @@ fn replay_corpus_dir() {
                         &|| false,
                     )?;
                     Ok(())
+                })
+                .and_then(|()| {
+                    if !fell_back && has_ts && std::env::var_os("RERAIL_REPLAY_PARITY").is_some() {
+                        check_case(&grammar, text, idx as u64).map(|_| ())
+                    } else {
+                        Ok(())
+                    }
                 });
-                if ok.is_err() {
-                    diffs.fetch_add(1, Ordering::Relaxed);
+                if let Err(err) = ok {
+                    let d = diffs.fetch_add(1, Ordering::Relaxed);
+                    if std::env::var_os("RERAIL_DUMP_VALID_FALLBACKS").is_some() && d < 10 {
+                        let cut = text.floor_char_boundary(text.len().min(240));
+                        eprintln!(
+                            "REPLAY_DIFF {label} #{d} ({}B) {:?}: {err} | {:?}",
+                            bytes.len(),
+                            path.file_name().unwrap_or_default(),
+                            &text[..cut]
+                        );
+                    }
                 }
                 // Measure exact valid-vs-malformed syntax rate via tree-sitter (also exercising
                 // tree-sitter's C/C++ parser & external scanner on every file under ASan+UBSan).
@@ -444,7 +509,16 @@ fn replay_corpus_dir() {
                     if valid_syntax {
                         valid_texts.fetch_add(1, Ordering::Relaxed);
                         if fell_back {
-                            valid_fallbacks.fetch_add(1, Ordering::Relaxed);
+                            let n = valid_fallbacks.fetch_add(1, Ordering::Relaxed);
+                            if std::env::var_os("RERAIL_DUMP_VALID_FALLBACKS").is_some() && n < 40 {
+                                let cut = text.floor_char_boundary(text.len().min(240));
+                                eprintln!(
+                                    "VALID_FALLBACK {label} #{n} ({}B) {:?}: {:?}",
+                                    bytes.len(),
+                                    path.file_name().unwrap_or_default(),
+                                    &text[..cut]
+                                );
+                            }
                         }
                     }
                 }
