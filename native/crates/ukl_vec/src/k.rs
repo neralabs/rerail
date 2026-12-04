@@ -278,12 +278,15 @@ pub enum Builtin {
     /// (`lower`), never a node of a tape.
     Likely,
     Unlikely,
+    /// The device's clock in nanoseconds (`__ukl_clock_ns`, `ukl_clock_ns`'s for a trace): the host's monotonic
+    /// clock (`crate::clock_ns`), read once by the SIMD group where it is reached. Each read its own (an effect).
+    ClockNs,
 }
 
 impl Builtin {
     pub fn of(w: u32) -> Builtin {
-        assert!(w <= Builtin::Unlikely as u32, "a builtin: {w}");
-        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `Unlikely` in order.
+        assert!(w <= Builtin::ClockNs as u32, "a builtin: {w}");
+        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `ClockNs` in order.
         unsafe { std::mem::transmute::<u32, Builtin>(w) }
     }
 
@@ -342,6 +345,7 @@ impl Builtin {
             "__ukl_fma" => Builtin::Fma,
             "__ukl_likely" => Builtin::Likely,
             "__ukl_unlikely" => Builtin::Unlikely,
+            "__ukl_clock_ns" => Builtin::ClockNs,
             _ if as_type(name).is_some() => Builtin::As,
             _ => return None,
         })

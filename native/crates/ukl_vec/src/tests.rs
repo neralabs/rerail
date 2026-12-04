@@ -233,6 +233,41 @@ fn a_constant_of_static_storage_is_its_value() {
     assert!(f.insts.iter().any(|i| i.op == super::ssa::O::Load), "the table's load:\n{}", s.listing());
 }
 
+/// A kernel's phase passed down as a constant (tier 1's lexer: `ukl_lex_thread`'s `ph`): the SSA builds only the side
+/// each test of it takes, an `&&`'s right side not where its left decided it, and the kernel runs as interpreted.
+#[test]
+fn a_known_condition_builds_its_side_alone() {
+    let prelude = "typedef struct { UKL_GLOBAL uint32_t* out; } Ph;\n\
+        UKL_INLINE void ph_item(UKL_PRIVATE Ph* r, uint32_t ph, uint32_t t) {\n\
+            if (t >= 64u) return;\n\
+            if (ph == 1u && r->out[t] != 5u) { r->out[t] = t * 7777u; return; }\n\
+            if (ph == 0u) { r->out[t] = t + 3u; return; }\n\
+            r->out[t] = (t * 9999u) ^ (t * 8888u);\n\
+        }\n";
+    let body = |ph: u32| format!("    Ph r;\n    r.out = out;\n    ph_item(&r, {ph}u, lid);");
+    assert_eq!(ran_with(prelude, &body(0)), (0..64u32).map(|l| l + 3).collect::<Vec<_>>());
+    assert_eq!(ran_with(prelude, &body(2)), (0..64u32).map(|l| l.wrapping_mul(9999) ^ l.wrapping_mul(8888)).collect::<Vec<_>>());
+    let made = |ph: u32| {
+        let text = format!(
+            "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{}\n}}\n",
+            body(ph)
+        );
+        let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+        let tape = super::c_tape(&src).unwrap();
+        let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+        let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+        let s = ssa_of(&p, &k);
+        let f = &s.funcs[0];
+        // The other phases' factors (an index's scale is a product too).
+        let others = f.insts.iter().filter(|i| i.op == super::ssa::O::Const && [7777, 8888, 9999].contains(&i.a)).count();
+        (f.made, others, s.listing())
+    };
+    let ((zero, others, listing), (two, _, _)) = (made(0), made(2));
+    assert_eq!(others, 0, "phase 0 builds no other phase's products:\n{listing}");
+    // Phase 2 builds its own two products and their `^`, and their constants, where phase 0 builds one `+`.
+    assert!(zero < two, "phase 0 made {zero} values, phase 2 {two}: the sides not taken were built");
+}
+
 /// A loop with no barrier inside one whose body has one (`label_parents`' pointer jumping, its rounds between
 /// barriers) starts no region of a chunked kernel at its header: its chunks run it through, each in turn, rather than
 /// take turns at each time round (`ssa::regions`, its labels from none for each set of starts). As many regions start

@@ -228,6 +228,9 @@ fn run_in(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
     if k.lid && !(block[1] == 1 && block[2] == 1) && !(block[0] as usize).is_multiple_of(W) {
         return Err(Error(format!("{} takes a thread's id in its group as its SIMD group's and lane's: a group of {block:?} is not one", k.name)));
     }
+    if k.gid && grid[0] > 1 && !(block[0] as usize).is_multiple_of(W) {
+        return Err(Error(format!("{} takes a thread's id in the grid as its SIMD group's and lane's: {grid:?} groups of {block:?} are not so", k.name)));
+    }
     let threads = block.iter().map(|&b| b as usize).product::<usize>();
     let nsg = threads.div_ceil(W);
     let frame = frame_bytes.next_multiple_of(16) * W;
@@ -494,6 +497,7 @@ impl Cx<'_> {
         Ok(match b {
             Builtin::LocalSize => u64::from(dim(self.block, 1)),
             Builtin::GroupId => u64::from(dim(self.group, 0)),
+            Builtin::ClockNs => crate::clock_ns(),
             Builtin::NumGroups => u64::from(dim(self.grid, 1)),
             Builtin::GlobalSize => u64::from(dim(self.grid, 1)) * u64::from(dim(self.block, 1)),
             Builtin::Popcount => u64::from((ops::norm(m, a) & width(m)).count_ones()),

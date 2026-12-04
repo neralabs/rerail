@@ -181,7 +181,8 @@ pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Opti
         let (c, bytes) = cl::compile(&ssa, &k.name, width(), &places()).map_err(|e| e.0)?;
         if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
             let values = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>();
-            eprintln!("COMPILE {}: SSA {st:.3} s ({} functions, {values} values), Cranelift {:.3} s", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st);
+            let made = ssa.funcs.iter().map(|f| f.made).max().unwrap_or(0);
+            eprintln!("COMPILE {}: SSA {st:.3} s ({} functions, {values} values, at most {made} made in one), Cranelift {:.3} s", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st);
         }
         if let Some(b) = bytes {
             keep(&b);
@@ -212,6 +213,9 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
     }
     if k.lid && !(block[1] == 1 && block[2] == 1) && !(block[0] as usize).is_multiple_of(W) {
         return Err(Error(format!("{} takes a thread's id in its group as its SIMD group's and lane's: a group of {block:?} is not one", k.name)));
+    }
+    if k.gid && grid[0] > 1 && !(block[0] as usize).is_multiple_of(W) {
+        return Err(Error(format!("{} takes a thread's id in the grid as its SIMD group's and lane's: {grid:?} groups of {block:?} are not so", k.name)));
     }
     let c = compiled(p, k)?;
     let threads = block.iter().map(|&b| b as usize).product::<usize>();
@@ -269,6 +273,7 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
             h_fail as *const () as u64,
             h_copy as *const () as u64,
             h_zero as *const () as u64,
+            h_clock as *const () as u64,
         ],
         // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
         cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
@@ -519,6 +524,11 @@ unsafe extern "C" fn h_bar(sg: u64, site: u64) {
         (*sg).wait = Wait::Bar(site as u32);
         back(sg);
     }
+}
+
+/// The device's clock (`cl::H_CLOCK`, `O::Clock`).
+extern "C" fn h_clock() -> u64 {
+    crate::clock_ns()
 }
 
 unsafe extern "C" fn h_yield(sg: u64) {

@@ -6933,18 +6933,18 @@ pub unsafe fn ukl_wq_slot<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn ukl_wq_push<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> C<L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc72414_0 = [[0u64; 4]; N];
-    let xc72414_0: V<usize, L, N> = faddr::<L, N>(frc72414_0.as_mut_ptr() as usize, 32);
-    let mut frc72464_0 = [[0u64; 4]; N];
-    let xc72464_0: V<usize, L, N> = faddr::<L, N>(frc72464_0.as_mut_ptr() as usize, 32);
+    let mut frc72471_0 = [[0u64; 4]; N];
+    let xc72471_0: V<usize, L, N> = faddr::<L, N>(frc72471_0.as_mut_ptr() as usize, 32);
+    let mut frc72521_0 = [[0u64; 4]; N];
+    let xc72521_0: V<usize, L, N> = faddr::<L, N>(frc72521_0.as_mut_ptr() as usize, 32);
     let x0 = a0;
     let v1 = a1;
     let mut v2: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v3: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v4: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let t1 = ukl_atomic_add((k & mf), (load::<usize, _, _, N>((k & mf), (x0 + c::<usize, N>(8))) + (c::<i32, N>(2).cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(1));
-    copy::<32, _, _, _, N>((k & mf), xc72414_0, x0);
-    let t2 = ukl_wq_end((k & mf), xc72414_0);
+    copy::<32, _, _, _, N>((k & mf), xc72471_0, x0);
+    let t2 = ukl_wq_end((k & mf), xc72471_0);
     let t3 = t2;
     v2 = v2.set(mf, t3);
     let t4 = c::<u32, N>(0);
@@ -6967,8 +6967,8 @@ pub unsafe fn ukl_wq_push<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
                     }
                 }
                 if mt7.any() {
-                    copy::<32, _, _, _, N>((k & mt7), xc72464_0, x0);
-                    let t13 = ukl_wq_slot((k & mt7), xc72464_0, v4);
+                    copy::<32, _, _, _, N>((k & mt7), xc72521_0, x0);
+                    let t13 = ukl_wq_slot((k & mt7), xc72521_0, v4);
                     let t14 = ukl_atomic_exchange((k & mt7), (load::<usize, _, _, N>((k & mt7), x0) + (t13.cast::<usize>() * c::<usize, N>(4))), (v1 + c::<u32, N>(1)));
                     let t15 = t14.ne(c::<u32, N>(4294967295));
                     { let mut mt16: C<L, N> = (mt7 & t15).at();
@@ -7002,10 +7002,10 @@ pub unsafe fn ukl_wq_push<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn ukl_wq_take<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>) -> C<L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc72566_0 = [[0u64; 4]; N];
-    let xc72566_0: V<usize, L, N> = faddr::<L, N>(frc72566_0.as_mut_ptr() as usize, 32);
-    let mut frc72653_0 = [[0u64; 4]; N];
-    let xc72653_0: V<usize, L, N> = faddr::<L, N>(frc72653_0.as_mut_ptr() as usize, 32);
+    let mut frc72623_0 = [[0u64; 4]; N];
+    let xc72623_0: V<usize, L, N> = faddr::<L, N>(frc72623_0.as_mut_ptr() as usize, 32);
+    let mut frc72710_0 = [[0u64; 4]; N];
+    let xc72710_0: V<usize, L, N> = faddr::<L, N>(frc72710_0.as_mut_ptr() as usize, 32);
     let x0 = a0;
     let v1 = a1;
     let mut v2: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -7031,8 +7031,8 @@ pub unsafe fn ukl_wq_take<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
                 let t9 = ukl_atomic_poll((k & mt8), (load::<usize, _, _, N>((k & mt8), (x0 + c::<usize, N>(8))) + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4))));
                 let t10 = t9;
                 v5 = v5.set(mt8, t10);
-                copy::<32, _, _, _, N>((k & mt8), xc72566_0, x0);
-                let t11 = ukl_wq_end((k & mt8), xc72566_0);
+                copy::<32, _, _, _, N>((k & mt8), xc72623_0, x0);
+                let t11 = ukl_wq_end((k & mt8), xc72623_0);
                 let t12 = t11;
                 v6 = v6.set(mt8, t12);
                 let t13 = v5.lt(v6);
@@ -7075,8 +7075,8 @@ pub unsafe fn ukl_wq_take<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
             }
         }
         if mf.any() {
-            copy::<32, _, _, _, N>((k & mf), xc72653_0, x0);
-            let t27 = ukl_wq_slot((k & mf), xc72653_0, v2);
+            copy::<32, _, _, _, N>((k & mf), xc72710_0, x0);
+            let t27 = ukl_wq_slot((k & mf), xc72710_0, v2);
             let t28 = ukl_atomic_exchange((k & mf), (load::<usize, _, _, N>((k & mf), x0) + (t27.cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(4294967295));
             let t29 = t28;
             v8 = v8.set(mf, t29);
@@ -7106,10 +7106,10 @@ pub unsafe fn ukl_wq_take<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn ukl_wq_take_sg<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<usize, P2, N>) -> C<L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc72740_0 = [[0u64; 4]; N];
-    let xc72740_0: V<usize, L, N> = faddr::<L, N>(frc72740_0.as_mut_ptr() as usize, 32);
-    let mut frc72861_0 = [[0u64; 4]; N];
-    let xc72861_0: V<usize, L, N> = faddr::<L, N>(frc72861_0.as_mut_ptr() as usize, 32);
+    let mut frc72797_0 = [[0u64; 4]; N];
+    let xc72797_0: V<usize, L, N> = faddr::<L, N>(frc72797_0.as_mut_ptr() as usize, 32);
+    let mut frc72918_0 = [[0u64; 4]; N];
+    let xc72918_0: V<usize, L, N> = faddr::<L, N>(frc72918_0.as_mut_ptr() as usize, 32);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -7141,8 +7141,8 @@ pub unsafe fn ukl_wq_take_sg<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
                         let t11 = ukl_atomic_poll((k & mt10), (load::<usize, _, _, N>((k & mt10), (x0 + c::<usize, N>(8))) + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4))));
                         let t12 = t11;
                         v6 = v6.set(mt10, t12);
-                        copy::<32, _, _, _, N>((k & mt10), xc72740_0, x0);
-                        let t13 = ukl_wq_end((k & mt10), xc72740_0);
+                        copy::<32, _, _, _, N>((k & mt10), xc72797_0, x0);
+                        let t13 = ukl_wq_end((k & mt10), xc72797_0);
                         let t14 = t13;
                         v7 = v7.set(mt10, t14);
                         let t15 = v6.lt(v7);
@@ -7204,8 +7204,8 @@ pub unsafe fn ukl_wq_take_sg<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
             }
         }
         if mf.any() {
-            copy::<32, _, _, _, N>((k & mf), xc72861_0, x0);
-            let t37 = ukl_wq_slot((k & mf), xc72861_0, (v3 + v1));
+            copy::<32, _, _, _, N>((k & mf), xc72918_0, x0);
+            let t37 = ukl_wq_slot((k & mf), xc72918_0, (v3 + v1));
             let t38 = ukl_atomic_exchange((k & mf), (load::<usize, _, _, N>((k & mf), x0) + (t37.cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(4294967295));
             let t39 = t38;
             v10 = v10.set(mf, t39);
@@ -7270,13 +7270,13 @@ pub unsafe fn ukl_wq_taken<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: 
 #[inline(always)]
 pub unsafe fn ukl_wq_rebase_clear<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) {
     let mut mf: C<U, N> = every::<N>().at();
-    let mut frc72957_0 = [[0u64; 4]; N];
-    let xc72957_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc72957_0.as_mut_ptr() as usize, 32);
+    let mut frc73014_0 = [[0u64; 4]; N];
+    let xc73014_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc73014_0.as_mut_ptr() as usize, 32);
     let x0 = a0;
     let v1 = a1;
-    copy::<32, _, _, _, N>((k & mf), xc72957_0, x0);
+    copy::<32, _, _, _, N>((k & mf), xc73014_0, x0);
     let t1 = ukl_atomic_poll((k & mf), (load::<usize, _, _, N>((k & mf), (x0 + c::<usize, N>(8))) + (c::<i32, N>(4).cast::<usize>() * c::<usize, N>(4))));
-    let t2 = ukl_wq_slot((k & mf), xc72957_0, (t1 + v1));
+    let t2 = ukl_wq_slot((k & mf), xc73014_0, (t1 + v1));
     ukl_atomic_store((k & mf), (load::<usize, _, _, N>((k & mf), x0) + (t2.cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(0));
 }
 
@@ -7323,7 +7323,6 @@ pub unsafe fn ukl_w_ld8<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, 
 // - `reinterpretFloatAsInt`: a float
 // - `reinterpretIntAsFloat`: a float
 // - `uglycl_gate_inner`: a call of `uglycl_op`, not written generic
-// - `uglycl_op`: a switch
 // - `ukl_bf16_to_f32`: a float
 // - `ukl_dot2_bf16`: a float
 // - `ukl_dot2_bf16_ref`: a float

@@ -419,6 +419,27 @@ UKL_INLINE uint32_t ukl_long_claim(UKL_GLOBAL uint32_t* h, uint32_t workers, UKL
     }
 }
 
+// Piece `i` of long record `k` begun: its record (`r`) and arm (`arm`), and whether it has a piece to walk. A token
+// the token pass walks (its bytes short, white space after it) has none: its first piece's token alone, written where
+// `writer`, its nodes added to `nodes`.
+UKL_INLINE bool ukl_long_begin(UKL_GLOBAL const uint8_t* src, UklLexPool lx, UKL_GLOBAL const uint16_t* mk, UKL_GLOBAL uint32_t* tokens,
+                               UKL_GLOBAL uint32_t* h, uint32_t k, uint32_t i, bool writer, UKL_PRIVATE UklLong* r,
+                               UKL_PRIVATE uint32_t* arm, UKL_PRIVATE uint32_t* nodes)
+{
+    if (!ukl_long_record(lx, mk, h, k, r))
+        return false;
+    uint32_t b = src[r->s];
+    *arm = UKL_LONG_ARM(b);
+    if (*arm != 0u)
+        return true;
+    if (i == 0u && writer) {
+        uint32_t t[6] = {0u, UKL_LONG_NONE, 0u, 0u, UKL_LONG_NONE, 0u};
+        UKL_LONG_SHORT(src, r->s, b, t);
+        *nodes += ukl_long_put_token(lx, mk, tokens, r, t);
+    }
+    return false;
+}
+
 // The long pass of a file (its long records' state at `h`, in the tokens' part `tokens`; its source `src`, its pool
 // `lx`, its masks `mk`), thread `j` of `threads` (lane `ln` of its SIMD group), in the host's form (`UKL_LONG_FORM`):
 // - a thread a piece (0), where the file has more pieces than the pass has threads: each thread walks its piece;
@@ -426,6 +447,9 @@ UKL_INLINE uint32_t ukl_long_claim(UKL_GLOBAL uint32_t* h, uint32_t workers, UKL
 //   (`UKL_SIMD_WIDTH` of them, the region's state at its first byte by `ukl_long_region_at`, the check's from the
 //   states the byte before allows), and the lanes' summaries are merged by shuffles into lane 0's, the piece's.
 // Each record's token written by the thread that does its last piece. Its nodes, summed into the pool.
+// The two forms are two loops: a thread's leaves its loop on its own, where its SIMD group's lanes reach no
+// operation together; the group's piece is lane 0's, the same in every lane (the CPU's vector path holds a SIMD
+// group's lanes to that, decision 0567 §3).
 UKL_INLINE uint32_t ukl_long_run(UKL_GLOBAL const uint8_t* src, UklLexPool lx, UKL_GLOBAL const uint16_t* mk, UKL_GLOBAL uint32_t* tokens,
                                  UKL_GLOBAL uint32_t* h, uint32_t j, uint32_t threads, uint32_t ln __UKL_PARAMS)
 {
@@ -434,41 +458,39 @@ UKL_INLINE uint32_t ukl_long_run(UKL_GLOBAL const uint8_t* src, UklLexPool lx, U
         return 0u;
     bool group = h[UKL_LONG_FORM] != 0u;
     uint32_t workers = group ? threads / UKL_SIMD_WIDTH : threads, own = group ? j / UKL_SIMD_WIDTH : j;
-    for (;;) {
-        uint32_t k = 0u, i = 0u;
-        if (group) {
-            if (ln == 0u)
-                i = ukl_long_claim(h, workers, &own, &k);
-            i = ukl_sg_shuffle(i, 0u __UKL_ARGS);
-            k = ukl_sg_shuffle(k, 0u __UKL_ARGS);
-        } else {
-            i = ukl_long_claim(h, workers, &own, &k);
-        }
-        if (i == UKL_LONG_NONE)
-            break;
-        UklLong r;
-        if (!ukl_long_record(lx, mk, h, k, &r))
-            continue;
-        uint32_t b = src[r.s], arm = UKL_LONG_ARM(b);
-        if (arm == 0u) {
-            // A token the token pass walks (its bytes short, white space after it): its first piece alone.
-            if (i == 0u && (!group || ln == 0u)) {
-                uint32_t t[6] = {0u, UKL_LONG_NONE, 0u, 0u, UKL_LONG_NONE, 0u};
-                UKL_LONG_SHORT(src, r.s, b, t);
-                nodes += ukl_long_put_token(lx, mk, tokens, &r, t);
-            }
-            continue;
-        }
-        uint32_t lo, hi, c, w[UKL_LONG_SUM_WORDS];
-        ukl_long_piece_at(r.s, r.e, off, cb, i, &lo, &hi, &c);
-        if (!group) {
+    if (!group) {
+        for (;;) {
+            uint32_t k = 0u, i = ukl_long_claim(h, workers, &own, &k);
+            if (i == UKL_LONG_NONE)
+                break;
+            UklLong r;
+            uint32_t arm = 0u;
+            if (!ukl_long_begin(src, lx, mk, tokens, h, k, i, true, &r, &arm, &nodes))
+                continue;
+            uint32_t lo, hi, c, w[UKL_LONG_SUM_WORDS];
+            ukl_long_piece_at(r.s, r.e, off, cb, i, &lo, &hi, &c);
             if (arm == 1u)
                 ukl_long_region_at(src, r.s, lo, hi, off, h, w);
             else
                 ukl_long_check(src, r.s, lo, hi, w);
             nodes += ukl_long_finish(src, lx, mk, tokens, h, arm, &r, i, c, w);
-            continue;
         }
+        return nodes;
+    }
+    for (;;) {
+        uint32_t k = 0u, i = 0u;
+        if (ln == 0u)
+            i = ukl_long_claim(h, workers, &own, &k);
+        i = ukl_sg_shuffle(i, 0u __UKL_ARGS);
+        k = ukl_sg_shuffle(k, 0u __UKL_ARGS);
+        if (i == UKL_LONG_NONE)
+            break;
+        UklLong r;
+        uint32_t arm = 0u;
+        if (!ukl_long_begin(src, lx, mk, tokens, h, k, i, ln == 0u, &r, &arm, &nodes))
+            continue;
+        uint32_t lo, hi, c, w[UKL_LONG_SUM_WORDS];
+        ukl_long_piece_at(r.s, r.e, off, cb, i, &lo, &hi, &c);
         // The lane's span of the piece's chunk, within the piece; an empty one's summary none (`live` 0).
         uint32_t sp = cb / UKL_SIMD_WIDTH, slo = off + c * cb + ln * sp, shi = slo + sp;
         slo = slo > lo ? slo : lo;

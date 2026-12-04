@@ -1383,6 +1383,7 @@ impl L<'_> {
                 (t.clone(), vec![arg(0), t])
             }
             Builtin::Popcount | Builtin::Clz | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
+            Builtin::ClockNs => (U64, vec![]),
             Builtin::MulHi | Builtin::Min | Builtin::Max => {
                 let t = Ty::common(&arg(0), &arg(1));
                 (t.clone(), vec![t.clone(), t])

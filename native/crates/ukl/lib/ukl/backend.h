@@ -476,6 +476,9 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // favoured side without masks where a chunk's lanes all agree on it (rs.rs), and otherwise both sides, masked.
 #define UKL_LIKELY(c) __ukl_likely(c)
 #define UKL_UNLIKELY(c) __ukl_unlikely(c)
+// The device's clock for a trace (`ukl_clock_ns`): the host's, in nanoseconds, read once by the SIMD group
+// (rerail-ukl-vec's `ClockNs`).
+#define ukl_clock_ns() __ukl_clock_ns()
 // A shared read and a large body are calls (the vectorizer's calls keep the caller's registers): inlined at each
 // of many sites, a kernel's code would be the bodies' many times over.
 #define UKL_SHARED static __attribute__((noinline))
