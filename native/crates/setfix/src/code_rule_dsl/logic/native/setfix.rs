@@ -1357,9 +1357,9 @@ impl Rel {
         for (c, sk) in self.sketches.iter_mut().enumerate() {
             with_stat_hash(syms.get(c) == Some(&true), |stat| sk.remove_by(data.value(id, k, c), stat));
         }
-        if let Some(stats) = &mut self.stats {
+        if let Some(KeptStats::Counted(stats)) = &mut self.stats {
             let row: Vec<i64> = (0..k).map(|c| data.value(id, k, c)).collect();
-            stats.0.delta(&[], &row, k);
+            stats.delta(&[], &row, k);
         }
     }
     /// A relation of no rows yet, stored in `order` (AD-015: every column once, its first order; no default). Its
@@ -1562,15 +1562,16 @@ impl Rel {
         let serves = if made.is_none() && old.serves.len() == whole.len() { old.serves.iter().zip(&whole).filter(|(_, w)| **w).map(|(s, _)| s.clone()).collect() } else { idx.iter().map(|_| Vec::new()).collect() };
         let mut sketches = match made { Some((_, sketches)) => sketches, None => old.sketches.clone() };
         // The rows `gone` killed, taken out of its sketches and statistics (counted over `old`'s live rows): the
-        // change's rows, not the relation's (decision 0678 step 7).
+        // change's rows, not the relation's (decision 0678 step 7). Statistics `old`'s readers never asked for are
+        // none to carry (`KeptStats::Unread`): counted from the rows where they are first read.
         let mut stats = old.stats.clone();
         for &id in killed.iter() {
             for (c, sk) in sketches.iter_mut().enumerate() {
                 with_stat_hash(syms.get(c) == Some(&true), |stat| sk.remove_by(old.rows.value(id, k, c), stat));
             }
-            if let Some(stats) = &mut stats {
+            if let Some(KeptStats::Counted(stats)) = &mut stats {
                 let row: Vec<i64> = (0..k).map(|c| old.rows.value(id, k, c)).collect();
-                stats.0.delta(&[], &row, k);
+                stats.delta(&[], &row, k);
             }
         }
         let level = if old.has_levels() { old.level.clone() } else { crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
@@ -2145,9 +2146,10 @@ impl Rel {
             with_stat_hash(syms.get(c) == Some(&true), |stat| sk.add_batch(&batch, &ColValues { data, c, lo: 0, hi, bounds: None, dead: None }, stat));
             *r = b.get();
         };
-        let count = |stats: &mut Option<KeptStats>| if let Some(stats) = stats {
+        // Statistics counted by delta (`KeptStats::Counted`); those not read yet are counted where they are.
+        let count = |stats: &mut Option<KeptStats>| if let Some(KeptStats::Counted(stats)) = stats {
             let live: Vec<i64> = (lo..hi).filter(|&id| !is_dead(dead, id as u32)).flat_map(|id| (0..k).map(move |c| data.value(id as u32, k, c))).collect();
-            stats.0.delta(&live, &[], k);
+            stats.delta(&live, &[], k);
         };
         // Many rows: each column's sketch, and the statistics, a job of its own (decision 0294). A sketch takes its
         // column's values in the rows' order, as one thread gives them (its exact counts give way in that order).
@@ -9995,10 +9997,33 @@ unsafe impl VTabCursor for DerivedCursor {
     fn rowid(&self) -> Result<i64> { Ok(self.id as i64) }
 }
 /// A relation's statistics in the planner's form (`statkeep::RelStats`, paired: kept by rows that are not whole
-/// documents), counted as its rows are indexed and as they die, so a kept relation carries them to the next run and
-/// is not counted again from its rows there (decision 0096 step 4). Columns named `c0`, `c1`, … until read.
-#[derive(Clone)]
-pub struct KeptStats(crate::code_rule_dsl::logic::plan::statkeep::RelStats);
+/// documents). Columns named `c0`, `c1`, … until read.
+///
+/// Counted where a reader first asks for them (`InRel::kept_stats`), from the relation's live rows, once: counted as
+/// its rows came, a run of the rules' reference graph over all counted every `no_inline` relation's wave by wave and
+/// read none (D3c, 2026-12-04: 308 of 18,000 samples, ≈ 1.8 s). Once read, a relation made from it (an edit's, a
+/// maintained one's) carries the counts and counts by delta, as its rows are indexed and as they die, so its rows are
+/// not counted again (decision 0096 step 4).
+pub enum KeptStats {
+    /// None counted: its columns and settings, and the counts of its live rows, made at the first read.
+    Unread { uncounted: crate::code_rule_dsl::logic::plan::statkeep::RelStats, counted: std::sync::OnceLock<crate::code_rule_dsl::logic::plan::statkeep::RelStats> },
+    /// Counted by delta: its rows `..indexed` (`Rel::indexed_to_n`), each kill taken out (`uncount_row`).
+    Counted(crate::code_rule_dsl::logic::plan::statkeep::RelStats),
+}
+
+/// A copy carries the counts made (a relation made from this one counts on from them), else none: its own rows are
+/// counted where read.
+impl Clone for KeptStats {
+    fn clone(&self) -> Self {
+        match self {
+            KeptStats::Unread { uncounted, counted } => match counted.get() {
+                Some(c) => KeptStats::Counted(c.clone()),
+                None => KeptStats::Unread { uncounted: uncounted.clone(), counted: std::sync::OnceLock::new() },
+            },
+            KeptStats::Counted(c) => KeptStats::Counted(c.clone()),
+        }
+    }
+}
 /// A relation as `InRel::mark` saw it: enough to find its change later (`delta_since_mark`). A view's mark holds its
 /// source's allocation (`src`, weakly: none of its rows), so a view made later at the same address is not taken for it.
 /// `uid`: the relation's own (`level::Uid`, one a relation in the process), so the same relation is told from one
@@ -10009,7 +10034,8 @@ pub struct RelMark { at: usize, n: usize, k: usize, uid: u64, src: Option<std::s
 
 impl KeptStats {
     fn of(k: usize) -> KeptStats {
-        KeptStats(crate::code_rule_dsl::logic::plan::statkeep::RelStats::paired((0..k).map(|c| format!("c{c}")).collect()))
+        let uncounted = crate::code_rule_dsl::logic::plan::statkeep::RelStats::paired((0..k).map(|c| format!("c{c}")).collect());
+        KeptStats::Unread { uncounted, counted: std::sync::OnceLock::new() }
     }
 }
 impl InRel {
@@ -10024,8 +10050,29 @@ impl InRel {
         }
     }
     pub fn kept_stats(&self, names: Vec<String>) -> Option<crate::code_rule_dsl::logic::plan::statkeep::RelStats> {
-        let s = self.stats.as_ref()?;
-        (s.0.rows() == (self.n - self.ndead) as i64 && names.len() == self.k).then(|| s.0.renamed(names))
+        if names.len() != self.k {
+            return None;
+        }
+        let s = match self.stats.as_ref()? {
+            KeptStats::Counted(s) => s,
+            KeptStats::Unread { uncounted, counted } => counted.get_or_init(|| self.counted_from_rows(uncounted)),
+        };
+        (s.rows() == (self.n - self.ndead) as i64).then(|| s.renamed(names))
+    }
+    /// `uncounted` with its live rows counted in, a batch of rows at a time, each as a row (one read of each value:
+    /// a column read in place a pass of the statistics' read it again, 70% dearer, D3a 2026-12-04).
+    fn counted_from_rows(&self, uncounted: &crate::code_rule_dsl::logic::plan::statkeep::RelStats) -> crate::code_rule_dsl::logic::plan::statkeep::RelStats {
+        const BATCH: u32 = 1 << 16;
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "kept statistics: counted where read".into());
+        let (rows, dead, k, n) = (&self.rows, &self.dead, self.k, self.n as u32);
+        let mut counted = uncounted.clone();
+        let mut live: Vec<i64> = Vec::new();
+        for lo in (0..n).step_by(BATCH as usize) {
+            live.clear();
+            live.extend((lo..n.min(lo + BATCH)).filter(|&id| !is_dead(dead, id)).flat_map(|id| (0..k).map(move |c| rows.value(id, k, c))));
+            counted.delta(&live, &[], k);
+        }
+        counted
     }
     /// A component's relation at its fixpoint, its rows and indexes moved.
     pub fn moved(rel: Rel) -> InRel {

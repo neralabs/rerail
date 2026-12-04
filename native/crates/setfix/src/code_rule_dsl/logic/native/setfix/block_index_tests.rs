@@ -585,3 +585,47 @@ fn a_wide_keys_probe_taken_apart() {
         println!("pass {pass}: walk alone: order {:.1}, bitmap {:.1}; walk and read: order {:.1}, bitmap {:.1}, bitmap's ids as a list {:.1} ns a row ({s})", (t1 - t0) / r, (t2 - t1) / r, (t3 - t2) / r, (t4 - t3) / r, (t6 - t5) / r);
     }
 }
+
+/// D3c (the sizing page, step 2): a relation's kept statistics are counted where a reader first asks for them, from
+/// its live rows, once: pushed over two waves with rows killed after each, none is counted as its rows come, and the
+/// statistics read are its live rows' (as counting them anew gives). A copy of them made before the read carries none
+/// (its relation's own rows are counted where read); one made after carries the counts, to count on by delta
+/// (decision 0096 step 4).
+#[test]
+fn kept_statistics_are_counted_where_read_from_the_live_rows() {
+    use super::KeptStats;
+    use crate::code_rule_dsl::logic::plan::statkeep::RelStats;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let names = || vec!["a".to_owned(), "b".to_owned()];
+    let mut rel = super::Rel::new("p", b"ii", &[0, 1]);
+    rel.stats = Some(KeptStats::of(2));
+    for id in 0..400i64 {
+        assert!(rel.push(&[id, id % 13]), "a new row");
+    }
+    rel.set_delta(0, 400);
+    for id in (0..400u32).step_by(7) {
+        assert!(rel.kill_row(id));
+    }
+    for id in 400..700i64 {
+        assert!(rel.push(&[id, id % 13]), "a new row");
+    }
+    rel.set_delta(400, 700);
+    for id in (401..700u32).step_by(11) {
+        assert!(rel.kill_row(id));
+    }
+    assert!(matches!(&rel.stats, Some(KeptStats::Unread { counted, .. }) if counted.get().is_none()), "none counted as its rows came");
+    let before = rel.stats.clone();
+    let rel = InRel::moved(rel);
+    let live: Vec<i64> = (0..700i64).filter(|&id| !(id < 400 && id % 7 == 0) && !(id > 400 && (id - 401) % 11 == 0)).flat_map(|id| [id, id % 13]).collect();
+    let mut want = RelStats::paired(vec!["c0".to_owned(), "c1".to_owned()]);
+    want.delta(&live, &[], 2);
+    let got = rel.kept_stats(names()).expect("its statistics, its live rows all counted");
+    assert_eq!(got.rows(), live.len() as i64 / 2);
+    assert_eq!(got, want.renamed(names()), "the live rows' statistics");
+    assert_eq!(rel.kept_stats(names()), Some(got.clone()), "read again: the same, counted once");
+    assert!(matches!(before, Some(KeptStats::Unread { .. })), "a copy made before the read carries no counts");
+    match rel.stats.clone() {
+        Some(KeptStats::Counted(c)) => assert_eq!(c.renamed(names()), got, "a copy made after carries the counts"),
+        _ => panic!("a copy made after the read carries the counts"),
+    }
+}
