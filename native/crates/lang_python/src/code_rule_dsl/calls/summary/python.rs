@@ -29,7 +29,8 @@ pub fn extract_recorded<'r, S: Syntax<'r>>(
     module: Option<&ModulePath>,
     has_errors: bool,
 ) -> Summary {
-    let mut extractor = Extractor::new(table, module);
+    let resolver = table.map(Resolver::new);
+    let mut extractor = Extractor::new(resolver.as_ref(), module);
     extractor.replay(root, recorder);
     if let Some(table) = table {
         extractor.members(root, table);
@@ -154,10 +155,10 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
     }
 }
 
-/// `table.reference(range)` for a replay in order of start: `cursor` moves past the references that start before
-/// `range`; where one reference starts there it is the answer, where several do the table's search decides, as it
-/// always has.
-fn reference_at<'t>(table: &'t ScopeTable, range: &std::ops::Range<usize>, cursor: &mut usize) -> Option<&'t crate::code_rule_dsl::scope::Reference> {
+/// `table.reference_index(range)` for a replay in order of start: `cursor` moves past the references that start
+/// before `range`; where one reference starts there it is the answer, where several do the table's search decides,
+/// as it always has.
+fn reference_at(table: &ScopeTable, range: &std::ops::Range<usize>, cursor: &mut usize) -> Option<usize> {
     let references = &table.references;
     while *cursor < references.len() && references[*cursor].start < range.start {
         *cursor += 1;
@@ -167,10 +168,76 @@ fn reference_at<'t>(table: &'t ScopeTable, range: &std::ops::Range<usize>, curso
         && references[at].start == range.start
         && references.get(at + 1).is_some_and(|next| next.start == range.start)
     {
-        return table.reference(range);
+        return table.reference_index(range);
     }
     let reference = references.get(at).filter(|reference| reference.start == range.start)?;
-    (reference.end == range.end && reference.access != crate::code_rule_dsl::scope::Access::Nonlocal).then_some(reference)
+    (reference.end == range.end && reference.access != crate::code_rule_dsl::scope::Access::Nonlocal).then_some(at)
+}
+
+/// The file's table as the summary reads it: each reference's binding resolved once, by its name's id, in the
+/// references' order (`ScopeTable::resolve_python_named`); `lazy`, each resolved where it is read (a query's
+/// `callee_at`). A reference that recorded no name is resolved by its text where it is read.
+pub(crate) struct Resolver<'t> {
+    table: &'t ScopeTable,
+    resolved: Vec<Option<(u32, u32)>>,
+}
+
+impl std::ops::Deref for Resolver<'_> {
+    type Target = ScopeTable;
+    fn deref(&self) -> &ScopeTable {
+        self.table
+    }
+}
+
+/// What a reference reads: its name, and the binding it resolves to (its scope, its index in its chain, the chain).
+struct Read<'t> {
+    name: std::borrow::Cow<'t, str>,
+    found: Option<((u32, usize), &'t [Binding])>,
+}
+
+impl<'t> Read<'t> {
+    fn binding(&self) -> Option<((u32, usize), &'t Binding)> {
+        self.found.map(|(found, chain)| (found, &chain[found.1]))
+    }
+}
+
+impl<'t> Resolver<'t> {
+    pub(crate) fn new(table: &'t ScopeTable) -> Self {
+        let resolved = table
+            .references
+            .iter()
+            .map(|reference| {
+                table.resolve_python_named(reference).flatten().map(|(scope, index)| (scope, index as u32))
+            })
+            .collect();
+        Resolver { table, resolved }
+    }
+
+    pub(crate) fn lazy(table: &'t ScopeTable) -> Self {
+        Resolver { table, resolved: Vec::new() }
+    }
+
+    /// Reference `at`'s read; `text`, its name where the reference recorded none.
+    fn read(&self, at: usize, text: impl FnOnce() -> String) -> Read<'t> {
+        let table = self.table;
+        let reference = &table.references[at];
+        if reference.name == crate::code_rule_dsl::scope::NO_NAME {
+            let name = text();
+            let found = table.resolve_python_index(reference, &name).map(|found| {
+                (found, table.bindings.of(found.0, &name).expect("a bound name"))
+            });
+            return Read { name: std::borrow::Cow::Owned(name), found };
+        }
+        let found = if self.resolved.is_empty() {
+            table.resolve_python_named(reference).flatten()
+        } else {
+            self.resolved[at].map(|(scope, index)| (scope, index as usize))
+        };
+        Read {
+            name: std::borrow::Cow::Borrowed(table.bindings.names.text(reference.name)),
+            found: found.map(|found| (found, table.bindings.of_id(found.0, reference.name).expect("a bound name"))),
+        }
+    }
 }
 
 /// A method's receiver: its first parameter, the class whose body holds the method, and whether
@@ -265,7 +332,7 @@ const CONDITIONAL: [&str; 18] = [
 ];
 
 struct Extractor<'t> {
-    table: Option<&'t ScopeTable>,
+    table: Option<&'t Resolver<'t>>,
     /// The file's module path, against which relative imports resolve.
     path: Option<&'t ModulePath>,
     /// The name others import the module by, which qualifies its definitions.
@@ -287,7 +354,7 @@ struct Extractor<'t> {
 }
 
 impl<'t> Extractor<'t> {
-    fn new(table: Option<&'t ScopeTable>, module: Option<&'t ModulePath>) -> Self {
+    fn new(table: Option<&'t Resolver<'t>>, module: Option<&'t ModulePath>) -> Self {
         Self {
             table,
             path: module,
@@ -449,14 +516,12 @@ impl<'t> Extractor<'t> {
         }
         let Some(table) = self.table else { return inner };
         let is_identifier = kind == Kind::Identifier;
-        // An identifier's text and reference, read once for the tests below.
-        let name = is_identifier.then(|| identifier(node));
-        let reference = if is_identifier { reference_at(table, &node.range(), &mut walk.cursor) } else { None };
-        // Its binding, by one walk of the scope chain: Python's `resolve` is this index's binding.
-        let found = reference.and_then(|reference| {
-            let name = name.as_deref().unwrap_or_default();
-            table.resolve_python_index(reference, name).map(|found| (found, table.binding_at(found, name)))
-        });
+        // An identifier's reference, its name and its binding (Python's `resolve`), resolved once for the file.
+        let at = if is_identifier { reference_at(table, &node.range(), &mut walk.cursor) } else { None };
+        let reference = at.map(|at| &table.references[at]);
+        let read = at.map(|at| table.read(at, || identifier(node).into_owned()));
+        let name = read.as_ref().map(|read| &*read.name);
+        let found = read.as_ref().and_then(Read::binding);
         let parameter_value = is_identifier
             && reference.is_some()
             && found.map(|(_, binding)| binding).is_some_and(|binding| {
@@ -492,7 +557,7 @@ impl<'t> Extractor<'t> {
                             owner.is_some_and(|owner| self.defs[owner as usize].start != start)
                         }))
             });
-        let builtin_value = is_identifier && walk.builtins.declares(name.as_deref().unwrap_or_default());
+        let builtin_value = is_identifier && walk.builtins.declares(name.unwrap_or_default());
         let unqualified = (expression.kind() == "identifier" && !local_value && !builtin_value)
             .then(|| {
                 let short = identifier(&expression);
@@ -1151,7 +1216,8 @@ impl<'t> Extractor<'t> {
                 else {
                     return Some(None);
                 };
-                match follow(table, self.path, &value, None, Vec::new(), 0)? {
+                let resolver = self.table.expect("members reads a table");
+                match follow(resolver, self.path, &value, None, Vec::new(), 0)? {
                     Found::Name(target) => Some(Some(target)),
                     Found::Local(site, tail) => {
                         Some(self.def_index(site).map(|def| self.def_name(def, &tail)))
@@ -1203,7 +1269,7 @@ pub fn callee_at<'r, S: Syntax<'r>>(
     call: &S,
 ) -> Option<Callee> {
     let receiver = enclosing_receiver(summary, call);
-    match callee(table, path, call, receiver.as_ref())? {
+    match callee(&Resolver::lazy(table), path, call, receiver.as_ref())? {
         Found::Name(name) => Some(Callee::Name(name)),
         Found::Open => Some(Callee::Open),
         Found::Local(site, tail) => Some(match summary.def_at(site) {
@@ -1249,7 +1315,7 @@ fn enclosing_scope<'r, S: Syntax<'r>>(node: &S) -> Option<S> {
 
 /// A call's callee.
 fn callee<'r, S: Syntax<'r>>(
-    table: &ScopeTable,
+    table: &Resolver<'_>,
     path: Option<&ModulePath>,
     call: &S,
     receiver: Option<&Receiver>,
@@ -1275,7 +1341,7 @@ fn callee<'r, S: Syntax<'r>>(
 /// outside any loop, and its binding runs unconditionally. Several last bindings of a module's
 /// name are what the graph links for the module's member.
 fn follow<'r, S: Syntax<'r>>(
-    table: &ScopeTable,
+    table: &Resolver<'_>,
     path: Option<&ModulePath>,
     expression: &S,
     receiver: Option<&Receiver>,
@@ -1301,18 +1367,16 @@ fn follow<'r, S: Syntax<'r>>(
         // subscript, a lambda, `super()`) is known only at run time.
         return (!LITERALS.contains(&head.kind().as_ref())).then_some(Found::Open);
     }
-    let name = identifier(&head);
-    let Some(reference) = table.reference(&head.range()) else {
+    let Some(at) = table.reference_index(&head.range()) else {
         return Some(Found::Open);
     };
-    let Some((scope, index)) = table
-        .resolve_python_index(reference, &name)
-        .filter(|found| table.binding_at(*found, &name).shadows())
-    else {
+    let reference = &table.references[at];
+    let read = table.read(at, || identifier(&head).into_owned());
+    let name = &*read.name;
+    let Some(((scope, index), bindings)) = read.found.filter(|&((_, index), chain)| chain[index].shadows()) else {
         // A builtin is outside every workspace; an unbound name a star import may bind.
-        return (!PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(&name)).then_some(Found::Open);
+        return (!PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(name)).then_some(Found::Open);
     };
-    let bindings = table.bindings.of(scope, &name)?;
     let binding = &bindings[index];
     if binding.is_deletion() {
         return None;
@@ -1320,7 +1384,7 @@ fn follow<'r, S: Syntax<'r>>(
     if binding.site.form == Form::Parameter {
         // A method's receiver is its class's or a subclass's; any other parameter, the caller's.
         return Some(
-            match receiver.filter(|receiver| receiver.parameter == name.as_ref()) {
+            match receiver.filter(|receiver| receiver.parameter == name) {
                 Some(receiver) => receiver.late(&tail),
                 None => Found::Open,
             },
@@ -1364,7 +1428,7 @@ fn follow<'r, S: Syntax<'r>>(
 /// A declared parameter type can name the receiver of a reference. This does not
 /// change the conservative, run-time dispatch used by the ordinary call graph.
 fn follow_reference<'r, S: Syntax<'r>>(
-    table: &ScopeTable,
+    table: &Resolver<'_>,
     path: Option<&ModulePath>,
     expression: &S,
     receiver: Option<&Receiver>,
@@ -1411,17 +1475,9 @@ fn follow_reference<'r, S: Syntax<'r>>(
         if object.kind() != "identifier" {
             return None;
         }
-        if let Some(reference) = table.reference(&object.range())
-            && let Some((scope, _)) =
-                table.resolve_python_index(reference, &identifier(&object))
-            && let Some(binding) = table
-                .bindings
-                .of(scope, identifier(&object).as_ref())
-                .and_then(|chain| {
-                    chain
-                        .iter()
-                        .find(|binding| binding.site.form == Form::Parameter)
-                })
+        if let Some(at) = table.reference_index(&object.range())
+            && let Some((_, chain)) = table.read(at, || identifier(&object).into_owned()).found
+            && let Some(binding) = chain.iter().find(|binding| binding.site.form == Form::Parameter)
         {
             return declared_parameter_reference(table, path, expression, binding, parameter_owner);
         }
@@ -1431,8 +1487,8 @@ fn follow_reference<'r, S: Syntax<'r>>(
         head = unparenthesized(&head.child_by_field_id(fields().object)?);
     }
     if head.kind() == "identifier"
-        && let Some(reference) = table.reference(&head.range())
-        && let Some(binding) = table.resolve(reference, &identifier(&head))
+        && let Some(at) = table.reference_index(&head.range())
+        && let Some((_, binding)) = table.read(at, || identifier(&head).into_owned()).binding()
         && binding.import.is_none()
         && matches!(
             binding.site.form,
@@ -1448,7 +1504,7 @@ fn follow_reference<'r, S: Syntax<'r>>(
 }
 
 fn declared_parameter_reference<'r, S: Syntax<'r>>(
-    table: &ScopeTable,
+    table: &Resolver<'_>,
     path: Option<&ModulePath>,
     expression: &S,
     binding: &Binding,
@@ -1518,7 +1574,7 @@ fn annotation_reference(text: &str) -> String {
 }
 
 fn declared_type<'r, S: Syntax<'r>>(
-    table: &ScopeTable,
+    table: &Resolver<'_>,
     path: Option<&ModulePath>,
     root: &S,
     annotation: &S,
@@ -1539,7 +1595,7 @@ fn declared_type<'r, S: Syntax<'r>>(
 
 /// What one binding makes a callee with attribute names `tail`.
 fn bound<'r, S: Syntax<'r>>(
-    table: &ScopeTable,
+    table: &Resolver<'_>,
     path: Option<&ModulePath>,
     root: &S,
     binding: &Binding,

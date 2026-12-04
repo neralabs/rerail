@@ -433,7 +433,13 @@ pub struct Reference {
     /// mutating array method (`x.a = 1`, `x[0]++`, `x.push(1)`).
     pub mutates: bool,
     pub access: Access,
+    /// Python: the name's id in the file's names (`flat::FileNames`), interned when the reference was recorded;
+    /// `NO_NAME` where the language records none (its readers read the name's text).
+    pub name: u32,
 }
+
+/// A reference whose name was not recorded (`Reference::name`).
+pub const NO_NAME: u32 = u32::MAX;
 
 /// Names in string type definitions have ranges of their own: this bit, then the annotation's
 /// index (`ScopeTable::annotations`) above the low 24 bits, which hold the offset into its text.
@@ -920,13 +926,18 @@ impl ScopeTable {
 
     /// The reference whose identifier spans exactly `range`, if that node is in a reference position.
     pub fn reference(&self, range: &Range<usize>) -> Option<&Reference> {
+        self.reference_index(range).map(|index| &self.references[index])
+    }
+
+    /// `reference`'s index in `references`.
+    pub fn reference_index(&self, range: &Range<usize>) -> Option<usize> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ReferenceSearch, u64::from(64 - (self.references.len() as u64).leading_zeros()), 1);
         let index = self
             .references
             .binary_search_by_key(&range.start, |reference| reference.start)
             .ok()?;
         let reference = &self.references[index];
-        (reference.end == range.end && reference.access != Access::Nonlocal).then_some(reference)
+        (reference.end == range.end && reference.access != Access::Nonlocal).then_some(index)
     }
 
     /// The binding `name` resolves to at `reference`, or `None` for a global or builtin. A Python
@@ -1083,6 +1094,29 @@ impl ScopeTable {
         &self.bindings.of(scope, name).expect("a bound name")[index]
     }
 
+    /// `binding_at`, the name by its id.
+    pub fn binding_at_id(&self, (scope, index): (u32, usize), name: u32) -> &Binding {
+        &self.bindings.of_id(scope, name).expect("a bound name")[index]
+    }
+
+    /// `resolve_python_index` of a reference by the name it recorded (`Reference::name`): integer probes only.
+    /// `None` where it recorded none.
+    pub fn resolve_python_named(&self, reference: &Reference) -> Option<Option<(u32, usize)>> {
+        if reference.name == NO_NAME {
+            return None;
+        }
+        let name = self.bindings.names.text(reference.name);
+        let id = Some(reference.name);
+        if reference.access == Access::Del {
+            let scope = &self.scopes[reference.scope as usize];
+            if !scope.nonlocals.contains(name) {
+                let chain = self.bindings.of_id(reference.scope, reference.name);
+                return Some(Self::visible(chain, reference.deferred, reference.at).map(|index| (reference.scope, index)));
+            }
+        }
+        Some(self.walk_named(reference, name, id, false).found.map(|(found, module)| module.unwrap_or(found)))
+    }
+
     /// Ruff's `resolve_del`: the binding of the reference's own scope so far. A `nonlocal` name
     /// reads the enclosing function's.
     pub fn resolve_del(&self, reference: &Reference, name: &str) -> Option<&Binding> {
@@ -1136,9 +1170,15 @@ impl ScopeTable {
     /// reads such a name as an unbound local), otherwise it is passed over too (`lookup_symbol`).
     /// A `nonlocal` statement finds a bare annotation.
     pub fn walk(&self, reference: &Reference, name: &str, load: bool) -> Walk {
+        // The name's number, hashed once: each scope is then an integer probe.
+        self.walk_named(reference, name, self.bindings.names.id(name), load)
+    }
+
+    /// `walk`, the name's id given (`None`: no binding of the file has the name).
+    fn walk_named(&self, reference: &Reference, name: &str, id: Option<u32>, load: bool) -> Walk {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveWalk, 1, 0);
         let mut walk = Walk::default();
-        if let Some(found) = self.forward_module(reference, name) {
+        if let Some(found) = self.forward_module_id(reference, id) {
             walk.found = Some(((0, found), None));
             return walk;
         }
@@ -1146,8 +1186,6 @@ impl ScopeTable {
         let mut current = Some(reference.scope);
         let mut previous: Option<ScopeKind> = None;
         let mut first = true;
-        // The name's number, hashed once: each scope is then an integer probe.
-        let id = self.bindings.names.id(name);
         while let Some(index) = current {
             let scope = &self.scopes[index as usize];
             let chain = id.and_then(|id| self.bindings.of_id(index, id));
@@ -1226,10 +1264,14 @@ impl ScopeTable {
     /// one unbinds it (a bare annotation, a deletion, an `except` name). Ruff then reads it from
     /// the module scope. The binding's index.
     pub(crate) fn forward_module(&self, reference: &Reference, name: &str) -> Option<usize> {
+        self.forward_module_id(reference, self.bindings.names.id(name))
+    }
+
+    fn forward_module_id(&self, reference: &Reference, id: Option<u32>) -> Option<usize> {
         if !reference.forward || reference.access != Access::Load {
             return None;
         }
-        let bindings = self.bindings.of(0, name)?;
+        let bindings = self.bindings.of_id(0, id?)?;
         let last = bindings.last()?;
         (!last.is_annotation() && !last.is_deletion() && last.until.is_none())
             .then(|| bindings.len() - 1)
@@ -1566,6 +1608,24 @@ impl<'a> Builder<'a> {
         mutates: bool,
         access: Access,
     ) {
+        self.access_reference_named(range, spaces, write, mutates, access, NO_NAME);
+    }
+
+    /// The id of `text` among the file's names (interned).
+    pub fn name_id(&mut self, text: &str) -> u32 {
+        self.table.bindings.names.intern(text)
+    }
+
+    /// `access_reference`, the name's id recorded (`Reference::name`).
+    pub fn access_reference_named(
+        &mut self,
+        range: Range<usize>,
+        spaces: u8,
+        write: bool,
+        mutates: bool,
+        access: Access,
+        name: u32,
+    ) {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ScopeReference, 1, 1);
         self.table.references.push(Reference {
             start: range.start,
@@ -1579,6 +1639,7 @@ impl<'a> Builder<'a> {
             write,
             mutates,
             access,
+            name,
         });
     }
 }

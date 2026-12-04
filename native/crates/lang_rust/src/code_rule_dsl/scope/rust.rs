@@ -211,6 +211,7 @@ pub fn use_path<'t>(
             write: false,
             mutates: false,
             access: super::Access::Load,
+            name: crate::code_rule_dsl::scope::NO_NAME,
         };
         let except = (first == current_name).then_some(current);
         let Some(found) = resolve_except(table, &probe, &first, except) else {
@@ -1036,6 +1037,7 @@ impl Visitor<'_, '_> {
             write: false,
             mutates: false,
             access: super::Access::Load,
+            name: crate::code_rule_dsl::scope::NO_NAME,
         };
         resolve_index(&self.builder.table, &probe, name).is_some_and(|(scope, index)| {
             let binding = self.builder.table.binding_at((scope, index), name);

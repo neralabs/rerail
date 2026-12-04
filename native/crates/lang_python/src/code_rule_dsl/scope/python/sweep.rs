@@ -617,7 +617,8 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
                 Tag::Identifier => {
                     // Ruff resolves a `del` in place, stubs included.
                     let deferring = std::mem::replace(&mut self.v.builder.deferring, false);
-                    self.v.builder.access_reference(node.range(), VALUE, false, false, Access::Del);
+                    let name = self.v.builder.name_id(&identifier(node));
+                    self.v.builder.access_reference_named(node.range(), VALUE, false, false, Access::Del, name);
                     self.v.builder.deferring = deferring;
                     if !conditional {
                         let binding = Binding {
@@ -695,7 +696,8 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
         frame.kids = Kids::Named;
         match self.v.tag(node) {
             Tag::Identifier => {
-                self.v.builder.reference(node.range(), VALUE);
+                let name = self.v.builder.name_id(&identifier(node));
+                self.v.builder.access_reference_named(node.range(), VALUE, false, false, Access::Load, name);
                 frame.kids = Kids::Inert;
             }
             Tag::Comment => frame.kids = Kids::Inert,
@@ -870,7 +872,8 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
                     }
                     let scope = &mut self.v.builder.table.scopes[self.v.builder.current as usize];
                     scope.nonlocals.insert(identifier(&child).as_ref().into());
-                    self.v.builder.access_reference(child.range(), VALUE, false, false, Access::Nonlocal);
+                    let name = self.v.builder.name_id(&identifier(&child));
+                    self.v.builder.access_reference_named(child.range(), VALUE, false, false, Access::Nonlocal, name);
                 }
                 frame.kids = Kids::Inert;
             }

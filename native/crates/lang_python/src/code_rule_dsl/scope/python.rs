@@ -587,6 +587,7 @@ impl Visitor<'_, '_> {
             write: false,
             mutates: false,
             access: Access::Load,
+            name: super::NO_NAME,
         };
         match self.builder.table.resolve(&reference, &name) {
             Some(binding) if binding.shadows() => {

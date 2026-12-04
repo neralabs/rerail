@@ -156,6 +156,7 @@ pub(super) fn build<D: Doc>(
             write: false,
             mutates: false,
             access: Access::Load,
+            name: crate::code_rule_dsl::scope::NO_NAME,
         };
         if let Some((scope, index)) = resolve_index(table, &probe, name) {
             maybe[scope as usize].entry(name.into()).or_insert_with(|| {
