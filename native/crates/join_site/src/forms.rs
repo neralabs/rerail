@@ -37,6 +37,10 @@ pub struct Search<L>(PhantomData<L>);
 pub struct Merge<L>(PhantomData<L>);
 /// An order led by its key columns: one run of a relation's ids in that order.
 pub struct KeyLed;
+/// An order led by a 32-bit hash of its key columns (`WaveHashOrder`, §5.2).
+pub struct HashLed;
+/// Multiple key-led runs searched in turn (`Runs<KeyLed>`, §5.2).
+pub struct Runs<L>(PhantomData<L>);
 /// A relation's hashed index in its block (the program's, `Relation::group`): a key's bucket by its hash.
 pub struct Group;
 /// One run of a relation's rows: a range of them, as they lie.
@@ -54,6 +58,7 @@ pub struct Bindings;
 
 impl<L> Sealed for Search<L> {}
 impl<L> Sealed for Merge<L> {}
+impl<L> Sealed for Runs<L> {}
 impl Sealed for Group {}
 impl Sealed for OneRun {}
 impl Sealed for Ranged {}
@@ -84,6 +89,16 @@ impl ProbeForm for ByValue {
 impl ProbeForm for Group {
     type Data<'a> = GroupRead<'a>;
     const NAME: &'static str = "Group";
+}
+
+impl ProbeForm for Runs<KeyLed> {
+    type Data<'a> = KeyLedRuns<'a>;
+    const NAME: &'static str = "Runs<KeyLed>";
+}
+
+impl ProbeForm for Search<HashLed> {
+    type Data<'a> = HashLedSearch<'a>;
+    const NAME: &'static str = "Search<HashLed>";
 }
 
 impl ScanForm for OneRun {
@@ -1075,6 +1090,126 @@ impl Probed for ByValueRead<'_> {
         self.hint.set(hint);
         if self.repeat.on() {
             self.repeat.pass(&self.segs, spans, from);
+        }
+    }
+}
+
+/// `Runs<KeyLed>`'s data (§5.2): a relation whose rows lie in multiple key-led runs searched in turn.
+pub struct KeyLedRuns<'a> {
+    runs: Vec<KeyLedSearch<'a>>,
+    segs: Segs<'a>,
+    cols: Vec<usize>,
+    /// Flat row-id offsets of each run into the concatenated span space: span index `p` maps to `(run, local_p)`
+    /// via `ids[p]`.
+    ids: std::cell::RefCell<Vec<u32>>,
+}
+
+impl<'a> KeyLedRuns<'a> {
+    pub fn new(runs: Vec<KeyLedSearch<'a>>, segs: Segs<'a>, cols: Vec<usize>) -> Self {
+        KeyLedRuns { runs, segs, cols, ids: std::cell::RefCell::new(Vec::new()) }
+    }
+}
+
+impl Sealed for KeyLedRuns<'_> {}
+
+impl At for KeyLedRuns<'_> {
+    #[inline(always)]
+    fn at(&self, p: u32, c: usize) -> i64 {
+        let id = self.ids.borrow()[p as usize];
+        self.segs.get(id, self.cols[c])
+    }
+}
+
+impl Probed for KeyLedRuns<'_> {
+    const EXACT: bool = true;
+    fn empty(&self) -> bool {
+        self.runs.iter().all(|r| r.empty())
+    }
+    #[inline(never)]
+    fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        let mut ids = self.ids.borrow_mut();
+        ids.clear();
+        let mut tmp = Vec::new();
+        for run in &self.runs {
+            tmp.clear();
+            run.spans(nkeys, kv, n, &mut tmp);
+            for &(j, a, b) in &tmp {
+                let start = ids.len() as u32;
+                for p in a..b {
+                    ids.push(run.0.run.ids.get(p as usize));
+                }
+                let end = ids.len() as u32;
+                if start < end {
+                    spans.push((j, start, end));
+                }
+            }
+        }
+    }
+}
+
+/// `Search<HashLed>`'s data (§5.2): a 32-bit hash-led sorted order (`WaveHashOrder`), searching by 32-bit key hash
+/// then verifying exact key columns within the equal-hash range.
+pub struct HashLedSearch<'a> {
+    hashes: &'a [u32],
+    ids: &'a [u32],
+    segs: Segs<'a>,
+    cols: Vec<usize>,
+    key_cols: Vec<usize>,
+    hashed: usize,
+}
+
+impl<'a> HashLedSearch<'a> {
+    pub fn new(hashes: &'a [u32], ids: &'a [u32], segs: Segs<'a>, cols: Vec<usize>, key_cols: Vec<usize>, hashed: usize) -> Self {
+        debug_assert_eq!(hashes.len(), ids.len());
+        HashLedSearch { hashes, ids, segs, cols, key_cols, hashed }
+    }
+}
+
+impl Sealed for HashLedSearch<'_> {}
+
+impl At for HashLedSearch<'_> {
+    #[inline(always)]
+    fn at(&self, p: u32, c: usize) -> i64 {
+        let id = self.ids[p as usize];
+        self.segs.get(id, self.cols[c])
+    }
+}
+
+impl Probed for HashLedSearch<'_> {
+    const EXACT: bool = true;
+    fn empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+    #[inline(never)]
+    fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        if self.ids.is_empty() || nkeys == 0 {
+            return;
+        }
+        let hcols = self.hashed.min(nkeys);
+        for j in 0..n {
+            let key = &kv[j * nkeys..(j + 1) * nkeys];
+            let h64 = key[..hcols].iter().copied().fold(rerail_blocks::SEED, rerail_blocks::mix);
+            let h32 = (h64 ^ (h64 >> 32)) as u32;
+            let lo = self.hashes.partition_point(|&h| h < h32);
+            let hi = lo + self.hashes[lo..].partition_point(|&h| h == h32);
+            if lo == hi {
+                continue;
+            }
+            let sub = &self.ids[lo..hi];
+            let cmp = |id: u32| {
+                for (ci, &v) in key.iter().enumerate() {
+                    let o = self.segs.get(id, self.key_cols[ci]).cmp(&v);
+                    if o != Ordering::Equal {
+                        return o;
+                    }
+                }
+                Ordering::Equal
+            };
+            let a = sub.partition_point(|&id| cmp(id) == Ordering::Less);
+            let b = a + sub[a..].partition_point(|&id| cmp(id) == Ordering::Equal);
+            if a < b {
+                spans.push((j as u16, (lo + a) as u32, (lo + b) as u32));
+            }
         }
     }
 }

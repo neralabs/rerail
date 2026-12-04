@@ -19,6 +19,8 @@ pub mod plan_at;
 pub mod rule;
 /// Cone-local and head working relations (`LocalRel`, `LocalRels`), zero-copy over `facts_base::Rows`.
 pub mod local;
+/// JIT-compatible chunk pipeline and cone execution IR (`ConePlan`, `PipelinePlan`, `FlatChunk`, `JitRegistry`).
+pub mod pipeline;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
