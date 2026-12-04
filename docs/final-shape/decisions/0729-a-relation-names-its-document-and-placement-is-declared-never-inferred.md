@@ -351,12 +351,21 @@ relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the ma
   exits.
 - **The versions are built per layer** (each stage's program and the program it leaves), from the program the last
   left, so every stage's program, name, exports, probes and shares are the loop's byte for byte, and the cut's kept
-  rows (`rerail/stage-cut/v1`, decision 0764) are unchanged. Built once from the first program they could not be:
-  the program a layer leaves reads each export renamed (`<stage>::<export>`), declares those as inputs, and holds the
-  layer's probes as new rules and outputs; the next stage's name is a digest of its rules as renamed, and its walks
-  (`demanded`, the probes) read those. Built from the first program, every later stage's name, program and kept row
-  would change. What they cost: the stage's and the left program's builders, `Shape::of` and the settings, 25 to 35
-  of `stage`'s 670 samples over the data layer's run, at most 15 to 20 ms. Not done.
+  rows (`rerail/stage-cut/v1`, decision 0764) are unchanged. The user asked, 2026-12-04, to build them once. Timed
+  section by section (the data layer's later layers, about 85 ms each): building them is about 11 ms a layer (the left
+  program 7, its read graph 4) and the stage's program 4.5; what was a layer's cost besides its split was passes over
+  the whole program, each layer: a map of every relation's rules (8 ms), the outputs' read cone walked twice, `Shape::of`
+  twice (once inside `constants::foldable_of`), scans of every rule for the left program's removals, rewrites and probes,
+  for the name's digest, for the program's reads and for `rules_read`. Those now ask the version's read graph
+  (`cones::Graph`), which indexes each relation's rules and reads (`rules_of`, `rule_reads_of`), for the relations they
+  touch: `demanded` once, `world::wanted_by`, `constants::foldable_in` (the graph's reads for `Shape`'s), the left
+  program's removals by id (`Builder::remove`), `simplify::rules_read_of` over the shared relations' readers. Rules are
+  taken in the version's order (ids ascend in `rules`' order), so the stages are the same byte for byte: every staging
+  decision of the data layer's run the same as before (403 lines), its output the same, `RERAIL_CUT_CHECK` and
+  `RERAIL_SPLIT_CHECK` passing on its 43 programs and on the stage and session tests. Later layers 80–90 ms → about
+  61 ms; the cut's layers in all 613 → 496 ms of the main thread. Built once, through a view of the first program, the
+  versions would save the ~11 ms a layer of their building alone, for a rewrite of `stage` and of every reader it
+  calls (the fields, the callables, the guests, the folds) over the view: not done.
 - **Checked:** `RERAIL_CUT_CHECK=1` (a test's switch too, `switches::set`) cuts by the loop of whole stages too, a
   kept cut read from the store compared as a made one, and fails on any difference in a layer (its
   name, exports, probes, exports read whole, shares, its program's image) or the program left. The data layer: 43

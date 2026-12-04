@@ -44,6 +44,19 @@ pub const OWN: &str = "constants_run";
 /// settings and file-system reads, through other such relations and negations of them. Those the split already
 /// treats as constants (`constant_relations`: no request among them) are left to it.
 pub(super) fn foldable_of(v: &std::sync::Arc<Version>) -> Result<BTreeSet<String>> {
+    let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(v).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(v)));
+    foldable_by(v, &|fold, read| shape.reads_of.iter().filter(|(h, _)| !fold.contains(h.as_str())).flat_map(|(_, reads)| reads).for_each(|r| read(r)))
+}
+
+/// `foldable_of`, the relations the rules outside the fold read asked of `v`'s read graph (`cones::Graph`, its reads
+/// by head: an atom's or an aggregate's, as `Shape::reads_of`): a stage cut's layer holds the graph, and a `Shape`
+/// decoded every rule of each layer's program again.
+pub(super) fn foldable_in(v: &std::sync::Arc<Version>, graph: &crate::code_rule_dsl::logic::program_image::cones::Graph) -> Result<BTreeSet<String>> {
+    foldable_by(v, &|fold, read| graph.with_rules().filter(|&h| !fold.contains(v.rel_name(h))).flat_map(|h| graph.rule_reads_of(h)).for_each(|&x| read(v.rel_name(x))))
+}
+
+/// `foldable_of`, `outside` naming to `read` each relation the rules of the relations outside `fold` read.
+fn foldable_by(v: &std::sync::Arc<Version>, outside: &dyn Fn(&BTreeSet<String>, &mut dyn FnMut(&str))) -> Result<BTreeSet<String>> {
     use crate::code_rule_dsl::logic::program_image::{Lit, RuleRef};
     let input_names = v.input_names();
     let inputs: std::collections::HashSet<&str> = input_names.iter().map(String::as_str).collect();
@@ -119,10 +132,16 @@ pub(super) fn foldable_of(v: &std::sync::Arc<Version>) -> Result<BTreeSet<String
     // (`relations_named_like_sql_keywords_run`). One reading an earlier phase's export is not here: its rows are known
     // once that phase has run.
     let fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || world(rel) || fact(rel)), true);
-    let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(v).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(v)));
-    let read_outside: BTreeSet<&str> =
-        shape.reads_of.iter().filter(|(h, _)| !fold.contains(h.as_str())).flat_map(|(_, reads)| reads.iter().map(String::as_str)).chain(outputs.iter().map(String::as_str)).collect();
-    Ok(fold.into_iter().filter(|r| read_outside.contains(r.as_str())).collect())
+    // Those read by a rule outside the fold, or output.
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+    let mut keep = |r: &str| {
+        if fold.contains(r) && !kept.contains(r) {
+            kept.insert(r.to_owned());
+        }
+    };
+    outputs.iter().for_each(|o| keep(o));
+    outside(&fold, &mut keep);
+    Ok(kept)
 }
 
 /// The option names the program's reads of `rel` (`option` or `option_item`) can match (decision 0665), or `None`
