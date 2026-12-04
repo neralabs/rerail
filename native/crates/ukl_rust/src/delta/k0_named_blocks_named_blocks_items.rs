@@ -35,6 +35,6 @@ pub unsafe fn named_blocks_named_blocks_items_w8(argv: *const *const u8, l: &Lau
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(28), fp.add(7680 + lane * 4), 4); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ibe91d580af54a6c9(cx);
+		ife0b3b8251c285a3(cx);
 	}
 }

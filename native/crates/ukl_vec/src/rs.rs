@@ -905,8 +905,6 @@ fn helpers(t: Target, p: u32, generic: bool) -> String {
 fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<u32> {
     let names = |f: u32| prog.funcs.get(f as usize).map_or_else(|| "kernel".to_string(), |f| f.name.clone());
     let Ok(ssa) = crate::ssa::build(tape, prog.data(), &names, &|_| true) else { return HashSet::new() };
-    let v = View::new(tape);
-    let all: Vec<usize> = v.children(0).collect();
     let ps = crate::pressure::of(&ssa);
     let files = crate::pressure::Files { vec: 28, int: 24, float: 0 };
     let at = |w: u32| crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
@@ -923,13 +921,15 @@ fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<
     };
     let mut out = HashSet::new();
     let why = std::env::var_os("RERAIL_RS_NARROW").is_some();
-    // The vector tape's functions (not their uniform-pointer versions, `Ssa::versions`), each its body's.
-    let own = ssa.versions.iter().enumerate().take_while(|&(f, &o)| o as usize == f).count();
-    for (f, (func, &b)) in ssa.funcs[..own].iter().zip(&all).enumerate().skip(1) {
+    // The vector tape's functions (not their uniform-pointer or site versions, `Ssa::versions`), each its body's.
+    for (f, func) in ssa.funcs.iter().enumerate().skip(1) {
+        if ssa.versions[f] as usize != f {
+            continue;
+        }
         let (at8, at32) = (cost(f, k8), cost(f, k32));
         let narrow = !func.cross && at8 < at32;
         if narrow {
-            out.insert(v.w(b, 0));
+            out.insert(func.tape_body);
         }
         if why {
             eprintln!("NARROW {} cross {} at 8 {at8:.1} at 32 {at32:.1}{}", func.name, func.cross, if narrow { " narrow" } else { "" });

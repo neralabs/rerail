@@ -335,51 +335,124 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     let map = std::env::var("RERAIL_UKL_VEC_CL_MAP").ok();
     let mut spans: Vec<(usize, SrcSpans)> = Vec::new();
     let mut listing = Vec::new();
-    let jobs = (0..ssa.funcs.len()).map(|k| (k, false)).chain(std::iter::once((0, true)));
-    for (k, full) in jobs {
-        let f = if full { &ssa.full } else { &ssa.funcs[k] };
-        let fid = if full { full_id } else { ids[k] };
-        ctx.func.signature = sigs[k].clone();
-        ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
-        {
-            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            let refs = Vec::new();
-            let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs);
-            g.full = full;
-            if chunked && k == 0 {
-                g.chunked = true;
-                g.group_dec = crate::ssa::group_decisions(ssa, f);
+    let asm = std::env::var("RERAIL_UKL_VEC_ASM").ok();
+    let jobs: Vec<(usize, bool)> = (0..ssa.funcs.len()).map(|k| (k, false)).chain(std::iter::once((0, true))).collect();
+    let total_insts: usize = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>() + ssa.full.insts.len();
+    if jobs.len() > 1 && total_insts >= 1000 {
+        let mut work: Vec<(usize, bool, FuncId, cranelift_codegen::Context, Vec<ir::FuncRef>)> = jobs
+            .into_iter()
+            .map(|(k, full)| {
+                let fid = if full { full_id } else { ids[k] };
+                let mut c = module.make_context();
+                c.func.signature = sigs[k].clone();
+                c.func.name = ir::UserFuncName::user(0, fid.as_u32());
+                let callees = ids.iter().map(|&id| module.declare_func_in_func(id, &mut c.func)).collect();
+                (k, full, fid, c, callees)
+            })
+            .collect();
+        let isa_ref = module.isa();
+        let compiled: Vec<R<()>> = crate::par_map(&mut work, |(k, full, _, c, callees)| {
+            let f = if *full { &ssa.full } else { &ssa.funcs[*k] };
+            let mut local_fbc = FunctionBuilderContext::new();
+            {
+                let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
+                let mut g = Cg::new(b, ssa, f, *k == 0, r, places, cc, Vec::new());
+                g.full = *full;
+                if chunked && *k == 0 {
+                    g.chunked = true;
+                    g.group_dec = crate::ssa::group_decisions(ssa, f);
+                }
+                g.callees = std::mem::take(callees);
+                g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
+                g.b.seal_all_blocks();
+                g.b.finalize();
             }
-            g.callees = ids.iter().map(|&id| module.declare_func_in_func(id, g.b.func)).collect();
-            g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
-            g.b.seal_all_blocks();
-            g.b.finalize();
+            c.set_disasm(asm.is_some() || listed);
+            if let Some(dir) = &asm {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.clif", if *full { ".full" } else { "" }), c.func.display().to_string());
+            }
+            c.compile(isa_ref, &mut cranelift_codegen::control::ControlPlane::default()).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
+            Ok(())
+        });
+        for res in compiled {
+            res?;
         }
-        // A development hook: each function's CLIF and machine code, to the directory `RERAIL_UKL_VEC_ASM` names.
-        let asm = std::env::var("RERAIL_UKL_VEC_ASM").ok();
-        ctx.set_disasm(asm.is_some() || listed);
-        if let Some(dir) = &asm {
-            let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
-        }
-        module.define_function(fid, &mut ctx).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
-        if let (Some(dir), Some(v)) = (&asm, ctx.compiled_code().and_then(|c| c.vcode.clone())) {
-            let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.s", if full { ".full" } else { "" }), format!("; {}\n{v}", f.name));
-            let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.opt.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
-            if let Some(cc) = ctx.compiled_code() {
+        for (k, full, fid, c, _) in work {
+            let f = if full { &ssa.full } else { &ssa.funcs[k] };
+            let cc = c.compiled_code().ok_or_else(|| Error(format!("{name}: {}: no compiled code", f.name)))?;
+            let mut mrelocs = Vec::with_capacity(cc.buffer.relocs().len());
+            for rel in cc.buffer.relocs() {
+                let target = match &rel.target {
+                    cranelift_codegen::FinalizedRelocTarget::ExternalName(ir::ExternalName::User(reff)) => {
+                        let u = &c.func.params.user_named_funcs()[*reff];
+                        cranelift_module::ModuleRelocTarget::user(u.namespace, u.index)
+                    }
+                    cranelift_codegen::FinalizedRelocTarget::ExternalName(ir::ExternalName::LibCall(lc)) => cranelift_module::ModuleRelocTarget::LibCall(*lc),
+                    cranelift_codegen::FinalizedRelocTarget::Func(func_id) => cranelift_module::ModuleRelocTarget::user(0, *func_id),
+                    other => return Err(Error(format!("{name}: {}: unsupported reloc target {other:?}", f.name))),
+                };
+                mrelocs.push(cranelift_module::ModuleReloc { offset: rel.offset, kind: rel.kind, name: target, addend: rel.addend });
+            }
+            module.define_function_bytes(fid, u64::from(cc.buffer.alignment), cc.buffer.data(), &mrelocs).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
+            if let (Some(dir), Some(v)) = (&asm, cc.vcode.clone()) {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.s", if full { ".full" } else { "" }), format!("; {}\n{v}", f.name));
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.opt.clif", if full { ".full" } else { "" }), c.func.display().to_string());
                 let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.bin", if full { ".full" } else { "" }), cc.code_buffer());
             }
+            if listed {
+                listing.push(cc.vcode.clone().unwrap_or_default());
+            }
+            kept = kept.and_then(|kp| kp.add(&c));
+            if map.is_some() {
+                let mut ls: SrcSpans = cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect();
+                ls.push((0, cc.code_buffer().len() as u32, u32::MAX));
+                spans.push((k | usize::from(full) << 31, ls));
+            }
         }
-        if listed {
-            listing.push(ctx.compiled_code().and_then(|c| c.vcode.clone()).unwrap_or_default());
+    } else {
+        for (k, full) in jobs {
+            let f = if full { &ssa.full } else { &ssa.funcs[k] };
+            let fid = if full { full_id } else { ids[k] };
+            ctx.func.signature = sigs[k].clone();
+            ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
+            {
+                let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                let refs = Vec::new();
+                let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs);
+                g.full = full;
+                if chunked && k == 0 {
+                    g.chunked = true;
+                    g.group_dec = crate::ssa::group_decisions(ssa, f);
+                }
+                g.callees = ids.iter().map(|&id| module.declare_func_in_func(id, g.b.func)).collect();
+                g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
+                g.b.seal_all_blocks();
+                g.b.finalize();
+            }
+            ctx.set_disasm(asm.is_some() || listed);
+            if let Some(dir) = &asm {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
+            }
+            module.define_function(fid, &mut ctx).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
+            if let (Some(dir), Some(v)) = (&asm, ctx.compiled_code().and_then(|c| c.vcode.clone())) {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.s", if full { ".full" } else { "" }), format!("; {}\n{v}", f.name));
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.opt.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
+                if let Some(cc) = ctx.compiled_code() {
+                    let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.bin", if full { ".full" } else { "" }), cc.code_buffer());
+                }
+            }
+            if listed {
+                listing.push(ctx.compiled_code().and_then(|c| c.vcode.clone()).unwrap_or_default());
+            }
+            kept = kept.and_then(|kp| kp.add(&ctx));
+            if map.is_some() && let Some(cc) = ctx.compiled_code() {
+                let mut ls: SrcSpans = cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect();
+                // The whole function, after its instructions' (an address in none of them is its own code's).
+                ls.push((0, cc.code_buffer().len() as u32, u32::MAX));
+                spans.push((k | usize::from(full) << 31, ls));
+            }
+            module.clear_context(&mut ctx);
         }
-        kept = kept.and_then(|kp| kp.add(&ctx));
-        if map.is_some() && let Some(cc) = ctx.compiled_code() {
-            let mut ls: SrcSpans = cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect();
-            // The whole function, after its instructions' (an address in none of them is its own code's).
-            ls.push((0, cc.code_buffer().len() as u32, u32::MAX));
-            spans.push((k | usize::from(full) << 31, ls));
-        }
-        module.clear_context(&mut ctx);
     }
     // The entry: each chunk of the SIMD group's lanes that has a lane, its kernel's function.
     let mut esig = Signature::new(cc);
