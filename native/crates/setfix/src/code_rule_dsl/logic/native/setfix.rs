@@ -12364,7 +12364,7 @@ impl JoinRule {
     /// them, for one parsed without (a seed placed on the device, which then refused it). Every step that probes an
     /// input gets its index: an atom, a count, a min or max, a strjoin. One parsed without holds a probe of no index,
     /// which finds no rows (t50 step 9: a refused seed's counts over an input were 0, and Metal's bench lost rows).
-    /// Its keys go in the index's column order, as the parse puts them (`in_index_order`).
+    /// Its keys go in the index's column order, as the compile puts them (`rule::compile::in_index_order`).
     fn indexed(&mut self) {
         let edits: Vec<Edit> = self
             .plan
@@ -13010,13 +13010,6 @@ fn join_rule(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner) ->
     join_rule_with(conn, spec, syms, true)
 }
 
-/// A step's keys in its index's column order (`ix`): a probe reads its key in that order (`candidates`).
-fn in_index_order(ix: &Csr, keys: &mut [(usize, Key)]) {
-    if ix.cols.len() == keys.len() && ix.cols.iter().zip(keys.iter()).any(|(&c, &(k, _))| c != k) {
-        keys.sort_by_key(|&(c, _)| ix.cols.iter().position(|&x| x == c).unwrap_or(usize::MAX));
-    }
-}
-
 /// `join_rule`, with the CPU's indexes of its input relations (`index`) or without them: a join the device runs
 /// reads its relations by its own sorts (`device`), so building the CPU's would be work for nothing. Without them
 /// the join must not run on the CPU (`open` parses it again with them when the device refuses it).
@@ -13034,281 +13027,154 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     Ok(j)
 }
 
-fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
-    use steps::{Src, Step};
-    use rerail_section::Bound;
-    let conn = conn.db();
-    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None });
-    let mut bound: Vec<bool> = Vec::new();
-    for &s in pre {
-        if bound.len() <= s { bound.resize(s + 1, false) }
-        bound[s] = true;
+/// What a spec's compile (`rule::compile`) reads of the run: the symbols, the lower strata's held relations, the
+/// functions and the text tests, and each input step's input, bound here by step with its index (the CPU's, or none
+/// where the device runs the join: `index`).
+struct Compiling<'a, 's> {
+    conn: crate::code_rule_dsl::facts::vtab::Db<'a>,
+    syms: &'s mut Interner,
+    index: bool,
+    /// Each input step's input and index, by step.
+    ins: Vec<Option<(Arc<InRel>, Arc<Csr>)>>,
+}
+
+impl rerail_exec::rule::compile::SpecFacts for Compiling<'_, '_> {
+    type Error = Error;
+    fn id(&mut self, x: &str) -> i64 {
+        self.syms.id(x)
     }
-    let mut steps = Vec::new();
-    let mut out = Vec::new();
-    let mut multi = Vec::new();
-    fn tok(t: &Tok, syms: &mut Interner) -> Option<Key> {
-        match t { Tok::Wild => None, Tok::Int(i) => Some(Key::Const(*i)), Tok::Sym(x) => Some(Key::Const(syms.id(x))), Tok::Slot(s) => Some(Key::Slot(*s as usize)) }
+    fn name(&self, c: i64) -> String {
+        self.syms.name(c)
     }
-    let grow = |b: &mut Vec<bool>, s: usize| if b.len() <= s { b.resize(s + 1, false) };
-    // An aggregate's value goes into its out slot: bound there (true), or tested where an earlier step bound it.
-    fn out_slot(o: &Tok, what: &str, bound: &mut Vec<bool>, syms: &mut Interner) -> Result<(usize, bool)> {
-        let Some(Key::Slot(o)) = tok(o, syms) else { return Err(err(format!("bad {what}"))) };
-        let bind = !bound.get(o).copied().unwrap_or(false);
-        if bound.len() <= o { bound.resize(o + 1, false) }
-        bound[o] = true;
-        Ok((o, bind))
+    fn set_id(&mut self, patterns: &[String]) -> i64 {
+        self.syms.id(&patterns.join(&crate::code_rule_dsl::logic::strings::SET_SEP.to_string()))
     }
-    // The items whose steps are left out: an anti-join with a relation held empty passes every row (a narrow copy
-    // read in place reads `!rr_gone_<x>`, empty for most copies: 286 such steps read 2 M rows, 145 ms, on leg-083).
-    let mut dropped: Vec<usize> = Vec::new();
-    for (at, item) in spec.items.iter().enumerate() {
-        // `skip`: an item read as if it were not in the spec (its slots bound before the first step).
-        if Some(at) == skip {
-            dropped.push(at);
-            continue;
-        }
-        let is_bound = |b: &Vec<bool>, k: Key| match k { Key::Slot(s) => b.get(s).copied().unwrap_or(false), Key::Const(_) => true };
-        if let JoinItem::Atom { neg: true, src: Source::Native(table), .. } = item
-            && on(conn).derived.read().get(table.as_str()).is_some_and(|r| r.len() == 0)
-        {
-            dropped.push(at);
-            continue;
-        }
-        match item {
-            JoinItem::Atom { src, args: atoks, .. } | JoinItem::Count { src, args: atoks, .. } | JoinItem::Extreme { src, args: atoks, .. } | JoinItem::StrJoin { src, args: atoks, .. } => {
-                let neg = matches!(item, JoinItem::Atom { neg: true, .. });
-                let extreme = matches!(item, JoinItem::Extreme { .. });
-                // A strjoin counts its rows as a count does, then joins its value column's.
-                let count = matches!(item, JoinItem::Count { .. } | JoinItem::StrJoin { .. });
-                let (mut keys, mut binds, mut tests) = (Vec::new(), Vec::new(), Vec::new());
-                let mut locals: HashMap<&str, usize> = HashMap::default();
-                for (col, t) in atoks.iter().enumerate() {
-                    let t = match t {
-                        spec::ArchivedArg::Local(local) if count || extreme => {
-                            if let Some(previous) = locals.insert(local.as_str(), col) { tests.push((col, previous)); }
-                            continue;
-                        }
-                        spec::ArchivedArg::Local(local) => return Err(err(format!("bad slot a{local}"))),
-                        spec::ArchivedArg::Tok(t) => t,
-                    };
-                    match tok(t, syms) {
-                        None => {}
-                        Some(k) if is_bound(&bound, k) => keys.push((col, k)),
-                        Some(Key::Slot(s)) => {
-                            if neg || count || extreme { return Err(err(format!("unbound v{s} in a negated or aggregated atom"))); }
-                            match binds.iter().find(|&&(_, b)| b == s) { Some(&(c0, _)) => tests.push((col, c0)), None => binds.push((col, s)) }
-                        }
-                        Some(Key::Const(_)) => unreachable!(),
-                    }
-                }
-                for &(_, s) in &binds { grow(&mut bound, s); bound[s] = true; }
-                // Every key set a component relation is probed by has its order (`Rel::want`).
-                if let Source::Delta(r) | Source::Full(r) = src && !keys.is_empty() {
-                    multi.push((*r as usize, keys.iter().map(|&(c, _)| c).collect()));
-                }
-                let src = match src {
-                    Source::Delta(r) => Src::Delta(*r as usize),
-                    Source::Full(r) if keys.len() >= 2 => {
-                        Src::FullMulti(*r as usize, keys.iter().map(|&(c, _)| c).collect())
-                    }
-                    Source::Full(r) => Src::Full(*r as usize),
-                    Source::Native(table) => {
-                        let rel = on(conn).derived.read().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
-                        let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
-                        let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
-                        Src::In(Bound(rel), Bound(ix))
-                    }
-                    // A held relation's version (decision 0364): a maintained stratum's removal and add joins read
-                    // its rows at the run's start, those gone and those new, in place.
-                    Source::Version(table, ver) => {
-                        // A changed input's versions are given beside it (`give_versions`); a held relation's are its marks.
-                        let on = on(conn);
-                        let given = on.given.lock().get(table.as_str()).cloned();
-                        let rel = if let Some([old, minus, plus, now]) = given {
-                            Some(match ver { spec::ArchivedVer::Old => old, spec::ArchivedVer::Minus => minus, spec::ArchivedVer::Plus => plus, spec::ArchivedVer::New => now })
-                        } else {
-                        let held = on.derived.read().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
-                        match ver {
-                            spec::ArchivedVer::New => Some(held),
-                            spec::ArchivedVer::Old => held.version_view(Ver::Old),
-                            spec::ArchivedVer::Minus => held.version_view(Ver::Minus),
-                            spec::ArchivedVer::Plus => held.version_view(Ver::Plus),
-                        }
-                        };
-                        let rel = rel.ok_or_else(|| err(format!("{table} has no version (it did not start from a kept relation)")))?;
-                        let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
-                        let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
-                        Src::In(Bound(rel), Bound(ix))
-                    }
-                    Source::Input(key) => {
-                        let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
-                        let rel = input_of(conn, &key.owned(), syms)?;
-                        let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
-                        Src::In(Bound(rel), Bound(ix))
-                    }
-                };
-                // An input's index is kept by its set of key columns (`InRel::index`), in the column order of the join
-                // that asked for it first. A probe reads its key in that order (the index's lead, its table, the
-                // order's columns, `candidates`): the step's keys go in it. In the step's own order, a second join on
-                // the same columns looked a node up in a constant's chain and found nothing (t50 step 1: `rf_ref` by
-                // `[0, 1, 2, 3]` through an index made for `[1, 0, 2, 3]`, a handoff's replacement that derived none
-                // of its 295 rows).
-                if let Src::In(_, ix) = &src {
-                    in_index_order(ix, &mut keys);
-                }
-                match item {
-                    JoinItem::StrJoin { x, by, sep, out: o, .. } => {
-                        let Some(Key::Const(sep)) = tok(sep, syms) else { return Err(err("a strjoin's separator is a constant")) };
-                        let (o, bind) = out_slot(o, "strjoin", &mut bound, syms)?;
-                        steps.push(Step::StrJoin { src, keys, tests, x: (x.0 as usize, x.1), by: by.iter().map(|b| (b.0 as usize, b.1)).collect(), sep, out: o, bind });
-                    }
-                    JoinItem::Extreme { op, col, out: o, bound: limit, .. } => {
-                        let col = *col as usize;
-                        if col >= atoks.len() { return Err(err("native scalar value column is out of range")); }
-                        let limit = match limit.as_ref() {
-                            Some(rerail_section::Tuple2(b, strict)) => match tok(b, syms) {
-                                Some(Key::Slot(s)) if bound.get(s).copied().unwrap_or(false) => Some((Key::Slot(s), *strict)),
-                                Some(Key::Const(c)) => Some((Key::Const(c), *strict)),
-                                _ => return Err(err("a bounded min or max reads its bound before it binds")),
-                            },
-                            None => None,
-                        };
-                        let (o, bind) = out_slot(o, "min or max", &mut bound, syms)?;
-                        let kind = match op { spec::ArchivedExtreme::Sum => ScalarKind::Sum, spec::ArchivedExtreme::Min => ScalarKind::Min, spec::ArchivedExtreme::Max => ScalarKind::Max };
-                        steps.push(Step::Scalar { src, keys, tests, col: Some(col), out: o, bind, kind, bag: None, bound: limit });
-                    }
-                    JoinItem::Count { out: o, .. } => {
-                        let (o, bind) = out_slot(o, "count", &mut bound, syms)?;
-                        steps.push(Step::Scalar { src, keys, tests, col: None, out: o, bind, kind: ScalarKind::Count, bag: None, bound: None });
-                    }
-                    _ => steps.push(Step::Atom { src, neg, keys, binds, tests }),
-                }
-            }
-            JoinItem::Cat { out: o, a, b } => {
-                let (o, a, b) = (tok(o, syms), tok(a, syms), tok(b, syms));
-                let (Some(Key::Slot(o)), Some(a), Some(b)) = (o, a, b) else { return Err(err(format!("bad cat: {item}"))) };
-                if !is_bound(&bound, a) || !is_bound(&bound, b) {
-                    if !is_bound(&bound, Key::Slot(o)) { return Err(err("cat of an unbound slot")); }
-                    let part = |b: &mut Vec<bool>, k: Key| match k {
-                        Key::Slot(s) if !is_bound(b, k) => { grow(b, s); b[s] = true; Some(s) }
-                        _ => None,
-                    };
-                    let (sa, sb) = (part(&mut bound, a), part(&mut bound, b));
-                    steps.push(Step::Split { whole: Key::Slot(o), a: sa, b: sb, ka: a, kb: b, last: false });
-                    continue;
-                }
-                let bind = !is_bound(&bound, Key::Slot(o));
-                grow(&mut bound, o); bound[o] = true;
-                steps.push(Step::Cat { out: o, a, b, bind });
-            }
-            JoinItem::Lt { a, b, or_eq } => {
-                let (Some(a), Some(b)) = (tok(a, syms), tok(b, syms)) else { return Err(err("bad comparison")) };
-                if !is_bound(&bound, a) || !is_bound(&bound, b) { return Err(err("order of an unbound slot")); }
-                steps.push(Step::Lt { a, b, or_eq: *or_eq });
-            }
-            JoinItem::Func { name, out: o, args } => {
-                let Some((name, kinds, _)) = crate::code_rule_dsl::logic::strings::functions::signature(name) else { return Err(err(format!("no function {name}"))) };
-                let args: Vec<Key> = args.iter().map(|t| tok(t, syms)).collect::<Option<Vec<_>>>().ok_or_else(|| err("a function of `_`"))?;
-                if args.len() != kinds.len() || args.iter().any(|&a| !is_bound(&bound, a)) { return Err(err(format!("{name} of unbound or missing arguments"))); }
-                let Some(Key::Slot(o)) = tok(o, syms) else { return Err(err("a function's value into a constant")) };
-                let bind = !is_bound(&bound, Key::Slot(o));
-                grow(&mut bound, o); bound[o] = true;
-                // A node's text or value is read through the run's binding of the long-text nodes, which holds its
-                // batch (`syntax::LongTexts`).
-                let texts = if crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.contains(&name) {
-                    let long = crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES;
-                    Some(Bound::new(match crate::code_rule_dsl::facts::vtab::bound_source(conn, long) {
-                        Some(nodes) => NodeTexts::Held(nodes),
-                        None => NodeTexts::At(conn.db().data_weak()),
-                    }))
+    fn held_empty(&self, table: &str) -> bool {
+        on(self.conn).derived.read().get(table).is_some_and(|r| r.len() == 0)
+    }
+    fn signature(&self, name: &str) -> Option<Vec<rerail_exec::rule::Of>> {
+        use crate::code_rule_dsl::logic::strings::functions::{self, Kind};
+        let (_, kinds, _) = functions::signature(name)?;
+        Some(kinds.iter().map(|k| match k { Kind::Text => rerail_exec::rule::Of::Text, Kind::Number => rerail_exec::rule::Of::Number }).collect())
+    }
+    fn test_op(&self, op: &str) -> bool {
+        crate::code_rule_dsl::logic::strings::TESTS.iter().any(|&t| t == op)
+    }
+    fn node_read(&self, name: &str) -> bool {
+        crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.iter().any(|&n| n == name)
+    }
+    fn kept(&self, name: &str, args: &[Key]) -> Option<u32> {
+        let (name, kinds, _) = crate::code_rule_dsl::logic::strings::functions::signature(name)?;
+        kept_text(name, kinds, args)
+    }
+    fn input(&mut self, at: usize, src: &Source, cols: &[usize]) -> Result<Vec<usize>> {
+        let rel = match src {
+            Source::Native(table) => on(self.conn).derived.read().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?,
+            // A held relation's version (decision 0364): a maintained stratum's removal and add joins read its rows at
+            // the run's start, those gone and those new, in place.
+            Source::Version(table, ver) => {
+                // A changed input's versions are given beside it (`give_versions`); a held relation's are its marks.
+                let on = on(self.conn);
+                let given = on.given.lock().get(table.as_str()).cloned();
+                let rel = if let Some([old, minus, plus, now]) = given {
+                    Some(match ver { spec::ArchivedVer::Old => old, spec::ArchivedVer::Minus => minus, spec::ArchivedVer::Plus => plus, spec::ArchivedVer::New => now })
                 } else {
-                    None
-                };
-                let kept = kept_text(name, kinds, &args).filter(|_| texts.is_none());
-                steps.push(Step::Func { name, kinds, args, out: o, bind, texts, kept });
-            }
-            JoinItem::Test { op, s, p, want } => {
-                use crate::code_rule_dsl::logic::strings;
-                let Some(&op) = strings::TESTS.iter().find(|&&t| t == op.as_str()) else { return Err(err(format!("no text test {op}"))) };
-                let (Some(s), Some(p)) = (tok(s, syms), tok(p, syms)) else { return Err(err("a text test of `_`")) };
-                if !is_bound(&bound, s) || !is_bound(&bound, p) { return Err(err(format!("{op} of an unbound slot"))); }
-                let matcher = match p {
-                    Key::Const(c) => {
-                        let patterns: Vec<String> = syms.name(c).split(strings::SET_SEP).map(str::to_owned).collect();
-                        // A pattern that does not compile matches nothing, as SQL's `str_test`: `strings::test` per row.
-                        strings::Matcher::new(op, &patterns).ok().map(Arc::new)
+                    let held = on.derived.read().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
+                    match ver {
+                        spec::ArchivedVer::New => Some(held),
+                        spec::ArchivedVer::Old => held.version_view(Ver::Old),
+                        spec::ArchivedVer::Minus => held.version_view(Ver::Minus),
+                        spec::ArchivedVer::Plus => held.version_view(Ver::Plus),
                     }
-                    Key::Slot(_) => None,
                 };
-                let test = matcher.as_ref().and_then(|m| crate::code_rule_dsl::text::table::test_id(m.plans()));
-                steps.push(Step::Test { op, s, p, matcher: matcher.map(Bound), test, want: *want });
+                rel.ok_or_else(|| err(format!("{table} has no version (it did not start from a kept relation)")))?
             }
-            JoinItem::DocOf { out: o, n } => {
-                let (Some(Key::Slot(o)), Some(n)) = (tok(o, syms), tok(n, syms)) else { return Err(err("bad docof")) };
-                if !is_bound(&bound, n) { return Err(err("the document of an unbound slot")); }
-                let bind = !is_bound(&bound, Key::Slot(o));
-                grow(&mut bound, o); bound[o] = true;
-                steps.push(Step::DocOf { out: o, n, bind });
-            }
-            JoinItem::TestSet { op, s, want, members } => {
-                // A text test against a set of symbols' names.
-                use crate::code_rule_dsl::logic::strings;
-                let Some(&op) = strings::TESTS.iter().find(|&&t| t == op.as_str()) else { return Err(err(format!("no text test {op}"))) };
-                let Some(s) = tok(s, syms) else { return Err(err("a text test of `_`")) };
-                if !is_bound(&bound, s) { return Err(err(format!("{op} of an unbound slot"))); }
-                let patterns = members.iter().map(|t| match tok(t, syms) { Some(Key::Const(c)) => Ok(syms.name(c).to_string()), _ => Err(err("a pattern that is not a constant")) }).collect::<Result<Vec<String>>>()?;
-                let matcher = strings::Matcher::new(op, &patterns).ok().map(Arc::new);
-                // A set that does not compile matches nothing, as SQL's `str_test`.
-                let p = Key::Const(syms.id(&patterns.join(&strings::SET_SEP.to_string())));
-                let test = matcher.as_ref().and_then(|m| crate::code_rule_dsl::text::table::test_id(m.plans()));
-                steps.push(Step::Test { op, s, p, matcher: matcher.map(Bound), test, want: *want });
-            }
-            JoinItem::In { a, want, set } => {
-                let Some(a) = tok(a, syms) else { return Err(err("a membership test of `_`")) };
-                if !is_bound(&bound, a) { return Err(err("a membership test of an unbound slot")); }
-                let set = set.iter().map(|t| match tok(t, syms) { Some(Key::Const(c)) => Ok(c), _ => Err(err("a set member that is not a constant")) }).collect::<Result<Vector<_>>>()?;
-                steps.push(Step::In { a, set, want: *want });
-            }
-            JoinItem::Doc { a, b, eq } => {
-                let (Some(a), Some(b)) = (tok(a, syms), tok(b, syms)) else { return Err(err("bad comparison")) };
-                if !is_bound(&bound, a) || !is_bound(&bound, b) { return Err(err("a document comparison of an unbound slot")); }
-                steps.push(Step::Doc { a, b, eq: *eq });
-            }
-            JoinItem::Eq { a, b, ne } => {
-                let (Some(a), Some(b)) = (tok(a, syms), tok(b, syms)) else { return Err(err("bad comparison")) };
-                if !is_bound(&bound, b) { return Err(err("comparison with an unbound right side")); }
-                match (*ne, a) {
-                    (false, Key::Slot(s)) if !is_bound(&bound, a) => { grow(&mut bound, s); bound[s] = true; steps.push(Step::Let { a: s, b }) }
-                    _ if !is_bound(&bound, a) => return Err(err("comparison with an unbound left side")),
-                    (false, _) => steps.push(Step::Eq { a, b }),
-                    _ => steps.push(Step::Ne { a, b }),
-                }
-            }
-            JoinItem::Near { down, .. } => return Err(err(format!("unknown join item {}", if *down { "down" } else { "near" }))),
-            JoinItem::Head(terms) => {
-                for t in terms {
-                    out.push(match t {
-                        spec::ArchivedHeadTok::Cat(a, b) => Term::Cat(*a as usize, *b as usize),
-                        spec::ArchivedHeadTok::Tok(t) => match tok(t, syms) { Some(Key::Const(c)) => Term::Const(c), Some(Key::Slot(s)) => Term::Slot(s), None => return Err(err("_ in a head")) },
-                    });
-                }
-            }
+            Source::Input(key) => input_of(self.conn, &key.owned(), self.syms)?,
+            Source::Delta(_) | Source::Full(_) => unreachable!("a component relation is read by the component, not bound"),
+        };
+        let ix = if self.index { rel.index(cols) } else { Arc::new(Csr::bare(cols)) };
+        let order = ix.cols.iter().copied().collect();
+        if self.ins.len() <= at {
+            self.ins.resize(at + 1, None);
         }
+        self.ins[at] = Some((rel, ix));
+        Ok(order)
     }
-    // Every head term reads a slot the body binds: an unbound one is refused here, not read out of range later.
-    let unbound = |s: usize| !bound.get(s).copied().unwrap_or(false);
-    if out.iter().any(|t| match t { Term::Slot(s) => unbound(*s), Term::Cat(a, b) => unbound(*a) || unbound(*b), Term::Const(_) => false }) {
-        return Err(err(format!("a head reads a slot its body does not bind: {}", spec.to_text())));
-    }
-    // Each step's plan step, where the planner said (a spec read from text did not: each step is its own).
-    let (from, plan_steps) = if spec.from.len() == steps.len() + dropped.len() {
-        (spec.from.iter().enumerate().filter(|(k, _)| !dropped.contains(k)).map(|(_, &p)| p as usize).collect(), spec.plan_steps as usize)
-    } else {
-        ((0..steps.len()).collect(), steps.len())
+}
+
+/// A compiled spec's steps as setfix's: each input and its index as the compile bound them (`Compiling::input`), each
+/// text test's matcher (its set's patterns, `sets`, or its constant's text split at `SET_SEP`) and test id, each node
+/// read's binding of the long-text nodes, each function's name and kinds as `strings::functions` holds them.
+fn bound_steps(conn: crate::code_rule_dsl::facts::vtab::Db<'_>, syms: &Interner, compiled: Vec<rerail_exec::rule::Step>, mut ins: Vec<Option<(Arc<InRel>, Arc<Csr>)>>, sets: &[(usize, Vec<String>)]) -> Vec<steps::Step> {
+    use rerail_exec::rule::{Src as P, Step as S};
+    use rerail_section::Bound;
+    use steps::{Src, Step};
+    use crate::code_rule_dsl::logic::strings;
+    let mut src = |s: P| match s {
+        P::Delta(r) => Src::Delta(r),
+        P::Full(r) => Src::Full(r),
+        P::FullMulti(r, cols) => Src::FullMulti(r, cols.into_iter().collect()),
+        P::In(at) => {
+            let (rel, ix) = ins[at].take().expect("an input bound at its step");
+            Src::In(Bound(rel), Bound(ix))
+        }
     };
-    let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols }).collect();
-    let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
+    compiled.into_iter().enumerate().map(|(at, s)| match s {
+        S::Unused { .. } => unreachable!("a compiled step is never unused: the analyses find those"),
+        S::Atom { src: s, neg, keys, binds, tests } => Step::Atom { src: src(s), neg, keys, binds, tests },
+        S::Cat { out, a, b, bind } => Step::Cat { out, a, b, bind },
+        S::Split { whole, a, b, ka, kb, last } => Step::Split { whole, a, b, ka, kb, last },
+        S::Eq { a, b } => Step::Eq { a, b },
+        S::Lt { a, b, or_eq } => Step::Lt { a, b, or_eq },
+        S::Scalar { src: s, keys, tests, col, kind, out, bind, bag: _, bound } => Step::Scalar { src: src(s), keys, tests, col, kind, out, bind, bag: None, bound },
+        S::Let { a, b } => Step::Let { a, b },
+        S::Ne { a, b } => Step::Ne { a, b },
+        S::Func { name, args, out, bind, texts, kept, .. } => {
+            let (name, kinds, _) = strings::functions::signature(&name).expect("a function the compile found");
+            // A node's text or value is read through the run's binding of the long-text nodes, which holds its
+            // batch (`syntax::LongTexts`).
+            let texts = texts.then(|| {
+                let long = crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES;
+                Bound::new(match crate::code_rule_dsl::facts::vtab::bound_source(conn, long) {
+                    Some(nodes) => NodeTexts::Held(nodes),
+                    None => NodeTexts::At(conn.db().data_weak()),
+                })
+            });
+            Step::Func { name, kinds, args, out, bind, texts, kept }
+        }
+        S::Doc { a, b, eq } => Step::Doc { a, b, eq },
+        S::DocOf { out, n, bind } => Step::DocOf { out, n, bind },
+        S::Test { op, s, p, want, .. } => {
+            let op = *strings::TESTS.iter().find(|&&t| t == op).expect("a text test the compile found");
+            let patterns: Option<Vec<String>> = match (sets.iter().find(|(k, _)| *k == at), p) {
+                (Some((_, patterns)), _) => Some(patterns.clone()),
+                (None, Key::Const(c)) => Some(syms.name(c).split(strings::SET_SEP).map(str::to_owned).collect()),
+                (None, Key::Slot(_)) => None,
+            };
+            // A pattern or set that does not compile matches nothing, as SQL's `str_test`: `strings::test` per row.
+            let matcher = patterns.and_then(|patterns| strings::Matcher::new(op, &patterns).ok().map(Arc::new));
+            let test = matcher.as_ref().and_then(|m| crate::code_rule_dsl::text::table::test_id(m.plans()));
+            Step::Test { op, s, p, matcher: matcher.map(Bound), test, want }
+        }
+        S::In { a, set, want } => Step::In { a, set: set.into_iter().collect(), want },
+        S::StrJoin { src: s, keys, tests, x, by, sep, out, bind } => Step::StrJoin { src: src(s), keys, tests, x, by, sep, out, bind },
+    }).collect()
+}
+
+/// A native join's steps from its spec (`rule::compile`), bound here (`bound_steps`), then analysed (`analysed`).
+fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
+    use rerail_exec::rule::compile::{self, Refused};
+    let conn = conn.db();
+    let mut facts = Compiling { conn, syms, index, ins: Vec::new() };
+    let compile::Compiled { steps, out, nslots, multi, from, plan_steps, dropped, sets } = match compile::compile(spec, &mut facts, pre, skip) {
+        Ok(c) => c,
+        Err(Refused::Spec(m)) => return Err(err(m)),
+        Err(Refused::Input(e)) => return Err(e),
+    };
+    let Compiling { syms, ins, .. } = facts;
+    let steps = bound_steps(conn, syms, steps, ins, &sets);
+    let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols: cols.into_iter().collect() }).collect();
+    let plan = steps::Plan { steps, out, nslots, multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from: from.into_iter().collect(), plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
     // The two texts' atoms, found once: each constant's text read from the shared atoms instead (`name`, a copy under
     // their lock) waited on the threads interning (the 50-file data layer, 240 samples blocked). A deferred atom's
     // text may have a stored atom too: read as before.

@@ -226,7 +226,7 @@ pub enum Edit {
     /// The scalar step's summaries are its bag's (`scalars::plan`).
     Bag(usize, Arc<scalars::Bag>),
     /// The step (an atom, a count, a min or max, a strjoin) probes its input through this index (`index_then`), its
-    /// keys in the index's column order (`in_index_order`, t50 step 9).
+    /// keys in the index's column order (`rule::compile::in_index_order`, t50 step 9).
     Index(usize, Arc<Csr>),
     /// The split is at the last "." alone (`last_splits`).
     Last(usize),
@@ -245,7 +245,8 @@ impl Plan {
                 }
                 Edit::Index(i, ix) => {
                     if let Step::Atom { src: Src::In(_, at), keys, .. } | Step::Scalar { src: Src::In(_, at), keys, .. } | Step::StrJoin { src: Src::In(_, at), keys, .. } = &mut self.steps[i] {
-                        super::in_index_order(&ix, keys);
+                        let order: Vec<usize> = ix.cols.iter().copied().collect();
+                        rerail_exec::rule::compile::in_index_order(&order, keys);
                         *at = Bound(ix);
                     }
                 }

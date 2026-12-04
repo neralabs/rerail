@@ -5,11 +5,12 @@
 //! (`class_site::plan`); the class executor reads them without setfix.
 //!
 //! S4b1 moved the chain here, S4b2a the fusion of a step's filters into a row program (`fuse`) and its fit to a
-//! record, S4b2b the analyses a plan is edited and read by (`analyse`); the spec's compile into steps follows (S4b3).
+//! record, S4b2b the analyses a plan is edited and read by (`analyse`), S4b3 the spec's compile into steps (`compile`).
 //! A chain asks the facts for a step's fused program (`RuleFacts::Fused`: exec's plain one, as the run holds it) and
 //! carries it.
 
 pub mod analyse;
+pub mod compile;
 pub mod fuse;
 
 use rerail_logic_core::code_rule_dsl::logic::analysis::Decision;
