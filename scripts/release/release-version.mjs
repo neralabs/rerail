@@ -30,6 +30,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { acceptedFloor, admitsRefusingCore, changelogEntryTypeRefusal, changelogLead, changelogSection, CORE_NAME, coreBeforeFloor, coreFloor, coreTag, coreTagRefusal, dimensionedRules, heldOffRules, isOpenRange, newerFloor, nextCoreVersion, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, publishedPackDocuments, releasedCoreRefusals, rerailRules, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore } from "./core.mjs";
+import { BEFORE_MERGING } from "./prep/before-merging.mjs";
 import { coreChanges } from "./core-paths.mjs";
 import { packRuleChanges, packRuleNotes, packRules, releasedPackChangelog, rerailRuleHeader } from "./pack-changelog.mjs";
 import { changesetNotes, changesetTypeRefusal, listPacks, readChangesets, ROOT } from "./packs.mjs";
@@ -42,21 +43,6 @@ import { changesetNotes, changesetTypeRefusal, listPacks, readChangesets, ROOT }
 const QUOTED_NOTES = 58_000;
 /** How many of the core paths that changed the description lists. */
 const LISTED_CHANGES = 20;
-/**
- * What whoever merges the Release pull request confirms first, each a box to tick in its description. A pull request's
- * author confirms the same of their own change (.github/pull_request_template.md); this is the check of the release
- * as a whole.
- */
-const BEFORE_MERGING = [
-  "**Release notes.** The notes above are accurate and complete, and each says what changed for the person upgrading.",
-  "**Documentation.** `README.md` and `docs/` are accurate for what this releases: nothing merged since the last release left them behind.",
-  "**`context7.json`.** Its folders, exclusions and rules match the docs and commands as they are now, so AI tools pull current Rerail docs.",
-  "**Skills and slash commands.** `skills/`, `plugins/*/skills/` and the `/rerail-*` commands in `src/harness/rerail-commands.ts` name only commands, flags and output this release's CLI has, and describe its engine as it is: the rule format, what a rule can match, the languages it parses. Running them comes before promoting.",
-  "**`docs/internal-testing.md`.** It lists exactly the features in internal testing, and marks each one graduated or removed.",
-  "**Scrub.** No internal name, customer name, internal URL or old product name (such as \"Tempo\") in the code, the docs, or the commit messages and pull request text since the last release. `npm run check` catches only internal ticket IDs and a few stale paths in tracked files.",
-  "**npm package pages.** `README.md`, and `keywords` and `repository` in `package.json`, are current for core and every pack.",
-];
-
 // A large buffer: the paths changed since the last core tag can run past Node's 1 MiB default (21,265 of them once the
 // pack test data left git), which failed the run with ENOBUFS.
 const run = (command, args) => execFileSync(command, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 });
@@ -339,7 +325,7 @@ if (rows.length === 0) {
     if (!core.notes) {
       lines.push("", "> [!WARNING]", `> No changelog entry is pending in \`.changelog/\` and \`CHANGELOG.md\` has no unreleased notes, so ${core.version}'s says it has no changelog entries. To add notes, add entries in \`.changelog/\` on \`main\`: this pull request picks them up.`);
     } else if (changelogLead(changelogSection(readText("CHANGELOG.md"), core.version)) === "") {
-      lines.push("", "> [!WARNING]", `> ${core.version}'s notes open with an entry and have no lead: CI fails this pull request until a paragraph saying what the release gives the people who upgrade is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes"). This pull request picks it up.`);
+      lines.push("", "> [!WARNING]", `> ${core.version}'s notes open with an entry and have no lead yet: CI fails this pull request until the release-prep workflow writes one in its commit on top, or until one is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes").`);
     }
   }
   if (coreRanges.raised.length > 0) {

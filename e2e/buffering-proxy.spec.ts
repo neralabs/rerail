@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "./dashboard-test.js";
 import { startHoldingProxy } from "./support/holding-proxy.js";
-import { scenarioDashboardUrl, seedScenarioFolder, startScenarioDaemon } from "./support/scenario-daemon.js";
+import { oneTimeLink, scenarioDashboardUrl, seedScenarioFolder, startScenarioDaemon } from "./support/scenario-daemon.js";
 
 /**
  * Something between the browser and the daemon can hold a streamed response until it ends: a proxy that buffers
@@ -52,12 +52,16 @@ test("the dashboard reads again and says Live after a daemon restart behind a pr
     let reads = 0;
     page.on("request", request => { if (new URL(request.url()).pathname === "/api/repositories") reads += 1; });
     const status = page.locator("#statusText");
-    await page.goto(scenarioDashboardUrl(proxy.origin, manifest.primary));
+    const dashboard = scenarioDashboardUrl(proxy.origin, manifest.primary);
+    await page.goto(dashboard);
     await expect(status).toHaveText("Live", { timeout: 20_000 });
 
     await daemon.stop();
     await expect(status).not.toHaveText("Live", { timeout: 15_000 });
     daemon = await startScenarioDaemon(manifest, { port });
+    // Every start mints a new capability, so the browser needs a fresh link: opened in another tab, as `rerail manage`
+    // opens it, it connects this one too, which reads again without a reload.
+    await (await context.newPage()).goto(await oneTimeLink(daemon.origin, daemon.accessToken, dashboard));
 
     await expect(status).toHaveText("Live", { timeout: 45_000 });
     // The read that found the daemon back opened a stream the proxy holds: two missed beats (12 s), then the pace.

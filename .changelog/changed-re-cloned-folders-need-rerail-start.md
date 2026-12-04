@@ -1,1 +1,0 @@
-A new clone of a repository Rerail already knows, or a folder re-cloned at a recorded path, that a coding agent's session reaches first runs none of that repository's rules until you run `rerail start` there in your own terminal; `/rerail-start` from the agent's session no longer does it.

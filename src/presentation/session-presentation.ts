@@ -727,6 +727,8 @@ export interface RerailSummaryRead {
   presentation: SessionPresentation | null;
   /** The presentation's repository state; without a session, the repository's (`SummaryState`). */
   repositoryState: SummaryState;
+  /** Without a session, false where the daemon read the checkout as one no person accepted (`notSetUpPresentation`). */
+  accepted?: false;
   /**
    * The rules page of the daemon that answered the read, scoped to the repository and checkout its answer names (the
    * repository picker where it names none); null when no daemon answered.
@@ -752,7 +754,8 @@ export interface RerailSummaryRequest {
 export async function readRerailSummary({ host, sessionId, cwd, startState }: RerailSummaryRequest): Promise<RerailSummaryRead> {
   if (sessionId === undefined) {
     const { state, answer } = await daemonRepositoryState(cwd, host);
-    return { presentation: null, repositoryState: await summaryState(state, startState), rulesUrl: rulesPage(answer) };
+    const read: RerailSummaryRead = { presentation: null, repositoryState: await summaryState(state, startState), rulesUrl: rulesPage(answer) };
+    return read.repositoryState === "not-set-up" && answer?.response.accepted === false ? { ...read, accepted: false } : read;
   }
   const { presentation, answer } = await presentationOutcome({ sessionId, host, cwd, onDemand: true, startState });
   return { presentation, repositoryState: presentation.repositoryState, rulesUrl: rulesPage(answer) };
