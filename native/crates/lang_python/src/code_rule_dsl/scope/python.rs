@@ -13,6 +13,7 @@ use ast_grep_core::{Doc, Node};
 use std::sync::OnceLock;
 
 pub mod typedefs;
+mod sweep;
 
 use super::options::PythonTyping;
 use typedefs::{
@@ -240,9 +241,122 @@ fn same<'r, S: Syntax<'r>>(left: &S, right: Option<&S>) -> bool {
 
 /// Builds a Python file's table: Ruff's visit of the module, then its string type definitions.
 pub(crate) fn visit<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading: Reading) -> Visit {
-    visit_module(builder, root, reading)?;
+    // The check (`RERAIL_SWEEP_CHECK`): the table also built by the visit, the two compared.
+    let visited = check::mode().map(|mode| {
+        let mut twin = builder.twin();
+        let built = visit_module(&mut twin, root, reading)
+            .and_then(|()| {
+                twin.table.sort_references();
+                string_type_definitions(&mut twin, root, reading)
+            })
+            .map(|()| check::dump(&twin.table));
+        (mode, built)
+    });
+    sweep::sweep_module(builder, root, reading)?;
     builder.table.sort_references();
-    string_type_definitions(builder, root, reading)
+    let built = string_type_definitions(builder, root, reading);
+    if let Some((mode, visited)) = visited {
+        check::compare(mode, &root.text(), visited, built.as_ref().map(|()| check::dump(&builder.table)));
+    }
+    built
+}
+
+/// The sweep's check against the visit: both tables written out, scopes by their span and kind, each name's bindings
+/// in the order `finish` sorts them to.
+mod check {
+    use super::*;
+    use std::fmt::Write as _;
+    use std::sync::OnceLock;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub(super) enum Mode {
+        Panic,
+        Log,
+    }
+
+    pub(super) fn mode() -> Option<Mode> {
+        static MODE: OnceLock<Option<Mode>> = OnceLock::new();
+        *MODE.get_or_init(|| match std::env::var("RERAIL_SWEEP_CHECK").as_deref() {
+            Ok("panic") | Ok("1") => Some(Mode::Panic),
+            Ok("log") => Some(Mode::Log),
+            _ => None,
+        })
+    }
+
+    pub(super) fn dump(table: &ScopeTable) -> String {
+        let key = |scope: u32| {
+            let scope = &table.scopes[scope as usize];
+            format!("{:?}{:?}", scope.kind, scope.range)
+        };
+        let mut out = String::new();
+        let mut scopes = table
+            .scopes
+            .iter()
+            .map(|scope| {
+                format!(
+                    "scope {:?}{:?} parent {:?} nonlocals {:?} stars {:?}",
+                    scope.kind,
+                    scope.range,
+                    scope.parent.map(key),
+                    scope.nonlocals,
+                    scope.stars
+                )
+            })
+            .collect::<Vec<_>>();
+        scopes.sort();
+        let mut chains = table
+            .bindings
+            .every()
+            .map(|(scope, name, chain)| {
+                let mut chain = chain.to_vec();
+                chain.sort_by_key(|binding| (binding.deferred, binding.offset));
+                format!("chain {} {name:?} {chain:?}", key(scope))
+            })
+            .collect::<Vec<_>>();
+        chains.sort();
+        for line in scopes.iter().chain(&chains) {
+            let _ = writeln!(out, "{line}");
+        }
+        for reference in &table.references {
+            let _ = writeln!(out, "reference {} {:?}", key(reference.scope), Reference { scope: 0, ..*reference });
+        }
+        let mut locals = table.locals_scopes.iter().map(|&scope| key(scope)).collect::<Vec<_>>();
+        locals.sort();
+        let _ = writeln!(out, "locals {locals:?}");
+        let _ = writeln!(out, "all {:?}", table.dunder_all);
+        let _ = writeln!(out, "imports {:?}", table.module_imports);
+        let _ = writeln!(out, "annotations {:?}", table.annotations.iter().map(|annotation| key(annotation.scope)).collect::<Vec<_>>());
+        let _ = writeln!(out, "cost {}", table.cost);
+        out
+    }
+
+    pub(super) fn compare(mode: Mode, source: &str, visited: Result<String, BuildError>, swept: Result<String, &BuildError>) {
+        let (visited, swept) = match (visited, swept) {
+            (Ok(visited), Ok(swept)) => (visited, swept),
+            (Err(_), Err(_)) => return,
+            (visited, swept) => {
+                report(mode, source, &format!("one failed: visit {:?}, sweep {:?}", visited.err(), swept.err()));
+                return;
+            }
+        };
+        if visited == swept {
+            return;
+        }
+        let first = visited
+            .lines()
+            .zip(swept.lines())
+            .find(|(a, b)| a != b)
+            .map_or_else(|| "lengths differ".to_owned(), |(a, b)| format!("visit: {a}\n sweep: {b}"));
+        report(mode, source, &first);
+    }
+
+    fn report(mode: Mode, source: &str, what: &str) {
+        let head = source.chars().take(300).collect::<String>();
+        match mode {
+            Mode::Panic => panic!("SWEEP-CHECK {what}\n--- source head:\n{head}"),
+            Mode::Log => eprintln!("SWEEP-CHECK {what}"),
+        }
+    }
 }
 
 /// Orders each name's bindings as Ruff adds them: the body in order, then what function bodies
