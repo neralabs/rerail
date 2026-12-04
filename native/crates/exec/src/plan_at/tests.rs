@@ -125,10 +125,12 @@ fn the_catalogue_is_logic_cores() {
 }
 
 /// A run of native relations by name (`r:`), each in parts, each part a relation in a block of its own kept for the
-/// test, and its symbols.
+/// test, and its symbols; its views, and the keys its record holds one row a value.
 struct Run {
     rels: Vec<(Source, Vec<&'static Relation>)>,
     atoms: Vec<String>,
+    views: Vec<(Source, ViewAt)>,
+    ones: Vec<(Source, Vec<usize>)>,
 }
 
 impl Run {
@@ -138,7 +140,7 @@ impl Run {
             let parts = parts.iter().map(|&n| relation(Box::leak(Box::new(block())), n)).collect();
             (Source::Native(name.to_owned()), parts)
         }).collect();
-        Run { rels, atoms: Vec::new() }
+        Run { rels, atoms: Vec::new(), views: Vec::new(), ones: Vec::new() }
     }
 }
 
@@ -146,8 +148,8 @@ impl PlanAt for Run {
     fn relation(&self, s: &Source) -> Option<Vec<Part<'_>>> {
         self.rels.iter().find(|(x, _)| x == s).map(|(_, r)| r.iter().map(|&r| Part::whole(r)).collect())
     }
-    fn view(&self, _: &Source) -> bool {
-        false
+    fn view(&self, s: &Source) -> Option<ViewAt> {
+        self.views.iter().find(|(x, _)| x == s).map(|(_, v)| v.clone())
     }
     fn atom(&mut self, x: &str) -> i64 {
         let at = self.atoms.iter().position(|a| a == x).unwrap_or_else(|| {
@@ -158,6 +160,15 @@ impl PlanAt for Run {
     }
     fn text(&self, c: i64) -> String {
         self.atoms[c as usize - 1].clone()
+    }
+    fn is_text(&self, c: i64, x: &str) -> bool {
+        self.atoms.iter().position(|a| a == x).is_some_and(|at| at as i64 + 1 == c)
+    }
+    fn one_row(&self, s: &Source, cols: &[usize]) -> bool {
+        self.ones.iter().any(|(x, k)| x == s && k.iter().all(|c| cols.contains(c)))
+    }
+    fn read_facts(&self, _: &Source, _: &[usize]) -> Option<ReadFacts> {
+        None
     }
     fn recorded(&self, _: &str, _: usize, _: &[usize]) -> Option<Seen> {
         None
@@ -173,7 +184,7 @@ impl PlanAt for Run {
 /// `text`'s spec compiled over `run` (`Compiling`): its steps and items dropped, or why not.
 fn compiled(run: &mut Run, text: &str) -> Result<crate::rule::compile::Compiled, String> {
     let join = crate::spec::JoinSpec::parse(text).expect("a join's text").encode();
-    match crate::rule::compile::compile(&join, &mut Compiling { at: run }, &[], None) {
+    match crate::rule::compile::compile(&join, &mut Compiling::new(run), &[], None) {
         Ok(c) => Ok(c),
         Err(crate::rule::compile::Refused::Spec(m)) => Err(format!("spec: {m}")),
         Err(crate::rule::compile::Refused::Input(m)) => Err(format!("input: {m}")),
@@ -206,4 +217,117 @@ fn an_input_the_run_lacks_refuses() {
     let mut run = Run::of(&[("edge", &[8])]);
     let why = compiled(&mut run, &format!("pos {EDGE} v0 v1\npos {GONE} v1\nhead v0")).err().expect("refused");
     assert!(why.starts_with("input: no relation of Native(\"gone\")"), "{why}");
+}
+
+/// `text`'s spec compiled and analysed over `run`.
+fn analysed_over(run: &mut Run, text: &str) -> Analysed {
+    let join = crate::spec::JoinSpec::parse(text).expect("a join's text").encode();
+    let mut facts = Compiling::new(run);
+    let Ok(c) = crate::rule::compile::compile(&join, &mut facts, &[], None) else { panic!("its steps") };
+    let srcs = facts.srcs;
+    super::analysed(&c.steps, &c.out, &c.multi, &srcs, run)
+}
+
+/// A source of nodes (`n`, `p`, `c`): read by its own id in `n`, one row a value of `n`, one row a parent and place.
+struct Nodes;
+
+impl vtab::Source for Nodes {
+    fn columns(&self) -> Vec<String> {
+        vec!["n".into(), "p".into(), "c".into()]
+    }
+    fn len(&self) -> usize {
+        0
+    }
+    fn estimated_matches(&self, _: usize, _: bool) -> usize {
+        0
+    }
+    fn indexed(&self, _: usize) -> bool {
+        false
+    }
+    fn lookup(&self, _: usize, _: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+        None
+    }
+    fn value(&self, _: usize, _: usize) -> i64 {
+        0
+    }
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::no_rows()
+    }
+    fn read_own_batch(&self, column: usize, _: &[i64], _: &[usize], _: &mut [i64], _: &mut [u8], _: &mut vtab::ProbeCursor) -> bool {
+        column == 0
+    }
+    fn keys_rows(&self, column: usize) -> bool {
+        column == 0
+    }
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> vtab::OneRow {
+        let has = |c: usize, constant: bool| keyed.iter().any(|&(x, v)| x == c && (!constant || v.is_some()));
+        if has(1, false) && has(2, true) { vtab::OneRow::Shape } else { vtab::OneRow::No }
+    }
+}
+
+/// A view's facts are its source's, through its columns: its own read and one row a value by `n`, one row by a parent
+/// and a place its constant holds; whole with no constants or id list, a batch's read while its columns fit one.
+#[test]
+fn a_views_facts_are_its_sources() {
+    let v = ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false };
+    assert!(v.whole() && v.own_batch() && v.reads_own(0) && !v.reads_own(1) && v.keys_rows(0) && !v.keys_rows(1));
+    assert!(!v.names_one_row(&[(1, Key::Slot(0))]), "a parent alone");
+    let placed = ViewAt { eqs: vec![(2, 0)], ..v.clone() };
+    assert!(placed.names_one_row(&[(1, Key::Slot(0))]) && !placed.whole() && placed.own_batch(), "a parent, its place a constant");
+    let picked = ViewAt { ids: true, ..v.clone() };
+    assert!(!picked.whole() && !picked.read_by_own() && !picked.own_batch(), "an id list chooses its rows");
+    let wide = ViewAt { cols: vec![0; READ + 1], ..v };
+    assert!(!wide.own_batch(), "more columns than a batch reads");
+}
+
+/// A view's atom keyed by its own-read column is a lookup; a derived input's key is one row a value, and its atom a
+/// lookup, where the run's record says so (`PlanAt::one_row`), and not where it holds none.
+#[test]
+fn single_rows_from_the_runs_record() {
+    let text = format!("pos {EDGE} v0 v1\npos {GONE} v1 v2\nhead v0 v2");
+    let mut run = Run::of(&[("edge", &[8]), ("gone", &[8])]);
+    let a = analysed_over(&mut run, &text);
+    assert_eq!((a.one[1], a.lookups[1]), (false, false), "no record: many");
+    run.ones.push((Source::Native("gone".into()), vec![0]));
+    let a = analysed_over(&mut run, &text);
+    assert_eq!((a.one[1], a.lookups[1]), (true, true), "recorded: one row, a lookup");
+
+    let mut run = Run::of(&[("edge", &[8])]);
+    run.views.push((Source::Native("gone".into()), ViewAt { src: Arc::new(Nodes), cols: vec![0, 1], eqs: Vec::new(), ids: false }));
+    let a = analysed_over(&mut run, &text);
+    assert!(a.one[1] && a.lookups[1], "a view read by its own id");
+}
+
+/// A ranged read of a derived input reads its key's order then the range's column where the plan reads it in an order
+/// its key leads (none planned yet here: the plan makes it), and no range where its key names one row.
+#[test]
+fn a_ranged_read_in_its_keys_order() {
+    use rerail_logic_core::code_rule_dsl::logic::access::Form;
+    let text = format!("pos {EDGE} v0 v1\npos {GONE} v0 v2\nlt v1 v2\nhead v0 v2");
+    let mut run = Run::of(&[("edge", &[8]), ("gone", &[8])]);
+    let a = analysed_over(&mut run, &text);
+    assert_eq!(a.ranges[1].map(|r| r.col), Some(1));
+    assert_eq!(a.ordered, vec![(1, 1)], "its key then column 1");
+    run.ones.push((Source::Native("gone".into()), vec![0]));
+    let a = analysed_over(&mut run, &text);
+    assert_eq!(a.ranges[1], None, "one row: nothing to range");
+    assert!(super::key_led(None) && super::key_led(Some(Form::InPlace)) && super::key_led(Some(Form::Order)) && super::key_led(Some(Form::WaveOrder)));
+    assert!(!super::key_led(Some(Form::Block)) && !super::key_led(Some(Form::WaveHashOrder)) && !super::key_led(Some(Form::Bitmaps)), "hash-led or bitmaps");
+}
+
+/// A split whose second part a later test requires to hold no "." is at the last ".", the run's "." symbol; a test of
+/// a constant the run holds no "." for leaves it.
+#[test]
+fn a_last_split_by_the_runs_dot() {
+    let steps = |dot: i64| vec![
+        Step::Split { whole: Key::Slot(0), a: Some(1), b: Some(2), ka: Key::Slot(1), kb: Key::Slot(2), last: false },
+        Step::Test { op: "contains".into(), s: Key::Slot(2), p: Key::Const(dot), matcher: false, test: None, want: false },
+    ];
+    let mut run = Run::of(&[]);
+    let dot = run.atom(".");
+    let other = run.atom("x");
+    let a = super::analysed(&steps(dot), &[Term::Slot(0), Term::Slot(1)], &[], &[], &run);
+    assert!(matches!(a.steps[0], Step::Split { last: true, .. }) && matches!(a.steps[1], Step::Unused { .. }));
+    let a = super::analysed(&steps(other), &[Term::Slot(0), Term::Slot(1)], &[], &[], &run);
+    assert!(matches!(a.steps[0], Step::Split { last: false, .. }) && matches!(a.steps[1], Step::Test { .. }));
 }

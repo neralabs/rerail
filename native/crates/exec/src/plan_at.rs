@@ -1,13 +1,81 @@
 //! The planning facts through the run (the Class Executor plan, S4d1): what the planner reads of the run to plan a
 //! component (its steps, chain, order plan and layouts), setfix not called. The planner's run implements `PlanAt`;
 //! a relation's facts are read off its block as it lies (`lies_on`, `by_value`, `hash_index`), and the
-//! functions' catalogue off logic_core's tables (`catalogue`).
+//! functions' catalogue off logic_core's tables (`catalogue`). A spec compiles over it (`Compiling`, S4d2) and its
+//! steps are analysed over it (`analysed`, S4d3).
+
+use std::sync::Arc;
 
 use rerail_blocks::relation::Relation;
+use rerail_logic_core::code_rule_dsl::facts::vtab;
 
 use crate::orders::Seen;
-use crate::rule::DeviceFn;
+use crate::rule::analyse::{self, Bag, Edit, PlanFacts, Ranged, ViewFacts};
+use crate::rule::{DeviceFn, Key, Src, Step, Term};
 use crate::spec::Source;
+
+/// The columns and constants a source's batch read takes (`vtab::Source::read_own_batch`): a view of more is not read
+/// as one batch (`ViewAt::own_batch`).
+pub const READ: usize = 8;
+
+/// A view the run binds (`PlanAt::view`): its source, the source's column each of its columns reads, its constants
+/// (a source's column and its value), and whether an id list (a version's, a pick's) chooses its rows.
+#[derive(Clone)]
+pub struct ViewAt {
+    pub src: Arc<dyn vtab::Source>,
+    pub cols: Vec<usize>,
+    pub eqs: Vec<(usize, i64)>,
+    pub ids: bool,
+}
+
+impl ViewAt {
+    /// Neither its constants nor an id list filter it.
+    pub fn whole(&self) -> bool {
+        self.eqs.is_empty() && !self.ids
+    }
+
+    /// Whether its rows are read by their own ids: no id list, or constants chose them from a source that reads its
+    /// own whenever asked.
+    pub fn read_by_own(&self) -> bool {
+        !self.ids || (!self.eqs.is_empty() && self.src.reads_own_whenever())
+    }
+
+    /// Read by its own ids, its columns and constants within a batch's read.
+    pub fn own_batch(&self) -> bool {
+        self.read_by_own() && self.cols.len() + self.eqs.len() <= READ
+    }
+
+    /// Whether its source reads rows by their own id in its column `c`.
+    pub fn reads_own(&self, c: usize) -> bool {
+        self.cols.get(c).is_some_and(|&col| self.src.read_own_batch(col, &[], &[], &mut [], &mut [], &mut vtab::ProbeCursor::default()))
+    }
+
+    /// Whether its source states its column `c` has at most one row a value.
+    pub fn keys_rows(&self, c: usize) -> bool {
+        self.cols.get(c).is_some_and(|&col| self.src.keys_rows(col))
+    }
+
+    /// Whether its source states `keys` (a step's, by its columns) name at most one row together, its constants with
+    /// them: a view's constants key its probe too.
+    pub fn names_one_row(&self, keys: &[(usize, Key)]) -> bool {
+        let keyed: Vec<(usize, Option<i64>)> = keys.iter().filter_map(|&(c, k)| Some((*self.cols.get(c)?, match k {
+            Key::Const(x) => Some(x),
+            Key::Slot(_) => None,
+        }))).chain(self.eqs.iter().map(|&(c, x)| (c, Some(x)))).collect();
+        self.src.names_one_row(&keyed) != vtab::OneRow::No
+    }
+}
+
+/// A derived relation's own facts its read is priced from (`PlanAt::read_facts`, `orders::planned_read`): its name and
+/// width, the key's columns' distinct values (its statistics', else its rows), and whether a producer of the run wrote
+/// it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadFacts {
+    pub name: String,
+    pub k: usize,
+    pub distinct: f64,
+    pub produced: bool,
+}
 
 /// The run, as the planner reads it to plan a component.
 pub trait PlanAt {
@@ -16,12 +84,20 @@ pub trait PlanAt {
     /// its block hash indexes. `None` where the run holds none by that source (a view's rows are its source's); no
     /// parts where it holds it with no rows.
     fn relation(&self, s: &Source) -> Option<Vec<Part<'_>>>;
-    /// Whether input `s` is a view (its rows a source's, kept or tested by the view): a class reads none.
-    fn view(&self, s: &Source) -> bool;
+    /// Input `s`'s view, where it is one (its rows a source's, kept or tested by the view): a class reads none.
+    fn view(&self, s: &Source) -> Option<ViewAt>;
     /// The symbol of text `x`, interned as the walk interns it.
     fn atom(&mut self, x: &str) -> i64;
     /// The text of symbol `c`.
     fn text(&self, c: i64) -> String;
+    /// Whether constant `c` is the symbol of text `x`, no symbol made.
+    fn is_text(&self, c: i64, x: &str) -> bool;
+    /// Whether the run's record says each value of key `cols` names at most one live row of relation `s`'s rows as
+    /// they are now: a key its maker checked, or one measured where it lies (`Part::key_one`), or a key of an index in
+    /// its block measured where it lies; a relation of one row or none. None measured: `false`.
+    fn one_row(&self, s: &Source, cols: &[usize]) -> bool;
+    /// Relation `s`'s own facts its read by key `cols` is priced from: `None` for a view, or a relation with no name.
+    fn read_facts(&self, s: &Source, cols: &[usize]) -> Option<ReadFacts>;
     /// The run's record of its earlier chunks' reads of relation `name` (`k` columns) by key set `cols`, as the
     /// planner's prices read it (`orders::read_form`): `None` where none read it so.
     fn recorded(&self, name: &str, k: usize, cols: &[usize]) -> Option<Seen>;
@@ -134,6 +210,14 @@ pub fn owned_source(s: &crate::spec::ArchivedSource) -> Source {
 /// key as a set.
 pub struct Compiling<'p, P: ?Sized> {
     pub at: &'p mut P,
+    /// Each input's source by its number (the step it was bound at, `Src::In`): what the analyses read its facts by.
+    pub srcs: Vec<Option<Source>>,
+}
+
+impl<'p, P: ?Sized> Compiling<'p, P> {
+    pub fn new(at: &'p mut P) -> Compiling<'p, P> {
+        Compiling { at, srcs: Vec::new() }
+    }
 }
 
 impl<P: PlanAt + ?Sized> crate::rule::compile::SpecFacts for Compiling<'_, P> {
@@ -164,14 +248,171 @@ impl<P: PlanAt + ?Sized> crate::rule::compile::SpecFacts for Compiling<'_, P> {
     fn kept(&self, name: &str, args: &[crate::rule::Key]) -> Option<u32> {
         catalogue::kept(name, self.at.device_text(name), args)
     }
-    fn input(&mut self, _at: usize, src: &crate::spec::ArchivedSource, cols: &[usize]) -> Result<Vec<usize>, String> {
+    fn input(&mut self, at: usize, src: &crate::spec::ArchivedSource, cols: &[usize]) -> Result<Vec<usize>, String> {
         let src = owned_source(src);
-        if self.at.view(&src) || self.at.relation(&src).is_some() {
-            Ok(cols.to_vec())
-        } else {
-            Err(format!("no relation of {src:?} in the run"))
+        if self.at.view(&src).is_none() && self.at.relation(&src).is_none() {
+            return Err(format!("no relation of {src:?} in the run"));
+        }
+        if self.srcs.len() <= at {
+            self.srcs.resize(at + 1, None);
+        }
+        self.srcs[at] = Some(src);
+        Ok(cols.to_vec())
+    }
+}
+
+/// A compiled spec's steps analysed over the run (`analysed`): its steps with the analyses' edits made, and what they
+/// read by step.
+#[derive(Clone, Debug)]
+pub struct Analysed {
+    pub steps: Vec<Step>,
+    /// Each key set a component relation is probed by, with a document's ranged read's (`Ranged::doc`).
+    pub multi: Vec<(usize, Vec<usize>)>,
+    pub ranges: Vec<Option<Ranged>>,
+    /// Each ranged read of a derived input that reads the order on its key then the range's column: its step and that
+    /// column (`analyse::ordered`). Its keys stay in item order.
+    pub ordered: Vec<(usize, usize)>,
+    /// Each scalar's bag (`analyse::bags`).
+    pub bags: Vec<(usize, Bag)>,
+    pub probes: Vec<u8>,
+    pub one: Vec<bool>,
+    pub lookups: Vec<bool>,
+}
+
+/// The analyses' facts (`analyse::PlanFacts`) over the run: each input's by its source (`Compiling::srcs`).
+struct Analysing<'a, P: ?Sized> {
+    at: &'a P,
+    srcs: &'a [Option<Source>],
+    steps: &'a [Step],
+}
+
+impl<P: PlanAt + ?Sized> Analysing<'_, P> {
+    fn src(&self, n: usize) -> Option<&Source> {
+        self.srcs.get(n)?.as_ref()
+    }
+
+    fn view_at(&self, n: usize) -> Option<ViewAt> {
+        self.at.view(self.src(n)?)
+    }
+
+    /// Step `i`'s input and key columns, where it reads an input by a key.
+    fn read(&self, i: usize) -> Option<(&Source, Vec<usize>)> {
+        let (Step::Atom { src: Src::In(n), keys, .. } | Step::Scalar { src: Src::In(n), keys, .. }) = self.steps.get(i)? else { return None };
+        Some((self.src(*n)?, keys.iter().map(|&(c, _)| c).collect()))
+    }
+}
+
+impl<P: PlanAt + ?Sized> PlanFacts for Analysing<'_, P> {
+    fn is_dot(&self, c: i64) -> bool {
+        self.at.is_text(c, ".")
+    }
+    fn is_empty(&self, c: i64) -> bool {
+        self.at.is_text(c, "")
+    }
+    fn view(&self, n: usize) -> Option<ViewFacts> {
+        self.view_at(n).map(|v| ViewFacts { whole: v.whole(), own_batch: v.own_batch() })
+    }
+    fn reads_own(&self, n: usize, c: usize) -> bool {
+        self.view_at(n).is_some_and(|v| v.reads_own(c))
+    }
+    fn keys_rows(&self, n: usize, c: usize) -> bool {
+        self.view_at(n).is_some_and(|v| v.keys_rows(c))
+    }
+    fn names_one_row(&self, n: usize, keys: &[(usize, Key)]) -> bool {
+        self.view_at(n).is_some_and(|v| v.names_one_row(keys))
+    }
+    /// The run's record (`PlanAt::one_row`), of an atom's input by its key.
+    fn measured_one(&self, i: usize) -> bool {
+        matches!(self.steps.get(i), Some(Step::Atom { .. }))
+            && self.read(i).is_some_and(|(src, cols)| !cols.is_empty() && self.at.view(src).is_none() && self.at.one_row(src, &cols))
+    }
+    /// The read is planned in an order its key leads: no key, a key-led planned form (`InPlace`, `Order`, `WaveOrder`),
+    /// or none planned yet (the plan makes it). A hash-led read, by-value bitmaps or a view's read has no such order.
+    fn orders_then(&self, i: usize) -> bool {
+        let Some((src, cols)) = self.read(i) else { return false };
+        if self.at.view(src).is_some() {
+            return false;
+        }
+        if cols.is_empty() {
+            return true;
+        }
+        let Some(r) = self.at.read_facts(src, &cols) else { return true };
+        let lies = self.at.relation(src).is_some_and(|parts| lies_on(&parts, &cols).is_some());
+        key_led(crate::orders::planned_read(&r.name, r.k, &cols, r.distinct, lies, r.produced))
+    }
+}
+
+/// Whether a read planned in form `form` (`orders::planned_read`; none planned yet: the plan makes its order) reads an
+/// order its key leads: in place, an order made or a producer's; not a hash-led one, or bitmaps.
+pub(crate) fn key_led(form: Option<rerail_logic_core::code_rule_dsl::logic::access::Form>) -> bool {
+    use rerail_logic_core::code_rule_dsl::logic::access::Form;
+    match form {
+        None | Some(Form::InPlace | Form::Order | Form::WaveOrder) => true,
+        Some(Form::Block | Form::WaveHashOrder | Form::Bitmaps) => false,
+    }
+}
+
+/// Edits `edits` made on `steps`: an elided step `Unused`, a scalar's bag kept beside it (`bags`), an ordered read kept
+/// beside it (`ordered`), a split at the last ".".
+fn edit(steps: &mut [Step], edits: Vec<Edit>, ordered: &mut Vec<(usize, usize)>, bags: &mut Vec<(usize, Bag)>) {
+    for e in edits {
+        match e {
+            Edit::Unused(i, proof) => steps[i] = Step::Unused { proof },
+            Edit::Bag(i, b) => {
+                if let Step::Scalar { bag, .. } = &mut steps[i] {
+                    *bag = true;
+                    bags.push((i, b));
+                }
+            }
+            Edit::Index(i, col) => ordered.push((i, col)),
+            Edit::Last(i) => {
+                if let Step::Split { last, .. } = &mut steps[i] {
+                    *last = true;
+                }
+            }
         }
     }
+}
+
+/// A compiled spec's analyses over the run (the Class Executor plan, S4d3), as setfix's `analysed` runs them: splits at
+/// the last "." (`last_splits`), the concatenations' inverses (`implied_inverses`), the sums and copies no one reads
+/// (`sums`), the scalars' bags (`bags`), the ranges (`ranges`) and the ranged reads' orders (`ordered`), a range on a
+/// key that names one row dropped, a document's ranged read's key set (`multi`), then by step the texts only probed
+/// (`probes`), the keys that name one row (`at_most_one`) and the lookups (`lookups`). Each input's facts are read
+/// through `at` by its source (`srcs`, `Compiling::srcs`).
+pub fn analysed<P: PlanAt + ?Sized>(steps: &[Step], out: &[Term], multi: &[(usize, Vec<usize>)], srcs: &[Option<Source>], at: &P) -> Analysed {
+    let mut steps = steps.to_vec();
+    let (mut ordered, mut bags) = (Vec::new(), Vec::new());
+    let edits = analyse::last_splits(&steps, &Analysing { at, srcs, steps: &steps });
+    edit(&mut steps, edits, &mut ordered, &mut bags);
+    let edits = analyse::implied_inverses(&steps, &Analysing { at, srcs, steps: &steps });
+    edit(&mut steps, edits, &mut ordered, &mut bags);
+    let edits = analyse::sums(&steps, out);
+    edit(&mut steps, edits, &mut ordered, &mut bags);
+    let edits = analyse::bags(&steps);
+    edit(&mut steps, edits, &mut ordered, &mut bags);
+    let mut ranges = analyse::ranges(&steps);
+    let edits = analyse::ordered(&steps, &ranges, &Analysing { at, srcs, steps: &steps });
+    edit(&mut steps, edits, &mut ordered, &mut bags);
+    let f = Analysing { at, srcs, steps: &steps };
+    for (i, r) in ranges.iter_mut().enumerate() {
+        if r.is_some() && analyse::at_most_one(&steps, i, &f).is_some() {
+            *r = None;
+        }
+    }
+    let mut multi = multi.to_vec();
+    for (st, r) in steps.iter().zip(&ranges) {
+        if let (Step::Atom { src: Src::Full(rel) | Src::Delta(rel), keys, .. }, Some(r)) = (st, r)
+            && keys.is_empty()
+            && !multi.iter().any(|(m, cols)| m == rel && cols.as_slice() == [r.col])
+        {
+            multi.push((*rel, vec![r.col]));
+        }
+    }
+    let probes = analyse::probes(&steps, out);
+    let one: Vec<bool> = (0..steps.len()).map(|i| analyse::at_most_one(&steps, i, &f).is_some()).collect();
+    let lookups = analyse::lookups(&steps, &ranges, &one, &f);
+    Analysed { steps: steps.clone(), multi, ranges, ordered, bags, probes, one, lookups }
 }
 
 /// The functions' catalogue, as the compile reads it (`rule::compile::SpecFacts`): logic_core's tables, the same the

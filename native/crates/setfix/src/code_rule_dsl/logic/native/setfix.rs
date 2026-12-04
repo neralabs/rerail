@@ -8476,9 +8476,24 @@ impl Csr {
     /// read it run, so the measure is exact for them): measured once, from the indexes its probes read. A one-column
     /// key's node-keyed index holds as many values as rows; a sorted order's groups by the key's columns (those it
     /// leads with, `candidates`' prefix) hold one live row each. `false` for a view (its source states its keys,
-    /// `setfix::at_most_one`) and where no such index answers the key.
+    /// `setfix::at_most_one`) and where no such index answers the key. Its answer is filed with each part its rows lie
+    /// in, by its columns (`Rows::note_key_one`): the run's record a planner reads (the Class Executor plan S4d3,
+    /// `plan_at::PlanAt::one_row`), whichever rule's read measured it.
     pub(super) fn at_most_one(&self, rel: &InRel) -> bool {
         *self.one.get_or_init(|| {
+            let one = self.measure_one(rel);
+            if !self.cols.is_empty() && rel.view.is_none()
+                && rel.rows.parts().map(|p| p.len() as usize).sum::<usize>() == rel.n
+                && let Ok(cols) = self.cols.iter().map(|&c| u16::try_from(c)).collect::<std::result::Result<Vec<u16>, _>>()
+            {
+                rel.rows.note_key_one(&cols, rel.ndead as u32, one);
+            }
+            one
+        })
+    }
+    /// `at_most_one`'s measure.
+    fn measure_one(&self, rel: &InRel) -> bool {
+        (|| {
             if self.cols.is_empty() || rel.view.is_some() {
                 return false;
             }
@@ -8537,7 +8552,7 @@ impl Csr {
                 one
             };
             walk()
-        })
+        })()
     }
     /// Whether a probe of it may read its rows by value (`by_value`): a one-column key, not a lattice's keyed rows, a
     /// composite's, or a ranged order's.
@@ -13063,26 +13078,75 @@ struct Compiling<'a, 's> {
 }
 
 /// The run as the planner reads it (`PlanAt`), over the inputs setfix's compile bound (the Class Executor plan S4d2's
-/// report): each by its source, its rows' parts where they lie (`Rows::parts`, held while it reads them; none for a
-/// view), whether it is a view; setfix's symbols; the record and the device's forms as the planner reads them.
+/// and S4d3's reports): each by its source, its relation (its rows' parts where they lie, or a view); setfix's symbols;
+/// the record and the device's forms as the planner reads them.
 struct OverInputs<'s> {
     syms: &'s mut Interner,
-    rels: Vec<(spec::Source, Vec<crate::code_rule_dsl::facts::rows::Part>, bool)>,
+    rels: Vec<(spec::Source, Arc<InRel>)>,
+}
+
+impl OverInputs<'_> {
+    /// Input `s`'s relation, where it is no view.
+    fn held(&self, s: &spec::Source) -> Option<&Arc<InRel>> {
+        self.rels.iter().find(|(x, r)| x == s && r.view.is_none()).map(|(_, r)| r)
+    }
+
+    /// What `one_row` read of relation `s` by key `cols`, for the report: its rows and parts, and the record's answer.
+    fn one_why(&self, s: &spec::Source, cols: &[usize]) -> String {
+        let Some(rel) = self.held(s) else { return "a view or none".to_owned() };
+        let parts = rel.rows.parts().count();
+        let c16: Vec<u16> = cols.iter().filter_map(|&c| u16::try_from(c).ok()).collect();
+        let held = rel.rows.parts().next().is_some_and(|p| p.key_held(&c16, rel.n as u32));
+        format!("rows {} dead {} parts {parts} held {held} record {:?}", rel.n, rel.ndead, rel.rows.key_one_of(&c16, rel.ndead as u32))
+    }
 }
 
 impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     fn relation(&self, s: &spec::Source) -> Option<Vec<rerail_exec::plan_at::Part<'_>>> {
-        let (_, parts, _) = self.rels.iter().find(|(x, _, v)| x == s && !*v)?;
-        Some(parts.iter().map(|p| rerail_exec::plan_at::Part { rel: p.rel(), skip: p.skip(), len: p.len() }).collect())
+        Some(self.held(s)?.rows.parts().map(|p| rerail_exec::plan_at::Part { rel: p.rel(), skip: p.skip(), len: p.len() }).collect())
     }
-    fn view(&self, s: &spec::Source) -> bool {
-        self.rels.iter().any(|(x, _, v)| x == s && *v)
+    fn view(&self, s: &spec::Source) -> Option<rerail_exec::plan_at::ViewAt> {
+        let v = self.rels.iter().find(|(x, _)| x == s)?.1.view.as_ref()?;
+        Some(rerail_exec::plan_at::ViewAt { src: Arc::clone(&v.src), cols: v.cols.iter().copied().collect(), eqs: v.eqs.clone(), ids: v.ids.is_some() })
     }
     fn atom(&mut self, x: &str) -> i64 {
         self.syms.id(x)
     }
     fn text(&self, c: i64) -> String {
         self.syms.name(c)
+    }
+    fn is_text(&self, c: i64, x: &str) -> bool {
+        Some(c) == self.syms.get(x) || (c >= DEFERRED && self.syms.with_name(c, |t| t == x))
+    }
+    /// A relation of one row or none; else the record of a key measured where its rows lie (`Rows::key_one_of`, every
+    /// part's), or, its rows in one part, a key its maker checked, or a one-column key's node-keyed index of as many
+    /// values as rows.
+    fn one_row(&self, s: &spec::Source, cols: &[usize]) -> bool {
+        let Some(rel) = self.held(s) else { return false };
+        if cols.is_empty() {
+            return false;
+        }
+        if rel.len() <= 1 {
+            return true;
+        }
+        let Ok(c16) = cols.iter().map(|&c| u16::try_from(c)).collect::<std::result::Result<Vec<u16>, _>>() else { return false };
+        if let Some(one) = rel.rows.key_one_of(&c16, rel.ndead as u32) {
+            return one;
+        }
+        let mut parts = rel.rows.parts();
+        let (Some(p), None) = (parts.next(), parts.next()) else { return false };
+        if p.key_held(&c16, rel.n as u32) {
+            return true;
+        }
+        cols.len() == 1 && rel.node_rows(cols[0]).is_some_and(|(ib, i)| {
+            let h = ib.relation().node_index(i).head;
+            h.values == h.rows && h.rows as usize == rel.n
+        })
+    }
+    fn read_facts(&self, s: &spec::Source, cols: &[usize]) -> Option<rerail_exec::plan_at::ReadFacts> {
+        let rel = self.held(s)?;
+        let (distinct, _, produced) = rel.read_facts(cols);
+        Some(rerail_exec::plan_at::ReadFacts { name: rel.name.get()?.clone(), k: rel.k, distinct, produced })
     }
     fn recorded(&self, name: &str, k: usize, cols: &[usize]) -> Option<rerail_exec::orders::Seen> {
         rerail_exec::orders::seen(name, k, cols)
@@ -13095,34 +13159,41 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
     }
 }
 
-/// `RERAIL_COMPILE_REPORT` (the Class Executor plan S4d2's report, information, not a gate): spec `spec`'s compile over
-/// the run (`plan_at::Compiling` over `OverInputs`) against setfix's (`ours`, its steps and items dropped), once a
-/// spec: `compile-report <kind> :: <spec>`, the kind `same`, `keys-in-item-order` (the same steps, an atom's keys in
-/// another order: setfix's take its index's column order, the run's the items'), `dropped` (other items left out),
-/// `refused <why>`, or `differs at step <i>`.
-fn report_compile(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], skip: Option<usize>, ours: &rerail_exec::rule::compile::Compiled, rels: Vec<(spec::Source, Vec<crate::code_rule_dsl::facts::rows::Part>, bool)>) {
-    use rerail_exec::rule::{Step as S, compile};
+/// `RERAIL_COMPILE_REPORT` (the Class Executor plan S4d2's and S4d3's reports, information, not a gate): spec
+/// `spec` compiled and analysed over the run (`plan_at::Compiling`, `plan_at::analysed`, over `OverInputs`) against
+/// setfix's (`ours`, its compile, and `j`, its join as analysed), once a spec.
+/// - `compile-report <kind> :: <spec>`, the kind `same`, `keys-in-item-order` (the same steps, an atom's keys in another
+///   order: setfix's take its index's column order, the run's the items'), `dropped` (other items left out), `refused
+///   <why>`, or `differs at step <i>`;
+/// - where it compiled, `analyse-report same :: <spec>` or `analyse-report differs <analysis>@<step>... :: <spec>`, by
+///   analysis: `steps` (an atom's input and keys compared as a set, the binding's matchers and tests set aside),
+///   `ranges`, `ordered`, `multi`, `probes`, `one`, `lookups`.
+fn report_planned(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], skip: Option<usize>, ours: &rerail_exec::rule::compile::Compiled, rels: Vec<(spec::Source, Arc<InRel>)>, j: &JoinRule) {
+    use rerail_exec::rule::{Src as R, Step as S, compile};
     static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
     let text = spec.to_text().replace('\n', " ; ");
     if !SEEN.lock().unwrap().get_or_insert_default().insert(text.clone()) {
         return;
     }
     let mut over = OverInputs { syms, rels };
-    let kind = match compile::compile(spec, &mut rerail_exec::plan_at::Compiling { at: &mut over }, pre, skip) {
+    let mut facts = rerail_exec::plan_at::Compiling::new(&mut over);
+    let compiled = compile::compile(spec, &mut facts, pre, skip);
+    let srcs = facts.srcs;
+    // An atom's or an aggregate's keys, by column: the same key set in another order.
+    let by_col = |s: &S| {
+        let mut s = s.clone();
+        if let S::Atom { keys, .. } | S::Scalar { keys, .. } | S::StrJoin { keys, .. } = &mut s {
+            keys.sort_by_key(|&(c, _)| c);
+        }
+        s
+    };
+    let kind = match &compiled {
         Err(compile::Refused::Spec(m)) => format!("refused {m}"),
         Err(compile::Refused::Input(m)) => format!("refused {m}"),
         Ok(theirs) if theirs.dropped != ours.dropped => "dropped".to_owned(),
         Ok(theirs) => {
-            // An atom's or an aggregate's keys, by column: the same key set in another order.
-            let by_col = |s: &S| {
-                let mut s = s.clone();
-                if let S::Atom { keys, .. } | S::Scalar { keys, .. } | S::StrJoin { keys, .. } = &mut s {
-                    keys.sort_by_key(|&(c, _)| c);
-                }
-                format!("{s:?}")
-            };
             let at = |f: &dyn Fn(&S) -> String| (0..ours.steps.len().max(theirs.steps.len())).find(|&i| ours.steps.get(i).map(f) != theirs.steps.get(i).map(f));
-            match (at(&|s| format!("{s:?}")), at(&by_col)) {
+            match (at(&|s| format!("{s:?}")), at(&|s| format!("{:?}", by_col(s)))) {
                 (None, _) => "same".to_owned(),
                 (Some(_), None) => "keys-in-item-order".to_owned(),
                 (_, Some(i)) => format!("differs at step {i}"),
@@ -13130,6 +13201,72 @@ fn report_compile(spec: &ArchivedJoinSpec, syms: &mut Interner, pre: &[usize], s
         }
     };
     eprintln!("compile-report {kind} :: {text}");
+    let Ok(theirs) = compiled else { return };
+    let a = rerail_exec::plan_at::analysed(&theirs.steps, &theirs.out, &theirs.multi, &srcs, &over);
+    // A step as both sides state it: its input numbered alike (setfix's numbers its relations, the run's its steps),
+    // its keys as a set, the binding's matcher and test, and a function's texts, set aside.
+    let plain = |s: &S| match by_col(s) {
+        S::Atom { neg, keys, binds, tests, .. } => S::Atom { src: R::In(0), neg, keys, binds, tests },
+        S::Scalar { keys, tests, col, kind, out, bind, bag, bound, .. } => S::Scalar { src: R::In(0), keys, tests, col, kind, out, bind, bag, bound },
+        S::StrJoin { keys, tests, x, by, sep, out, bind, .. } => S::StrJoin { src: R::In(0), keys, tests, x, by, sep, out, bind },
+        S::Test { op, s, p, want, .. } => S::Test { op, s, p, matcher: false, test: None, want },
+        S::Func { name, kinds, args, out, bind, kept, .. } => S::Func { name, kinds, args, out, bind, texts: false, kept },
+        s => s,
+    };
+    let mut differs: Vec<String> = Vec::new();
+    let by_step = |differs: &mut Vec<String>, what: &str, n: usize, eq: &dyn Fn(usize) -> bool| {
+        if let Some(i) = (0..n).find(|&i| !eq(i)) {
+            differs.push(format!("{what}@{i}"));
+        }
+    };
+    let (ps, n) = (&j.plain.steps, a.steps.len().max(j.plain.steps.len()));
+    // Step `i`'s input and key columns, on the run's side.
+    let read = |i: usize| match a.steps.get(i) {
+        Some(S::Atom { src: R::In(x), keys, .. } | S::Scalar { src: R::In(x), keys, .. }) => srcs.get(*x).cloned().flatten().map(|s| (s, keys.iter().map(|&(c, _)| c).collect::<Vec<usize>>())),
+        _ => None,
+    };
+    // Setfix's index of step `i`: whether it is ordered, its order then a column, keyed, blocked.
+    let index = |i: usize| match j.plan.steps.get(i) {
+        Some(Step::Atom { src: Src::In(_, ix), .. } | Step::Scalar { src: Src::In(_, ix), .. }) => {
+            let ix = j.plan.bound(ix);
+            format!("ordered {} then {:?} keyed {} blocked {}", ix.ordered.is_some(), ix.then, ix.keyed, ix.blocked())
+        }
+        _ => "no input".to_owned(),
+    };
+    by_step(&mut differs, "steps", n, &|i| a.steps.get(i).map(|s| format!("{:?}", plain(s))) == ps.get(i).map(|s| format!("{:?}", plain(s))));
+    let ranges: Vec<Option<rerail_exec::rule::analyse::Ranged>> = j.plan.ranges.iter().copied().collect();
+    by_step(&mut differs, "ranges", n, &|i| a.ranges.get(i) == ranges.get(i));
+    let ordered: Vec<(usize, usize)> = j.plan.steps.iter().enumerate().filter_map(|(i, st)| match st {
+        Step::Atom { src: Src::In(_, ix), .. } | Step::Scalar { src: Src::In(_, ix), .. } => j.plan.bound(ix).then.map(|c| (i, c)),
+        _ => None,
+    }).collect();
+    if let Some(i) = (0..n).find(|&i| a.ordered.iter().find(|o| o.0 == i) != ordered.iter().find(|o| o.0 == i)) {
+        let planned = read(i).and_then(|(s, cols)| {
+            let r = rerail_exec::plan_at::PlanAt::read_facts(&over, &s, &cols)?;
+            let lies = rerail_exec::plan_at::PlanAt::relation(&over, &s).is_some_and(|parts| rerail_exec::plan_at::lies_on(&parts, &cols).is_some());
+            Some(rerail_exec::orders::planned_read(&r.name, r.k, &cols, r.distinct, lies, r.produced))
+        });
+        let (theirs, ours) = (ordered.iter().find(|o| o.0 == i).map(|o| o.1), a.ordered.iter().find(|o| o.0 == i).map(|o| o.1));
+        differs.push(format!("ordered@{i}={theirs:?}/{ours:?}(planned {planned:?}; {})", index(i)));
+    }
+    let multi: Vec<(usize, Vec<usize>)> = j.plan.multi.iter().map(|m| (m.rel as usize, m.cols.iter().map(|&c| c as usize).collect())).collect();
+    if a.multi != multi {
+        differs.push("multi".to_owned());
+    }
+    let probes: Vec<u8> = j.plan.probes.iter().copied().collect();
+    by_step(&mut differs, "probes", n, &|i| a.probes.get(i) == probes.get(i));
+    let one: Vec<bool> = j.plan.one.iter().copied().collect();
+    if let Some(i) = (0..n).find(|&i| a.one.get(i) != one.get(i)) {
+        let why = read(i).map_or_else(|| "no input".to_owned(), |(s, cols)| over.one_why(&s, &cols));
+        differs.push(format!("one@{i}={:?}/{:?}({why})", one.get(i), a.one.get(i)));
+    }
+    let lookups: Vec<bool> = j.plan.lookups.iter().copied().collect();
+    by_step(&mut differs, "lookups", n, &|i| a.lookups.get(i) == lookups.get(i));
+    if differs.is_empty() {
+        eprintln!("analyse-report same :: {text}");
+    } else {
+        eprintln!("analyse-report differs {} :: {text}", differs.join(" "));
+    }
 }
 
 impl rerail_exec::rule::compile::SpecFacts for Compiling<'_, '_> {
@@ -13267,26 +13404,22 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
         Err(Refused::Input(e)) => return Err(e),
     };
     let Compiling { syms, ins, srcs, .. } = facts;
-    if let Some(srcs) = srcs {
-        // Each input as setfix bound it: its rows' parts where they lie, or a view. And each held native relation the
-        // spec names that setfix bound none of (an anti-join of one held with no rows, dropped): the run holds it.
-        let mut rels: Vec<(spec::Source, Vec<crate::code_rule_dsl::facts::rows::Part>, bool)> = srcs.into_iter().filter_map(|(at, s)| {
-            let (rel, _) = ins.get(at)?.as_ref()?;
-            let view = rel.view.is_some();
-            Some((s, if view { Vec::new() } else { rel.rows.parts().cloned().collect() }, view))
-        }).collect();
+    // The report's run (`report_planned`): each input as setfix bound it, and each held native relation the spec names
+    // that setfix bound none of (an anti-join of one held with no rows, dropped): the run holds it.
+    let report = srcs.map(|srcs| {
+        let mut rels: Vec<(spec::Source, Arc<InRel>)> = srcs.into_iter().filter_map(|(at, s)| Some((s, Arc::clone(&ins.get(at)?.as_ref()?.0)))).collect();
         for item in spec.items.iter() {
             let spec::ArchivedJoinItem::Atom { src: spec::ArchivedSource::Native(t), .. } = item else { continue };
             let s = spec::Source::Native(t.as_str().to_owned());
-            if rels.iter().any(|(x, _, _)| *x == s) {
+            if rels.iter().any(|(x, _)| *x == s) {
                 continue;
             }
             if let Some(rel) = on(conn).derived.read().get(t.as_str()).filter(|r| r.view.is_none()) {
-                rels.push((s, rel.rows.parts().cloned().collect(), false));
+                rels.push((s, Arc::clone(rel)));
             }
         }
-        report_compile(spec, syms, pre, skip, &compiled, rels);
-    }
+        (compiled.clone(), rels)
+    });
     let compile::Compiled { steps, out, nslots, multi, from, plan_steps, dropped, sets } = compiled;
     let steps = bound_steps(conn, syms, steps, ins, &sets);
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols: cols.into_iter().collect() }).collect();
@@ -13297,6 +13430,9 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     let (dot, empty) = (syms.get("."), syms.get(""));
     let is = |c: i64, atom: Option<i64>, text: &str| Some(c) == atom || (c >= DEFERRED && syms.with_name(c, |t| t == text));
     let mut j = JoinRule::encoded(analysed(plan, !rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()), |c| is(c, dot, "."), |c| is(c, empty, "")));
+    if let Some((ours, rels)) = report {
+        report_planned(spec, syms, pre, skip, &ours, rels, &j);
+    }
     let items: Vec<usize> = (0..spec.items.len()).filter(|at| !dropped.contains(at) && !matches!(spec.items[*at], spec::ArchivedJoinItem::Head(_))).collect();
     if items.len() == j.steps.len() {
         let spec = <spec::JoinSpec as rerail_section::Decode>::decode(spec, &rerail_section::Names::NONE);
