@@ -38,6 +38,6 @@ pub unsafe fn named_blocks_named_blocks_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(2), fp.add(512 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(3), fp.add(768 + lane * 24), 24); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(4), fp.add(1536 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(10), fp.add(3072 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(21), fp.add(5888 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(22), fp.add(6144 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(23), fp.add(6400 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(24), fp.add(6656 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(27), fp.add(7424 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i111b8b68240f3f4d(cx);
+		ifd14c3771863b06d(cx);
 	}
 }

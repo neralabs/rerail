@@ -79,6 +79,35 @@ unsafe fn zro(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
+/// Lanes' places a block: lane `j`'s `n` bytes at `t + j n`, from `f + j n`. Every lane of `k` running, one copy of the
+/// block; else each running lane's.
+#[inline(always)]
+unsafe fn cpyb(t: u64, f: u64, k: &R<2>, n: usize) {
+	if all(k) {
+		core::ptr::copy(f as *const u8, t as *mut u8, 8 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::copy((f as usize + j * n) as *const u8, (t as usize + j * n) as *mut u8, n);
+			b &= b - 1;
+		}
+	}
+}
+/// Lanes' places a block (`cpyb`) zeroed.
+#[inline(always)]
+unsafe fn zrob(t: u64, k: &R<2>, n: usize) {
+	if all(k) {
+		core::ptr::write_bytes(t as *mut u8, 0, 8 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::write_bytes((t as usize + j * n) as *mut u8, 0, n);
+			b &= b - 1;
+		}
+	}
+}
 
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
@@ -5475,10 +5504,10 @@ unsafe fn b0_label_leaves_p(cx: Cx, k: R<2>) {
 			{ let i = words2(iota(0)); stj_u64(v9, splat64(v210 as u64), |j| (((cx.fp as u64 + 44552)).wrapping_add(i[j] as u64 * 152)) as *mut u8); }
 			cpy(at((cx.fp as u64 + 44544).wrapping_add(16u64), iota(0), 152), at(0u64.wrapping_add((v10 as u64)), v142, 136), &v9, 136);
 			v214 = fla(cx.fp as u64 + 49664, 152);
-			cpy(at((cx.fp as u64 + 49664), iota(0), 152), at((cx.fp as u64 + 44544), iota(0), 152), &v9, 152);
+			cpyb((cx.fp as u64 + 49664), (cx.fp as u64 + 44544), &v9, 152);
 			v216 = fla(cx.fp as u64 + 29184, 152);
-			cpy(at((cx.fp as u64 + 29184), iota(0), 152), at((cx.fp as u64 + 49664), iota(0), 152), &v9, 152);
-			cpy(at((cx.fp as u64 + 24320), iota(0), 152), at((cx.fp as u64 + 29184), iota(0), 152), &v9, 152);
+			cpyb((cx.fp as u64 + 29184), (cx.fp as u64 + 49664), &v9, 152);
+			cpyb((cx.fp as u64 + 24320), (cx.fp as u64 + 29184), &v9, 152);
 			v220 = ld_u32((0u64.wrapping_add((v10 as u64)).wrapping_add(8u64)) as *const u8, ix_on(v9, v142), 136);
 			v221 = R(core::array::from_fn(|r| vshlq_u32(v220.0[r], vdupq_n_s32(-5))));
 			v223 = add_r(v221, mul_r(splat(2u32 as u32), v142));
@@ -7334,10 +7363,10 @@ unsafe fn b0_label_leaves_f(cx: Cx) {
 				{ let i = words2(iota(0)); stjf_u64(splat64(v211 as u64), |j| (((cx.fp as u64 + 44552)).wrapping_add(i[j] as u64 * 152)) as *mut u8); }
 				cpy(at((cx.fp as u64 + 44544).wrapping_add(16u64), iota(0), 152), at(0u64.wrapping_add((v10 as u64)), v142, 136), &v9, 136);
 				v215 = fla(cx.fp as u64 + 49664, 152);
-				cpy(at((cx.fp as u64 + 49664), iota(0), 152), at((cx.fp as u64 + 44544), iota(0), 152), &v9, 152);
+				cpyb((cx.fp as u64 + 49664), (cx.fp as u64 + 44544), &v9, 152);
 				v217 = fla(cx.fp as u64 + 29184, 152);
-				cpy(at((cx.fp as u64 + 29184), iota(0), 152), at((cx.fp as u64 + 49664), iota(0), 152), &v9, 152);
-				cpy(at((cx.fp as u64 + 24320), iota(0), 152), at((cx.fp as u64 + 29184), iota(0), 152), &v9, 152);
+				cpyb((cx.fp as u64 + 29184), (cx.fp as u64 + 49664), &v9, 152);
+				cpyb((cx.fp as u64 + 24320), (cx.fp as u64 + 29184), &v9, 152);
 				v221 = ld_u32((0u64.wrapping_add((v10 as u64)).wrapping_add(8u64)) as *const u8, v142, 136);
 				v222 = R(core::array::from_fn(|r| vshlq_u32(v221.0[r], vdupq_n_s32(-5))));
 				v224 = add_r(v222, mul_r(splat(2u32 as u32), v142));
@@ -7936,10 +7965,10 @@ unsafe fn b0_label_leaves_f(cx: Cx) {
 				{ let i = words2(iota(0)); stjf_u64(splat64(v1568 as u64), |j| (((cx.fp as u64 + 44552)).wrapping_add(i[j] as u64 * 152)) as *mut u8); }
 				cpy(at((cx.fp as u64 + 44544).wrapping_add(16u64), iota(0), 152), at(0u64.wrapping_add((v10 as u64)), v142, 136), &v9, 136);
 				v1572 = fla(cx.fp as u64 + 49664, 152);
-				cpy(at((cx.fp as u64 + 49664), iota(0), 152), at((cx.fp as u64 + 44544), iota(0), 152), &v9, 152);
+				cpyb((cx.fp as u64 + 49664), (cx.fp as u64 + 44544), &v9, 152);
 				v1574 = fla(cx.fp as u64 + 29184, 152);
-				cpy(at((cx.fp as u64 + 29184), iota(0), 152), at((cx.fp as u64 + 49664), iota(0), 152), &v9, 152);
-				cpy(at((cx.fp as u64 + 24320), iota(0), 152), at((cx.fp as u64 + 29184), iota(0), 152), &v9, 152);
+				cpyb((cx.fp as u64 + 29184), (cx.fp as u64 + 49664), &v9, 152);
+				cpyb((cx.fp as u64 + 24320), (cx.fp as u64 + 29184), &v9, 152);
 				v1578 = ld_u32((0u64.wrapping_add((v10 as u64)).wrapping_add(8u64)) as *const u8, v142, 136);
 				v1579 = R(core::array::from_fn(|r| vshlq_u32(v1578.0[r], vdupq_n_s32(-5))));
 				v1581 = add_r(v1579, mul_r(splat(2u32 as u32), v142));

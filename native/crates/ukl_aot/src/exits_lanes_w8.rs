@@ -79,6 +79,35 @@ unsafe fn zro(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
+/// Lanes' places a block: lane `j`'s `n` bytes at `t + j n`, from `f + j n`. Every lane of `k` running, one copy of the
+/// block; else each running lane's.
+#[inline(always)]
+unsafe fn cpyb(t: u64, f: u64, k: &R<2>, n: usize) {
+	if all(k) {
+		core::ptr::copy(f as *const u8, t as *mut u8, 8 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::copy((f as usize + j * n) as *const u8, (t as usize + j * n) as *mut u8, n);
+			b &= b - 1;
+		}
+	}
+}
+/// Lanes' places a block (`cpyb`) zeroed.
+#[inline(always)]
+unsafe fn zrob(t: u64, k: &R<2>, n: usize) {
+	if all(k) {
+		core::ptr::write_bytes(t as *mut u8, 0, 8 * n);
+	} else {
+		let mut b = bits(k);
+		while b != 0 {
+			let j = b.trailing_zeros() as usize;
+			core::ptr::write_bytes((t as usize + j * n) as *mut u8, 0, n);
+			b &= b - 1;
+		}
+	}
+}
 
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
@@ -447,12 +476,12 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 						v210 = fla(cx.fp as u64 + 12296, 12);
 						{ let i = words2(iota(0)); stj_u32(v201, splat(0u32 as u32), |j| (((cx.fp as u64 + 12296)).wrapping_add(i[j] as u64 * 12)) as *mut u8); }
 						v212 = fla(cx.fp as u64 + 12800, 12);
-						cpy(at((cx.fp as u64 + 12800), iota(0), 12), at((cx.fp as u64 + 12288), iota(0), 12), &v201, 12);
+						cpyb((cx.fp as u64 + 12800), (cx.fp as u64 + 12288), &v201, 12);
 						v214 = fla(cx.fp as u64 + 10240, 12);
-						cpy(at((cx.fp as u64 + 10240), iota(0), 12), at((cx.fp as u64 + 12800), iota(0), 12), &v201, 12);
+						cpyb((cx.fp as u64 + 10240), (cx.fp as u64 + 12800), &v201, 12);
 						cpy(at((cx.fp as u64 + 9472), iota(0), 20), at((cx.fp as u64 + 10240), iota(0), 12), &v201, 12);
 						v217 = fla(cx.fp as u64 + 10752, 20);
-						cpy(at((cx.fp as u64 + 10752), iota(0), 20), at((cx.fp as u64 + 9472), iota(0), 20), &v201, 20);
+						cpyb((cx.fp as u64 + 10752), (cx.fp as u64 + 9472), &v201, 20);
 						v221 = v201;
 						break 'b48;
 					} else {
@@ -473,12 +502,12 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 						v231 = fla(cx.fp as u64 + 12296, 12);
 						{ let i = words2(iota(0)); stj_u32(v222, splat(0u32 as u32), |j| (((cx.fp as u64 + 12296)).wrapping_add(i[j] as u64 * 12)) as *mut u8); }
 						v233 = fla(cx.fp as u64 + 12800, 12);
-						cpy(at((cx.fp as u64 + 12800), iota(0), 12), at((cx.fp as u64 + 12288), iota(0), 12), &v222, 12);
+						cpyb((cx.fp as u64 + 12800), (cx.fp as u64 + 12288), &v222, 12);
 						v235 = fla(cx.fp as u64 + 10240, 12);
-						cpy(at((cx.fp as u64 + 10240), iota(0), 12), at((cx.fp as u64 + 12800), iota(0), 12), &v222, 12);
+						cpyb((cx.fp as u64 + 10240), (cx.fp as u64 + 12800), &v222, 12);
 						cpy(at((cx.fp as u64 + 9472), iota(0), 20), at((cx.fp as u64 + 10240), iota(0), 12), &v222, 12);
 						v238 = fla(cx.fp as u64 + 10752, 20);
-						cpy(at((cx.fp as u64 + 10752), iota(0), 20), at((cx.fp as u64 + 9472), iota(0), 20), &v222, 20);
+						cpyb((cx.fp as u64 + 10752), (cx.fp as u64 + 9472), &v222, 20);
 						break 'b51;
 					} else {
 						break 'b51;
@@ -487,8 +516,8 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 				'b54: {
 					v242 = fla(cx.fp as u64 + 10752, 20);
 					v243 = fla(cx.fp as u64 + 6912, 20);
-					cpy(at((cx.fp as u64 + 6912), iota(0), 20), at((cx.fp as u64 + 10752), iota(0), 20), &v70, 20);
-					cpy(at((cx.fp as u64 + 6144), iota(0), 20), at((cx.fp as u64 + 6912), iota(0), 20), &v70, 20);
+					cpyb((cx.fp as u64 + 6912), (cx.fp as u64 + 10752), &v70, 20);
+					cpyb((cx.fp as u64 + 6144), (cx.fp as u64 + 6912), &v70, 20);
 					v246 = add_r(v77, splat(2u32 as u32));
 					v249 = add64(splat64(v10 as u64), mul64(cat_w(v246, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 					v250 = fla(cx.fp as u64 + 6156, 20);
@@ -981,12 +1010,12 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 						v209 = fla(cx.fp as u64 + 12296, 12);
 						{ let i = words2(iota(0)); stj_u32(v200, splat(0u32 as u32), |j| (((cx.fp as u64 + 12296)).wrapping_add(i[j] as u64 * 12)) as *mut u8); }
 						v211 = fla(cx.fp as u64 + 12800, 12);
-						cpy(at((cx.fp as u64 + 12800), iota(0), 12), at((cx.fp as u64 + 12288), iota(0), 12), &v200, 12);
+						cpyb((cx.fp as u64 + 12800), (cx.fp as u64 + 12288), &v200, 12);
 						v213 = fla(cx.fp as u64 + 10240, 12);
-						cpy(at((cx.fp as u64 + 10240), iota(0), 12), at((cx.fp as u64 + 12800), iota(0), 12), &v200, 12);
+						cpyb((cx.fp as u64 + 10240), (cx.fp as u64 + 12800), &v200, 12);
 						cpy(at((cx.fp as u64 + 9472), iota(0), 20), at((cx.fp as u64 + 10240), iota(0), 12), &v200, 12);
 						v216 = fla(cx.fp as u64 + 10752, 20);
-						cpy(at((cx.fp as u64 + 10752), iota(0), 20), at((cx.fp as u64 + 9472), iota(0), 20), &v200, 20);
+						cpyb((cx.fp as u64 + 10752), (cx.fp as u64 + 9472), &v200, 20);
 						v220 = v200;
 						break 'b48;
 					} else {
@@ -1007,12 +1036,12 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 						v230 = fla(cx.fp as u64 + 12296, 12);
 						{ let i = words2(iota(0)); stj_u32(v221, splat(0u32 as u32), |j| (((cx.fp as u64 + 12296)).wrapping_add(i[j] as u64 * 12)) as *mut u8); }
 						v232 = fla(cx.fp as u64 + 12800, 12);
-						cpy(at((cx.fp as u64 + 12800), iota(0), 12), at((cx.fp as u64 + 12288), iota(0), 12), &v221, 12);
+						cpyb((cx.fp as u64 + 12800), (cx.fp as u64 + 12288), &v221, 12);
 						v234 = fla(cx.fp as u64 + 10240, 12);
-						cpy(at((cx.fp as u64 + 10240), iota(0), 12), at((cx.fp as u64 + 12800), iota(0), 12), &v221, 12);
+						cpyb((cx.fp as u64 + 10240), (cx.fp as u64 + 12800), &v221, 12);
 						cpy(at((cx.fp as u64 + 9472), iota(0), 20), at((cx.fp as u64 + 10240), iota(0), 12), &v221, 12);
 						v237 = fla(cx.fp as u64 + 10752, 20);
-						cpy(at((cx.fp as u64 + 10752), iota(0), 20), at((cx.fp as u64 + 9472), iota(0), 20), &v221, 20);
+						cpyb((cx.fp as u64 + 10752), (cx.fp as u64 + 9472), &v221, 20);
 						break 'b51;
 					} else {
 						break 'b51;
@@ -1021,8 +1050,8 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 				'b54: {
 					v241 = fla(cx.fp as u64 + 10752, 20);
 					v242 = fla(cx.fp as u64 + 6912, 20);
-					cpy(at((cx.fp as u64 + 6912), iota(0), 20), at((cx.fp as u64 + 10752), iota(0), 20), &v69, 20);
-					cpy(at((cx.fp as u64 + 6144), iota(0), 20), at((cx.fp as u64 + 6912), iota(0), 20), &v69, 20);
+					cpyb((cx.fp as u64 + 6912), (cx.fp as u64 + 10752), &v69, 20);
+					cpyb((cx.fp as u64 + 6144), (cx.fp as u64 + 6912), &v69, 20);
 					v245 = add_r(v76, splat(2u32 as u32));
 					v248 = add64(splat64(v10 as u64), mul64(cat_w(v245, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 					v249 = fla(cx.fp as u64 + 6156, 20);
