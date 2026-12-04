@@ -1,0 +1,1 @@
+The dashboard's History by session no longer takes seconds per refresh, holding every other request and hook, when a session on the page has thousands of steered violations: its declined and delivered counts now read each session's steers once, not once per violation.

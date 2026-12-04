@@ -85,13 +85,19 @@ pub fn tape(src: &[u8], dialect: Dialect) -> Result<Tape, Refusal> {
     parse::parse(src, dialect)
 }
 
-/// [`tape`], the parser's writer finished by `finish`: format 15's columns (`tape`), or format 16 written
-/// in one pass over it (`Writer::finish_16`, decision 0293).
-pub fn tape_into<T>(src: &[u8], dialect: Dialect, finish: &mut dyn FnMut(rerail_tape_format::Writer) -> Result<T, rerail_tape_format::Redo>) -> Result<T, Refusal> {
+/// [`tape`] within `budget` (`true`: spent), the parser's writer finished by `finish`: format 15's columns
+/// (`tape`), or format 16 written in one pass over it (`Writer::finish_16`, decision 0293). A parse past its
+/// budget, or one buffering more tokens than the file has bytes, is refused (`Refusal::Stopped`).
+pub fn tape_into<T>(
+    src: &[u8],
+    dialect: Dialect,
+    budget: &dyn Fn() -> bool,
+    finish: &mut dyn FnMut(rerail_tape_format::Writer) -> Result<T, rerail_tape_format::Redo>,
+) -> Result<T, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
-    parse::parse_into(src, dialect, finish)
+    parse::parse_into(src, dialect, rerail_tape_format::guard::Guard::new(src.len(), budget), finish)
 }
 
 /// A tape as plain text, as the engine's `python_tape_plain` writes one (the oracle's form): a node

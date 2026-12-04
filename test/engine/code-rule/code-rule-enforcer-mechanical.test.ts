@@ -2000,7 +2000,7 @@ describe("mechanical code rule regressions", () => {
       expect(requestSteer).toHaveBeenCalledTimes(1);
       expect(requestSteer.mock.calls[0]![2]).toBe([
         "Rerail found 1 problem in your last edit:",
-        "- web/App.tsx:2:15 — Log user through the logger [test:logger]",
+        "- `web/App.tsx:2:15` — Log user through the logger [test:logger]",
         "  Suggested fix: replace 2:3–2:20 with `logger.info(user)`",
         "Fix it, or tell the user in one line why you won't and run `rerail feedback test:logger '<that line>'`.",
       ].join("\n"));

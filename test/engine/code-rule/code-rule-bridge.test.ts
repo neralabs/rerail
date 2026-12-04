@@ -465,9 +465,11 @@ async function settled<T>(promise: Promise<T>): Promise<boolean> {
 
 const directories: string[] = [];
 afterEach(async () => {
-  // A test that timed out never reached its own `finally`: no Git hangs in the tests after it, and no timer stays held.
+  // A test that timed out never reached its own `finally`: no Git hangs or fails in the tests after it, and no timer
+  // stays held.
   vi.useRealTimers();
   asyncGitCalls.hanging = undefined;
+  asyncGitCalls.failing = undefined;
   asyncGitCalls.throwsNext = undefined;
   listings.late.length = 0;
   listings.lateAgain.length = 0;
@@ -1584,7 +1586,10 @@ describe("CodeRuleBridge", () => {
     }));
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
     baseline.release();
-    await vi.waitFor(() => expect(auditGeneratedEdits).toHaveBeenCalledTimes(1));
+    // The walk and the audit it queues, however long this machine takes: vi.waitFor's 1 s ran out on Windows runners.
+    await bridge.settleWalk();
+    await bridge.settle();
+    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
     expect(auditGeneratedEdits.mock.calls).toEqual([["session-1", expect.objectContaining({
       edits: [expect.objectContaining({ path: "src/a.py", generatedText: "shell write\n" })],
     })]]);
@@ -1608,7 +1613,9 @@ describe("CodeRuleBridge", () => {
     expect(pending).toEqual(["command"]);
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
     baseline.release();
-    await vi.waitFor(() => expect(auditGeneratedEdits).toHaveBeenCalledTimes(1));
+    await bridge.settleWalk();
+    await bridge.settle();
+    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
     expect(auditGeneratedEdits.mock.calls).toEqual([["session-1", expect.objectContaining({
       edits: [expect.objectContaining({ path: "src/a.py", generatedText: "shell write\n" })],
     })]]);
@@ -7594,13 +7601,14 @@ describe("CodeRuleBridge and Git's own writes", () => {
     asyncGitCalls.failing = "--unmerged";
     try {
       const { bridge, auditGeneratedEdits } = await opened(root, checkoutsAt(root, [worktree]), { checkouts: workingIn(worktree) });
-      // Git lists the entries again once the walk's verdicts read that checkout's `HEAD`, the first read of it.
-      asyncGitCalls.before = args => {
-        if (readsHead(args) && args[args.indexOf("-C") + 1] === worktree) asyncGitCalls.failing = undefined;
-      };
+      // Git lists the entries from the next listing on: the walk's verdicts after the shell's result. A read of the
+      // checkout's `HEAD` is no sign of that walk: Git is asked for it only while the HEAD reader's inputs are younger
+      // than its settle time (2 s), and a Windows runner opened the session later than that (#1413).
+      asyncGitCalls.failing = undefined;
+      asyncGitCalls.args.length = 0;
       await shell(bridge, () => writeFile(join(worktree, "src", "new.py"), "mine\n"));
       await bridge.settleWorktreeWalk();
-      expect(asyncGitCalls.failing).toBeUndefined();
+      expect(asyncGitCalls.args.some(args => args.includes("--unmerged") && args[args.indexOf("-C") + 1] === worktree)).toBe(true);
       await shell(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nours\nmine\n"));
       await bridge.settleWorktreeWalk();
       expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([

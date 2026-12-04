@@ -288,7 +288,7 @@ jobs:
           npm --version
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -299,7 +299,7 @@ jobs:
           name: rerail-package
           path: release
 
-      # Checked again here, not only in metadata, whose outputs a re-run reuses: an older run re-run after a newer
+      # Checked again here, not only in metadata, whose outputs a re-run reuses, so an older run re-run after a newer
       # version shipped must not move the channel back. The engine packages follow core's channel, so core's answer
       # covers all seven.
       - name: Refuse a version that would move its channel back
@@ -534,7 +534,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false

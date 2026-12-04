@@ -24,7 +24,7 @@ import { isMainRerailBuild } from "../engine/native/rerail-build.js";
 import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
 import { experimentEnabled } from "../engine/experimental-features.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { BROWSER_OFF_NOTE, DAEMON_LOG_FILE, launchDetached, openInBrowser, type DaemonHealth, type DaemonMachine } from "../runtime/daemon-control.js";
+import { DAEMON_LOG_FILE, launchDetached, openInBrowser, type DaemonHealth, type DaemonMachine } from "../runtime/daemon-control.js";
 
 /** What {@link trayGate} decides from: this process's environment and system, and what the daemon knows of itself. */
 export type TrayGateFacts = {
@@ -274,7 +274,7 @@ export interface TrayDaemon {
    */
   repositories(): readonly TrayRepository[];
   /**
-   * The dashboard link with the access token, for this user's browser (`dashboardLink`): at the dashboard's `view`
+   * A dashboard link with a fresh one-time access code, for this user's browser (`dashboardLink`): at the dashboard's `view`
    * (`settings` opens `#settings`), its main page without one; on `repository`, by its key, where one is named.
    */
   dashboardLink(view?: string, repository?: string): string;
@@ -595,7 +595,7 @@ export function startDaemonTray(daemon: TrayDaemon, deps: { isNewer(latest: stri
     daemon,
     homePath: displayHomePath(home, accountHome(), process.platform),
     isNewer: deps.isNewer,
-    openUrl: url => openTrayPage(url, log),
+    openUrl: url => void openTrayPage(url, log),
     runUpdate: async () => await runRerailUpdate(home, env),
     log,
   });
@@ -603,12 +603,12 @@ export function startDaemonTray(daemon: TrayDaemon, deps: { isNewer(latest: stri
 
 /**
  * Opens a page the menu names in the desktop's browser, on `machine`, this one unless a test's. Why it could not is
- * logged without the URL: a dashboard link carries the access token, and the log is daemon.log. A spawn error's message
- * names the opener alone; its `spawnargs`, which hold the URL, are never logged.
+ * logged without the URL: a dashboard link carries a one-time access code, and the log is daemon.log. A spawn error's
+ * message names the opener alone; its `spawnargs`, which hold the URL, are never logged.
  */
-export function openTrayPage(url: string, log: (line: string) => void, machine?: DaemonMachine): void {
-  const failed = (why: string): void => log(`rerail tray: could not open the page: ${why}`);
-  if (!openInBrowser(url, machine, { onError: error => failed(error.message) })) failed(BROWSER_OFF_NOTE);
+export async function openTrayPage(url: string, log: (line: string) => void, machine?: DaemonMachine): Promise<void> {
+  const launch = await openInBrowser(url, machine);
+  if (!launch.started) log(`rerail tray: could not open the page: ${launch.reason}`);
 }
 
 /**

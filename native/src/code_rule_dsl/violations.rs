@@ -28,6 +28,7 @@ pub mod projection;
 pub mod semantic;
 pub mod suppression;
 pub use super::lines::Span;
+use super::lines::message_capture;
 use crate::code_rule_dsl::language::adapter::pack as language_pack;
 use crate::code_rule_dsl::language::{Family, GrammarDialect};
 use crate::code_rule_dsl::origin::InFile;
@@ -60,24 +61,6 @@ pub fn reset_node_group_enumerations() {
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn node_group_enumerations() -> usize {
     NODE_GROUP_ENUMERATIONS.with(Cell::get)
-}
-
-/// Longest capture text a message interpolates before it is cut with an ellipsis.
-pub const MESSAGE_CAPTURE_CHARS: usize = 80;
-
-/// A capture's text as a message shows it: the first line, at most `MESSAGE_CAPTURE_CHARS`
-/// characters, with `…` marking anything cut.
-pub fn message_capture(text: &str) -> Cow<'_, str> {
-    let first = text.split('\n').next().unwrap_or("");
-    let cut_line = first.len() < text.len();
-    if !cut_line && first.chars().count() <= MESSAGE_CAPTURE_CHARS {
-        return Cow::Borrowed(text);
-    }
-    let kept = first
-        .chars()
-        .take(MESSAGE_CAPTURE_CHARS - 1)
-        .collect::<String>();
-    Cow::Owned(format!("{}…", kept.trim_end()))
 }
 
 /// The query whose witnesses become violations: `select_when` reports its `select` side.

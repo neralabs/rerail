@@ -59,11 +59,13 @@ hand-written SQL elsewhere. This pack does not report a `DROP INDEX` without `CO
 
 ## How the rules were measured
 
-Each rule is proven by its cases in `cases/<id>/`, where a line ending in `-- caught` must be reported and no other line
-may be, run by the rule file's own test (`.test cases exactly`, which reads the case directory as one repository;
-`rerail rules test <file>.rerail`). The cases carry a one-commit `.git` (`cases/_git/`, shared) because the rules read
-Git; a test has no Git base, so the cases test gives the library's `pgm_applied` no rows and reads every case
-migration. Its precision was then measured in steps, each on apps the steps before had not seen:
+Each rule is proven by its cases in `upstream/postgres-migrations-practice/authored/<name>/`, `<name>` being its id
+without the `postgres-migrations-practice-` prefix (pack test data in S3, fetched with
+`npm run fixtures:pull -- --pack postgres-migrations`), where a line ending in `-- caught` must be reported and no
+other line may be, run by the rule file's own test (`.test cases exactly`, which reads the case directory as one
+repository; `rerail rules test <file>.rerail`). The cases carry a one-commit `.git` (`authored/_git/`, shared) because
+the rules read Git; a test has no Git base, so the cases test gives the library's `pgm_applied` no rows and reads every
+case migration. Its precision was then measured in steps, each on apps the steps before had not seen:
 
 1. **Tuned on the corpus.** The rules were written and fixed against runs on the public apps of [the
    corpus](#the-corpus) with the largest Prisma and Drizzle migration histories, whose matches were read and judged
@@ -591,7 +593,7 @@ or just before). Each rule's details name the ones it ran on.
 |---|---|
 | `rules/postgres-migrations-practice-<id>.rerail` | The 4 rules, written by hand. Each opens with a comment on what it matches and leaves alone, with an example of each |
 | [`rules/lib/postgres-migrations.rerail`](rules/lib/postgres-migrations.rerail) | `lib/postgres-migrations`, the shared gating: migrations, their order and which are pending, other databases' folders, runners, tables and whether they may hold rows, column helpers |
-| `cases/<id>/` | Each rule's cases, a small repository: a line ending in `-- caught` must be reported, no other line may be (the rule file's `.test cases`). `cases/_git/` is the one-commit `.git` every case repository uses, `cases/_other-databases/` the other databases' migrations every rule's `other_databases` test reads. Not published |
-| `candidates/` | Rules written for the pack without enough matches on apps they were not tuned or fixed on to ship, so not part of it: their files, cases and details ([`candidates/README.md`](candidates/README.md)). Not published |
+| `upstream/postgres-migrations-practice/` | `UPSTREAM.md` and `test-data.lock` for each rule's cases, shipped rule or candidate: a small repository per rule under `authored/<name>/` (`<name>` is its id without `postgres-migrations-practice-`), where a line ending in `-- caught` must be reported, no other line may be (the rule file's `.test cases`). `authored/_git/` is the one-commit `.git` every case repository uses, `authored/_other-databases/` the other databases' migrations every rule's `other_databases` test reads. The cases are pack test data in S3, not in git. Not published |
+| `candidates/` | Rules written for the pack without enough matches on apps they were not tuned or fixed on to ship, so not part of it: their files and details ([`candidates/README.md`](candidates/README.md)). Not published |
 | [`NOTES-postgres-migrations.md`](NOTES-postgres-migrations.md) | The batch notes: dropped candidates, the library's history and open proposals, every corpus match read with its verdict, and the three test sets' matches with theirs |
 | [`ENGINE-GAPS.md`](ENGINE-GAPS.md) | Engine gaps found while writing and measuring these rules |

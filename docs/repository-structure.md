@@ -450,8 +450,9 @@ A file is generated when it is named `*.generated.*`, or its first five lines sa
 at-sign generated tag, or say "do not edit". Commentable means not JSON and not binary.
 
 Exemptions: `data-roots` (pack test data follows the fixtures convention), `tool-owned` (`*.lock`,
-`package-lock.json`, `.changeset/README.md`), `vendored` (upstream's own markers), and `workbench` and
-`engine-layout` ([Kept as they are](#kept-as-they-are)). The manifest and this gate are not scanned.
+`package-lock.json`, `.changeset/README.md`), `vendored` (upstream's own markers), `pack-data-waiting` (a file in a
+tool-pack's `publish/`, such as a rule case's Prisma `migration_lock.toml`, which #3 keeps from merging), and
+`workbench` and `engine-layout` ([Kept as they are](#kept-as-they-are)). The manifest and this gate are not scanned.
 
 </details>
 

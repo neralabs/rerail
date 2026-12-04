@@ -66,7 +66,13 @@ Packs that port a linter are [linter-equivalent](#linter-equivalent) to it.
 
 Core lists pack names in `src/engine/catalog/pack-list.generated.ts` (`npm run generate:packs`); each `pack.json` says what the pack fits. Rerail recommends a pack only if at least one of its rules starts on; otherwise it would run nothing.
 
-A project's own pack holds rule documents in `rules/` and a `pack.json` whose match definition names the files or dependencies that identify the project. Its `package.json` is named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`, with core's range under `peerDependencies`.
+A project's own pack holds rule documents in `rules/` and a `pack.json` whose match definition names the files or dependencies that identify the project. Its `package.json` needs `name` (`rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`, `<id>` from `pack.json`), a semver `version`, `files` and core's range under `peerDependencies`:
+
+```json
+{ "name": "@acme/rerail-pack-acme", "version": "0.1.0", "files": ["pack.json", "rules"], "peerDependencies": { "@neralabs/rerail": ">=0.2.0-0" } }
+```
+
+`license` is for a published pack; one kept in a folder and never published may leave it out. A field the catalog needs and does not find is named (`package.json peerDependencies is missing`).
 
 Starting values also apply to rules a later upgrade adds.
 
@@ -145,7 +151,7 @@ Packs never install into a project's `node_modules`: one Rerail serves every rep
 
 - **`list`** names Rerail's packs by id and a third party's by package name.
 - **`add`** takes ids or package names (`@neralabs/rerail-pack-typescript`, `@acme/rerail-pack-sql`, `rerail-pack-lint`). It takes a version, range, dist-tag, or an existing tarball or folder; it refuses npm options, `npm:` aliases, git and URL specs. If a pack it installed is left out, or another stops loading, it puts the change back and fails with why.
-- **Where `add` adds it.** In a checkout Rerail knows, one it is set up or started in or a worktree of one, `add` adds each pack it names, for the whole repository, whether or not the install changed it: running it again adds a pack installed earlier. A repository not set up is set up with it, and Rerail is not started there. A pack added there already, in any folder, stays where it is. Run in a folder Rerail does not know, a pack named by a folder or tarball inside a checkout Rerail knows is added to that checkout's repository the same way: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it to `web-client`. Run so, the repository holding a folder is the Git repository the folder is in, never one around it: a pack kept in a clone or submodule Rerail does not know is added nowhere, and `add` names that repository to start Rerail in first. Any other pack, from npm or from a folder outside such a checkout (a CI machine installing packs for `rerail scan --pack`, say), it only installs, and says which. From a coding agent's session it does not change a set-up repository, as `repository_attachments_set` does not; a repository not set up yet is set up with it, as the API allows. Unlike the API, it does not refuse an agent another repository: the command cannot tell which repository the agent works in, so it acts on the one it runs in, or the one holding the pack's folder.
+- **Where `add` adds it.** In a checkout Rerail knows, one it is set up or started in or a worktree of one, `add` adds each pack it names, for the whole repository, whether or not the install changed it: running it again adds a pack installed earlier. Run in a Git repository Rerail does not know yet, it records the checkout first, as `rerail rules add` does. A repository not set up is set up with it, and Rerail is not started there. A pack added there already, in any folder, stays where it is. Run in a folder outside Git that Rerail does not know, a pack named by a folder or tarball inside a checkout Rerail knows is added to that checkout's repository the same way: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it to `web-client`. Run so, the repository holding a folder is the Git repository the folder is in, never one around it: a pack kept in a clone or submodule Rerail does not know is added nowhere, and `add` names that repository to run it in. Any other pack, from npm or from a folder outside such a checkout, it only installs, and says which; so it does on a machine where Rerail keeps no database (a CI machine installing packs for `rerail scan --pack`, say). From a coding agent's session it adds to the repository the command runs in, set up or not, as `rerail rules add` and `repository_attachments_set` do; run outside every checkout, it adds to no repository, since the agent works in none of them.
 - **Updating a pack.** A pack is pinned to the version installed, so `add <id>` with no version leaves an installed pack where it is. `update` moves every pack; to move one, name the version (`add typescript@0.1.6`) or the tag (`add typescript@latest`).
 - **`update`** takes each pack npm installed up to the version under the update channel's tag, or `next`'s for a pack the channel has no version of, and installs the newest version in between whose core range takes the active core: a newest version made for a later core gives way to an older one that fits. A prerelease counts only when the tag's version is one. It never moves a pack to an older version (one installed from `next`, say), and leaves one from a folder or tarball alone. Each pack installs and is checked on its own: one that fails or does not load is put back alone, the others still move, and the command exits 1, naming why. A pack npm cannot be asked about gets a `warning:` line.
 - **`remove`** refuses to remove, by name, the package holding an id (the one loading under it, or Rerail's own) while another holder stays. Repositories adding the id would then run the other.
@@ -168,6 +174,8 @@ Pack changes run one at a time, a running daemon picks them up without a restart
 ### Catalog checks
 
 The catalog checks each installed pack on its own. A failing pack is left out and reported (`rerail packs list`, `GET /api/rule-packs` `skipped`); the others load.
+
+Before anything else, every file the catalog reads from a pack must be a regular file of at most 1 MiB: a pack whose `pack.json`, `package.json` or anything under `rules/` (its `lib/` too) is a symbolic link, or a pipe or device, is left out unread, with `<path> is a symbolic link: a pack is read only from the regular files in its folder`, `is not a regular file` or `is larger than 1 MiB`; so is one whose folder of rules holds more than 5,000 files and folders. Why a pack is left out names its files but never quotes them: a `pack.json` or rule document that is not JSON is `<path> is not valid JSON at line L column C`, and the engine's refusal of a `.rerail` document leaves out the source text it read.
 
 A pack must pass:
 
@@ -243,7 +251,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 - **Rules.** Each starts on, in its document's mode. Title: its `title`, else its `description`, else its id. Group: "This worktree". Settings name pack `worktree` and its rules by id: a checkout setting on the pack turns the folder off in that worktree; a repository setting applies to every checkout's own rules.
 - **Edits.** Adding, removing or changing a file applies at the running session's next event; nothing else needs touching.
 - **Checks.** Each file is checked on its own; a failing one is left out, with why. A file must:
-  - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder);
+  - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder; a pipe is never opened), in a folder of at most 5,000 files and folders (past that the whole folder is left out, with why);
   - hold valid JSON without duplicate keys and a valid rule document, or, written in `.rerail`, a rule the engine reads and checks;
   - have an id unique in the folder (the first by file name keeps it) and absent from installed packs (the pack's rule wins);
   - compile, for a JSON code rule, unless refused only as `language-not-supported`.
@@ -367,7 +375,7 @@ The pack matches the study's C arm: same tool semantics, same limit, only the fu
 <details>
 <summary>Attachment rules, audit scopes and differences from the study</summary>
 
-The attachment covers the whole repository unless the entry names a `folder`. A coding agent may make this call only before set-up; afterwards a person does. Its rules start on.
+The attachment covers the whole repository unless the entry names a `folder`. A coding agent may add packs to its own repository at any time, in a call with no settings or removals; anything else here only before set-up, and afterwards a person does. Its rules start on.
 
 A finding covers its whole function, so any touched line reports it. Under `touched-files` (`rerail settings --session <session-id> --scope touched-files`), every over-limit function in an edited file is reported, touched or not; `--scope ai-output` restores the default.
 

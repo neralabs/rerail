@@ -41,7 +41,7 @@ export function setUpTestRepository(
   const database = openRerailDatabase(databasePath);
   try {
     const ruleCatalog = loadRuleCatalog();
-    const { repositoryKey } = recordCheckout(database, workspace);
+    const { repositoryKey } = recordCheckout(database, workspace, "person");
     const folder = rules.folder ?? "";
     for (const document of rules.library ?? []) upsertLibraryRule(database, ruleCatalog, document.rule, document.kind);
     setUpRepository(database, repositoryKey, {

@@ -1,0 +1,32 @@
+package a
+
+/** x */
+@InternalApi
+private[akka] object B
+
+class C @Inject() (cc: Int) extends D
+
+object E:
+  export f.g
+  export h.{i, j}
+
+trait K { self: L with M =>
+  given N: O = P
+}
+
+object Q {
+  def r(): Unit =
+    {
+      s()
+    }
+  def t: U =
+    new U {
+      def v = 1
+    }
+  def w(x: Int) =
+    this(x)
+  val y = 1;
+
+  // c
+  def z(n: Int): Int = n
+}

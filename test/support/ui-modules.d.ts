@@ -116,6 +116,8 @@ declare module "*/ui/poll.js" {
     folders: string[];
     folderStates: FolderState[];
     mixed: boolean;
+    /** The rule an edited copy was edited from; `null` for any other rule. */
+    copiedFromRuleId: string | null;
     suppressions: Suppressions;
     suppressionsSource: object;
     config: Record<string, unknown> | null;
@@ -207,10 +209,14 @@ declare module "*/ui/state.js" {
   };
   export function setScope(scope: { repository?: string; checkout?: string } | null): void;
   export const ui: {
-    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string; settingUp: boolean;
+    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
+  /** Undo put rule `ruleId` back in repository `repositoryKey`; `addedAt` is when it was first added there. */
+  export function noteRestored(repositoryKey: string, ruleId: string, addedAt: number): void;
+  /** `rules`, from a read sent at `readAt`, with each rule Undo put back in `repositoryKey` dated as when it was first added. */
+  export function keepRestoredDates<T extends { addedAt: number | null }>(rules: Map<string, T>, repositoryKey: string, readAt: number): Map<string, T>;
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
   export function matches(stored: object): boolean;
@@ -223,15 +229,21 @@ declare module "*/ui/state.js" {
 declare module "*/ui/attachments.js" {
   /** The page's rule pack writes; `toast` and `invalidate` are the page's. */
   export function attachmentWrites(page: { toast: (message: string) => void; invalidate: () => void }): {
-    setUpRecommended(): Promise<void>;
     keepPack(id: string, keep: boolean, message: string, failed?: string): Promise<void> | undefined;
     addPacks(ids: readonly string[], message: string, failed?: string): Promise<void> | undefined;
+    removePack(id: string, message: string, failed?: string): Promise<void>;
   };
 }
 
 declare module "*/ui/api.js" {
   /** One write to the daemon's API; a refusal rejects, a change made but not confirmed on the disk as `NotOnDisk`. */
   export function send(method: string, path: string, body: unknown, options?: { signal?: AbortSignal }): Promise<{ status: number; etag: string | undefined; body: unknown }>;
+  /** Where this origin's storage keeps the daemon's access capability. */
+  export const ACCESS_KEY: string;
+  /** Exchanges the opening link's one-time code for the capability and stores it; whether it did. */
+  export function adoptAccessCode(code: string | undefined): Promise<boolean>;
+  /** One read of the daemon's API; a 304 answers no body. */
+  export function get(path: string, options?: { etag?: string }): Promise<{ status: number; etag: string | undefined; body: unknown }>;
 }
 
 declare module "*/ui/format.js" {
@@ -253,6 +265,7 @@ declare module "*/ui/settings-writes.js" {
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
+    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
   };
 }
@@ -303,6 +316,8 @@ declare module "*/ui/pack-model.js" {
   export function startGroups<R extends { on?: boolean }>(rows: readonly R[]): { on: R[]; off: R[] };
   /** What the toast after adding `pack` says it turns on, and which rules it starts on that do not run. */
   export function addedRulesText(pack: { rules: ReadonlyArray<{ on: boolean; inactive?: unknown }> } | undefined): string;
+  /** The button on the suggested packs: those installed and not added yet, and its label; null under two. */
+  export function suggestedAddition<T extends { id: string; published?: boolean }>(suggested: readonly T[]): { packs: T[]; label: string } | null;
 }
 
 declare module "*/ui/routes.js" {
@@ -455,9 +470,31 @@ declare module "*/ui/merge-model.js" {
   export function refocusIndex(used: FocusControl & { index: number }, controls: readonly FocusControl[]): number;
 }
 
+declare module "*/ui/render/rule-changes.js" {
+  type Changed = { origin: string; enabled: boolean; rule: { id: string; mode: string; title?: string; description?: string | null; scope?: object; clauses?: readonly object[] };
+    addedAt: number | null; updatedAt: number | null; copiedFromRuleId: string | null };
+  /** The rules created by you that were added or edited after `since`; a rule both added and edited counts as added. */
+  export function changedSince<T extends Changed>(rules: readonly T[], since: number): { added: T[]; edited: T[] };
+  /** "2 added and 1 edited". */
+  export function changeCounts(changes: { added: readonly object[]; edited: readonly object[] }): string;
+  /** "set to Steer", "set to Log only", or the counts of each. */
+  export function setToText(rules: readonly Changed[]): string;
+  /** When a rule created by you was last edited, if that was after it was added. */
+  export function lastEditedAt(stored: Changed): number | null;
+  /** The edited copy of `stored` among `rules` that runs in its place: the newest that is on. */
+  export function editedCopyIn<T extends Changed>(rules: readonly T[], stored: Changed): T | null;
+  /** What the toast says once rule `stored` is deleted from `repo`. */
+  export function deletedText(stored: Changed, repo: string): string;
+  /** The pack's rules that are off while their edited copy runs in their place, each with that copy. */
+  export function editedIn(pack: { id: string } | null): { original: Changed; copy: Changed }[];
+  /** The sections of a rule's details that an edit changed, in the details' order. */
+  export function changedParts(was: Changed, now: Changed): string[];
+}
+
 declare module "*/ui/render/enforcement.js" {
   type Stored = { rule: { mode: string }; enabled?: boolean; configError?: string | null; inactive?: { reason: string } | null };
-  export const MODE_READ_ONLY: string;
+  export const MODE_CHANGE_HINT: string;
+  export const MODE_CHOICES: Array<[mode: "steer" | "log", label: string]>;
   export function enforcementOf(stored: Stored): { kind: "log" | "steer" | "none"; glyph: string | null; label: string; tip: string };
   export function modeEnforcementOf(stored: Stored): { kind: "log" | "steer"; glyph: string; label: string; tip: string };
 }

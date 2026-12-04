@@ -1,22 +1,152 @@
 /**
  * The `.rerail` runner's child process, started and bounded: the same Node that runs this process, on `rr-child.js`,
- * in a temporary directory of its own that holds the request, the answer and the run's outputs, removed when the
- * child ends however it ends. The child runs with a thread cap (`RERAIL_THREADS`); past its deadline, past its memory
- * budget, or when the caller aborts, it is killed. A child never outlives this process: they are killed as it exits,
- * and a child whose parent is gone ends itself (`rr-child.ts`). A checkout's resident session child
- * (`startSessionChild`, `rr-session.ts`) is started here too, and lives on from run to run.
+ * in a folder of its own that holds the request, the answer and the run's outputs, removed when the child ends however
+ * it ends. The child runs with a thread cap (`RERAIL_THREADS`); past its deadline, past its memory budget, or when the
+ * caller aborts, it is killed. A child never outlives this process: they are killed as it exits, and a child whose
+ * parent is gone ends itself (`rr-child.ts`). A checkout's resident session child (`startSessionChild`,
+ * `rr-session.ts`) is started here too, and lives on from run to run.
+ *
+ * The children's folders hold copies of the source a run reads and what it found there, so they are kept where the
+ * rest of Rerail's data is: below the Rerail home (`RR_CHILDREN_FOLDER`), this user's alone, removed with the home's
+ * data, and each named for the process that made it: its pid and when it started. A process with no home it may write
+ * (a command in a sandbox that may write only its workspace and the temporary folder, or on a machine Rerail never set
+ * up) never makes one for this: its children's folders are in the system's temporary folder (`TEMP_CHILD_FOLDER_PREFIX`),
+ * named for it the same way. A process killed outright removes none of its own: the next daemon to start, and
+ * `rerail scrub`, remove every folder in either place whose owner is gone (`removeLeftoverChildFolders`).
  */
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "../child-process.js";
 import { removeScratch } from "../file-replace.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../package-root.js";
+import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../process-liveness.js";
+import { defaultRerailHome } from "../storage/rerail-home.js";
 import { type RrBudgets, RUNNER_SETTINGS } from "./rr-budgets.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport } from "./rr-messages.js";
+
+/** In the Rerail home: the folder of every child's own folder. */
+export const RR_CHILDREN_FOLDER = "rr";
+
+/** In the system's temporary folder: what begins the name of a child's folder made there, where the home is not writable. */
+export const TEMP_CHILD_FOLDER_PREFIX = "rerail-rr-";
+
+/** A child's folder's name: its kind, then the pid of the process that made it and when that process started (`childFolder`). */
+const CHILD_FOLDER_NAME = /^(?:run|session)-(\d+)-(\d+)-/u;
+
+/** Whether `home` is a folder that is there and this process may write in. */
+function writableFolder(home: string): boolean {
+  try {
+    if (!statSync(home).isDirectory()) return false;
+    accessSync(home, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A new folder for one child of `kind`, named for this process: its pid and its start. In the Rerail home's
+ * `RR_CHILDREN_FOLDER` where the home is there and writable, which is then made too; else in the system's temporary
+ * folder (`TEMP_CHILD_FOLDER_PREFIX`), and the home is never made for it. Each is this user's alone (0700): what a child
+ * writes there is source text and findings.
+ */
+function childFolder(kind: "run" | "session"): string {
+  const name = `${kind}-${process.pid}-${Math.round(performance.timeOrigin)}-`;
+  const home = defaultRerailHome();
+  if (writableFolder(home)) {
+    try {
+      const parent = join(home, RR_CHILDREN_FOLDER);
+      mkdirSync(parent, { recursive: true, mode: 0o700 });
+      return mkdtempSync(join(parent, name));
+    } catch {
+      // A home whose `rr` cannot be made or written in (not a folder, another owner's): the temporary folder, below.
+    }
+  }
+  return mkdtempSync(join(tmpdir(), `${TEMP_CHILD_FOLDER_PREFIX}${name}`));
+}
+
+/**
+ * What `removeLeftoverChildFolders` did: the folders it removed, those it left because their owner still runs (it
+ * removes them as its children end), and those it could not remove, with why.
+ */
+export interface LeftoverChildFolders {
+  removed: string[];
+  inUse: { folder: string; owner: number }[];
+  failed: { folder: string; error: string }[];
+}
+
+/**
+ * Whether the process that made a child's folder, `owner` started at `started` (epoch ms), still runs: a process at
+ * that pid that runs and, where its start can be read (this process's own; others' through `startedAt`), started
+ * then, give or take the clock's slack. A process that took the pid later is another, whose folders are named for its
+ * own start. Where no start can be read (macOS), a running process at the pid is taken for the owner: a folder is kept
+ * rather than one of a running child removed.
+ */
+function ownerRuns(owner: number, started: number, startedAt: (pid: number) => number | undefined): boolean {
+  if (owner === process.pid) return Math.abs(started - performance.timeOrigin) <= START_CLOCK_SLACK_MS;
+  if (processState(owner) === "gone") return false;
+  const now = startedAt(owner);
+  return now === undefined || Math.abs(now - started) <= START_CLOCK_SLACK_MS;
+}
+
+/**
+ * The child's folders in `parent` whose names begin with `prefix` and then name a child's folder (`CHILD_FOLDER_NAME`),
+ * each with its owner's pid and start. In a folder others share (`shared`: the system's temporary folder), only a real
+ * folder of this user's is one: never a link, nor another user's.
+ */
+function childFoldersIn(parent: string, prefix: string, shared: boolean): { folder: string; owner: number; started: number }[] {
+  if (!existsSync(parent)) return [];
+  return readdirSync(parent).flatMap(name => {
+    if (!name.startsWith(prefix)) return [];
+    const named = CHILD_FOLDER_NAME.exec(name.slice(prefix.length));
+    const owner = Number(named?.[1] ?? Number.NaN);
+    const started = Number(named?.[2] ?? Number.NaN);
+    if (!Number.isSafeInteger(owner) || owner <= 0 || !Number.isSafeInteger(started)) return [];
+    const folder = join(parent, name);
+    if (shared) {
+      try {
+        const info = lstatSync(folder);
+        if (!info.isDirectory() || (process.getuid !== undefined && info.uid !== process.getuid())) return [];
+      } catch {
+        return [];
+      }
+    }
+    return [{ folder, owner, started }];
+  });
+}
+
+/**
+ * Removes each child's folder whose owner (the process its name carries, by pid and start: `ownerRuns`) is gone, from
+ * the Rerail home `home` and from the temporary folder `temp`, where a process with no writable home makes them: a
+ * process killed outright ran no exit handler, and its children may have been killed with it. A folder whose owner runs
+ * is its child's still, and is left; anything not named as a child's folder is not Rerail's, and is not touched.
+ * `startedAt` reads when the process at a pid started.
+ */
+export function removeLeftoverChildFolders(
+  home: string = defaultRerailHome(),
+  temp: string = tmpdir(),
+  startedAt: (pid: number) => number | undefined = pid => processStartedAtThroughEngine(pid),
+): LeftoverChildFolders {
+  const done: LeftoverChildFolders = { removed: [], inUse: [], failed: [] };
+  const found = [...childFoldersIn(join(home, RR_CHILDREN_FOLDER), "", false), ...childFoldersIn(temp, TEMP_CHILD_FOLDER_PREFIX, true)];
+  for (const { folder, owner, started } of found) {
+    if (ownerRuns(owner, started, startedAt)) {
+      done.inUse.push({ folder, owner });
+      continue;
+    }
+    try {
+      removeDirectory(folder);
+      done.removed.push(folder);
+    } catch (error) {
+      done.failed.push({ folder, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return done;
+}
 
 export type RrKillReason = "deadline" | "memory" | "aborted";
 
@@ -94,14 +224,17 @@ function childEnvironment(budgets: RrBudgets): NodeJS.ProcessEnv {
   return { ...Object.fromEntries(kept), RERAIL_THREADS: String(budgets.threads), ...(budgets.store ? {} : { RERAIL_TAPE_CACHE: "off" }) };
 }
 
-/** A temporary directory for one child: its request written, an empty `out` for the run, its result's path. */
+/**
+ * A folder for one child (`childFolder`): its request written, readable by this user alone, an empty `out` for the
+ * run, its result's path. The child writes what it writes there this user's alone too (`rr-child.ts`).
+ */
 function prepare(requestOf: RrChildRequestOf): { directory: string; args: string[]; resultFile: string } {
-  const directory = mkdtempSync(join(tmpdir(), "rerail-rr-"));
+  const directory = childFolder("run");
   try {
-    mkdirSync(join(directory, "out"));
+    mkdirSync(join(directory, "out"), { mode: 0o700 });
     const requestFile = join(directory, "request.json");
     const resultFile = join(directory, "result.json");
-    writeFileSync(requestFile, JSON.stringify(requestOf(join(directory, "out"))));
+    writeFileSync(requestFile, JSON.stringify(requestOf(join(directory, "out"))), { mode: 0o600 });
     return { directory, args: [...childArguments(), requestFile, resultFile], resultFile };
   } catch (error) {
     removeDirectory(directory);
@@ -210,7 +343,8 @@ export async function runChild(requestOf: RrChildRequestOf, options: RrChildOpti
 
 /**
  * `runChild` for a caller that cannot wait for a promise: the child runs to its end while this process waits, so it
- * has its deadline and thread cap but no memory watch, and nothing can abort it.
+ * has its deadline and thread cap but no memory watch, and nothing can abort it. Only a command may wait so: the daemon
+ * answers every repository on its thread (`rr-rule-reads.ts`).
  */
 export function runChildSync(requestOf: RrChildRequestOf, options: Omit<RrChildOptions, "signal">): RrChildOutcome {
   const { directory, args, resultFile } = prepare(requestOf);
@@ -245,7 +379,7 @@ export interface StartedSessionChild {
 
 /**
  * A checkout's resident session child (`rr-child.ts --session`, decision 0727), started with the thread cap and store
- * setting of `budgets`, its session's store in a temporary directory of its own (each run's outputs too, below `out`,
+ * setting of `budgets`, its session's store in a folder of its own (`childFolder`; each run's outputs too, below `out`,
  * a directory a rule set: `rr-session.ts`), which is also its working directory. Never the checkout's: each run names
  * the checkout it reads, and a process whose working directory is in a checkout keeps Windows from removing that
  * folder, so a checkout could not be deleted or replaced while a session works in it. Unlike a run's child it lives
@@ -253,7 +387,7 @@ export interface StartedSessionChild {
  * removed once it has ended.
  */
 export function startSessionChild(budgets: RrBudgets): StartedSessionChild {
-  const directory = mkdtempSync(join(tmpdir(), "rerail-rr-session-"));
+  const directory = childFolder("session");
   try {
     killLiveOnExit();
     const child = spawn(process.execPath, [...childArguments(), "--session", directory], {
@@ -264,7 +398,8 @@ export function startSessionChild(budgets: RrBudgets): StartedSessionChild {
     live.set(child, directory);
     // A child that ends, or one that never started (its error may come with no close), leaves no directory behind.
     // Removed as every temporary folder Rerail made is (`removeScratch`): a removal that fails, in a listener no caller
-    // waits on, leaves the folder to the system's temp cleanup rather than throw in this process.
+    // waits on, leaves the folder to the next daemon's start or `rerail scrub` (`removeLeftoverChildFolders`) rather
+    // than throw in this process.
     const { promise: removed, resolve } = Promise.withResolvers<void>();
     const ended = (): void => {
       if (!live.delete(child)) return;

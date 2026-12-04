@@ -1,0 +1,1 @@
+class A { void f() { if (o instanceof String s && !s.isEmpty()) {} else ; for (int i = 0; i < n; i++) {} for (var e : m) {} l: while (x) break l; } }

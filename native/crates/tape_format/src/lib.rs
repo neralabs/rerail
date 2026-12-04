@@ -19,6 +19,8 @@
 
 pub mod tape;
 pub mod f16;
+/// A lean parser's limits: its token cap and its budget, checked as it parses.
+pub mod guard;
 /// The tape's reads as Rust, written from their CLIF (decision 0310; `rerail_clif::reads::rust_source`).
 mod generated_reads;
 

@@ -193,31 +193,31 @@ saqf_helper_later(hk, q) :- saqf_helper_hit(hk, q), saqf_helper_hit(hk, q0), saq
 saqf_helper_first(hk, x, p, l) :- saqf_helper_hit(hk, q), !saqf_helper_later(hk, q), saqf_helper_names(hk, q, p, l),
     saqf_action(q, x, _).
 
-// The cases, `cases/tanstack-query-practice-server-action-as-query-fn/`, read as one repository: each line ending
-// in `// caught` is reported, and no other line. project-list.tsx's two queries, marked `cross-lane`, are real
-// violations the runner misses today: a .tsx file's imports do not reach .ts files.
+// The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/`, read as
+// one repository: each line ending in `// caught` is reported, and no other line. project-list.tsx's two queries,
+// marked `cross-lane`, are real violations the runner misses today: a .tsx file's imports do not reach .ts files.
 .test cases exactly
-    .fixture "package.json" from "../cases/tanstack-query-practice-server-action-as-query-fn/package.json"
-    .fixture "tsconfig.json" from "../cases/tanstack-query-practice-server-action-as-query-fn/tsconfig.json"
-    .fixture "apps/board/package.json" from "../cases/tanstack-query-practice-server-action-as-query-fn/apps/board/package.json"
-    .fixture "apps/board/app/board/actions.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/apps/board/app/board/actions.ts"
-    .fixture "apps/board/app/board/queries.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/apps/board/app/board/queries.ts"
-    .fixture "src/app/projects/actions.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/projects/actions.ts"
-    .fixture "src/app/projects/index.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/projects/index.ts"
-    .fixture "src/app/projects/page.tsx" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/projects/page.tsx"
-    .fixture "src/app/projects/project-list.test.tsx" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/projects/project-list.test.tsx"
-    .fixture "src/app/projects/project-list.tsx" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/projects/project-list.tsx"
-    .fixture "src/app/projects/queries.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/projects/queries.ts"
-    .fixture "src/app/reports/actions.tsx" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/reports/actions.tsx"
-    .fixture "src/app/reports/page.tsx" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/reports/page.tsx"
-    .fixture "src/app/reports/report-summary.tsx" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/app/reports/report-summary.tsx"
-    .fixture "src/hooks/use-prefetch-project.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/hooks/use-prefetch-project.ts"
-    .fixture "src/hooks/use-project-details.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/hooks/use-project-details.ts"
-    .fixture "src/hooks/use-project-total.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/hooks/use-project-total.ts"
-    .fixture "src/lib/api.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/lib/api.ts"
-    .fixture "src/lib/db.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/lib/db.ts"
-    .fixture "src/lib/server-queries.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/lib/server-queries.ts"
-    .fixture "src/store/api.ts" from "../cases/tanstack-query-practice-server-action-as-query-fn/src/store/api.ts"
+    .fixture "package.json" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/package.json"
+    .fixture "tsconfig.json" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/tsconfig.json"
+    .fixture "apps/board/package.json" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/apps/board/package.json"
+    .fixture "apps/board/app/board/actions.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/apps/board/app/board/actions.ts"
+    .fixture "apps/board/app/board/queries.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/apps/board/app/board/queries.ts"
+    .fixture "src/app/projects/actions.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/projects/actions.ts"
+    .fixture "src/app/projects/index.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/projects/index.ts"
+    .fixture "src/app/projects/page.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/projects/page.tsx"
+    .fixture "src/app/projects/project-list.test.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/projects/project-list.test.tsx"
+    .fixture "src/app/projects/project-list.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/projects/project-list.tsx"
+    .fixture "src/app/projects/queries.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/projects/queries.ts"
+    .fixture "src/app/reports/actions.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/reports/actions.tsx"
+    .fixture "src/app/reports/page.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/reports/page.tsx"
+    .fixture "src/app/reports/report-summary.tsx" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/app/reports/report-summary.tsx"
+    .fixture "src/hooks/use-prefetch-project.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/hooks/use-prefetch-project.ts"
+    .fixture "src/hooks/use-project-details.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/hooks/use-project-details.ts"
+    .fixture "src/hooks/use-project-total.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/hooks/use-project-total.ts"
+    .fixture "src/lib/api.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/lib/api.ts"
+    .fixture "src/lib/db.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/lib/db.ts"
+    .fixture "src/lib/server-queries.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/lib/server-queries.ts"
+    .fixture "src/store/api.ts" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-server-action-as-query-fn/src/store/api.ts"
     .expect _ at "src/app/projects/queries.ts":7
     .expect _ at "src/app/projects/queries.ts":14
     .expect _ at "src/app/reports/report-summary.tsx":9

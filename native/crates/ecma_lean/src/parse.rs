@@ -16,6 +16,7 @@
 use crate::kinds::{K, f};
 use crate::lex::{Extra, Lexer, Piece, R, Refusal, T, Tok, w};
 use crate::{Dialect, Tape, key, unkey};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Checkpoint, Redo, Widths, Writer};
 
 // Supertype sets (`crate::CLASSES`).
@@ -272,6 +273,22 @@ struct P<'a> {
     /// parameter's default value is tried twice for each enclosing one: `(a = (b = (c = …`, as
     /// minifiers write, took time exponential in the nesting.
     no_arrow: std::collections::HashSet<u32>,
+    /// Where a `[` or `{` was tried as a destructuring assignment's pattern (`[a, b] = c`) and is
+    /// not one (the pattern does not read, or no `=` follows): read again as an array or object, a
+    /// nested one is not tried again. A pattern's subscript index or default value holds
+    /// expressions, so without it each `[` in `[a[[a[[…` was read twice for each enclosing one.
+    no_pattern: std::collections::HashSet<u32>,
+    /// For an `await` before `(` or `[` (JavaScript), by its first byte: whether the bracketed
+    /// text read as a primary expression has a postfix after it (`await_postfix`). Read once, as
+    /// the text is then read again for the tape.
+    awaits: std::collections::HashMap<u32, bool>,
+    /// For a `for`, by its first byte: whether its head is a `for … in`/`of` one (`for_in_head`).
+    for_heads: std::collections::HashMap<u32, bool>,
+    /// Where a `(` in a type was tried as a function type's (`(a: T) => U`) and is not one: read
+    /// again as a parenthesized type, a nested one is not tried again. A parameter's annotation
+    /// and the parenthesized type both hold the types nested in it, which were otherwise read
+    /// twice for each enclosing `(`.
+    no_function_type: std::collections::HashSet<u32>,
     /// Where the first element of the parenthesized expression, array or object (its first
     /// property's value) being read starts. An `as` whose left side starts there keeps a dotted
     /// type whole (`(x as A.B.C)`); elsewhere tree-sitter reads `(x as A.B).C`.
@@ -295,15 +312,18 @@ struct P<'a> {
     ts: bool,
     /// In a class's `extends` (TypeScript): a `<` after the value is its type arguments.
     in_extends: bool,
+    /// The parse's token cap and budget, checked as tokens are read and buffered.
+    guard: Guard<'a>,
 }
 
-/// `src` parsed in `dialect`.
+/// `src` parsed in `dialect`, with no budget.
 pub fn parse(src: &[u8], dialect: Dialect) -> R<Tape> {
-    parse_into(src, dialect, &mut Writer::<Widths>::finish_columns)
+    parse_into(src, dialect, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
 }
 
-/// [`parse`], the writer finished by `finish`: format 15's columns, or format 16 (decision 0293).
-pub fn parse_into<Out>(src: &[u8], dialect: Dialect, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
+/// (decision 0293).
+pub fn parse_into<Out>(src: &[u8], dialect: Dialect, guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
     let lx = Lexer::new(src);
     if let Some(at) = lx.first_nul() {
         return Err(Refusal::Lex(at as u32));
@@ -319,6 +339,10 @@ pub fn parse_into<Out>(src: &[u8], dialect: Dialect, finish: &mut dyn FnMut(Writ
             next: 0,
             relexes: 0,
             no_arrow: std::collections::HashSet::new(),
+            no_pattern: std::collections::HashSet::new(),
+            awaits: std::collections::HashMap::new(),
+            for_heads: std::collections::HashMap::new(),
+            no_function_type: std::collections::HashSet::new(),
             cover: u32::MAX,
             extras: Vec::new(),
             e: 0,
@@ -332,8 +356,9 @@ pub fn parse_into<Out>(src: &[u8], dialect: Dialect, finish: &mut dyn FnMut(Writ
             dropped: &DROP_TABLES[dialect as usize],
             ts: dialect != Dialect::JavaScript,
             in_extends: false,
+            guard,
         };
-        if let Err(r) = p.program() {
+        if let Err(r) = guard::run(|| p.program()).map_err(Refusal::Stopped)? {
             return Err(match r {
                 Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
                 r => r,
@@ -371,9 +396,11 @@ enum Ws {
 impl<'a> P<'a> {
     // ---- Tokens.
 
-    /// The buffer holds the token `k` ahead.
+    /// The buffer holds the token `k` ahead. Every token read passes here, so it is the guard's
+    /// step.
     #[inline(always)]
     fn fill(&mut self, k: usize) {
+        self.guard.step();
         while self.toks.len() <= self.i + k {
             self.lex_one();
         }
@@ -390,6 +417,7 @@ impl<'a> P<'a> {
         const BATCH: usize = 16;
         if let Some(t) = self.toks.last().filter(|t| t.kind == T::Eof) {
             let t = *t;
+            self.guard.tokens(self.toks.len());
             self.toks.push(t);
             return;
         }
@@ -400,9 +428,10 @@ impl<'a> P<'a> {
                 // A token the lexer refuses is refused where the parser reads it: a look ahead past
                 // a regular expression's start may read its text as tokens.
                 Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, nl: false, start: at, end: at },
-                Err(Refusal::TooLarge) => Tok { kind: T::Eof, word: u8::MAX, nl: false, start: 0, end: 0 },
+                Err(Refusal::TooLarge | Refusal::Stopped(_)) => Tok { kind: T::Eof, word: u8::MAX, nl: false, start: 0, end: 0 },
             };
             self.next = t.end as usize;
+            self.guard.tokens(self.toks.len());
             self.toks.push(t);
             if matches!(
                 t.kind,
@@ -1531,8 +1560,21 @@ impl<'a> P<'a> {
         Ok(())
     }
 
-    /// After `for`: whether its head is `( left in|of right )` (read and discarded).
+    /// After `for`: whether its head is `( left in|of right )` (read and discarded; the caller
+    /// goes back). Read once for each `for` (`for_heads`): the head is read again after, and a
+    /// `for` nested in it (in a function in a default value) would otherwise be read twice for
+    /// each enclosing one.
     fn for_in_head(&mut self) -> R<bool> {
+        let at = self.tok().start;
+        if let Some(&in_head) = self.for_heads.get(&at) {
+            return Ok(in_head);
+        }
+        let in_head = self.read_for_in_head()?;
+        self.for_heads.insert(at, in_head);
+        Ok(in_head)
+    }
+
+    fn read_for_in_head(&mut self) -> R<bool> {
         self.bump()?;
         if self.peek() != T::LParen {
             return self.refuse();
@@ -2563,25 +2605,25 @@ impl<'a> P<'a> {
             self.no_arrow.insert(t.start);
             self.restore(m);
         }
-        // A destructuring assignment: `[a, b] = c`, `({a} = b)`.
-        if matches!(t.kind, T::LBracket | T::LBrace) {
+        // A destructuring assignment: `[a, b] = c`, `({a} = b)`. The pattern read is kept and
+        // wrapped, not read again, and a `[` or `{` that is not one is not tried again
+        // (`no_pattern`): each is tried at most once as an assignment's pattern.
+        if matches!(t.kind, T::LBracket | T::LBrace) && !self.no_pattern.contains(&t.start) {
             let m = self.mark();
-            let pattern = if t.kind == T::LBracket { self.array_pattern(slot(f::LEFT, Ctx::Bare)) } else { self.object_pattern(slot(f::LEFT, Ctx::Bare)) };
+            let start = self.here();
+            let (pattern, kind) = if t.kind == T::LBracket {
+                (self.array_pattern(slot(f::LEFT, Ctx::Bare)), K::ArrayPattern)
+            } else {
+                (self.object_pattern(slot(f::LEFT, Ctx::Bare)), K::ObjectPattern)
+            };
             if pattern.is_ok() && self.peek() == T::Eq {
-                self.restore(m);
-                let start = self.here();
-                let n = self.open_in(K::AssignmentExpression, s);
-                let _ = start;
-                if t.kind == T::LBracket {
-                    self.array_pattern(slot(f::LEFT, Ctx::Bare))?;
-                } else {
-                    self.object_pattern(slot(f::LEFT, Ctx::Bare))?;
-                }
+                let n = self.wrap(N { at: start, kind }, K::AssignmentExpression, s, slot(f::LEFT, Ctx::Bare));
                 self.bump()?;
                 self.assignment(slot(f::RIGHT, Ctx::Expr))?;
                 self.close(n);
                 return Ok(n);
             }
+            self.no_pattern.insert(t.start);
             self.restore(m);
         }
         let start = self.here();
@@ -2946,40 +2988,14 @@ impl<'a> P<'a> {
             // In JavaScript, `await (…)` and a postfix (`await (a)()`, `await (a).b`, `?.`, `[…]`,
             // a template, `++` or `--` on its line): tree-sitter-javascript reads a call of a
             // name `await`, the parenthesized text its arguments, and the postfix on the call.
-            // The parenthesized text is read to see the token after it, then again.
+            // The parenthesized text is read to see the token after it (once: `await_postfix`),
+            // then again.
             // tree-sitter-typescript and -tsx read an await of the postfix expression.
-            let mut called = false;
-            if next.kind == T::LParen && !self.ts {
-                let m = self.mark();
-                self.bump()?;
-                // Text no expression reads (`(...a)`, `()`) can only be arguments.
-                called = self.primary(EXPR).is_err() || {
-                    let after = self.tok();
-                    match after.kind {
-                        T::LParen | T::Dot | T::QDot | T::LBracket | T::Backtick => true,
-                        T::PlusPlus | T::MinusMinus => !after.nl,
-                        _ => false,
-                    }
-                };
-                self.restore(m);
-            }
+            let called = next.kind == T::LParen && !self.ts && self.await_postfix()?;
             // `await [a]` and a postfix: tree-sitter-javascript reads a subscript of a name
             // `await`, the elements its index; not read.
-            if next.kind == T::LBracket && !self.ts {
-                let m = self.mark();
-                self.bump()?;
-                let subscript = self.primary(EXPR).is_err() || {
-                    let after = self.tok();
-                    match after.kind {
-                        T::LParen | T::Dot | T::QDot | T::LBracket | T::Backtick => true,
-                        T::PlusPlus | T::MinusMinus => !after.nl,
-                        _ => false,
-                    }
-                };
-                self.restore(m);
-                if subscript {
-                    return self.refuse();
-                }
+            if next.kind == T::LBracket && !self.ts && self.await_postfix()? {
+                return self.refuse();
             }
             if !called {
                 self.deeper()?;
@@ -3011,6 +3027,31 @@ impl<'a> P<'a> {
             return Ok(n);
         }
         Ok(e)
+    }
+
+    /// At an `await` before `(` or `[`: whether the bracketed text, read as a primary expression,
+    /// does not read or has a postfix after it (`(`, `.`, `?.`, `[`, a template, `++` or `--` on
+    /// its line). Read once for each `await` (`awaits`): the text is read again after, and an
+    /// `await` nested in it would otherwise be read twice for each enclosing one.
+    fn await_postfix(&mut self) -> R<bool> {
+        let at = self.tok().start;
+        if let Some(&postfix) = self.awaits.get(&at) {
+            return Ok(postfix);
+        }
+        let m = self.mark();
+        self.bump()?;
+        // Text no expression reads (`(...a)`, `()`) can only be arguments.
+        let postfix = self.primary(EXPR).is_err() || {
+            let after = self.tok();
+            match after.kind {
+                T::LParen | T::Dot | T::QDot | T::LBracket | T::Backtick => true,
+                T::PlusPlus | T::MinusMinus => !after.nl,
+                _ => false,
+            }
+        };
+        self.restore(m);
+        self.awaits.insert(at, postfix);
+        Ok(postfix)
     }
 
     /// A primary expression and its postfixes: members, subscripts, calls, tagged templates.
@@ -4007,6 +4048,30 @@ fn kind_of(k: u16) -> K {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_into(src, Dialect::JavaScript, guard, &mut Writer::<Widths>::finish_columns).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent (before the parse, or as it
+    /// goes) or its buffer holds the guard's cap.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"a = 1;\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        assert_eq!(guarded(one, Guard::with_cap(3, &never)), Some(Refusal::Stopped(Stop::Runaway)));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
+    }
 
     /// The hash tables hold `kinds::DROPPED`'s keys, and no other key.
     #[test]
@@ -4027,6 +4092,86 @@ mod tests {
             for key in 0..1u32 << 24 {
                 assert_eq!(find(key), keys.binary_search(&key).is_ok(), "{key}");
             }
+        }
+    }
+
+    /// `open` `levels` times, `0`, then `close` as many times.
+    fn nest(open: &str, close: &str, levels: usize) -> String {
+        format!("{}0{}", open.repeat(levels), close.repeat(levels))
+    }
+
+    /// `src` read in `dialect`, in far less time than a reading exponential in its nesting takes.
+    fn read_quickly(src: &str, dialect: Dialect) -> R<Tape> {
+        let t = std::time::Instant::now();
+        let r = crate::tape(src.as_bytes(), dialect);
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{dialect:?}: {:?} for {} bytes", t.elapsed(), src.len());
+        r
+    }
+
+    fn count(tape: &Tape, kind: &str) -> usize {
+        crate::tape_text(tape).lines().filter(|l| l.trim_start().split(' ').next() == Some(kind)).count()
+    }
+
+    const DIALECTS: [Dialect; 3] = [Dialect::JavaScript, Dialect::TypeScript, Dialect::Tsx];
+
+    /// Each `[` or `{` is tried once as a destructuring assignment's pattern, though a pattern's
+    /// subscript index holds the next one: `[a[[a[[…` read each level twice for each enclosing one.
+    #[test]
+    fn brackets_after_names_are_tried_as_patterns_once() {
+        for d in DIALECTS {
+            assert!(read_quickly(&format!("x = {};", nest("[a[", "]]", 40)), d).is_ok());
+            assert!(read_quickly(&format!("x = {};", nest("{a: b[", "]}", 40)), d).is_ok());
+            // Unclosed, as in a cut file: refused.
+            assert!(read_quickly(&format!("x = {}", "[a[".repeat(40)), d).is_err());
+            assert!(read_quickly(&format!("x = {}", "a[[".repeat(40)), d).is_err());
+        }
+    }
+
+    /// A destructuring assignment's pattern is read once and kept: `[a = [a = … ] = 0] = 0`.
+    #[test]
+    fn nested_destructuring_assignments_are_read_once() {
+        let mut src = String::from("0");
+        for _ in 0..40 {
+            src = format!("[a = {src}] = 0");
+        }
+        src.push(';');
+        for d in DIALECTS {
+            let tape = read_quickly(&src, d).unwrap();
+            assert_eq!(count(&tape, "assignment_expression"), 40, "{d:?}");
+            assert_eq!(count(&tape, "array_pattern"), 40, "{d:?}");
+        }
+    }
+
+    /// The text after an `await` (JavaScript) is read once to see whether a postfix follows it.
+    #[test]
+    fn nested_awaits_are_looked_ahead_once() {
+        let tape = read_quickly(&format!("{};", nest("await (", ")", 40)), Dialect::JavaScript).unwrap();
+        assert_eq!(count(&tape, "await_expression"), 40);
+        let tape = read_quickly(&format!("{};", nest("await [", "]", 40)), Dialect::JavaScript).unwrap();
+        assert_eq!(count(&tape, "await_expression"), 40);
+        assert!(read_quickly(&"await (".repeat(40), Dialect::JavaScript).is_err());
+    }
+
+    /// A `for`'s head is read once to see whether it is a `for … of` one, though a function in it
+    /// holds the next `for`.
+    #[test]
+    fn nested_for_heads_are_looked_ahead_once() {
+        let mut src = String::new();
+        for _ in 0..24 {
+            src = format!("for ([a = function () {{ {src} }}] of b);");
+        }
+        for d in DIALECTS {
+            let tape = read_quickly(&src, d).unwrap();
+            assert_eq!(count(&tape, "for_in_statement"), 24, "{d:?}");
+        }
+    }
+
+    /// A `(` in a type is tried once as a function type's, though both its parameters' annotations
+    /// and a parenthesized type's indexed access hold the next one.
+    #[test]
+    fn nested_parenthesized_types_are_tried_as_function_types_once() {
+        for d in [Dialect::TypeScript, Dialect::Tsx] {
+            assert!(read_quickly(&format!("let x: {}", "(a[(a: ".repeat(24)), d).is_err());
         }
     }
 }

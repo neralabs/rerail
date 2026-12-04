@@ -16,10 +16,11 @@ name: Release packs
 #   so re-running the run or the next push publishes it. The dist-tags job then lists each published pack's dist-tags in
 #   the run summary and fails if one's `next` is not the version just published, or is older than its `latest`. A pack
 #   never published at all needs its first publish by hand; the run reports it and fails after publishing the others.
-# A pull request touching packs runs the validation and packing as a dry run and publishes nothing, and fails if it
-# changes what a published pack publishes without a changeset naming that pack, or if a changeset names a private pack
-# (the Release pull request is not checked). One of prose alone (scripts/check/ci/prose.mjs: changesets, changelog
-# entries, the root's and docs/'s Markdown) runs that check and no dry run, which reads none of them. Its
+# A pull request touching packs fails if it changes what a published pack publishes without a changeset naming that
+# pack, or if a changeset names a private pack (the Release pull request is not checked). The Release pull request
+# runs the validation and packing as a dry run that publishes nothing, and so does one that changes the packing itself
+# (this workflow, its test-data action, packs-pack.ts and what it runs), which no unit test runs. Other pull requests
+# run no dry run: ci.yml's unit tests already run the pack validation on one that changes a pack. Its
 # paths see only the git diff, not the packs' test data: a change to that data is a change to a tool-pack's
 # test-data.lock, under packs/**, and a pull request that checks data in adds it there too (CONTRIBUTING.md).
 # `workflow_dispatch` points `latest` at released pack versions. With `released`, as a release run starts it, it
@@ -107,9 +108,8 @@ jobs:
           BASE: origin/${{ github.event.pull_request.base.ref }}
         run: node scripts/release/packs-changesets.mjs "$BASE"
 
-  # A pull request of prose alone (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s
-  # Markdown) plans nothing, so it runs no dry run: no pack is validated or packed from prose, and the changesets job
-  # checks its changesets. The listing runs the dry run when it fails or cannot list the pull request whole.
+  # On a pull request it plans every pack, for the dry run, only for the Release pull request or a change to the
+  # packing; a listing that fails or cannot be whole plans them too.
   plan:
     name: Packs to publish
     if: github.event_name != 'workflow_dispatch'
@@ -121,6 +121,7 @@ jobs:
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       first: ${{ steps.plan.outputs.first }}
+      packs: ${{ steps.plan.outputs.packs }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,20 +129,24 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - id: prose
-        name: Whether the pull request changes prose alone
-        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000
-        continue-on-error: true
+      - id: packing
+        name: Whether the pull request changes the packing
+        if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
-          node scripts/check/ci/prose.mjs "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
-
-      - name: Skip the dry run for prose alone
-        if: steps.prose.outputs.prose == 'true'
-        run: echo "This pull request changes prose alone (scripts/check/ci/prose.mjs), so no pack is validated or packed." >> "$GITHUB_STEP_SUMMARY"
+          set -uo pipefail
+          packing='^(\.github/workflows/release-packs\.yml|\.github/actions/pack-test-data/.*|scripts/release/(packs-pack\.ts|packs-plan\.mjs|packs\.mjs)|conformance/pack-validation\.ts)$'
+          if [ "$CHANGED" -lt 3000 ] &&
+            changed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')" &&
+            [ -n "$changed" ] && ! grep -qE "$packing" <<< "$changed"; then
+            echo "dry-run=false" >> "$GITHUB_OUTPUT"
+            echo "No dry run: this pull request changes no pack's version and not the packing." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "dry-run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # On a push, the plan reads from npm whether each tagged version is published, with the read-only
       # NPM_PACKS_READ_TOKEN, as the promote-plan job does. A pack it cannot read fails the
@@ -159,14 +164,14 @@ jobs:
 
       - id: plan
         name: List unpublished pack versions
-        if: steps.prose.outputs.prose != 'true'
+        if: steps.packing.outputs.dry-run != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NODE_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.NPM_PACKS_READ_TOKEN || '' }}
         run: node scripts/release/packs-plan.mjs ${{ github.event_name == 'pull_request' && '--all' || '' }}
 
-  # Uploads every pack's test data as this run's artifact for the pack job (.github/actions/pack-test-data,
+  # Uploads every pack's test data as this run's artifact for the validate jobs (.github/actions/pack-test-data,
   # `fetch: "true"`): from S3 under an OIDC token, which GitHub gives no fork's or Dependabot's pull request (those run
   # no dry run). It runs nothing but the pull and never downloads an artifact.
   test-data:
@@ -197,12 +202,13 @@ jobs:
         with:
           fetch: "true"
 
-  # The publish gate and the tarballs. The pack tests need the release native engine; as in ci.yml's build job, main's
-  # cached build is reused when the engine's inputs are unchanged. The pack validation reads every pack's test data,
-  # downloaded from what the test-data job uploaded; this job restores caches, so it holds no OIDC token.
-  pack:
-    name: Validate and pack
-    needs: [plan, test-data]
+  # The release native engine the pack tests need, built once for every validate job and handed to them as this run's
+  # artifact, beside the test-data job. It comes from this job's own cache when the engine's inputs are unchanged; main
+  # cannot read a cache a pull request saved, so a release run on main may build it (10 to 25 minutes). The cache is
+  # saved whenever the build succeeds, whatever the packs' validation then finds.
+  engine:
+    name: Release native engine
+    needs: plan
     if: >-
       ${{
         needs.plan.outputs.publish != '' &&
@@ -222,11 +228,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # Before the cache key, which hashes native/** with the LFS objects in place, and the build, which needs them.
       - uses: ./.github/actions/lfs
-
-      - uses: ./.github/actions/pack-test-data
-        with:
-          fetch: "false"
 
       - id: rust-toolchain
         name: Read pinned Rust toolchain
@@ -265,17 +268,121 @@ jobs:
             rerail-release-${{ runner.os }}-${{ steps.rust-toolchain.outputs.channel }}-
 
       - uses: ./.github/actions/node-deps
+        if: steps.native-cache.outputs.cache-hit != 'true'
 
       - name: Build the native engine
         if: steps.native-cache.outputs.cache-hit != 'true'
         run: npm run build:native
 
-      - name: Validate and pack ${{ needs.plan.outputs.publish }}
+      # Kept as long as the test data, so re-running a failed validate job within that time finds both.
+      - name: Upload the native engine
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-engine
+          path: |
+            native/*.node
+            native/index.js
+            native/index.d.ts
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  # The publish gate, one job per pack the plan names, side by side: the whole pack validation of that pack against the
+  # engine job's native engine and every pack's test data (both this run's artifacts), then its tarball. Not fail-fast:
+  # one pack's failure cancels none of the others, so a run shows every pack that fails, and re-running the failed
+  # jobs validates only those. The pack job needs all of them, so any failure still blocks the tags and the publish.
+  # It restores caches, so it holds no OIDC token. Python's, the largest, validates in about 6 minutes.
+  validate:
+    name: Validate and pack
+    needs: [plan, test-data, engine]
+    if: >-
+      ${{
+        needs.plan.outputs.publish != '' &&
+        (
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        )
+      }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pack: ${{ fromJSON(needs.plan.outputs.packs) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          fetch: "false"
+
+      - name: Download the native engine
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-engine
+          path: native
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Validate and pack ${{ matrix.pack }}
+        env:
+          PACK: ${{ matrix.pack }}
+        run: node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "$PACK"
+
+      - name: Upload the pack tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ matrix.pack }}
+          path: ${{ runner.temp }}/rule-packs
+          if-no-files-found: error
+          overwrite: true
+
+  # Once every validate job has passed, gathers the tarballs of the packs the plan named into the one artifact the tag
+  # and publish jobs read (collectTarballs in packs.mjs), failing unless each is there. It reads only those packs'
+  # folders: re-running every job plans fewer packs after a partial publish, and the run still holds the earlier
+  # attempt's artifacts of the others. A failed validate job skips it, and with it the tags and the publish.
+  pack:
+    name: Collect the pack tarballs
+    needs: [plan, validate]
+    if: needs.plan.outputs.publish != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # One packed-<id> folder per validate job, each with its own manifest.json: no merge-multiple.
+      - name: Download each pack's tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packed-*
+          path: ${{ runner.temp }}/packed
+
+      - name: Collect the tarballs the plan named
         env:
           PACKS: ${{ needs.plan.outputs.publish }}
         run: |
           read -ra packs <<< "$PACKS"
-          node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "${packs[@]}"
+          node --input-type=module -e 'import { collectTarballs } from "./scripts/release/packs.mjs"; collectTarballs(...process.argv.slice(1));' \
+            "$RUNNER_TEMP/packed" "$RUNNER_TEMP/rule-packs" "${packs[@]}"
 
       - name: Upload the pack tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -283,6 +390,7 @@ jobs:
           name: rule-packs
           path: ${{ runner.temp }}/rule-packs
           if-no-files-found: error
+          overwrite: true
 
   # A pack's release is its tag and GitHub Release, and never waits on npm: once the publish gate passes, this job tags
   # the released commit `<name>@<version>` for each pack the plan names (packs-tag.mjs), before anything is published.
@@ -338,7 +446,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false

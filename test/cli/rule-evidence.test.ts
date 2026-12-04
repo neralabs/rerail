@@ -48,7 +48,7 @@ const DAY = 24 * HOUR;
 async function sessionDatabase(repo: string): Promise<{ databasePath: string; store: SqliteSessionStore }> {
   const databasePath = join(await temporary("rerail-rule-evidence-db-"), "rerail.sqlite");
   const database = openRerailDatabase(databasePath);
-  const { repositoryKey } = recordCheckout(database, repo);
+  const { repositoryKey } = recordCheckout(database, repo, "person");
   database.$client.close();
   return { databasePath, store: new SqliteSessionStore(databasePath, { repositoryId: repositoryKey }) };
 }
@@ -204,8 +204,8 @@ describe("rerail rules evidence", () => {
     const databasePath = await recordedSession(repo);
     const database = openRerailDatabase(databasePath);
     try {
-      adoptRemote(database, recordCheckout(database, repo).repositoryKey, "remote:github.com/acme/web");
-      expect(recordCheckout(database, repo).repositoryKey).toBe("remote:github.com/acme/web");
+      adoptRemote(database, recordCheckout(database, repo, "person").repositoryKey, "remote:github.com/acme/web");
+      expect(recordCheckout(database, repo, "person").repositoryKey).toBe("remote:github.com/acme/web");
     } finally {
       database.$client.close();
     }
