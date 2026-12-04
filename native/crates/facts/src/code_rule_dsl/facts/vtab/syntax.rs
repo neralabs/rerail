@@ -1972,7 +1972,7 @@ pub struct Projected {
     tape: bool,
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
     /// asked for, never the ids'.
-    path_granules: OnceLock<(granules::PathCut, Vec<String>)>,
+    path_granules: OnceLock<(granules::PathCut, granules::Texts)>,
     /// Its node paths over those granules (`paths::DocPaths`, TS-001): made the first time a path is asked.
     doc_paths: OnceLock<Option<paths::DocPaths>>,
     /// Its nodes' cells' base in its growth plus one (decision 0724 §9: a node's or a token's cell is its document's
@@ -2729,7 +2729,7 @@ impl Projected {
         self.path_keyed(dialect).map(|t| &t.0)
     }
     /// `path_table`, with its granules' keys (`Table::keys`), made of the one cut.
-    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::PathCut, Vec<String>)> {
+    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::PathCut, granules::Texts)> {
         self.tape.then(|| self.path_granules.get_or_init(|| granules::path_keyed(self, dialect)))
     }
     /// Its node paths (`paths::DocPaths`), the document's root text `root` (`Batch::path_root`): made the first time
@@ -3317,7 +3317,7 @@ impl Batch {
         let mut docs: Vec<usize> = ns.iter().filter_map(|&n| self.cell_at(n, &mut 0).map(|(i, _)| i)).collect();
         docs.sort_unstable();
         docs.dedup();
-        let mut todo: Vec<(&paths::DocPaths, Vec<String>)> = Vec::new();
+        let mut todo: Vec<(&paths::DocPaths, granules::Texts)> = Vec::new();
         for i in docs {
             let Some((q, paths, d)) = self.node_paths(i) else { continue };
             if let Some(texts) = paths.granule_texts(q, d) {
@@ -3331,7 +3331,7 @@ impl Batch {
         }
         let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: a chunk's granule atoms made ahead".into());
         let atoms = RunAtoms(&*self.atoms);
-        let texts: Vec<&str> = todo.iter().flat_map(|(_, t)| t.iter().map(String::as_str)).collect();
+        let texts: Vec<&str> = todo.iter().flat_map(|(_, t)| t.iter()).collect();
         let made = paths::Atoms::atoms(&atoms, &texts);
         let mut at = 0;
         for (paths, t) in todo {

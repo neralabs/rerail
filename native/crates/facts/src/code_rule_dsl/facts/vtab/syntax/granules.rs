@@ -245,6 +245,54 @@ impl<'f> Keys<'f> {
     }
 }
 
+/// Texts in one buffer, each its offset's (a document's granules' keys, `path_keyed`'s, or their base texts,
+/// `DocPaths::granule_texts`'): one allocation for all of them, not one a text.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Texts {
+    text: String,
+    at: Vec<u32>,
+}
+
+impl Texts {
+    /// `n` texts of `bytes` bytes in all, to come.
+    pub fn with_capacity(n: usize, bytes: usize) -> Self {
+        let mut at = Vec::with_capacity(n + 1);
+        at.push(0);
+        Texts { text: String::with_capacity(bytes), at }
+    }
+
+    pub fn len(&self) -> usize {
+        self.at.len() - 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Text `i`.
+    pub fn get(&self, i: usize) -> &str {
+        &self.text[self.at[i] as usize..self.at[i + 1] as usize]
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    /// Appends one text, its parts `parts` one after another.
+    pub fn push(&mut self, parts: &[&str]) {
+        parts.iter().for_each(|t| self.text.push_str(t));
+        self.at.push(self.text.len() as u32);
+    }
+}
+
+impl<'a> FromIterator<&'a str> for Texts {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(it: I) -> Self {
+        let mut t = Texts::with_capacity(0, 0);
+        it.into_iter().for_each(|s| t.push(&[s]));
+        t
+    }
+}
+
 /// Appends `s`.
 fn put(out: &mut FrameVec<'_, u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
@@ -411,28 +459,27 @@ pub fn g_plan(tag: u8) -> Option<rerail_tape_format::f16::g17::GPlan> {
 
 /// The granules node paths are read by and their keys (`Table::keys`, TS-002): the tape's granule list and keys made
 /// a granule at a time (`granule_cut`) where it holds one, else `number_keyed`'s.
-pub fn path_keyed(p: &Projected, dialect: &Dialect) -> (PathCut, Vec<String>) {
+pub fn path_keyed(p: &Projected, dialect: &Dialect) -> (PathCut, Texts) {
     granule_cut(p, dialect).unwrap_or_else(|| table_cut(p, dialect))
 }
 
 /// `number_keyed`'s cut, as node paths read it.
-pub fn table_cut(p: &Projected, dialect: &Dialect) -> (PathCut, Vec<String>) {
+pub fn table_cut(p: &Projected, dialect: &Dialect) -> (PathCut, Texts) {
     let (t, k) = number_keyed(p, dialect);
-    (PathCut::of_table(&t), k)
+    (PathCut::of_table(&t), k.iter().map(String::as_str).collect())
 }
 
 /// `path_keyed`'s cut from the tape's granule list (format 17's writer's, `g17::e_list`): the starts and parents read,
 /// each end its start's subtree's, the keys made a granule at a time, each granule's nested ones from the parent links.
 /// No node of the document is walked. `None` for a tape without the list, a document with no node, or one whose
 /// granules would fold (more than the slots).
-pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Vec<String>)> {
+pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Texts)> {
     if p.len() == 0 {
         return None;
     }
     let f = p.f();
     let n = f.held_g_len()?;
     let (starts, parents): (Vec<u32>, Vec<u32>) = {
-        let _span = crate::code_rule_dsl::logic::profile::span(|| "granule starts, tape".into());
         let mut st = Vec::with_capacity(n + 1);
         let mut up = Vec::with_capacity(n + 1);
         st.push(p.node(0));
@@ -470,7 +517,6 @@ pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Vec<Str
     if g as u32 - 1 + continued > GRANULE_SLOTS {
         return None;
     }
-    let _span = crate::code_rule_dsl::logic::profile::span(|| "granule keys".into());
     let keys = frame::op(|fr| {
         let seen = fr.zeroed::<[u32; 3]>((2 * g).next_power_of_two());
         let mask = seen.len() - 1;
@@ -508,7 +554,8 @@ pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Vec<Str
             put_dec(&mut keys.text, ord);
             keys.end();
         }
-        (0..keys.len()).map(|i| std::str::from_utf8(keys.get(i)).expect("a granule's key is text").to_owned()).collect()
+        // Out of the frame in one copy: the text and its offsets.
+        Texts { text: String::from_utf8(keys.text.to_vec()).expect("a granule's key is text"), at: keys.at.to_vec() }
     });
     Some((PathCut { starts, ends, parents }, keys))
 }
