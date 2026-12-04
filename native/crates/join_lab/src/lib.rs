@@ -566,6 +566,12 @@ impl Loaded {
     /// (`ORDERED`) are not compared, and a made text's value is held to the engine's by its text.
     pub fn compare(&self, across: bool) -> io::Result<Vec<Diff>> {
         let mut out = Vec::new();
+        // The scratch only the program's Rust writes (`join_program::scan_scratch`), held to no launch: where its run
+        // placed it (a scan's size script may place its candidates).
+        let items = self.wave.regions.iter().find(|r| r.role == "items").map_or(0, |r| r.len / 16);
+        let argv = self.binds_argv();
+        // SAFETY: the program's buffers' addresses where the lab placed them, its items region `items` long.
+        let scratch: Vec<(usize, usize)> = unsafe { rerail_ukl_rust::join_program::scan_scratch(argv.as_ptr(), items) }.into_iter().map(|(p, n)| (p as usize, n)).collect();
         // The text arena's bytes, the replay's and the engine's (its after-image's runs), for made texts' values.
         let text = self.wave.regions.iter().position(|r| r.role == "text");
         let mut theirs: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -591,6 +597,11 @@ impl Loaded {
             // A class job's `ClassP` holds the functions of the lab's build (`items::bind`), the after-image the engine's.
             for &p in self.item_params.iter().filter(|&&p| m.base() <= p && p < m.base() + m.len()) {
                 ranges.push((p - m.base(), p - m.base() + size_of::<rerail_ukl_rust::join_program::ClassP>()));
+            }
+            // A scan's lookups' rows, the program's scratch (`join_program::scan_scratch`): the launch's kernel finds
+            // them again in its scatter, and leaves that room as it was.
+            for &(p, n) in scratch.iter().filter(|&&(p, _)| m.base() <= p && p < m.base() + m.len()) {
+                ranges.push((p - m.base(), p - m.base() + n));
             }
             let mut d = Diff { region: name.clone(), compared: 0, differ: 0, first: None, words: Vec::new(), before: None };
             let mut hold = |at: usize, want: &[u8]| {

@@ -6339,6 +6339,41 @@ pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<ClassJob> 
     out
 }
 
+/// The scratch of the launch whose buffers `argv` holds that only this program writes: each scan's lookups' rows a
+/// candidate, past its four words of candidates (`scan_looks_at`), which its count stores for its scatter to read back.
+/// The device's kernel finds them again in its scatter and leaves that room as it was, so a replay held to a launch
+/// (the join lab's) holds what each makes, not these. Each range's first byte and length, of the first `items` items.
+///
+/// # Safety
+///
+/// As `class_jobs`'.
+pub unsafe fn scan_scratch(argv: *const *const u8, items: usize) -> Vec<(*const u8, usize)> {
+    let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
+    let (jobs, its) = (buf(0) as *const JobAt, buf(1) as *const Item);
+    let blocks = launch_blocks(argv);
+    let mut seen = std::collections::BTreeSet::new();
+    for i in 0..items {
+        let it = *its.add(i);
+        if it.what >> 24 == PK_SCAN_COUNT {
+            seen.insert(it.what & 0xff_ffff);
+        }
+    }
+    // Its jobs' places resolved as the program's are (`JobAt::job`), this thread's blocks put back after.
+    let before = BASES.with(|b| b.replace(&raw const blocks));
+    let arena = buf(8) as *mut i64;
+    let out = seen
+        .into_iter()
+        .filter_map(|x| {
+            let j = (*jobs.add(x as usize)).job();
+            let s = &*j.s;
+            let v = if j.at[6] != 0 { arena.add(j.at[6] as usize - 1) } else { j.v };
+            (s.nlooks > 0 && !v.is_null()).then(|| (v.cast::<u8>().add(16).cast_const(), 4 * s.nlooks as usize * s.nr as usize))
+        })
+        .collect();
+    BASES.with(|b| b.set(before));
+    out
+}
+
 /// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
 /// of the first `items` items whose kind is a stage's.
 ///
