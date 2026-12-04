@@ -80,8 +80,8 @@ In short:
 - **Only the agent's new work is judged.** Code rules report only the lines the agent changed in the session, so existing code does not bury the signal.
 - **Runtime steering.** Violations go back into the live session while the change is still being made, not later in review.
 - **Rules belong to the repository.** Every clone and worktree of a remote shares its rules. Turn a rule or pack on, off or to log-only per repository, folder or checkout, and choose whether linters' suppression comments (`eslint-disable`, `noqa`, ...) silence it; changes apply on the next tool call. See [Rule scoping](docs/rule-scoping.md).
-- **Rules in your own words.** `/rerail-create` has your coding agent draft a rule, test it with `rerail rules test`, and add it with `rerail rules add` after you confirm. `rerail rules evidence` shows what recent sessions suggest a rule for.
-- **Every rule runs as it is set.** A rule you or a coding agent adds, a worktree's own and a third party's pack run as they are set at once, and their messages reach the coding agent. The dashboard lists every rule and sets any one to Log or off. Rules kept in the repository show in pull requests, where review is the check on them. See [Coding agents](docs/rule-scoping.md#coding-agents).
+- **Rules in your own words.** `/rerail-create` has your coding agent draft a rule, test it with `rerail rules test`, and after you confirm write it in the repo's `.rerail/rules/`, or keep it on this computer only with `rerail rules add`. `rerail rules evidence` shows what recent sessions suggest a rule for.
+- **Every rule runs as it is set.** A rule you or a coding agent adds, a repository's own rules and a third party's pack run as they are set at once, and their messages reach the coding agent. The dashboard lists every rule and sets any one to Log or off. Rules kept in the repository show in pull requests, where review is the check on them. See [Coding agents](docs/rule-scoping.md#coding-agents).
 - **Local and multi-agent.** One daemon serves Claude Code, Codex, Cursor, OMP and Pi, with a dashboard on your own machine.
 - **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
 
@@ -101,7 +101,7 @@ Install one into `~/.rerail/packs` and add it to this repository:
 rerail packs add complexity
 ```
 
-Run in a Git repository, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet, from your terminal or a coding agent's. Run in a folder outside Git that Rerail does not know, a pack from a folder or tarball inside a repository Rerail knows is added to that repository: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it there. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
+Run in a Git repository, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet, from your terminal or a coding agent's (a coding agent's is refused in a clone no person accepted with `rerail start`). Run in a folder outside Git that Rerail does not know, a pack from a folder or tarball inside a repository Rerail knows is added to that repository: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it there. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
 
 Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equivalent) to it.
 
@@ -137,7 +137,7 @@ A ported rule ships only once it passes the conformance check: it is scored agai
 
 Set-up reads the repository's own linter config, as data, and turns pack rules on and off to match it: the same rules on, the same rules off. `rerail packs calibrate` reads it again after the config changes, and keeps any setting you made yourself ([the repository's own lint config](docs/rule-scoping.md#the-repositorys-own-lint-config)).
 
-A worktree can also carry rules of its own: each JSON or `.rerail` rule file in its `.rerail/rules/` folder runs in that worktree only, with nothing to install or add, and `rerail packs list` there shows what loaded ([a rule for one worktree only](docs/writing-rules.md#a-rule-for-one-worktree-only)). `/rerail-create` writes a rule there when you ask for this worktree only.
+A repository can also carry rules of its own: each JSON or `.rerail` rule file in its `.rerail/rules/` folder runs as soon as it is there, and for everyone using Rerail in the repository once committed, with nothing to install or add. `rerail packs list` shows what loaded ([a repository's own rules](docs/writing-rules.md#a-repositorys-own-rules)). `/rerail-create` writes a rule there when you ask for it in the repo.
 
 Rules can target Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, C, C++, C#, Go, HTML, CSS, Markdown and JSON; regex rules and `file` rules read every text file in their scope, `Justfile`, `LICENSE` and lock files included ([Writing path and text rules](docs/path-and-text-rules.md)). Move your own rules between machines with `rerail rules export` and `rerail rules import`.
 

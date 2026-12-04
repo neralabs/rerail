@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { eq } from "drizzle-orm";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,6 +27,7 @@ import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-dr
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
 import { installJsonPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -949,6 +950,25 @@ describe("rerail rules add", () => {
     });
   });
 
+  it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const repo = await repository();
+    const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy() });
+    const root = await mkdtemp(join(tmpdir(), "rerail-rule-draft-home-"));
+    directories.push(root);
+    const home = join(root, "home");
+    mkdirSync(home);
+    chmodSync(home, 0o755);
+    vi.stubEnv("RERAIL_HOME", home);
+    try {
+      expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+  });
+
   it("refuses a rule without a title, which rules test reports as what rules add would refuse", async () => {
     const repo = await repository();
     setUpEmpty(repo);
@@ -1017,7 +1037,7 @@ describe("rerail rules add", () => {
     expect(shown.exit).toBe(0);
     expect(JSON.parse(shown.stdout)).toEqual({ kind: "code", rule });
     expect(shown.stderr).toBe(
-      "● acme:no-console-worktree is this worktree's own rule, in .rerail/rules (pack worktree), and runs here only: change it by editing its file there.\n",
+      "● acme:no-console-worktree is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.\n",
     );
     expect((await run("show", ["acme:no-console-elsewhere", "--repo", repo])).stderr).toMatch(/^● there is no rule acme:no-console-elsewhere:/u);
   });

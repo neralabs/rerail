@@ -293,7 +293,10 @@ describe("installed session presentation", () => {
 
   it("summarizes a repository without a session from the daemon first, else the local state", async () => {
     response = { presence: "compact", repositoryState: "not-set-up" };
-    expect(await summaryWithout(() => "stopped")).toMatchObject({ presentation: null, repositoryState: "not-set-up" });
+    expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "not-set-up", rulesUrl: "http://127.0.0.1:4737/#rules" });
+    // A checkout a coding agent's session recorded and no person accepted reads as not set up, and says so.
+    response = { presence: "compact", repositoryState: "not-set-up", accepted: false };
+    expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "not-set-up", accepted: false, rulesUrl: "http://127.0.0.1:4737/#rules" });
     await rm(join(home, "daemon.json"));
     expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "stopped", rulesUrl: null });
     expect(await summaryWithout(() => "started")).toEqual({ presentation: null, repositoryState: null, rulesUrl: null });

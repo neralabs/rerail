@@ -59,6 +59,9 @@ test.describe("mature", () => {
     await expect(content(page).locator('[data-tile="on"]')).toHaveAttribute("data-i", "created");
     await content(page).locator('[data-tile="on"]').click();
     await expect(page).toHaveURL(/#created$/u);
+    // They are listed as Custom rules: named for what the list holds, not for who wrote a rule.
+    await expect(content(page).locator(".ppage h2")).toHaveText("Custom rules");
+    await expect(page.locator('#sidenav [data-i="created"]')).toContainText("Custom rules");
 
     // The wordmark in the top bar goes back to Overview.
     await page.locator(".topbar h1").getByRole("button", { name: "Rerail" }).click();

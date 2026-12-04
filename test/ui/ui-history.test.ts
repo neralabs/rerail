@@ -133,7 +133,7 @@ describe("History's rule search", () => {
 
     expect(filterRanked(ranked, "  MONEY ").map(r => r.id)).toEqual(["lib:cents"]);
     expect(filterRanked(ranked, "lib:").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
-    expect(filterRanked(ranked, "created by you").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
+    expect(filterRanked(ranked, "custom rules").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
     expect(filterRanked(ranked, "")).toEqual(ranked);
     expect(filterRanked(ranked, "nothing like it")).toEqual([]);
   });

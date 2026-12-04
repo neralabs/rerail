@@ -14,7 +14,7 @@ import {
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
-import { POSIX_MODES } from "../support/platform/file-mode.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 /** Set to make `eraseFreedPages` fail as a busy database or a full disk makes it fail. */
@@ -49,6 +49,26 @@ describe("rerail rules export", () => {
 
     expect(runRulesCommand(["export", "--output", output], () => "usage")).toBe(0);
     expect(existsSync(output)).toBe(true);
+  });
+});
+
+describe("a Rerail home a person made with mkdir", () => {
+  it.for(["export", "import"])("is kept private by rules %s, as a daemon start keeps it", async (action, { skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-home-"));
+    directories.push(root);
+    const io = { stdout: { write: () => true } };
+    const dump = join(root, "rules.json");
+    vi.stubEnv("RERAIL_HOME", join(root, "other-home"));
+    expect(runRulesCommand(["export", "--output", dump], () => "usage", io)).toBe(0);
+    const home = join(root, "home");
+    mkdirSync(home);
+    chmodSync(home, 0o755);
+    vi.stubEnv("RERAIL_HOME", home);
+
+    expect(runRulesCommand(action === "export" ? ["export", "--output", join(root, "out.json")] : ["import", dump], () => "usage", io)).toBe(0);
+
+    expect(statSync(home).mode & 0o777).toBe(0o700);
   });
 });
 

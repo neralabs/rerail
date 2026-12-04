@@ -1,0 +1,1 @@
+`/rerail-create` writes a rule you ask for as a file in the repo's `.rerail/rules` folder, to commit like any other change, so everyone using Rerail in the repo gets it once it is merged. A rule kept on this computer only is now the choice you ask for. Create a rule in the dashboard says so.

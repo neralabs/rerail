@@ -11,7 +11,7 @@ import { enableWal, isBusy } from "./sqlite-wal.js";
 import { recordSchemaUpgrade, schemaUpgradeUnderway, type SchemaUpgrade } from "./schema-upgrade.js";
 import { formatDuration } from "./duration.js";
 import { defaultRerailHome, RERAIL_DATABASE_FILE } from "./rerail-home.js";
-import { keepFilesPrivate } from "./private-files.js";
+import { keepFilesPrivate, keepRerailHomeFilesPrivate, makeDatabaseFolder, type PrivateMachine } from "./private-files.js";
 import { apartFromLockWaits } from "./write-lock-wait.js";
 
 export type RerailDatabase = BetterSQLite3Database<typeof schema> & { readonly $client: Database.Database };
@@ -21,6 +21,8 @@ export interface OpenRerailDatabaseOptions {
   readonly?: boolean;
   /** The migration steps a writable open runs: this build's (`RERAIL_MIGRATIONS`) unless a test passes its own. */
   migrations?: readonly Migration[];
+  /** The system a writable open makes or keeps the folder holding the file private on (`makeDatabaseFolder`); tests pass their own. */
+  machine?: PrivateMachine;
 }
 
 export { RERAIL_DATABASE_FILE };
@@ -74,10 +76,10 @@ export function commitEveryWriteDurably(): void {
 }
 
 /**
- * What a writer owns: the file mode, WAL, and the connection's integrity settings. The file and every file named after
- * it (WAL, journal, pre-update copies) lose any group or other access (`keepFilesPrivate`); SQLite gives a WAL it
- * creates the database file's mode. `secure_delete` zeroes what a delete frees (cells and pages), so deleted history
- * does not linger in free space; it costs writes only on deletes.
+ * What a writer owns: the WAL and the connection's integrity settings. Its caller has first taken any group or other
+ * access from the file and every file named after it (WAL, journal, pre-update copies) (`keepFilesPrivate`); SQLite
+ * gives a WAL it creates the database file's mode. `secure_delete` zeroes what a delete frees (cells and pages), so
+ * deleted history does not linger in free space; it costs writes only on deletes.
  *
  * `synchronous = NORMAL`: a commit appends to the WAL and returns without waiting for the disk; the WAL reaches the disk
  * when a checkpoint copies it into the file, when the daemon syncs it (`startHistorySync`, about every 5 s while commits
@@ -95,8 +97,7 @@ export function commitEveryWriteDurably(): void {
  * (`invokeOperation`, `syncHistoryLog`). `docs/reference.md` (Rerail database) says the same, and a test holds the two
  * together.
  */
-function prepareWriter(database: RerailDatabase, path: string): void {
-  keepFilesPrivate(dirname(path), [basename(path)]);
+function prepareWriter(database: RerailDatabase): void {
   enableWal(() => database.run(sql`PRAGMA journal_mode = WAL`));
   database.run(sql`PRAGMA foreign_keys = ON`);
   database.run(sql.raw(`PRAGMA synchronous = ${writerSynchronous}`));
@@ -126,7 +127,10 @@ export function openSqliteDatabase(path: string, options: OpenRerailDatabaseOpti
   const readonly = options.readonly === true;
   const database = connectSqlite(path, readonly);
   try {
-    if (!readonly) prepareWriter(database, path);
+    if (!readonly) {
+      keepFilesPrivate(dirname(path), [basename(path)]);
+      prepareWriter(database);
+    }
     return database;
   } catch (error) {
     database.$client.close();
@@ -247,7 +251,12 @@ function checkedStamp(database: RerailDatabase, path: string, supported: number)
 
 /**
  * Open the Rerail database, creating the directory, file, and schema as needed.
- * Writers own the file mode (0600) and directory mode (0700) they create.
+ * Writers own the file mode (0600) and directory mode (0700) they create. A writable open keeps the Rerail home private
+ * as a daemon start does (`makeRerailHome`), so every command that writes the home with no daemon running tightens a
+ * home a person made with `mkdir`: the folder before it connects, with its ACL on Windows when the open made it, and
+ * the private files once the file's stamp is checked. A folder `--database <file>` names keeps its own mode unless the
+ * open makes it, since others may share it, and Rerail's own files in it are kept private all the same
+ * (`makeDatabaseFolder`).
  *
  * `PRAGMA user_version` holds the file's compatibility floor. A file stamped by a newer Rerail, a file with
  * tables or a stamp no Rerail wrote, a file from before the migration baseline, and a file that is not SQLite at
@@ -269,8 +278,11 @@ export function openRerailDatabase(path: string, options: OpenRerailDatabaseOpti
   const readonly = options.readonly === true;
   const migrations = options.migrations ?? RERAIL_MIGRATIONS;
   const supported = schemaVersionOf(migrations);
-  const database = openChecked(path, readonly, migrations, supported);
-  if (!readonly) return database;
+  if (!readonly) {
+    makeDatabaseFolder(dirname(path), options.machine);
+    return openChecked(path, false, migrations, supported);
+  }
+  const database = openChecked(path, true, migrations, supported);
   let upgrade: string | undefined;
   try {
     upgrade = upgradeBeforeReading(path, database, migrations);
@@ -278,18 +290,27 @@ export function openRerailDatabase(path: string, options: OpenRerailDatabaseOpti
     if (upgrade !== undefined) database.$client.close();
   }
   if (upgrade === undefined) return database;
+  makeDatabaseFolder(dirname(path), options.machine);
   try {
     openChecked(path, false, migrations, supported).$client.close();
   } catch (error) {
-    if (!cannotWrite(error)) throw error;
-    throw new Error(
-      `${path} needs ${upgrade} before it can be read, and this process cannot write it: `
-        + `${error instanceof Error ? error.message : String(error)}. Run a rerail command as the file's owner, `
-        + "or make it writable for this user.",
-      { cause: error },
-    );
+    refuseReader(path, upgrade, error);
   }
   return openChecked(path, true, migrations, supported);
+}
+
+/**
+ * Throws for a reader's open whose writable open, run first to give the file `upgrade`, failed with `error`: that error,
+ * or, when this process cannot write the file, one that says so and what to do.
+ */
+function refuseReader(path: string, upgrade: string, error: unknown): never {
+  if (!cannotWrite(error)) throw error;
+  throw new Error(
+    `${path} needs ${upgrade} before it can be read, and this process cannot write it: `
+      + `${error instanceof Error ? error.message : String(error)}. Run a rerail command as the file's owner, `
+      + "or make it writable for this user.",
+    { cause: error },
+  );
 }
 
 /**
@@ -398,12 +419,16 @@ function openChecked(path: string, readonly: boolean, migrations: readonly Migra
   return database;
 }
 
-/** A writable open checks the stamp before it sets the file mode or switches the journal to WAL. */
+/**
+ * A writable open checks the stamp before it sets the file mode or switches the journal to WAL, and before it keeps
+ * Rerail's own files in the file's folder private, the file among them: a file it refuses keeps its mode.
+ */
 function checkBeforeWriting(database: RerailDatabase, path: string, supported: number): void {
   // A plain read: the WAL switch cannot run inside a transaction, so the stamp is read again under the lock.
   const refusal = schemaRefusal(path, schemaStamp(database), supported);
   if (refusal !== undefined) throw new Error(refusal);
-  prepareWriter(database, path);
+  keepRerailHomeFilesPrivate(dirname(path), [basename(path)]);
+  prepareWriter(database);
 }
 
 /**
