@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// A test's limit when it asks for none.
-const DEFAULT: Duration = Duration::from_secs(600);
+pub(crate) const DEFAULT: Duration = Duration::from_secs(600);
 
 /// The limits tests asked for (`allow`), by the thread's `Key`.
 static ALLOWED: Mutex<Option<HashMap<Key, Duration>>> = Mutex::new(None);

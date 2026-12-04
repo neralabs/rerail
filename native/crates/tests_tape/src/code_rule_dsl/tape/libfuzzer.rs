@@ -37,6 +37,7 @@ struct Campaign {
     refused_fragments: usize,
     differences: usize,
     saved: BTreeSet<String>,
+    started: Instant,
     heartbeat: Option<Instant>,
     max_depth: usize,
     max_fanout: usize,
@@ -76,6 +77,9 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
         .heartbeat
         .is_some_and(|at| at.elapsed().as_secs() >= 2)
     {
+        // Continuous campaigns time mutations after corpus replay. Keep the watchdog
+        // armed for a stuck callback, even when a healthy visit spans its default limit.
+        crate::test_watchdog::allow(state.started.elapsed() + crate::test_watchdog::DEFAULT);
         state.write_summary();
         state.heartbeat = Some(Instant::now());
     }
@@ -142,6 +146,7 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
 #[test]
 #[ignore = "run with scripts/dev/fuzz-parsers"]
 fn source_and_tape() {
+    let started = Instant::now();
     let label = std::env::var("RERAIL_FUZZ_DIALECT").unwrap();
     if label == "json" {
         for (route, _) in parser_routes()
@@ -215,7 +220,8 @@ fn source_and_tape() {
         refused_fragments: 0,
         differences: 0,
         saved: BTreeSet::new(),
-        heartbeat: std::env::var_os("RERAIL_FUZZ_HEARTBEAT").map(|_| Instant::now()),
+        started,
+        heartbeat: std::env::var_os("RERAIL_FUZZ_HEARTBEAT").map(|_| started),
         max_depth: 0,
         max_fanout: 0,
     };

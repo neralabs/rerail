@@ -103,6 +103,9 @@ def run(packet, work):
                 if not stopping and elapsed >= spec["seconds"]:
                     proc.send_signal(signal.SIGUSR1)
                     stopping = True
+                elif stopping and elapsed > spec["seconds"] + 600:
+                    tail.append("The driver did not finish within ten minutes of its graceful-stop signal.")
+                    break
             ok = (
                 proc.returncode == 0
                 and stopping
