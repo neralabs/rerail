@@ -38,6 +38,6 @@ pub unsafe fn consolidate_pscan_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(2), fp.add(512 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(10), fp.add(3072 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(22), fp.add(6144 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(23), fp.add(6400 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(24), fp.add(6656 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(26), fp.add(7168 + lane * 8), 8); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i93aeeeec2c723280(cx);
+		ia45b1ce5c9b6d0b6(cx);
 	}
 }

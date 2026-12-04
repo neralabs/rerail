@@ -422,8 +422,54 @@ pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn
     build_with(vt, data, names, called, &|_| None, &|_| false)
 }
 
+/// Of function `f`, built: each mask whether it is whole for the running lanes (each of them or none), as `finish`
+/// takes it: the entry's, all, none, a uniform truth's, the masks made of them, and a block's whose every jump
+/// passes one.
+fn whole_masks(f: &Func) -> Vec<bool> {
+    let mut whole: Vec<bool> = f.insts.iter().map(|i| i.shape == Shape::Mask).collect();
+    loop {
+        let mut more = false;
+        let mut not = |whole: &mut Vec<bool>, x: V| {
+            if whole[x as usize] {
+                whole[x as usize] = false;
+                more = true;
+            }
+        };
+        for blk in &f.blocks {
+            for &x in &blk.insts {
+                let i = &f.insts[x as usize];
+                if i.shape == Shape::Mask && whole[x as usize] {
+                    let w = match i.op {
+                        O::Entry | O::AllLanes | O::NoLanes => true,
+                        O::MaskOf => f.insts[i.a as usize].shape == Shape::Uniform,
+                        O::MAnd | O::MOr | O::MAndNot => whole[i.a as usize] && whole[i.b as usize],
+                        _ => false,
+                    };
+                    if !w {
+                        not(&mut whole, x);
+                    }
+                }
+                if i.op == O::Jump {
+                    let to = &f.blocks[i.a as usize].params;
+                    for (k, &y) in f.extra[i.b as usize..][..i.c as usize].iter().enumerate() {
+                        if let Some(&p) = to.get(k)
+                            && f.insts[p as usize].shape == Shape::Mask
+                            && !whole[y as usize]
+                        {
+                            not(&mut whole, p);
+                        }
+                    }
+                }
+            }
+        }
+        if !more {
+            break whole;
+        }
+    }
+}
+
 /// The builds of a function `build` makes again with more of its variables one (`one_vars`), at most.
-const ONE_TRIES: usize = 4;
+const ONE_TRIES: usize = 8;
 
 /// Of function `f`, built: the frame's variables (offset and size) whose one copy can serve its lanes (`Fb::ones`),
 /// and each argument whether `f` may write through it or keep it (`Func::arg_written`). A variable is one where each
@@ -431,7 +477,7 @@ const ONE_TRIES: usize = 4;
 /// and its address, plus offsets, is otherwise only read through, compared, or passed to a callee (`built`) that
 /// writes nothing through it, or which returns it (`Func::ret_from`; the call's result then is of it). Every other use
 /// (kept in a variable, passed to a block, cast) may write it. And the argument `f`'s returns are all of.
-fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>, Option<u32>) {
+fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>, Option<u32>, HashSet<(u32, u32)>) {
     #[derive(Clone, Copy, PartialEq)]
     enum Of {
         No,
@@ -469,10 +515,13 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
                     of[x] = Of::Arg(i.a);
                 }
             }
-            O::Entry | O::AllLanes => {
-                entry.insert(x as V);
-            }
             _ => {}
+        }
+    }
+    // A write under a mask whole for the running lanes (`whole_masks`) is each running lane's or none's.
+    for (x, &w) in whole_masks(f).iter().enumerate() {
+        if w {
+            entry.insert(x as V);
         }
     }
     loop {
@@ -531,6 +580,25 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
             break;
         }
     }
+    // The variable an address is of at a place the same in every lane: its own address, plus uniform offsets.
+    fn var_place(f: &Func, y: V) -> Option<(u32, u32)> {
+        let i = f.insts.get(y as usize)?;
+        match i.op {
+            O::FrameAddr if i.d != 0 => Some((i.d - 1, i.b)),
+            O::Bin if i.m == M::PTR && matches!(Op::of(u32::from(i.sub)), Op::Add | Op::Sub) => {
+                let uniform = |z: V| f.insts.get(z as usize).is_some_and(|j| j.shape == Shape::Uniform);
+                match (var_place(f, i.a), var_place(f, i.b)) {
+                    (Some(v), None) if uniform(i.b) => Some(v),
+                    (None, Some(v)) if uniform(i.a) && Op::of(u32::from(i.sub)) == Op::Add => Some(v),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    let var_place = |y: V| var_place(f, y);
+    // Copies into a variable from another (`var_place`): the first one where the second is.
+    let mut from_var: Vec<((u32, u32), (u32, u32))> = Vec::new();
     let mut ret = None;
     let mut bad = HashSet::new();
     let mut written = vec![false; args as usize];
@@ -556,7 +624,15 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
                     writes(get(i.c), false, &mut bad);
                 }
                 O::Copy => {
-                    writes(get(i.a), uniform(i.b) && entry.contains(&i.c), &mut bad);
+                    // From another variable, at a place uniform but for its address: one if that one is (`from_var`).
+                    let src = var_place(i.b);
+                    if let (Of::Var(d, ds), Some(s)) = (get(i.a), src)
+                        && entry.contains(&i.c)
+                    {
+                        from_var.push(((d, ds), s));
+                    } else {
+                        writes(get(i.a), uniform(i.b) && entry.contains(&i.c), &mut bad);
+                    }
                     writes(get(i.c), false, &mut bad);
                 }
                 O::Zero => {
@@ -606,7 +682,19 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
         }
         None => None,
     };
-    (vars.difference(&bad).copied().collect(), written, from)
+    // A copy from a variable that is not one makes its destination not one either.
+    loop {
+        let before = bad.len();
+        for &(d, s) in &from_var {
+            if bad.contains(&s) || !vars.contains(&s) {
+                bad.insert(d);
+            }
+        }
+        if bad.len() == before {
+            break;
+        }
+    }
+    (vars.difference(&bad).copied().collect(), written, from, vars)
 }
 
 /// Each function of vector tape `vt` that is a call (`called`, by its program's id) and is called: its arguments'
@@ -782,10 +870,13 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
             b.promote(root, &args);
             b.function(at as u32, name.clone(), region, FnSig { args: &args, uni: &uni, ret }, root)
         };
-        // Built with no variable one, then with those that can be (`one_vars`), until each it keeps one still can.
+        // Built with no variable one, then with every one, then with those of them that can be (`one_vars`), until
+        // each it keeps one still can: a variable's writes may be under masks of values read from others (each one
+        // only where all are), which a set grown from none would never take.
         let mut ones = HashSet::new();
         let mut refuted = HashSet::new();
         let mut tries = 0;
+        let mut fallback = None;
         let func = loop {
             let func = match one_build(&ones, &refuted) {
                 Err(e) if e.0.starts_with(NOT_AGREED) => {
@@ -804,18 +895,32 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
                 Err(e) if e.0.starts_with("over ") => return Err(Error(format!("{name}: {}", e.0))),
                 r => r?,
             };
-            let (can, written, from) = one_vars(&func, &funcs);
-            let kept = ones.is_subset(&can);
-            if kept && (can == ones || tries >= ONE_TRIES) {
-                let mut func = func;
+            let (can, written, from, all) = one_vars(&func, &funcs);
+            let done = |mut func: Func, ones: &HashSet<(u32, u32)>| {
                 func.arg_written = written;
                 func.ret_from = from;
                 func.ret_one = k != 0 && ret.is_agg() && ones.contains(&(v.p(f)[3], ret.bytes()));
-                break func;
+                func
+            };
+            if tries == 0 {
+                // Built with none one: kept for where no set settles. Then each variable taken one.
+                if all.is_empty() {
+                    break done(func, &ones);
+                }
+                fallback = Some(done(func, &ones));
+                ones = all;
+                tries = 1;
+                continue;
+            }
+            if ones.is_subset(&can) {
+                break done(func, &ones);
             }
             // Not settled in `ONE_TRIES`: none one.
-            ones = if tries >= ONE_TRIES { HashSet::new() } else if kept { can } else { ones.intersection(&can).copied().collect() };
             tries += 1;
+            if tries > ONE_TRIES {
+                break fallback.take().expect("the build with none one");
+            }
+            ones = ones.intersection(&can).copied().collect();
         };
         if func.insts.len() > MAX_VALUES {
             return Err(Error(format!("{}: {} values, over {MAX_VALUES}: too large to compile", func.name, func.insts.len())));
