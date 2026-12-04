@@ -14,6 +14,10 @@ description: >-
   (the engine's cdylib with its thin LTO, proc macros, build scripts, test harnesses, binaries) compiles every time,
   and a build script runs every time. Incremental compiles are never cached, so CARGO_INCREMENTAL is 0.
 
+  The save step keeps only the objects the job read or wrote (`./.github/actions/rust-compile-cache/save`): a store
+  carried from run to run otherwise keeps every object any earlier run made until it reaches `size`, and each job
+  then downloads that whole store (4.3 GB) to read the fraction it needs.
+
 inputs:
   name:
     description: >-
@@ -73,7 +77,9 @@ runs:
 
     # The newest unexpired artifact of that name from a push, schedule or dispatch on `ref` in this repository
     # (scripts/check/ci/trusted-artifact.mjs): a pull request whose head branch is named main is never read, so what
-    # its workflow uploads never reaches a release. Any failure leaves the store empty.
+    # its workflow uploads never reaches a release. Any failure leaves the store empty. Then `<dir>.since` is touched:
+    # every object restored is no newer than it, and sccache sets an object's time when it reads or writes it, so the
+    # save step knows which objects this job used.
     - name: Start from the branch's store
       if: inputs.warm == 'true'
       shell: bash
@@ -93,3 +99,4 @@ runs:
           rm -rf "$DIR" && mkdir -p "$DIR"
         fi
         rm -f "$RUNNER_TEMP/sccache.zip"
+        touch "$DIR.since"
