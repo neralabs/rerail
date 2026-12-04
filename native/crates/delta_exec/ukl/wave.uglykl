@@ -881,7 +881,7 @@ UKL_INLINE uint32_t wv_seeds(CBlk ch, CBlk docs, CBlk cands, CBlk pick, uint32_t
 // to them; the ends frame emptied.
 DELTA_ONE(wave_seed_open)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     Blk cands = SLOT(S_CANDS);
     if (PARAMS(WaveP).open != 0u) {
         U32(cands, CD_N_AT) = 0u;
@@ -961,7 +961,7 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
     }                                                                                                                 \
     DELTA_ONE(name##_scan)                                                                                            \
     {                                                                                                                 \
-        DELTA_ITEM(one);                                                                                              \
+        DELTA_ONE_ITEM(one);                                                                                              \
         CBlk ch = SLOT(F_CHAIN);                                                                                      \
         Blk fin = SLOT(F_IN);                                                                                         \
         uint32_t n = fr_len(fin), total = 0u, ends = 0u, owned = 0u, stride = wv_stride(ch), at = PARAMS(WaveP).p;   \
@@ -1197,7 +1197,7 @@ DELTA_LANES(wave_head_count)
 // `size`: one item. The set's table, twice the candidates (a power of two, 16 the least), emptied.
 DELTA_ONE(wave_head_size)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     CBlk fin = SLOT(H_IN);
     uint32_t cand = 0u, cap = 16u;
     for (uint32_t i = 0u; i < fr_len(fin); i++)
@@ -1325,7 +1325,7 @@ UKL_INLINE uint32_t wv_crows(CBlk set, uint32_t h) {
 // run's work.
 DELTA_ONE(wave_head_scan)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     CBlk ch = SLOT(H_CHAIN), docs = SLOT(H_DOCS), lang = SLOT(H_LANG), rels = SLOT(H_RELS);
     Blk fin = SLOT(H_IN), set = SLOT(H_SET);
     uint32_t at = PARAMS(WaveP).p, group = PARAMS(WaveP).group, n = fr_len(fin), lost = 0u;
@@ -1542,7 +1542,7 @@ UKL_INLINE uint32_t wv_settled(CBlk rels, CBlk cands, uint32_t k, uint32_t group
 // run's work.
 DELTA_ONE(wave_retract_scan)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     CBlk rels = SLOT(R_RELS);
     Blk cands = SLOT(R_CANDS);
     uint32_t group = PARAMS(WaveP).group, mode = PARAMS(WaveP).mode, n = cd_n(cands);
@@ -1636,7 +1636,7 @@ DELTA_LANES(wave_gate_lowest)
 // these words: none is a host param.
 DELTA_ONE(wave_gate_gate)
 {
-    DELTA_ITEM(one);
+    DELTA_ONE_ITEM(one);
     uint32_t g = PARAMS(WaveP).group, mode = PARAMS(WaveP).mode;
     if (mode == MODE_LEVEL || mode == MODE_RECHECK) {
         if (!REACH(G_PICK, PK_AT + 4u * cd_n(SLOT(G_CANDS)))) return;

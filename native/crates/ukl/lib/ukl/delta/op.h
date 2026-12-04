@@ -208,6 +208,11 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
     DELTA_MOVE_TO(k##_of);                                                                                          \
     uint32_t k = (lg_ - k##_first) * DELTA_TG + ll_;                                                                \
     if (k >= DELTA_N || DELTA_STOPPED) return
+// `DELTA_ITEM` of a phase of one item (`DELTA_ONE`'s, or one whose count is at most 1): the item 0, said so the
+// compiler sees one lane run past it (each lane's `k` its own), and compiles what follows for it alone.
+#define DELTA_ONE_ITEM(k)                                                                                           \
+    DELTA_ITEM(k);                                                                                                  \
+    if (k != 0u) return
 
 // A phase of threadgroups: each group an item of its instance, thread `lid` of `lsz` (`DELTA_TG`), its group memory
 // `sh` beside `ukl/group.h`'s `scratch`. `DELTA_GROUP_ITEM(k)` names the item, the arguments moved to its instance's,

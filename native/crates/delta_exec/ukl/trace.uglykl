@@ -1828,7 +1828,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
     ITEMS(op##_enckeys) TRX; return GATE(2u * x.np * x.GB); }                                                       \
     DELTA_LANES(op##_enckeys) { DELTA_ITEM(k); TRX; phase_enckeys(enc_of(s, w, out, x), k); }                       \
     ITEMS(op##_encplan) TRX; return GATE(x.NL != 0u ? 1u : 0u); }                                                   \
-    DELTA_LANES(op##_encplan) { DELTA_ITEM(k); TRX; phase_encplan(enc_of(s, w, out, x), out, meter); }              \
+    DELTA_LANES(op##_encplan) { DELTA_ONE_ITEM(k); TRX; phase_encplan(enc_of(s, w, out, x), out, meter); }              \
     ITEMS(op##_encwords) TRX; return GATE(x.NL != 0u ? U32(x.b, x.rg + 4u) : 0u); }                                 \
     DELTA_LANES(op##_encwords) { DELTA_ITEM(k); TRX; phase_encwords(enc_of(s, w, out, x), out, k); }                \
     ITEMS(op##_stats) TR; return GATE(stat_items(stats_of(s, out))); }                                   \
