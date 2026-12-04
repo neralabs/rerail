@@ -1,0 +1,3 @@
+data class P(val a: Int, var b: List<String>)
+enum class C { X, Y }
+object O { @JvmStatic fun main(args: Array<String>) { for (i in 0 until 3) println("$i ${args[0]}") } }

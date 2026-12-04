@@ -2,8 +2,10 @@
 
 Rules written and tested for this pack that it does not ship. A candidate is not listed in `pack.json`, so it never
 runs for anyone and is not published (`package.json`'s `files` leaves `candidates/` out). Each keeps its rule file in
-`candidates/rules/` and its cases in `candidates/cases/<id>/`; the rule's `.test` block reads them from there
-(`../cases/<id>/…`), so `rerail rules test candidates/rules/<id>.rerail` still proves it.
+`candidates/rules/`; its cases are pack test data in S3 beside the shipped rules', in
+`upstream/tanstack-query-practice/authored/<id>/` (`npm run fixtures:pull -- --pack tanstack-query`). The rule's `.test`
+block reads them from there (`../../upstream/tanstack-query-practice/authored/<id>/…`), so
+`rerail rules test candidates/rules/<id>.rerail` still proves it.
 
 **Why they are candidates.** A rule ships on only when it is right in more than 90% of its matches on apps it was not
 tuned or fixed on, with at least 5 judged matches in at least 2 such apps (the evidence floor). The pack's rules were
@@ -14,10 +16,10 @@ apps, and measured on three frozen test sets of open-source apps nobody used to 
 41 apps (2026-11-27; [NOTES-tanstack-query.md](../NOTES-tanstack-query.md#test-sets-2-and-3-2026-11-27)). Each rule
 below is under the floor or below the bar on those apps: most matched nothing, so their precision on unseen apps is
 unmeasured, however sound their corpus numbers; set-query-data-mutates-cache has 1 match, real;
-cache-key-matches-no-query is 2 of 7 real. A candidate moves into the pack (its rule to `rules/`, its cases to
-`cases/`, an entry in `pack.json`, its details to the README) when runs over apps it was not tuned on give it enough
-matches, more than 90% real; server-action-as-query-fn did so on test set #2 (6 of 6 real in 3 apps) and is in the
-pack now.
+cache-key-matches-no-query is 2 of 7 real. A candidate moves into the pack (its rule to `rules/`, its fixture paths to
+`../upstream/…`, an entry in `pack.json`, its details to the README) when runs over apps it was not tuned on give it
+enough matches, more than 90% real; server-action-as-query-fn did so on test set #2 (6 of 6 real in 3 apps) and is in
+the pack now.
 
 same-key-different-query-fn also stays here: no matches on the 37- and 41-app frozen sets after its fixes. The earlier
 held-out findings informed tuning and do not qualify as unseen evidence. Its unresolved wildcard-key ambiguity

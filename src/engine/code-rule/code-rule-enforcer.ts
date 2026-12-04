@@ -67,6 +67,7 @@ import { ownedContentStorePath } from "../native/main-instance.js";
 import { physicalPath, withinCheckout } from "../catalog/checkout-control.js";
 import { SOURCE_LANGUAGES, SOURCE_NAMES, sourceLanguageOfPath, UNLISTED_TEXT_LANGUAGE } from "./code-rule-languages.js";
 import { binaryPrefix } from "./binary-prefix.js";
+import { withinEngineDeadline } from "../native/engine-call-deadline.js";
 import { IGNORED_DIRECTORIES } from "./ignored-directories.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES, sensitiveByName } from "../path-boundary.js";
 
@@ -1450,6 +1451,22 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#workspaceStorage.delete(workspace);
   }
 
+  /**
+   * Gives up on `workspace`, whose engine call ran past its deadline (`withinEngineDeadline`): closed, so the call holds
+   * the engine's CPU slot no more and every other workspace's checks go on. The session's checks go on in a new
+   * workspace of the same rules, which `#run` installs before its next check, given every applied edit again; the edit
+   * the engine never finished was never applied, so it is not given again.
+   */
+  #giveUpOn(workspace: NativeCodeRuleDslWorkspace): void {
+    workspace.close();
+    if (this.#closing || this.#workspace?.workspace !== workspace || this.#replacement !== undefined) return;
+    try {
+      this.#replacement = this.#prepareWorkspace();
+    } catch (error) {
+      this.#readFailures.set("catalog", failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"));
+    }
+  }
+
   /** Installs `replacement` unless a newer catalog superseded (and closed) it meanwhile. */
   async #replaceWorkspace(replacement: PreparedWorkspace): Promise<void> {
     if (!(await this.#attached(replacement))) return;
@@ -2028,16 +2045,17 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return { sourcePaths: [], stopped: true, files };
   }
 
-  /** One index chunk, retried while an interactive apply holds the evaluation slot. */
+  /** One index chunk, retried while an interactive apply holds the evaluation slot, and given up past its deadline. */
   async #indexChunk(workspace: NativeCodeRuleDslWorkspace, nested: NestedCheckoutWalk): Promise<string> {
     let backoff = 2;
     while (!this.#closing) {
       try {
-        return await workspace.indexRepositoryAsync({
+        const chunk = workspace.indexRepositoryAsync({
           ...REPOSITORY_INDEX_OPTIONS,
           nestedCheckouts: [...nested.pruned],
           followGitignore: this.#followGitignore,
         });
+        return await withinEngineDeadline(chunk, { what: "indexing the repository", giveUp: () => this.#giveUpOn(workspace) });
       } catch (error) {
         if (!isWorkspaceBusy(error)) throw error;
         await pause(backoff);
@@ -2594,10 +2612,16 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return revision;
   }
 
-  /** One apply of `request` at `revision`: inline when it is small and on the session's own workspace, else buffered. */
+  /**
+   * One apply of `request` at `revision`: inline when it is small and on the session's own workspace, else buffered,
+   * and given up past its deadline (`withinEngineDeadline`), so one that never comes back holds no other check.
+   */
   async #applyOnce(workspace: NativeCodeRuleDslWorkspace, revision: number, request: ApplyRequest): Promise<WorkspaceResult> {
     const inline = this.#appliesInline(workspace, request) ? workspace.tryApply(JSON.stringify({ revision, ...request })) : undefined;
-    const result = inline ?? (await workspace.applyBufferAsync(encodeCodeRuleWorkspaceRequest({ revision, ...request })));
+    const result = inline ?? (await withinEngineDeadline(workspace.applyBufferAsync(encodeCodeRuleWorkspaceRequest({ revision, ...request })), {
+      what: request.files.length === 0 ? "evaluating the rules" : `checking ${request.files[0]!.path}${request.files.length > 1 ? ` and ${request.files.length - 1} other file(s)` : ""}`,
+      giveUp: () => this.#giveUpOn(workspace),
+    }));
     return workspaceResultSchema.parse(JSON.parse(result));
   }
 

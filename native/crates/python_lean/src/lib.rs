@@ -502,21 +502,23 @@ pub use rerail_tape_format::Columns as Tape;
 /// The tape of `src`, a Python file: tree-sitter-python's, as the engine encodes it. `Err` where the
 /// parser leaves the file to tree-sitter (a syntax error, a construct it does not read).
 pub fn tape(src: &[u8]) -> Result<Tape, Refusal> {
-    tape_into(src, &mut rerail_tape_format::Writer::<rerail_tape_format::Widths>::finish_columns)
+    tape_into(src, &|| false, &mut rerail_tape_format::Writer::<rerail_tape_format::Widths>::finish_columns)
 }
 
-/// [`tape`], the parser's writer finished by `finish`: format 15's columns (`tape`), or format 16 written in one pass
-/// over it (`Writer::finish_16`, decision 0293).
-pub fn tape_into<T>(src: &[u8], finish: &mut dyn FnMut(rerail_tape_format::Writer) -> Result<T, rerail_tape_format::Redo>) -> Result<T, Refusal> {
+/// [`tape`] within `budget` (`true`: spent), the parser's writer finished by `finish`: format 15's columns (`tape`),
+/// or format 16 written in one pass over it (`Writer::finish_16`, decision 0293). A lex or parse past its budget, or
+/// one buffering more tokens than `lex::token_guard` allows, is refused (`Refusal::Stopped`).
+pub fn tape_into<T>(src: &[u8], budget: &dyn Fn() -> bool, finish: &mut dyn FnMut(rerail_tape_format::Writer) -> Result<T, rerail_tape_format::Redo>) -> Result<T, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
+    let guard = lex::token_guard(src.len(), budget);
     // Each line end a statement did not take, joined (as tree-sitter's scanner gives no NEWLINE
     // there), and the text read again.
     let mut joins: Vec<u32> = Vec::new();
     loop {
-        let lexed = lex::lex_joined(src, &joins)?;
-        match parse::parse(src, &lexed, &joins, finish) {
+        let lexed = lex::lex_joined(src, &joins, guard)?;
+        match parse::parse(src, &lexed, &joins, guard, finish) {
             Ok(t) => return Ok(t),
             Err(Ok(parse::Relex::Join(at))) => joins.insert(joins.partition_point(|&j| j < at), at),
             Err(Err(r)) => return Err(r),
@@ -589,5 +591,32 @@ mod tests {
         assert_eq!(KINDS.len(), K::TUnderscore as usize + 1);
         assert_eq!(FIELDS.len(), f::VALUE as usize + 1);
         assert!(KINDS.len() < 256 && FIELDS.len() <= 64 && CLASSES.len() <= 8);
+    }
+
+    fn guarded(src: &[u8], budget: &dyn Fn() -> bool) -> Option<Refusal> {
+        tape_into(src, budget, &mut rerail_tape_format::Writer::<rerail_tape_format::Widths>::finish_columns).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent (before the lex, as the lex
+    /// goes, or as the parse goes) or its token buffer holds the guard's cap.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        use rerail_tape_format::guard::{Guard, Stop};
+        let never = || false;
+        let one = b"a = 1\n";
+        assert_eq!(guarded(one, &never), None);
+        assert_eq!(guarded(one, &|| true), Some(Refusal::Stopped(Stop::Deadline)));
+        assert_eq!(lex::lex_joined(one, &[], Guard::with_cap(3, &never)).err(), Some(Refusal::Stopped(Stop::Runaway)));
+        let lexed = lex::lex(one).expect("lexed");
+        let parsed = parse::parse(one, &lexed, &[], Guard::new(one.len(), &|| true), &mut rerail_tape_format::Writer::<rerail_tape_format::Widths>::finish_columns);
+        assert!(matches!(parsed, Err(Err(Refusal::Stopped(Stop::Deadline)))));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, &never), None);
+        assert_eq!(guarded(&many, &spent_later), Some(Refusal::Stopped(Stop::Deadline)));
     }
 }

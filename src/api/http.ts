@@ -20,7 +20,13 @@ import { semanticSchemaComponents } from "../engine/code-rule/code-rule-schema-s
 
 import { conversationRuleSchema, matchConditionSchema, sampleSourceSchema } from "../engine/catalog/rule-schema.js";
 import { auditControlsSchema, auditRequestSchema } from "../engine/audit/audit-control-schema.js";
-import { DAEMON_ACCESS_HEADER, sameSecret } from "../runtime/daemon-control.js";
+import {
+  DAEMON_ACCESS_CODE_HEADER,
+  DAEMON_ACCESS_EXCHANGE_PATH,
+  DAEMON_ACCESS_HEADER,
+  DASHBOARD_CODE_TTL_MS,
+  sameSecret,
+} from "../runtime/daemon-control.js";
 import { ApiError, invokeOperation, type Operation, type RerailApiStores } from "./operation.js";
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
@@ -185,21 +191,76 @@ const ACCESS_REQUIRED = "Every request to the Rerail daemon needs its access cap
  */
 const PUBLIC_PAGE_FILE = /^\/(?:index\.html)?$|^\/(?!api\/)[\w./-]*\.(?:js|mjs|css|svg|png|ico|woff2?|map|txt)$/u;
 
+/** The most one-time codes kept at once; issuing past it forgets the oldest, whose link then fails. */
+const MAX_DASHBOARD_CODES = 64;
+
+/** What the exchange answers for a code it does not hold. */
+const ACCESS_CODE_INVALID = "This dashboard link was used already or has expired. Run rerail manage for a new one.";
+
 /**
- * The capability every request must carry as `x-rerail-access`, but the page's own files. `Host` and `Origin` say
- * where a request claims to come from, which any client can write, and on loopback another user of the machine or a
- * sandboxed process allowed localhost reaches the socket too; this says the caller was given the capability, which
- * lives in the person's 0600 home. A header and not a cookie: a cookie is sent to every server on the same host
- * whatever its port, so another localhost server would receive it, and a browser cannot send a custom header to
- * another origin without a CORS preflight, which this daemon never answers, so no other site can forge one either.
- * The page keeps the capability in its origin's storage, from the link that opened it.
+ * The one-time codes a dashboard link carries in place of the capability. Each is exchanged at most once, within
+ * `ttlMs` of its issue, and then forgotten: a link a browser's history, sync or an extension kept opens nothing later,
+ * and a page sent to a link with a code the daemon never issued gets nothing to store. Codes are kept by their digest.
  */
-export function accessCapability(token: string): MiddlewareHandler {
+export class DashboardAccessCodes {
+  /** Each live code's digest and when it expires, oldest first. */
+  readonly #codes = new Map<string, number>();
+  readonly #ttlMs: number;
+  readonly #now: () => number;
+
+  constructor({ ttlMs = DASHBOARD_CODE_TTL_MS, now = Date.now }: { ttlMs?: number; now?: () => number } = {}) {
+    this.#ttlMs = ttlMs;
+    this.#now = now;
+  }
+
+  /** A fresh code, exchangeable once within the lifetime. */
+  issue(): string {
+    this.#forgetExpired();
+    const code = randomBytes(32).toString("base64url");
+    this.#codes.set(codeDigest(code), this.#now() + this.#ttlMs);
+    if (this.#codes.size > MAX_DASHBOARD_CODES) this.#codes.delete(this.#codes.keys().next().value!);
+    return code;
+  }
+
+  /** Whether `code` is one this issued and has not expired or been redeemed; it is forgotten either way. */
+  redeem(code: string | undefined): boolean {
+    this.#forgetExpired();
+    if (code === undefined || code === "") return false;
+    return this.#codes.delete(codeDigest(code));
+  }
+
+  #forgetExpired(): void {
+    const now = this.#now();
+    for (const [digest, expires] of this.#codes) if (expires <= now) this.#codes.delete(digest);
+  }
+}
+
+function codeDigest(code: string): string {
+  return createHash("sha256").update(code).digest("hex");
+}
+
+/**
+ * The capability every request must carry as `x-rerail-access`, but the page's own files and the exchange of a
+ * dashboard link's one-time code. `Host` and `Origin` say where a request claims to come from, which any client can
+ * write, and on loopback another user of the machine or a sandboxed process allowed localhost reaches the socket too;
+ * this says the caller was given the capability, which lives in the person's 0600 home. A header and not a cookie: a
+ * cookie is sent to every server on the same host whatever its port, so another localhost server would receive it, and
+ * a browser cannot send a custom header to another origin without a CORS preflight, which this daemon never answers,
+ * so no other site can forge one either. The page keeps the capability in its origin's storage, from the exchange of
+ * the code in the link that opened it (`POST` {@link DAEMON_ACCESS_EXCHANGE_PATH} with the code in
+ * {@link DAEMON_ACCESS_CODE_HEADER}), which answers the capability once per code `codes` issued and 401 otherwise.
+ */
+export function accessCapability(token: string, codes: DashboardAccessCodes): MiddlewareHandler {
   return async (context, next) => {
+    if (context.req.method === "POST" && context.req.path === DAEMON_ACCESS_EXCHANGE_PATH) {
+      context.header("cache-control", "no-store");
+      if (!codes.redeem(context.req.header(DAEMON_ACCESS_CODE_HEADER))) return context.json({ error: "access-code-invalid", message: ACCESS_CODE_INVALID }, 401);
+      return context.json({ accessToken: token });
+    }
     const pageFile = (context.req.method === "GET" || context.req.method === "HEAD") && PUBLIC_PAGE_FILE.test(context.req.path);
     if (pageFile || sameSecret(context.req.header(DAEMON_ACCESS_HEADER), token)) {
       await next();
-      // The address that opened the page may still carry the capability: no request from it names that address.
+      // The address that opened the page may still carry a code: no request from it names that address.
       if (pageFile) context.header("referrer-policy", "no-referrer");
       return;
     }
@@ -272,9 +333,11 @@ export function createRerailApi(
     await next();
   });
 
-  // The framework parses bodies with JSON.parse, which keeps the last of repeated keys; check the raw text first.
+  // The framework parses bodies with JSON.parse, which keeps the last of repeated keys; check the raw text first, for
+  // every request with a body, whatever `Content-Type` it names: the framework reads `application/JSON` as JSON too.
+  // A body that is not JSON passes, and the route's own parse refuses it.
   app.use("/api/*", async (context, next) => {
-    if (context.req.method !== "GET" && context.req.method !== "HEAD" && (context.req.header("content-type") ?? "").includes("json")) {
+    if (context.req.method !== "GET" && context.req.method !== "HEAD") {
       const duplicate = duplicateJsonKeyError(await context.req.text(), "request body");
       if (duplicate !== undefined) return context.json({ error: "duplicate-key", message: duplicate }, 400);
     }

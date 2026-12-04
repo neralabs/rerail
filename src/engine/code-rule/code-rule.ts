@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { SteerRule } from "../adapter-contract.js";
 import type { AuditAttributed, AuditFailure, AuditMode, AuditScope } from "../audit/audit.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
@@ -1754,25 +1755,55 @@ export type SteerSourceOf = (ruleId: string) => SteerRuleSource | undefined;
 
 /**
  * What a steer says of a finding in a file named like one holding secrets (`secrets.yaml`, `.aws/credentials`):
- * the rule and the place, not the message, which may carry the file's text through the rule's metavariables, and not
- * the fix, which is a replacement of that text. The person reads the finding whole in the dashboard.
+ * the rule and the file, not the message, which may carry the file's text through the rule's metavariables, not the
+ * fix, which is a replacement of that text, and not where in the file it is or which clause found it, which a rule
+ * written to probe the file would turn into its text a guess at a time. The person reads the finding whole in the
+ * dashboard.
  */
-export const SECRET_FILE_FINDING_MESSAGE = "A finding here; its message and fix are withheld from this conversation because the file is named like one holding secrets. Open the rule in the dashboard for its guidance.";
+export const SECRET_FILE_FINDING_MESSAGE = "A finding in this file; its message, fix and line are withheld from this conversation because the file is named like one holding secrets. Open the rule in the dashboard for its guidance.";
 
 /**
- * Each violation as a steer finding, in the order given: its location, message and any fix; by rule and place only
- * in a file that is secret-like (`sensitive`: by name, unless the caller also judges where a link leads).
+ * A finding in a secret-like file as a coding agent is told it and as anything it can read keeps it: its rule, its
+ * mode and its file, nothing else. Its clause, code, span and id each tell which clause fired where (the id is a digest
+ * of them), so a rule with one clause per guess would read the file through them; its message, captures, variables and
+ * fix are the file's text. Every finding of one rule in one file reads alike, under one id.
+ */
+export function withheldViolation(violation: CodeRuleViolation): CodeRuleViolation {
+  const id = createHash("sha256").update(["withheld", violation.ruleId, violation.path ?? ""].join("\0")).digest("hex");
+  return {
+    id: `sha256:${id}`,
+    ruleId: violation.ruleId,
+    clauseId: "",
+    code: "",
+    mode: violation.mode,
+    message: SECRET_FILE_FINDING_MESSAGE,
+    ...(violation.path === undefined ? {} : { path: violation.path }),
+    captures: {},
+    variables: {},
+  };
+}
+
+/**
+ * Each violation as a steer finding, in the order given: its location, message and any fix; by rule and file only in a
+ * file that is secret-like (`sensitive`: by name, unless the caller also judges where a link leads), each rule's once
+ * a file there, so neither a line nor how many findings there are tells what the file holds.
  */
 function steerFindings(violations: readonly CodeRuleViolation[], sensitive: (path: string) => boolean): SteerFinding[] {
-  return violations.map(violation => {
-    const secret = violation.path !== undefined && sensitive(violation.path);
-    return {
+  const withheld = new Set<string>();
+  return violations.flatMap(violation => {
+    if (violation.path !== undefined && sensitive(violation.path)) {
+      const key = JSON.stringify([violation.ruleId, violation.path]);
+      if (withheld.has(key)) return [];
+      withheld.add(key);
+      return [{ ruleId: violation.ruleId, mode: violation.mode, message: SECRET_FILE_FINDING_MESSAGE, location: violation.path, fix: undefined }];
+    }
+    return [{
       ruleId: violation.ruleId,
       mode: violation.mode,
-      message: secret ? SECRET_FILE_FINDING_MESSAGE : violation.message,
+      message: violation.message,
       location: violationLocation(violation),
-      fix: secret || violation.fix === undefined ? undefined : suggestedFix(violation.fix),
-    };
+      fix: violation.fix === undefined ? undefined : suggestedFix(violation.fix),
+    }];
   });
 }
 

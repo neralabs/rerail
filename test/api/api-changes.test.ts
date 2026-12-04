@@ -309,7 +309,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   it("sends a new token at the beat after origin's default branch moved, which Merge Assist names as the base", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const first = await filesRead(stream);
 
@@ -326,7 +326,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     for (const branch of ["main", "trunk"]) execFileSync("git", ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"], { cwd: checkout });
     execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], { cwd: checkout });
     execFileSync("git", ["pack-refs", "--all"], { cwd: checkout });
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const first = await filesRead(stream);
 
@@ -340,7 +340,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   it("sends a new token at the beat after a branch Merge Assist tries for the base first exists, as after a first fetch", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const first = await filesRead(stream);
 
@@ -355,7 +355,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
     execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"], { cwd: checkout });
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const first = await filesRead(stream);
 
@@ -370,7 +370,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
     execFileSync("git", ["pack-refs", "--all"], { cwd: checkout });
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const first = await filesRead(stream);
 
@@ -386,7 +386,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
     mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const first = await filesRead(stream);
 
@@ -400,7 +400,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   it("sends a new token at the beat after the checkout's branch moved, which Merge Assist's status names", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const first = await filesRead(stream);
 
@@ -413,7 +413,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
 
   it("starts a stream naming another spelling of a recorded checkout from what the last read of that checkout found", async () => {
     const checkout = gitRepository(join(realpathSync(root), "web"));
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const stream = await open(`?${new URLSearchParams({ checkout })}`);
     const read = await filesRead(stream);
     await stream.stop();
@@ -507,7 +507,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       const checkout = gitRepository(join(realpathSync(root), "web"));
       mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
-      recordCheckout(database, checkout);
+      recordCheckout(database, checkout, "person");
       // Only the sign-in stamp is read here, and it never answers, as on a home folder whose share dropped.
       const mergeAssist = { signInStamp: () => new Promise<never>(() => undefined) } as unknown as MergeAssistService;
       const stalled = storesFor({ changeFeed: { beatMs: BEAT_MS }, mergeAssist });
@@ -534,7 +534,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   it("reads nothing of Merge Assist's at the stream's start or its beats while its experiment is off", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const signInStamp = vi.fn(async () => "hosts.yml as first written");
     const mergeAssist = { signInStamp } as unknown as MergeAssistService;
     const off = storesFor({ changeFeed: { beatMs: BEAT_MS }, mergeAssist });
@@ -554,7 +554,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   it("stops listening when the client leaves before reading anything, with the read of the checkout's files still out", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const checkout = gitRepository(join(realpathSync(root), "web"));
-    recordCheckout(database, checkout);
+    recordCheckout(database, checkout, "person");
     const response = await app.request(`/api/changes?${new URLSearchParams({ checkout })}`);
 
     await response.body!.cancel();

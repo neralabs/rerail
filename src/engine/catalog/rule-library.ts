@@ -65,6 +65,8 @@ export interface LibraryRuleWriteOptions {
    * bundled its id, and the library rule wins. Without it only a rule already in the library may keep such an id.
    */
   readonly shadowBundled?: boolean;
+  /** A coding agent writes the rule (`library_rules.changed_by_agent`); omitted, a person does, which clears it. */
+  readonly changedByAgent?: boolean;
 }
 
 export interface LibraryRuleQuery {
@@ -166,6 +168,7 @@ function storedRow(document: RuleDocument, options: LibraryRuleWriteOptions, exi
     copiedFromRuleId: copiedFromOf(options, existing),
     createdAt: existing?.createdAt ?? options.createdAt ?? now,
     updatedAt: now,
+    changedByAgent: options.changedByAgent ?? false,
   };
 }
 
@@ -221,8 +224,8 @@ export function readLibraryRow(row: StoredLibraryRow, databaseFile: string, name
   if (unknown !== undefined) return quarantine(row, unknown.reason, unknown.kind);
   const document = validDocument(row.kind, stored, databaseFile);
   if (typeof document === "string") return quarantine(row, document);
-  const { revision, payloadHash, copiedFromRuleId, createdAt, updatedAt } = row;
-  return { ok: true, rule: { document, revision, payloadHash, copiedFromRuleId, createdAt, updatedAt } };
+  const { revision, payloadHash, copiedFromRuleId, createdAt, updatedAt, changedByAgent } = row;
+  return { ok: true, rule: { document, revision, payloadHash, copiedFromRuleId, createdAt, updatedAt, changedByAgent } };
 }
 
 /** `row` quarantined for `reason`, under its own kind unless `kind` says another. */
@@ -382,7 +385,7 @@ export function copyRerailRuleToLibrary(
   repositoryKey: RepositoryKey,
   sourceId: string,
   edited: unknown,
-  options: { readonly id?: string; readonly now?: number } = {},
+  options: { readonly id?: string; readonly now?: number; readonly changedByAgent?: boolean } = {},
 ): CopiedRule {
   const original = ruleCatalog.documents.get(sourceId);
   if (original === undefined) throw new Error(`${sourceId} is not a By Rerail rule`);
@@ -427,7 +430,7 @@ function storeCopy(
   sourceId: string,
   edited: unknown,
   foldersOf: (tx: Queries) => string[],
-  options: { readonly repositoryKey: RepositoryKey; readonly id?: string; readonly now?: number },
+  options: { readonly repositoryKey: RepositoryKey; readonly id?: string; readonly now?: number; readonly changedByAgent?: boolean },
 ): CopiedRule {
   const now = options.now ?? Date.now();
   const { repositoryKey } = options;
@@ -436,7 +439,7 @@ function storeCopy(
     const document = copyDocument(original, edited, id);
     const stored = db.transaction(tx => {
       if (options.id === undefined && copyIdTaken(tx, ruleCatalog, id)) return undefined;
-      writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now });
+      writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now, ...(options.changedByAgent === undefined ? {} : { changedByAgent: options.changedByAgent }) });
       const folders = foldersOf(tx);
       for (const folder of folders) {
         tx.insert(ruleAttachments)

@@ -56,6 +56,7 @@ mod results;
 mod rows;
 mod schema;
 mod search_index;
+pub mod secret_names;
 mod snapshots;
 #[cfg(test)]
 pub(crate) mod test_support;

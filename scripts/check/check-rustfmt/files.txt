@@ -362,6 +362,27 @@ native/src/tree_watch/tests.rs
 native/src/tree_watch/windows.rs
 
 # Files written for this repository since.
+native/fuzz/fuzz_targets/c.rs
+native/fuzz/fuzz_targets/cpp.rs
+native/fuzz/fuzz_targets/csharp.rs
+native/fuzz/fuzz_targets/css.rs
+native/fuzz/fuzz_targets/go.rs
+native/fuzz/fuzz_targets/html.rs
+native/fuzz/fuzz_targets/java.rs
+native/fuzz/fuzz_targets/javascript.rs
+native/fuzz/fuzz_targets/kotlin.rs
+native/fuzz/fuzz_targets/markdown.rs
+native/fuzz/fuzz_targets/markdown_inline.rs
+native/fuzz/fuzz_targets/php.rs
+native/fuzz/fuzz_targets/python.rs
+native/fuzz/fuzz_targets/rust.rs
+native/fuzz/fuzz_targets/scala.rs
+native/fuzz/fuzz_targets/sql.rs
+native/fuzz/fuzz_targets/swift.rs
+native/fuzz/fuzz_targets/tsx.rs
+native/fuzz/fuzz_targets/typescript.rs
+native/fuzz/fuzz_targets/vue.rs
+native/fuzz/src/lib.rs
 native/src/code_rule_dsl/module_graph/listing.rs
 native/src/git_start.rs
 native/src/git_start/run.rs

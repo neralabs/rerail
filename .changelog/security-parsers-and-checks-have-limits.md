@@ -1,0 +1,1 @@
+A few bytes of malformed source can no longer make Rerail's parsers loop or take the computer's memory: the parsers stop at a token and time budget, rule patterns compile within a size limit, the daemon restarts past a memory ceiling (`RERAIL_DAEMON_MEMORY_MB`), and a check running over a minute is given up so other repositories' checks go on.

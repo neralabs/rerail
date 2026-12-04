@@ -1,0 +1,1 @@
+Rerail now refuses a rule pack, or a repository's own rules, that holds a symbolic link, a pipe or a file over 1 MiB, and reads rule files off the daemon's main thread, so one repository's files can no longer stall Rerail for every other. Why a pack is refused no longer quotes its files.

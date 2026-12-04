@@ -484,6 +484,6 @@ describe("a simulated Cursor cloud run against a running daemon", () => {
     await writeFile(file, "print(1)\n");
     const result = await run({ ...write, hook_event_name: "postToolUse", tool_output: "ok" });
 
-    expect(String(result.additional_context)).toContain("- app.py:1:1 — Use logging [test:no-print]");
+    expect(String(result.additional_context)).toContain("- `app.py:1:1` — Use logging [test:no-print]");
   });
 });

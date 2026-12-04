@@ -135,7 +135,7 @@ export function mergeAssistWorkspaces(): (options?: { setUp?: boolean; remote?: 
     commit(repo, { "src/api/orders.ts": ORDERS_CLEAN }, "orders");
     const databasePath = join(folder, "rerail.sqlite");
     const database = openRerailDatabase(databasePath);
-    const { repositoryKey } = recordCheckout(database, repo);
+    const { repositoryKey } = recordCheckout(database, repo, "person");
     if (setUp) setUpRepository(database, repositoryKey, { packs: [] });
     setRepositoryStarted(database, repositoryKey, true);
     const services: MergeAssistRuntime[] = [];
@@ -174,7 +174,7 @@ export function mergeAssistWorkspaces(): (options?: { setUp?: boolean; remote?: 
       worktree: (name, { record = false } = {}) => {
         const path = join(folder, name);
         git(repo, "worktree", "add", "-q", "-b", name, path, "main");
-        if (record) recordCheckout(database, path);
+        if (record) recordCheckout(database, path, "person");
         return path;
       },
       push: (checkout, branch, { upstream = false } = {}) => {

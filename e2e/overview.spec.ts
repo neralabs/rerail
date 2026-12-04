@@ -173,13 +173,21 @@ test("stopped: the banner starts Rerail, and it stays started", async ({ page, r
   await expect(content(page).locator(".welcome.warn")).toHaveCount(0);
 });
 
-test("not-set-up: set up in the page with the recommended packs", async ({ page, rerail }) => {
+test("not-set-up: its one button opens Add rule packs, where adding the suggested packs sets the repo up", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("not-set-up"));
-  const setup = content(page).locator('[data-act="setup"]');
 
   await expect(content(page).locator(".notsetup")).toBeVisible();
-  await expect(content(page).locator('.notsetup [data-act="nav"][data-i="packs?review=1"]')).toBeVisible();
-  await setup.click();
+  await expect(content(page).locator(".notsetup button")).toHaveCount(1);
+  await content(page).locator('.notsetup [data-act="nav"][data-i="packs"]').click();
+  await expect(page).toHaveURL(/#packs$/u);
+  // Add rule packs opens as cards, and none of the suggested packs is added yet.
+  await expect(content(page).locator('.viewctl [data-i="cards"]')).toHaveAttribute("aria-pressed", "true");
+  const addAll = content(page).locator('[data-act="addsuggested"]');
+  await expect(addAll).toHaveText(/^Add all \d+$/u);
+  await addAll.click();
+  await expect(addAll).toHaveCount(0);
+  await expect(content(page).locator(".pcard .added").first()).toBeVisible();
+  await page.locator('#sidenav [data-i="overview"]').click();
   await expect(content(page).locator(".notsetup")).toHaveCount(0);
   await page.reload();
   await expect(content(page).locator(".rollup")).toBeVisible();

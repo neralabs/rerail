@@ -274,9 +274,9 @@ describe("CheckoutCodeRuleRouter in a repository with many worktrees", () => {
     withDatabase(databasePath, database => turnRule(database, worktree!, true));
     auditor.refreshCodeRules();
     auditor.refreshCodeRules();
-    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!), false));
+    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!, "person"), false));
     auditor.refreshCodeRules();
-    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!), true));
+    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!, "person"), true));
     auditor.refreshCodeRules();
     expect(auditor.acceptsPath(path)).toBe(true);
   }, 60_000);
@@ -342,7 +342,7 @@ describe("CheckoutCodeRuleRouter in a repository with many worktrees", () => {
     expect(steered.violations.map(violation => violation.code)).toEqual(["NEEDLE"]);
 
     withDatabase(databasePath, database => {
-      setCheckoutStarted(database, recordCheckout(database, stopped!), false);
+      setCheckoutStarted(database, recordCheckout(database, stopped!, "person"), false);
       setRuleSetting(database, { owner: { kind: "checkout", checkoutPath: turnedOff! }, folder: "", targetKind: "rule", targetId: RULE.id, on: false, mode: null });
     });
     auditor.refreshCodeRules();

@@ -136,8 +136,10 @@ is open to others again.
 6. Open a pull request against `main` that links the issue (`Fixes #123`) and says how you tested the change. The pull
    request takes the issue's labels, except the triage ones such as `needs-triage`.
 7. A code owner reviews it, and the `neralabs-reviewer` bot may too (never on a pull request from a fork). The bot
-   approves when it finds nothing blocking and the pull request touches no high-risk path in
-   [REVIEW.md](REVIEW.md#high-risk-areas); that approval counts as the one main requires. Push fixes to the same
+   approves when it finds nothing blocking, the pull request touches no high-risk path in
+   [REVIEW.md](REVIEW.md#high-risk-areas), and it makes no user-facing change
+   ([REVIEW.md, "User-facing changes"](REVIEW.md#user-facing-changes)); that approval counts as the one main
+   requires. Otherwise a code owner approves. Push fixes to the same
    branch. Pack data the pull request stages is published by a maintainer first
    ([docs/upstream.md, "Publishing pack data"](docs/upstream.md#publishing-pack-data)); once it is approved and CI
    passes, it is squash-merged.

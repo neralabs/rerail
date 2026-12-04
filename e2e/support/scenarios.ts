@@ -784,7 +784,7 @@ export async function seedScenario(scenario: ScenarioName, folder: string, now: 
     const plans = plansFor(scenario, catalog, now);
     const repositories = plans.map((plan): ScenarioRepository => {
       const checkout = createCheckout(reposRoot, plan.checkout, gitEnvironment);
-      const recorded = recordCheckout(db, checkout, plan.recordedAt);
+      const recorded = recordCheckout(db, checkout, "person", plan.recordedAt);
       const context: HistoryContext = {
         db, catalog: catalog(), sessions, audits, repositoryKey: recorded.repositoryKey, checkoutPath: recorded.checkoutPath, now,
       };
