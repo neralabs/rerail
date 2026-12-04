@@ -519,6 +519,36 @@ function withReplacedPaths(previous: Evaluation, applied: Evaluation, replaced: 
     ],
   };
 }
+/**
+ * An apply's evaluation: its failures with its blind files' (`withBlindFiles`), failed where one fails a touched-files
+ * scan, a file read in part among them: an apply is no repository audit (`#finishScopeAudit` decides a repository audit's).
+ */
+function appliedEvaluation(parsed: WorkspaceResult): Evaluation {
+  const failures = withBlindFiles(parsed.evaluation.failures, parsed.blindFiles);
+  return { ...parsed.evaluation, status: failsAudit(failures, "touched-files") ? "failed" : "completed", failures };
+}
+/** `parsed`'s evaluation over `previous`: in place of it when complete, else of its findings on the paths `parsed` replaced. */
+function foldedEvaluation(previous: Evaluation, parsed: WorkspaceResult): Evaluation {
+  const applied = appliedEvaluation(parsed);
+  return parsed.replacedPaths == null ? applied : withReplacedPaths(previous, applied, new Set(parsed.replacedPaths));
+}
+/**
+ * `files` in the order they came, cut after `AUDIT_BATCH_FILES` files or once a request holds `AUDIT_CHUNK_BYTES`, as
+ * an audit's walk cuts its batches; one empty request where there is no file.
+ */
+function boundedChunks(files: readonly WorkspaceFile[]): WorkspaceFile[][] {
+  const chunks: WorkspaceFile[][] = [[]];
+  let bytes = 0;
+  for (const file of files) {
+    if (chunks.at(-1)!.length >= AUDIT_BATCH_FILES || bytes >= AUDIT_CHUNK_BYTES) {
+      chunks.push([]);
+      bytes = 0;
+    }
+    chunks.at(-1)!.push(file);
+    bytes += Buffer.byteLength(file.source);
+  }
+  return chunks;
+}
 function failure(
   clauseId: string,
   code: AuditFailure["code"],
@@ -1588,7 +1618,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /**
    * What of `entry` and the `log` edits `ahead` of it is checked next. Where no rule of the lane reads other files,
    * `entry` alone, before them: its findings do not depend on theirs. Where one does (`crossFile`), all of them in one
-   * engine call (`#checkTogether`): `entry` is checked with their texts held, as in the order they came, and waits for
+   * apply (`#checkTogether`): `entry` is checked with their texts held, as in the order they came, and waits for
    * one apply, not one per edit.
    */
   #takenWith(entry: [string, StoredEdit], ahead: [string, StoredEdit][]): [string, StoredEdit][] {
@@ -1596,7 +1626,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /**
-   * Checks `taken`, an edit that may steer and the `log` edits queued ahead of it, in one engine call. What throws for
+   * Checks `taken`, an edit that may steer and the `log` edits queued ahead of it, in one apply. What throws for
    * one edit (its text's load, reading or publishing its findings) fails that edit alone (`#failEdit`), as `#check`
    * fails its one edit, and the others go on; what throws for all (their apply, a workspace gone) fails each edit not
    * finished yet.
@@ -1648,7 +1678,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     await this.#finishAllTogether(prepared.workspace, loaded);
   }
 
-  /** Applies `loaded` in one engine call, then reads each edit's findings: the last, the one that may steer, first. */
+  /** Applies `loaded` in one apply, then reads each edit's findings: the last, the one that may steer, first. */
   async #finishAllTogether(workspace: NativeCodeRuleDslWorkspace, loaded: readonly [string, StoredEdit, CodeRuleEdit][]): Promise<void> {
     for (const [path] of loaded) this.#readFailures.delete(path);
     this.#readFailures.delete("worker");
@@ -2474,7 +2504,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /**
-   * One apply of what `#apply` sends for each of `edits`, in one engine call: each text with its facts, the deletions
+   * One apply (`#applyRequest`) of what `#apply` sends for each of `edits`: each text with its facts, the deletions
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
   async #applyTogether(workspace: NativeCodeRuleDslWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
@@ -2586,12 +2616,39 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return enclosing?.dependencies.includes("next") ? enclosing.folder : folder;
   }
 
+  /**
+   * Applies `request` in requests of at most `AUDIT_BATCH_FILES` files or about `AUDIT_CHUNK_BYTES` (one larger file
+   * alone), so no request nears the engine's 40 MiB request limit however many sources an edit check sends. Every
+   * request but the last defers the global rules, as an audit's batches do; the last is `request`'s own, so the global
+   * and cross-file clauses run once, over every source. Their results are folded in order into one evaluation, as one
+   * apply of `request` would have returned it, and it failed if any of them did.
+   */
   async #applyRequest(workspace: NativeCodeRuleDslWorkspace, request: ApplyRequest): Promise<Evaluation> {
+    const chunks = boundedChunks(request.files);
+    let base: Evaluation | undefined;
+    let failed = false;
+    for (const [index, files] of chunks.slice(0, -1).entries()) {
+      const parsed = await this.#applyRetried(workspace, {
+        files,
+        removed: index === 0 ? request.removed : [],
+        deferGlobal: true,
+        quiet: request.quiet ?? false,
+      });
+      base = foldedEvaluation(base ?? (request.deferGlobal ? emptyEvaluation() : this.#workspaceEvaluations.get(workspace) ?? emptyEvaluation()), parsed);
+      failed ||= base.status === "failed";
+    }
+    const last: ApplyRequest = { ...request, files: chunks.at(-1)!, removed: chunks.length === 1 ? request.removed : [] };
+    const evaluation = this.#recordApplied(workspace, last, await this.#applyRetried(workspace, last), base);
+    return failed ? { ...evaluation, status: "failed" } : evaluation;
+  }
+
+  /** One apply of `request` at the workspace's next revision, retried while another apply holds the engine's slot. */
+  async #applyRetried(workspace: NativeCodeRuleDslWorkspace, request: ApplyRequest): Promise<WorkspaceResult> {
     const revision = await this.#nextRevision(workspace);
     let backoff = 2;
     while (!this.#closing) {
       try {
-        return this.#recordApplied(workspace, request, await this.#applyOnce(workspace, revision, request));
+        return await this.#applyOnce(workspace, revision, request);
       } catch (error) {
         if (!isWorkspaceBusy(error)) throw error;
         await pause(backoff);
@@ -2635,19 +2692,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /**
-   * The evaluation an apply's `parsed` result gives, stored as `workspace`'s unless `request` defers the global rules. A
-   * result that replaced paths keeps the stored findings on every other path.
+   * The evaluation an apply's `parsed` result gives, folded over `base` (the earlier requests of the same apply, see
+   * `#applyRequest`) where given, and stored as `workspace`'s unless `request` defers the global rules. A result that
+   * replaced paths keeps the stored findings on every other path.
    */
-  #recordApplied(workspace: NativeCodeRuleDslWorkspace, request: ApplyRequest, parsed: WorkspaceResult): Evaluation {
-    const failures = withBlindFiles(parsed.evaluation.failures, parsed.blindFiles);
-    // An apply is no repository audit: a file read in part fails it (`#finishScopeAudit` decides a repository audit's).
-    const applied: Evaluation = { ...parsed.evaluation, status: failsAudit(failures, "touched-files") ? "failed" : "completed", failures };
-    if (request.deferGlobal || parsed.replacedPaths == null) {
-      if (!request.deferGlobal) this.#workspaceEvaluations.set(workspace, applied);
-      return applied;
-    }
-    const previous = this.#workspaceEvaluations.get(workspace) ?? emptyEvaluation();
-    const evaluation = withReplacedPaths(previous, applied, new Set(parsed.replacedPaths));
+  #recordApplied(workspace: NativeCodeRuleDslWorkspace, request: ApplyRequest, parsed: WorkspaceResult, base?: Evaluation): Evaluation {
+    if (request.deferGlobal) return base === undefined ? appliedEvaluation(parsed) : foldedEvaluation(base, parsed);
+    const evaluation = foldedEvaluation(base ?? this.#workspaceEvaluations.get(workspace) ?? emptyEvaluation(), parsed);
     this.#workspaceEvaluations.set(workspace, evaluation);
     return evaluation;
   }

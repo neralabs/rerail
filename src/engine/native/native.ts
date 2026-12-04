@@ -309,14 +309,15 @@ export function encodeCodeRuleWorkspaceRequest(request: {
   deferGlobal?: boolean;
   quiet?: boolean;
 }): Buffer {
-  const sources = request.files.map((file) => Buffer.from(file.source, "utf8"));
+  // Each source is encoded once, straight into the request: no per-source Buffer, no concatenation.
+  const sourceBytes = request.files.map((file) => Buffer.byteLength(file.source, "utf8"));
   const metadata = Buffer.from(
     JSON.stringify({
       revision: request.revision,
       files: request.files.map((file, index) => ({
         path: file.path,
         language: file.language,
-        sourceBytes: sources[index]!.byteLength,
+        sourceBytes: sourceBytes[index]!,
         ...(file.module === undefined ? {} : { module: file.module }),
         ...(file.package === undefined ? {} : { package: file.package }),
       })),
@@ -326,11 +327,14 @@ export function encodeCodeRuleWorkspaceRequest(request: {
     }),
     "utf8",
   );
-  const header = Buffer.allocUnsafe(12);
-  header.write("RERAILB1", 0, "ascii");
-  header.writeUInt32LE(metadata.byteLength, 8);
-  const length = 12 + metadata.byteLength + sources.reduce((sum, source) => sum + source.byteLength, 0);
-  return Buffer.concat([header, metadata, ...sources], length);
+  const length = 12 + metadata.byteLength + sourceBytes.reduce((sum, bytes) => sum + bytes, 0);
+  const encoded = Buffer.allocUnsafe(length);
+  encoded.write("RERAILB1", 0, "ascii");
+  encoded.writeUInt32LE(metadata.byteLength, 8);
+  let offset = 12 + metadata.copy(encoded, 12);
+  for (const [index, file] of request.files.entries()) offset += encoded.write(file.source, offset, sourceBytes[index]!, "utf8");
+  if (offset !== length) throw new Error("workspace request sources did not encode to their measured length");
+  return encoded;
 }
 
 export type NativeCodeRuleDslWorkspaceConstructor = new () => NativeCodeRuleDslWorkspace;
