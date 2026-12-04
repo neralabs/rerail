@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,8 +17,21 @@ import { removeFolderSync } from "../../support/platform/remove-folder.js";
 const race = vi.hoisted(() => ({ armed: false }));
 /** When set, the next `openSync` or `readSync` throws this error, as the system (a code) or a fault (none) would. */
 const failing = vi.hoisted(() => ({ next: undefined as { readonly call: "openSync" | "readSync"; readonly error: Error } | undefined }));
+/** A watched call: a sync, with the synced file's inode and size at that moment, or a link, with its new name. */
+type PlacingCall = { readonly call: "fsyncSync"; readonly ino: bigint; readonly size: bigint } | { readonly call: "linkSync"; readonly to: string };
+/** When set, each `fsyncSync` and each `linkSync`, in order. */
+const placing = vi.hoisted(() => ({ calls: undefined as PlacingCall[] | undefined }));
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
+  const fsyncSync = ((descriptor: number) => {
+    const { ino, size } = fs.fstatSync(descriptor, { bigint: true });
+    placing.calls?.push({ call: "fsyncSync", ino, size });
+    fs.fsyncSync(descriptor);
+  }) as typeof fs.fsyncSync;
+  const linkSync = ((existingPath: Parameters<typeof fs.linkSync>[0], newPath: Parameters<typeof fs.linkSync>[1]) => {
+    placing.calls?.push({ call: "linkSync", to: String(newPath) });
+    fs.linkSync(existingPath, newPath);
+  }) as typeof fs.linkSync;
   const mkdirSync = ((path: Parameters<typeof fs.mkdirSync>[0], options?: Parameters<typeof fs.mkdirSync>[1]) => {
     if (race.armed && String(path).endsWith(".rerail")) {
       race.armed = false;
@@ -41,7 +54,8 @@ vi.mock("node:fs", async importOriginal => {
     fail("readSync");
     return fs.readSync(...parameters);
   }) as typeof fs.readSync;
-  return { ...fs, mkdirSync, openSync, readSync, default: { ...fs, mkdirSync, openSync, readSync } };
+  const own = { mkdirSync, openSync, readSync, fsyncSync, linkSync };
+  return { ...fs, ...own, default: { ...fs, ...own } };
 });
 
 describe("normalizeRemoteAddress", () => {
@@ -106,6 +120,7 @@ describe("readRemoteAddress", () => {
 describe("clone identity files", () => {
   const roots: string[] = [];
   afterEach(() => {
+    placing.calls = undefined;
     for (const root of roots.splice(0)) removeFolderSync(root);
   });
   const folder = (): string => {
@@ -113,6 +128,25 @@ describe("clone identity files", () => {
     roots.push(root);
     return root;
   };
+
+  // Without the sync, a power cut or system crash just after the link can leave the clone's id file empty, which every
+  // reader refuses until the person writes the id back.
+  it("syncs a clone's new id file to the disk before it links the file in as the clone's id file", () => {
+    const root = folder();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    placing.calls = [];
+    const { cloneId, location } = resolveCloneId(root);
+    const calls = placing.calls;
+    placing.calls = undefined;
+
+    // The calls up to the link that put the id file in place: among them, a sync of that same file holding the whole
+    // id. A sync elsewhere, before or after, is not what this case guards.
+    const placed = statSync(location.identityPath, { bigint: true });
+    const upToLink = calls.slice(0, calls.findIndex(call => call.call === "linkSync" && call.to === location.identityPath) + 1);
+    expect(upToLink.at(-1)).toEqual({ call: "linkSync", to: location.identityPath });
+    expect(upToLink).toContainEqual({ call: "fsyncSync", ino: placed.ino, size: BigInt(Buffer.byteLength(`${cloneId}\n`)) });
+    expect(readCloneId(root)).toBe(cloneId);
+  });
 
   it("refuses an identity that is a symlink, malformed, or kept in a symlinked .rerail, and never follows one", context => {
     const outside = folder();
