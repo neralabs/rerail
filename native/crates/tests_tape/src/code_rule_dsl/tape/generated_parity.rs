@@ -6,6 +6,9 @@
 #[path = "expression_cases.rs"]
 mod expression_cases;
 
+#[path = "scaling.rs"]
+mod scaling;
+
 #[cfg(rerail_libfuzzer)]
 #[path = "libfuzzer.rs"]
 mod libfuzzer;
