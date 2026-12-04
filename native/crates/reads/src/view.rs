@@ -218,6 +218,11 @@ pub mod cache {
     /// where a lookup found the head full. The cache turns only at a dispatch's end there (`clif_tc_turn`), and turns
     /// then where this asks it to.
     pub const TURN: i32 = 80;
+    /// Not 0 where the cache holds text tests' verdicts (`verdict_reads`: the store's kept cache, `holds_verdicts`).
+    /// Where plain data is not shared within a dispatch, a verdict put by an invocation other than the one whose
+    /// entry its key's lookups find lands in an entry of the putter's own; the dispatch's turn (`clif_tc_turn`) ORs
+    /// each such entry's masks into the key's entry, so no verdict made is lost.
+    pub const VERDICTS: i32 = 84;
     pub const HEAD: usize = 128;
     /// A lookup is sampled where its key's slot hash (`h`) has these bits zero: one of 16.
     pub const SAMPLE: u32 = 15;
@@ -399,6 +404,11 @@ pub mod cache {
             buf[self.bytes() - GUARD..self.bytes()].fill(GUARD_BYTE);
             Ok(())
         }
+    }
+
+    /// The cache in `buf` (`init` made it) marked as one that holds text tests' verdicts (`VERDICTS`).
+    pub fn holds_verdicts(buf: &mut [u8]) {
+        buf[VERDICTS as usize..VERDICTS as usize + 4].copy_from_slice(&1u32.to_le_bytes());
     }
 
     /// A batch begins to read the cache at `cache` (its first byte), kept from an earlier one: a hit on an entry

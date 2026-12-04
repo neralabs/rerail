@@ -1819,7 +1819,7 @@ const CANON_STAMPED: u32 = 1 << 31;
 /// The words of a canonical table's place: its own, and where plain data is not shared within a dispatch, its
 /// offset's after the places (`canon_text`'s other form).
 fn canon_words() -> usize {
-    if rerail_device::device::shares_within_dispatch() { 1 } else { 2 }
+    if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
 }
 
 /// A program's chain's stamp (`ProgP::stamp`, `ctl[5]`): its dispatches' stamps are it and their numbers, none another

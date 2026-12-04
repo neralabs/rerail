@@ -439,7 +439,11 @@ impl Kept {
         let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::SCRATCH, spec.bytes() + 2 * 4096);
         let at = block.alloc(spec.bytes(), 256);
         // SAFETY: the cache's bytes, in the block, which no reader has yet: zero, as a fresh mapping gives them.
-        spec.init_zeroed(unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) }).expect("a cache of its size");
+        // SAFETY: as above; nothing else holds the bytes yet.
+        let buf = unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) };
+        spec.init_zeroed(buf).expect("a cache of its size");
+        // Its verdicts merged at a turn where nothing is shared within a dispatch (`view::cache::VERDICTS`).
+        rerail_clif::view::cache::holds_verdicts(buf);
         Kept { block, at }
     }
 

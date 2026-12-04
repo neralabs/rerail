@@ -126,6 +126,11 @@ UKL_INLINE void clif_tc_decoded(UKL_GLOBAL const uint8_t* zc, uint32_t size)
         clif_tc_add(zc, CLIF_T_C_BYTES + 4u, 1u);
 }
 
+// A key's slot, the high bits of a multiplicative hash; its tag in a slot, 16 bits of a second hash, never 0, so a
+// pending slot (no entry yet) is not empty. The reads' (`reads::cache_lookup`) and the host's (`view::cache`) alike.
+UKL_INLINE uint32_t clif_tc_hash(uint64_t key) { return (uint32_t)((key * 0x9E3779B97F4A7C15ul) >> 32); }
+UKL_INLINE uint32_t clif_tc_tag(uint64_t key) { return ((uint32_t)((key * 0xC2B2AE3D27D4EB4Ful) >> 48) | 1u) << CLIF_T_C_TAG_SHIFT; }
+
 // A cache's shape, from its header.
 typedef struct ClifTCache {
     uint32_t gens, max, slots, stride, first, entries;
@@ -601,10 +606,7 @@ UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* zc, ClifTCache c, ui
 UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32_t block)
 {
     ClifTCache c = clif_tc_open(zc);
-    // The key's slot, the high bits of a multiplicative hash; its tag in a slot, 16 bits of a second hash, never 0,
-    // so a pending slot (no entry yet) is not empty.
-    uint32_t h = (uint32_t)((key * 0x9E3779B97F4A7C15ul) >> 32);
-    uint32_t tag = ((uint32_t)((key * 0xC2B2AE3D27D4EB4Ful) >> 48) | 1u) << CLIF_T_C_TAG_SHIFT;
+    uint32_t h = clif_tc_hash(key), tag = clif_tc_tag(key);
     uint32_t live = c.gens - 1u;
     clif_tc_sample(zc, h, CLIF_T_C_LOOKUPS);
     uint32_t tries = 0u, waits = 0u, waited = 0u;
@@ -694,8 +696,7 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32
 UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32_t block)
 {
     ClifTCache c = clif_tc_open(zc);
-    uint32_t h = (uint32_t)((key * 0x9E3779B97F4A7C15ul) >> 32);
-    uint32_t tag = ((uint32_t)((key * 0xC2B2AE3D27D4EB4Ful) >> 48) | 1u) << CLIF_T_C_TAG_SHIFT;
+    uint32_t h = clif_tc_hash(key), tag = clif_tc_tag(key);
     uint32_t live = c.gens - 1u;
     clif_tc_sample(zc, h, CLIF_T_C_LOOKUPS);
     uint32_t epoch = clif_tc_load(zc, CLIF_T_C_EPOCH);
@@ -752,10 +753,44 @@ UKL_INLINE void clif_tc_clear_by(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uin
     }
 }
 
+// An entry `e` of the head filled in the dispatch now ending, in a cache that holds verdicts (`CLIF_T_C_VERDICTS`):
+// where its key is a verdict's (bit 63 clear: a text's has it) and `e` is an invocation's own entry, not the one its
+// key's lookups find (the first of the key's probes that holds an entry of the key), its masks are ORed into that
+// one. A verdict put by an invocation other than the key's entry's filler lands in an entry of its own
+// (`clif_tc_own`), which no lookup of the key reaches; so it is kept. None where the key has no entry on its probes
+// (its claim given back: the head ran out of room), as where data is shared.
+UKL_INLINE void clif_tc_merge(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64_t head, uint64_t e)
+{
+    uint64_t key = ukl_ldc_u64(clif_coherent(zc), e + CLIF_T_E_KEY);
+    uint32_t h = clif_tc_hash(key), tag = clif_tc_tag(key);
+    uint64_t to = 0u;
+    uint32_t looking = (key >> 63) == 0u ? 1u : 0u;
+    for (uint32_t p = 0u; looking != 0u && p < CLIF_T_C_PROBES; p++) {
+        uint32_t x = clif_tc_load(zc, clif_tc_slot(c, head, h, p));
+        if (x == 0u) {
+            looking = 0u;
+        } else if ((x & ~CLIF_T_C_NUMBER) == tag && (x & CLIF_T_C_NUMBER) != 0u) {
+            uint64_t k = clif_tc_entry(zc, c, head, (x & CLIF_T_C_NUMBER) - 1u);
+            if (ukl_ldc_u64(clif_coherent(zc), k + CLIF_T_E_KEY) == key) {
+                to = k;
+                looking = 0u;
+            }
+        }
+    }
+    if (to != 0u && to != e) {
+        for (uint32_t w = 0u; w < 16u; w += 4u) {
+            uint32_t m = clif_tc_load(zc, e + CLIF_T_V_YES + w);
+            if (m != 0u)
+                ukl_atomic_or_at(zc, to + CLIF_T_V_YES + w, m);
+        }
+    }
+}
+
 // The cache's turn at a dispatch's end, where plain data is not shared within a dispatch: the system's step between
 // a dispatch that reads the cache and the next (one group, its lanes `lid` of `lsz`, every lane calling it). First the
 // head's entries filled in the dispatch are published (each indexed entry still marked: its completion word the
-// head's epoch). Then the cache turns, as a full head turns it where it is shared (`clif_tc_full`), where a lookup
+// head's epoch), an invocation's own verdict entries merged into their keys' where the cache holds verdicts
+// (`clif_tc_merge`). Then the cache turns, as a full head turns it where it is shared (`clif_tc_full`), where a lookup
 // found the head full or it is past half its entries or its arena: the spare, cleared if it is not, becomes the head,
 // and the generation it retires is cleared as the next spare. Its barriers are each lane's, its choices every lane's
 // alike (made from words no lane writes before them), so it runs in WGSL's uniform control.
@@ -764,12 +799,16 @@ UKL_INLINE void clif_tc_turn(UKL_GLOBAL const uint8_t* zc, uint32_t lid, uint32_
     ClifTCache c = clif_tc_open(zc);
     uint32_t epoch = clif_tc_load(zc, CLIF_T_C_EPOCH), next = epoch + 1u;
     uint64_t head = clif_tc_gen(c, epoch), spare = clif_tc_gen(c, next), retired = clif_tc_gen(c, epoch + 2u);
+    uint32_t verdicts = clif_tc_load(zc, CLIF_T_C_VERDICTS);
     for (uint32_t j = lid; j < c.slots; j += lsz) {
         uint32_t x = clif_tc_load(zc, head + (uint64_t)(j * 4u) + CLIF_T_G_INDEX);
         if ((x & CLIF_T_C_NUMBER) != 0u && (x & ~CLIF_T_C_NUMBER) != 0u) {
             uint64_t e = clif_tc_entry(zc, c, head, (x & CLIF_T_C_NUMBER) - 1u);
-            if ((clif_tc_load(zc, e + CLIF_T_E_READY) & CLIF_T_C_WRITING) != 0u)
+            if ((clif_tc_load(zc, e + CLIF_T_E_READY) & CLIF_T_C_WRITING) != 0u) {
+                if (verdicts != 0u)
+                    clif_tc_merge(zc, c, head, e);
                 clif_tc_store(zc, e + CLIF_T_E_READY, epoch);
+            }
         }
     }
     uint32_t bump_room = (c.stride - c.first) / 2u;

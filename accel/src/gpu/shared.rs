@@ -402,6 +402,13 @@ pub fn join_layer() -> Option<Layer> {
     if is_on_host() { Some(host_layer()) } else { layer() }
 }
 
+/// Whether the device the join programs run on here (`join_layer`) shares plain data between groups within a
+/// dispatch (`rerail_device::device::shares_within_dispatch`): the host always does, so a run bound to the CPU's
+/// (`on_host`) compiles, lays out and turns as one that shares, whatever the process's device.
+pub fn join_shares_within_dispatch() -> bool {
+    is_on_host() || rerail_device::device::shares_within_dispatch()
+}
+
 /// Holds what a queue's work reaches: the block or pooled lease each buffer lies in (by its contents' address), on
 /// the submission's fence, read or written as the work declares (decision 0491 step 2). A buffer of the device's own
 /// (`contents` 0, or memory no block or lease holds) is the device's to keep: its command buffer retains it.

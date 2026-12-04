@@ -65,7 +65,7 @@ pub(in crate::code_rule_dsl) fn solve(system: &System<'_>) -> Result<Solved, Err
     let state = state.collect::<Vec<_>>();
     // Queued: a bit a cell, or where plain data is not shared within a launch, a word a cell, the launch it is
     // queued for (`lattice.uglykl`): the first, 1.
-    let shares = rerail_device::device::shares_within_dispatch();
+    let shares = rerail_accel::gpu::shared::join_shares_within_dispatch();
     let mut queued = vec![0_u32; if shares { n.div_ceil(32) } else { n }];
     let mut initial = Vec::new();
     for cell in 0..n {

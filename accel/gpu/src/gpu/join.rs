@@ -664,6 +664,9 @@ pub struct Pass {
     /// The rolling caches the launches after read (`use_cache`), each a buffer and the cache's offset in it, where the
     /// device does not share plain data within a dispatch: each turned after each launch.
     caches: RefCell<Vec<(Buffer, u64)>>,
+    /// Whether its layer's device shares plain data within a dispatch (`shared::join_shares_within_dispatch`): where
+    /// it does, no cache is turned.
+    shares: bool,
     /// The queue's residency span (`ComputeQueue::residency_span`) its last launch was in, and how many of
     /// `resident` were made resident in it: a chain's thousands of dispatches make them resident once (decision 0641).
     applied: Cell<(u64, usize)>,
@@ -675,7 +678,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), caches: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), caches: RefCell::new(Vec::new()), shares: shared::join_shares_within_dispatch(), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -940,13 +943,14 @@ impl Pass {
 
     /// Makes `buffer` resident for the launches after it, to be read and written, as a rolling cache at byte `at` of it
     /// (`view::cache`: a batch's 16z cache, the store's kept texts and verdicts). Where the device does not share
-    /// plain data within a dispatch (`shares_within_dispatch`), the cache is turned after each launch (`turn_caches`).
+    /// plain data within a dispatch (its layer's: `shared::join_shares_within_dispatch`), the cache is turned after
+    /// each launch (`turn_caches`).
     pub fn use_cache(&self, buffer: &Buffer, at: u64) {
         self.holds(buffer, "a rolling cache", 0, true);
         let mut resident = self.resident.borrow_mut();
         if !resident.iter().any(|(b, r)| *r == Reach::Cache(at) && b.contents() == buffer.contents()) {
             resident.push((buffer.clone(), Reach::Cache(at)));
-            if !rerail_device::device::shares_within_dispatch() {
+            if !self.shares {
                 self.caches.borrow_mut().push((buffer.clone(), at));
             }
         }
@@ -2224,6 +2228,15 @@ UKL_DEFINE_KERNEL(kept_tests, kept_put,
         clif_verdict_put(cache, 0ul, 7u, i * 64u, a.v);
 }
 
+UKL_DEFINE_KERNEL(kept_tests, kept_put_one,
+                  ARGS,     KeptPut,  a,     ,
+                  RWBUFFER, uint8_t,  cache, "[n]",
+                  GID0,     uint32_t, i,     )
+{
+    if (i < 64u)
+        clif_verdict_put(cache, 0ul, 7u, i, a.v);
+}
+
 UKL_DEFINE_KERNEL(kept_tests, kept_get,
                   RWBUFFER, uint8_t,  cache, "[n]",
                   RWBUFFER, uint32_t, out,   "[64]",
@@ -2261,6 +2274,32 @@ UKL_DEFINE_KERNEL(kept_tests, kept_get,
         let got = read(&out, 64);
         eprintln!("{}, sharing {}: {got:?}", rerail_gpu::device::backend(), rerail_device::device::shares_within_dispatch());
         assert!(got.iter().all(|&v| v == PASSES), "every verdict put is got by another invocation in the next launch: {got:?}");
+    }
+
+    /// Verdicts that 64 invocations of one launch put into one entry (symbols 0 to 63 of a test) are all kept, on every
+    /// device: where plain data is not shared within a dispatch, all but the entry's filler put theirs into entries
+    /// of their own, and the turn merges those into it (`clif_tc_merge`, the cache marked as holding verdicts).
+    #[test]
+    fn a_turn_keeps_every_verdict_put_into_one_entry() {
+        use rerail_reads::view::cache::{PASSES, Spec, holds_verdicts, verdict_get};
+        if device().is_err() {
+            return;
+        }
+        let _evaluation = launch::LaunchScope::enter();
+        let spec = Spec::new(3, 256, 32);
+        let cache = Held::zeroed(spec.bytes()).unwrap();
+        // SAFETY: the cache's bytes, in its lease, read by no one yet.
+        let buf = unsafe { std::slice::from_raw_parts_mut(cache.buffer.contents().cast::<u8>(), spec.bytes()) };
+        spec.init(buf).unwrap();
+        holds_verdicts(buf);
+        let put = pipeline("kept tests", "kept_put_one", || KEPT.to_owned()).unwrap();
+        let pass = Pass::new().unwrap();
+        pass.use_cache(&cache.buffer, 0);
+        pass.run_bytes(&put, &[&cache.buffer], &PASSES.to_ne_bytes(), 64usize.div_ceil(group() as usize));
+        pass.commit_wait().unwrap();
+        // SAFETY: the cache, its launches done.
+        let got: Vec<u32> = (0..64).map(|sym| unsafe { verdict_get(cache.buffer.contents().cast::<u8>(), 7, sym) }).collect();
+        assert!(got.iter().all(|&v| v == PASSES), "sharing {}: every verdict put is kept: {got:?}", rerail_device::device::shares_within_dispatch());
     }
 
     /// A pass's launches are the evaluation's (`launch`): charged as they are made, so passes share one budget and
