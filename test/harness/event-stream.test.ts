@@ -525,7 +525,7 @@ describe("rerail events in a main build", () => {
       let body = "";
       for await (const chunk of request) body += String(chunk);
       const { event } = JSON.parse(body) as { event: AdapterEvent };
-      const asks = request.headers["x-rerail-event-answer"] === "2" && event.eventId !== "older";
+      const asks = Number(request.headers["x-rerail-event-answer"]) >= 2 && event.eventId !== "older";
       response.end(JSON.stringify({
         eventId: event.eventId,
         deliveries: [{ sessionId: "s", requested: "steer", mechanism: "native-queue", content: editSteer("acme:no-print", "Remove print."), ruleIds: ["acme:no-print"], rules: [{ id: "acme:no-print", state: "steered" }] }],

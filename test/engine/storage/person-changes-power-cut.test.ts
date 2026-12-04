@@ -54,7 +54,7 @@ describe("a person's change through a power cut right after Rerail said it was m
     // the command's own close leaves the log for the power cut instead of checkpointing it into the file.
     const database = openRerailDatabase(databasePath);
     try {
-      setRepositoryStarted(database, recordCheckout(database, checkout).repositoryKey, true);
+      setRepositoryStarted(database, recordCheckout(database, checkout, "person").repositoryKey, true);
       const syncRecord = join(home, "log-syncs.jsonl");
       const stop = spawnSync(process.execPath, [
         // A URL: on Windows Node takes an absolute path for a drive letter's scheme.

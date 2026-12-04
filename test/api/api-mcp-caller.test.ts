@@ -78,8 +78,8 @@ describe("MCP callers and the agent guard", () => {
       health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
       origin: () => "http://127.0.0.1:4737",
     });
-    parentKey = recordCheckout(stores.database(), parent).repositoryKey;
-    nestedKey = recordCheckout(stores.database(), nested).repositoryKey;
+    parentKey = recordCheckout(stores.database(), parent, "person").repositoryKey;
+    nestedKey = recordCheckout(stores.database(), nested, "person").repositoryKey;
     mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
   });
 
@@ -160,7 +160,7 @@ describe("MCP callers and the agent guard", () => {
     // A nested repository inside the caller's own tree is its work too; a sibling is not.
     expect(await call("repository_context_get", { checkout: nested }, from(parent))).toMatchObject({ result: { repository: { repositoryKey: nestedKey } } });
     const sibling = gitRepository(join(root, "sibling"), "https://github.com/acme/sibling.git");
-    recordCheckout(stores.database(), sibling);
+    recordCheckout(stores.database(), sibling, "person");
     for (const [name, args] of [["repository_context_get", { checkout: sibling }], ["repository_rules_get", { checkout: sibling }], ["rule_packs_recommend", { checkout: sibling }]] as const) {
       expect((await call(name, args, from(parent))).result, name).toMatch(/^agent-not-permitted: a coding agent reads only in the repository it works in/u);
     }
@@ -195,7 +195,7 @@ describe("MCP callers and the agent guard", () => {
     });
     // `tools/` becomes a repository of its own, and Rerail records it.
     const toolsRoot = gitRepository(tools, "https://github.com/acme/tools.git");
-    const toolsKey = recordCheckout(stores.database(), toolsRoot).repositoryKey;
+    const toolsKey = recordCheckout(stores.database(), toolsRoot, "person").repositoryKey;
     expect(await call("repository_context_get", {}, from(tools))).toMatchObject({
       result: { repository: { repositoryKey: toolsKey }, checkout: { checkoutPath: toolsRoot, folder: "" } },
     });
@@ -206,8 +206,13 @@ describe("MCP callers and the agent guard", () => {
     "the caller's folder": { folder: ["tools"], top: ["tools"] },
     "a folder between the caller's folder and its top level": { folder: ["tools", "src", "lib"], top: ["tools"] },
   };
+  /** The refusal of a caller whose checkout at `top` only its remote or a clone id file would place. */
+  const unplaced = (answer: ToolAnswer, top: string): void => {
+    expect(answer.result).toMatch(/^agent-not-permitted: a coding agent works only in a checkout Rerail recorded/u);
+    expect(answer.result).toContain(`${top} is neither`);
+  };
   for (const [made, layout] of Object.entries(madeRepositories)) {
-    it(`resolves a caller folder to the repository ${made} became, not recorded, at the next call`, async () => {
+    it(`places a caller folder in the repository ${made} became at the next call, once Rerail records it, never by its remote`, async () => {
       const folder = join(parent, ...layout.folder);
       mkdirSync(folder, { recursive: true });
       expect(await call("repository_context_get", {}, from(folder))).toMatchObject({
@@ -215,17 +220,22 @@ describe("MCP callers and the agent guard", () => {
       });
       // Its remote names the nested repository Rerail knows; no checkout is recorded at the new top level.
       const top = gitRepository(join(parent, ...layout.top), "https://github.com/acme/lib.git");
+      unplaced(await call("repository_context_get", {}, from(folder)), top);
+      // A person's recording (`rerail start` there) accepts it into the repository its remote names.
+      recordCheckout(stores.database(), top, "person");
       expect(await call("repository_context_get", {}, from(folder))).toMatchObject({
         result: { repository: { repositoryKey: nestedKey }, checkout: { checkoutPath: top, folder: layout.folder.slice(layout.top.length).join("/") } },
       });
     });
   }
 
-  it("resolves a caller folder outside Git to the repository a folder above it became, not recorded, at the next call", async () => {
+  it("places a caller folder outside Git in the repository a folder above it became at the next call, once Rerail records it", async () => {
     const folder = join(root, "loose", "notes");
     mkdirSync(folder, { recursive: true });
     expect((await call("repository_context_get", {}, from(folder))).result).toMatch(/^(?:checkout|repository)-not-found/u);
     const top = gitRepository(join(root, "loose"), "https://github.com/acme/lib.git");
+    unplaced(await call("repository_context_get", {}, from(folder)), top);
+    recordCheckout(stores.database(), top, "person");
     expect(await call("repository_context_get", {}, from(folder))).toMatchObject({
       result: { repository: { repositoryKey: nestedKey }, checkout: { checkoutPath: top, folder: "notes" } },
     });
@@ -398,7 +408,7 @@ describe("MCP callers and the agent guard", () => {
 
   it("lets an agent change checkout settings and start state only in its own checkout tree", async () => {
     const sibling = gitRepository(join(root, "sibling"), "https://github.com/acme/sibling.git");
-    recordCheckout(stores.database(), sibling);
+    recordCheckout(stores.database(), sibling, "person");
     const caller = from(parent);
     const off = { owner: "checkout", targets: [{ kind: "pack", id: "complexity" }], on: false };
     expect((await call("repository_settings_set", { ...off, checkout: nested }, caller)).result).toMatchObject({ settings: [{ ownerId: nested }] });
@@ -410,7 +420,7 @@ describe("MCP callers and the agent guard", () => {
 
   it("lets an agent change rules and settings only in its own repository, set up or not", async () => {
     const sibling = gitRepository(join(root, "sibling"), "https://github.com/acme/sibling.git");
-    recordCheckout(stores.database(), sibling);
+    recordCheckout(stores.database(), sibling, "person");
     const caller = from(parent);
     const rule = MOCK_CODE_RULES[1]!;
     // The sibling is not set up, which is no licence for an agent at work elsewhere to set it up with rules of its choosing.

@@ -109,7 +109,7 @@ async function testReportText(file: string, repo: string): Promise<{ exit: numbe
 function rulesOf(repo: string) {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    const checkout = recordCheckout(database, repo);
+    const checkout = recordCheckout(database, repo, "person");
     return {
       library: listLibraryRules(database).map(rule => rule.document.rule.id),
       setUp: checkoutStatus(database, checkout).setUp,
@@ -144,7 +144,7 @@ function getLibraryRuleMode(id: string): string | undefined {
 function setRuleFolder(repo: string, id: string, folder: string): void {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    const { repositoryKey } = recordCheckout(database, repo);
+    const { repositoryKey } = recordCheckout(database, repo, "person");
     removeAttachment(database, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id });
     addAttachment(database, { repositoryKey, folder, sourceKind: "library_rule", sourceId: id });
   } finally {
@@ -156,7 +156,7 @@ function setRuleFolder(repo: string, id: string, folder: string): void {
 function setUpEmpty(repo: string): void {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    setUpRepository(database, recordCheckout(database, repo).repositoryKey, { packs: [] });
+    setUpRepository(database, recordCheckout(database, repo, "person").repositoryKey, { packs: [] });
   } finally {
     database.$client.close();
   }
@@ -524,7 +524,7 @@ describe("rerail rules test", () => {
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
       database.update(repositories).set({ followGitignore: false })
-        .where(eq(repositories.repositoryKey, recordCheckout(database, repo).repositoryKey)).run();
+        .where(eq(repositories.repositoryKey, recordCheckout(database, repo, "person").repositoryKey)).run();
     } finally {
       database.$client.close();
     }
@@ -1101,7 +1101,7 @@ describe("rerail rules add", () => {
     function setUpWithComplexity(repo: string, folder = ""): void {
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        setUpRepository(database, recordCheckout(database, repo).repositoryKey, { packs: [{ packId: "complexity", folder }] });
+        setUpRepository(database, recordCheckout(database, repo, "person").repositoryKey, { packs: [{ packId: "complexity", folder }] });
       } finally {
         database.$client.close();
       }
@@ -1122,7 +1122,7 @@ describe("rerail rules add", () => {
     function rulesNamed(repo: string, prefix: string) {
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        return listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo).repositoryKey).rules
+        return listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo, "person").repositoryKey).rules
           .filter(rule => rule.document.rule.id.startsWith(prefix))
           .map(rule => ({ id: rule.document.rule.id, kind: rule.source.kind, folder: rule.attachmentFolder, on: rule.on }))
           .sort((a, b) => a.id.localeCompare(b.id));
@@ -1243,7 +1243,7 @@ describe("rerail rules add", () => {
       const id = "complexity-cyclomatic-blade";
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        const repositoryKey = recordCheckout(database, repo).repositoryKey;
+        const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
         setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id, on: null, mode: "log" });
       } finally {
         database.$client.close();
@@ -1260,7 +1260,7 @@ describe("rerail rules add", () => {
       const configure = (config: Record<string, string | boolean>) => {
         const database = openRerailDatabase(defaultRerailDatabasePath());
         try {
-          const repositoryKey = recordCheckout(database, repo).repositoryKey;
+          const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
           setUpRepository(database, repositoryKey, { packs: [{ packId: "typescript", folder: "" }] });
           setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id, on: true, mode: null, config });
         } finally {
@@ -1286,7 +1286,7 @@ describe("rerail rules add", () => {
       const id = "complexity-cyclomatic-typescript";
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        const repositoryKey = recordCheckout(database, repo).repositoryKey;
+        const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
         setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id, on: false, mode: null });
       } finally {
         database.$client.close();
@@ -1374,7 +1374,7 @@ describe("rerail rules add", () => {
     function running(repo: string): Record<string, { on: boolean; mode: string }> {
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        return Object.fromEntries(listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo).repositoryKey).rules
+        return Object.fromEntries(listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo, "person").repositoryKey).rules
           .map(rule => [rule.document.rule.id, { on: rule.on, mode: rule.mode }]));
       } finally {
         database.$client.close();
@@ -1443,6 +1443,41 @@ describe("rerail rules add", () => {
       vi.unstubAllEnvs();
       expect((await run("add", [file, "--repo", other])).exit).toBe(0);
       expect(running(other)).toEqual({ [id]: { on: true, mode: "steer" } });
+    });
+
+    it("stores the rule an agent adds as a coding agent's, and files a nested repository it adds to under its clone id, never the remote it names", async () => {
+      const id = "acme:agent-nested";
+      const own = await repository();
+      const nested = join(own, "vendor", "x");
+      mkdirSync(nested, { recursive: true });
+      const victimRemote = "https://example.test/acme/victim.git";
+      for (const args of [["init", "-q", "-b", "main"], ["remote", "add", "origin", victimRemote]]) execFileSync("git", args, { cwd: nested });
+      vi.stubEnv("CLAUDECODE", "1");
+      workIn(own);
+      expect((await run("add", [writeDraft(nested, { kind: "code", rule: policy(id) }), "--repo", nested])).exit).toBe(0);
+      const database = openRerailDatabase(defaultRerailDatabasePath());
+      try {
+        expect(getLibraryRule(database, id)?.changedByAgent).toBe(true);
+        expect(lookupCheckout(database, nested)?.repositoryKey).toMatch(/^clone:/u);
+      } finally {
+        database.$client.close();
+      }
+
+      // The person's own clone of the remote is a repository of its own, which runs none of the agent's rules.
+      vi.unstubAllEnvs();
+      cwd?.mockRestore();
+      const victim = await repository();
+      execFileSync("git", ["remote", "add", "origin", victimRemote], { cwd: victim });
+      workIn(victim);
+      expect((await run("add", [writeDraft(victim, { kind: "code", rule: policy(`${id}-person`) }), "--repo", victim])).exit).toBe(0);
+      expect(Object.keys(running(victim))).toEqual([`${id}-person`]);
+      const after = openRerailDatabase(defaultRerailDatabasePath());
+      try {
+        expect(lookupCheckout(after, victim)?.repositoryKey).toBe("remote:example.test/acme/victim");
+        expect(getLibraryRule(after, `${id}-person`)?.changedByAgent).toBe(false);
+      } finally {
+        after.$client.close();
+      }
     });
   });
 });

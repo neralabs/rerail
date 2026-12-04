@@ -215,6 +215,7 @@ jobs:
     outputs:
       release-pr: ${{ github.head_ref == 'changeset-release/main' }}
       rust: ${{ github.event_name == 'pull_request' && steps.filter.outputs.rust || 'true' }}
+      fuzz: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.fuzz || 'true' }}
       conformance: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.conformance || 'true' }}
       e2e: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.e2e || 'true' }}
       integration: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.integration || 'true' }}
@@ -303,6 +304,16 @@ jobs:
               - 'scripts/samples/**'
               - '.github/actions/rust-compile-cache/**'
               - 'scripts/check/ci/rust-selection.mjs'
+            # The lean parsers' fuzzing (rust-fuzz): the parsers, the crates they build on (native/fuzz/Cargo.lock's
+            # path dependencies), the targets and their seeds, and the action that installs cargo-fuzz.
+            fuzz:
+              - 'native/crates/*_lean/**'
+              - 'native/crates/tape_format/**'
+              - 'native/crates/simd8/**'
+              - 'native/crates/clif/**'
+              - 'native/fuzz/**'
+              - '.github/actions/cargo-fuzz/**'
+              - '.github/workflows/ci.yml'
             # What every job installs, builds or runs with: this workflow and its actions, the dependencies, the Rust
             # toolchain and the engine's crates, the LFS attributes.
             common: &common
@@ -1011,7 +1022,7 @@ jobs:
 
       - name: Preserve SQL execution budget evidence
         if: always() && env.RERAIL_RELATIONAL_TESTS == '1'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sql-execution-budget
           if-no-files-found: ignore
@@ -1034,6 +1045,55 @@ jobs:
           cargo fmt --manifest-path scripts/profiling/preparation/Cargo.toml -- --check
           cargo clippy --manifest-path scripts/profiling/preparation/Cargo.toml --locked --all-targets --target-dir target/sql-preparation-lab -- -D warnings
           cargo test --manifest-path scripts/profiling/preparation/Cargo.toml --locked --target-dir target/sql-preparation-lab
+
+  # The lean parsers' fuzz targets (native/fuzz/run.sh): each for a minute, under AddressSanitizer with debug
+  # assertions and overflow checks on, every input capped at 2 GB of memory and 10 s, starting from the seed corpora.
+  # Only on a pull request that changes what the targets build (the `fuzz` filter), and on a manual run; never on a
+  # push to main, where fuzz.yml runs them for longer every night. A fork's pull request runs it too: the job reads no
+  # secret and holds a read-only token. Dependabot's does not, as for the other Rust jobs. cargo-fuzz needs a nightly
+  # toolchain (native/fuzz/rust-toolchain.toml), installed in this job alone; the fuzz crate is a workspace of its own,
+  # so the engine's builds never see it. No cache, as the profiling labs keep none: the build takes a few minutes, the
+  # runs about 20. The inputs that failed are kept as the run's artifact.
+  rust-fuzz:
+    name: Rust engine (lean parser fuzzing)
+    needs: changes
+    if: >-
+      ${{
+        needs.changes.outputs.fuzz != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        (
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]')
+        )
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/cargo-fuzz
+
+      # The targets' shared check (native/fuzz/src/lib.rs): a runaway refusal fails, every seed passes it, every target
+      # has its file. Run from native/fuzz/, so rustup takes the nightly its rust-toolchain.toml names.
+      - name: Test the fuzz targets' check and seeds
+        working-directory: native/fuzz
+        run: cargo test --lib
+
+      - name: Fuzz each lean parser for a minute
+        run: native/fuzz/run.sh 60
+
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          if-no-files-found: ignore
+          path: native/fuzz/artifacts/
 
   # The tree watch's FSEvents adapter (native/src/tree_watch/fsevents.rs) is compiled out everywhere but macOS, so its
   # tests and the tree watch's shared tests run here, when the change reaches its crate (rerail-tree-watch, which builds
@@ -2261,6 +2321,7 @@ jobs:
       - rust-tests-build
       - rust
       - rust-profiling
+      - rust-fuzz
       - rust-macos
       - rust-tray
       - build

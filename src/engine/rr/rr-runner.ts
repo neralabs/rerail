@@ -81,20 +81,47 @@ function noAnswer(outcome: Exclude<RrChildOutcome, { status: "completed" }>, bud
 }
 
 /**
+ * A describe's rows, one per path asked, and why the engine was stopped on them (its deadline or memory), or null: then
+ * every row says so.
+ */
+export interface RrDescribed {
+  rows: RrDescription[];
+  stopped: RrKillReason | null;
+}
+
+/**
  * The description of each of `paths`, from a child's answer, or a row for each saying why there is none. A describe
  * past its deadline says so and names the setting that raises it: the catalog leaves the pack out with that error.
  */
-function descriptions(paths: string[], outcome: RrChildOutcome, budget: RrBudgets): RrDescription[] {
-  if (outcome.status === "completed") return outcome.value as RrDescription[];
+function descriptions(paths: string[], outcome: RrChildOutcome, budget: RrBudgets): RrDescribed {
+  if (outcome.status === "completed") return { rows: outcome.value as RrDescription[], stopped: null };
   const error = outcome.status === "killed" && outcome.reason === "deadline"
     ? `the engine did not finish reading it within ${budget.deadlineMs} ms, the limit for reading rule files (${RR_DESCRIBE_DEADLINE} raises it)`
     : noAnswer(outcome, budget);
-  return paths.map(path => ({ path, ok: false, error }));
+  return { rows: paths.map(path => ({ path, ok: false, error })), stopped: outcome.status === "killed" ? outcome.reason : null };
 }
 
 /** Describe requests with absolute paths: the child runs in another directory. */
 function describeRequest(paths: string[]): () => { kind: "describe"; paths: string[] } {
   return () => ({ kind: "describe", paths: paths.map(path => resolve(path)) });
+}
+
+/** `describeRerailPolicies`, with whether the engine was stopped on the files (`RrDescribed`). */
+export async function describeRerailPoliciesOutcome(paths: string[]): Promise<RrDescribed> {
+  const budget = budgets(describeBudgets);
+  if (budget instanceof Error) return { rows: paths.map(path => ({ path, ok: false, error: budget.message })), stopped: null };
+  return descriptions(paths, await runChild(describeRequest(paths), { cwd: PACKAGE_ROOT, budgets: budget }), budget);
+}
+
+/**
+ * `describeRerailPoliciesOutcome` for a caller that cannot wait for a promise: this process waits for the child, at
+ * most the describe's own deadline (`describeBudgets`). Only a command may: the daemon never waits on its thread for a
+ * child (`rr-rule-reads.ts`).
+ */
+export function describeRerailPoliciesOutcomeSync(paths: string[]): RrDescribed {
+  const budget = budgets(describeBudgets);
+  if (budget instanceof Error) return { rows: paths.map(path => ({ path, ok: false, error: budget.message })), stopped: null };
+  return descriptions(paths, runChildSync(describeRequest(paths), { cwd: PACKAGE_ROOT, budgets: budget }), budget);
 }
 
 /**
@@ -103,19 +130,7 @@ function describeRequest(paths: string[]): () => { kind: "describe"; paths: stri
  * gives `ok: false` rows that say why.
  */
 export async function describeRerailPolicies(paths: string[]): Promise<RrDescription[]> {
-  const budget = budgets(describeBudgets);
-  if (budget instanceof Error) return paths.map(path => ({ path, ok: false, error: budget.message }));
-  return descriptions(paths, await runChild(describeRequest(paths), { cwd: PACKAGE_ROOT, budgets: budget }), budget);
-}
-
-/**
- * `describeRerailPolicies` for a caller that cannot wait for a promise: this process waits for the child, at most the
- * describe's own deadline (`describeBudgets`).
- */
-export function describeRerailPoliciesSync(paths: string[]): RrDescription[] {
-  const budget = budgets(describeBudgets);
-  if (budget instanceof Error) return paths.map(path => ({ path, ok: false, error: budget.message }));
-  return descriptions(paths, runChildSync(describeRequest(paths), { cwd: PACKAGE_ROOT, budgets: budget }), budget);
+  return (await describeRerailPoliciesOutcome(paths)).rows;
 }
 
 /** The run's request for the child, with absolute paths, writing into the child's temporary directory `out`. */

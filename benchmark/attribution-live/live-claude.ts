@@ -122,7 +122,7 @@ function seedRules(rerailHome: string, project: string): void {
   const database = openRerailDatabase(defaultRerailDatabasePath({ ...process.env, RERAIL_HOME: rerailHome }));
   try {
     upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
-    const { repositoryKey } = recordCheckout(database, project);
+    const { repositoryKey } = recordCheckout(database, project, "person");
     setUpRepository(database, repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: rule.id, folder: "" }] });
     setRepositoryStarted(database, repositoryKey, true);
   } finally {

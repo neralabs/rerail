@@ -175,6 +175,8 @@ Pack changes run one at a time, a running daemon picks them up without a restart
 
 The catalog checks each installed pack on its own. A failing pack is left out and reported (`rerail packs list`, `GET /api/rule-packs` `skipped`); the others load.
 
+Before anything else, every file the catalog reads from a pack must be a regular file of at most 1 MiB: a pack whose `pack.json`, `package.json` or anything under `rules/` (its `lib/` too) is a symbolic link, or a pipe or device, is left out unread, with `<path> is a symbolic link: a pack is read only from the regular files in its folder`, `is not a regular file` or `is larger than 1 MiB`; so is one whose folder of rules holds more than 5,000 files and folders. Why a pack is left out names its files but never quotes them: a `pack.json` or rule document that is not JSON is `<path> is not valid JSON at line L column C`, and the engine's refusal of a `.rerail` document leaves out the source text it read.
+
 A pack must pass:
 
 1. **Package:** `package.json` is a pack's, named for its `pack.json` `id` and installed under that name.
@@ -249,7 +251,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 - **Rules.** Each starts on, in its document's mode. Title: its `title`, else its `description`, else its id. Group: "This worktree". Settings name pack `worktree` and its rules by id: a checkout setting on the pack turns the folder off in that worktree; a repository setting applies to every checkout's own rules.
 - **Edits.** Adding, removing or changing a file applies at the running session's next event; nothing else needs touching.
 - **Checks.** Each file is checked on its own; a failing one is left out, with why. A file must:
-  - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder);
+  - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder; a pipe is never opened), in a folder of at most 5,000 files and folders (past that the whole folder is left out, with why);
   - hold valid JSON without duplicate keys and a valid rule document, or, written in `.rerail`, a rule the engine reads and checks;
   - have an id unique in the folder (the first by file name keeps it) and absent from installed packs (the pack's rule wins);
   - compile, for a JSON code rule, unless refused only as `language-not-supported`.

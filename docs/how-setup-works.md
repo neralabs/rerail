@@ -478,7 +478,7 @@ rerail settings --session ID --mode log             # save this workspace's defa
 rerail update check      # is a newer version on the channel?
 rerail update            # install it
 rerail reset             # delete this repository's session history, across all worktrees; rules stay
-rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log)
+rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log), and remove rule child folders a stopped process left
 rerail rules export      # dump your rules and every repository's configuration to ~/.rerail/rules.json
 rerail support-bundle    # write a file of diagnostics to attach to an issue, to ~/rerail-support-bundle.json
 rerail install --remove  # take Rerail out of every coding agent, stop the daemon, back up the database, delete the install
@@ -488,10 +488,11 @@ rerail install --remove --delete-data  # the same, deleting the database, backup
 In a repository set up before, `rerail start` ends on the dashboard link, with or without `--json`. The link is the
 running daemon's, even one of another installed version, which a coding agent's next hook replaces. In OMP and Pi
 that comes as soon as `/rerail-start` ends, when the extension attaches its session again. The new daemon tries the
-port the old one had first, so the link still opens unless another program took that port. Where no daemon runs,
-`rerail start` starts the active version's, unless `RERAIL_AUTOSTART` is `0` or `false`; then it says, in place of the
-link, that the daemon is not running and how to start it, as a session's start does. Where no daemon could be had for
-another reason, it shows the link with the reason after it.
+port the old one had first, so the link still points at it unless another program took that port; each start has a
+new access capability, so a browser that opens it after that restart is asked to run `rerail manage` first. Where no
+daemon runs, `rerail start` starts the active version's, unless `RERAIL_AUTOSTART` is `0` or `false`; then it says,
+in place of the link, that the daemon is not running and how to start it, as a session's start does. Where no daemon
+could be had for another reason, it shows the link with the reason after it.
 
 Every coding agent also gets slash commands, from `/rerail` to `/rerail-bug-report`. Restart the coding agent after
 installing or rebuilding to load them.

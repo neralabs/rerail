@@ -50,7 +50,7 @@ pub fn tape(src: &[u8]) -> Result<Tape, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
-    parse::parse(src)
+    parse::parse(src, rerail_tape_format::guard::Guard::new(src.len(), &|| false))
 }
 
 /// A tape as plain text, as the engine's `python_tape_plain` writes one (the oracle's form): a node

@@ -22,6 +22,9 @@ pub enum Refusal {
     Lex(u32),
     /// The parser met what it does not read, at this byte.
     Parse(u32),
+    /// The parse stopped at its guard's limit: more tokens than bytes (a token that does not
+    /// advance), or its budget spent.
+    Stopped(rerail_tape_format::guard::Stop),
 }
 
 pub type R<X> = Result<X, Refusal>;

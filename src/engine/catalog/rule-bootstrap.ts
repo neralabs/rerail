@@ -60,6 +60,11 @@ const libraryEntrySchema = z.object({
   copiedFromRuleId: z.string().nullable(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
+  /**
+   * Set where a coding agent wrote the rule as it is now, which then runs on no secret-like file; a dump without it, as
+   * a Rerail that predates it writes, holds only rules a person wrote.
+   */
+  changedByAgent: z.literal(true).optional(),
 }).strict();
 
 const repositoryEntrySchema = z.object({
@@ -133,6 +138,7 @@ export function exportRulesDump(db: RerailDatabase, now = new Date()): RulesDump
     copiedFromRuleId: rule.copiedFromRuleId,
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
+    ...(rule.changedByAgent ? { changedByAgent: true as const } : {}),
   }));
   const attachments = db.select().from(ruleAttachments)
     .orderBy(asc(ruleAttachments.repositoryKey), asc(ruleAttachments.folder), asc(ruleAttachments.sourceKind), asc(ruleAttachments.sourceId)).all();
@@ -215,6 +221,7 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
         createdAt: entry.createdAt,
         now: entry.updatedAt,
         shadowBundled: true,
+        changedByAgent: entry.changedByAgent === true,
       });
     }
     const copiedFrom = new Map(documents.flatMap(({ document, entry }) => (entry.copiedFromRuleId === null ? [] : [[document.rule.id, entry.copiedFromRuleId] as const])));

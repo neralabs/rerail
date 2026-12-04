@@ -238,6 +238,12 @@ declare module "*/ui/attachments.js" {
 declare module "*/ui/api.js" {
   /** One write to the daemon's API; a refusal rejects, a change made but not confirmed on the disk as `NotOnDisk`. */
   export function send(method: string, path: string, body: unknown, options?: { signal?: AbortSignal }): Promise<{ status: number; etag: string | undefined; body: unknown }>;
+  /** Where this origin's storage keeps the daemon's access capability. */
+  export const ACCESS_KEY: string;
+  /** Exchanges the opening link's one-time code for the capability and stores it; whether it did. */
+  export function adoptAccessCode(code: string | undefined): Promise<boolean>;
+  /** One read of the daemon's API; a 304 answers no body. */
+  export function get(path: string, options?: { etag?: string }): Promise<{ status: number; etag: string | undefined; body: unknown }>;
 }
 
 declare module "*/ui/format.js" {

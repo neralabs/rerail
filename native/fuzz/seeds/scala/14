@@ -1,0 +1,18 @@
+object A:
+  def a = xs.map: x =>
+    x + 1
+  test("t"):
+    val p = 1
+    p
+  val w = Writes: d =>
+    JsString(d.s)
+  def b = c.foreach:
+    case 1 => 2
+    case _ => 3
+  def e = f(1).g: (h, i) =>
+    h
+  def j = k:
+    l
+  .m
+  def n = o(1):
+    p

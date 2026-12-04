@@ -23,6 +23,7 @@ import { ENTRY_POINTS } from "../engine/package-root.js";
 import { RULES_DUMP_FILE } from "../engine/catalog/rule-bootstrap.js";
 import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRulesNotRun } from "../engine/catalog/rule-catalog.js";
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
+import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -560,6 +561,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   SCRUB_HINT_FILE,
   CURSOR_CLOUD_MARKER,
   WAITED_START_FAILED_FILE,
+  RR_CHILDREN_FOLDER,
 ];
 
 /** What Rerail writes in its home under these names and longer ones: SQLite's `-wal` and `-shm`, `rerail update`'s `.pre-update` copy. */
@@ -1337,8 +1339,8 @@ export function setupEnvironment(context: SetupContext, port?: number): SetupEnv
       if (!open) return { url, browserOpened: false, linkOnly: true };
       const reason = noBrowserReason(process.env, process.platform);
       if (reason !== undefined) return { url, browserOpened: false, noBrowserReason: reason };
-      await openDashboard(url);
-      return { url, browserOpened: true };
+      if (await openDashboard(url) !== "none") return { url, browserOpened: true };
+      return { url, browserOpened: false, noBrowserReason: "no browser could be opened here; to sign in, run `rerail manage` in a terminal of your own" };
     },
   };
 }

@@ -1,0 +1,3 @@
+func f<T: Equatable>(_ a: inout T, b c: Int = 1, d: String...) async throws -> T where T: Hashable {
+  return a
+}

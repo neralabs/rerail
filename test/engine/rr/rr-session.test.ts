@@ -1,10 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { RR_CHILDREN_FOLDER } from "../../../src/engine/rr/rr-child-process.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
+import { defaultRerailHome } from "../../../src/engine/storage/rerail-home.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 /** Each call of `shout()`. */
@@ -37,7 +39,7 @@ quiet(c) :- field(c, "function", f) => replace(f, \`quiet\`).
 
 /**
  * This file's temporary folder, which `os.tmpdir()` reads (TMPDIR, and TEMP and TMP on Windows) and the session's child
- * inherits: its session directory is made there and nowhere else.
+ * inherits: the checkouts and rules are made there. The session's own directory is in this file's Rerail home.
  */
 let temporary: string;
 const TEMPORARY_VARIABLES = ["TMPDIR", "TEMP", "TMP"] as const;
@@ -65,8 +67,11 @@ afterAll(async () => {
   await removeFolder(temporary);
 });
 
-/** The session directories in this file's temporary folder. */
-const sessionDirectories = () => readdirSync(temporary).filter(name => name.startsWith("rerail-rr-session-"));
+/** The folder the session children's directories are made in: this file's Rerail home's. */
+const children = () => join(defaultRerailHome(), RR_CHILDREN_FOLDER);
+
+/** The session directories made for this file's sessions. */
+const sessionDirectories = () => (existsSync(children()) ? readdirSync(children()).filter(name => name.startsWith("session-")) : []);
 
 /** `read` of `path`, a /proc entry, or "" where its process ended or it is not for this user to read. */
 function readable(path: string, read: (path: string) => string = entry => readFileSync(entry, "utf8")): string {
@@ -153,8 +158,8 @@ describe("a checkout's resident .rerail session", () => {
     try {
       expect(await session.run({ policies: [policy] }, 120_000)).toMatchObject({ status: "completed" });
       const [directory] = sessionDirectories();
-      const pid = readdirSync("/proc").find(entry => /^\d+$/u.test(entry) && readable(`/proc/${entry}/cmdline`).includes(join(temporary, directory!)));
-      expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(join(temporary, directory!));
+      const pid = readdirSync("/proc").find(entry => /^\d+$/u.test(entry) && readable(`/proc/${entry}/cmdline`).includes(join(children(), directory!)));
+      expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(join(children(), directory!));
       const held = readdirSync(`/proc/${pid}/fd`).map(fd => readable(`/proc/${pid}/fd/${fd}`, readlinkSync)).filter(target => target.startsWith(checkout));
       expect(held).toEqual([]);
       await removeFolder(checkout);
@@ -171,16 +176,18 @@ describe("a checkout's resident .rerail session", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("leaves its directory where it cannot be removed, and throws nothing in this process", async () => {
     const held = join(temporary, "held");
     mkdirSync(held);
-    process.env.TMPDIR = held;
+    const home = process.env.RERAIL_HOME;
+    process.env.RERAIL_HOME = held;
     const session = new RrSession(root, rrBudgets());
-    process.env.TMPDIR = temporary;
-    const [directory] = readdirSync(held);
-    chmodSync(held, 0o555);
+    process.env.RERAIL_HOME = home;
+    const folder = join(held, RR_CHILDREN_FOLDER);
+    const [directory] = readdirSync(folder);
+    chmodSync(folder, 0o555);
     try {
       await session.close();
-      expect(readdirSync(held)).toEqual([directory]);
+      expect(readdirSync(folder)).toEqual([directory]);
     } finally {
-      chmodSync(held, 0o755);
+      chmodSync(folder, 0o755);
     }
   });
 
