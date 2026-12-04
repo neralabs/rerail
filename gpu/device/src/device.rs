@@ -1427,7 +1427,7 @@ mod memory_kind_tests {
     /// replicas; a CUDA or HIP device by `of_attributes`, its free memory its budget.
     #[test]
     fn each_backend_reports_its_memory_kind() {
-        let cpu = &crate::shared::host().device;
+        let cpu = &Device::Cpu(crate::compute_kernel_cpu::CpuDevice::host());
         assert_eq!((cpu.memory(), cpu.domain(), cpu.memory_budget()), (MemoryKind::Unified, 0, None));
         #[cfg(target_os = "macos")]
         if let Some(d) = metal::Device::system_default() {
