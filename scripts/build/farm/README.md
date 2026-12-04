@@ -65,6 +65,7 @@ instead, and only that run's output is shown.
 | `sampler` | the dashboard's end on each machine: one JSON line of its state every 3 seconds |
 | `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
 | `host-sccache` | installs the patched sccache on the hosts for their own compile cache, a Linux architecture's built once on a host of it ("A host's compile cache") |
+| `provision.py` | provisions a Linux host the same as every other: packages, docker, rustup, the toolchain with the Mac target's std, cargo-nextest, the farm's sccache; `setup` runs it on the running hosts and the farm on each guest it starts ("Provisioning a Linux host") |
 | `host-privacy` | keeps the farm's files on the hosts out of Time Machine, and (`--spotlight`, with sudo) Spotlight |
 | `setup` | installs all of it here, the machine's cargo configuration, a configuration to fill in, and the toolchain on each host |
 | `cargo-config` | writes the farm's part of `~/.cargo/config.toml` (`--check` reports) |
@@ -301,13 +302,27 @@ is never taken for a macOS one.
 There the farm's directory is `~/.cache/rerail-farm` (XDG's), the mirror's attribute is
 `user.org.rerail.farm.sent`, free disk is statvfs's, and the probe reads the arrival interface
 with `ip`, the load from `/proc`, NFS mounts with `findmnt`. A server has no keyboard: it is never
-attended. `setup` installs the pinned toolchain with the host's rustup; rustup itself and
-`cargo-nextest` (the version here) are installed once by hand, in the host user's home:
+attended.
 
-    curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
-    curl -LsSf https://get.nexte.st/<version>/linux-arm | tar zxf - -C ~/.cargo/bin
+#### Provisioning a Linux host
 
-(`linux` in place of `linux-arm` on an x86_64 host.)
+Every Linux host is provisioned the same, by `provision.py` (farm 75), and nothing is set up on one
+by hand but ssh without a password:
+
+- the build packages (`build-essential cmake clang libclang-dev libssl-dev pkg-config git zstd
+  python3`) and docker, with the host's user in the `docker` group (the Mac compiles' container);
+- no unattended upgrades (a background apt run is noise in a benchmark);
+- rustup, the toolchain of `rust-toolchain.toml` with `aarch64-apple-darwin`'s std, and
+  `cargo-nextest` at this Mac's version (`setup` records both in the installed farm's `provision.json`);
+- the farm's sccache ("A host's compile cache").
+
+The first two need sudo; on a machine whose user has none (an owner's own), it says what is
+missing and changes nothing there. Each step is checked first, so a provisioned host costs one ssh
+round trip. `setup` runs it on every running Linux host, and the farm on each guest it starts,
+before the guest takes a command. Until farm 75 `setup` skipped a stopped guest ("checked when it
+runs") and nothing else did, so a cloud host made after the last `setup`, or stopped at it, ran
+commands without the compile cache or the Mac target's std; a new host was set up by a script of
+its own, which left out what `setup` would have added.
 
 An x86_64 Linux host takes test commands, but not this Mac's compiles (`"mac_compiles": false`):
 its rustc, compiling for `aarch64-apple-darwin`, gave 12 of `test-mac-compiles`' 42 outputs other
@@ -634,8 +649,8 @@ does (`same_in_every_checkout`, the basedirs' remaps), so a crate one checkout c
 every other. A crate being edited compiles as here: a miss compiles incrementally, the crate is
 then hot for 2 hours, and a hot crate compiles incrementally outside the cache, with the remaps
 sccache would pass, so its incremental state stays valid. A host without the installed sccache
-builds as before, without a cache; a guest stopped at `setup` gets it at the next `setup` that finds
-it running.
+builds as before, without a cache; a Linux guest gets it as the farm starts it ("Provisioning a
+Linux host").
 
 A Mac host takes this Mac's sccache. A Linux host takes one built from the same commit and patches
 without sccache's default features (a local disk cache needs no cloud backend), once per

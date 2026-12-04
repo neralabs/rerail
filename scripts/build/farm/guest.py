@@ -701,6 +701,15 @@ def start(name, why="a command needs it"):
                 ledger("stop", base["name"], g.get("cost_per_hour", 0))
                 notify(f"{base['name']} did not come up, and was stopped")
             return "did not come up"
+        # Provisioned as every Linux host is, before it takes a command (farm 75): a guest stopped at
+        # `setup`, or made after it, had no toolchain target or compile cache until a `setup` found it running.
+        if farm.host_os(base) == "linux":
+            import provision
+            p0 = time.time()
+            ok, lines = provision.provision(base["name"])
+            log(f"{base['name']}: provisioned in {round(time.time() - p0)} s: " + ("; ".join(lines) or "nothing to do"))
+            if not ok:
+                notify(f"{base['name']} is not fully provisioned: " + "; ".join(l for l in lines if l.startswith(("FAILED", "MISSING"))))
         now = time.time()
         update(base["name"], state="running", since=now, last_busy=now, boot_s=round(now - started), why=None, checked=now)
         if cloud:
