@@ -148,10 +148,9 @@ pub(in crate::code_rule_dsl) const ROW_FIND_NONE: u32 = 1 << 11;
 pub(in crate::code_rule_dsl) const ROW_FIND_TEXT: u32 = 1 << 12;
 
 /// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`), else named by the host
-/// (`RERAIL_TEXT_HEADS=named`); read once.
+/// (`RERAIL_TEXT_HEADS=named`): the run's switch (a test's own runs may set it, `switches::set`), read as a run plans.
 pub(in crate::code_rule_dsl) fn found_heads() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named"))
+    crate::code_rule_dsl::logic::profile::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named")
 }
 pub(in crate::code_rule_dsl) const TEXTFN_LOWER: u32 = 0;
 pub(in crate::code_rule_dsl) const TEXTFN_HEAD: u32 = 1;

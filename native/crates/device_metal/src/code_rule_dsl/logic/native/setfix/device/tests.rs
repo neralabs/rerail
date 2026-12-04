@@ -4175,53 +4175,59 @@ use rerail_blocks::vector::Vector;
         let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
         modules.bind(&db, LONG_TEXT_NODES, Arc::clone(&nodes)).unwrap();
         let q = format!("t:x:{}:{}:i", hex("temp.q"), hex("c0"));
-        for f in ["rr_node_text_any", "rr_node_text"] {
-            let mut want: Vec<(String, i64)> = ids.iter().filter_map(|&id| nodes.node_read(f, id, &[]).and_then(|v| match v { rusqlite::types::Value::Text(t) => Some((t, id)), _ => None })).collect();
-            want.sort_unstable();
-            assert!(want.len() > if f == "rr_node_text" { 0 } else { 50 }, "{f}: {} texts", want.len());
-            // The lines' texts among the any-length read's, none among the long-text twin's.
-            let lines = want.iter().filter(|(_, id)| line_ids.contains(id)).count();
-            assert_eq!(lines, if f == "rr_node_text" { 0 } else { line_ids.len() }, "{f}: the lines' texts");
-            // h0(t, n) :- q(n), t = f(n).    h0(t, n) :- q(n), t = f(n), !u(t).   (read by a negated atom too)
-            for (negated, rule) in [(false, format!("pos {q} v0\nfunc {f} v1 v0\nhead v1 v0")), (true, format!("pos {q} v0\nfunc {f} v1 v0\nneg {u} v1\nhead v1 v0"))] {
-            let mut got = Vec::new();
-            for device in [false, true] {
-                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-                let mut spec = vec!["name node_text".to_owned()];
-                if device {
-                    spec.push("device".into());
-                }
-                spec.push("rel h0 si empty".into());
-                spec.push(format!("seed 0 {}", hex(&rule)));
-                super::super::open(&db, &spec.join("\n")).unwrap();
-                super::super::run(&db, "node_text", 0).unwrap();
-                let report = super::take_report();
-                if device {
-                    let r = report.as_ref().expect("a device run");
-                    assert!(r.refused.is_none(), "{f}: read on the device: {r:?}");
-                    // The head's text of any length made by the join's stage itself (`mj::ARITH_NODE_TEXT`); the
-                    // long-text twin's, and one an atom's key reads (its atom found), by a stage of its own. Where a
-                    // class may run the stage (the CPU device, `classes_on`), its parts make the text in a copy stage
-                    // of its own (`device_call`).
-                    if !negated {
-                        assert_eq!(r.stages, if f == "rr_node_text_any" && !super::classes_on() { 1 } else { 2 }, "{f}: its text made in the join's stage or its own: {r:?}");
+        // Both of decision 0735's ways: a head's made texts found on the device (the default) or named by the host.
+        for heads in ["found", "named"] {
+            let _heads = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_TEXT_HEADS", heads)]);
+            for f in ["rr_node_text_any", "rr_node_text"] {
+                let mut want: Vec<(String, i64)> = ids.iter().filter_map(|&id| nodes.node_read(f, id, &[]).and_then(|v| match v { rusqlite::types::Value::Text(t) => Some((t, id)), _ => None })).collect();
+                want.sort_unstable();
+                assert!(want.len() > if f == "rr_node_text" { 0 } else { 50 }, "{f}: {} texts", want.len());
+                // The lines' texts among the any-length read's, none among the long-text twin's.
+                let lines = want.iter().filter(|(_, id)| line_ids.contains(id)).count();
+                assert_eq!(lines, if f == "rr_node_text" { 0 } else { line_ids.len() }, "{f}: the lines' texts");
+                // h0(t, n) :- q(n), t = f(n).    h0(t, n) :- q(n), t = f(n), !u(t).   (read by a negated atom too)
+                for (negated, rule) in [(false, format!("pos {q} v0\nfunc {f} v1 v0\nhead v1 v0")), (true, format!("pos {q} v0\nfunc {f} v1 v0\nneg {u} v1\nhead v1 v0"))] {
+                let mut got = Vec::new();
+                for device in [false, true] {
+                    db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                    let mut spec = vec!["name node_text".to_owned()];
+                    if device {
+                        spec.push("device".into());
                     }
+                    spec.push("rel h0 si empty".into());
+                    spec.push(format!("seed 0 {}", hex(&rule)));
+                    super::super::open(&db, &spec.join("\n")).unwrap();
+                    super::super::run(&db, "node_text", 0).unwrap();
+                    let report = super::take_report();
+                    if device {
+                        let r = report.as_ref().expect("a device run");
+                        assert!(r.refused.is_none(), "{f}: read on the device: {r:?}");
+                        // The head's text of any length made by the join's stage itself (`mj::ARITH_NODE_TEXT`) where the
+                        // host names heads' texts; the long-text twin's, and one an atom's key reads (its atom found), by a
+                        // stage of its own. Where heads' texts are found (decision 0735's default) the batch's arena is one
+                        // value a content, which a stage making texts never writes, and where a class may run the stage
+                        // (the CPU device, `classes_on`) its parts make it: a copy stage of its own (`device_call`).
+                        if !negated {
+                            let joins = f == "rr_node_text_any" && !super::classes_on() && heads == "named";
+                            assert_eq!(r.stages, if joins { 1 } else { 2 }, "{f}, heads {heads}: its text made in the join's stage or its own: {r:?}");
+                        }
+                    }
+                    let counts = super::super::step_counts(&db, "node_text").unwrap();
+                    super::super::close(&db, "node_text").unwrap();
+                    let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                    rows.sort_unstable();
+                    got.push((rows, counts));
                 }
-                let counts = super::super::step_counts(&db, "node_text").unwrap();
-                super::super::close(&db, "node_text").unwrap();
-                let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-                rows.sort_unstable();
-                got.push((rows, counts));
-            }
-            if negated {
-                let kept: Vec<(String, i64)> = want.iter().filter(|(t, _)| !["os", "x", "a", "self", "1"].contains(&t.as_str())).cloned().collect();
-                assert!(f == "rr_node_text" || kept.len() < want.len(), "{f}: some texts are u's atoms");
-                assert_eq!(got[0].0, kept, "{f}: the CPU's rows are the host's reads, u's texts left out");
-            } else {
-                assert_eq!(got[0].0, want, "{f}: the CPU's rows are the host's reads");
-            }
-            assert_eq!(got[1].0, got[0].0, "{f} (negated: {negated}): the device's rows are the CPU's");
-            assert_eq!(got[1].1, got[0].1, "{f} (negated: {negated}): the device's counts per step are the CPU's");
+                if negated {
+                    let kept: Vec<(String, i64)> = want.iter().filter(|(t, _)| !["os", "x", "a", "self", "1"].contains(&t.as_str())).cloned().collect();
+                    assert!(f == "rr_node_text" || kept.len() < want.len(), "{f}: some texts are u's atoms");
+                    assert_eq!(got[0].0, kept, "{f}: the CPU's rows are the host's reads, u's texts left out");
+                } else {
+                    assert_eq!(got[0].0, want, "{f}: the CPU's rows are the host's reads");
+                }
+                assert_eq!(got[1].0, got[0].0, "{f} (negated: {negated}): the device's rows are the CPU's");
+                assert_eq!(got[1].1, got[0].1, "{f} (negated: {negated}): the device's counts per step are the CPU's");
+                }
             }
         }
         // A stage that reads a view makes its head's node text too, reading the nodes through the node view (`n_dir`):
@@ -4233,38 +4239,44 @@ use rerail_blocks::vector::Vector;
         let by_view = format!("pos {q} v0\npos {c} v0 v1 v2\nfunc rr_node_text_any v3 v1\nhead v3 v1");
         let by_q = format!("pos {q} v0\nfunc rr_node_text_any v1 v0\nhead v1 v0");
         let stranger = 999i64 << 32 | 1;
-        for (what, rule, extra) in [("over a view", &by_view, None), ("a node of no document of the batch's", &by_q, Some(stranger))] {
-            if let Some(id) = extra {
-                db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
-            }
-            let mut got = Vec::new();
-            for device in [false, true] {
-                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-                let mut spec = vec!["name node_text".to_owned()];
-                if device {
-                    spec.push("device".into());
+        // Both of decision 0735's ways (the stranger inserted once).
+        for heads in ["found", "named"] {
+            let _heads = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_TEXT_HEADS", heads)]);
+            for (what, rule, extra) in [("over a view", &by_view, None), ("a node of no document of the batch's", &by_q, Some(stranger))] {
+                if let Some(id) = extra.filter(|_| heads == "found") {
+                    db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
                 }
-                spec.push("rel h0 si empty".into());
-                spec.push(format!("seed 0 {}", hex(rule)));
-                super::super::open(&db, &spec.join("\n")).unwrap();
-                super::super::run(&db, "node_text", 0).unwrap();
-                let report = super::take_report();
-                super::super::close(&db, "node_text").unwrap();
-                if device {
-                    let r = report.as_ref().expect("a device run");
-                    // A stranger's run is read on the device or refused, never a row dropped (the rows below).
-                    if extra.is_none() {
-                        assert!(r.refused.is_none(), "{what}: read on the device: {r:?}");
-                        // A class's parts make it in a copy stage of their own (`classes_on`, `device_call`).
-                        assert_eq!(r.stages, if super::classes_on() { 3 } else { 2 }, "{what}: the text made in the view's stage: {r:?}");
+                let mut got = Vec::new();
+                for device in [false, true] {
+                    db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                    let mut spec = vec!["name node_text".to_owned()];
+                    if device {
+                        spec.push("device".into());
                     }
+                    spec.push("rel h0 si empty".into());
+                    spec.push(format!("seed 0 {}", hex(rule)));
+                    super::super::open(&db, &spec.join("\n")).unwrap();
+                    super::super::run(&db, "node_text", 0).unwrap();
+                    let report = super::take_report();
+                    super::super::close(&db, "node_text").unwrap();
+                    if device {
+                        let r = report.as_ref().expect("a device run");
+                        // A stranger's run is read on the device or refused, never a row dropped (the rows below).
+                        if extra.is_none() {
+                            assert!(r.refused.is_none(), "{what}: read on the device: {r:?}");
+                            // A class's parts make it in a copy stage of their own (`classes_on`, `device_call`), as a found
+                            // head's is (decision 0735: the arena one value a content).
+                            let copied = super::classes_on() || heads == "found";
+                            assert_eq!(r.stages, if copied { 3 } else { 2 }, "{what}, heads {heads}: the text made in the view's stage: {r:?}");
+                        }
+                    }
+                    let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                    rows.sort_unstable();
+                    got.push(rows);
                 }
-                let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-                rows.sort_unstable();
-                got.push(rows);
+                assert!(got[0].len() > 20, "{what}: {} rows", got[0].len());
+                assert_eq!(got[1], got[0], "{what}, heads {heads}: the device's rows are the CPU's");
             }
-            assert!(got[0].len() > 20, "{what}: {} rows", got[0].len());
-            assert_eq!(got[1], got[0], "{what}: the device's rows are the CPU's");
         }
     }
 
@@ -4698,34 +4710,40 @@ use rerail_blocks::vector::Vector;
         let q = format!("t:x:{}:{}:i", hex("temp.q"), hex("c0"));
         // h0(t, n) :- q(n), t = rr_node_text_any(n).
         let rule = format!("pos {q} v0\nfunc rr_node_text_any v1 v0\nhead v1 v0");
-        let mut got = Vec::new();
-        for device in [false, true] {
-            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
-            let mut spec = vec!["name node_text_arena".to_owned()];
-            if device {
-                spec.push("device".into());
+        // Both of decision 0735's ways: a head's made texts found on the device (the default) or named by the host.
+        for heads in ["found", "named"] {
+            let _heads = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_TEXT_HEADS", heads)]);
+            let mut got = Vec::new();
+            for device in [false, true] {
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                let mut spec = vec!["name node_text_arena".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push("rel h0 si empty".into());
+                spec.push(format!("seed 0 {}", hex(&rule)));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "node_text_arena", 0).unwrap();
+                let report = super::take_report();
+                super::super::close(&db, "node_text_arena").unwrap();
+                if device {
+                    let r = report.as_ref().expect("a device run");
+                    assert!(r.refused.is_none(), "read on the device: {r:?}");
+                    // The texts made in the join: its stage's where the host names heads' texts, a copy stage's where
+                    // they are found (decision 0735: the arena one value a content, `device_call`), or its class's
+                    // NodeText part where the run is a class job (decision 0724's class rounds).
+                    let stages = if heads == "named" { 1 } else { 2 };
+                    assert!(r.stages == stages || (r.classed == 1 && r.class_node_texts == 1), "heads {heads}: the texts made in the join's stage: {r:?}");
+                    // One program, and its naming program's (`Report::named`).
+                    assert!(r.remaps >= 1 && r.reruns == 0 && r.arena_reruns == 0 && r.programs == 1 + r.named, "the arena grown in the one program: {r:?}");
+                }
+                let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                rows.sort_unstable();
+                got.push(rows);
             }
-            spec.push("rel h0 si empty".into());
-            spec.push(format!("seed 0 {}", hex(&rule)));
-            super::super::open(&db, &spec.join("\n")).unwrap();
-            super::super::run(&db, "node_text_arena", 0).unwrap();
-            let report = super::take_report();
-            super::super::close(&db, "node_text_arena").unwrap();
-            if device {
-                let r = report.as_ref().expect("a device run");
-                assert!(r.refused.is_none(), "read on the device: {r:?}");
-                // The texts made in the join: its stage's, or its class's NodeText part where the run is a class
-                // job (decision 0724's class rounds).
-                assert!(r.stages == 1 || (r.classed == 1 && r.class_node_texts == 1), "the texts made in the join's stage: {r:?}");
-                // One program, and its naming program's (`Report::named`).
-                assert!(r.remaps >= 1 && r.reruns == 0 && r.arena_reruns == 0 && r.programs == 1 + r.named, "the arena grown in the one program: {r:?}");
-            }
-            let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-            rows.sort_unstable();
-            got.push(rows);
+            assert!(got[0].len() > 4000, "{} rows", got[0].len());
+            assert_eq!(got[1], got[0], "heads {heads}: the device's rows are the CPU's");
         }
-        assert!(got[0].len() > 4000, "{} rows", got[0].len());
-        assert_eq!(got[1], got[0], "the device's rows are the CPU's");
     }
 
     /// `child` probed by its parent is walked on the tape (`by_parent`) over a chunk's documents and the tape values
