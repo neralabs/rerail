@@ -1,36 +1,95 @@
 //! What the delta operations' kernels (`mod.rs`) share, each once: their prelude, and their functions' instances,
 //! each named by its text (rerail-ukl-vec's `rs::share`). Written by rerail-delta-device's tests: do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx512::*;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use rerail_ukl_lanes::x86::avx512_w16::*;
-/// `BatchP`, as C lays it out.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct BatchP {
-	pub w: u32,
-	pub ns: u32,
-	pub launch: u32,
-	pub map_at: u32,
-}
-const _: () = assert!(size_of::<BatchP>() == 16 && core::mem::offset_of!(BatchP, w) == 0 && core::mem::offset_of!(BatchP, ns) == 4 && core::mem::offset_of!(BatchP, launch) == 8 && core::mem::offset_of!(BatchP, map_at) == 12);
 
-/// `PhaseP`, as C lays it out.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PhaseP {
-	pub k: u32,
-	pub group: u32,
-	pub w: u32,
-	pub ns: u32,
-	pub ps: u32,
-	pub pad: u32,
+/// Each lane's 64-bit value of its halves' registers, and back.
+#[inline(always)]
+pub(super) unsafe fn l64(a: R<2>) -> [u64; 16] {
+	let x = words2(a);
+	core::array::from_fn(|j| x[j] as u64 | (x[j + 16] as u64) << 32)
 }
-const _: () = assert!(size_of::<PhaseP>() == 24 && core::mem::offset_of!(PhaseP, k) == 0 && core::mem::offset_of!(PhaseP, group) == 4 && core::mem::offset_of!(PhaseP, w) == 8 && core::mem::offset_of!(PhaseP, ns) == 12 && core::mem::offset_of!(PhaseP, ps) == 16 && core::mem::offset_of!(PhaseP, pad) == 20);
+#[inline(always)]
+pub(super) unsafe fn r64(a: [u64; 16]) -> R<2> {
+	regs2(core::array::from_fn(|j| if j < 16 { a[j] as u32 } else { (a[j - 16] >> 32) as u32 }))
+}
+/// The first lane mask `k` has on (none: 0).
+#[inline(always)]
+pub(super) unsafe fn first(k: &R<1>) -> usize {
+	let b = bits(k);
+	if b == 0 { 0 } else { b.trailing_zeros() as usize }
+}
+/// The last lane mask `k` has on (none: 0).
+#[inline(always)]
+pub(super) unsafe fn last(k: &R<1>) -> usize {
+	let b = bits(k);
+	if b == 0 { 0 } else { 31 - b.leading_zeros() as usize }
+}
+/// Where a lane that does not run reads: the uniform base `b`, or with no lane of `k` on, `NO_LANE`.
+#[inline(always)]
+pub(super) unsafe fn base_on(k: &R<1>, b: u64) -> *const u8 {
+	if any(k) { b as *const u8 } else { NO_LANE.as_ptr() }
+}
+/// Each lane's address: base `b` and its index of `i` times `s`.
+#[inline(always)]
+pub(super) unsafe fn at(b: u64, i: R<1>, s: u64) -> [u64; 16] {
+	let i = words1(i);
+	core::array::from_fn(|j| b.wrapping_add(i[j] as u64 * s))
+}
+/// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and
+/// back: the registers hold the lanes' low halves, then their high halves.
+#[inline(always)]
+pub(super) unsafe fn ld64n(b: u64) -> R<2> {
+	r64(core::array::from_fn(|j| ((b + 8 * j as u64) as *const u64).read_unaligned()))
+}
+#[inline(always)]
+pub(super) unsafe fn st64n(b: u64, v: R<2>) {
+	let a = l64(v);
+	for j in 0..16 {
+		((b + 8 * j as u64) as *mut u64).write_unaligned(a[j]);
+	}
+}
+/// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.
+#[inline(always)]
+pub(super) unsafe fn fla(b: u64, s: u64) -> R<2> {
+	r64(core::array::from_fn(|j| b + j as u64 * s))
+}
+/// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.
+#[inline(always)]
+pub(super) unsafe fn cpy(t: [u64; 16], f: [u64; 16], k: &R<1>, n: usize) {
+	let b = bits(k);
+	for j in 0..16 {
+		if b >> j & 1 != 0 {
+			core::ptr::copy(f[j] as *const u8, t[j] as *mut u8, n);
+		}
+	}
+}
+/// Each running lane of `k`'s `n` bytes at `t[j]` zeroed.
+#[inline(always)]
+pub(super) unsafe fn zro(t: [u64; 16], k: &R<1>, n: usize) {
+	let b = bits(k);
+	for j in 0..16 {
+		if b >> j & 1 != 0 {
+			core::ptr::write_bytes(t[j] as *mut u8, 0, n);
+		}
+	}
+}
 
+/// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
+/// group's threadgroup memory, the kernel's arguments.
+#[derive(Clone, Copy)]
+pub(super) struct Cx<'a> {
+	pub(super) l: &'a Launch,
+	pub(super) lid0: u32,
+	pub(super) fp: *mut u8,
+	pub(super) tg: *mut u8,
+	pub(super) argv: *const *const u8,
+}
 
 pub(super) use super::shared_1::*;
 pub(super) use super::shared_2::*;
@@ -85,3 +144,51 @@ pub(super) use super::shared_50::*;
 pub(super) use super::shared_51::*;
 pub(super) use super::shared_52::*;
 pub(super) use super::shared_53::*;
+pub(super) use super::shared_54::*;
+pub(super) use super::shared_55::*;
+pub(super) use super::shared_56::*;
+pub(super) use super::shared_57::*;
+pub(super) use super::shared_58::*;
+pub(super) use super::shared_59::*;
+pub(super) use super::shared_60::*;
+pub(super) use super::shared_61::*;
+pub(super) use super::shared_62::*;
+pub(super) use super::shared_63::*;
+pub(super) use super::shared_64::*;
+pub(super) use super::shared_65::*;
+pub(super) use super::shared_66::*;
+pub(super) use super::shared_67::*;
+pub(super) use super::shared_68::*;
+pub(super) use super::shared_69::*;
+pub(super) use super::shared_70::*;
+pub(super) use super::shared_71::*;
+pub(super) use super::shared_72::*;
+pub(super) use super::shared_73::*;
+pub(super) use super::shared_74::*;
+pub(super) use super::shared_75::*;
+pub(super) use super::shared_76::*;
+pub(super) use super::shared_77::*;
+pub(super) use super::shared_78::*;
+pub(super) use super::shared_79::*;
+pub(super) use super::shared_80::*;
+pub(super) use super::shared_81::*;
+pub(super) use super::shared_82::*;
+pub(super) use super::shared_83::*;
+pub(super) use super::shared_84::*;
+pub(super) use super::shared_85::*;
+pub(super) use super::shared_86::*;
+pub(super) use super::shared_87::*;
+pub(super) use super::shared_88::*;
+pub(super) use super::shared_89::*;
+pub(super) use super::shared_90::*;
+pub(super) use super::shared_91::*;
+pub(super) use super::shared_92::*;
+pub(super) use super::shared_93::*;
+pub(super) use super::shared_94::*;
+pub(super) use super::shared_95::*;
+pub(super) use super::shared_96::*;
+pub(super) use super::shared_97::*;
+pub(super) use super::shared_98::*;
+pub(super) use super::shared_99::*;
+pub(super) use super::shared_100::*;
+pub(super) use super::shared_101::*;

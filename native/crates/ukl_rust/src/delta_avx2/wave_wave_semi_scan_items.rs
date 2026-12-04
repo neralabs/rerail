@@ -1,11 +1,11 @@
-//! `wave_semi_scan_items` at 8 lanes (1 AVX2 register), written by rerail-ukl-vec's Rust `rs.rs` from its vector tape: do
-//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
+//! `wave_semi_scan_items` at 8 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
+//! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx2::*;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use rerail_ukl_lanes::x86::avx2_w8::*;
 use super::shared::*;
 
@@ -16,59 +16,27 @@ use super::shared::*;
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn wave_semi_scan_items_w8(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 8 && l.block[0] == 8, "wave_semi_scan_items: a 1-D group of one SIMD group (8 threads)");
-	let tab: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
-	let slots: *const u32 = (*argv.add(1) as *const *const u32).read_unaligned();
-	let p_: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
-	let ph: &PhaseP = &(*argv.add(3) as *const PhaseP).read_unaligned();
-	let ctl: *mut u32 = (*argv.add(4) as *const *mut u32).read_unaligned();
-	let meter: *mut u32 = (*argv.add(5) as *const *mut u32).read_unaligned();
-	let blk0: *mut u8 = (*argv.add(6) as *const *mut u8).read_unaligned();
-	let blk1: *mut u8 = (*argv.add(7) as *const *mut u8).read_unaligned();
-	let blk2: *mut u8 = (*argv.add(8) as *const *mut u8).read_unaligned();
-	let blk3: *mut u8 = (*argv.add(9) as *const *mut u8).read_unaligned();
-	let blk4: *mut u8 = (*argv.add(10) as *const *mut u8).read_unaligned();
-	let blk5: *mut u8 = (*argv.add(11) as *const *mut u8).read_unaligned();
-	let blk6: *mut u8 = (*argv.add(12) as *const *mut u8).read_unaligned();
-	let blk7: *mut u8 = (*argv.add(13) as *const *mut u8).read_unaligned();
-	let blk8: *mut u8 = (*argv.add(14) as *const *mut u8).read_unaligned();
-	let blk9: *mut u8 = (*argv.add(15) as *const *mut u8).read_unaligned();
-	let blk10: *mut u8 = (*argv.add(16) as *const *mut u8).read_unaligned();
-	let blk11: *mut u8 = (*argv.add(17) as *const *mut u8).read_unaligned();
-	let blk12: *mut u8 = (*argv.add(18) as *const *mut u8).read_unaligned();
-	let blk13: *mut u8 = (*argv.add(19) as *const *mut u8).read_unaligned();
-	let blk14: *mut u8 = (*argv.add(20) as *const *mut u8).read_unaligned();
-	let blk15: *mut u8 = (*argv.add(21) as *const *mut u8).read_unaligned();
-	let blk16: *mut u8 = (*argv.add(22) as *const *mut u8).read_unaligned();
-	let blk17: *mut u8 = (*argv.add(23) as *const *mut u8).read_unaligned();
-	let blk18: *mut u8 = (*argv.add(24) as *const *mut u8).read_unaligned();
-	let blk19: *mut u8 = (*argv.add(25) as *const *mut u8).read_unaligned();
-	let blkd: *const u32 = (*argv.add(26) as *const *const u32).read_unaligned();
-	let __ukl_groups: *const u32 = (*argv.add(27) as *const *const u32).read_unaligned();
-	let __ukl_groups_at: u32 = (*argv.add(28) as *const u32).read_unaligned();
-	let mut t93: bool = !__ukl_groups.is_null();
-	if t93 {
-		let mut t94: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t94 {
-			t94 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		}
-		let mut t95: bool = t94;
-		if !t95 {
-			t95 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		}
-		t93 = t95;
+	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
+	assert!(n == 8, "wave_semi_scan_items: a group of one SIMD group (8 threads)");
+	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
+	let tg = tgm.as_mut_ptr() as *mut u8;
+	thread_local! {
+		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
 	}
-	if t93 {
-		return;
-	}
-	{
-		let lid0 = 0u32;
-		let mut live = splat(u32::MAX);
-		let gid0 = l.group[0] * l.block[0];
-		'chunk: {
-			ib6294c8df8f5232b(l, lid0, tab, slots, p_, ph, ctl, meter, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd);
-		}
+	let need = n.div_ceil(8) as usize * 0 + 67584;
+	let frames: *mut u8 = SCRATCH.with(|s| {
+		let mut s = s.borrow_mut();
+		s.reserve(need);
+		s.as_mut_ptr()
+	});
+	for c in 0..n.div_ceil(8) as usize {
+		let lid0 = (c * 8) as u32;
+		let fp = frames;
+		for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(19), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(20), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy_nonoverlapping(*argv.add(28), fp.add(7680 + lane * 4), 4); } 
+		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
+		i79c2eb14ea6c729b(cx);
 	}
 }
