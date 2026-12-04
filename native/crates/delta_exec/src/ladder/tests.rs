@@ -196,6 +196,25 @@ fn grid(rung: u32, seeds: u64) {
     assert!(8 * compared >= seeds, "C8 compared {compared} of {seeds} cases");
 }
 
+/// The *Priced Chain Orders* page's P1: every order a chain's joins run in gives the same answers. Each chain's joins
+/// lowered in an order drawn for it (`chains::with_drawn_orders`), its tests where their variables are bound, each
+/// step's side by its place in key order; the oracle and the laws hold over every rung's draws.
+#[test]
+fn every_order_gives_the_same_answers() {
+    let mut failed = Vec::new();
+    for rung in [2, 4, 6, 8, 9, 10, 11] {
+        for seed in 0..6u64 {
+            let (prog, chain, edits, _) = super::check::drawn_case(rung, seed);
+            let (mut bench, atoms) = bench();
+            let order = 1 + seed * 7919 + u64::from(rung);
+            if let Err(b) = crate::chains::with_drawn_orders(order, || super::check::answers(&mut bench, atoms, &prog, &chain)) {
+                failed.push(format!("R{rung} seed {seed}, order {order}: {} broken: {}\n{}", b.id, b.what, super::check::pasted(&prog, &chain, &edits)));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} cases broke under drawn orders:\n\n{}", failed.len(), failed.join("\n\n"));
+}
+
 /// R1's grid: one atom (projection, constants, wildcards, a repeated variable, a constant in the head).
 #[test]
 fn r1_grid() {
