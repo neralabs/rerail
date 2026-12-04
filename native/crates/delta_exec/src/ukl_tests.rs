@@ -184,6 +184,89 @@ fn a_line_whose_relations_grew_past_a_search_is_due() {
     assert_eq!(due("b"), twin::DUE_NONE, "b's term: a and c did not grow");
 }
 
+/// P9: a line is priced again once a relation its order was priced over has doubled, whatever its work: its next run is
+/// driven by its change, which its last work does not bound. `a`'s and `c`'s terms are priced over `b` of 4 rows; at 7
+/// (under twice) they are not due (their work, none yet, grown 1.75 times, is under a search's), at 10 they are. `b`'s
+/// term joins `a` and `c`, which did not grow: not due. Its own step (the change) has no price, so its growth is not
+/// counted.
+#[test]
+fn a_line_whose_relation_doubled_is_priced_again() {
+    use rerail_delta_twins::chains as twin;
+    let cpu = Runner::new().unwrap();
+    for (per, want) in [(2, twin::DUE_NONE), (3, twin::DUE_GREEDY)] {
+        let mut dir = Directory::default();
+        let (x, g) = super::doubled_rule(&mut dir, per);
+        let rels = crate::wave::rels_block(&mut dir, &g.binds, &g.shapes, None).unwrap();
+        crate::chains::plan_lines(&cpu, &mut dir, &x.chains, rels, false).unwrap();
+        let due = |r: &str| memo_word(&dir, &x.chains, term_of(&dir, &x.chains, r), twin::ME_DUE, 4) as u32;
+        assert_eq!((due("a"), due("c"), due("b")), (want, want, twin::DUE_NONE), "b of {} rows", 3 * per + 1);
+    }
+}
+
+/// `x`'s line from `rel`'s change (a term of the cross-file wave), planned over its inputs: its state, its relations in
+/// the order its chain runs them, its price and key order's.
+fn term_planned(dir: &mut Directory, x: &super::Cross, rel: &str) -> (u32, Vec<String>, u64, u64) {
+    use rerail_delta_twins::chains as twin;
+    let cpu = Runner::new().unwrap();
+    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, None).unwrap();
+    crate::chains::plan_order(&cpu, dir, &x.chains, rels, 0, false).unwrap();
+    let t = term_of(dir, &x.chains, rel);
+    let l = dir.read("plan", &[x.chains.block]).unwrap();
+    let w: Vec<u32> = twin::chain_words_at(l.block(0), twin::chain_at(l.block(0), t)).collect();
+    let (mut s, mut order) = (twin::CHAIN_WORDS, Vec::new());
+    for _ in 0..w[6] {
+        order.push(crate::sym::Atoms(x.chains.atoms).name(dir, i64::from(w[s + 1])));
+        s += twin::STEP_WORDS + twin::COL_WORDS * w[s + 2] as usize;
+    }
+    drop(l);
+    let state = memo_word(dir, &x.chains, t, twin::ME_STATE, 4) as u32;
+    (state, order, memo_word(dir, &x.chains, t, twin::ME_PRICE, 8), memo_word(dir, &x.chains, t, twin::ME_KEY_PRICE, 8))
+}
+
+/// P9: a comparison reads no relation, and a line holding one is priced (it was refused a price: the comparison has no
+/// entry among the relations bound, and every rule with one ran in key order).
+#[test]
+fn a_rule_with_a_comparison_is_priced() {
+    use rerail_delta_twins::chains as twin;
+    let mut dir = Directory::default();
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..5).map(move |y| vec![x, y])).collect();
+    let x = super::rule_over(&mut dir, "p(x, y) :- a(x), b(x, y), y > 3.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![4, 4], 1)])], 2);
+    let (state, ..) = term_planned(&mut dir, &x, "a");
+    assert_ne!(state, twin::PLANNED_UNPRICED, "a's term priced");
+}
+
+/// P9: an order with fewer cross products is chosen over a cheaper one. `p(x) :- a(x), c(y), b(x, y)` from `a`'s change:
+/// key order reads `c` whole (one row) and tests `b`; probing `b` by `x` walks twenty-one rows a binding, then tests
+/// `c`. Key order is priced cheaper now, but its work grows with `c` and the keyed order's does not.
+#[test]
+fn an_order_with_fewer_cross_products_is_chosen() {
+    use rerail_delta_twins::chains as twin;
+    let mut dir = Directory::default();
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..20).chain([50]).map(move |y| vec![x, y])).collect();
+    let x = super::rule_over(&mut dir, "p(x) :- a(x), c(y), b(x, y).\n", &[("a", a, vec![(vec![4], 1)]), ("c", vec![vec![50]], vec![(vec![51], 1)]), ("b", b, vec![(vec![4, 50], 1)])], 1);
+    let (state, order, price, key) = term_planned(&mut dir, &x, "a");
+    assert_eq!((state, order.as_slice()), (twin::PLANNED_PRICED, ["a", "b", "c"].map(String::from).as_slice()), "b by x before c");
+    assert!(price > key, "the keyed order priced above key order's cross product: {price} against {key}");
+}
+
+/// P9: a planned order wider than key order's widens the frame: `p(x, z) :- a(x, y), e(y, z), !g(z)` from `g`'s flip
+/// joins `e` by `z`, then `a` by `y` (two frame columns past the change's, where key order joined `a` and tested `e`).
+#[test]
+fn a_wider_planned_order_widens_the_frame() {
+    use rerail_delta_twins::chains as twin;
+    let mut dir = Directory::default();
+    let case = super::plan_wider_case(&mut dir);
+    let (block, before) = {
+        let l = dir.read("chains", &[case.slots[twin::CHAIN_BLOCK]]).unwrap();
+        (case.slots[twin::CHAIN_BLOCK], rerail_blocks::gens::word::<u32>(l.block(0), twin::CH_WIDEST_AT))
+    };
+    Runner::new().unwrap().run(&dir, &crate::chains::PLAN_ORDER, &case.slots, &case.params, crate::op::Tiling::WHOLE).unwrap();
+    let l = dir.read("chains", &[block]).unwrap();
+    assert_eq!((before, rerail_blocks::gens::word::<u32>(l.block(0), twin::CH_WIDEST_AT)), (2, 3), "key order's widest, then the planned flip's");
+}
+
 /// P4, 0123 §7: a line priced under a search's work that ran a search's work or more is searched at its next plan.
 /// `b(4, _)` has 300 rows among 5,000 keys of one row each: its sketch prices a binding of `x` at about 18 rows, so `a`'s
 /// term (its change `a(4)`) is priced under 250; it walks 300.

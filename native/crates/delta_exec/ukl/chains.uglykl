@@ -1022,8 +1022,9 @@ UKL_INLINE bool po_bound(Kf k, PoLine l, int64_t v, uint64_t placed) {
             if (a != NONE && ch_term(k, l.m, (int64_t)a, &w) == CH_TAG_BIND && w == v) return true;
         }
     }
+    // Every placed step's variables (the twin's `Line::bound`): a negated term, placed at the start, binds its change's.
     for (uint32_t y = 0u; y < l.n; y++) {
-        if ((placed >> y & 1u) == 0u || !po_joins(k, l, y)) continue;
+        if ((placed >> y & 1u) == 0u) continue;
         for (uint32_t i = 0u, ar = po_arity(k, l, y); i < ar; i++) {
             int64_t w;
             if (po_term(k, l, y, i, &w) == CH_TAG_BIND && w == v) return true;
@@ -1216,20 +1217,27 @@ UKL_INLINE PoPriced po_price(Kf k, PoLine l, uint32_t x, uint64_t placed) {
     p.basis = 0u;
     p.ok = 0u;
     uint32_t ar = po_arity(k, l, x);
+    uint32_t test, nc;
+    uint32_t mask = po_cols(k, l, x, placed, &test);
+    bool seen = U32(l.memo, l.e + PO_ME_OBS_MASK + 4u * x) == mask;
+    uint64_t obs = U64(l.memo, l.e + PO_ME_OBS + 8u * x);
+    if (!po_joins(k, l, x) && po_kind(k, l, x) == ch_name(l.ch, CH_N_CMP)) {
+        // A comparison reads no relation (it has no entry among the relations bound): fan-out one, or what it passed.
+        p.ok = 1u;
+        p.fan = seen ? (obs < PO_Q ? obs : PO_Q) : PO_Q;
+        p.basis = (seen ? PO_BASIS_OBSERVED : PO_BASIS_CMP) | PO_BASIS_TEST;
+        p.walk = p.fan;
+        return p;
+    }
     uint32_t b, a;
     if (po_entry(k, l, x, &b, &a) == NONE) return p;
     uint32_t h = a != NONE ? a : b;
-    uint32_t test, nc;
-    uint32_t mask = po_cols(k, l, x, placed, &test);
     uint64_t cols = po_colset(ar, mask, &nc);
-    bool seen = U32(l.memo, l.e + PO_ME_OBS_MASK + 4u * x) == mask;
-    uint64_t obs = U64(l.memo, l.e + PO_ME_OBS + 8u * x);
     p.ok = 1u;
     p.rows = probe_price(k.t, h, 0u, 0u);
     // Its probe as its index answers it once built, and the build (§5).
     p.probe = probe_built(k.t, h, cols, nc, &p.build);
     if (!po_joins(k, l, x)) {
-        if (po_kind(k, l, x) == ch_name(l.ch, CH_N_CMP)) { p.probe = 0u; p.build = 0u; }
         p.fan = PO_Q;
         p.basis = PO_BASIS_CMP;
         if (seen) {
@@ -1266,13 +1274,15 @@ UKL_INLINE uint64_t po_added(PoPriced p, uint64_t pr, uint64_t b) { return sk_sa
 #define PO_PICK_GREEDY 1u
 #define PO_PICK_GIVEN 2u
 
-// Line `l`'s steps run in an order picked by `mode` from the steps `placed` (the twin's `walk`): its price, and false
-// when a step is not priced. With `write`, its order, bases and rows written at the memo's entry, and its joins in
-// `joins`. A given order is read from the entry's order, which a write rewrites in the same sequence as it is read.
-UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIVATE uint64_t* price, Blk memo, bool write, UKL_PRIVATE uint32_t* joins) {
+// Line `l`'s steps run in an order picked by `mode` from the steps `placed` (the twin's `walk`): its price (`PO_Q` a row,
+// rounded to rows only when kept) and its cross
+// products (joins placed with no column bound) in `crosses`, and false when a step is not priced. With `write`, its
+// order, bases and rows written at the memo's entry, and its joins in `joins`. A given order is read from the entry's
+// order, which a write rewrites in the same sequence as it is read.
+UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIVATE uint64_t* price, UKL_PRIVATE uint32_t* crosses, Blk memo, bool write, UKL_PRIVATE uint32_t* joins) {
     uint32_t e = l.e;
     uint64_t pr = 0u, b = PO_Q, jm = 0u;
-    uint32_t nj = 0u;
+    uint32_t nj = 0u, nc = 0u;
     uint64_t full = l.n == 64u ? 0xFFFFFFFFFFFFFFFFull : (((uint64_t)1u << l.n) - 1u);
     if (write)
         for (uint32_t y = 0u; y < CH_MAX_STEPS; y++) {
@@ -1334,6 +1344,7 @@ UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIV
             }
         }
         if (px == NONE) return false;
+        if (!ps) nc++;
         pr = po_added(pp, pr, b);
         b = po_qmul(b, pp.fan);
         if (write) {
@@ -1350,9 +1361,16 @@ UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIV
         for (uint32_t x = 0u; x < CH_MAX_STEPS; x++)
             if ((jm >> x & 1u) == 0u) { memo[e + PO_ME_ORDER + at] = (uint8_t)x; at++; }
     }
-    *price = pr >> 16u;
+    *price = pr;
+    *crosses = nc;
     *joins = nj;
     return true;
+}
+
+// Whether a walk of `ca` cross products priced `pa` is cheaper than one of `cb` priced `pb` (the twin's `cheaper`): fewer
+// cross products, then a lower price.
+UKL_INLINE bool po_cheaper(uint32_t ca, uint64_t pa, uint32_t cb, uint64_t pb) {
+    return ca < cb || (ca == cb && pa < pb);
 }
 
 // Line `l`'s tests closed over the steps `*placed` from the price `*price` and bindings `*b` so far (the twin's
@@ -1517,32 +1535,34 @@ UKL_INLINE void po_line(Kf k, Blk ch, Blk memo, CBlk rels, Blk sc, uint32_t x, u
     uint64_t first = U32(memo, e + PO_ME_FIRST);
     if (first == 0u) first = 1u;
     uint64_t price = 0u, kp = 0u, gp = 0u, dp = 0u;
-    uint32_t state, joins = 0u, jk = 0u, jg = 0u, jd = 0u;
+    uint32_t state, joins = 0u, jk = 0u, jg = 0u, jd = 0u, ck = 0u, cg = 0u, cd = 0u, cw = 0u;
     if (seed != 0u) {
         po_drawn(memo, e, seed, x);
         state = PO_PLANNED_DRAWN;
     } else {
-        bool ko = po_walk(k, l, start, PO_PICK_KEY, &kp, memo, false, &jk);
-        bool go = ko && po_walk(k, l, start, PO_PICK_GREEDY, &gp, memo, false, &jg);
+        bool ko = po_walk(k, l, start, PO_PICK_KEY, &kp, &ck, memo, false, &jk);
+        bool go = ko && po_walk(k, l, start, PO_PICK_GREEDY, &gp, &cg, memo, false, &jg);
         if (!ko || !go) {
             po_key_order(memo, e);
             kp = 0u;
             state = PO_PLANNED_UNPRICED;
         } else {
             // Greedy first (0123 §7): searched only when due to be, or priced at a search's work.
-            uint32_t pick = gp < kp ? PO_PICK_GREEDY : PO_PICK_KEY;
-            uint64_t best = gp < kp ? gp : kp;
-            state = gp < kp ? PO_PLANNED_PRICED : PO_PLANNED_KEY;
-            if ((due == PO_DUE_SEARCH || sk_sat_mul(gp, first) >= PO_SEARCH_WORK) && po_search(k, l, start, sc, BODY_AT + PO_DP_BYTES * x, memo)
-                && po_walk(k, l, start, PO_PICK_GIVEN, &dp, memo, false, &jd) && dp < best) {
+            bool g = po_cheaper(cg, gp, ck, kp);
+            uint32_t pick = g ? PO_PICK_GREEDY : PO_PICK_KEY;
+            uint64_t best = g ? gp : kp;
+            uint32_t bc = g ? cg : ck;
+            state = g ? PO_PLANNED_PRICED : PO_PLANNED_KEY;
+            if ((due == PO_DUE_SEARCH || sk_sat_mul(gp >> 16u, first) >= PO_SEARCH_WORK) && po_search(k, l, start, sc, BODY_AT + PO_DP_BYTES * x, memo)
+                && po_walk(k, l, start, PO_PICK_GIVEN, &dp, &cd, memo, false, &jd) && po_cheaper(cd, dp, bc, best)) {
                 pick = PO_PICK_GIVEN;
                 state = PO_PLANNED_SEARCHED;
             }
-            po_walk(k, l, start, pick, &price, memo, true, &joins);
+            po_walk(k, l, start, pick, &price, &cw, memo, true, &joins);
         }
     }
-    U64(memo, e + PO_ME_PRICE) = price;
-    U64(memo, e + PO_ME_KEY_PRICE) = kp;
+    U64(memo, e + PO_ME_PRICE) = price >> 16u;
+    U64(memo, e + PO_ME_KEY_PRICE) = kp >> 16u;
     U32(memo, e + PO_ME_STATE) = state;
     U32(memo, e + PO_ME_JOINS) = joins;
     // The chain rewritten where it lies (one lowering); an order that would not lower (none does, P1) keeps key order.
@@ -1587,6 +1607,14 @@ DELTA_ONE(plan_order_patterns)
         U32(ch, ptable + 8u * e + 4u) = 0u;
     }
     U32(ch, CH_PATTERNS_AT) = ch_insert_patterns(ch, U32(ch, CH_RULES_AT));
+    // The widest frame, the planned lines' widths among it (the twin's `plan_patterns`).
+    uint32_t widest = U32(ch, CH_WIDEST_AT);
+    for (uint32_t x = 0u, nch = U32(ch, CH_CHAINS_AT); x < nch; x++) {
+        if (U32(memo, PO_MEMO_AT + PO_MEMO_ENTRY * x + PO_ME_STATE) == PO_PLANNED_NONE) continue;
+        uint32_t wd = U32(ch, U32(ch, U32(ch, CH_DIR_AT) + 4u * x) + 28u);
+        if (wd > widest) widest = wd;
+    }
+    U32(ch, CH_WIDEST_AT) = widest;
     uint32_t at = PO_MEMO_AT + PO_MEMO_ENTRY * U32(ch, CH_CHAINS_AT) + 4u * U32(ch, CH_CHAINS_AT), folds = 0u;
     for (uint32_t q = 0u, ne = U32(rels, RL_N_AT); q < ne; q++) {
         uint32_t sym = U32(rels, RL_AT + 4u * (RL_WORDS * q + RL_SYM));
@@ -1672,24 +1700,27 @@ UKL_INLINE void pl_fold(Kf k, CBlk ch, CBlk rels, Blk memo, uint32_t x) {
     }
     uint32_t state = U32(memo, e + PO_ME_STATE), due = PO_DUE_NONE;
     if (state == PO_PLANNED_NONE) {
+        // Planned once its change has rows, or a relation it joins has (the twin's `changed || filled`).
         bool changed = false;
         if (term_at != NONE) {
             uint32_t b, a;
             changed = po_entry(k, l, term_at, &b, &a) != NONE && a != NONE && a != b;
-        } else {
-            for (uint32_t y = 0u; y < l.n && !changed; y++) changed = po_joins(k, l, y) && po_rows(k, l, y) > 0u;
         }
+        for (uint32_t y = 0u; y < l.n && !changed; y++) changed = y != term_at && po_joins(k, l, y) && po_rows(k, l, y) > 0u;
         if (changed) due = PO_DUE_GREEDY;
     } else if (state != PO_PLANNED_DRAWN) {
         uint64_t r = U64(memo, e + PO_ME_RAN), price = U64(memo, e + PO_ME_PRICE), f = U32(memo, e + PO_ME_FIRST);
         uint64_t priced = sk_sat_mul(price, f > 1u ? f : 1u), grown = r > 1u ? r : 1u;
+        bool doubled = false;
         for (uint32_t y = 0u; y < l.n; y++) {
             if (!po_joins(k, l, y)) continue;
             uint64_t then = U32(memo, e + PO_ME_ROWS + 4u * y), now = po_rows(k, l, y);
             if (then > 0u && now > then) grown = sk_sat_mul(grown, now) / then;
+            // Priced again once a relation its order was priced over has doubled (the twin's `doubled`).
+            if (r == 0u && memo[e + PO_ME_BASIS + y] != 0u && now >= 2u * (then > 1u ? then : 1u)) doubled = true;
         }
         if (ran_now && ((priced < PO_SEARCH_WORK && r >= PO_SEARCH_WORK) || r > sk_sat_mul(PO_MISPRICED, priced))) due = PO_DUE_SEARCH;
-        else if (grown >= PO_SEARCH_WORK) due = PO_DUE_GREEDY;
+        else if (grown >= PO_SEARCH_WORK || doubled) due = PO_DUE_GREEDY;
     }
     U32(memo, e + PO_ME_DUE) = due;
 }

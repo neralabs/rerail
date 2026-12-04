@@ -7,6 +7,94 @@ use core::arch::aarch64::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::shared::*;
 
+/// `wv_cout`.
+#[inline]
+pub(super) unsafe fn i1a370c53a8c05385(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: *const u8, x2: *const u8, x3: u32, x4: u32) -> R<2> {
+	let mut live = k;
+	let mut res = Z2;
+	let t0 = iota(x3);
+	let t1 = i37d536e85cd75f23(l, lid0, live, x0, x1, x2, t0, x4);
+	let t2 = splat64(x1 as usize as u64);
+	let t3 = iac98e9ce7091c25a(l, lid0, live, t2, t1, 4u32);
+	res = R(core::array::from_fn(|r| vandq_u32(t3[r], vdupq_n_u32(7u32))));
+	return res;
+}
+
+/// `rl_find`.
+pub(super) unsafe fn i1a46d011370c78c3(l: &Launch, lid0: u32, k: R<2>, x0: R<4>, x1: R<2>) -> R<2> {
+	let mut x2: u32 = 0;
+	let mut live = k;
+	let mut res = Z2;
+	let t0 = Z2;
+	let t1 = ceq_r(x1, t0);
+	let t2 = live & t1;
+	{
+		let t3 = splat(4294967295u32);
+		res = bsl_r(t2, t3, res);
+		live = live & !t2;
+	}
+	if any(&live) {
+		x2 = 0u32;
+		let mut t4 = live;
+		loop {
+			let t5: R<2>;
+			let t6 = bits(&t4);
+			if t6.count_ones() <= 2 {
+				let t7 = words4(x0);
+				let mut t8 = [0u32; 8];
+				let mut t9 = t6;
+				while t9 != 0 {
+					let j = t9.trailing_zeros() as usize;
+					t9 &= t9 - 1;
+					let t10 = i5970ec8cf571d498(l, lid0, splat(u32::MAX), ((t7[8 + j] as u64) << 32 | t7[j] as u64) as usize as *const u8);
+					t8[j] = t10;
+				}
+				t5 = regs2(t8);
+			} else {
+				t5 = i9edaac871c6884e8(l, lid0, t4, x0);
+			}
+			let t11 = splat(x2);
+			let t12 = clt_r(t11, t5);
+			t4 = t4 & t12;
+			if !any(&t4) { break; }
+			let t13: R<2>;
+			let t14 = bits(&t4);
+			if t14.count_ones() <= 2 {
+				let t15 = words4(x0);
+				let mut t16 = [0u32; 8];
+				let mut t17 = t14;
+				while t17 != 0 {
+					let j = t17.trailing_zeros() as usize;
+					t17 &= t17 - 1;
+					let t18 = i4e5e03d51a50f3d7(l, lid0, splat(u32::MAX), ((t15[8 + j] as u64) << 32 | t15[j] as u64) as usize as *const u8, x2, 0u32);
+					t16[j] = t18;
+				}
+				t13 = regs2(t16);
+			} else {
+				let t19 = splat(x2);
+				t13 = iac98e9ce7091c25a(l, lid0, t4, x0, t19, 0u32);
+			}
+			let t20 = ceq_r(t13, x1);
+			let t21 = t4 & t20;
+			{
+				let t22 = splat(x2);
+				res = bsl_r(t21, t22, res);
+				live = live & !t21;
+			}
+			let t23 = t4 & live;
+			let t24 = x2;
+			x2 = x2.wrapping_add(1u32);
+			t4 = t4 & live;
+		}
+		if any(&live) {
+			let t25 = splat(4294967295u32);
+			res = bsl_r(live, t25, res);
+			live = live & !live;
+		}
+	}
+	res
+}
+
 /// `wv_cell`.
 pub(super) unsafe fn i1ac3ad522856c133(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: R<4>, x2: R<4>, x3: R<2>, x4: R<2>, x5: R<2>) -> R<4> {
 	let [mut x6, mut x7] = [Z2; 2];

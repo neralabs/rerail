@@ -1688,7 +1688,10 @@ impl Line<'_, '_> {
                 return true;
             }
         }
-        (0..self.n).any(|y| placed >> y & 1 != 0 && self.joins(y) && (0..self.arity(y)).any(|i| self.term(y, i) == (TAG_BIND, v)))
+        // Every placed step's variables: a join binds its own; a test (a negation, a comparison) is placed only once
+        // its variables are bound; a negated term, placed at the start, binds its change's (the lowering reads them
+        // from the change's frame, as a positive term's).
+        (0..self.n).any(|y| placed >> y & 1 != 0 && (0..self.arity(y)).any(|i| self.term(y, i) == (TAG_BIND, v)))
     }
     /// Whether the join shape hints of the line's head (`k_shape`, decision 0137; the page's P8) let step `x` run once
     /// the steps `placed` ran. An atom of a hint's relation waits until a literal of its `after` relation has joined,
@@ -1798,6 +1801,12 @@ impl Line<'_, '_> {
     /// the first rule of the sequence that applies (an observed one only with `seen`), at most one for a test. `None`:
     /// not priced.
     fn priced(&self, x: usize, placed: u64, seen: bool) -> Option<Priced> {
+        if !self.joins(x) && self.kind(x) == self.names[N_CMP] {
+            // A comparison reads no relation (it has no entry among the relations bound): fan-out one, or what it
+            // passed.
+            let (fan, basis) = self.observed(x, self.cols(x, placed).0).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
+            return Some(Priced { probe: 0, fan, walk: fan, basis: basis | BASIS_TEST, rows: 0, build: 0 });
+        }
         let (h, arity) = self.head(x)?;
         let st = rerail_blocks::layer::State::chain(self.table, h, arity).expect("a bound relation's state, its layers reached by reference");
         let (mask, test) = self.cols(x, placed);
@@ -1814,10 +1823,8 @@ impl Line<'_, '_> {
         // before the order runs).
         let (probe, build) = st.probe_built(&cols[..nc]);
         if !self.joins(x) {
-            // A comparison reads nothing; a negation probes. Neither binds: fan-out one, or what it passed.
-            let cmp = self.kind(x) == self.names[N_CMP];
+            // A negation probes; it binds nothing: fan-out one, or what it passed.
             let (fan, basis) = self.observed(x, mask).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
-            let (probe, build) = if cmp { (0, 0) } else { (probe, build) };
             return Some(Priced { probe, fan, walk: fan, basis: basis | BASIS_TEST, rows, build });
         }
         let (mut fan, mut basis) = (rows.saturating_mul(Q), BASIS_CROSS);
@@ -1857,8 +1864,16 @@ impl Line<'_, '_> {
     }
 }
 
-/// A walk's answer: its price, the order, its joins, each key place's basis and rows.
-type Walked = (u64, Order, usize, [u8; MAX_STEPS], [u64; MAX_STEPS]);
+/// A walk's answer: its price (`Q` a row: orders are compared before it is rounded to rows), the order, its joins, each key place's basis and rows, and its cross products (joins
+/// placed with no column bound).
+type Walked = (u64, Order, usize, [u8; MAX_STEPS], [u64; MAX_STEPS], u32);
+
+/// Whether walk `a` is cheaper than `b`: fewer cross products, then a lower price. A cross product reads its relation
+/// whole, so its work grows with the state, and a keyed probe's does not (0137: joins that share a bound column before
+/// a cross product); a price is the state's now, and two orders priced alike at one size are not alike at twice it.
+fn cheaper(a: &Walked, b: &Walked) -> bool {
+    (a.5, a.0) < (b.5, b.0)
+}
 
 /// How a walk picks its next join: key order's first left; the cheapest a binding (joins that share a bound column
 /// before a cross product, 0137); the first left in a given order (a search's).
@@ -1875,7 +1890,7 @@ enum Pick {
 fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<Walked> {
     let (mut price, mut b) = (0u64, Q);
     let (mut order, mut joins) = (key_order(), 0usize);
-    let (mut basis, mut rows) = ([0u8; MAX_STEPS], [0u64; MAX_STEPS]);
+    let (mut basis, mut rows, mut crosses) = ([0u8; MAX_STEPS], [0u64; MAX_STEPS], 0u32);
     let full = if l.n == 64 { u64::MAX } else { (1u64 << l.n) - 1 };
     while placed != full {
         // The tests first, in key order: every step whose variables are all bound, and its hints met.
@@ -1911,7 +1926,8 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
                 pick = Some((x, p, shares));
             }
         }
-        let (x, p, _) = pick?;
+        let (x, p, shares) = pick?;
+        crosses += u32::from(!shares);
         price = p.added(price, b);
         b = qmul(b, p.fan);
         (basis[x], rows[x]) = (p.basis, p.rows);
@@ -1927,7 +1943,7 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
             at += 1;
         }
     }
-    Some((price >> 16, order, joins, basis, rows))
+    Some((price, order, joins, basis, rows, crosses))
 }
 
 /// Line `l`'s tests closed over the steps `placed` (every step not placed whose variables are all bound and whose hints
@@ -2080,15 +2096,15 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 match (walk(&line, start, Pick::Key, &ko), walk(&line, start, Pick::Greedy, &ko)) {
                     (Some(key), Some(g)) => {
                         // Greedy first (0123 §7): searched only when due to be, or priced at a search's work.
-                        let mut best = if g.0 < key.0 { (PLANNED_PRICED, g) } else { (PLANNED_KEY, key) };
-                        if due == DUE_SEARCH || g.0.saturating_mul(first) >= SEARCH_WORK {
+                        let mut best = if cheaper(&g, &key) { (PLANNED_PRICED, g) } else { (PLANNED_KEY, key) };
+                        if due == DUE_SEARCH || (g.0 >> 16).saturating_mul(first) >= SEARCH_WORK {
                             let found = search(&line, start, sc, BODY_AT + DP_BYTES * x).and_then(|o| walk(&line, start, Pick::Given, &o));
-                            if let Some(d) = found.filter(|d| d.0 < best.1.0) {
+                            if let Some(d) = found.filter(|d| cheaper(d, &best.1)) {
                                 best = (PLANNED_SEARCHED, d);
                             }
                         }
                         let (s, b) = best;
-                        (s, b.1, key.0, b.0, b.2, b.3, b.4)
+                        (s, b.1, key.0 >> 16, b.0 >> 16, b.2, b.3, b.4)
                     }
                     _ => (PLANNED_UNPRICED, key_order(), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS]),
                 }
@@ -2136,7 +2152,15 @@ fn plan_patterns(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let rules = word::<u32>(ch, CH_RULES_AT) as usize;
     let n = insert_patterns(ch, rules);
     set_word::<u32>(ch, CH_PATTERNS_AT, n);
-    let at = memo_folds_at(word::<u32>(ch, CH_CHAINS_AT) as usize);
+    // The widest frame: a planned line's order can add a frame column key order did not (a join where key order had a
+    // test), so the wave's stride is its widest chain's again, the planned lines' widths among them.
+    let chains = word::<u32>(ch, CH_CHAINS_AT) as usize;
+    let mut widest = word::<u32>(ch, CH_WIDEST_AT);
+    for x in (0..chains).filter(|&x| word::<u32>(memo, MEMO_AT + MEMO_ENTRY * x + ME_STATE) != PLANNED_NONE) {
+        widest = widest.max(word::<u32>(ch, chain_at(ch, x) + 28));
+    }
+    set_word::<u32>(ch, CH_WIDEST_AT, widest);
+    let at = memo_folds_at(chains);
     let mut folds = 0usize;
     for q in 0..word::<u32>(rels, crate::wave::RL_N_AT) as usize {
         let r = |w: usize| crate::wave::rel(rels, q, w);
@@ -2240,18 +2264,22 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
         let state = word::<u32>(memo, e + ME_STATE);
         let due = if state == PLANNED_NONE {
-            let changed = if term_at != NONE32 {
-                line.entry(term_at as usize).is_some_and(|(b, a, _)| a != NONE32 && a != b)
-            } else {
-                (0..n).any(|y| line.joins(y) && line.rows(y) > 0)
-            };
-            if changed { DUE_GREEDY } else { DUE_NONE }
+            // Planned once its change has rows, or a relation it joins has: a plan runs at a step's end, for the next,
+            // so a term whose change comes first at an edit runs priced (a line over empty relations walks nothing,
+            // and is priced again as they fill: `doubled`).
+            let changed = term_at != NONE32 && line.entry(term_at as usize).is_some_and(|(b, a, _)| a != NONE32 && a != b);
+            let filled = (0..n).any(|y| y as u32 != term_at && line.joins(y) && line.rows(y) > 0);
+            if changed || filled { DUE_GREEDY } else { DUE_NONE }
         } else if state == PLANNED_DRAWN {
             DUE_NONE
         } else {
             // Its work when it last ran (one that did nothing, one row: an order kept from an empty input is planned
             // once it fills), grown; held to its price only when it ran since (0123 §7: until a line runs again, a new
-            // plan is not held to its old work).
+            // plan is not held to its old work). And priced again once a relation its order was priced over (a key
+            // place with a basis) has doubled since: its price was made over half the rows. The line's next run is
+            // driven by its change, which its work when it last ran does not bound (a recheck that has not run yet: its
+            // candidates are the next edit's removals). A relation doubles a logarithm of its rows' times, so the
+            // prices are paid for by the rows that doubled it.
             let (ran, price) = (word::<u64>(memo, e + ME_RAN), word::<u64>(memo, e + ME_PRICE));
             let priced = price.saturating_mul(u64::from(word::<u32>(memo, e + ME_FIRST)).max(1));
             let mut grown = ran.max(1);
@@ -2262,9 +2290,10 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                     grown = grown.saturating_mul(now) / then;
                 }
             }
+            let doubled = ran == 0 && (0..n).filter(|&y| line.joins(y) && memo[e + ME_BASIS + y] != 0).any(|y| line.rows(y) >= 2 * u64::from(word::<u32>(memo, e + ME_ROWS + 4 * y)).max(1));
             if ran_now && ((priced < SEARCH_WORK && ran >= SEARCH_WORK) || ran > MISPRICED.saturating_mul(priced)) {
                 DUE_SEARCH
-            } else if grown >= SEARCH_WORK {
+            } else if grown >= SEARCH_WORK || doubled {
                 DUE_GREEDY
             } else {
                 DUE_NONE

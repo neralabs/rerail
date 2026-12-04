@@ -88,8 +88,8 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
     Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_cross_case, plan_wider_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
     Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy], shape: None },
@@ -1047,6 +1047,31 @@ fn lines_closure_case(dir: &mut Directory) -> Case {
     lines_launch_over(dir, &x, rels, false)
 }
 
+/// `p(x, y, z) :- a(x), b(x, y), c(x, z)` priced over `b` of 4 rows, its lines judged over `b` of 10: `a`'s and `c`'s
+/// terms (they join `b`, doubled) due to be priced again, `b`'s (`a` and `c` did not grow) not.
+fn lines_doubled_case(dir: &mut Directory) -> Case {
+    let x = doubled_rule(dir, 3);
+    let rels = crate::wave::rels_block(dir, &x.1.binds, &x.1.shapes, None).expect("the relations block");
+    lines_launch_over(dir, &x.0, rels, false)
+}
+
+/// `p(x, y, z) :- a(x), b(x, y), c(x, z)` over `b` of 4 rows (3, and its edit's), planned; and the same rule over `b`
+/// of `per` rows a key of three keys and its edit's row.
+fn doubled_rule(dir: &mut Directory, per: i64) -> (Cross, Cross) {
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let c: Vec<Vec<i64>> = (1..=3).map(|x| vec![x, 7]).collect();
+    let small: Vec<Vec<i64>> = (1..=3).map(|x| vec![x, 0]).collect();
+    let grown: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..per).map(move |y| vec![x, y])).collect();
+    let src = "p(x, y, z) :- a(x), b(x, y), c(x, z).\n";
+    let ins = |b: &Vec<Vec<i64>>| vec![("a", a.clone(), vec![(vec![4], 1)]), ("b", b.clone(), vec![(vec![4, 0], 1)]), ("c", c.clone(), vec![(vec![4, 7], 1)])];
+    let x = rule_over(dir, src, &ins(&small), 3);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, None).expect("the relations block");
+    crate::chains::plan_order(&cpu, dir, &x.chains, rels, 0, false).expect("planned");
+    let g = rule_over(dir, src, &ins(&grown), 3);
+    (x, g)
+}
+
 /// Every line priced with the fan-outs it observed in a wave (`plan_lines` having folded them).
 fn plan_observed_case(dir: &mut Directory) -> Case {
     let x = skewed_rules(dir);
@@ -1102,12 +1127,35 @@ fn plan_drawn_case(dir: &mut Directory) -> Case {
     plan_launch(dir, x, 0x5eed)
 }
 
+/// A rule with a comparison, priced (P9: a comparison reads no relation).
+fn plan_cmp_case(dir: &mut Directory) -> Case {
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..5).map(move |y| vec![x, y])).collect();
+    let x = rule_over(dir, "p(x, y) :- a(x), b(x, y), y > 3.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![4, 4], 1)])], 2);
+    plan_launch(dir, x, 0)
+}
+
+/// `a`'s term choosing `b` by `x` over key order's cross product of `c`, priced cheaper (P9: fewer cross products first).
+fn plan_cross_case(dir: &mut Directory) -> Case {
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..20).chain([50]).map(move |y| vec![x, y])).collect();
+    let x = rule_over(dir, "p(x) :- a(x), c(y), b(x, y).\n", &[("a", a, vec![(vec![4], 1)]), ("c", vec![vec![50]], vec![(vec![51], 1)]), ("b", b, vec![(vec![4, 50], 1)])], 1);
+    plan_launch(dir, x, 0)
+}
+
+/// A negation's flip planned to join `e` by the flipped `z`, then `a` by `y`: key order joins `a` whole and tests `e`,
+/// so the planned chain is a frame column wider, and the widest frame with it (P9).
+fn plan_wider_case(dir: &mut Directory) -> Case {
+    let a: Vec<Vec<i64>> = (1..=4).flat_map(|x| (1..=4).map(move |y| vec![x, y])).collect();
+    let e: Vec<Vec<i64>> = (1..=4).map(|y| vec![y, y + 10]).collect();
+    let x = rule_over(dir, "p(x, z) :- a(x, y), e(y, z), !g(z).\n", &[("a", a, vec![(vec![5, 1], 1)]), ("e", e, vec![(vec![5, 15], 1)]), ("g", vec![vec![99]], vec![(vec![11], 1)])], 2);
+    plan_launch(dir, x, 0)
+}
+
 /// An input relation of a test's rule: its name, its rows and its edit.
-#[cfg(test)]
 type Input<'a> = (&'a str, Vec<Vec<i64>>, Vec<(Vec<i64>, i32)>);
 
 /// A rule over input relations `ins`, its output `p` of `arity`: its chains and the wave binding them.
-#[cfg(test)]
 fn rule_over(dir: &mut Directory, src: &str, ins: &[Input<'_>], arity: usize) -> Cross {
     let p = kform_of(dir, &[("rule.rerail", src)]);
     let cpu = Runner::new().expect("the CPU's runner");

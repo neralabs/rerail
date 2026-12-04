@@ -953,3 +953,15 @@ fn trace_sweep() {
     eprintln!("the sweep: {} cases broke (each a row of the trace):\n{}", failed.len(), failed.join("\n"));
 }
 
+/// P9: a negation's flip in a recursive rule, planned to join `e` by the flipped `z` before `q` by `y` (the change binds
+/// `z`): the planned order adds a frame column key order did not (`e` a join where key order tested it), so the frame
+/// is widened past key order's widest. With the frame not widened, the flip's removals all read one `q` row.
+#[test]
+fn r11_a_planned_flip_widens_the_frame() {
+    let prog = parse("q(x, y) :- e(x, y), !g(y).\nq(x, z) :- q(x, y), e(y, z), !g(z).\n").unwrap();
+    let (e, g) = (0, 2);
+    let path: Vec<(usize, Vec<i64>, i32)> = (0..5).map(|i| (e, vec![i, i + 1], 1)).chain([(e, vec![3, 1], 1), (g, vec![7], 1)]).collect();
+    let chain = edits(&[path, vec![(g, vec![2], 1)], vec![(g, vec![2], -1)], vec![(g, vec![4], 1), (g, vec![7], -1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
