@@ -256,15 +256,19 @@ export function rulePackPackageOf(name: string): string | undefined {
 
 /**
  * `package.json`: the pack's npm package. Core's version range is a peer dependency, a declaration and not an import;
- * the pack contract (`docs/pack-format.md`) adds that the name matches the pack, that there are no `dependencies`,
- * that `files` publishes no validation material, and that `license` agrees with `licenses/`.
+ * the pack contract (`docs/pack-format.md`) adds, for Rerail's own packs, that the name matches the pack, that there
+ * are no `dependencies`, that `files` publishes no validation material, and that `license` is given and agrees with
+ * `licenses/`.
  */
 export const rulePackPackageSchema = z.looseObject({
   name: z.string().regex(RULE_PACK_PACKAGE_NAME, "must be rerail-pack-<id> or @<scope>/rerail-pack-<id>"),
   version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u, "must be a semver version"),
   description: nonEmpty.optional(),
-  /** An SPDX expression naming every licence the published files carry. */
-  license: nonEmpty,
+  /**
+   * An SPDX expression naming every licence the published files carry. Core never reads it, so a team's own pack, kept
+   * in a folder and never published, may leave it out; Rerail's own packs must give it (check 5).
+   */
+  license: nonEmpty.optional(),
   files: z.array(nonEmpty).min(1),
   peerDependencies: z.looseObject({ "@neralabs/rerail": nonEmpty }),
   publishConfig: z.looseObject({ access: z.enum(["restricted", "public"]) }).optional(),
@@ -275,6 +279,13 @@ export const rulePackPackageSchema = z.looseObject({
   private: z.boolean().optional(),
 });
 export type RulePackPackage = z.infer<typeof rulePackPackageSchema>;
+
+/**
+ * `raw` checked as a pack's `package.json` (`rulePackPackageSchema`), core's and the pack validation's one reading: a
+ * field left out is named as missing, not as zod's "expected string, received undefined".
+ */
+export const parseRulePackPackage = (raw: unknown) =>
+  rulePackPackageSchema.safeParse(raw, { error: issue => (issue.input === undefined ? "is missing" : undefined) });
 
 export interface RuleExample {
   readonly path?: string | undefined;
@@ -381,7 +392,7 @@ function readPackageJson(directory: string, id: string): RulePackPackage | undef
     if (id !== basename(directory)) throw new Error(`Rule pack ${id} must be stored in packs/${id}/, not ${basename(directory)}/`);
     return undefined;
   }
-  const parsed = rulePackPackageSchema.safeParse(readJsonDocument(path));
+  const parsed = parseRulePackPackage(readJsonDocument(path));
   if (!parsed.success) throw new Error(`Rule pack ${id}: package.json ${parsed.error.issues[0]?.path.join(".") ?? ""} ${parsed.error.issues[0]?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
   if (packIdOfPackage(parsed.data.name) !== id) throw new Error(`Rule pack ${id} must be the package rerail-pack-${id} or @<scope>/rerail-pack-${id}, not ${parsed.data.name}`);
   return parsed.data;

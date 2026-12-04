@@ -276,6 +276,27 @@ describe("MCP callers and the agent guard", () => {
       .toMatchObject({ rule: { revision: copy.revision + 1 } });
   });
 
+  it("lets an agent add packs to its own set-up repository, alone, and to no other", async () => {
+    const caller = from(join(parent, "web"));
+    setUpRepository(stores.database(), parentKey, { packs: [] });
+    setUpRepository(stores.database(), nestedKey, { packs: [] });
+    const pack = { sourceKind: "pack", sourceId: "complexity" };
+
+    expect((await call("repository_attachments_set", { add: [pack] }, caller)).result)
+      .toMatchObject({ attachments: [{ sourceKind: "pack", sourceId: "complexity", folder: "" }] });
+    // Settings, a rule or a removal in the same call, and any other repository, stay refused.
+    expect((await call("repository_attachments_set", { add: [{ ...pack, folder: "web" }], settings: [{ folder: "web", targetKind: "pack", targetId: "complexity", on: false }] }, caller)).result)
+      .toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { add: [{ ...pack, folder: "web" }, { sourceKind: "library_rule", sourceId: "x" }] }, caller)).result)
+      .toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { remove: [pack] }, caller)).result).toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { repository: nestedKey, add: [pack] }, caller)).result)
+      .toMatch(/^agent-not-permitted: a coding agent changes rules and settings only in the repository it works in/u);
+    // A checkout nested in the agent's own is in reach, but it is another repository's: no pack is added to it.
+    expect((await call("repository_attachments_set", { checkout: nested, add: [pack] }, from(parent))).result)
+      .toMatch(/^agent-not-permitted: .* is set up, so a coding agent can't change its rules for the whole repository/u);
+  });
+
   it("folds attachment settings for one target and folder before writing them, and writes them with the attachments", async () => {
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     const response = await app.request("/api/repository/attachments", {

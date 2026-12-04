@@ -721,16 +721,21 @@ export const repositoryOperations: readonly Operation[] = [
     id: "repository_attachments_set",
     method: "PUT",
     path: "/api/repository/attachments",
-    summary: "Add or remove rule packs, By Rerail rules and your library rules in a repository, per folder (whole repository by default), with optional repository settings (on, mode, suppressions, config, as repository_settings_set takes them). The first call that adds anything, or passes configure: true, sets the repository up; it does not start Rerail. A coding agent may do this only before the repository is set up.",
+    summary: "Add or remove rule packs, By Rerail rules and your library rules in a repository, per folder (whole repository by default), with optional repository settings (on, mode, suppressions, config, as repository_settings_set takes them). The first call that adds anything, or passes configure: true, sets the repository up; it does not start Rerail. A coding agent changes only the repository it works in: it may add rule packs there at any time, with no settings and nothing removed in the same call, and do anything else here only before the repository is set up.",
     body: attachmentsSetBodySchema,
     output: z.object({ repository: repositorySummarySchema, attachments: z.array(attachmentRecordSchema), ...blockNoteShape }),
     handler: (stores, input, caller) => {
       const target = resolveTarget(stores, input, caller, true);
-      guardAgent(stores, caller, target);
-      const db = stores.database();
-      const repositoryKey = target.repository.repositoryKey;
       const add = (input.add ?? []).map(entry => ({ ...entry, folder: folderOf(entry.folder ?? "") }));
       const remove = (input.remove ?? []).map(entry => ({ ...entry, folder: folderOf(entry.folder ?? "") }));
+      // A coding agent adds packs to the repository it works in, set up or not, as `rerail packs add` does. Only that
+      // one: resolveTarget also lets it reach a checkout nested in its own, which may be another repository's clone or
+      // submodule, set up there. Removing, settings and rules stay a person's once it is set up.
+      const ownRepository = callerRepositoryKey(stores, caller) === target.repository.repositoryKey;
+      const packsOnly = ownRepository && add.length > 0 && add.every(entry => entry.sourceKind === "pack") && remove.length === 0 && (input.settings ?? []).length === 0;
+      guardAgent(stores, caller, target, packsOnly);
+      const db = stores.database();
+      const repositoryKey = target.repository.repositoryKey;
       const missing = add.find(entry => !ruleSourceExists(stores, entry.sourceKind, entry.sourceId));
       if (missing !== undefined) throw new ApiError(404, "rule-source-not-found", `${missing.sourceKind} ${missing.sourceId} does not exist`);
       const owner = { kind: "repository" as const, repositoryKey };
