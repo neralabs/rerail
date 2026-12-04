@@ -1443,7 +1443,7 @@ impl Source for Renamed {
     fn range_upper_compatible(&self, lower: usize, upper: usize) -> bool {
         self.0.range_upper_compatible(lower, upper)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.0.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -2741,7 +2741,7 @@ impl Source for Traced {
     fn range_upper_compatible(&self, lower: usize, upper: usize) -> bool {
         self.inner.range_upper_compatible(lower, upper)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.inner.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {

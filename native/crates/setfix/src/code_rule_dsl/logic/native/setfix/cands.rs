@@ -48,7 +48,15 @@ impl<'a> Rows<'a> {
             // a second match on, as `View::find_read` keeps them.
             let mut list = last.spare.take().filter(|l| Arc::strong_count(l) == 1);
             let (mut first, mut n, mut hit) = (None, 0usize, false);
+            // Its rows as the source lists them, checked where the run checks (`check_listed`): ascending.
+            let (listed, mut prev) = (last.settings().listed, None::<u32>);
             let read = s.view.read_each(&s, need, &mut last.cursor, &mut |id, vals| {
+                if listed {
+                    if let Some(p) = prev && id < p {
+                        listing_violated(s.view.of().unwrap_or("?view"), "lookup_read_at", p, id);
+                    }
+                    prev = Some(id);
+                }
                 n += 1;
                 if n == 1 {
                     first = Some((id, vals));
@@ -74,6 +82,9 @@ impl<'a> Rows<'a> {
                 last.spare = list;
                 let mut ids = last.ids();
                 s.view.find_keyed_into(s.cols, &s.key[..s.len], s.lead, Arc::get_mut(&mut ids).expect("the step's own list"));
+                if listed {
+                    check_listed(s.view, "lookup", None, ids.iter().copied());
+                }
                 hit = ids.iter().any(|&id| f(id, self.row_need(id, need)));
                 if let Some((_, q)) = &mut last.memo { Probed::put(q, Probed::Ids(ids), &mut last.spare_ids); }
                 return hit;
@@ -115,6 +126,22 @@ impl<'a> Rows<'a> {
     #[inline]
     pub(super) fn dead(self, id: u32) -> bool {
         match self { Rows::In(r) => is_dead(&r.dead, id), Rows::Comp(r) => r.dead(id), Rows::Source(_) => false }
+    }
+}
+
+/// A view's source's rows `ids` as its lookup `read` listed them, checked against the order the `Source` interface
+/// states for them (`ProbeSettings::listed`, `RERAIL_ORDER_VERIFY`; the Class Executor plan, §4): ascending, or where
+/// `by` is a source column (a range lookup by value, `RangeListing::Value`), on its values, ties ascending. A row out
+/// of that order is a violation (`listing_violated`), said once.
+pub(super) fn check_listed(v: &View, read: &str, by: Option<usize>, ids: impl IntoIterator<Item = u32>) {
+    let mut last: Option<(i64, u32)> = None;
+    for r in ids {
+        let k = by.map_or(0, |c| v.src.value(r as usize, c));
+        if let Some(l) = last && (k, r) < l {
+            listing_violated(v.of().unwrap_or("?view"), read, l.1, r);
+            return;
+        }
+        last = Some((k, r));
     }
 }
 
@@ -457,13 +484,25 @@ fn searched<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], ke
                     return (Rows::Source(v), Cands::Range(0, u32::from(h)));
                 }
                 let rows = v.src.lookup_all(&eq[..ix.cols.len()]).unwrap_or_default();
+                if settings.listed {
+                    check_listed(v, "lookup_all", None, rows.iter().map(|&r| r as u32));
+                }
                 (Rows::Source(v), Cands::Owned(rows.into_iter().map(|r| r as u32).collect()))
             }
             else if ix.sorted && let Some(v) = &rel.view {
                 // From where the last probe of this step was (`hints`, unused by a source otherwise): probes
                 // in the column's order are a merge over it (decision 0456 K7).
                 let (c, k) = (v.cols[ix.cols[ix.lead]], key[ix.lead]);
-                (Rows::Source(v), match v.src.sorted_range_at(c, k, &mut hints[0]) { Some(r) => Cands::Range(r.start, r.end), None => Cands::Slice(v.src.sorted_rows(c, k).unwrap_or(&[])) })
+                (Rows::Source(v), match v.src.sorted_range_at(c, k, &mut hints[0]) {
+                    Some(r) => Cands::Range(r.start, r.end),
+                    None => {
+                        let rows = v.src.sorted_rows(c, k).unwrap_or(&[]);
+                        if settings.listed {
+                            check_listed(v, "sorted_rows", None, rows.iter().copied());
+                        }
+                        Cands::Slice(rows)
+                    }
+                })
             }
             else if ix.source && let Some(v) = &rel.view {
                 // A membership step's test (`Step::Atom`'s `exact`: every key column, nothing read): whether a row has
@@ -500,10 +539,18 @@ fn searched<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], ke
                         }
                         let read = v.find_read(&ix.cols, key, ix.lead, need, &mut last.cursor, &mut last.spare);
                         let p = match read {
-                            Some(rows) => Probed::Read(rows, need),
+                            Some(rows) => {
+                                if let (true, Found::Many(list)) = (settings.listed, &rows) {
+                                    check_listed(v, "lookup_read_at", None, list.iter().map(|&(r, _)| r));
+                                }
+                                Probed::Read(rows, need)
+                            }
                             None => {
                                 let mut ids = last.ids();
                                 v.find_keyed_into(&ix.cols, key, ix.lead, Arc::get_mut(&mut ids).expect("the step's own list"));
+                                if settings.listed {
+                                    check_listed(v, "lookup", None, ids.iter().copied());
+                                }
                                 Probed::Ids(ids)
                             }
                         };
@@ -552,7 +599,8 @@ fn searched<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], ke
 
 /// A first scan's rows `lo..hi` of an input, those whose column `c` lies in the range: where they are in `c`'s
 /// order, two searches; where the input is a view whose source reads a range of that column (`range_lookup`, the
-/// node views' own column), the source's rows in it. No row outside it is walked; the comparisons stay as filters.
+/// node views' own column), the source's rows in it, listed as its `range_indexed` states (`listing_of`). No row
+/// outside it is walked; the comparisons stay as filters.
 /// `rr_ann_node(n) :- kind(n, _), n >= a, n < b` read all of `kind` (4.46 M rows) for the annotations' 2,454.
 pub(super) fn scan_within<'a>(rows: Rows<'a>, lo: u32, hi: u32, within: Within) -> (Rows<'a>, Cands<'a>) {
     let (Some((c, a, b)), Rows::In(r)) = (within, rows) else { return (rows, Cands::Range(lo, hi)) };
@@ -570,9 +618,13 @@ pub(super) fn scan_within<'a>(rows: Rows<'a>, lo: u32, hi: u32, within: Within) 
         && let Some(v) = &r.view
         && v.ids.is_none()
         && v.eqs.is_empty()
-        && v.src.range_indexed(v.cols[c])
+        && let Some(listing) = v.src.range_indexed(v.cols[c])
         && let Some(ids) = v.src.range_lookup(v.cols[c], a, b)
     {
+        if cfg!(debug_assertions) || order_verify() {
+            let by = (listing == crate::code_rule_dsl::facts::vtab::RangeListing::Value).then_some(v.cols[c]);
+            check_listed(v, "range_lookup", by, ids.iter().map(|&i| i as u32));
+        }
         return (Rows::Source(v), Cands::Owned(ids.into_iter().map(|i| i as u32).collect()));
     }
     (rows, Cands::Range(lo, hi))

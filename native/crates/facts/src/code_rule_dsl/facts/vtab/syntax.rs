@@ -838,7 +838,7 @@ impl Source for LongTexts {
     fn indexed(&self, column: usize) -> bool {
         self.nodes.indexed(column)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<super::RangeListing> {
         self.nodes.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -3595,7 +3595,7 @@ impl Source for FamilySource {
     fn indexed(&self, column: usize) -> bool {
         self.rows().indexed(column)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<super::RangeListing> {
         self.rows().range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -6234,8 +6234,9 @@ impl Source for Viewed {
             || matches!(self.view, View::End) && column == 1
             || matches!(self.view, View::Loc(Place::Docof | Place::TokenDocof)) && column == 1
     }
-    fn range_indexed(&self, column: usize) -> bool {
-        column == self.own()
+    /// Its own column's range (`Batch::between`): each document's rows in it, ascending, documents in row order.
+    fn range_indexed(&self, column: usize) -> Option<super::RangeListing> {
+        (column == self.own()).then_some(super::RangeListing::Rows)
     }
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);

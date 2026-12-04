@@ -397,6 +397,25 @@ pub fn columns_by_ranges(rows: &crate::code_rule_dsl::facts::rows::Rows, range: 
     }
 }
 
+/// How a source's range lookup lists the rows it finds (`Source::range_indexed`): the order a reader's plan takes
+/// them in (the Class Executor plan, §4: a read's listing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RangeListing {
+    /// Ascending: in row order, as its rows lie (`Source::laid`): a view of the tape's nodes by their ids.
+    Rows,
+    /// On the column's values, the rows of one value ascending, in one run: a relation's index of the column.
+    Value,
+}
+
+/// A relation's rows as its readers read them: scanned as they lie (`laid`), or looked up.
+///
+/// How its lookups list their rows, which a reader's plan takes them in (the Class Executor plan, §4: a read's
+/// listing; `RERAIL_ORDER_VERIFY` checks it as they are read): a lookup by key values (`lookup`, `lookup_each`,
+/// `lookup_each_of`, `lookup_seq`, `lookup_read`, `lookup_read_at`, `lookup_all`, `lookup_columns`, `lookup_in`,
+/// `lookup_in_each`, `lookup_eq`, `lookup_eq_each`, `sorted_rows`, `sorted_range`, `sorted_range_at`) lists each
+/// value's rows ascending, in row order; a range lookup (`range_lookup`) as `range_indexed` states. Every source
+/// lists them so, and one that lists them otherwise says how: none leaves its order unsaid (an incremental SQL
+/// statement's old input, `sql_executor::overlay`, lists probe handles, which no native rule's plan reads).
 pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
@@ -837,10 +856,13 @@ pub trait Source: Send + Sync {
     fn range_upper_compatible(&self, _lower: usize, _upper: usize) -> bool {
         false
     }
-    fn range_indexed(&self, _column: usize) -> bool {
-        false
+    /// Whether `range_lookup` reads a range of `column`, and how it lists the rows it finds (`RangeListing`); `None`:
+    /// it does not, and a reader scans. Where it states `Value`, `range_lookup` answers: a scan's rows are in row order.
+    fn range_indexed(&self, _column: usize) -> Option<RangeListing> {
+        None
     }
-    /// The rows whose `column` lies between the bounds (each with its inclusiveness); `None` scans.
+    /// The rows whose `column` lies between the bounds (each with its inclusiveness), listed as `range_indexed` states;
+    /// `None` scans.
     fn range_lookup(&self, _column: usize, _lower: Option<(i64, bool)>, _upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
         None
     }
@@ -1051,7 +1073,7 @@ pub fn plan_signature(sources: &BTreeMap<String, Arc<dyn Source>>) -> u64 {
         bucket(source.estimated_len()).hash(&mut hash);
         for column in 0..source.columns().len() {
             source.indexed(column).hash(&mut hash);
-            source.range_indexed(column).hash(&mut hash);
+            source.range_indexed(column).is_some().hash(&mut hash);
             if source.indexed(column) {
                 bucket(source.estimated_matches(column, false)).hash(&mut hash);
                 bucket(source.estimated_matches(column, true)).hash(&mut hash);
@@ -1253,8 +1275,8 @@ impl Source for LeavingChunk {
     fn indexed(&self, column: usize) -> bool {
         self.inner.indexed(column)
     }
-    fn range_indexed(&self, column: usize) -> bool {
-        !self.node(column) && self.inner.range_indexed(column)
+    fn range_indexed(&self, column: usize) -> Option<RangeListing> {
+        if self.node(column) { None } else { self.inner.range_indexed(column) }
     }
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<Vector<usize>> {
         if self.node(column) { None } else { self.inner.range_lookup(column, lower, upper) }
@@ -1953,7 +1975,7 @@ unsafe impl<'a> VTab<'a> for Table {
         let selected = probe.map(|(i, col, _, matches)| (i, col as c_int, matches));
         let range = info.constraints().enumerate().find_map(|(i, c)| {
             let col = c.column();
-            if !c.is_usable() || col < 0 || !source.range_indexed(col as usize) || !info.collation(i).is_ok_and(|v| v == "BINARY") {
+            if !c.is_usable() || col < 0 || source.range_indexed(col as usize).is_none() || !info.collation(i).is_ok_and(|v| v == "BINARY") {
                 return None;
             }
             if !matches!(
@@ -2776,8 +2798,9 @@ impl Source for Relation {
     fn indexed(&self, _: usize) -> bool {
         true
     }
-    fn range_indexed(&self, _: usize) -> bool {
-        true
+    /// Its index of the column (`rows_between`): in value order.
+    fn range_indexed(&self, _: usize) -> Option<RangeListing> {
+        Some(RangeListing::Value)
     }
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
         let lo = match lower {

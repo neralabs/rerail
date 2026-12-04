@@ -2803,11 +2803,14 @@ pub(super) fn note_values(last: Option<&mut LastProbe>, key: impl Iterator<Item 
 pub(super) fn note_cands(last: Option<&mut LastProbe>, n: u64) {
     if let Some(ks) = last.and_then(|l| l.keys_seen.as_deref_mut()) { ks.cands(n) }
 }
-/// The run's settings a step's probes read (decision 0442): the probe report's (`probed::on`) and the within test's.
+/// The run's settings a step's probes read (decision 0442): the probe report's (`probed::on`), the within test's, and
+/// whether a view's rows are checked to come as their listing states (`listed`: `order_verify`, or a debug build;
+/// `cands::check_listed`).
 #[derive(Clone, Copy)]
 struct ProbeSettings {
     noted: bool,
     within_test: bool,
+    listed: bool,
 }
 /// SPIKE: whether step `i` of `j` keeps a table (`answers::chosen_steps`; every step without a list).
 pub(super) fn table_step(j: &JoinRule, i: usize) -> bool {
@@ -2869,6 +2872,7 @@ impl LastProbe {
         *self.settings.get_or_insert_with(|| ProbeSettings {
             noted: probed::on(),
             within_test: rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_WITHIN_TEST").map_or(true, |v| v != "off")),
+            listed: cfg!(debug_assertions) || order_verify(),
         })
     }
 }
@@ -14113,6 +14117,19 @@ pub(super) fn order_violated(table: &str, on: &[usize], last: &[i64], row: &[i64
     crate::code_rule_dsl::prof::count_named_args(format_args!("order verify: rows out of their plan's order, of {table}"), 1);
 }
 
+/// A view's source listing a lookup's rows out of the order the `Source` interface states for it
+/// (`cands::check_listed`): a debug build stops; a release build counts it by view and read and says the first of each.
+pub(super) fn listing_violated(view: &str, read: &str, last: u32, row: u32) {
+    if cfg!(debug_assertions) {
+        panic!("{view}: its source's {read} listed row {row} after row {last}, out of the order its listing states");
+    }
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(format!("{view} {read}")) {
+        eprintln!("RERAIL_ORDER_VERIFY: {view}: its source's {read} listed row {row} after row {last}, out of the order its listing states");
+    }
+    crate::code_rule_dsl::prof::count_named_args(format_args!("order verify: a source's lookup out of its listing, {view} {read}"), 1);
+}
+
 /// How a writer whose plan's order is `arrives` writes a head whose first order is `first` (AD-010, AD-013;
 /// `orders::led_by`): in planned runs in that order (`Some(None)`), in runs led by its first `m` columns alone
 /// (`Some(Some(m))`), or in none (`None`).
@@ -14369,7 +14386,9 @@ fn plan_write_again(j: &JoinRule, store: &Store, head: usize) {
 /// by neither leaves the run to the walk). `None`: the step is no positive atom.
 /// - an input's: by value, value bitmaps, a block hash bucket: ids in row order; an order's runs (its chain, its order
 ///   made): led by the order's columns past the key; a keyed column's: one row a key; a view's composite, sorted or
-///   source probe, or a range read by its source's lookup: as its source lists them, unstated;
+///   source probe: as its source's lookups list a key's rows, ascending (the `Source` interface's listing); a first
+///   scan's range read by its source's range lookup (`cands::scan_within`): as its `range_indexed` states, ascending
+///   or on the range's column;
 /// - a component relation's: by its best order for the key (`Rel::best`), led by its columns past the key over the
 ///   runs the probe reads (a delta's, its wave's), rows not yet in it past them; a scan's narrowed by a range, through
 ///   its order leading with the range's column (`Rel::scan_within`); else in row order.
@@ -14386,11 +14405,16 @@ pub(super) fn listing_of(j: &JoinRule, store: &Store, class: bool, step: usize) 
             let led = |(cols, runs, _): &(Vec<usize>, usize, bool)| Listing::Led { cols: cols.clone(), runs: *runs, past: false };
             let listing = if keys.is_empty() {
                 let n = rel.len() as u32;
-                match (range, &stated) {
+                // A view's source's range lookup (`cands::scan_within`), where the rows do not lie in the range column's
+                // order: as the source states it lists them.
+                let looked = range.filter(|&c| rel.orders().within(&[c], 0, n) != [(0, n)]).and_then(|c| {
+                    let v = rel.view.as_ref().filter(|v| v.ids.is_none() && v.eqs.is_empty())?;
+                    Some((c, v.src.range_indexed(v.cols[c])?))
+                });
+                match (range, &stated, looked) {
                     // A range read through the step's order on its column alone (`index_then`).
-                    (Some(c), Some(order)) if ix.then == Some(c) => led(order),
-                    // A view's source's range lookup (`cands::scan_within`).
-                    (Some(c), _) if rel.orders().within(&[c], 0, n) != [(0, n)] && rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c])) => Listing::Unstated,
+                    (Some(c), Some(order), _) if ix.then == Some(c) => led(order),
+                    (_, _, Some((c, crate::code_rule_dsl::facts::vtab::RangeListing::Value))) => Listing::Led { cols: vec![c], runs: 1, past: false },
                     _ => Listing::Rows,
                 }
             } else {
@@ -14401,7 +14425,8 @@ pub(super) fn listing_of(j: &JoinRule, store: &Store, class: bool, step: usize) 
                     _ if by_value || !ix.value_bits.is_empty() => Listing::Rows,
                     Some(order) => led(order),
                     None if ix.keyed => Listing::One,
-                    None if rel.view.is_some() && (ix.composite || ix.sorted || ix.source) => Listing::Unstated,
+                    // A view's source's lookup (`composite`, `sorted`, `source`) lists a key's rows ascending, as an
+                    // input's own index does.
                     None => Listing::Rows,
                 }
             };
@@ -14457,31 +14482,6 @@ pub(super) fn ranged_order(j: &JoinRule, store: &Store, i: usize) -> Option<Vec<
         return None;
     }
     probe_order(j, store, false, i)
-}
-
-/// A first scan (step `i`, no key) narrowed by a range whose rows `cands::candidates` reads from its range as they lie
-/// (`Cands::Range`, the rows the range holds among them): a component's with no order that leads with the range's
-/// column (`Rel::scan_within`'s none), an input's but a view's whose source reads the range itself
-/// (`cands::scan_within`'s `range_lookup`). Its source, and whether it is.
-pub(super) fn ranged_as_lies<'a>(j: &'a JoinRule, store: &Store, i: usize) -> Option<(&'a Src, bool)> {
-    let Step::Atom { src, keys, neg: false, .. } = &j.steps[i] else { return None };
-    let c = j.ranges.get(i).copied().flatten()?.col;
-    if !keys.is_empty() {
-        return None;
-    }
-    let lies = match src {
-        Src::Delta(r) | Src::Full(r) => !store.rels[*r].idx.iter().any(|ix| ix.cols.first() == Some(&c)),
-        Src::In(r, ix) => {
-            let (rel, ix) = j.src_in(r, ix);
-            let n = rel.len() as u32;
-            // Read through the step's index on the range's column (`index_then`, `cands::candidates`' first
-            // branch): its rows arrive in that index's order, not as they lie.
-            ix.then != Some(c)
-                && (rel.orders().within(&[c], 0, n) == [(0, n)] || !rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c])))
-        }
-        Src::FullMulti(..) => false,
-    };
-    Some((src, lies))
 }
 
 /// The order a join's head rows arrive in by its plan where its first scan (step `i`) is narrowed by a range

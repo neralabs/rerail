@@ -1462,15 +1462,19 @@ impl Source for Layered {
         self.base.rows_of_own_documents()
     }
     /// A range of the base's column (a node view's own), and of each part's: not made on lookup (a value's rows are
-    /// then made per key, never all read).
-    fn range_indexed(&self, column: usize) -> bool {
-        self.made.is_none() && self.base.range_indexed(column)
+    /// then made per key, never all read). Ascending alone: the base's rows, then each part's past them, each in row
+    /// order. A base whose range lookup lists by value has none here: its parts, read whole or in row order, are not.
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
+        use crate::code_rule_dsl::facts::vtab::RangeListing;
+        (self.made.is_none() && self.base.range_indexed(column) == Some(RangeListing::Rows)).then_some(RangeListing::Rows)
     }
-    /// The base's rows in the range, then each part's, past the base's: a part with no range read is read whole (a
-    /// value's rows are few). `rr_ann_node`'s range of the annotations' nodes is the values' rows.
+    /// The base's rows in the range, then each part's, past the base's, ascending (`range_indexed`): a part with no
+    /// range read in row order is read whole (a value's rows are few). `rr_ann_node`'s range of the annotations' nodes
+    /// is the values' rows.
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
+        use crate::code_rule_dsl::facts::vtab::RangeListing;
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        if self.made.is_some() {
+        if self.range_indexed(column).is_none() {
             return None;
         }
         let mut out = self.base.range_lookup(column, lower, upper)?;
@@ -1478,7 +1482,7 @@ impl Source for Layered {
         self.parts(|p| {
             for part in &p.list {
                 let at = self.base_len() + part.start;
-                match part.src.range_indexed(column).then(|| part.src.range_lookup(column, lower, upper)).flatten() {
+                match (part.src.range_indexed(column) == Some(RangeListing::Rows)).then(|| part.src.range_lookup(column, lower, upper)).flatten() {
                     Some(rows) => out.extend(rows.into_iter().map(|r| at + r)),
                     None => out.extend((0..part.src.len()).filter(|&r| inside(part.src.value(r, column))).map(|r| at + r)),
                 }

@@ -50,10 +50,13 @@ fn ids_in_row_order_give_the_rows_order_as_they_lie() {
     assert_eq!(read_order(&Listing::Rows, 2, &lying(&[(0, 4, &[1, 0])], 10)), Some(many(&[1, 0])), "rows past the recorded run");
 }
 
-/// A view's probe answered by its source's lookup: the source states no listing, so no order is taken.
+/// A view's first scan read by its source's range lookup by value (`RangeListing::Value`, setfix's `listing_of`): on
+/// the range's column, its ties in row order, so on the rows' order past it where they lie in one.
 #[test]
-fn an_unstated_listing_gives_no_order() {
-    assert_eq!(read_order(&Listing::Unstated, 2, &lying(&[(0, 10, &[0, 1])], 10)), None);
+fn a_range_lookup_by_value_is_on_its_column_then_as_the_rows_lie() {
+    let by_value = Listing::Led { cols: vec![1], runs: 1, past: false };
+    assert_eq!(read_order(&by_value, 2, &lying(&[(0, 10, &[0, 1])], 10)), Some(on(&[1, 0])));
+    assert_eq!(read_order(&by_value, 2, &lying(&[(0, 4, &[0, 1]), (4, 10, &[0, 1])], 10)), Some(on(&[1])), "rows in several runs: its column alone");
 }
 
 /// A later step's order is carried into a head's only where a key's rows come in one run.

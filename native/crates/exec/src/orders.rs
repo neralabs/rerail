@@ -33,11 +33,9 @@ pub enum Listing {
     /// A key-led order's rows of the key: on `cols` (its columns past the key's) in each of its `runs` runs; `past`,
     /// rows past the order too (pushed since it was made), in row order after them.
     Led { cols: Vec<usize>, runs: usize, past: bool },
-    /// Ids in row order (a value-keyed index, value bitmaps, a block hash bucket, a range of rows): the source's own
-    /// order as its rows lie.
+    /// Ids in row order (a value-keyed index, value bitmaps, a block hash bucket, a range of rows, a view's source's
+    /// lookup of a key, which the `Source` interface states lists them so): the source's own order as its rows lie.
     Rows,
-    /// A view's probe answered by its source's lookup, whose listing the `Source` interface does not state.
-    Unstated,
 }
 
 /// How a source's rows lie for a read in row order (`Listing::Rows`): each run's order, in row order (a relation's
@@ -61,7 +59,7 @@ impl Lying {
 }
 
 /// The order a read of width `k` gives a key's rows in, from its listing over its source's rows (`lying`): `None`
-/// where they lie in no one order of columns (rows in row order over runs of several orders, a listing not stated).
+/// where they lie in no one order of columns (rows in row order over runs of several orders).
 /// A key-led order's rows are on its columns past the key, then, where its rows lie in one order whole, that order's
 /// other columns (its ties are listed by id).
 pub fn read_order(listing: &Listing, k: usize, lying: &Lying) -> Option<Arrives> {
@@ -82,7 +80,6 @@ pub fn read_order(listing: &Listing, k: usize, lying: &Lying) -> Option<Arrives>
                 lying.runs.iter().all(|r| &r.2 == first).then(|| Arrives::on(first)).flatten().map(|a| Arrives { runs: Runs::Many, ..a })
             }
         },
-        Listing::Unstated => None,
     }
 }
 
