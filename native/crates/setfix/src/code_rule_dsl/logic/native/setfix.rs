@@ -2284,6 +2284,13 @@ impl Rel {
                     r0 += n;
                 }
                 debug_assert!(runs.is_empty() || r0 == at + m, "a lot's runs its rows");
+            } else {
+                // A lot written in no order (its launch sorted nothing): recorded as it lies (AD-015), a run in the
+                // first order until a row falls below the one before it.
+                let cols = self.idx[0].cols.clone();
+                for id in at..at + m {
+                    self.sorted.note(&self.data, k, &cols, id, id + 1);
+                }
             }
             at += m;
         }

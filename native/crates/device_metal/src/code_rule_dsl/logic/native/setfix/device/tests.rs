@@ -4106,13 +4106,11 @@ head v0 v2");
                         assert!(r.refused.is_none(), "{f}: read on the device: {r:?}");
                         // The text of any length read by its class (views in place, node text): a made text of the node's
                         // span, read where its document's source lies. The long-text twin's, the program's: its text made
-                        // in the join's stage where the host names heads' texts, else by its copy stage (decision 0735:
-                        // a stage making texts never writes the arena of one value a content).
+                        // by a stage of its own, whichever way heads' texts are named (decision 0735).
                         if f == "rr_node_text_any" {
                             assert!(r.classes == 1 && r.classes_refused.is_none(), "{f} (negated: {negated}), heads {heads}: its class: {r:?}");
                         } else if !negated {
-                            let own = !super::found_heads();
-                            assert_eq!(r.stages, if own { 1 } else { 2 }, "{f}, heads {heads}: its text made in the join's stage or its own: {r:?}");
+                            assert_eq!(r.stages, 2, "{f}, heads {heads}: its text made by a stage of its own: {r:?}");
                         }
                     }
                     let counts = super::super::step_counts(&db, "node_text").unwrap();
