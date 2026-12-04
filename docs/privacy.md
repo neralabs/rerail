@@ -195,7 +195,8 @@ account you share the checkout with still records its own sessions there, but li
 else's records. What a session writes in its own folder is private from its first byte. Elsewhere, such a folder loses the group's and others' read then, and
 becomes sticky where they may still add to it (`2775` becomes `3731`, `0777` `1733`, `0755` `0711`): no other account
 lists it, one you share it with still records its own sessions there, and none can rename or remove your entries. A root
-`RERAIL_STORAGE_ROOT` names keeps the access list or mode it has.
+`RERAIL_STORAGE_ROOT` names keeps the access list or mode it has, as does a folder named with `--database` that Rerail
+did not make.
 
 <details>
 <summary>What is covered and repaired</summary>
@@ -205,7 +206,7 @@ SQLite side files inherit the database's mode.
 
 On macOS and Linux, Rerail removes group and other access from these when it opens one your user owns, fixing old
 releases or loose umasks. Covered: home and cache folders, `rerail.sqlite*` (pre-update copies too),
-`content-v5.sqlite*` (the `.objects`, `.frames` and `.memo` folders are made private to you, and the `.files` database is created private), `harness.sqlite*`, `daemon.json`, `access-token`, `daemon.log`, `claude-status-lines/`. It never follows symlinks or
+`content-v5.sqlite*` (the `.objects`, `.frames` and `.memo` folders are made private to you, and the `.files` database is created private), `harness.sqlite*`, `daemon.json`, `access-token`, `daemon.log`, `claude-status-lines/`, `created-rules/`. It never follows symlinks or
 touches other users' files.
 
 </details>

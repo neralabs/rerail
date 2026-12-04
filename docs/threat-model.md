@@ -468,6 +468,10 @@ Rerail's files are private to the person's OS user: folders 0700, files 0600 (ex
 - A steer's receipt the daemon took while another process held the database waits in `rerail.sqlite-receipts/`
   beside it, 0700 with files 0600, until its record is made; the next daemon records what is left
   (`keepReceipt` in `src/runtime/session-store.ts`).
+- A `.rerail` rule created by you is written out for the engine under `created-rules/` beside the database, 0700 with
+  files 0600. Each folder and file an earlier build left there open to others is tightened at the database's next
+  writable open, and a file found there with group or other access when it is written again
+  (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`).
 - An event a hook left while the daemon ran but did not read (a prompt, a reply or a tool's input, its recognized
   secrets redacted and a tool's output left out) waits in `untaken-events/` in the home, 0700 with files 0600, until
   the daemon takes it (`src/engine/storage/untaken-events.ts`). A process that can write there can already read
@@ -1107,8 +1111,11 @@ alone, and a records folder another program made one under which each record is 
 
 - The content store's folder is created 0700 and its database 0600; SQLite gives `-wal` and `-shm` the same mode.
 - On open, Rerail tightens the home and these files if other users could read them and the person owns them:
-  `rerail.sqlite*`, `harness.sqlite*`, `daemon.json*`, `access-token*`, `daemon.log*`, `claude-status-lines/`, `*.pre-update`. It
-  never follows a symlink to do so.
+  `rerail.sqlite*`, `harness.sqlite*`, `daemon.json*`, `access-token*`, `daemon.log*`, `claude-status-lines/`, `created-rules/`, `*.pre-update`. It
+  never follows a symlink to do so. `claude-status-lines/` or `created-rules/`, when other users could enter it, is
+  tightened with all it holds, what is in it first; a folder whose name only starts with one of these names, as a
+  backup folder beside the database, is tightened alone. A folder named with `--database` keeps the mode it has unless
+  Rerail makes it; these files in it are tightened all the same.
 - The rule-pack staging folder is created 0700.
 
 **Mitigated on every system** (`src/daemon/daemon.ts:loadDaemonTls`): a daemon TLS key other accounts can read, by its

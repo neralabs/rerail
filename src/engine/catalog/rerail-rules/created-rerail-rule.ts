@@ -16,6 +16,8 @@ import { replaceFileSync } from "../../file-replace.js";
 import { physicalPath } from "../checkout-control.js";
 import { PACKAGE_ROOT } from "../../package-root.js";
 import { stableJsonText } from "../../stable-json.js";
+import { keepPrivate } from "../../storage/private-files.js";
+import { CREATED_RULES_FOLDER } from "../../storage/rerail-home.js";
 import { keptRerailDescriber } from "./kept-rerail-descriptions.js";
 import {
   RERAIL_DOCUMENT_EXTENSION,
@@ -25,9 +27,6 @@ import {
   type RerailDescription,
   type RerailRule,
 } from "./rerail-rule.js";
-
-/** Beside the database: the files of each rule created by you written in `.rerail`, one folder per content. */
-export const CREATED_RULES_FOLDER = "created-rules";
 
 /**
  * The name of a created rule's file in its folder, whatever its id: an id is any text (`local:no-print`), never a file
@@ -80,7 +79,9 @@ function textAt(path: string): string | undefined {
 /**
  * The path of `stored`'s rule file, written out with the files it includes under `directory`, in a folder named by its
  * content. A file already there with other bytes (a hand edit) is written again, so the engine reads what is stored.
- * `stored` is checked first (`storedRerailRuleSchema`), so every file written is inside that folder.
+ * `stored` is checked first (`storedRerailRuleSchema`), so every file written is inside that folder. Each folder it
+ * makes is `0700` and each file `0600`, as every other file of the Rerail home (`docs/threat-model.md`, B6), and a file
+ * it leaves because its text matches loses any group or other access an earlier build gave it.
  */
 export function writtenRerailRule(directory: string, stored: StoredRerailRule): string {
   const checked = storedRerailRuleSchema.parse(stored);
@@ -88,9 +89,12 @@ export function writtenRerailRule(directory: string, stored: StoredRerailRule): 
   for (const [path, text] of [[RULE_FILE, checked.source] as const, ...Object.entries(checked.files)]) {
     const target = join(folder, ...path.split("/"));
     if (relative(folder, target).startsWith("..")) throw new Error(`${path} is not inside the rule's folder`);
-    if (textAt(target) === text) continue;
-    mkdirSync(dirname(target), { recursive: true });
-    replaceFileSync(target, text, { mode: 0o644 });
+    if (textAt(target) === text) {
+      keepPrivate(target);
+      continue;
+    }
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    replaceFileSync(target, text, { mode: 0o600 });
   }
   return join(folder, RULE_FILE);
 }
