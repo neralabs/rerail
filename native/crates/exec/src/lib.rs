@@ -22,12 +22,13 @@ use rerail_blocks::vector::Vector;
 use rerail_join_forms::Emit;
 use rerail_logic_core::code_rule_dsl::logic::access;
 use rerail_logic_core::code_rule_dsl::prof;
-use spec::{JoinSpec, Source};
+use spec::Source;
 
 /// A component's plan as both executors read it: plain data, built by the planner.
 pub struct CompPlan<'a> {
-    /// Its rules' joins, in rule order; each is its join section, whose digest (`level::digest`) names it.
-    pub rules: &'a [JoinSpec],
+    /// Its joins, as its spec holds them (each a join section, read in place, whose digest, `level::digest`, names it):
+    /// each seed's, then each probe's and its whole's, in its spec's line order.
+    pub rules: &'a [spec::Join],
     /// Per head relation: whether it reaches itself.
     pub recursive: &'a [bool],
     /// Its orders (§4).

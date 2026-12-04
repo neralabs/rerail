@@ -346,6 +346,48 @@ impl<'a, 'b> rerail_exec::Prepared<Run<'a, 'b>> for OnSetfix {
     }
 }
 
+/// How the making of a stratum's spec ended (`Run::native_spec`): before any component is opened, ran (held empty, a
+/// view, a text test) or declined (a rule with no native step, a lattice it cannot fold); or its spec made.
+enum Specced {
+    Ended(bool),
+    Made(Box<Specd>),
+}
+
+/// A stratum's spec as `Run::native_spec` made it, and what its open (`Run::setfix_open`) goes on from: the
+/// executors are asked between the two (the Class Executor plan, S4a), with its joins (`CompPlan::rules`).
+struct Specd {
+    scc: super::front::CompAt,
+    name: String,
+    spec: super::native::component::spec::Spec,
+    /// Its seeds' joins, then each probe's and its whole's, in its spec's line order.
+    joins: Vec<PlanJoin>,
+    rels: Vec<String>,
+    ri: BTreeMap<String, usize>,
+    views: HashMap<String, (String, String)>,
+    sql_probe: Vec<bool>,
+    orders: Vec<(body::RuleKey, Vec<Step>)>,
+    probes: Vec<(body::RuleKey, usize, Vec<Step>)>,
+    order_rules: Vector<u64>,
+    nseeds: usize,
+    seeds: Vec<body::RuleKey>,
+    ngates: usize,
+    explained: Vec<(String, Option<usize>, Option<super::profile::RulePlan>, f64, u64)>,
+    counted: Vec<Vec<(u64, u64)>>,
+    timed: Vector<f64>,
+    keys: Vec<Option<PlanKey>>,
+    started: std::time::Instant,
+    placed: placement::Placement,
+    shape: placement::Shape,
+    cpu_at: f64,
+    lab: Option<super::native::component::lab::Capture>,
+    not_taken: Option<&'static str>,
+    unplanned: Vec<bool>,
+    wholes: HashMap<usize, Vec<Step>>,
+    whole_lines: Wholes,
+    due_lines: HashMap<usize, usize>,
+    profiling: bool,
+}
+
 /// A native stratum between its component's open and its close: what its driver (`Run::drive`) needs to run the
 /// component's chunks of waves, replan between them and record what it did. Held while the stratum waits on its
 /// device wave.
@@ -454,6 +496,8 @@ pub struct Run<'a, 'b> {
     why_not: Option<String>,
     /// What kind of literal the native engine declined (`decline_class`), for the profile's SQLite fallbacks.
     why_class: Option<String>,
+    /// A stratum's spec made (`native_spec`) while its executors are asked: setfix's run opens it (`setfix_open`).
+    specd: Option<Box<Specd>>,
     /// While the maintain mode writes its joins (decision 0364): a body literal read from this source, all its
     /// columns (a changed input's version, `Version(r, …)`), not as its input's query.
     mode_reads: HashMap<usize, JoinSource>,
@@ -2802,7 +2846,7 @@ impl<'a> Run<'a, '_> {
             answer_together: None,
             texts: self.texts.clone(),
             asking: None,
-            why_class: None, mode_reads: Default::default(),
+            why_class: None, specd: None, mode_reads: Default::default(),
             answered: BTreeMap::new(),
             logging: None,
             answer_logs: HashMap::new(),
@@ -4141,29 +4185,20 @@ impl<'a> Run<'a, '_> {
             }
             return Ok(Native::Ran);
         }
-        // The executors, asked in order (the Class Executor plan, S2): setfix alone. The first that prepares the
-        // stratum runs it; one that declines in its run passes it on. Its plan is empty until the order plan is a
-        // value (S3): setfix plans the stratum's orders in its run.
-        let setfix = Setfix { scc, rules };
-        let executors: [&dyn rerail_exec::Executor<Self>; 1] = [&setfix];
-        let orders = rerail_exec::OrderPlan::default();
-        let plan = rerail_exec::CompPlan { rules: &[], recursive: &[], orders: &orders, lattice: &[], gates: &[], requests: &[] };
-        let mut out = Ok(Native::Declined);
-        for x in executors {
-            // An executor that does not prepare it: counted with the rule and what it met (`class unfit`, `class
-            // unbuilt`, the run's executor counts), and the next asked. Setfix prepares every stratum.
-            let p = match x.prepare(&plan) {
-                Ok(p) => p,
-                Err(why) => {
-                    crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>().unfit(&why);
-                    continue;
-                }
-            };
-            out = self.run_prepared(p);
-            if !matches!(out, Ok(Native::Declined)) {
-                break;
+        // The stratum's spec, made before its executors are asked (the Class Executor plan, S4a): a stratum that
+        // ended there (held empty, a view, a text test; declined) asks none.
+        let mut out = match self.setfix_spec(scc, rules) {
+            Err(e) => Err(e),
+            Ok(Specced::Ended(true)) => Ok(Native::Ran),
+            Ok(Specced::Ended(false)) => Ok(Native::Declined),
+            Ok(Specced::Made(mut s)) => {
+                let joins = std::mem::take(&mut s.joins);
+                self.specd = Some(s);
+                let out = self.ask_executors(scc, rules, &joins);
+                self.specd = None;
+                out
             }
-        }
+        };
         if let (Some(made), Ok(Native::Ran)) = (&evaluated, &out) {
             let tree = self.spike_tree();
             let chunk = tree.as_ref().map(|(b, t)| spike_strata::Chunk::new(t, Some(b)));
@@ -4202,6 +4237,33 @@ impl<'a> Run<'a, '_> {
         out
     }
 
+    /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2, S4a): setfix alone. The
+    /// first that prepares the stratum runs it; one that declines in its run passes it on. The plan holds its joins;
+    /// its orders are setfix's open's still (S3).
+    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin]) -> Result<Native<Self>> {
+        let setfix = Setfix { scc, rules };
+        let executors: [&dyn rerail_exec::Executor<Self>; 1] = [&setfix];
+        let orders = rerail_exec::OrderPlan::default();
+        let plan = rerail_exec::CompPlan { rules: joins, recursive: &[], orders: &orders, lattice: &[], gates: &[], requests: &[] };
+        let mut out = Ok(Native::Declined);
+        for x in executors {
+            // An executor that does not prepare it: counted with the rule and what it met (`class unfit`, `class
+            // unbuilt`, the run's executor counts), and the next asked. Setfix prepares every stratum.
+            let p = match x.prepare(&plan) {
+                Ok(p) => p,
+                Err(why) => {
+                    crate::code_rule_dsl::logic::run::local::<rerail_exec::Counts>().unfit(&why);
+                    continue;
+                }
+            };
+            out = self.run_prepared(p);
+            if !matches!(out, Ok(Native::Declined)) {
+                break;
+            }
+        }
+        out
+    }
+
     /// Resumes a stratum that waited (on its device wave, after the wave ran; on its requests, once answered): its
     /// executor's run goes on from where it waited.
     fn native_resume(&mut self, p: Paused<Self>) -> Result<Native<Self>> {
@@ -4225,10 +4287,23 @@ impl<'a> Run<'a, '_> {
     /// Setfix's run of a stratum (its `Executor`): under frames naming it (`RERAIL_JOIN_FRAMES`, for a profiler's
     /// samples, setfix's `framed`), with the relations run natively so far lent to it.
     fn setfix_stratum(&mut self, scc: &super::front::CompAt, rules: &[RuleKey]) -> Result<Driven> {
+        let Some(specd) = self.specd.take() else { return Err(Error::Plan(format!("{scc:?}: setfix's run with no spec made"))) };
+        let mut specd = Some(specd);
         super::native::setfix::stratum_framed(&|| stratum_label(scc), &mut || {
             let solving = solving_of(&self.versions, scc, rules);
             let sources = if solving.is_some() { column_sources(&self.versions, scc, rules) } else { Sources::new() };
-            self.lent(solving, sources, |this, native_rels| this.native_stratum_(scc, rules, native_rels))
+            let s = specd.take().expect("one open of a spec made");
+            self.lent(solving, sources, |this, native_rels| this.setfix_open(s, native_rels))
+        })
+    }
+
+    /// A stratum's spec made (`native_spec`) before its executors are asked, under the frames and with the relations
+    /// lent as setfix's run has them.
+    fn setfix_spec(&mut self, scc: &super::front::CompAt, rules: &[RuleKey]) -> Result<Specced> {
+        super::native::setfix::stratum_framed(&|| stratum_label(scc), &mut || {
+            let solving = solving_of(&self.versions, scc, rules);
+            let sources = if solving.is_some() { column_sources(&self.versions, scc, rules) } else { Sources::new() };
+            self.lent(solving, sources, |this, native_rels| this.native_spec(scc, rules, native_rels))
         })
     }
 
@@ -4288,7 +4363,7 @@ impl<'a> Run<'a, '_> {
     /// replanned from live counts between chunks of waves (T's `native_stratum_`). Lower strata it reads natively
     /// come from the native store (`r:`), others from their tables or the facts. Nothing is written back: the
     /// relations join `native_rels`. False (and nothing run) where a rule has a literal with no native step.
-    fn native_stratum_(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], native_rels: &BTreeSet<String>) -> Result<Driven> {
+    fn native_spec(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], native_rels: &BTreeSet<String>) -> Result<Specced> {
         let versions = Arc::clone(&self.versions);
         let pf = versions.whole(self.version);
         let vs = Arc::clone(&self.versions);
@@ -4319,7 +4394,7 @@ impl<'a> Run<'a, '_> {
         }) {
             self.why_not = Some(why);
             self.why_class = Some("a lattice relation".into());
-            return Ok(Driven::Declined);
+            return Ok(Specced::Ended(false));
         }
         // A text test over answered strings (a maintained form's `h__ins` among them): its rows from the run's
         // vocabulary where the engine holds its input. With the device on, its rule (the test row by row) runs as
@@ -4331,18 +4406,18 @@ impl<'a> Run<'a, '_> {
             if !placement::device_on() {
                 let (input, op, patterns) = (f.rel_name(*input).to_owned(), f.text(*op).to_owned(), patterns.iter().map(|&p| f.text(p).to_owned()).collect::<Vec<_>>());
                 if self.native_text_test(rel, &input, native_rels.contains(&input), *column as usize, &op, &patterns)?.is_some() {
-                    return Ok(Driven::Ran);
+                    return Ok(Specced::Ended(true));
                 }
                 self.why_not = Some("a text test whose input the engine does not hold".into());
                 self.why_class = Some("native fact operator".into());
-                return Ok(Driven::Declined);
+                return Ok(Specced::Ended(false));
             }
         // A text test whose rules are not its definition (a maintained form's relation: its old rows and its new
         // ones) is those rules, run below.
         } else if scc.iter().any(|r| f.native(r).is_some_and(|n| !matches!(n.spec, super::program_image::ArchivedNativeSpec::TextTest { .. }))) {
             self.why_not = Some("a native fact operator over input relations".into());
             self.why_class = Some("native fact operator".into());
-            return Ok(Driven::Declined);
+            return Ok(Specced::Ended(false));
         }
         let rels: Vec<&str> = scc.iter().collect();
         let ri: BTreeMap<String, usize> = rels.iter().enumerate().map(|(i, r)| ((*r).to_owned(), i)).collect();
@@ -4444,7 +4519,7 @@ impl<'a> Run<'a, '_> {
             }
             super::profile::stratum(&stratum_key(scc), "native set engine", || "every rule joins an empty relation: held empty, no component opened".to_owned());
             self.native_rels.extend(scc.iter().map(str::to_owned));
-            return Ok(Driven::Ran);
+            return Ok(Specced::Ended(true));
         }
         // A copy of a bound input's columns (Q37: `kind(n, k) :- node(_, n, k, _, _)`, 3.5 M rows a cold run of
         // hogql): its relation is a view of the input's columns, read in place (`hold_view_in_place`), and no
@@ -4472,7 +4547,7 @@ impl<'a> Run<'a, '_> {
             run_counts().input_views.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             super::profile::stratum(&stratum_key(scc), "native set engine", || format!("a view of {base}'s columns {cols:?}: {form}, no component opened"));
             self.native_rels.extend(scc.iter().map(str::to_owned));
-            return Ok(Driven::Ran);
+            return Ok(Specced::Ended(true));
         }
         // The statistics its plans read are requested in two rounds, each made in one batch before its plans
         // (decision 0123): its seeds', then, once its relations' rows are known, its probes' and whole plans'.
@@ -4617,7 +4692,7 @@ impl<'a> Run<'a, '_> {
                 }
                 self.why_not = Some(format!("rule #{:04}: {}", rule_no(r).unwrap_or(0), missing(self, b, &order, None)));
                 self.why_class = Some(missing_class(self, b, &order, None));
-                return Ok(Driven::Declined);
+                return Ok(Specced::Ended(false));
             };
             let mut priced = super::native::setfix::spec::Est::default();
             if let Some(x) = &x {
@@ -4804,7 +4879,7 @@ impl<'a> Run<'a, '_> {
                     }
                     self.why_not = Some(format!("rule #{:04}: {}", rule_no(r).unwrap_or(0), missing(self, b, &order, Some(at))));
                     self.why_class = Some(missing_class(self, b, &order, Some(at)));
-                    return Ok(Driven::Declined);
+                    return Ok(Specced::Ended(false));
                 };
                 let x = x.map(|x| delta_sources(x, Order::new(b, &order), at, scc));
                 let mut priced = super::native::setfix::spec::Est::default();
@@ -4932,6 +5007,12 @@ impl<'a> Run<'a, '_> {
         };
         // The spec, encoded once now that its lines are final (decision 0628 §4): what the engine opens, the lab
         // captures and the driver holds.
+        // Its joins, as the executors are asked with them (`CompPlan::rules`): each seed's, each probe's and its whole's.
+        let joins: Vec<PlanJoin> = spec.lines.iter().flat_map(|l| match l {
+            SpecLine::Seed { join, .. } => vec![join.clone()],
+            SpecLine::Join { join, whole, .. } => std::iter::once(join.clone()).chain(whole.clone()).collect(),
+            _ => Vec::new(),
+        }).collect();
         let spec = spec.encode();
         let cpu_at = if profiling { let (u, s) = crate::code_rule_dsl::prof::thread_usage(); u + s } else { 0.0 };
         let counted: Vec<Vec<(u64, u64)>> = Vec::new();
@@ -4940,6 +5021,56 @@ impl<'a> Run<'a, '_> {
             .and_then(|path| super::native::component::lab::capture_inputs(&self.db, &name, &spec, &path));
         // Per probe (spec order), its CPU seconds, while profiling: the run's per-probe `ms:rows:cpu_ms` field.
         let timed: Vector<f64> = rerail_blocks::vector::Vector::new();
+        // The spec made: setfix's open goes on from here (`setfix_open`), once the executors are asked with its joins
+        // (the Class Executor plan, S4a).
+        Ok(Specced::Made(Box::new(Specd {
+            scc: scc.clone(),
+            name,
+            spec,
+            joins,
+            rels: rels.iter().map(|r| (*r).to_owned()).collect(),
+            ri,
+            views,
+            sql_probe,
+            orders,
+            probes,
+            order_rules,
+            nseeds,
+            seeds,
+            ngates: gates.len(),
+            explained,
+            counted,
+            timed,
+            keys,
+            started,
+            placed,
+            shape,
+            cpu_at,
+            lab,
+            not_taken,
+            unplanned,
+            wholes,
+            whole_lines,
+            due_lines,
+            profiling,
+        })))
+    }
+
+    /// Setfix's open of a stratum whose spec `native_spec` made, and its drive: the rest of T's `native_stratum_`.
+    fn setfix_open(&mut self, s: Box<Specd>, native_rels: &BTreeSet<String>) -> Result<Driven> {
+        let Specd { scc, name, spec, joins: _, rels, ri, views, mut sql_probe, orders, mut probes, mut order_rules, nseeds, seeds, ngates, mut explained, counted, timed, keys, started, placed, shape, cpu_at, lab, not_taken, mut unplanned, mut wholes, mut whole_lines, due_lines, profiling } = *s;
+        let scc = &scc;
+        let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
+        let vs = Arc::clone(&self.versions);
+        let f = vs.whole(self.version);
+        let pf = vs.whole(self.version);
+        let planning_key = |k: body::RuleKey, what: &str| {
+            super::profile::span(|| {
+                let b = vs.at(k);
+                let no = k.number().map_or("?".to_owned(), |k| format!("{k:04}"));
+                format!("{what} #{no} {}, {} literals", b.rel(b.head()), b.len())
+            })
+        };
         self.fx().open(&spec)?;
         whole_lines.due = vec![false; probes.len()];
         if !due_lines.is_empty() {
@@ -5021,7 +5152,7 @@ impl<'a> Run<'a, '_> {
             order_rules,
             nseeds,
             seeds,
-            ngates: gates.len(),
+            ngates,
             explained,
             counted,
             unwalked: Vec::new(),
@@ -8231,7 +8362,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, specd: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }
