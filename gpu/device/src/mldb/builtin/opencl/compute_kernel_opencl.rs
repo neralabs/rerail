@@ -81,6 +81,7 @@ const CL_PROGRAM_BUILD_LOG: ClUint = 0x1183;
 const CL_PROGRAM_BINARY_SIZES: ClUint = 0x1165;
 const CL_PROGRAM_BINARIES: ClUint = 0x1166;
 const CL_DRIVER_VERSION: ClUint = 0x102D;
+const CL_PROFILING_COMMAND_QUEUED: ClUint = 0x1280;
 const CL_PROFILING_COMMAND_START: ClUint = 0x1282;
 const CL_PROFILING_COMMAND_END: ClUint = 0x1283;
 const CL_EVENT_COMMAND_EXECUTION_STATUS: ClUint = 0x11D3;
@@ -1188,6 +1189,12 @@ pub struct ClComputeFunction {
 }
 
 impl ClComputeFunction {
+    /// Whether its indirect launches are re-dispatched (decision 0674): each a launch of every group the device holds
+    /// at once, whatever its counts, empty ones too. Not where it enqueues them on the device (`launch_indirect`).
+    pub fn redispatches(&self) -> bool {
+        self.enqueue.is_none() || crate::device::indirect() == crate::device::Indirect::Redispatch
+    }
+
     pub fn get_argument_info(&self) -> &[GridComputeFunctionArgument] {
         &self.arguments
     }
@@ -1590,6 +1597,14 @@ fn kernel_seconds(kernels: &[Launched]) -> f64 {
         unsafe { (a.get_event_profiling_info)(e.0, p, 8, (&mut t as *mut u64).cast(), std::ptr::null_mut()) };
         t
     };
+    // `RERAIL_OPENCL_TRACE=1`: each command, its wait from queued to start and its run, in microseconds (a diagnosis).
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var("RERAIL_OPENCL_TRACE").is_ok_and(|v| v == "1")) {
+        for k in kernels {
+            let (q, b, e) = (at(&k.event, CL_PROFILING_COMMAND_QUEUED), at(&k.event, CL_PROFILING_COMMAND_START), at(&k.event, CL_PROFILING_COMMAND_END));
+            eprintln!("OPENCL {} waited {} us ran {} us", k.name, b.saturating_sub(q) / 1000, e.saturating_sub(b) / 1000);
+        }
+    }
     kernels.iter().map(|k| at(&k.event, CL_PROFILING_COMMAND_END).saturating_sub(at(&k.event, CL_PROFILING_COMMAND_START))).sum::<u64>() as f64 * 1e-9
 }
 

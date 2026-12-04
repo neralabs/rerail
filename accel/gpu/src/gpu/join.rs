@@ -214,6 +214,14 @@ pub struct Pipe {
     name: String,
 }
 
+impl Pipe {
+    /// Whether the device re-dispatches its indirect launches (`ComputeFunction::redispatches`): an empty one costs
+    /// a launch of every group the device holds, so a chain's dispatches past its end are not free.
+    pub fn redispatches(&self) -> bool {
+        self.function.redispatches()
+    }
+}
+
 /// The join kernels made, by variant and name: the machine's device's (decision 0442: the machine's).
 #[derive(Default)]
 struct Pipes(Mutex<HashMap<String, Arc<Pipe>>>);

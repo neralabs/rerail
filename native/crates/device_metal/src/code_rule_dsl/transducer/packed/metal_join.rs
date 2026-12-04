@@ -1821,6 +1821,12 @@ fn canon_words() -> usize {
     if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
 }
 
+/// The dispatches a program's phase takes: one, or two where plain data is not shared within a dispatch (its finisher
+/// the next dispatch's one group, `UKL_CHAIN_LATER`).
+fn phase_dispatches() -> u32 {
+    if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
+}
+
 /// A program's chain's stamp (`ProgP::stamp`, `ctl[5]`): its dispatches' stamps are it and their numbers, none another
 /// chain's since the counter last wrapped, and never 0. Read where plain data is not shared within a dispatch alone.
 fn chain_stamp(dispatches: u32) -> u32 {
@@ -4818,7 +4824,10 @@ impl Batch {
         prog.descs.clear();
         std::mem::swap(&mut prog.descs, &mut self.program.descs);
         let nphases = prog.phases.len() as u32;
-        let dispatches = budget.unwrap_or_else(|| (if rounds { 4 * nphases } else { nphases }).clamp(PROGRAM_BUDGET, PROGRAM_DISPATCHES)).max(1);
+        // Where plain data is not shared within a dispatch, each phase takes two (its finisher a dispatch later,
+        // `UKL_CHAIN_LATER`): twice the dispatches, so a launch runs the same phases (`phase_dispatches`).
+        let per = phase_dispatches();
+        let dispatches = budget.unwrap_or_else(|| (per * if rounds { 4 * nphases } else { nphases }).clamp(PROGRAM_BUDGET, per * PROGRAM_DISPATCHES)).max(1);
         // The phases its walk takes: those before its tail (`Batch::lattice_tail`), which a park's release alone reaches.
         let end = prog.rooms.tail.as_ref().map_or(nphases, |t| t.first);
         // What the open submission's levels made resident (a view's tapes, the atoms' blocks, the rolling cache: each
@@ -4873,7 +4882,7 @@ impl Batch {
                 held.uses_address(b.contents() as usize);
             }
         }
-        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false,
+        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, start: if budget.is_some() { dispatches } else { PROGRAM_BUDGET.min(dispatches) }, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false,
                         text: self.arena.as_ref().map(|a| a.buffer()), table: self.arena.as_ref().and_then(|a| a.canon_buffer()),
                         end, labels: std::mem::take(&mut prog.labels) };
         // What its jobs reach, held while the program lives (`Ran::holds`).
@@ -4883,7 +4892,7 @@ impl Batch {
         }
         let ctl = Words::zeroed(10 + 2 * kit.phase_items.len() + 4 * (kit.dispatches as usize + 2))?;
         let last = kit.end as usize - 1;
-        let r = Ran { ctl: std::sync::Arc::new(ctl), last, phases: kit.phase_items.len(), items: kit.phase_items[last][1], kit, holds, capture: None };
+        let r = Ran { ctl: std::sync::Arc::new(ctl), last, phases: kit.phase_items.len(), items: kit.phase_items[last][1], chain: 0, kit, holds, capture: None };
         // One that goes on from a program that may still launch again (a park, a chain's budget spent: `finish`) is held until
         // every program before it is whole: launched now, it would read that one's tables and counts before its later
         // phases wrote them, and nothing would run it again (decision 0679: a waved stratum's heads, cut from its
@@ -4958,7 +4967,12 @@ impl Batch {
             t.set(1, u32::try_from(room / 16).map_err(|_| Error::BackendCapacity)?);
         }
         // The chain: its start one group (its counts the host's), its dispatches' counts emptied, its dispatch 0 again.
-        let dispatches = u64::from(kit.dispatches);
+        r.chain = match r.chain {
+            _ if !pipe.redispatches() => kit.dispatches,
+            0 => kit.start,
+            c => c,
+        };
+        let dispatches = u64::from(r.chain);
         let slot = 10 + 2 * nphases;
         for w in 0..4 * (kit.dispatches as usize + 2) {
             r.ctl.set(slot + w, 0);
@@ -4969,7 +4983,7 @@ impl Batch {
         r.ctl.set(1, 0);
         self.done.launch_items = if self.done.launch_items == 0 { dispatches } else { self.done.launch_items.min(dispatches) };
         // `ProgP`: its phases, its chain's dispatches, its end, its chain's stamp (the capture's too).
-        let prog_args = [nphases as u32, kit.dispatches, kit.end, chain_stamp(kit.dispatches)];
+        let prog_args = [nphases as u32, r.chain, kit.end, chain_stamp(r.chain)];
         let args: Vec<u8> = prog_args.iter().flat_map(|w| w.to_ne_bytes()).collect();
         let text = self.arena.as_ref().filter(|_| kit.text.is_some()).map(|a| a.buffer());
         let table = self.arena.as_ref().filter(|_| kit.table.is_some()).and_then(|a| a.canon_buffer());
@@ -5148,8 +5162,9 @@ impl Batch {
             }
             // Its chain's dispatches ended with a phase left (its last finisher gave the next groups): launched again,
             // where it goes on.
-            if r.ctl.get(1) == r.kit.dispatches + 1 && r.ctl.get(4) != 0 {
+            if r.ctl.get(1) == r.chain + 1 && r.ctl.get(4) != 0 {
                 self.done.relaunches += 1;
+                r.chain = r.chain.saturating_mul(2).min(r.kit.dispatches);
                 again.push((r, false));
                 continue;
             }
@@ -5767,6 +5782,10 @@ struct Kit {
     phase_items: Vec<[u32; 4]>,
     /// Its chain's dispatches past its start (`PROGRAM_BUDGET`, `ProgramSizes`).
     dispatches: u32,
+    /// Its first launch's on a device that re-dispatches its indirect launches (`Pipe::redispatches`): `PROGRAM_BUDGET`,
+    /// doubled at each launch again that its chain's end took, up to `dispatches` (`Ran::chain`); `dispatches` where a
+    /// test set its budget.
+    start: u32,
     format: u32,
     uses: Vec<(Buffer, bool)>,
     hold: Vec<Held>,
@@ -6609,6 +6628,13 @@ struct Ran {
     last: usize,
     phases: usize,
     items: u32,
+    /// Its launch's chain's dispatches past its start (`ProgP::dispatches`): the kit's, or on a device that
+    /// re-dispatches its indirect launches (each, an empty one too, a launch of every group the device holds: Apple's
+    /// OpenCL 1.2), `Kit::start` at first and twice the last at each launch again that its chain's end took, up to
+    /// the kit's. There a dispatch past the chain's end is not free, and a short chain's launch of `PROGRAM_DISPATCHES`
+    /// cost a second; elsewhere (Metal's, CUDA's device-side enqueue, WebGPU's indirect dispatch) it is, and the kit's
+    /// are encoded. 0 before its first launch.
+    chain: u32,
     kit: Kit,
     /// What its jobs reach, held from its launch until it is dropped, its work done (decision 0491 step 2): the
     /// submission that held them since they were queued (`Pass::hold_for_later`) is committed before its first chain,

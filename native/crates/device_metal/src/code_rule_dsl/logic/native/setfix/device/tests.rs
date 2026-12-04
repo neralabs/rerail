@@ -5362,6 +5362,9 @@ use rerail_blocks::vector::Vector;
             let mut m: [Vec<f64>; 4] = Default::default();
             let mut counts = (0, 0, 0);
             let mut rounds = (0, 0, 0);
+            let mut taken = 0;
+            // Every run's rows: one count, or the device's answer differs run to run.
+            let mut each = std::collections::BTreeSet::new();
             for run in 0..runs + 2 {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
                 let mut spec = vec!["name dev_measure".to_owned(), "device".to_owned(), "rel h0 ii empty".to_owned()];
@@ -5379,13 +5382,22 @@ use rerail_blocks::vector::Vector;
                         v.push(1e3 * x);
                     }
                     let rows: i64 = db.query_row("SELECT count(*) FROM temp.h0", [], |r| r.get(0)).unwrap();
+                    each.insert(rows);
+                    // `RERAIL_MEASURE_DUMP=FILE`: its rows, sorted, one a line (a diagnosis: two devices' diffed).
+                    if let Ok(path) = std::env::var("RERAIL_MEASURE_DUMP") {
+                        let mut q = db.prepare("SELECT c0, c1 FROM temp.h0 ORDER BY c0, c1").unwrap();
+                        let all: Vec<String> = q.query_map([], |r| Ok(format!("{} {}", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap().map(Result::unwrap).collect();
+                        std::fs::write(path, all.join("\n")).unwrap();
+                    }
                     counts = (r.dispatches, r.submissions, rows);
                     rounds = (r.rounds, r.relaunches, r.remaps);
+                    taken = r.taken;
                 }
             }
             let [wall, gpu, encode, wait] = m.map(median);
             eprintln!("MEASURE {name:<20} wall {wall:8.2} ms  gpu {gpu:8.2} ms  encode {encode:7.2} ms  wait {wait:8.2} ms  launches {:4}  submissions {:3}  rows {}", counts.0, counts.1, counts.2);
-            eprintln!("MEASURE {name:<20} rounds {}, relaunches {}, remaps {}", rounds.0, rounds.1, rounds.2);
+            eprintln!("MEASURE {name:<20} rounds {}, relaunches {}, remaps {}, dispatches {taken}", rounds.0, rounds.1, rounds.2);
+            assert_eq!(each.len(), 1, "{name}: the runs' rows differ: {each:?}");
         }
     }
 
