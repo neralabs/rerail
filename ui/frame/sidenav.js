@@ -10,7 +10,7 @@
 import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
 import { CUSTOM_RULES, isCustomPack, isRunning } from "../derive.js";
-import { CUSTOM_PACKS_FOLD_OVER, customPackLabel, customPackTip, menuCustomPacks, menuGroups, pageShown } from "../rule-search.js";
+import { CUSTOM_PACKS_FOLD_OVER, customPackLabel, customPackTip, menuCustomPacks, menuGroups, pageShown } from "../models/rule-search.js";
 import { data, ui, ruleSections, repoName, onCustomRules } from "../state.js";
 import { packIcon } from "../render/pack-panel.js";
 import { openConflictCount } from "../merge-model.js";

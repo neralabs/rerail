@@ -3,7 +3,7 @@
  * holds a word; then the filters as menus of tick boxes (Language or framework and Source on Search only, Risk, Tag,
  * State), with Sort and a slot at the right end of their row (the page's whole-pack switch, on the On/off column);
  * then one line that says what is applied: how many rules are shown, the typed word and each tick as a pill that
- * removes it, and Clear all. They set `ui.query`, `ui.sort` and the page's `criteria` (rule-search.js), which
+ * removes it, and Clear all. They set `ui.query`, `ui.sort` and the page's `criteria` (models/rule-search.js), which
  * `shownRules` (pack-model.js) reads. A view that shows them spreads `ruleControlActions` into its actions and passes
  * its input and change events to `ruleControlInput`/`ruleControlChange`.
  */
@@ -13,7 +13,7 @@ import { RISK_LABELS } from "../derive.js";
 import { ui, rulesArray } from "../state.js";
 import { go, invalidate } from "../shell.js";
 import { PAGE_SORTS } from "../pack-model.js";
-import { applied, carryToSearch, choices, clearCriteria, clearDraft, criteria, draft, matches, onSearch, rememberSearch, showDraft, sourcesHere, starting, tick } from "../rule-search.js";
+import { applied, carryToSearch, choices, clearCriteria, clearDraft, criteria, draft, matches, onSearch, rememberSearch, showDraft, sourcesHere, starting, tick } from "../models/rule-search.js";
 
 const RISKS = new Set(RISK_LABELS.map(([risk]) => risk));
 /** A risk's label for a chip or a choice, its glyph first; a risk with no glyph shows the word alone. */

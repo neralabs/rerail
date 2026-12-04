@@ -12,9 +12,9 @@
  * - The rule table's rows on Search and under a filter (`tableRows`): results grouped by where each rule lives, and
  *   on a pack's page how many more matches the other packs hold.
  */
-import { andList, fmt, plural } from "./format.js";
-import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS } from "./derive.js";
-import { data, ui, attachedPackOf, dimensionsOf, isAttached, isCustomRule, onCustomRules, packById, packOfRule, packRuleOf, rulesArray, searchText } from "./state.js";
+import { andList, fmt, plural } from "../format.js";
+import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS } from "../derive.js";
+import { data, ui, attachedPackOf, dimensionsOf, isAttached, isCustomRule, onCustomRules, packById, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
 
 /* ---------- what a rule answers to ---------- */
 

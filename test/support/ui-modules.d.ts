@@ -319,7 +319,7 @@ declare module "*/ui/pack-model.js" {
   export function suggestedAddition<T extends { id: string; published?: boolean }>(suggested: readonly T[]): { packs: T[]; label: string } | null;
 }
 
-declare module "*/ui/rule-search.js" {
+declare module "*/ui/models/rule-search.js" {
   /** A rule as the page stores it; only what finding it reads. */
   type Stored = { rule: { id: string } };
   /** One filter's choices: groups of `[value, label, count]` under each group's label. */

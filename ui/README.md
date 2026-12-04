@@ -55,7 +55,7 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   the write answered is dropped.
 - Pure derivations, without the DOM: `derive.js` (a rule's title, mode, scope and how a pack's rules treat suppression comments),
   `first-open.js` (the Overview: the repository's first-open state, the Violations steered tally, the Most violations
-  logged ranking, whether a session is live), `rule-search.js` (finding rules across packs: where a rule lives, the languages it affects, its source and state, the filters each page keeps as its own, the recent searches, and the rule table's rows on Search and under a filter), `pack-model.js` (a rule list's rules as filtered and sorted, the
+  logged ranking, whether a session is live), `models/rule-search.js` (in its own folder, which keeps `ui/` within the 25 files a folder may hold: finding rules across packs: where a rule lives, the languages it affects, its source and state, the filters each page keeps as its own, the recent searches, and the rule table's rows on Search and under a filter), `pack-model.js` (a rule list's rules as filtered and sorted, the
   whole-pack switch's state, the catalog's kinds, entries and order and the packs suggested for the repository, a pack
   sheet's rules, and what the message after adding a pack says it turns on), `history-model.js` (which rules History by rule lists under
   its All · Log only · Steered · Declined chips, each violation in one outcome, and which one it shows), `sessions-model.js` (a session's events as turns and tool

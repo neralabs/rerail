@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeScope, toStoredRules, type StoredRule } from "../../ui/poll.js";
 import { data, ui } from "../../ui/state.js";
 import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
-import { choices, clearCriteria, pageShown, tick } from "../../ui/rule-search.js";
+import { choices, clearCriteria, pageShown, tick } from "../../ui/models/rule-search.js";
 import { packSwitchWrites, settingWrites } from "../../ui/settings-writes.js";
 import { isFromPack, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
 import { RULE_RISKS } from "../../src/engine/index.js";

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { data, ui } from "../../ui/state.js";
+import { data, ui } from "../../../ui/state.js";
 import {
   alsoRules, applied, carryToSearch, choices, clearCriteria, clearDraft, criteria, customPackLabel, draft, draftCount, homeOf, languagesOf, matches, menuCustomPacks, menuGroups,
   pageShown, recentSearches, rememberSearch, searchCount, showDraft, sourceOf, stateOf, tableRows, tick,
-} from "../../ui/rule-search.js";
+} from "../../../ui/models/rule-search.js";
 
 type SourceKind = "pack" | "library_rule";
 

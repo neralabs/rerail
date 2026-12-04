@@ -128,7 +128,7 @@ export const ui = {
   view: "overview",
   pack: null,
   range: 7,
-  /** The word typed in a rule list's search box, lower case; the list's filters are `criteria` (rule-search.js). */
+  /** The word typed in a rule list's search box, lower case; the list's filters are `criteria` (models/rule-search.js). */
   query: "",
   sort: "violations",
   /** The sheet: `{ kind: "rule", id }`, `{ kind: "pack", id }`, or null. */

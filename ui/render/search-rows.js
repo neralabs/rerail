@@ -1,7 +1,7 @@
 /**
  * What a rule list shows beside its rules: the labels on a rule's second line (its risk as a chip; the same chips,
  * counted, under a pack on Add rule packs), the rule table's
- * rows that are not rules (`tableRows` in rule-search.js: a heading before each place's results on Search, Search's
+ * rows that are not rules (`tableRows` in models/rule-search.js: a heading before each place's results on Search, Search's
  * start, and under a narrowed page the matches the other packs hold), and on a language pack's page the line that
  * counts the rules for its language that live elsewhere.
  */
@@ -9,7 +9,7 @@ import { h, icon, setAttr, setContent } from "../dom.js";
 import { fmt, plural } from "../format.js";
 import { riskLabel, RISK_LABELS } from "../derive.js";
 import { dimensionsOf, repoName, rulesArray } from "../state.js";
-import { alsoRules, byHomeCount, choices, draft, draftCount, draftOn, foundByTags, homePack, languageName, packLanguage, recentSearches, someNames } from "../rule-search.js";
+import { alsoRules, byHomeCount, choices, draft, draftCount, draftOn, foundByTags, homePack, languageName, packLanguage, recentSearches, someNames } from "../models/rule-search.js";
 import { paintChoices, riskMark } from "./rule-controls.js";
 
 /** What goes wrong when a rule of each risk is broken, in a line (docs/rule-dimensions.md). */

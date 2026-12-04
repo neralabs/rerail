@@ -9,7 +9,7 @@ import { type RuleCatalog, PACKAGE_ROOT, readRuleCatalog, recordCheckout, ruleSe
 import { toStoredRules } from "../../ui/poll.js";
 import { isRunning } from "../../ui/derive.js";
 import { data, runningCount } from "../../ui/state.js";
-import { clearCriteria, matches, tick } from "../../ui/rule-search.js";
+import { clearCriteria, matches, tick } from "../../ui/models/rule-search.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const RULE = "typescript-eslint-consistent-type-definitions";

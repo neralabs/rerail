@@ -6,7 +6,7 @@
  */
 import { categoryLabel, isLog, isRunning } from "./derive.js";
 import { activityOf, fires, isAttached, rulesArray, ruleSections, titleOf, ui } from "./state.js";
-import { matches } from "./rule-search.js";
+import { matches } from "./models/rule-search.js";
 
 /** The Sort select of a pack page: `ui.sort` values `sortPageRules` reads. */
 export const PAGE_SORTS = [["violations", "Most violations logged"], ["recent", "Most recent violations logged"], ["newest", "Newest first"], ["az", "A to Z"]];

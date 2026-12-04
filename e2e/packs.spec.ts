@@ -60,6 +60,9 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await page.locator('#content [data-f="state:off"]').check();
     await expect(ruleSwitches(page)).toHaveCount(rules.length - on);
     await expect(page.locator("#content .fresult")).toHaveText(`Showing ${rules.length - on} of ${rules.length} rules`);
+    // The open menu lies over the line below it: Esc closes it.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#content details.fmenu[open]")).toHaveCount(0);
     await page.locator('#content [data-act="fclear"]').click();
     await expect(ruleSwitches(page)).toHaveCount(rules.length);
   });

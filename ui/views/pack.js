@@ -18,7 +18,7 @@ import { CUSTOM_RULES, isCustomPack, isWorktreePack } from "../derive.js";
 import { data, ui, packById, repoName, totalFires, rangeLabel, fires, isAttached, isRepoRule, onCustomRules } from "../state.js";
 import { invalidate, writes } from "../shell.js";
 import { enforcementCounts, pageKey, pageRules, packSwitch, runningOf, shownRules, switchTurnsOn } from "../pack-model.js";
-import { onSearch, searchCount, tableRows } from "../rule-search.js";
+import { onSearch, searchCount, tableRows } from "../models/rule-search.js";
 import { alsoLine } from "../render/search-rows.js";
 import { CREATE_COMMAND, renderRuleTable } from "../render/rules.js";
 import { ruleControls, ruleControlActions, ruleControlInput, ruleControlChange } from "../render/rule-controls.js";

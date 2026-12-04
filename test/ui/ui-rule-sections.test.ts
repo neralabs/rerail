@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { data, editIsCopy, keptPacks, ruleSections, ui } from "../../ui/state.js";
 import { historyOrigin } from "../../ui/history-model.js";
-import { choices, clearCriteria, sourceOf } from "../../ui/rule-search.js";
+import { choices, clearCriteria, sourceOf } from "../../ui/models/rule-search.js";
 import { attachedPacksOf } from "../../ui/poll.js";
 
 type SourceKind = "pack" | "rerail_rule" | "library_rule";
