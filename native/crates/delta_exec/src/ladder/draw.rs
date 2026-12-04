@@ -270,6 +270,11 @@ pub enum Kind {
     /// holds it too (two rules of a union) or another row of its input shares its first column (a projection's two
     /// derivations); where none does, the row added to the other pair input, a second derivation for a later step.
     Twice,
+    /// A negation's match flipped (R7, D3's change term): a row of `e` or `f` taken as the key of another input (the
+    /// other pair input the whole row, `g` its first column). The key's match comes (added where that input lacks
+    /// it), goes (its last match taken), or comes on a value no input holds (a row of `e` or `f` and its key added in
+    /// one step: a key labelled anew). Drawn again, or undone, a match that came in one step goes in the next.
+    Flip,
     /// A row's support taken while another derivation holds (R10): a live row `(a, b)` of a pair input gone, and a way
     /// round it, `(a, c)` and `(c, b)`, added in the same step; a head row it derived goes for now and comes back at a
     /// higher level.
@@ -285,7 +290,7 @@ pub enum Kind {
 
 /// The edit kinds a rung's chains draw after their first (§4): R1's add, remove, identity (by value too), to ∅,
 /// rewrite and undo; both sides from R2's two atoms; a relation read twice from R4's self-joins; two derivations from
-/// R5's unions; another support from R10; the documents' from R12. R8's
+/// R5's unions; a negation's flip from R7; another support from R10; the documents' from R12. R8's
 /// recursion only adds (Δfix's adds).
 pub fn kinds(f: Features) -> Vec<Kind> {
     if f.recursion && !f.neg {
@@ -300,6 +305,9 @@ pub fn kinds(f: Features) -> Vec<Kind> {
     }
     if f.unions {
         k.push(Kind::Twice);
+    }
+    if f.neg {
+        k.push(Kind::Flip);
     }
     if f.mutual {
         k.push(Kind::Support);
@@ -402,6 +410,36 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     step[p].push((r, -1));
                 } else if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
                     step[q].push((r, 1));
+                }
+            }
+            Kind::Flip => {
+                let (p, q) = [(0, 1), (1, 0), (0, 2), (1, 2)][rng.below(4)];
+                let key = |r: &Vec<i64>| if q == 2 { vec![r[0]] } else { r.clone() };
+                let matched: Vec<Vec<i64>> = live[q].iter().filter(|k| live[p].iter().any(|r| key(r) == **k)).cloned().collect();
+                // The drawn form first, then the others: a step is empty only where no form can flip.
+                let first = rng.below(3);
+                for form in (0..3).map(|i| (first + i) % 3) {
+                    if form == 0 && !matched.is_empty() {
+                        step[q].push((matched[rng.below(matched.len())].clone(), -1));
+                        break;
+                    }
+                    if form == 1 {
+                        let held: BTreeSet<i64> = live.iter().flatten().flatten().copied().collect();
+                        let d = rng.domain();
+                        if let Some(v) = (0..d).map(|i| (rng.value() + i) % d).find(|v| !held.contains(v)) {
+                            let r = vec![v, rng.value()];
+                            step[p].push((r.clone(), 1));
+                            step[q].push((key(&r), 1));
+                            break;
+                        }
+                    }
+                    if form == 2 {
+                        let lacking: Vec<Vec<i64>> = live[p].iter().map(&key).filter(|k| !live[q].contains(k)).collect();
+                        if let Some(k) = lacking.get(rng.below(lacking.len().max(1))).cloned() {
+                            step[q].push((k, 1));
+                            break;
+                        }
+                    }
                 }
             }
             Kind::Support => {

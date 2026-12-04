@@ -664,6 +664,70 @@ fn r7_grid() {
     grid(7, 16);
 }
 
+/// R7's *flip* edit (`draw::Kind::Flip`): over chains of flips alone, nearly every step changes a row whose key a row
+/// of another input holds, so a negation over it flips.
+#[test]
+fn r7_flips_make_and_take_matches() {
+    use super::draw::{Kind, chain_of, states};
+    let (mut steps, mut flipped) = (0, 0);
+    for seed in 0..32 {
+        let (chain, _) = chain_of(&mut Rng::new(seed), 8, &[Kind::Flip]);
+        let live = states(&chain);
+        for (k, step) in chain.iter().enumerate().skip(1) {
+            steps += 1;
+            let keyed = |q: usize, r: &Vec<i64>| (0..2).filter(|&p| p != q).any(|p| live[k + 1][p].iter().chain(&live[k][p]).any(|o| if q == 2 { o[0] == r[0] } else { o == r }));
+            flipped += usize::from((0..3).any(|q| step[q].iter().any(|(r, _)| keyed(q, r))));
+        }
+    }
+    assert!(flipped * 10 >= steps * 8, "{flipped} of {steps} flip steps change a matched key");
+}
+
+/// R7: D3's flips both ways. `p` projects `e` where `!f(x, _)` holds: `f(1, _)`'s match comes, one of its two matches
+/// goes (no flip), its last goes (the row back), then `f(2, 1)` comes on the other key.
+#[test]
+fn r7_a_negations_flips_both_ways() {
+    named_case(
+        "p(x) :- e(x, _), !f(x, _).\n",
+        "+e(1, 2) +e(2, 3); +f(1, 7) +f(1, 8); -f(1, 7); -f(1, 8); +f(2, 1)",
+        "+e(5, 5); +f(5, 0); -f(5, 0)",
+        &[
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]])],
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 1]])],
+        ],
+    );
+}
+
+/// R7: a negation's kept side, no match before or after. `e`'s changes probe `f`'s kept rows: `(3, 5)` meets none,
+/// `(3, 4)` meets `f(3, 4)`; `f`'s change `(9, 9)` meets no row of `e`.
+#[test]
+fn r7_a_negations_kept_side() {
+    named_case(
+        "q(x, y) :- e(x, y), !f(x, y).\n",
+        "+e(1, 2) +f(3, 4); +e(3, 5); +e(3, 4); -e(1, 2) +f(9, 9)",
+        "+e(6, 6) +f(7, 7); -e(6, 6)",
+        &[&[("q", &[&[1, 2]])], &[("q", &[&[1, 2], &[3, 5]])], &[("q", &[&[1, 2], &[3, 5]])], &[("q", &[&[3, 5]])]],
+    );
+}
+
+/// R7: a negation whose relation is derived in the stratum below and changes in the same step. `q` reads `f` where
+/// `!p(x)`, `p` projecting `e`: `p` moves from 1 to 2, then `p(1)` comes back as `f(1, 6)` comes, in one step.
+#[test]
+fn r7_a_negation_of_a_lower_strata_head_that_changes_in_the_same_step() {
+    named_case(
+        "p(x) :- e(x, _).\nq(x, y) :- f(x, y), !p(x).\n",
+        "+e(1, 1) +f(1, 2) +f(2, 3); -e(1, 1) +e(2, 5); +e(1, 4) +f(1, 6)",
+        "+e(7, 7) +f(7, 1); -e(7, 7)",
+        &[
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 1]]), ("q", &[&[2, 3]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]]), ("q", &[&[1, 2]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]])],
+        ],
+    );
+}
+
 use super::check::R8_PROGRAM as CLOSURE;
 
 /// A chain over `e` alone: each step's rows added.

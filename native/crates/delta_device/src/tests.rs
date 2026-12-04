@@ -800,6 +800,12 @@ fn r6_holds_on_the_device_or_mixed() {
     rung_on_the_device_or_mixed(6);
 }
 
+/// C10 at R7.
+#[test]
+fn r7_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(7);
+}
+
 /// the UKL versions give the twins' rows, work and launches wherever each launch runs).
 #[test]
 fn the_ladder_holds_on_the_device_or_mixed() {
