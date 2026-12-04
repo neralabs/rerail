@@ -15,8 +15,10 @@ pub trait Sweep<'r, S: Syntax<'r>> {
     /// What an open node keeps for its children and its close.
     type Frame;
     type Error;
-    /// `node` opens, its parent's frame given (`None` at the root, which `top` frames).
-    fn open(&mut self, node: &S, parent: Option<&mut Self::Frame>) -> Result<Self::Frame, Self::Error>;
+    /// `node` opens, its parent and the parent's frame given (`None` at the root). Which of its parent's fields the
+    /// node fills is `node.fills(parent, field)` (design "Reference Graph in One Sweep", T3): a handler that waits
+    /// for a child of a field asks each child as it opens rather than looking ahead.
+    fn open(&mut self, node: &S, parent: Option<(&S, &mut Self::Frame)>) -> Result<Self::Frame, Self::Error>;
     /// `node`'s subtree has been read.
     fn close(&mut self, node: &S, frame: Self::Frame, parent: Option<&mut Self::Frame>) -> Result<(), Self::Error>;
 }
@@ -28,7 +30,7 @@ pub fn sweep<'r, S: Syntax<'r>, W: Sweep<'r, S>>(root: &S, handlers: &mut W) -> 
         while open.last().is_some_and(|&(_, at, _)| at >= depth) {
             close_top(&mut open, handlers)?;
         }
-        let frame = handlers.open(&node, open.last_mut().map(|(_, _, frame)| frame))?;
+        let frame = handlers.open(&node, open.last_mut().map(|(up, _, frame)| (&*up, frame)))?;
         open.push((node, depth, frame));
     }
     while !open.is_empty() {
@@ -51,9 +53,9 @@ impl<'r, S: Syntax<'r>, A: Sweep<'r, S>, B: Sweep<'r, S, Error = A::Error>> Swee
     type Frame = (A::Frame, B::Frame);
     type Error = A::Error;
 
-    fn open(&mut self, node: &S, parent: Option<&mut Self::Frame>) -> Result<Self::Frame, A::Error> {
+    fn open(&mut self, node: &S, parent: Option<(&S, &mut Self::Frame)>) -> Result<Self::Frame, A::Error> {
         let (a, b) = match parent {
-            Some((a, b)) => (Some(a), Some(b)),
+            Some((up, (a, b))) => (Some((up, a)), Some((up, b))),
             None => (None, None),
         };
         let a = self.0.open(node, a)?;
@@ -83,7 +85,7 @@ impl<'r, S: Syntax<'r>, E> Sweep<'r, S> for Nothing<E> {
     type Frame = ();
     type Error = E;
 
-    fn open(&mut self, _: &S, _: Option<&mut ()>) -> Result<(), E> {
+    fn open(&mut self, _: &S, _: Option<(&S, &mut ())>) -> Result<(), E> {
         Ok(())
     }
 

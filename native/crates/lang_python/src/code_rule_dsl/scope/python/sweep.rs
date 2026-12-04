@@ -106,6 +106,34 @@ struct Def<S> {
     globals: Option<u32>,
 }
 
+/// The ids of a parent's children its `Kids` waits for by field (a clause, a body, a definition's return type), each
+/// claimed by the first child that fills its field as the children open (design "Reference Graph in One Sweep", T3):
+/// `child_by_field_id`'s child, found without reading ahead. Every child claims, marked or not.
+fn claim<'r, S: Syntax<'r>>(node: &S, up: &S, parent: &mut Frame<S>) {
+    let fields = fields();
+    let take = |slot: &mut Option<usize>, field: u16| {
+        if slot.is_none() && node.fills(up, field) {
+            *slot = Some(id(node));
+        }
+    };
+    match &mut parent.kids {
+        Kids::If { condition } => take(condition, fields.condition),
+        Kids::Try { body, .. } | Kids::With { body } => take(body, fields.body),
+        Kids::CaseClause { consequence, .. } => take(consequence, fields.consequence),
+        Kids::For { body, alternative, .. } => {
+            take(body, fields.body);
+            take(alternative, fields.alternative);
+        }
+        Kids::Alias { right, .. } => take(right, fields.right),
+        Kids::Def(def) => match def.tag {
+            Tag::FunctionDefinition => take(&mut def.return_type, fields.return_type),
+            Tag::ClassDefinition => take(&mut def.superclasses, fields.superclasses),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
 /// How a node's children are read (unmarked ones; a mark decides first).
 enum Kids<S> {
     /// Not at all.
@@ -259,8 +287,8 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
     type Frame = Frame<S>;
     type Error = BuildError;
 
-    fn open(&mut self, node: &S, parent: Option<&mut Frame<S>>) -> Result<Frame<S>, BuildError> {
-        let Some(parent) = parent else {
+    fn open(&mut self, node: &S, parent: Option<(&S, &mut Frame<S>)>) -> Result<Frame<S>, BuildError> {
+        let Some((up, parent)) = parent else {
             if let Some(st) = self.start {
                 self.apply(&st);
                 let mut frame = Frame { st, kids: Kids::Inert, close: Close::None, entered: 0, globals: None };
@@ -270,6 +298,7 @@ impl<'r, S: Syntax<'r>> Sweep<'r, S> for Sweeper<'_, '_, '_, S> {
             // The module: its named children evaluated, the module itself not.
             return Ok(Frame { st: ROOT, kids: Kids::Named, close: Close::None, entered: 0, globals: None });
         };
+        claim(node, up, parent);
         let mut st = parent.st;
         let mut globals = self.globals_of(node, parent.globals);
         if let Kids::Def(def) = &parent.kids
@@ -730,8 +759,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
                     let role = Role::TypeParams { owner: id(node), start: range.start, end: range.end };
                     self.mark(parameters, role, Change::default());
                 }
-                let right = field(node, fields.right);
-                frame.kids = Kids::Alias { right: right.as_ref().map(id), owner: id(node) };
+                frame.kids = Kids::Alias { right: None, owner: id(node) };
             }
             Tag::Assignment => {
                 self.v.dunder_all(node);
@@ -802,11 +830,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
                     let offset = right.as_ref().map_or(left.range().end, |right| right.range().end);
                     self.mark(&left, Role::Targets { offset, site: site(Form::For, node), pending }, Change::default());
                 }
-                frame.kids = Kids::For {
-                    body: field(node, fields.body).as_ref().map(id),
-                    alternative: field(node, fields.alternative).as_ref().map(id),
-                    pending,
-                };
+                frame.kids = Kids::For { body: None, alternative: None, pending };
             }
             Tag::NamedExpression => {
                 frame.kids = Kids::Inert;
@@ -877,9 +901,9 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
                 }
                 frame.kids = Kids::Inert;
             }
-            Tag::If => frame.kids = Kids::If { condition: field(node, fields.condition).as_ref().map(id) },
-            Tag::Try => frame.kids = Kids::Try { body: field(node, fields.body).as_ref().map(id), shared: None },
-            Tag::With => frame.kids = Kids::With { body: field(node, fields.body).as_ref().map(id) },
+            Tag::If => frame.kids = Kids::If { condition: None },
+            Tag::Try => frame.kids = Kids::Try { body: None, shared: None },
+            Tag::With => frame.kids = Kids::With { body: None },
             Tag::Delete => {
                 frame.kids = Kids::Delete {
                     conditional: conditional_delete(node),
@@ -966,10 +990,7 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
                 frame.kids = Kids::Inert;
             }
             Tag::CaseClause => {
-                frame.kids = Kids::CaseClause {
-                    consequence: field(node, fields.consequence).as_ref().map(id),
-                    offset: node.range().start,
-                };
+                frame.kids = Kids::CaseClause { consequence: None, offset: node.range().start };
             }
             Tag::DottedName => {
                 // Outside imports and patterns: only the head names a binding.
@@ -1008,8 +1029,8 @@ impl<'r, S: Syntax<'r>> Sweeper<'_, '_, '_, S> {
             parameters_id: parameters.as_ref().map(id),
             parameters,
             body: body.as_ref().map(id),
-            return_type: field(node, fields.return_type).filter(|_| tag == Tag::FunctionDefinition).as_ref().map(id),
-            superclasses: field(node, fields.superclasses).filter(|_| tag == Tag::ClassDefinition).as_ref().map(id),
+            return_type: None,
+            superclasses: None,
             scope: None,
             globals,
         };

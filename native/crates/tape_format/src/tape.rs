@@ -122,7 +122,16 @@ pub struct CodeTable {
     /// the matcher wave's per-node `TapeDoc::entry` was 0.8 µs a node on the M3 with them, t57 §8).
     at: *const u32,
     n: usize,
+    /// Each code's fact word (`facts`), made once with the table: what a point read of a node's kind, field or
+    /// alias asks, in one load, not the code's record and its alias and classes slices (design "Reference Graph in
+    /// One Sweep", T2).
+    facts: Box<[u64]>,
 }
+
+/// A fact word (`CodeTable::facts`): the kind in bits 0–15, the field in 16–31, the flags in 32–39, then whether the
+/// code has an alias, and whether that alias is named.
+pub const FACT_ALIAS: u64 = 1 << 40;
+pub const FACT_ALIAS_NAMED: u64 = 1 << 41;
 
 // SAFETY: `at` and `n` are `words`' slice, which the `Arc` keeps alive and no one writes (`Words` is a shared,
 // read-only `AsRef`); the table is as `Send` and `Sync` as its `Words`.
@@ -162,7 +171,23 @@ impl CodeTable {
             let w: &[u32] = (*words).as_ref();
             (w.as_ptr(), w.len())
         };
-        CodeTable { _words: words, at, n }
+        let mut table = CodeTable { _words: words, at, n, facts: Box::default() };
+        table.facts = (0..table.len() as u32)
+            .map(|number| {
+                let r = table.rec(number);
+                let alias = r[1] >> 8 & 1 != 0;
+                u64::from(r[0]) | u64::from(r[1] as u8) << 32
+                    | if alias { FACT_ALIAS } else { 0 }
+                    | if alias && r[1] >> 9 & 1 != 0 { FACT_ALIAS_NAMED } else { 0 }
+            })
+            .collect();
+        table
+    }
+
+    /// Code `number`'s fact word: its kind (`as u16`), field (`>> 16`), flags (`>> 32`) and alias bits.
+    #[inline(always)]
+    pub fn facts(&self, number: u32) -> u64 {
+        self.facts[number as usize]
     }
 
     /// The words of the table of `entries` (`over` reads them).
@@ -614,6 +639,14 @@ pub trait Tape {
     #[inline(always)]
     fn end_with_start(&self, i: usize, _start: u64) -> u64 {
         self.end(i)
+    }
+    /// `first`'s subtree read in order (design "Reference Graph in One Sweep", T1, T5): each node's code, the id just
+    /// past its subtree, and its start. A format that stores starts relatively reads each from the one before.
+    fn preorder_reads(&self, first: usize) -> impl Iterator<Item = (u32, usize, u64)> + '_ {
+        (first..self.subtree_end(first)).map(move |i| {
+            let (code, end) = self.code_and_end(i);
+            (code, end, self.start(i))
+        })
     }
     /// `match_groups` over the blocks `block` admits alone (block `b`: nodes `f16::Z * b ..`), as a planner tells
     /// them from the tape's presence (`has_kind`): a format 16 or 16z tape reads no codes of a block left out.

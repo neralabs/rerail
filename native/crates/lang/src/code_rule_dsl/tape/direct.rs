@@ -8,7 +8,7 @@
 
 use super::{CODE_ERROR, ERROR_SYMBOL, Grammar, NONE, TapeDoc};
 use ast_grep_core::{Doc, Node};
-use rerail_tape_format::tape::EntryRef;
+use rerail_tape_format::tape::{EntryRef, FACT_ALIAS, FACT_ALIAS_NAMED};
 /// The tape's API, which `OnDirect::on` is generic over.
 pub use rerail_tape_format::tape::Tape;
 use std::borrow::Cow;
@@ -33,6 +33,17 @@ pub trait Syntax<'r>: Clone {
     }
     /// The first child filling field `id` (0: none).
     fn child_by_field_id(&self, id: u16) -> Option<Self>;
+    /// Whether this node, a child of `parent`, fills field `id` (design "Reference Graph in One Sweep", T3): asked as
+    /// the children are read in order, its first `true` is `child_by_field_id`'s child. A tape's node answers from its
+    /// own code; another asks its parent.
+    fn fills(&self, parent: &Self, id: u16) -> bool {
+        id != 0 && parent.child_by_field_id(id).is_some_and(|child| child.node_id() == self.node_id())
+    }
+    /// The node numbered `id` in this node's subtree, where its document's numbers address nodes (a tape's: T4);
+    /// `None` where they do not, or the number is outside the subtree.
+    fn node_at(&self, _id: usize) -> Option<Self> {
+        None
+    }
     /// The first child filling the field named `name`.
     fn field(&self, name: &str) -> Option<Self>;
     /// The children filling the field named `name`.
@@ -164,7 +175,11 @@ pub struct TNode<'a, T: Tape> {
     index: u32,
     up: u32,
     code: u32,
+    /// Its start where the read that reached it had it (a preorder's, T1), else `NO_START`: the tape is asked.
+    start: u32,
 }
+
+const NO_START: u32 = u32::MAX;
 
 impl<T: Tape> Clone for TNode<'_, T> {
     fn clone(&self) -> Self {
@@ -177,11 +192,16 @@ const UNKNOWN: u32 = u32::MAX - 1;
 
 impl<'a, T: Tape> TNode<'a, T> {
     fn root(d: &'a Direct<'a, T>) -> Self {
-        Self { d, index: 0, up: NONE, code: d.tape.code(0) }
+        Self { d, index: 0, up: NONE, code: d.tape.code(0), start: NO_START }
     }
     #[inline]
     fn at(&self, index: u32, up: u32) -> Self {
-        Self { d: self.d, index, up, code: self.d.tape.code(index as usize) }
+        Self { d: self.d, index, up, code: self.d.tape.code(index as usize), start: NO_START }
+    }
+    /// The code's fact word (`CodeTable::facts`, T2).
+    #[inline(always)]
+    fn facts(&self) -> u64 {
+        self.d.tape.table().facts(self.code)
     }
     #[inline]
     fn entry(&self) -> EntryRef<'a> {
@@ -190,7 +210,7 @@ impl<'a, T: Tape> TNode<'a, T> {
     /// The field this node fills in its parent (0: none).
     #[inline]
     pub fn field_id(&self) -> u16 {
-        self.entry().field
+        (self.facts() >> 16) as u16
     }
     /// The node numbered `index` in this node's document.
     pub fn node(&self, index: u32) -> Self {
@@ -218,22 +238,24 @@ impl<'a, T: Tape> TNode<'a, T> {
 impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
     #[inline]
     fn kind_id(&self) -> u16 {
-        let e = self.entry();
-        if e.flags & CODE_ERROR != 0 { ERROR_SYMBOL } else { e.kind }
+        let f = self.facts();
+        if (f >> 32) as u8 & CODE_ERROR != 0 { ERROR_SYMBOL } else { f as u16 }
     }
     fn kind(&self) -> Cow<'_, str> {
-        let e = self.entry();
-        Cow::Borrowed(e.alias.map_or_else(|| self.d.grammar.kind_name(self.kind_id()).expect("validated grammar symbol"), |alias| alias.0))
+        if self.facts() & FACT_ALIAS != 0 && let Some(alias) = self.entry().alias {
+            return Cow::Borrowed(alias.0);
+        }
+        Cow::Borrowed(self.d.grammar.kind_name(self.kind_id()).expect("validated grammar symbol"))
     }
     #[inline]
     fn is_named(&self) -> bool {
-        let e = self.entry();
-        e.alias.map_or_else(|| self.d.grammar.kind_is_named(self.kind_id()), |alias| alias.1)
+        let f = self.facts();
+        if f & FACT_ALIAS != 0 { f & FACT_ALIAS_NAMED != 0 } else { self.d.grammar.kind_is_named(self.kind_id()) }
     }
     #[inline]
     fn range(&self) -> Range<usize> {
         let t = self.d.tape;
-        let start = t.start(self.index as usize);
+        let start = if self.start != NO_START { u64::from(self.start) } else { t.start(self.index as usize) };
         start as usize..t.end_with_start(self.index as usize, start) as usize
     }
     fn text(&self) -> Cow<'a, str> {
@@ -245,22 +267,33 @@ impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
     fn document(&self) -> Self {
         self.node(0)
     }
-    /// A tape's subtree is the ids from this node to its subtree's end: read in order, the open ancestors on a stack
-    /// (each with where its subtree ends) give each node its parent and depth, no child list made.
+    #[inline]
+    fn fills(&self, _parent: &Self, id: u16) -> bool {
+        id != 0 && self.field_id() == id
+    }
+    #[inline]
+    fn node_at(&self, id: usize) -> Option<Self> {
+        let first = self.index as usize;
+        (first <= id && id < self.d.tape.subtree_end(first)).then(|| self.node(id as u32))
+    }
+    /// A tape's subtree is the ids from this node to its subtree's end: read in order (`Tape::preorder_reads`: each
+    /// node's code, subtree end and start, T1), the open ancestors on a stack (each with where its subtree ends) give
+    /// each node its parent and depth, no child list made.
     fn preorder(&self) -> impl Iterator<Item = (Self, u32)> + '_ {
         let t = self.d.tape;
         let first = self.index as usize;
-        let end = t.subtree_end(first);
         // Open ancestors: (index, subtree end).
         let mut open: Vec<(u32, usize)> = Vec::new();
         let me = *self;
-        (first..end).map(move |i| {
+        t.preorder_reads(first).enumerate().map(move |(at, (code, end, start))| {
+            let i = first + at;
             while open.last().is_some_and(|&(_, end)| i >= end) {
                 open.pop();
             }
-            let node = if i == first { me } else { me.at(i as u32, open.last().map_or(NONE, |&(p, _)| p)) };
+            let up = if i == first { me.up } else { open.last().map_or(NONE, |&(p, _)| p) };
+            let node = Self { d: me.d, index: i as u32, up, code, start: start as u32 };
             let depth = open.len() as u32;
-            open.push((i as u32, t.subtree_end(i)));
+            open.push((i as u32, end));
             (node, depth)
         })
     }

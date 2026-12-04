@@ -690,6 +690,54 @@ pub mod f17 {
         pub v: &'a TapeView,
     }
 
+    /// A tape's nodes read in order (design "Reference Graph in One Sweep", T1 and T5): each one's code, the id past
+    /// its subtree, and its start, held to the source. A start is the node before's plus its gap (its group's first,
+    /// at a group's first node), not its group's gaps summed again; escaped codes, sizes and gaps are read by a cursor
+    /// a side list, which only moves forward.
+    pub struct Walk<'a> {
+        s: S<'a>,
+        i: u32,
+        to: u32,
+        /// The node before's start as the tape states it (`S::start_stated`).
+        stated: u32,
+        fresh: bool,
+        /// The codes', sizes' and gaps' side lists' cursors.
+        cursors: [u32; 3],
+    }
+
+    impl Iterator for Walk<'_> {
+        type Item = (u32, u32, u32);
+
+        #[inline]
+        fn next(&mut self) -> Option<(u32, u32, u32)> {
+            if self.i >= self.to {
+                return None;
+            }
+            let (s, i) = (self.s, self.i);
+            self.i += 1;
+            let v = s.v;
+            let byte = u32::from(s.t[v.columns[2] as usize + i as usize]);
+            let code = if byte < v.cut {
+                byte
+            } else {
+                v.cut.wrapping_add((byte - v.cut).wrapping_mul(v.per)).wrapping_add(s.side_next(SIDE_CODES, i, &mut self.cursors[0]))
+            };
+            let (g, r) = s.group(i);
+            let b = g[s.at(SIZES) + r];
+            let size = if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_SIZES, i, &mut self.cursors[1]) }.max(1);
+            self.stated = if self.fresh {
+                self.fresh = false;
+                s.start_stated(i)
+            } else if r == 0 {
+                u32::from_le_bytes(g[START..START + 4].try_into().unwrap())
+            } else {
+                let b = g[s.at(GAPS) + r];
+                self.stated.wrapping_add(if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_GAPS, i, &mut self.cursors[2]) })
+            };
+            Some((code, i + size, self.stated.min(v.source_len)))
+        }
+    }
+
     #[inline(always)]
     fn u32le(t: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(t[at..at + 4].try_into().unwrap())
@@ -707,6 +755,53 @@ pub mod f17 {
         #[inline(always)]
         fn at(&self, f: usize) -> usize {
             field_at(f, self.v.stride)
+        }
+
+        /// Nodes `from..to` read in order (`Walk`).
+        pub fn walk(&self, from: u32, to: u32) -> Walk<'a> {
+            Walk {
+                s: *self,
+                i: from,
+                to,
+                stated: 0,
+                fresh: true,
+                cursors: [self.side_cursor(SIDE_CODES, from), self.side_cursor(SIDE_SIZES, from), self.side_cursor(SIDE_GAPS, from)],
+            }
+        }
+
+        /// Where side list `f`'s entries for nodes from `i` on start: its block's entries searched once.
+        fn side_cursor(&self, f: usize, i: u32) -> u32 {
+            let t = self.t;
+            let table = self.v.columns[1] as usize + 8 * f;
+            let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
+            let b = (i / SIDE_BLOCK) as usize;
+            let (mut lo, mut hi) = (u32le(t, starts + 4 * b) as usize, u32le(t, starts + 4 * b + 4) as usize);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if u32le(t, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
+            }
+            lo as u32
+        }
+
+        /// Node `i`'s value in side list `f`, for a reader in node order: from `cursor` on, within `i`'s block, then
+        /// the cursor past it (a search where the cursor finds none: `side`).
+        #[inline]
+        fn side_next(&self, f: usize, i: u32, cursor: &mut u32) -> u32 {
+            let t = self.t;
+            let table = self.v.columns[1] as usize + 8 * f;
+            let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
+            let b = (i / SIDE_BLOCK) as usize;
+            let (first, end) = (u32le(t, starts + 4 * b), u32le(t, starts + 4 * b + 4));
+            let mut c = (*cursor).max(first);
+            while c < end && u32le(t, entries + 8 * c as usize) < i {
+                c += 1;
+            }
+            if c < end && u32le(t, entries + 8 * c as usize) == i {
+                *cursor = c + 1;
+                return u32le(t, entries + 8 * c as usize + 4);
+            }
+            *cursor = c;
+            self.side(f, i)
         }
 
         /// Node `i`'s value in side list `f`: its block's entries searched.

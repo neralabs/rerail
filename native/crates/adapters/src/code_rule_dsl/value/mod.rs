@@ -42,12 +42,21 @@ thread_local! {
     pub static LINEAR_CHILDREN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A node of a file, by its byte range and kind: a binding's site, value or annotation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A node of a file, by its byte range and kind: a binding's site, value or annotation. `id`, its number in the
+/// document it was read from (design "Reference Graph in One Sweep", T4), finds it in one step where that document's
+/// numbers address nodes, checked against the range and kind; it is no part of what the reference names (`eq`).
+#[derive(Clone, Copy, Debug)]
 pub struct NodeRef {
     pub start: u32,
     pub end: u32,
     pub kind: u16,
+    pub id: u32,
+}
+
+impl PartialEq for NodeRef {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start, self.end, self.kind) == (other.start, other.end, other.kind)
+    }
 }
 
 impl NodeRef {
@@ -57,6 +66,7 @@ impl NodeRef {
             start: range.start as u32,
             end: range.end as u32,
             kind: node.kind_id(),
+            id: u32::try_from(node.node_id()).unwrap_or(u32::MAX),
         }
     }
 
@@ -68,6 +78,19 @@ impl NodeRef {
         if start >= end {
             let range = root.range();
             return (range.start == start && range.end == end && root.kind_id() == self.kind).then(|| root.clone());
+        }
+        // By its number, where it names the node `locate` finds: of this range and kind, in `root`'s subtree, and
+        // the outermost such (two nodes of one nonempty range nest).
+        if let Some(node) = root.node_at(self.id as usize) {
+            let range = node.range();
+            if range.start == start
+                && range.end == end
+                && node.kind_id() == self.kind
+                && (node.node_id() == root.node_id()
+                    || !node.parent().is_some_and(|parent| parent.range() == range && parent.kind_id() == self.kind))
+            {
+                return Some(node);
+            }
         }
         root.locate(start, end, self.kind)
     }

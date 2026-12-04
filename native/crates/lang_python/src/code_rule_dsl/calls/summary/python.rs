@@ -162,30 +162,47 @@ pub struct RecorderFrame {
 /// No node.
 const NO_NODE: u32 = u32::MAX;
 
-fn node_id<'r, S: Syntax<'r>>(node: Option<S>) -> u32 {
-    node.map_or(NO_NODE, |node| node.node_id() as u32)
-}
-
 impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Recorder<S> {
     type Frame = RecorderFrame;
     type Error = crate::code_rule_dsl::scope::BuildError;
 
     #[inline(always)]
-    fn open(&mut self, node: &S, parent: Option<&mut RecorderFrame>) -> Result<RecorderFrame, Self::Error> {
+    fn open(&mut self, node: &S, parent: Option<(&S, &mut RecorderFrame)>) -> Result<RecorderFrame, Self::Error> {
         let id = node.node_id() as u32;
         let shape = self.shapes.tag_of(node.kind_id());
         let mut wanted = false;
         let (slot, object, function, parameters, in_loop) = match parent {
-            Some(parent) => {
+            Some((up, parent)) => {
+                // The parent's fields, each claimed by the first child that fills it (`child_by_field_id`'s), as the
+                // children open (T3).
+                let fields = fields();
                 match parent.shape {
-                    Shape::Attribute if parent.object == id => wanted = true,
-                    Shape::Attribute if parent.attribute == id => parent.name = self.chains.name(node),
-                    Shape::Call if parent.function == id => wanted = true,
+                    Shape::Attribute if parent.object == NO_NODE && node.fills(up, fields.object) => {
+                        parent.object = id;
+                        wanted = true;
+                    }
+                    Shape::Attribute if parent.attribute == NO_NODE && node.fills(up, fields.attribute) => {
+                        parent.attribute = id;
+                        parent.name = self.chains.name(node);
+                    }
+                    Shape::Call if parent.function == NO_NODE && node.fills(up, fields.function) => {
+                        parent.function = id;
+                        wanted = true;
+                    }
                     Shape::Parenthesized if node.is_named() && shape != Shape::Comment => {
                         parent.parts += 1;
                         wanted = true;
                     }
+                    Shape::Function | Shape::Class if parent.body == NO_NODE && node.fills(up, fields.body) => {
+                        parent.body = id;
+                    }
                     _ => {}
+                }
+                if matches!(parent.shape, Shape::Function | Shape::Lambda)
+                    && parent.parameters == NO_NODE
+                    && node.fills(up, fields.parameters)
+                {
+                    parent.parameters = id;
                 }
                 (
                     if parent.body == id { parent.inner } else { parent.slot },
@@ -220,30 +237,19 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
             loops: shape.loops(in_loop),
             opens_function: false,
         };
-        if matches!(shape, Shape::Function | Shape::Lambda) {
-            frame.parameters = node_id(node.child_by_field_id(fields().parameters));
-            if shape == Shape::Function {
-                self.functions.push(node.range().start as u32);
-                frame.opens_function = true;
-            }
+        if shape == Shape::Function {
+            self.functions.push(node.range().start as u32);
+            frame.opens_function = true;
         }
         let kind = Kind::of_shape(shape);
         match kind {
             Kind::Definition => {
                 let inner = self.slots;
                 self.slots += 1;
-                frame.body = node_id(node.child_by_field_id(fields().body));
                 frame.inner = inner;
                 self.events.push(Event::Definition { node: node.clone(), slot, inner });
             }
             Kind::Call | Kind::Identifier | Kind::Attribute => {
-                if kind == Kind::Call {
-                    frame.function = node_id(node.child_by_field_id(fields().function));
-                }
-                if kind == Kind::Attribute {
-                    frame.object = node_id(node.child_by_field_id(fields().object));
-                    frame.attribute = node_id(node.child_by_field_id(fields().attribute));
-                }
                 frame.event = self.events.len() as u32;
                 self.events.push(Event::Node {
                     node: node.clone(),
