@@ -17,7 +17,7 @@ static traits as they do; each registers `&Pack::<Its>::NEW` as the engine loads
 import json, os, re, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
-DSL = os.path.join(ROOT, 'native/src/code_rule_dsl')
+DSL = os.path.join(ROOT, 'native/crates/adapters/src/code_rule_dsl')
 TOOL = os.environ.get('CRATIFY_BIN', 'cratify')
 OUT = os.path.join(DSL, 'language/adapter/pack.rs')
 # trait, item, kind (const: a method; fn: a method; free: the module's free function), method: for `cratify packify`
@@ -121,16 +121,25 @@ def boxed(ty):
 # Methods the rules below do not cover, written out: (declaration, bridge, free function).
 OVERRIDES = {
     'CallRules::definition_keys': (
-        """    fn calls_definition_keys<'s>(&self, name: &crate::code_rule_dsl::calls::names::Name, flags: u8, spellings: Box<dyn FnOnce(&crate::code_rule_dsl::calls::names::Name) -> Box<dyn Iterator<Item = crate::code_rule_dsl::calls::names::Name> + 's> + 's>, key: Box<dyn FnMut(crate::code_rule_dsl::calls::names::Name) + 's>);""",
-        """    fn calls_definition_keys<'s>(&self, name: &crate::code_rule_dsl::calls::names::Name, flags: u8, spellings: Box<dyn FnOnce(&crate::code_rule_dsl::calls::names::Name) -> Box<dyn Iterator<Item = crate::code_rule_dsl::calls::names::Name> + 's> + 's>, key: Box<dyn FnMut(crate::code_rule_dsl::calls::names::Name) + 's>) {
-        <<A as Adapter>::Calls as CallRules>::definition_keys(name, flags, spellings, key)
+        """    fn calls_definition_keys<'s>(&self, names: &crate::code_rule_dsl::calls::link_names::LinkNames, name: crate::code_rule_dsl::calls::link_names::LinkId, flags: u8, spellings: Box<dyn FnOnce(crate::code_rule_dsl::calls::link_names::LinkId) -> Box<dyn Iterator<Item = crate::code_rule_dsl::calls::link_names::LinkId> + 's> + 's>, key: Box<dyn FnMut(crate::code_rule_dsl::calls::link_names::LinkId) + 's>);""",
+        """    fn calls_definition_keys<'s>(&self, names: &crate::code_rule_dsl::calls::link_names::LinkNames, name: crate::code_rule_dsl::calls::link_names::LinkId, flags: u8, spellings: Box<dyn FnOnce(crate::code_rule_dsl::calls::link_names::LinkId) -> Box<dyn Iterator<Item = crate::code_rule_dsl::calls::link_names::LinkId> + 's> + 's>, key: Box<dyn FnMut(crate::code_rule_dsl::calls::link_names::LinkId) + 's>) {
+        <<A as Adapter>::Calls as CallRules>::definition_keys(names, name, flags, spellings, key)
     }""",
         """/// `CallRules::definition_keys` of `pack`.
-pub(crate) fn calls_definition_keys<'s, I: Iterator<Item = crate::code_rule_dsl::calls::names::Name> + 's>(pack: &dyn LanguagePack, name: &crate::code_rule_dsl::calls::names::Name, flags: u8, spellings: impl FnOnce(&crate::code_rule_dsl::calls::names::Name) -> I + 's, key: impl FnMut(crate::code_rule_dsl::calls::names::Name) + 's) {
-    pack.calls_definition_keys(name, flags, Box::new(move |name| Box::new(spellings(name)) as Box<dyn Iterator<Item = crate::code_rule_dsl::calls::names::Name> + 's>), Box::new(key))
+pub(crate) fn calls_definition_keys<'s, I: Iterator<Item = crate::code_rule_dsl::calls::link_names::LinkId> + 's>(pack: &dyn LanguagePack, names: &crate::code_rule_dsl::calls::link_names::LinkNames, name: crate::code_rule_dsl::calls::link_names::LinkId, flags: u8, spellings: impl FnOnce(crate::code_rule_dsl::calls::link_names::LinkId) -> I + 's, key: impl FnMut(crate::code_rule_dsl::calls::link_names::LinkId) + 's) {
+    pack.calls_definition_keys(names, name, flags, Box::new(move |name| Box::new(spellings(name)) as Box<dyn Iterator<Item = crate::code_rule_dsl::calls::link_names::LinkId> + 's>), Box::new(key))
 }
 """),
 }
+
+
+# The free functions crates above the adapters call (the crate split): public; the rest stay the crate's.
+PUBLIC = {'calls_callee_at', 'suppresses', 'syntax_parse_literal', 'value_decode', 'value_key_name', 'value_member_name',
+          'value_node_name', 'value_same_reference', 'value_spelled', 'value_structure', 'value_to_str'}
+
+
+def vis(method):
+    return 'pub' if method in PUBLIC else 'pub(crate)'
 
 
 def main(*flags):
@@ -195,7 +204,7 @@ def main(*flags):
                 if any(t.startswith('impl ') for _, t in args):
                     fsig = ', '.join(f'{p}: {t}' for p, (_, t) in zip(pats, args))
                     fargs = ', '.join(f'Box::new({p})' if t.startswith('impl ') else p for p, (_, t) in zip(pats, args))
-                    free.append(f'/// `{tname}::{it["name"]}` of `pack`.\n{cfgf}pub(crate) fn {m}{lt}(pack: &dyn LanguagePack, {fsig}){ret} {{\n    pack.{m}({fargs})\n}}\n')
+                    free.append(f'/// `{tname}::{it["name"]}` of `pack`.\n{cfgf}{vis(m)} fn {m}{lt}(pack: &dyn LanguagePack, {fsig}){ret} {{\n    pack.{m}({fargs})\n}}\n')
                 count['fn'] += 1
                 continue
             count['doc fn'] += 1
@@ -224,7 +233,7 @@ def main(*flags):
                 arms.append(f'    if TypeId::of::<D>() == TypeId::of::<{dty}>() {{\n        return {callx};\n    }}')
             free.append(
                 f'/// `{tname}::{it["name"]}` of `pack`, for `D`.\n'
-                f'{cfgf}pub(crate) fn {m}<{gl}>(pack: &dyn LanguagePack{", " if sig else ""}{sig}){ret} {{\n'
+                f'{cfgf}{vis(m)} fn {m}<{gl}>(pack: &dyn LanguagePack{", " if sig else ""}{sig}){ret} {{\n'
                 + '\n'.join(arms) +
                 f'\n    unreachable!("{m}: a document type no language pack takes: {{}}", std::any::type_name::<D>())\n}}\n')
     text = f'''//! Generated by tools/cratify/packgen.py; do not edit. The language pack interface, from the adapter traits.
@@ -249,15 +258,15 @@ use crate::code_rule_dsl::language::adapter::syntax::SyntaxRules;
 use crate::code_rule_dsl::language::adapter::value::ValueRules;
 
 /// A language family's rules, as the core asks them.
-pub(crate) trait LanguagePack: Send + Sync {{
+pub trait LanguagePack: Send + Sync {{
 {chr(10).join(decls)}
 }}
 
 /// An adapter's rules as a LanguagePack: each method the static one.
-pub(crate) struct Pack<A>(std::marker::PhantomData<fn() -> A>);
+pub struct Pack<A>(std::marker::PhantomData<fn() -> A>);
 
 impl<A> Pack<A> {{
-    pub(crate) const NEW: Self = Pack(std::marker::PhantomData);
+    pub const NEW: Self = Pack(std::marker::PhantomData);
 }}
 
 impl<A: Adapter + SyntaxRules> LanguagePack for Pack<A> {{
@@ -278,13 +287,13 @@ static PACKS: [OnceLock<&'static dyn LanguagePack>; Family::ALL.len()] = [const 
 
 /// Registers `family`'s pack; the first registration holds. The engine registers every pack its build has as it
 /// loads (`crate::install_languages`).
-pub(crate) fn register(family: Family, pack: &'static dyn LanguagePack) {{
+pub fn register(family: Family, pack: &'static dyn LanguagePack) {{
     let _ = PACKS[family as usize].set(pack);
 }}
 
 /// `family`'s pack. Every family the build has is registered as the engine loads: none is a build without that
 /// language's crate, which no file of the family reaches.
-pub(crate) fn pack(family: Family) -> &'static dyn LanguagePack {{
+pub fn pack(family: Family) -> &'static dyn LanguagePack {{
     PACKS[family as usize].get().copied().unwrap_or_else(|| panic!("no language pack registered for {{family:?}}"))
 }}
 '''

@@ -44,13 +44,13 @@ pub(super) fn occurrences(
         return Ok(occurrences);
     };
     let variable = crate::code_rule_dsl::language::kind_ids(table.language, &["variable_name"]);
-    for (index, scope) in table.scopes.iter().enumerate() {
-        for (name, bindings) in &scope.bindings {
+    for index in 0..table.scopes.len() {
+        for (name, bindings) in table.bindings.in_scope(index as u32) {
             for binding in bindings {
                 steps.take()?;
                 if let Some(node) = binding.name {
                     occurrences
-                        .entry((index as u32, name.clone()))
+                        .entry((index as u32, name.into()))
                         .or_default()
                         .push(node);
                 }
@@ -86,10 +86,11 @@ pub(super) fn build(table: &ScopeTable, steps: &mut Steps<'_>) -> Result<ScopeFa
     let mut facts: ScopeFacts = table
         .scopes
         .iter()
-        .map(|scope| {
-            scope
+        .enumerate()
+        .map(|(scope, _)| {
+            table
                 .bindings
-                .iter()
+                .in_scope(scope as u32)
                 .map(|(name, bindings)| {
                     let known = Facts {
                         used: Some(false),
@@ -97,7 +98,7 @@ pub(super) fn build(table: &ScopeTable, steps: &mut Steps<'_>) -> Result<ScopeFa
                         referenced: Some(false),
                         ..Facts::default()
                     };
-                    (name.clone(), vec![known; bindings.len()])
+                    (name.into(), vec![known; bindings.len()])
                 })
                 .collect()
         })
@@ -183,15 +184,15 @@ pub(super) fn build(table: &ScopeTable, steps: &mut Steps<'_>) -> Result<ScopeFa
     // A function's `global $x` reads the global `$x` whenever it is called, which the flow does not
     // follow: the global scope's bindings of `$x` may be used (Psalm's `referenced_globals`).
     let globals: BTreeSet<&str> = table
-        .scopes
-        .iter()
-        .flat_map(|scope| scope.bindings.iter())
+        .bindings
+        .every()
+        .map(|(_, name, bindings)| (name, bindings))
         .filter(|(_, bindings)| {
             bindings
                 .iter()
                 .any(|binding| binding.site.form == Form::Global)
         })
-        .map(|(name, _)| name.as_ref())
+        .map(|(name, _)| name)
         .collect();
     for (scope, scope_facts) in table.scopes.iter().zip(facts.iter_mut()) {
         if scope.kind != ScopeKind::Module {
@@ -272,9 +273,9 @@ fn holds_array(
         return true;
     }
     seen.push(key.clone());
-    let Some(binding) = table.scopes[key.0 as usize]
+    let Some(binding) = table
         .bindings
-        .get(key.1.as_ref())
+        .of(key.0, key.1.as_ref())
         .and_then(|bindings| bindings.get(key.2))
     else {
         return false;

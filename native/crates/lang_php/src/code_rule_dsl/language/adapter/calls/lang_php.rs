@@ -59,25 +59,26 @@ impl CallRules for Php {
 
     /// PHP compares function, class and method names case-insensitively: a definition is linked
     /// by its lowercased name.
-    fn definition_keys<I: Iterator<Item = Name>>(
-        name: &Name,
+    fn definition_keys<I: Iterator<Item = LinkId>>(
+        names: &LinkNames,
+        name: LinkId,
         _: u8,
-        _: impl FnOnce(&Name) -> I,
-        mut key: impl FnMut(Name),
+        _: impl FnOnce(LinkId) -> I,
+        mut key: impl FnMut(LinkId),
     ) {
-        let text = name.text();
+        let text = names.text(name);
         key(if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
-            Name::new(name.family(), &text.to_ascii_lowercase())
+            names.intern(names.family(name), &text.to_ascii_lowercase())
         } else {
-            name.clone()
+            name
         });
     }
 
-    fn label(name: &Name) -> Cow<'_, str> {
-        Cow::Owned(php::label(name.text()))
+    fn label(name: &str) -> Cow<'_, str> {
+        Cow::Owned(php::label(name))
     }
 
-    fn link(graph: &Graph, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link {
-        graph.link_php(name, hops, followed)
+    fn link(graph: &Graph, name: LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
+        graph.link_php(&name, hops, followed)
     }
 }

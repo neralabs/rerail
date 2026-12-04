@@ -802,8 +802,8 @@ fn const_item<'r, D: Doc>(
     let reference = table.reference(&node.range())?;
     let name = node.text();
     let (scope, index) = resolve_index(table, reference, name.as_ref())?;
+    let binding = table.bindings.of(scope, name.as_ref())?.get(index)?;
     let scope = table.scopes.get(scope as usize)?;
-    let binding = scope.bindings.get(name.as_ref())?.get(index)?;
     // A `const` item is bound at the start of its scope, a `let` after its declaration; a
     // `static`, a function or an import is bound with another form.
     if binding.site.form != Form::Assignment || binding.offset != scope.range.start {

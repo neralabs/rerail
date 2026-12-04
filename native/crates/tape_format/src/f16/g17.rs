@@ -677,6 +677,16 @@ impl Tape for F17<'_> {
     fn end_with_start(&self, i: usize, start: u64) -> u64 {
         start + u64::from(self.s().length(i as u32))
     }
+    /// A group at a time, in vectors (`f17::Kept`).
+    fn preorder_kept<'s>(&'s self, first: usize, pass: &'s crate::tape::CodeBits) -> impl Iterator<Item = r::Read> + 's {
+        let s = self.s();
+        s.kept(first as u32, first as u32 + s.size(first as u32), pass.bytes(s.v.cut, s.v.per))
+    }
+    /// One sequential reader (`f17::Walk`): starts from the one before's, escapes by cursor.
+    fn preorder_reads(&self, first: usize) -> impl Iterator<Item = (u32, usize, u64)> + '_ {
+        let s = self.s();
+        s.walk(first as u32, first as u32 + s.size(first as u32)).map(|(code, end, start)| (code, end as usize, u64::from(start)))
+    }
     /// A group's parents, its steps checked in one vector compare (`f17::S::parents`, AD-009).
     #[inline]
     fn each_parent(&self, from: usize, to: usize, mut f: impl FnMut(usize, Option<usize>)) {

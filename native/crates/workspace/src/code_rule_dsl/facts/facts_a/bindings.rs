@@ -38,8 +38,8 @@ pub fn build(doc: &TapeDoc) -> Result<Vec<Binding>, String> {
     // of another kind names no binding for `binds`.
     let name_kinds = [facts::intern("identifier"), facts::intern("dotted_name")];
     let mut by_site: rustc_hash::FxHashMap<(u32, u32, u16), Vec<Binding>> = Default::default();
-    for scope in &table.scopes {
-        for bindings in scope.bindings.values() {
+    for (scope_index, scope) in table.scopes.iter().enumerate() {
+        for (_, bindings) in table.bindings.in_scope(scope_index as u32) {
             for (index, b) in bindings.iter().enumerate() {
                 let Some(name) = b.name else { continue };
                 by_site.entry((name.start, name.end, name.kind)).or_default().push(Binding {

@@ -13,6 +13,7 @@ use super::{
 };
 use crate::code_rule_dsl::calls::closure::lang_rust::RustLinks as _;
 use crate::code_rule_dsl::calls::closure::{Graph, Link};
+use crate::code_rule_dsl::calls::link_names::{LinkId, LinkNames};
 use crate::code_rule_dsl::calls::names::Name;
 use crate::code_rule_dsl::calls::summary::{Callee, Summary};
 use crate::code_rule_dsl::calls::{self, FileTables};
@@ -273,9 +274,9 @@ impl ScopeRules for Rust {
         lookup: Lookup,
     ) -> Option<(&'t Binding, Option<NodeRef>)> {
         let (scope, _) = scope_rust::resolve_index(table, reference, name)?;
-        let single = table.scopes[scope as usize]
+        let single = table
             .bindings
-            .get(name)
+            .of(scope, name)
             .is_some_and(|bindings| bindings.len() == 1);
         Self::binding(table, reference, name).filter(|_| !lookup.only || single)
     }
@@ -782,21 +783,22 @@ impl CallRules for Rust {
     }
 
     /// A function is linked by its path alone.
-    fn definition_keys<I: Iterator<Item = Name>>(
-        name: &Name,
+    fn definition_keys<I: Iterator<Item = LinkId>>(
+        _: &LinkNames,
+        name: LinkId,
         _: u8,
-        _: impl FnOnce(&Name) -> I,
-        mut key: impl FnMut(Name),
+        _: impl FnOnce(LinkId) -> I,
+        mut key: impl FnMut(LinkId),
     ) {
-        key(name.clone());
+        key(name);
     }
 
-    fn label(name: &Name) -> Cow<'_, str> {
-        Cow::Borrowed(name.text())
+    fn label(name: &str) -> Cow<'_, str> {
+        Cow::Borrowed(name)
     }
 
-    fn link(graph: &Graph, name: &Name, _: u32, followed: &mut Vec<Name>) -> Link {
-        graph.link_rust(name, followed)
+    fn link(graph: &Graph, name: LinkId, _: u32, followed: &mut Vec<LinkId>) -> Link {
+        graph.link_rust(&name, followed)
     }
 }
 
