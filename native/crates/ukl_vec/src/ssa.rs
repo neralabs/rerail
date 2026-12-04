@@ -276,6 +276,10 @@ pub struct Func {
     /// Whether its structure result is one for its lanes (`Fb::ones`): at its result's slot in its frame's first
     /// lane's place, not each lane's.
     pub ret_one: bool,
+    /// Its calls that pass a uniform value where their callee takes lanes (`Fb::calls`): by the call's node, the
+    /// version called (as `sites` keys it), and each argument whether it is uniform there. A version of the callee
+    /// with them so is built for the next round (`build`'s `sites`).
+    pub wants: Vec<(u32, u32, Vec<bool>)>,
 }
 
 /// A kernel's SSA: its functions, the kernel's first.
@@ -357,6 +361,12 @@ const ALIAS: u64 = 1 << 62;
 const PENDING: u32 = u32::MAX;
 /// `Fb::finish`'s error where a condition a library function's build took as agreed (`Fb::agreed_cond`) has lanes
 /// that differ: the tape nodes, after it, to build again in lanes.
+/// The most rounds of versions for calls' uniform arguments (`build`'s `sites`).
+const SITE_ROUNDS: usize = 3;
+
+/// A call's node as a site of `Fb::assumed` (its version for uniform arguments), apart from a condition's node.
+const SITE: usize = 1 << 40;
+
 const NOT_AGREED: &str = "conditions taken as agreed that are not:";
 
 const NOT_ALIASED: &str = "a structure copied whole from other than a kernel's buffer";
@@ -711,12 +721,29 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         }
     }
     let inside: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(_, &b)| inside(v.w(b, 1))).map(|(k, _)| k).collect();
-    // A function's uniform-pointer version before it: its version in lanes calls it (`Fb::function`).
-    let plan: Vec<(usize, usize)> = order.iter().flat_map(|&k| uniform.get(&k).map(|&at| (k, at)).into_iter().chain(std::iter::once((k, k)))).collect();
+    // Built in rounds: each call that passed a uniform value where its callee takes lanes (`Func::wants`) calls, in
+    // the next, a version of the callee taking it uniform (`sites`; one version for each callee and such arguments,
+    // `site_uni`), built after the callee's other versions, before their callers. Until no call wants another, or
+    // `SITE_ROUNDS`.
+    let mut sites: HashMap<(usize, usize, usize), usize> = HashMap::new();
+    let mut site_versions: std::collections::BTreeMap<(usize, Vec<bool>), usize> = std::collections::BTreeMap::new();
+    let mut site_uni: HashMap<usize, Vec<bool>> = HashMap::new();
+    let mut rounds = 0;
+    let mut alias_ok = true;
+    let (mut funcs, plan) = 'round: loop {
+    // A function's uniform-pointer version before it: its version in lanes calls it (`Fb::function`). Its versions
+    // for calls' uniform arguments after both.
+    let plan: Vec<(usize, usize)> = order
+        .iter()
+        .flat_map(|&k| {
+            let versions = &versions;
+            let at_sites = site_versions.values().copied().filter(move |&at| versions[at] as usize == k);
+            uniform.get(&k).map(|&at| (k, at)).into_iter().chain(std::iter::once((k, k))).chain(at_sites.map(move |at| (k, at)))
+        })
+        .collect();
     // A structure copied whole from a kernel's buffer is read where it lies (`Fb::aliasable`) where the kernel writes
     // no such buffer (`unwritten`); else, or where such a variable is copied from other bytes too, built again without.
-    let mut alias_ok = true;
-    let mut funcs = 'built: loop {
+    let funcs = 'built: loop {
     let aliased = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let mut funcs: Vec<Option<Func>> = vec![None; versions.len()];
     for &(k, at) in &plan {
@@ -733,7 +760,9 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
             (v.child(f, 0), crate::vector::region(p[2], M(p[4])), args, M(p[4]), p[0])
         };
         let mut uni = if k == 0 { vec![true; args.len()] } else { uniform_arg.get(&body_id).cloned().unwrap_or_else(|| vec![false; args.len()]) };
-        if at != k {
+        if let Some(u) = site_uni.get(&at) {
+            uni.clone_from(u);
+        } else if at != k {
             // Its version for calls whose every running lane passes one address: each pointer argument uniform.
             for (a, &(_, m)) in args.iter().enumerate() {
                 if m == M::PTR || m.is_agg() {
@@ -743,7 +772,8 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         }
         let name = if k == 0 { names(u32::MAX) } else { names(v.w(f, 1)) };
         let one_build = |ones: &HashSet<(u32, u32)>, refuted: &HashSet<usize>| {
-            let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside);
+            let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside, &sites);
+            b.ver = at;
             b.levels = !inside.contains(&k);
             b.alias_ok = alias_ok;
             b.region = region;
@@ -798,6 +828,36 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         break funcs;
     }
     alias_ok = false;
+    };
+    // The calls' wants: by caller, node and version called, each argument uniform where every such call's is.
+    let mut wanted: std::collections::BTreeMap<(usize, usize, usize), Vec<bool>> = std::collections::BTreeMap::new();
+    for (at, f) in funcs.iter().enumerate() {
+        for (node, base, want) in &f.wants {
+            wanted
+                .entry((at, *node as usize, *base as usize))
+                .and_modify(|w| w.iter_mut().zip(want).for_each(|(a, &b)| *a &= b))
+                .or_insert_with(|| want.clone());
+        }
+    }
+    let mut more = false;
+    for (key, want) in wanted {
+        let base = key.2;
+        if funcs[base].args.iter().zip(&want).all(|(a, &w)| !w || a.1 == Shape::Uniform) {
+            continue;
+        }
+        let at = *site_versions.entry((base, want.clone())).or_insert_with(|| {
+            versions.push(versions[base]);
+            site_uni.insert(versions.len() - 1, want);
+            versions.len() - 1
+        });
+        if sites.insert(key, at) != Some(at) {
+            more = true;
+        }
+    }
+    if !more || rounds >= SITE_ROUNDS {
+        break 'round (funcs, plan);
+    }
+    rounds += 1;
     };
     for f in &mut funcs {
         crate::simplify::simplify(f);
@@ -1008,6 +1068,15 @@ struct Fb<'a, 't> {
     /// (`assumed`, by its condition's node) is checked uniform as it is finished.
     refuted: std::collections::HashSet<usize>,
     assumed: Vec<(usize, V)>,
+    /// The version being built (`build`'s index), the node of the call being made (`call`), the versions of callees
+    /// for the shapes its calls' arguments had (by this version, the call's node and the version it called; a version
+    /// with more of them uniform), and each call made (its value, node, the version as `sites` keys it).
+    ver: usize,
+    site: usize,
+    /// The version the last call called (`call_to`): its result's place (`Func::ret_one`) is that version's.
+    called: usize,
+    sites: &'a HashMap<(usize, usize, usize), usize>,
+    calls: Vec<(V, usize, usize)>,
     /// The loops a `break` or `continue` leaves, innermost last (a `switch` and an inlined call's body, which a
     /// `break` of theirs does not leave, a `None`): a loop of a uniform condition's lanes of its iteration (the mask
     /// it begins with), its exit and its step. All of them leaving together is a jump there (`leave`).
@@ -1056,7 +1125,7 @@ struct Fb<'a, 't> {
 
 impl<'a, 't> Fb<'a, 't> {
     #[allow(clippy::too_many_arguments)]
-    fn new(v: &'a View<'t>, exits: &'a [bool], bodies: &'a HashMap<u32, (usize, usize)>, built: &'a [Option<Func>], _root: usize, kernel: bool, data: &'a [u8], aliased: &'a std::cell::RefCell<std::collections::BTreeSet<u32>>, uniform: &'a HashMap<usize, usize>, inside: &'a HashSet<usize>) -> Self {
+    fn new(v: &'a View<'t>, exits: &'a [bool], bodies: &'a HashMap<u32, (usize, usize)>, built: &'a [Option<Func>], _root: usize, kernel: bool, data: &'a [u8], aliased: &'a std::cell::RefCell<std::collections::BTreeSet<u32>>, uniform: &'a HashMap<usize, usize>, inside: &'a HashSet<usize>, sites: &'a HashMap<(usize, usize, usize), usize>) -> Self {
         Fb {
             v,
             exits,
@@ -1093,6 +1162,11 @@ impl<'a, 't> Fb<'a, 't> {
             ones: std::collections::HashSet::new(),
             refuted: std::collections::HashSet::new(),
             assumed: Vec::new(),
+            ver: 0,
+            site: 0,
+            called: 0,
+            sites,
+            calls: Vec::new(),
             loops: Vec::new(),
             entry_vals: HashMap::new(),
             entry_made: std::collections::HashSet::new(),
@@ -3125,14 +3199,15 @@ impl<'a, 't> Fb<'a, 't> {
         // A structure result: copied from the callee's slot (each lane's, or its first's where it is one: `ret_one`)
         // into the variable the call's value is, by each callee called.
         let to = m.is_agg().then(|| self.frame_var(self.base + temp, 0, m.bytes()));
-        let result = |b: &mut Self, f: usize| {
+        let result = |b: &mut Self, _: usize| {
             if let Some(to) = to {
-                let one = b.built[f].as_ref().is_some_and(|c| c.ret_one);
+                let one = b.built[b.called].as_ref().is_some_and(|c| c.ret_one);
                 let from = b.frame_at((advance + slot) * W as u32, m.bytes(), one, 0);
                 let c = b.cur();
                 b.ins(O::Copy, M(m.bytes()), to, from, c, 0);
             }
         };
+        self.site = n;
         let r = match self.uniform.get(&k) {
             // Each pointer uniform here: the version for it.
             Some(&one) if lanes.is_empty() => {
@@ -3195,17 +3270,43 @@ impl<'a, 't> Fb<'a, 't> {
 
     /// A call of function `f` (built) with arguments `xs`, each uniform where its parameter is; its result in the
     /// shape `f` returns (a version for uniform pointers may return one value where its lanes version does not).
+    ///
+    /// Where a round before found the call's arguments uniform where `f` takes lanes (`sites`), the version of `f`
+    /// taking them uniform, each checked as the function is finished (`assumed`, by the call's node past `SITE`).
     fn call_to(&mut self, f: usize, xs: &[V], rm: M, rs: Shape, advance: u32) -> V {
-        let callee = self.built[f].as_ref().expect("a callee built before its callers");
+        let base = self.built[f].as_ref().expect("a callee built before its callers");
+        let base_shapes: Vec<Shape> = base.args.iter().map(|a| a.1).collect();
+        let site = SITE | self.site;
+        let g = match self.sites.get(&(self.ver, self.site, f)) {
+            Some(&g) if !self.refuted.contains(&site) => g,
+            _ => f,
+        };
+        let callee = self.built[g].as_ref().expect("a callee built before its callers");
         let rs = if rs == Shape::None { Shape::None } else { callee.ret.1 };
         let shapes: Vec<Shape> = callee.args.iter().map(|a| a.1).collect();
-        let vals: Vec<V> = xs.iter().zip(shapes).map(|(&x, s)| if s == Shape::Uniform { self.scalar(x) } else { x }).collect();
+        let vals: Vec<V> = xs
+            .iter()
+            .zip(shapes)
+            .zip(base_shapes)
+            .map(|((&x, s), b)| match s {
+                Shape::Uniform if b != Shape::Uniform && !self.levels && !self.is_uniform(x) => {
+                    let y = self.scalar(x);
+                    self.assumed.push((site, y));
+                    y
+                }
+                Shape::Uniform => self.scalar(x),
+                _ => x,
+            })
+            .collect();
+        let (base_f, f) = (f, g);
+        self.called = g;
         let at = self.extra.len() as u32;
         self.extra.extend_from_slice(&vals);
         self.extra.push(advance);
         let c = self.cur();
         let r = self.ins(O::Call, rm, f as u32, at, vals.len() as u32, c);
         self.shaped(r, rs);
+        self.calls.push((r, self.site, base_f));
         r
     }
 
@@ -3477,6 +3578,21 @@ impl<'a, 't> Fb<'a, 't> {
             let list: Vec<String> = refuted.iter().map(|n| n.to_string()).collect();
             return Err(Error(format!("{NOT_AGREED} {}", list.join(","))));
         }
+        // Each call's arguments uniform where its callee takes lanes (`Func::wants`).
+        let mut wants = Vec::new();
+        for &(x, node, base) in &self.calls {
+            let i = self.insts[x as usize];
+            // A version in lanes that tests whether they are one itself (`function`) keeps its test.
+            if self.uniform.contains_key(&(i.a as usize)) && self.inside.contains(&(i.a as usize)) {
+                continue;
+            }
+            let callee = self.built[i.a as usize].as_ref().expect("a callee built");
+            let args = &self.extra[i.b as usize..][..i.c as usize];
+            let want: Vec<bool> = callee.args.iter().zip(args).map(|(&(m, s), &y)| s == Shape::Uniform || (!m.is_agg() && self.insts[self.resolve(y) as usize].shape == Shape::Uniform)).collect();
+            if want.iter().zip(&callee.args).any(|(&w, a)| w && a.1 != Shape::Uniform) {
+                wants.push((node as u32, base as u32, want));
+            }
+        }
         // Renumber: reachable blocks in order, their parameters and instructions; dead values (no effect, no use)
         // dropped.
         let nb = self.blocks.len();
@@ -3649,7 +3765,7 @@ impl<'a, 't> Fb<'a, 't> {
         } else {
             blocks.iter().filter_map(|b| b.insts.last()).map(|&t| insts[t as usize]).filter(|i| i.op == O::Ret && i.a != NONE).map(|i| insts[i.a as usize].shape).max().unwrap_or(Shape::Uniform)
         };
-        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false };
+        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants };
         if !self.pending.is_empty() {
             // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
             let r = roots_of(&func);
