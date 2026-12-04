@@ -39,7 +39,7 @@ const listings = new WeakMap<Operation, Tool>();
 /**
  * The operation's tool as the SDK's own `tools/list` writes it from the same registration: the input and output schemas
  * as draft-7 JSON Schema in their input and output forms, an output schema only for an object, and the task support
- * `registerTool` gives; but in an output schema the code rule document's recursive parts are declared open
+ * `registerTool` gives; but in an output schema the code rule document is declared open at its root
  * ({@link toolOutputJsonSchema}), since an MCP client compiles a check of every tool's output schema as it lists them.
  */
 function toolListing(operation: Operation): Tool {

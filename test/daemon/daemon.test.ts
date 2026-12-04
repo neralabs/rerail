@@ -39,7 +39,7 @@ import {
 } from "../../src/runtime/index.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import {
-  type AdapterEvent, CALLER_CWD_HEADER, leaveUntaken, openRerailDatabase, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore, SqliteAuditControlStore,
+  type AdapterEvent, CALLER_CWD_HEADER, codeRuleSchema, leaveUntaken, openRerailDatabase, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore, SqliteAuditControlStore,
   UNTAKEN_EVENTS_DIR, untakenFolderId, type UntakenPass,
 } from "../../src/engine/index.js";
 import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
@@ -1461,11 +1461,8 @@ describe("Rerail daemon", () => {
     }
   });
 
-  /** The tools whose answers hold code rule documents, whole. */
-  const RULE_TOOLS = ["library_rules_get", "library_rules_list", "library_rules_upsert", "repository_rules_get", "rerail_rules_list"] as const;
-
-  /** The definitions a rule tool's output schema declares open: the code rule document's recursive parts, by name. */
-  const OPEN_RULE_PARTS: readonly string[] = ["PolicyAstRule", "PolicyAstRelation", "PolicyPredicate", "PolicyQuery", "PolicyUtility", "PolicyParse", "PolicyFormatArgs"];
+  /** The name the OpenAPI document gives the code rule document, and the definition a tool's output schema declares open. */
+  const CODE_RULE = "CodeRule";
 
   /** The tools the operations `names` list as the SDK itself writes them from the same registrations, by name. */
   async function sdkOwnListing(names: readonly string[]): Promise<Map<string, Tool>> {
@@ -1487,6 +1484,9 @@ describe("Rerail daemon", () => {
   /** The definitions of a tool's output schema, by name; the SDK types the schema's other keywords as unknown. */
   const outputDefinitions = (tool: Tool): Record<string, unknown> => (tool.outputSchema?.["definitions"] ?? {}) as Record<string, unknown>;
 
+  /** A tool's output schema but its definitions: the body a validator starts from. */
+  const outputBody = (tool: Tool): Record<string, unknown> => Object.fromEntries(Object.entries(tool.outputSchema ?? {}).filter(([key]) => key !== "definitions"));
+
   /** The name after `prefix` (`#/definitions/`) in each `$ref` of `node`'s JSON text. */
   const refNames = (node: unknown, prefix: string): string[] => JSON.stringify(node ?? null).split(`"$ref":"${prefix}`).slice(1).map(rest => rest.slice(0, rest.indexOf('"')));
 
@@ -1502,134 +1502,224 @@ describe("Rerail daemon", () => {
   }
 
   /** The definitions of a tool's output schema that its body reaches through `$ref`, directly or through one reached, sorted. */
-  const reachedDefinitions = (tool: Tool): string[] => reachedNames({ ...tool.outputSchema, definitions: {} }, outputDefinitions(tool), "#/definitions/");
+  const reachedDefinitions = (tool: Tool): string[] => reachedNames(outputBody(tool), outputDefinitions(tool), "#/definitions/");
 
-  it("lists each MCP tool as the SDK itself writes it, but for the code rule document's recursive parts, declared open", async () => {
+  /** Whether `node` is a JSON object or array, whose entries a comparison reads one by one. */
+  const isJsonNode = (node: unknown): node is Record<string, unknown> => typeof node === "object" && node !== null;
+
+  /** The definition a node's `$ref` names, or undefined for a node that is no reference to one. */
+  function definitionRef(node: unknown): string | undefined {
+    const ref = isJsonNode(node) ? node["$ref"] : undefined;
+    return typeof ref === "string" && ref.startsWith("#/definitions/") ? ref.slice("#/definitions/".length) : undefined;
+  }
+
+  /** `node`, or the definition of `definitions` it refers to. */
+  const definedAs = (node: unknown, definitions: Record<string, unknown>): unknown => {
+    const name = definitionRef(node);
+    return name === undefined ? node : definitions[name];
+  };
+
+  /** A listed output schema and the SDK's own for the same tool, as {@link differencesFrom} compares them. */
+  interface OwnComparison {
+    readonly listed: Record<string, unknown>;
+    readonly own: Record<string, unknown>;
+    readonly isRuleDocument: (node: unknown) => boolean;
+    /** The pairs of definitions already compared, so a recursive part is compared once. */
+    readonly compared: Set<string>;
+  }
+
+  /**
+   * The paths where `mine`, a node of a listed output schema, is not `theirs`, the same node of the SDK's own: every
+   * keyword compared, a `$ref` read as its definition on each side, and a reference to the open code rule document
+   * only where the SDK's own writes a code rule document out.
+   */
+  function differencesFrom(mine: unknown, theirs: unknown, path: string, comparison: OwnComparison): string[] {
+    const [mineRef, theirRef] = [definitionRef(mine), definitionRef(theirs)];
+    if (mineRef === CODE_RULE) return comparison.isRuleDocument(definedAs(theirs, comparison.own)) ? [] : [`${path}: no code rule there`];
+    if (mineRef === undefined && theirRef === undefined) return entryDifferences(mine, theirs, path, comparison);
+    const pair = `${mineRef}|${theirRef}`;
+    if (comparison.compared.has(pair)) return [];
+    comparison.compared.add(pair);
+    return differencesFrom(definedAs(mine, comparison.listed), definedAs(theirs, comparison.own), path, comparison);
+  }
+
+  /** {@link differencesFrom} of two nodes that are no references: a value compared whole, an object or array by entry. */
+  function entryDifferences(mine: unknown, theirs: unknown, path: string, comparison: OwnComparison): string[] {
+    if (!isJsonNode(mine) || !isJsonNode(theirs) || Array.isArray(mine) !== Array.isArray(theirs)) return Object.is(mine, theirs) ? [] : [path];
+    const keys = new Set([...Object.keys(mine), ...Object.keys(theirs)]);
+    return [...keys].flatMap(key => differencesFrom(mine[key], theirs[key], `${path}/${key}`, comparison));
+  }
+
+  /** Whether a node is the code rule document written out: an object schema with the document's own fields. */
+  function codeRuleDocumentTest(): (node: unknown) => boolean {
+    const own = z.toJSONSchema(codeRuleSchema, { target: "draft-7", io: "output" }) as { properties?: Record<string, unknown> };
+    const fields = JSON.stringify(Object.keys(own.properties ?? {}).sort());
+    return node => {
+      const properties = isJsonNode(node) ? node["properties"] : undefined;
+      return isJsonNode(properties) && JSON.stringify(Object.keys(properties).sort()) === fields;
+    };
+  }
+
+  /** Whether `node` or a node below it passes `test`. */
+  const containsNode = (node: unknown, test: (node: unknown) => boolean): boolean => test(node) || (isJsonNode(node) && Object.values(node).some(value => containsNode(value, test)));
+
+  it("lists each MCP tool as the SDK itself writes it, but for the code rule document, declared open at its root", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
     const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
     const own = await sdkOwnListing(tools.map(tool => tool.name));
     expect(tools.map(withoutOutput)).toEqual(tools.map(tool => withoutOutput(own.get(tool.name)!)));
-    const opened = tools.filter(tool => OPEN_RULE_PARTS.some(name => name in outputDefinitions(tool)));
-    expect(opened.map(tool => tool.name).sort()).toEqual([...RULE_TOOLS]);
-    for (const tool of tools.filter(listed => !opened.includes(listed))) expect(tool.outputSchema, tool.name).toEqual(own.get(tool.name)!.outputSchema);
-    for (const tool of opened) {
-      const parts = Object.entries(outputDefinitions(tool)).filter(([name]) => OPEN_RULE_PARTS.includes(name));
-      expect(parts.map(([, part]) => part), tool.name).toEqual(parts.map(() => ({ description: expect.any(String) })));
-      // Above the open parts the answer's shape is the SDK's own: the same fields, the same of them required.
-      const ownOutput = own.get(tool.name)!.outputSchema!;
-      expect(Object.keys(tool.outputSchema!.properties ?? {}), tool.name).toEqual(Object.keys(ownOutput.properties ?? {}));
-      expect(tool.outputSchema!.required, tool.name).toEqual(ownOutput.required);
-      // Each definition left is one the answer reaches: none that only an open part reached.
+    const isRuleDocument = codeRuleDocumentTest();
+    for (const tool of tools) {
+      const ownTool = own.get(tool.name)!;
+      // Every keyword above the code rule documents is the SDK's own: each record's fields, their types, which are
+      // required, and each strict record closed to other fields.
+      const comparison = { listed: outputDefinitions(tool), own: outputDefinitions(ownTool), isRuleDocument, compared: new Set<string>() };
+      expect(differencesFrom(outputBody(tool), outputBody(ownTool), "", comparison), tool.name).toEqual([]);
+      // Each definition left is one the answer reaches: none that only the code rule document reached.
       expect(Object.keys(outputDefinitions(tool)).sort(), tool.name).toEqual(reachedDefinitions(tool));
+      if (!(CODE_RULE in outputDefinitions(tool))) expect(tool.outputSchema, tool.name).toEqual(ownTool.outputSchema);
     }
   });
 
-  /** Whether an output schema's definition is declared open: a description and nothing else. */
-  const declaredOpen = (definition: unknown): boolean => typeof definition === "object" && definition !== null && Object.keys(definition).join() === "description";
+  /** Whether an output schema's definition is declared open: any object, with a description and nothing else. */
+  const declaredOpen = (definition: unknown): boolean =>
+    isJsonNode(definition) && Object.keys(definition).sort().join() === "description,type" && definition["type"] === "object";
 
-  it("declares open in its MCP tool listings the code rule parts the OpenAPI document names, by the names it gives them", async () => {
+  /** How an output schema's definition of the code rule document declares it: open, written out, or none. */
+  const documentDeclared = (definition: unknown): string => (definition === undefined ? "none" : declaredOpen(definition) ? "open" : "written out");
+
+  /** The part of the OpenAPI document the open document case reads. */
+  interface OpenApiDocument {
+    readonly paths: Record<string, Record<string, { operationId: string; responses: Record<string, { content?: Record<string, { schema: unknown }> }> }>>;
+    readonly components: { schemas: Record<string, unknown> };
+  }
+
+  /** The operations whose answer, as the OpenAPI document gives it, reaches the component `name`. */
+  function operationsReaching(document: OpenApiDocument, name: string): string[] {
+    const answers = Object.values(document.paths).flatMap(path => Object.values(path))
+      .map(operation => ({ id: operation.operationId, answer: operation.responses["200"]?.content?.["application/json"]?.schema }));
+    return answers.filter(({ answer }) => reachedNames(answer, document.components.schemas, "#/components/schemas/").includes(name)).map(({ id }) => id).sort();
+  }
+
+  it("declares open in each MCP tool whose answer holds a code rule the document the OpenAPI document names, and none of its parts", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
     const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
-    const listedOpen = new Set(tools.flatMap(tool => Object.entries(outputDefinitions(tool)).filter(([, part]) => declaredOpen(part)).map(([name]) => name)));
-    const { body } = await getJson<{ components: { schemas: Record<string, unknown> } }>(daemon, "/openapi.json");
+    const { body } = await getJson<OpenApiDocument>(daemon, "/openapi.json");
     const components = body.components.schemas;
-    // The listings hold the open parts a rule's own fields reach, not those only another open part held.
-    expect(listedOpen.size).toBeGreaterThan(0);
-    expect([...listedOpen].filter(name => !OPEN_RULE_PARTS.includes(name))).toEqual([]);
-    // The parts of a code rule the OpenAPI document names: each part the listings may declare open, and the values and
-    // option conditions, which they write whole.
-    const codeRuleParts = reachedNames(components["CodeRule"], components, "#/components/schemas/");
-    expect(codeRuleParts).toEqual([...OPEN_RULE_PARTS, "PolicyOptionCondition", "PolicyValue"].sort());
+    // The document and its parts, each component the OpenAPI document reaches from it; the tools whose answers hold it.
+    const parts = reachedNames(components[CODE_RULE], components, "#/components/schemas/");
+    const holders = operationsReaching(body, CODE_RULE);
+    expect(parts.length).toBeGreaterThan(0);
+    expect(tools.filter(tool => holders.includes(tool.name)).length).toBeGreaterThan(0);
+    const isRuleDocument = codeRuleDocumentTest();
+    // Each tool whose answer holds a code rule declares the document open by that name; no listing names one of its
+    // parts or writes the document out.
+    const listings = tools.map(tool => ({
+      tool: tool.name,
+      document: documentDeclared(outputDefinitions(tool)[CODE_RULE]),
+      parts: parts.filter(part => part in outputDefinitions(tool)),
+      writtenOut: containsNode(tool.outputSchema ?? {}, isRuleDocument),
+    }));
+    expect(listings).toEqual(tools.map(tool => ({ tool: tool.name, document: holders.includes(tool.name) ? "open" : "none", parts: [], writtenOut: false })));
   });
 
-  /**
-   * The JSON text, in characters, a validator compiles of a tool's output schema: its body, and each definition the
-   * body reaches once. The SDK client's Ajv compiles a check of each tool's output schema by itself and a definition
-   * once in each check; a definition nothing reaches it never compiles.
-   */
-  const compiledSize = (tool: Tool): number => {
-    const definitions = outputDefinitions(tool);
-    const reached = reachedDefinitions(tool).filter(name => name in definitions).map(name => definitions[name]);
-    return [{ ...tool.outputSchema, definitions: undefined }, ...reached].reduce<number>((size, part) => size + JSON.stringify(part).length, 0);
-  };
+  /** The keywords that only annotate a schema, for which a validator compiles no check. */
+  const ANNOTATIONS = new Set(["$schema", "$comment", "title", "description", "examples", "default", "deprecated", "readOnly", "writeOnly"]);
 
-  /**
-   * The most the five rule tools' answer checks may give a validator to compile. With each part declared open they give
-   * 138,212 characters, and 432,667 with each part written out. The ceiling leaves about 5% for the rule document to
-   * grow, less than the 8,260 the evidence predicates add when written out in each check, the smallest part whose own
-   * fields a client would compile again. A utility, an AST rule with parameters beside it, adds little when written out
-   * and leaves its AST rule open.
-   */
-  const RULE_CHECKS_MAX_SIZE = 145_000;
+  /** The keywords whose value maps names to schemas: each key there is a name, not a keyword. */
+  const NAMED_SCHEMAS = new Set(["properties", "patternProperties", "definitions", "$defs"]);
 
-  // What a client is given to compile, which no load on the machine changes: an SDK client compiles a check of every
-  // listed output schema as it lists the tools, and its compile time follows the size of what it compiles.
-  it("lists the rule tools' answer checks with each code rule part declared open once, within a size a client compiles", async () => {
-    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const daemon = await start();
-    const listed = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
-    const ruleTools = listed.filter(tool => (RULE_TOOLS as readonly string[]).includes(tool.name));
-    expect(ruleTools.map(tool => tool.name).sort()).toEqual([...RULE_TOOLS]);
-    for (const tool of ruleTools) {
-      const definitions = outputDefinitions(tool);
-      const refs = refNames(tool.outputSchema, "#/definitions/");
-      const defined = OPEN_RULE_PARTS.filter(name => name in definitions).sort();
-      // Each part the check names is a definition declared open that a $ref names, and each $ref to a part lands on one.
-      expect.soft(defined.length, `${tool.name} declares no code rule part open`).toBeGreaterThan(0);
-      const open = defined.filter(name => declaredOpen(definitions[name]));
-      const referred = OPEN_RULE_PARTS.filter(name => refs.includes(name)).sort();
-      expect.soft({ open, referred }, tool.name).toEqual({ open: defined, referred: defined });
-    }
-    // A part written out where it is used is no definition: what it adds to compile counts here.
-    const size = ruleTools.reduce((sum, tool) => sum + compiledSize(tool), 0);
-    expect.soft(size, `the rule tools' answer checks give ${size} characters to compile`).toBeLessThanOrEqual(RULE_CHECKS_MAX_SIZE);
-  });
-
-  /** The code rule documents in an answer: the rule of each record of a code rule. */
-  function codeRulesIn(node: unknown): Array<Record<string, unknown>> {
-    if (Array.isArray(node)) return node.flatMap(codeRulesIn);
-    if (typeof node !== "object" || node === null) return [];
-    const record = node as Record<string, unknown>;
-    const own = record["kind"] === "code" && typeof record["rule"] === "object" ? [record["rule"] as Record<string, unknown>] : [];
-    return [...own, ...Object.values(record).flatMap(codeRulesIn)];
+  /** The schema nodes of `node`: each JSON value in it but an annotation's; `named` when `node` maps names to schemas. */
+  function schemaNodes(node: unknown, named = false): number {
+    if (!isJsonNode(node)) return 1;
+    return Object.entries(node).reduce((nodes, [key, value]) => nodes + keywordNodes(key, value, named), 1);
   }
 
-  /** Copies of `answer`, each with one field of one of its code rule documents removed or set to a number, and which. */
-  function brokenCopies(answer: unknown): Array<{ broken: string; copy: unknown }> {
-    const changes = codeRulesIn(answer).flatMap((rule, index) => Object.keys(rule).flatMap(field => [
-      { broken: `rule ${index} without ${field}`, index, change: (document: Record<string, unknown>) => Reflect.deleteProperty(document, field) },
-      { broken: `rule ${index} with ${field} 42`, index, change: (document: Record<string, unknown>) => Reflect.set(document, field, 42) },
+  /** The schema nodes of one entry's value: none for an annotation's. */
+  const keywordNodes = (key: string, value: unknown, named: boolean): number =>
+    named || !ANNOTATIONS.has(key) ? schemaNodes(value, !named && NAMED_SCHEMAS.has(key)) : 0;
+
+  /** The schema nodes a validator compiles of a tool's output schema: its body, and each definition the body reaches once. */
+  const compiledNodes = (tool: Tool): number =>
+    reachedDefinitions(tool).reduce((nodes, name) => nodes + schemaNodes(outputDefinitions(tool)[name]), schemaNodes(outputBody(tool)));
+
+  /**
+   * The most schema nodes one tool's answer check may give a validator to compile. An SDK client compiles a check of
+   * every listed output schema at each listing, and its compile time follows the nodes it compiles, not the text of their
+   * descriptions. Today's largest check is ANSWER_CHECK_LARGEST's; the budget leaves it ANSWER_CHECK_ROOM more, which a
+   * code rule document written out again exceeds many times over.
+   */
+  const ANSWER_CHECK_MAX_NODES = 0;
+
+  // What each listed tool gives a client to compile, which no load on the machine changes.
+  it("lists every MCP tool's answer check within the schema nodes a client compiles for one", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    const checks = tools.filter(tool => tool.outputSchema !== undefined).map(tool => ({ tool: tool.name, nodes: compiledNodes(tool) }));
+    expect(checks.length).toBeGreaterThan(0);
+    expect(checks.filter(check => check.nodes > ANSWER_CHECK_MAX_NODES)).toEqual([]);
+  });
+
+  /** The tools whose answers the answers case reads, each holding code rule documents whole. */
+  const RULE_TOOLS = ["library_rules_get", "library_rules_list", "library_rules_upsert", "repository_rules_get", "rerail_rules_list"] as const;
+
+  /** The records of a code rule in an answer, each with its rule document. */
+  function codeRuleRecordsIn(node: unknown): Array<Record<string, unknown>> {
+    if (!isJsonNode(node)) return [];
+    const own = node["kind"] === "code" && isJsonNode(node["rule"]) ? [node] : [];
+    return [...own, ...Object.values(node).flatMap(codeRuleRecordsIn)];
+  }
+
+  /**
+   * Copies of `answer`, each with one field of one of its records of a code rule removed or set to a number, and which:
+   * a field of the record around the rule, or with `inRule` a field of the rule document itself.
+   */
+  function brokenCopies(answer: unknown, inRule: boolean): Array<{ broken: string; mistyped: boolean; copy: unknown }> {
+    const target = (record: Record<string, unknown>): Record<string, unknown> => (inRule ? record["rule"] as Record<string, unknown> : record);
+    const where = inRule ? "its rule's " : "";
+    const changes = codeRuleRecordsIn(answer).flatMap((record, index) => Object.keys(target(record)).flatMap(field => [
+      { broken: `record ${index} without ${where}${field}`, mistyped: false, index, change: (fields: Record<string, unknown>) => Reflect.deleteProperty(fields, field) },
+      { broken: `record ${index} with ${where}${field} 42`, mistyped: true, index, change: (fields: Record<string, unknown>) => Reflect.set(fields, field, 42) },
     ]));
-    return changes.map(({ broken, index, change }) => {
+    return changes.map(({ broken, mistyped, index, change }) => {
       const copy = structuredClone(answer);
-      change(codeRulesIn(copy)[index]!);
-      return { broken, copy };
+      change(target(codeRuleRecordsIn(copy)[index]!));
+      return { broken, mistyped, copy };
     });
   }
 
-  it("refuses each code rule field broken in a rule tool's answer that the SDK's own listing refuses", async () => {
+  /** Each rule tool's answer, called through `client` against the test repository's library. */
+  async function ruleToolAnswers(client: Client): Promise<Map<string, unknown>> {
+    const [attached, other] = MOCK_CODE_RULES;
+    const answers = new Map<string, unknown>();
+    const call = async (name: string, args: Record<string, unknown>): Promise<void> => {
+      const answer = await client.callTool({ name, arguments: args });
+      expect(answer.isError, `${name}: ${JSON.stringify(answer.content)}`).toBeFalsy();
+      answers.set(name, answer.structuredContent);
+    };
+    await call("library_rules_upsert", { id: other!.id, kind: "code", rule: other });
+    await call("library_rules_upsert", { id: attached!.id, kind: "code", rule: attached, attach: true });
+    await call("library_rules_list", {});
+    await call("library_rules_get", { id: attached!.id });
+    await call("repository_rules_get", {});
+    await call("rerail_rules_list", {});
+    return answers;
+  }
+
+  it("accepts each rule tool's answer by its listing, refusing what the SDK's own listing refuses but in the rule, which the daemon refuses", async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "rerail-daemon-")));
     installJsonPack("complexity", ["complexity-cyclomatic-python"], join(root, "home"));
     startTestRepository(root, join(root, "rerail.sqlite"));
     const daemon = await start();
+    // The SDK's own client: it checks each answer against the output schema the daemon lists, and refuses one that fails.
     const client = await mcpClient(daemon, { [CALLER_CWD_HEADER]: encodeURIComponent(root) });
-    const [attached, other] = MOCK_CODE_RULES;
     try {
-      const answers = new Map<string, unknown>();
-      const call = async (name: string, args: Record<string, unknown>): Promise<void> => {
-        const answer = await client.callTool({ name, arguments: args });
-        expect(answer.isError, `${name}: ${JSON.stringify(answer.content)}`).toBeFalsy();
-        answers.set(name, answer.structuredContent);
-      };
-      await call("library_rules_upsert", { id: other!.id, kind: "code", rule: other });
-      await call("library_rules_upsert", { id: attached!.id, kind: "code", rule: attached, attach: true });
-      await call("library_rules_list", {});
-      await call("library_rules_get", { id: attached!.id });
-      await call("repository_rules_get", {});
-      await call("rerail_rules_list", {});
+      const answers = await ruleToolAnswers(client);
       const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool]));
+      expect([...listed.values()].filter(tool => CODE_RULE in outputDefinitions(tool)).map(tool => tool.name).sort()).toEqual([...RULE_TOOLS]);
       const own = await sdkOwnListing(RULE_TOOLS);
       const ownCompiler = new AjvJsonSchemaValidator();
       for (const name of RULE_TOOLS) {
@@ -1637,11 +1727,19 @@ describe("Rerail daemon", () => {
         const listedCheck = answerCheck(listed.get(name)!.outputSchema as JsonSchemaType);
         const ownCheck = ownCompiler.getValidator(own.get(name)!.outputSchema as JsonSchemaType);
         const answer = answers.get(name);
-        expect(codeRulesIn(answer).length, name).toBeGreaterThan(0);
+        expect(codeRuleRecordsIn(answer).length, name).toBeGreaterThan(0);
         expect([listedCheck(answer).valid, ownCheck(answer).valid], name).toEqual([true, true]);
-        const copies = brokenCopies(answer).map(({ broken, copy }) => ({ broken, listed: listedCheck(copy).valid, own: ownCheck(copy).valid }));
-        expect(copies.filter(copy => !copy.own).length, name).toBeGreaterThan(0);
-        expect(copies.filter(copy => copy.listed !== copy.own), name).toEqual([]);
+        const records = brokenCopies(answer, false).map(({ broken, copy }) => ({ broken, listed: listedCheck(copy).valid, own: ownCheck(copy).valid }));
+        expect(records.filter(copy => !copy.own).length, name).toBeGreaterThan(0);
+        expect(records.filter(copy => copy.listed !== copy.own), name).toEqual([]);
+        // In the rule the listing is open. The daemon checks each answer against the operation's own schema before it
+        // sends it, and refuses each rule field of a wrong type the SDK's own listing refuses; its parse fills in a
+        // removed field that has a default, which the SDK's own listing, written in the output form, requires.
+        const output = operations.find(operation => operation.id === name)!.output;
+        const rules = await Promise.all(brokenCopies(answer, true).filter(({ mistyped }) => mistyped).map(async ({ broken, copy }) =>
+          ({ broken, own: ownCheck(copy).valid, daemon: (await output.safeParseAsync(copy)).success })));
+        expect(rules.filter(copy => !copy.own).length, name).toBeGreaterThan(0);
+        expect(rules.filter(copy => !copy.own && copy.daemon), name).toEqual([]);
       }
     } finally {
       await client.close();
