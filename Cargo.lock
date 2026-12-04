@@ -5382,6 +5382,8 @@ dependencies = [
  "rerail-logic-core",
  "rerail-prof",
  "rerail-section",
+ "rusqlite",
+ "rustc-hash",
  "serde_json",
 ]
 

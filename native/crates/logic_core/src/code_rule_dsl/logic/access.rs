@@ -101,6 +101,32 @@ impl Use {
     }
 }
 
+/// What a run's membership steps did, by the index they would read (decision 0706 §7): summed over its chunks, read
+/// by each level's build ahead. The run's own (decision 0442). Here, not in an executor: a view's walk is the run's,
+/// whoever reads the view first (its binding's rows, `plan_at::held`, or an executor's step).
+#[derive(Default)]
+pub struct Observed(pub std::sync::Mutex<BTreeMap<Access, Use>>);
+
+impl Observed {
+    /// What the run's readers of `a` have done so far.
+    pub fn use_of(&self, a: &Access) -> Option<Use> {
+        self.0.lock().unwrap().get(a).copied()
+    }
+}
+
+/// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).
+#[derive(Default)]
+struct Walked(std::sync::Mutex<std::collections::HashSet<(Access, usize)>>);
+
+/// Decision 0706 E4: a scan of view `of` walked its source's column `col` (no index of it): a walk, and a chunk the
+/// first time this source is walked.
+pub fn observe_walk(of: &str, col: usize, src: &std::sync::Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) {
+    let a = Access { rel: of.to_owned(), kind: Kind::Value(col as u16) };
+    let new = rerail_prof::code_rule_dsl::logic::profile::local::<Walked>().0.lock().unwrap().insert((a.clone(), std::sync::Arc::as_ptr(src) as *const u8 as usize));
+    let o = rerail_prof::code_rule_dsl::logic::profile::local::<Observed>();
+    o.0.lock().unwrap().entry(a).or_default().add(Use { tests: 1, found: u64::from(new) });
+}
+
 /// An exact membership probe of a computed relation, in ns (t57's `probe2-exists` on `all`, 100 to 230 a test).
 pub const PROBE_NS: f64 = 100.0;
 /// A view's row read by a bound node for a test (its document found, its local id, its row's value read), in ns (0706

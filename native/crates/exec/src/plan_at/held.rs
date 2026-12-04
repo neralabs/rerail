@@ -3,48 +3,246 @@
 //! relation is made or bound (setfix's derived and input maps, as they change: `Held::sync`), and read through
 //! `RunFacts`, a `PlanAt` over the records. Its rows are the relation's own, shared where they lie (a `Rows` clone
 //! shares its parts); its other facts are values taken when it was filed, which do not change while it is held.
+//! An input or a version is bound here (`Held::bind`, S4d6a2), as a compile reads it, with no executor's code.
+
+mod bind;
+pub mod stored;
+
+pub use bind::{HeldRows, view};
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+
+use rerail_blocks::order::{Laid, Order};
+use rerail_blocks::vector::Vector;
 use rerail_logic_core::code_rule_dsl::facts::rows::Rows;
 use rerail_logic_core::code_rule_dsl::facts::vtab;
 
 use super::{ColumnSketch, InputAt, KeptOrder, Part, PlanAt, ReadFacts, Switches, ViewAt};
 use crate::orders::{Lying, Seen};
 use crate::rule::DeviceFn;
-use crate::spec::{InputKey, Source};
+use crate::spec::{InputKey, Source, Ver};
 
 /// A relation the run holds, as its planning reads it.
+#[derive(Clone)]
 pub struct HeldRel {
-    /// The name the run holds it by (`None`: a load no name was given), its width, and whether it is a base input.
+    /// The name the run holds it by (`None`: a load no name was given), its width, whether it is a base input, and
+    /// its columns' types (`i` an integer, `s` a symbol).
     pub name: Option<String>,
     pub k: usize,
     pub base: bool,
-    /// Its rows where they lie (none for a view), how many, and how many of them are dead.
+    pub types: Vec<u8>,
+    /// Its rows where they lie (none for a view: its view's, `HeldRel::len`), how many, how many of them are dead,
+    /// and which (a bit a row).
     pub rows: Rows,
     pub n: usize,
-    pub len: usize,
     pub ndead: usize,
-    /// How its rows lie, as its writers recorded them: each range of rows in an order, in row order.
+    pub dead: Vector<u64>,
+    /// How its rows lie, as its writers recorded them: each range of rows in an order, in row order (none for a view:
+    /// its view's, `HeldView::lying`).
     pub lying: Vec<(u32, u32, Vec<usize>)>,
     /// The orders it keeps of its rows (handles to orders in its block's directory).
     pub kept: Vec<KeptOrder>,
     /// Each column's sketch, where it was measured (empty: none).
     pub sketches: Vec<ColumnSketch>,
-    /// Its view of an input's source, where it is one.
-    pub view: Option<HeldView>,
+    /// Its view of an input's source, where it is one, and the column of it whose value names a row (a view held in
+    /// place, of a column its source keys).
+    pub view: Option<Arc<HeldView>>,
+    pub keyed: Option<usize>,
+    /// The held relation's source it was bound from, under another name (`vtab::Source::held`): its maker reads its
+    /// own caches of the relation through it.
+    pub from: Option<Arc<dyn vtab::Source>>,
+    /// Its rows at the run's start, where it started from a kept relation: what its versions are read from.
+    pub start: Option<HeldStart>,
 }
 
-/// A view of a source's rows (`HeldRel::view`): the source, the source column each of its columns reads, the columns
-/// it holds to a constant, whether an id list chooses its rows, and the source's key column among its columns.
+/// A held relation's rows at the run's start (decision 0364 stage 2): its first `n` rows, the rows of them dead then,
+/// and every row killed since, ascending and each once.
+#[derive(Clone)]
+pub struct HeldStart {
+    pub n: usize,
+    pub dead: Arc<Vector<u64>>,
+    pub kills: Vector<u32>,
+}
+
+impl HeldRel {
+    /// Its rows: its view's, or its own.
+    pub fn len(&self) -> usize {
+        self.view.as_ref().map_or(self.n, |v| v.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How its rows lie as ranges by value: its view's, or as its writers recorded them.
+    pub fn lying(&self) -> Lying {
+        match &self.view {
+            Some(v) => v.lying(),
+            None => Lying { runs: self.lying.clone(), len: self.n as u32 },
+        }
+    }
+}
+
+/// A view of a source's rows, read in place (a base input over a bound source, a version's rows by their ids, a
+/// relation held over a source): the source, the source column each of its columns reads, the columns it holds to a
+/// constant, the source's rows it reads where they are chosen (found on first ask where its constants choose them),
+/// and the relation it reads, by name, where it was found by one. The run's: an executor reads its rows through it.
 pub struct HeldView {
     pub src: Arc<dyn vtab::Source>,
-    pub cols: Vec<usize>,
+    pub cols: Vector<usize>,
     pub eqs: Vec<(usize, i64)>,
-    pub ids: bool,
-    pub keyed: Option<usize>,
+    pub ids: Option<OnceLock<Vector<u32>>>,
+    pub of: Option<Arc<str>>,
+    laid: OnceLock<Laid>,
+}
+
+impl HeldView {
+    /// A view of `src`'s columns `cols`: every row (`ids` none), the rows `ids` names (made), or those its
+    /// constants `eqs` choose (`OnceLock::new()`: found on first ask).
+    pub fn new(src: Arc<dyn vtab::Source>, cols: Vector<usize>, ids: Option<OnceLock<Vector<u32>>>, eqs: Vec<(usize, i64)>, of: Option<Arc<str>>) -> HeldView {
+        HeldView { src, cols, eqs, ids, of, laid: OnceLock::new() }
+    }
+
+    /// Its rows' places in the source, a view of some rows': found when first asked, for a filtered one.
+    pub fn ids(&self) -> Option<&[u32]> {
+        self.ids.as_ref().map(|ids| ids.get_or_init(|| self.filtered()).as_slice())
+    }
+
+    /// Whether it is a view of some rows whose rows were found, none.
+    pub fn known_empty(&self) -> bool {
+        self.ids.as_ref().and_then(OnceLock::get).is_some_and(|v| v.is_empty())
+    }
+
+    /// Its rows: every row of its source, or those `ids` names.
+    pub fn len(&self) -> usize {
+        self.ids().map_or(self.src.len(), <[u32]>::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether it has no row: of a whole source, asked of the source (`Source::holds_none`), which need not count.
+    pub fn holds_none(&self) -> bool {
+        match &self.ids {
+            None => self.src.holds_none(),
+            Some(_) => self.len() == 0,
+        }
+    }
+
+    /// Whether the view reads every row of its source (no constant filters chose its rows).
+    pub fn whole(&self) -> bool {
+        self.ids.is_none()
+    }
+
+    /// The source's rows that pass every filter, through the source's index of one filtered column where it has one;
+    /// a walk of a column it keeps none of is the run's (`access::observe_walk`).
+    fn filtered(&self) -> Vector<u32> {
+        use rerail_prof::code_rule_dsl::logic::profile::{Unit, work as charge};
+        let src = &self.src;
+        let eqs = &self.eqs;
+        let Some(&first) = eqs.first() else { return (0..src.len() as u32).collect() };
+        let (c, v) = eqs.iter().copied().find(|&(c, _)| src.indexed(c)).unwrap_or(first);
+        // The roofline's work: each candidate's filter values read.
+        match src.lookup(c, &[v]) {
+            Some(cands) => {
+                // The lookup's column holds its value in every row it gives: the other filters are read.
+                let rest: Vec<(usize, i64)> = eqs.iter().copied().filter(|&e| e != (c, v)).collect();
+                charge(Unit::Value, (cands.len() * rest.len()) as u64);
+                cands.into_iter().filter(|&r| rest.iter().all(|&(c, v)| src.value(r, c) == v)).map(|r| r as u32).collect()
+            }
+            None => {
+                charge(Unit::Value, (src.len() * eqs.len()) as u64);
+                // A walk of the column the source keeps no index of: the catalogue's (decision 0706 E4).
+                if let Some(of) = &self.of {
+                    rerail_logic_core::code_rule_dsl::logic::access::observe_walk(of, c, src);
+                }
+                src.filter_eq(eqs)
+            }
+        }
+    }
+
+    /// How its rows lie (the design "Planned Row Orders", step 4): each in its source's run, in that run's order as
+    /// the view's columns read it (`order_through`), rows of one run joined while their places in the source rise. A
+    /// run whose order the view's columns do not carry is its rows in order on every view column, split where a row
+    /// falls below the last: a comparison a row, counted (`view: rows compared for an order its source's does not
+    /// carry`). Made once.
+    pub fn laid(&self) -> &Laid {
+        self.laid.get_or_init(|| self.laid_made())
+    }
+
+    fn laid_made(&self) -> Laid {
+        let src = self.src.laid();
+        let runs: Vec<(u32, u32, Option<Order>)> = src.runs().map(|(a, b, o)| (a, b, order_through(o, &self.cols, &self.eqs))).collect();
+        let k = self.cols.len();
+        let every = Order::on(0, &(1..k).collect::<Vec<_>>());
+        let val = |id: u32| move |c: usize| self.src.value(id as usize, self.cols[c]);
+        let mut out = Laid::no_rows();
+        let mut compared = 0usize;
+        // Each row of the view by its place in the source: its run, and whether it goes on from the row before.
+        let mut last: Option<(usize, u32)> = None;
+        let each = |id: u32, last: &mut Option<(usize, u32)>, out: &mut Laid, compared: &mut usize| {
+            let r = runs.partition_point(|&(_, b, _)| b <= id);
+            let goes_on = last.is_some_and(|(lr, lid)| lr == r && lid < id);
+            match &runs[r].2 {
+                Some(o) => out.push_joined(1, o, goes_on),
+                None => {
+                    *compared += 1;
+                    let joins = goes_on && last.is_some_and(|(_, lid)| every.le(&val(lid), &val(id)));
+                    out.push_joined(1, &every, joins);
+                }
+            }
+            *last = Some((r, id));
+        };
+        match self.ids() {
+            None => {
+                for (a, b, o) in &runs {
+                    match o {
+                        Some(o) => {
+                            out.push(b - a, o.clone());
+                            last = None;
+                        }
+                        None => (*a..*b).for_each(|id| each(id, &mut last, &mut out, &mut compared)),
+                    }
+                }
+            }
+            Some(ids) => ids.iter().for_each(|&id| each(id, &mut last, &mut out, &mut compared)),
+        }
+        if compared > 0 {
+            rerail_prof::count("view: rows compared for an order its source's does not carry", compared);
+        }
+        out
+    }
+
+    /// How its rows lie as ranges by value (`Lying`): each run of `laid` in an order by values, its value columns.
+    pub fn lying(&self) -> Lying {
+        let n = self.len() as u32;
+        let mut runs: Vec<(u32, u32, Vec<usize>)> = self.laid().runs().filter(|(_, _, o)| o.by_values()).filter_map(|(a, b, o)| {
+            let (a, b) = (a, b.min(n));
+            (a < b).then(|| (a, b, o.value_cols().collect()))
+        }).collect();
+        runs.sort_unstable_by_key(|r| r.0);
+        Lying { runs, len: n }
+    }
+}
+
+/// `order`, an order of a source's columns, as one of a view's (`cols`, the source's column each view column reads):
+/// its value columns each where the view reads it, a column the view holds to one value (`eqs`) passed over, cut at
+/// the first it does not read; a hashed lead's columns all read. `None` where the view reads none of what leads it.
+pub fn order_through(order: &Order, cols: &[usize], eqs: &[(usize, i64)]) -> Option<Order> {
+    let at = |c: usize| cols.iter().position(|&x| x == c);
+    let held = |c: &usize| eqs.iter().any(|e| e.0 == *c);
+    let then: Vec<usize> = order.value_cols().filter(|c| !held(c)).map_while(at).collect();
+    match order.hash_cols() {
+        Some(hs) => {
+            let hs: Vec<usize> = hs.map(at).collect::<Option<_>>()?;
+            Some(Order::hashed(hs[0], &hs[1..], &then))
+        }
+        None => Order::of_cols(&then),
+    }
 }
 
 /// The records of a connection's held relations: its native relations by table, its inputs by key. Each record with
@@ -53,6 +251,12 @@ pub struct HeldView {
 pub struct Held {
     derived: RwLock<HashMap<String, (usize, Arc<HeldRel>)>>,
     inputs: Mutex<HashMap<InputKey, (usize, Arc<HeldRel>)>>,
+    /// The versions given for a batch (`give_versions`), by table: old, minus, plus, now.
+    given: RwLock<HashMap<String, [Arc<HeldRel>; 4]>>,
+    /// A held relation's versions made from its start (`bind`), each with the record it was made from.
+    versions: Mutex<HashMap<(String, Ver), (usize, Arc<HeldRel>)>>,
+    /// The path of the connection's main database (`""` in memory), found once: the stored tables' key.
+    path: OnceLock<Arc<str>>,
 }
 
 impl Held {
@@ -73,26 +277,26 @@ impl Held {
 
     /// The native relations' records made the map `now` (by table): a relation filed again where it is another
     /// than the one filed (`Arc` identity), dropped where the map holds none by its table.
-    pub fn sync_derived<T, S: BuildHasher>(&self, now: &HashMap<String, Arc<T>, S>, record: impl Fn(&T) -> HeldRel) {
+    pub fn sync_derived<T, S: BuildHasher>(&self, now: &HashMap<String, Arc<T>, S>, record: impl Fn(&T) -> Arc<HeldRel>) {
         sync(&mut self.derived.write().unwrap_or_else(|e| e.into_inner()), now, record);
     }
 
     /// The inputs' records made the map `now` (by key), as `sync_derived`.
-    pub fn sync_inputs<T, S: BuildHasher>(&self, now: &HashMap<InputKey, Arc<T>, S>, record: impl Fn(&T) -> HeldRel) {
+    pub fn sync_inputs<T, S: BuildHasher>(&self, now: &HashMap<InputKey, Arc<T>, S>, record: impl Fn(&T) -> Arc<HeldRel>) {
         sync(&mut self.inputs.lock().unwrap_or_else(|e| e.into_inner()), now, record);
     }
 
     /// Native relation `table` filed again as `rel`: changed in place (its kept orders dropped, setfix's `unindex`).
-    pub fn refile<T>(&self, table: &str, rel: &Arc<T>, record: impl Fn(&T) -> HeldRel) {
-        self.derived.write().unwrap_or_else(|e| e.into_inner()).insert(table.to_owned(), (Arc::as_ptr(rel) as *const () as usize, Arc::new(record(rel))));
+    pub fn refile<T>(&self, table: &str, rel: &Arc<T>, record: impl Fn(&T) -> Arc<HeldRel>) {
+        self.derived.write().unwrap_or_else(|e| e.into_inner()).insert(table.to_owned(), (Arc::as_ptr(rel) as *const () as usize, record(rel)));
     }
 }
 
-fn sync<K: Eq + Hash + Clone, T, S: BuildHasher>(held: &mut HashMap<K, (usize, Arc<HeldRel>)>, now: &HashMap<K, Arc<T>, S>, record: impl Fn(&T) -> HeldRel) {
+fn sync<K: Eq + Hash + Clone, T, S: BuildHasher>(held: &mut HashMap<K, (usize, Arc<HeldRel>)>, now: &HashMap<K, Arc<T>, S>, record: impl Fn(&T) -> Arc<HeldRel>) {
     held.retain(|k, (at, _)| now.get(k).is_some_and(|r| Arc::as_ptr(r) as *const () as usize == *at));
     for (k, r) in now {
         if !held.contains_key(k) {
-            held.insert(k.clone(), (Arc::as_ptr(r) as *const () as usize, Arc::new(record(r))));
+            held.insert(k.clone(), (Arc::as_ptr(r) as *const () as usize, record(r)));
         }
     }
 }
@@ -108,16 +312,17 @@ pub trait RunCtx {
 }
 
 /// The run's planning facts over its records (`Held`): each input a plan reads, bound as its compile reads it
-/// (`PlanAt::bind`), and the rest from `ctx`.
+/// (`PlanAt::bind`, `Held::bind` over the run's connection, `db`; none: only what is filed), and the rest from `ctx`.
 pub struct RunFacts<'c, C: ?Sized> {
     held: Arc<Held>,
+    db: Option<vtab::Db<'c>>,
     rels: Vec<(Source, Arc<HeldRel>)>,
     ctx: &'c mut C,
 }
 
 impl<'c, C: RunCtx + ?Sized> RunFacts<'c, C> {
-    pub fn new(held: Arc<Held>, ctx: &'c mut C) -> Self {
-        RunFacts { held, rels: Vec::new(), ctx }
+    pub fn new(held: Arc<Held>, db: Option<vtab::Db<'c>>, ctx: &'c mut C) -> Self {
+        RunFacts { held, db, rels: Vec::new(), ctx }
     }
 
     /// Source `s`'s record, bound.
@@ -135,30 +340,26 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
     fn relation(&self, s: &Source) -> Option<Vec<Part<'_>>> {
         Some(self.held(s)?.rows.parts().map(|p| Part { rel: p.rel(), skip: p.skip(), len: p.len() }).collect())
     }
-    /// A native relation by its table, an input by its key, as filed. A version of a native relation is not filed
-    /// (setfix makes it at its open, S4d6a2).
+    /// A native relation by its table, an input by its key, a version by its table: as the run binds it
+    /// (`Held::bind`), its texts interned as the run's atoms.
     fn bind(&mut self, s: &Source) -> Result<(), String> {
         if self.rels.iter().any(|(x, _)| x == s) {
             return Ok(());
         }
-        let rec = match s {
-            Source::Native(t) => self.held.derived(t),
-            Source::Input(key) => self.held.input(key),
-            Source::Version(..) => return Err(format!("{s:?}: a version, which the run files no record of")),
-            Source::Delta(_) | Source::Full(_) => return Err(format!("{s:?}: a component relation, read by the component")),
-        };
-        let rec = rec.ok_or_else(|| format!("no record of {s:?} in the run"))?;
+        let held = Arc::clone(&self.held);
+        let ctx = &mut *self.ctx;
+        let rec = held.bind(self.db, s, &mut |x| ctx.atom(x))?;
         self.rels.push((s.clone(), rec));
         Ok(())
     }
     fn view(&self, s: &Source) -> Option<ViewAt> {
         let r = self.record(s)?;
         let v = r.view.as_ref()?;
-        Some(ViewAt { src: Arc::clone(&v.src), cols: v.cols.clone(), eqs: v.eqs.clone(), ids: v.ids, dead: r.ndead > 0, keyed: v.keyed })
+        Some(ViewAt { src: Arc::clone(&v.src), cols: v.cols.to_vec(), eqs: v.eqs.clone(), ids: v.ids.is_some(), dead: r.ndead > 0, keyed: r.keyed })
     }
     fn lying(&self, s: &Source) -> Option<Lying> {
         let r = self.record(s)?;
-        Some(Lying { runs: r.lying.clone(), len: r.len as u32 })
+        Some(r.lying())
     }
     fn dead(&self, s: &Source) -> bool {
         self.held(s).is_some_and(|r| r.ndead > 0)
@@ -183,7 +384,7 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
         if cols.is_empty() {
             return false;
         }
-        if r.len <= 1 {
+        if r.len() <= 1 {
             return true;
         }
         let Ok(c16) = cols.iter().map(|&c| u16::try_from(c)).collect::<Result<Vec<u16>, _>>() else { return false };
@@ -203,7 +404,7 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
     }
     fn read_facts(&self, s: &Source, cols: &[usize]) -> Option<ReadFacts> {
         let r = self.held(s)?;
-        let distinct = cols.iter().map(|&c| r.sketches.get(c).map_or(r.len as f64, |k| k.ndv as f64)).sum();
+        let distinct = cols.iter().map(|&c| r.sketches.get(c).map_or(r.len() as f64, |k| k.ndv as f64)).sum();
         Some(ReadFacts { distinct, produced: !r.base })
     }
     fn kept(&self, s: &Source) -> Vec<KeptOrder> {
