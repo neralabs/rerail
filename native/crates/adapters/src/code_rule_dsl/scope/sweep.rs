@@ -37,6 +37,7 @@ pub fn sweep<'r, S: Syntax<'r>, W: Sweep<'r, S>>(root: &S, handlers: &mut W) -> 
     Ok(())
 }
 
+#[inline(always)]
 fn close_top<'r, S: Syntax<'r>, W: Sweep<'r, S>>(open: &mut Vec<(S, u32, W::Frame)>, handlers: &mut W) -> Result<(), W::Error> {
     let (node, _, frame) = open.pop().expect("an open node");
     handlers.close(&node, frame, open.last_mut().map(|(_, _, frame)| frame))

@@ -6,7 +6,9 @@ use crate::code_rule_dsl::scope::python::{fields, identifier};
 use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::scope::options::{DEFAULT_PYTHON_MINOR, PythonOptions};
 
+mod chains;
 mod names;
+use chains::{Chains, Expr, Head, NO_EXPR, Shape, shapes};
 use names::{NameTree, ROOT};
 
 /// No number yet (`Extractor::number`).
@@ -58,17 +60,24 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// By the scope visit's tag, which is one kind's for each of these.
-    fn of_tag(tag: crate::code_rule_dsl::scope::python::Tag) -> Kind {
-        use crate::code_rule_dsl::scope::python::Tag;
-        match tag {
-            Tag::FunctionDefinition | Tag::ClassDefinition => Kind::Definition,
-            Tag::Call => Kind::Call,
-            Tag::Identifier => Kind::Identifier,
-            Tag::Attribute => Kind::Attribute,
+    /// By the node's shape, which is one kind's for each of these.
+    fn of_shape(shape: Shape) -> Kind {
+        match shape {
+            Shape::Function | Shape::Class => Kind::Definition,
+            Shape::Call => Kind::Call,
+            Shape::Identifier => Kind::Identifier,
+            Shape::Attribute => Kind::Attribute,
             _ => Kind::Other,
         }
     }
+}
+
+/// Where an event's node is (`Event::Node`): an attribute's object, a call's function, in a loop.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    head_of_attribute: bool,
+    call_target: bool,
+    in_loop: bool,
 }
 
 /// What the replay carries from event to event: calls and references of local definitions, named at its end; the
@@ -85,7 +94,9 @@ struct Walk {
 /// place in its parent.
 pub(crate) enum Event<S> {
     Definition { node: S, slot: u32, inner: u32 },
-    Node { node: S, kind: Kind, slot: u32, head_of_attribute: bool, call_target: bool },
+    /// `expr`: the node's expression (`Recorder::chains`), a call's its function's (`NO_EXPR`: none; an identifier's
+    /// is made where `Extractor::at` reads it, `in_loop` its loop).
+    Node { node: S, kind: Kind, slot: u32, head_of_attribute: bool, call_target: bool, in_loop: bool, expr: u32 },
 }
 
 /// The summary's handler on the sweep (`scope::sweep`): it records the nodes the summary reads, in node order, for
@@ -98,6 +109,9 @@ pub struct Recorder<S> {
     /// Each function's and lambda's parameter list, in node order: its span and the start of the innermost function
     /// definition around it (`NO_OWNER`: none), a parameter's owner (`Extractor::parameter_owner`).
     parameter_lists: Vec<(u32, u32, u32)>,
+    /// The recorded nodes' expressions, made as their parts are swept.
+    chains: Chains<S>,
+    shapes: &'static crate::code_rule_dsl::scope::Grammar<Shape>,
 }
 
 /// A parameter list no function definition holds (a lambda's at the top level).
@@ -105,76 +119,140 @@ const NO_OWNER: u32 = u32::MAX;
 
 impl<S> Default for Recorder<S> {
     fn default() -> Self {
-        Recorder { events: Vec::new(), slots: 1, functions: Vec::new(), parameter_lists: Vec::new() }
+        Recorder {
+            events: Vec::new(),
+            slots: 1,
+            functions: Vec::new(),
+            parameter_lists: Vec::new(),
+            chains: Chains::default(),
+            shapes: shapes(),
+        }
     }
 }
 
-/// An open node's facts for its children: their context slot, a definition's body (which opens `inner`), an
-/// attribute's object, a call's function.
+/// An open node's facts for its children and its close: their context slot, a definition's body (which opens
+/// `inner`), an attribute's object and name, a call's function, a function's parameters (node ids, `NO_NODE`: none);
+/// what its parts made of the expression it is (`part`, `parts`, `name`).
 pub struct RecorderFrame {
     slot: u32,
-    body: Option<usize>,
     inner: u32,
-    object: Option<usize>,
-    function: Option<usize>,
-    /// A function's or lambda's parameter list.
-    parameters: Option<usize>,
+    body: u32,
+    object: u32,
+    attribute: u32,
+    function: u32,
+    parameters: u32,
+    /// The node's `Event::Node` (`NO_NODE`: none).
+    event: u32,
+    /// The expression of an attribute's object, a call's function, a parenthesized expression's last named part.
+    part: u32,
+    /// A parenthesized expression's named parts.
+    parts: u32,
+    /// An attribute's name (`Chains::name`; `NO_NODE`: none yet).
+    name: (u32, u32),
+    shape: Shape,
+    /// The node's parent reads its expression (an attribute's object, a call's function, a parenthesized part).
+    wanted: bool,
+    /// Whether a loop holds the node in its scope (`in_loop`); `loops`, whether one holds its children.
+    in_loop: bool,
+    loops: bool,
     /// A function definition, whose start `functions` holds until it closes.
     opens_function: bool,
+}
+
+/// No node.
+const NO_NODE: u32 = u32::MAX;
+
+fn node_id<'r, S: Syntax<'r>>(node: Option<S>) -> u32 {
+    node.map_or(NO_NODE, |node| node.node_id() as u32)
 }
 
 impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Recorder<S> {
     type Frame = RecorderFrame;
     type Error = crate::code_rule_dsl::scope::BuildError;
 
+    #[inline(always)]
     fn open(&mut self, node: &S, parent: Option<&mut RecorderFrame>) -> Result<RecorderFrame, Self::Error> {
-        let id = node.node_id();
-        let (slot, object, function, parameters) = match parent {
-            Some(parent) => (
-                if parent.body == Some(id) { parent.inner } else { parent.slot },
-                parent.object,
-                parent.function,
-                parent.parameters,
-            ),
-            None => (0, None, None, None),
+        let id = node.node_id() as u32;
+        let shape = self.shapes.tag_of(node.kind_id());
+        let mut wanted = false;
+        let (slot, object, function, parameters, in_loop) = match parent {
+            Some(parent) => {
+                match parent.shape {
+                    Shape::Attribute if parent.object == id => wanted = true,
+                    Shape::Attribute if parent.attribute == id => parent.name = self.chains.name(node),
+                    Shape::Call if parent.function == id => wanted = true,
+                    Shape::Parenthesized if node.is_named() && shape != Shape::Comment => {
+                        parent.parts += 1;
+                        wanted = true;
+                    }
+                    _ => {}
+                }
+                (
+                    if parent.body == id { parent.inner } else { parent.slot },
+                    parent.object,
+                    parent.function,
+                    parent.parameters,
+                    parent.loops,
+                )
+            }
+            None => (0, NO_NODE, NO_NODE, NO_NODE, false),
         };
-        if parameters == Some(id) {
+        if parameters == id {
             let range = node.range();
             let owner = self.functions.last().copied().unwrap_or(NO_OWNER);
             self.parameter_lists.push((range.start as u32, range.end as u32, owner));
         }
-        let mut frame =
-            RecorderFrame { slot, body: None, inner: 0, object: None, function: None, parameters: None, opens_function: false };
-        let tag = crate::code_rule_dsl::scope::python::tag_of(node);
-        if matches!(tag, crate::code_rule_dsl::scope::python::Tag::FunctionDefinition | crate::code_rule_dsl::scope::python::Tag::Lambda) {
-            frame.parameters = node.child_by_field_id(fields().parameters).map(|parameters| parameters.node_id());
-            if tag == crate::code_rule_dsl::scope::python::Tag::FunctionDefinition {
+        let mut frame = RecorderFrame {
+            slot,
+            inner: 0,
+            body: NO_NODE,
+            object: NO_NODE,
+            attribute: NO_NODE,
+            function: NO_NODE,
+            parameters: NO_NODE,
+            event: NO_NODE,
+            part: NO_EXPR,
+            parts: 0,
+            name: (NO_NODE, NO_NODE),
+            shape,
+            wanted,
+            in_loop,
+            loops: shape.loops(in_loop),
+            opens_function: false,
+        };
+        if matches!(shape, Shape::Function | Shape::Lambda) {
+            frame.parameters = node_id(node.child_by_field_id(fields().parameters));
+            if shape == Shape::Function {
                 self.functions.push(node.range().start as u32);
                 frame.opens_function = true;
             }
         }
-        let kind = Kind::of_tag(tag);
+        let kind = Kind::of_shape(shape);
         match kind {
             Kind::Definition => {
                 let inner = self.slots;
                 self.slots += 1;
-                frame.body = node.child_by_field_id(fields().body).map(|body| body.node_id());
+                frame.body = node_id(node.child_by_field_id(fields().body));
                 frame.inner = inner;
                 self.events.push(Event::Definition { node: node.clone(), slot, inner });
             }
             Kind::Call | Kind::Identifier | Kind::Attribute => {
                 if kind == Kind::Call {
-                    frame.function = node.child_by_field_id(fields().function).map(|function| function.node_id());
+                    frame.function = node_id(node.child_by_field_id(fields().function));
                 }
                 if kind == Kind::Attribute {
-                    frame.object = node.child_by_field_id(fields().object).map(|object| object.node_id());
+                    frame.object = node_id(node.child_by_field_id(fields().object));
+                    frame.attribute = node_id(node.child_by_field_id(fields().attribute));
                 }
+                frame.event = self.events.len() as u32;
                 self.events.push(Event::Node {
                     node: node.clone(),
                     kind,
                     slot,
-                    head_of_attribute: kind == Kind::Identifier && object == Some(id),
-                    call_target: kind != Kind::Call && function == Some(id),
+                    head_of_attribute: kind == Kind::Identifier && object == id,
+                    call_target: kind != Kind::Call && function == id,
+                    in_loop,
+                    expr: NO_EXPR,
                 });
             }
             Kind::Other => {}
@@ -182,9 +260,32 @@ impl<'r, S: Syntax<'r>> crate::code_rule_dsl::scope::sweep::Sweep<'r, S> for Rec
         Ok(frame)
     }
 
-    fn close(&mut self, _: &S, frame: RecorderFrame, _: Option<&mut RecorderFrame>) -> Result<(), Self::Error> {
+    #[inline(always)]
+    fn close(&mut self, node: &S, frame: RecorderFrame, parent: Option<&mut RecorderFrame>) -> Result<(), Self::Error> {
         if frame.opens_function {
             self.functions.pop();
+        }
+        // The node's expression, where its parent or an attribute's event reads it; a call's event reads its
+        // function's.
+        let own = frame.event != NO_NODE && frame.shape == Shape::Attribute;
+        if frame.wanted || own {
+            let expr = match frame.shape {
+                Shape::Attribute => self.chains.attribute(frame.part, (frame.name.0 != NO_NODE).then_some(frame.name)),
+                Shape::Parenthesized => self.chains.wrap(frame.parts, frame.part),
+                shape => self.chains.leaf(node, shape, Some(frame.in_loop)),
+            };
+            if own && let Event::Node { expr: at, .. } = &mut self.events[frame.event as usize] {
+                *at = expr;
+            }
+            if frame.wanted && let Some(parent) = parent {
+                parent.part = expr;
+            }
+        }
+        if frame.shape == Shape::Call
+            && frame.event != NO_NODE
+            && let Event::Node { expr: at, .. } = &mut self.events[frame.event as usize]
+        {
+            *at = frame.part;
         }
         Ok(())
     }
@@ -350,26 +451,6 @@ enum Found {
 
 /// Names followed through bindings (`run = helper`) before a callee is unknown.
 const MAX_FOLLOW: u8 = 4;
-
-/// Expression kinds whose value is a builtin type's: their methods name nothing.
-const LITERALS: [&str; 16] = [
-    "string",
-    "concatenated_string",
-    "integer",
-    "float",
-    "true",
-    "false",
-    "none",
-    "ellipsis",
-    "list",
-    "dictionary",
-    "set",
-    "tuple",
-    "list_comprehension",
-    "dictionary_comprehension",
-    "set_comprehension",
-    "generator_expression",
-];
 
 /// Constructs whose parts may not run whenever the statement around them does.
 const CONDITIONAL: [&str; 18] = [
@@ -596,11 +677,13 @@ impl<'t> Extractor<'t> {
         let mut contexts = vec![self.top()];
         let mut slots = vec![0usize; recorder.slots as usize];
         let mut walk = Walk::default();
+        let mut chains = std::mem::take(&mut recorder.chains);
         for event in &recorder.events {
             match event {
                 Event::Definition { node, slot, inner } => {
                     let context = slots[*slot as usize];
-                    slots[*inner as usize] = match self.at(root, node, Kind::Definition, &contexts[context], false, false, &mut walk) {
+                    let at = self.at(root, node, Kind::Definition, &contexts[context], Place::default(), NO_EXPR, &mut chains, &mut walk);
+                    slots[*inner as usize] = match at {
                         Some(made) => {
                             contexts.push(made);
                             contexts.len() - 1
@@ -608,9 +691,17 @@ impl<'t> Extractor<'t> {
                         None => context,
                     };
                 }
-                Event::Node { node, kind, slot, head_of_attribute, call_target } => {
+                Event::Node { node, kind, slot, head_of_attribute, call_target, in_loop, expr } => {
                     let context = slots[*slot as usize];
-                    self.at(root, node, *kind, &contexts[context], *head_of_attribute, *call_target, &mut walk);
+                    #[cfg(debug_assertions)]
+                    if *expr != NO_EXPR {
+                        // The recorder's expression is the tape's.
+                        let target = if *kind == Kind::Call { node.child_by_field_id(fields().function) } else { Some(node.clone()) };
+                        let tape = chains.of(&target.expect("a recorded expression's node"));
+                        assert!(chains.same(*expr, tape), "R6 chain differs at {:?}", node.range());
+                    }
+                    let place = Place { head_of_attribute: *head_of_attribute, call_target: *call_target, in_loop: *in_loop };
+                    self.at(root, node, *kind, &contexts[context], place, *expr, &mut chains, &mut walk);
                 }
             }
         }
@@ -618,8 +709,8 @@ impl<'t> Extractor<'t> {
     }
 
     /// The summary's work at `node`, of `kind`, read in `context`: a definition made (its
-    /// body's context returned), a call's callee, a name's reference. `head_of_attribute`: an identifier is its
-    /// parent attribute's object; `call_target`: the node is its parent call's function.
+    /// body's context returned), a call's callee, a name's reference; `expr`, the node's expression (a call's: its
+    /// function's), `place` where it is.
     #[allow(clippy::too_many_arguments)]
     fn at<'r, S: Syntax<'r>>(
         &mut self,
@@ -627,17 +718,19 @@ impl<'t> Extractor<'t> {
         node: &S,
         kind: Kind,
         context: &Context,
-        head_of_attribute: bool,
-        call_target: bool,
+        place: Place,
+        expr: u32,
+        chains: &mut Chains<S>,
         walk: &mut Walk,
     ) -> Option<Context> {
-        let inner = if kind == Kind::Definition { self.definition(root, node, context) } else { None };
+        let Place { head_of_attribute, call_target, in_loop } = place;
+        let inner = if kind == Kind::Definition { self.definition(root, node, context, chains) } else { None };
         if kind == Kind::Call
             && let Some(table) = self.table
         {
             let owner = context.owner;
             let receiver = context.receiver.as_ref();
-            match callee(table, &mut self.tree, self.path, node, receiver) {
+            match callee(table, &mut self.tree, chains, self.path, root, expr, receiver) {
                 Some(Found::Name(name)) => {
                     let name = self.number(name);
                     self.call(owner, name);
@@ -662,18 +755,18 @@ impl<'t> Extractor<'t> {
                         context.reference_owner.is_some_and(|owner| self.defs[owner as usize].start == start)
                     })
             });
-        let expression = if kind == Kind::Call {
-            node.child_by_field_id(fields().function)
-        } else if (kind == Kind::Attribute
-            && !call_target
-            && node.child_by_field_id(fields().object).is_some_and(|object| object.kind() == "identifier"))
-            || (is_identifier
-                && !head_of_attribute
-                && !call_target
-                && !parameter_value
-                && reference.is_some_and(|reference| matches!(reference.access, crate::code_rule_dsl::scope::Access::Load)))
+        let expression = if expr != NO_EXPR
+            && (kind == Kind::Call || (kind == Kind::Attribute && !call_target && chains.get(expr).of_identifier()))
         {
-            Some(node.clone())
+            Some(expr)
+        } else if is_identifier
+            && !head_of_attribute
+            && !call_target
+            && !parameter_value
+            && reference.is_some_and(|reference| matches!(reference.access, crate::code_rule_dsl::scope::Access::Load))
+        {
+            // A name read on its own: its expression, made here.
+            Some(chains.leaf(node, Shape::Identifier, Some(in_loop)))
         } else {
             None
         };
@@ -690,15 +783,16 @@ impl<'t> Extractor<'t> {
                         }))
             });
         let builtin_value = is_identifier && read.as_ref().is_some_and(|read| read.builtin);
-        let unqualified = if expression.kind() == "identifier" && !local_value && !builtin_value {
+        let unqualified = if chains.get(expression).is_identifier() && !local_value && !builtin_value {
             // The node's own name where it is the identifier; a call's function's otherwise.
             let (short, id) = match &read {
                 Some(read) if is_identifier => (read.name.clone(), read.id),
                 _ => {
+                    let name = chains.get(expression).name().expect("a name").clone();
                     let id = table
-                        .reference_index(&expression.range())
+                        .reference_index(&name.range())
                         .map_or(crate::code_rule_dsl::scope::NO_NAME, |at| table.references[at].name);
-                    (identifier(&expression), id)
+                    (identifier(&name), id)
                 }
             };
             self.unqualified(context.reference_class, &short, id)
@@ -709,8 +803,10 @@ impl<'t> Extractor<'t> {
             match follow_reference(
                 table,
                 &mut self.tree,
+                chains,
                 self.path,
-                &expression,
+                root,
+                expression,
                 context.reference_receiver.as_ref(),
                 context.reference_class,
                 owner.map(|owner| self.defs[owner as usize].start),
@@ -836,6 +932,7 @@ impl<'t> Extractor<'t> {
         root: &S,
         node: &S,
         outer: &Context,
+        chains: &mut Chains<S>,
     ) -> Option<Context> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryDefinition, 1, 1);
         let class = node.kind() == "class_definition";
@@ -847,7 +944,7 @@ impl<'t> Extractor<'t> {
         } else {
             0
         };
-        if self.replaced(root, node, outer) {
+        if self.replaced(root, node, outer, chains) {
             flags |= DECORATED;
         }
         let def = self.defs.len() as u32;
@@ -892,7 +989,7 @@ impl<'t> Extractor<'t> {
             }
         }
         if class {
-            self.bases(node, name, outer);
+            self.bases(root, node, name, outer, chains);
         }
         Some(if class {
             Context {
@@ -941,6 +1038,7 @@ impl<'t> Extractor<'t> {
         root: &S,
         definition: &S,
         outer: &Context,
+        chains: &mut Chains<S>,
     ) -> bool {
         let Some(decorated) = definition
             .parent()
@@ -970,7 +1068,8 @@ impl<'t> Extractor<'t> {
                     return true;
                 };
                 let receiver = outer.receiver.as_ref();
-                let transparent = match follow(table, &mut self.tree, self.path, &callee, receiver, Vec::new(), 0) {
+                let expr = chains.of(&callee);
+                let transparent = match follow(table, &mut self.tree, chains, self.path, root, expr, receiver, Vec::new(), 0) {
                     Some(Found::Name(name)) if called => self.tree.find("functools.wraps") == Some(name),
                     Some(Found::Name(name)) => TRANSPARENT.iter().any(|transparent| self.tree.find(transparent) == Some(name)),
                     None => {
@@ -1008,7 +1107,7 @@ impl<'t> Extractor<'t> {
     /// `class`'s bases, in order, and its metaclass, as `supers` entries: a base by the name it
     /// denotes (`builtins.X` for a builtin; `object` is every class's), and a splat or a base no
     /// name denotes as `UNKNOWN_BASE`. Other class keywords go to `__init_subclass__`.
-    fn bases<'r, S: Syntax<'r>>(&mut self, class: &S, key: u32, outer: &Context) {
+    fn bases<'r, S: Syntax<'r>>(&mut self, root: &S, class: &S, key: u32, outer: &Context, chains: &mut Chains<S>) {
         let Some(arguments) = class.child_by_field_id(fields().superclasses) else {
             return;
         };
@@ -1055,12 +1154,15 @@ impl<'t> Extractor<'t> {
                 let pair = (self.intern(&alias), self.intern(&target));
                 self.reference_aliases.push(pair);
             }
+            let expr = chains.of(&head);
             let found = match self.table {
                 Some(table) => follow(
                     table,
                     &mut self.tree,
+                    chains,
                     self.path,
-                    &head,
+                    root,
+                    expr,
                     outer.receiver.as_ref(),
                     Vec::new(),
                     0,
@@ -1417,7 +1519,9 @@ impl<'t> Extractor<'t> {
                     return Some(None);
                 };
                 let resolver = self.table.expect("members reads a table");
-                match follow(resolver, &mut self.tree, self.path, &value, None, Vec::new(), 0)? {
+                let mut chains = Chains::default();
+                let expr = chains.of(&value);
+                match follow(resolver, &mut self.tree, &mut chains, self.path, root, expr, None, Vec::new(), 0)? {
                     Found::Name(target) => Some(Some(target)),
                     Found::Local(site, tail) => {
                         Some(self.def_index(site).map(|def| self.def_name(def, &tail)))
@@ -1470,7 +1574,9 @@ pub fn callee_at<'r, S: Syntax<'r>>(
 ) -> Option<Callee> {
     let mut names = NameTree::default();
     let receiver = enclosing_receiver(summary, call, &mut names);
-    match callee(&Resolver::lazy(table), &mut names, path, call, receiver.as_ref())? {
+    let mut chains = Chains::default();
+    let expr = call.child_by_field_id(fields().function).map_or(NO_EXPR, |function| chains.of(&function));
+    match callee(&Resolver::lazy(table), &mut names, &mut chains, path, &call.document(), expr, receiver.as_ref())? {
         Found::Name(name) => Some(Callee::Name(names.text(name))),
         Found::Open => Some(Callee::Open),
         Found::Local(site, tail) => Some(match summary.def_at(site) {
@@ -1515,23 +1621,22 @@ fn enclosing_scope<'r, S: Syntax<'r>>(node: &S) -> Option<S> {
 }
 
 /// A call's callee.
+/// What a call's function `function` (`NO_EXPR`: the call has none) denotes (`follow`).
+#[allow(clippy::too_many_arguments)]
 fn callee<'r, 't, S: Syntax<'r>>(
     table: &Resolver<'t>,
     names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    call: &S,
+    root: &S,
+    function: u32,
     receiver: Option<&Receiver>,
 ) -> Option<Found> {
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Callee, 1, 0);
-    follow(
-        table,
-        names,
-        path,
-        &call.child_by_field_id(fields().function)?,
-        receiver,
-        Vec::new(),
-        0,
-    )
+    if function == NO_EXPR {
+        return None;
+    }
+    follow(table, names, chains, path, root, function, receiver, Vec::new(), 0)
 }
 
 /// What a callee expression denotes, with the attribute names `after` read from it: `f`,
@@ -1543,34 +1648,31 @@ fn callee<'r, 't, S: Syntax<'r>>(
 /// them), and they are one binding or definitions alone; or the read comes before a later binding,
 /// outside any loop, and its binding runs unconditionally. Several last bindings of a module's
 /// name are what the graph links for the module's member.
+#[allow(clippy::too_many_arguments)]
 fn follow<'r, 't, S: Syntax<'r>>(
     table: &Resolver<'t>,
     names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    expression: &S,
+    root: &S,
+    expression: u32,
     receiver: Option<&Receiver>,
     after: Vec<String>,
     depth: u8,
 ) -> Option<Found> {
-    let mut head = unparenthesized(expression);
-    let mut tail = Vec::new();
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Follow, 1, 0);
-    while head.kind() == "attribute" {
-        rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::Follow, 1, 0);
-        let (Some(attribute), Some(object)) = (head.child_by_field_id(fields().attribute), head.child_by_field_id(fields().object))
-        else {
-            return Some(Found::Open);
-        };
-        tail.push(identifier(&attribute).into_owned());
-        head = unparenthesized(&object);
-    }
-    tail.reverse();
-    tail.extend(after);
-    if head.kind() != "identifier" {
+    let expression = chains.get(expression).clone();
+    rerail_prof::code_rule_dsl::w_joins::steps(rerail_prof::code_rule_dsl::w_joins::Site::Follow, u64::from(expression.len()), 0);
+    let mut tail = chains.tail(&expression);
+    let (head, in_loop_known) = match expression.head {
+        Head::Identifier { node, in_loop } => (node, in_loop),
+        Head::Broken => return Some(Found::Open),
         // A literal's methods are its builtin type's; any other value (a call's result, a
         // subscript, a lambda, `super()`) is known only at run time.
-        return (!LITERALS.contains(&head.kind().as_ref())).then_some(Found::Open);
-    }
+        Head::Literal => return None,
+        Head::Call { .. } | Head::Other => return Some(Found::Open),
+    };
+    tail.extend(after);
     let Some(at) = table.reference_index(&head.range()) else {
         return Some(Found::Open);
     };
@@ -1594,18 +1696,17 @@ fn follow<'r, 't, S: Syntax<'r>>(
             },
         );
     }
-    let root = expression.document();
     if index + 1 < bindings.len() && !crosses_function(table, reference.scope, scope) {
         return if !matches!(binding.import, Some(Import::Definition))
-            && unconditional(&root, binding)
-            && !in_loop(&head)
+            && unconditional(root, binding)
+            && !in_loop_known.unwrap_or_else(|| in_loop(&head))
         {
-            bound(table, names, path, &root, binding, tail, receiver, depth)
+            bound(table, names, chains, path, root, binding, tail, receiver, depth)
         } else {
             Some(Found::Open)
         };
     }
-    let last = last_bindings(&root, bindings);
+    let last = last_bindings(root, bindings);
     let live = last
         .iter()
         .map(|at| &bindings[*at])
@@ -1613,13 +1714,13 @@ fn follow<'r, 't, S: Syntax<'r>>(
         .collect::<Vec<_>>();
     match live.as_slice() {
         [] => None,
-        [only] => bound(table, names, path, &root, only, tail, receiver, depth),
+        [only] => bound(table, names, chains, path, root, only, tail, receiver, depth),
         several
             if several
                 .iter()
                 .all(|binding| matches!(binding.import, Some(Import::Definition))) =>
         {
-            bound(table, names, path, &root, binding, tail, receiver, depth)
+            bound(table, names, chains, path, root, binding, tail, receiver, depth)
         }
         _ if scope == 0 => Some(match path.and_then(ModulePath::import_name) {
             Some(module) => {
@@ -1635,69 +1736,72 @@ fn follow<'r, 't, S: Syntax<'r>>(
 
 /// A declared parameter type can name the receiver of a reference. This does not
 /// change the conservative, run-time dispatch used by the ordinary call graph.
+#[allow(clippy::too_many_arguments)]
 fn follow_reference<'r, 't, S: Syntax<'r>>(
     table: &Resolver<'t>,
     names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    expression: &S,
+    root: &S,
+    expression: u32,
     receiver: Option<&Receiver>,
     class: Option<u32>,
     parameter_owner: Option<u32>,
 ) -> Option<Found> {
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::FollowReference, 1, 0);
-    if let (Some(object), Some(attribute)) =
-        (expression.child_by_field_id(fields().object), expression.child_by_field_id(fields().attribute))
-    {
-        if object.kind() == "identifier"
-            && matches!(identifier(&object).as_ref(), "self" | "cls")
-        {
+    let expr = chains.get(expression).clone();
+    // An attribute (not parenthesized, not broken): its object is a bare name where one link is plain over a name,
+    // `self.f` where two are plain over `self` or `cls`, `super()` where one is plain over a call.
+    let attribute = !expr.parenthesized && expr.len() >= 1 && !matches!(expr.head, Head::Broken);
+    if attribute {
+        let last = chains.link(&expr, expr.len() - 1).to_owned();
+        let receiver_name = |expr: &Expr<S>| {
+            expr.name().is_some_and(|name| matches!(identifier(name).as_ref(), "self" | "cls"))
+        };
+        if expr.of_identifier() && receiver_name(&expr) {
             return class.map(|class| {
                 let own = names.child(class, "<self>");
-                Found::Name(names.child(own, &identifier(&attribute)))
+                Found::Name(names.child(own, &last))
             });
         }
-        if object.kind() == "attribute"
-            && object.child_by_field_id(fields().object).is_some_and(|base| {
-                base.kind() == "identifier"
-                    && matches!(identifier(&base).as_ref(), "self" | "cls")
-            })
-            && let Some(field) = object.child_by_field_id(fields().attribute)
-        {
+        if expr.len() == 2 && expr.plain >= 2 && receiver_name(&expr) {
+            let field = chains.link(&expr, 0).to_owned();
             return class.map(|class| {
                 let fields = names.child(class, "<field>");
-                let field = names.child(fields, &identifier(&field));
-                Found::Name(names.child(field, &identifier(&attribute)))
+                let field = names.child(fields, &field);
+                Found::Name(names.child(field, &last))
             });
         }
-        if object.kind() == "call"
-            && object.child_by_field_id(fields().function).is_some_and(|function| {
-                function.kind() == "identifier" && identifier(&function) == "super"
-            })
+        if expr.len() == 1
+            && expr.plain >= 1
+            && let Head::Call { call } = &expr.head
+            && let Some(function) = call.child_by_field_id(fields().function)
+            && function.kind() == "identifier"
+            && identifier(&function) == "super"
         {
             return class.map(|class| {
                 let base = names.child(class, "<super>");
-                Found::Name(names.child(base, &identifier(&attribute)))
+                Found::Name(names.child(base, &last))
             });
         }
-    }
-    if let Some(object) = expression.child_by_field_id(fields().object) {
-        if object.kind() != "identifier" {
+        if !expr.of_identifier() {
             return None;
         }
+        let object = expr.name().expect("a name");
         if let Some(at) = table.reference_index(&object.range())
-            && let Some((_, chain)) = table.read(at, || identifier(&object).into_owned()).found
+            && let Some((_, chain)) = table.read(at, || identifier(object).into_owned()).found
             && let Some(binding) = chain.iter().find(|binding| binding.site.form == Form::Parameter)
         {
-            return declared_parameter_reference(table, names, path, expression, binding, parameter_owner);
+            return declared_parameter_reference(table, names, chains, path, root, &last, binding, parameter_owner);
         }
     }
-    let mut head = unparenthesized(expression);
-    while head.kind() == "attribute" {
-        head = unparenthesized(&head.child_by_field_id(fields().object)?);
-    }
-    if head.kind() == "identifier"
+    let head = match &expr.head {
+        Head::Broken => return None,
+        head => head,
+    };
+    if let Head::Identifier { node: head, .. } = head
         && let Some(at) = table.reference_index(&head.range())
-        && let Some((_, binding)) = table.read(at, || identifier(&head).into_owned()).binding()
+        && let Some((_, binding)) = table.read(at, || identifier(head).into_owned()).binding()
         && binding.import.is_none()
         && matches!(
             binding.site.form,
@@ -1707,21 +1811,24 @@ fn follow_reference<'r, 't, S: Syntax<'r>>(
         return None;
     }
     let receiver = receiver.filter(|receiver| {
-        expression.kind() != "identifier" && matches!(receiver.parameter.as_str(), "self" | "cls")
+        !expr.is_identifier() && matches!(receiver.parameter.as_str(), "self" | "cls")
     });
-    follow(table, names, path, expression, receiver, Vec::new(), 0)
+    follow(table, names, chains, path, root, expression, receiver, Vec::new(), 0)
 }
 
+/// A reference `x.attribute` of a parameter `binding` of a declared type.
+#[allow(clippy::too_many_arguments)]
 fn declared_parameter_reference<'r, 't, S: Syntax<'r>>(
     table: &Resolver<'t>,
     names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
-    expression: &S,
+    root: &S,
+    attribute: &str,
     binding: &Binding,
     parameter_owner: Option<u32>,
 ) -> Option<Found> {
-    let attribute = expression.child_by_field_id(fields().attribute)?;
-    let parameter = binding.site.node?.locate(&expression.document())?;
+    let parameter = binding.site.node?.locate(root)?;
     if parameter_owner.is_some_and(|owner| {
         parameter
             .ancestors()
@@ -1742,20 +1849,20 @@ fn declared_parameter_reference<'r, 't, S: Syntax<'r>>(
     }) {
         return None;
     }
-    let annotation = binding.site.annotation?.locate(&expression.document())?;
+    let annotation = binding.site.annotation?.locate(root)?;
     if let Some(module) = path.and_then(ModulePath::import_name) {
         let annotation = annotation_reference(&annotation.text());
         let name = annotation.strip_prefix("<annotation>.")?;
         let module = names.path(ROOT, &module);
         let types = names.child(module, "<type>");
         let name = names.path(types, name);
-        return Some(Found::Name(names.child(name, &identifier(&attribute))));
+        return Some(Found::Name(names.child(name, attribute)));
     }
-    let ty = declared_type(table, names, path, &expression.document(), &annotation)?;
+    let ty = declared_type(table, names, chains, path, root, &annotation)?;
     Some(match ty {
-        Found::Name(name) => Found::Name(names.child(name, &identifier(&attribute))),
+        Found::Name(name) => Found::Name(names.child(name, attribute)),
         Found::Local(site, mut tail) => {
-            tail.push(identifier(&attribute).into_owned());
+            tail.push(attribute.to_owned());
             Found::Local(site, tail)
         }
         Found::Open => Found::Open,
@@ -1773,6 +1880,7 @@ fn annotation_reference(text: &str) -> String {
 fn declared_type<'r, 't, S: Syntax<'r>>(
     table: &Resolver<'t>,
     names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
     root: &S,
     annotation: &S,
@@ -1788,13 +1896,14 @@ fn declared_type<'r, 't, S: Syntax<'r>>(
     ) {
         return None;
     }
-    bound(table, names, path, root, ty, Vec::new(), None, 0)
+    bound(table, names, chains, path, root, ty, Vec::new(), None, 0)
 }
 
 /// What one binding makes a callee with attribute names `tail`.
 fn bound<'r, 't, S: Syntax<'r>>(
     table: &Resolver<'t>,
     names: &mut NameTree<'t>,
+    chains: &mut Chains<S>,
     path: Option<&ModulePath>,
     root: &S,
     binding: &'t Binding,
@@ -1826,7 +1935,10 @@ fn bound<'r, 't, S: Syntax<'r>>(
                 .value
                 .and_then(|value| value.locate(root))
             {
-                Some(value) => return follow(table, names, path, &value, receiver, tail, depth + 1),
+                Some(value) => {
+                    let value = chains.of(&value);
+                    return follow(table, names, chains, path, root, value, receiver, tail, depth + 1);
+                }
                 None => Found::Open,
             }
         }
