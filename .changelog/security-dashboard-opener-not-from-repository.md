@@ -1,1 +1,0 @@
-Rerail no longer opens the dashboard with a browser opener a repository's `PATH` or environment can pick: macOS runs `/usr/bin/open`, Linux an `xdg-open` from a trusted `PATH` entry, and when the output of `rerail manage` or `rerail daemon start --open` is piped, the daemon opens it. A command now also says when no browser opened, and why.

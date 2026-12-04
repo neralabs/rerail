@@ -1,1 +1,0 @@
-A new clone of a repository Rerail already knows, or a recorded folder that now holds another known repository's clone, runs none of that repository's rules when a coding agent's session reaches it first, until you run `rerail start` there in your own terminal. `/rerail-start` in the agent's session no longer does it, except in OMP and Pi.

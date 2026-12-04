@@ -1,1 +1,0 @@
-Rerail now refuses a rule pack, or a folder `.rerail/packs.json` lists, holding a symbolic link, a pipe or a file over 1 MiB, or any rules folder past 5,000 entries, and reads rule files off the daemon's main thread, so one repository can't stall the others. Why a pack is refused no longer quotes its files.
