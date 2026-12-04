@@ -2118,6 +2118,10 @@ impl Rel {
                     r0 += n;
                 }
                 debug_assert!(runs.is_empty() || r0 == at + m, "a lot's runs its rows");
+            } else {
+                // A lot its writer put in no order (a head the device could not sort: a key past its sort's bits, or
+                // the store asked to sort it): recorded as it lies, its runs where a row falls below the one before.
+                self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, at, at + m);
             }
             at += m;
         }
@@ -12055,8 +12059,11 @@ fn implied_inverses(steps: &[Step], is_empty: impl Fn(i64) -> bool) -> Vec<Edit>
             }
             ("str_between", [Key::Slot(v), before, after]) if !*bind => {
                 let Some(whole) = made.get(v) else { continue };
+                // The part it tests by its own parts too where a concatenation made it (`inventory`'s `$q = $c ++ "." ++
+                // $name`, then `$id = $m ++ "::" ++ $q`): concatenation is associative, so the same parts are the same
+                // text whichever way they were grouped.
                 let mut parts = concat_parts_of(*before, &made, &is_empty);
-                parts.push(Key::Slot(*out));
+                parts.extend(concat_parts_of(Key::Slot(*out), &made, &is_empty));
                 parts.extend(concat_parts_of(*after, &made, &is_empty));
                 if parts == *whole {
                     edits.push(Edit::Unused(i, crate::code_rule_dsl::logic::analysis::Decision::new(true, "a concatenation's inverse tested where the concatenation of its part made the text")));
@@ -18251,6 +18258,19 @@ pub mod probe_tests {
         // The inverse of another part than the one it binds: kept, and its parts read.
         let s = plan(vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(b, dot, 5), between(3, Key::Slot(5), empty, 0)]);
         assert!(s.steps.iter().all(|st| !matches!(st, Step::Unused { .. })), "a test that need not hold kept");
+        // The part it tests made by a concatenation itself (`inventory`'s `$q = $c ++ "." ++ $name`, `$id = $m ++ "::"
+        // ++ $q`, then `$q = @str_between($id, $m ++ "::", "")`): the same parts grouped otherwise, unused.
+        let mut p = steps::Plan { steps: vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(Key::Slot(4), dot, 6), concat(Key::Slot(6), Key::Slot(3), 7), concat(Key::Slot(4), dot, 8), between(7, Key::Slot(8), empty, 3)], out: vec![Term::Slot(3), Term::Slot(7)], nslots: 9, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
+        let s = p.encode();
+        p.edit(implied_inverses(&s.steps, |c| c == EMPTY));
+        let s = p.encode();
+        assert!(matches!(s.steps[5], Step::Unused { .. }), "the inverse of a made part holds");
+        // A made part the whole does not hold so (`$m ++ "." ++ $q` tested against `$m ++ "::"`): kept.
+        let mut p = steps::Plan { steps: vec![concat(b, dot, 2), concat(Key::Slot(2), f, 3), concat(Key::Slot(4), dot, 6), concat(Key::Slot(6), Key::Slot(3), 7), concat(Key::Slot(4), Key::Const(8), 8), between(7, Key::Slot(8), empty, 3)], out: vec![Term::Slot(3), Term::Slot(7)], nslots: 9, multi: Vec::new(), probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: 0, from: Vector::new(), plan_steps: 0, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
+        let s = p.encode();
+        p.edit(implied_inverses(&s.steps, |c| c == EMPTY));
+        let s = p.encode();
+        assert!(!matches!(s.steps[5], Step::Unused { .. }), "an inverse that need not hold kept");
     }
 
     /// `rf_method`'s `$q = @concat(@concat($b, "."), $f)` with its inverses (`concat_inverses`) after it: `$b` and `$f`

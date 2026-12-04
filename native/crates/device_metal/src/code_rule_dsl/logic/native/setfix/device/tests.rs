@@ -2835,10 +2835,15 @@ head v0 v2");
             // a name ordered against a constant (`str_cmp`), and found in one (`instr` of a name).
             format!("pos {n} {} v1\nfunc rr_to_string v2 v1\nhead v2 v1", sym("foo")),
             format!("pos {n} v0 v1\nfunc str_cmp v2 v0 {}\nlt i:0 v2\nhead v0 v1", sym("foo")),
-            // `split_dot(q, m, x)`'s split at the last "." (`Make::LastDot`): its first part, its second; "" or the
-            // name where it has none, no row where its first byte is its last.
+        ];
+        // `split_dot(q, m, x)`'s split at the last ".": its first part, its second ("" or the name where it has none,
+        // no row where its first byte is its last), and its second as an atom's key (`rf_via_import`'s
+        // `rf_imported(_, m, x, t)`). The join program has no stage of a split, so the device refuses their stratum at
+        // its open: the CPU's rows. (Their class parts on the device: `rerail_join_classes`' made-text test.)
+        let splits = [
             format!("pos {n} v0 v1\ncat v0 v2 v3\ntest contains v3 {} 0\nhead v2 v1", sym(".")),
             format!("pos {n} v0 v1\ncat v0 v2 v3\ntest contains v3 {} 0\nhead v3 v1", sym(".")),
+            format!("pos {n} v0 v1\ncat v0 v2 v3\ntest contains v3 {} 0\npos {m} v3\nhead v0 v1", sym(".")),
         ];
         // A trim of characters past ASCII is the host's (its characters, not its bytes).
         let lowered = [format!("pos {n} v0 v1\nfunc nfkc v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc sql_trim2 v2 v0 {}\nhead v2 v1", sym("é"))];
@@ -2863,8 +2868,6 @@ head v0 v2");
             // stage (`find_stage`), then probed by value; no row where the text is no atom.
             format!("pos {n} v0 v1\nfunc sql_lower v2 v0\npos {m} v2\nhead v2 v1"),
             format!("pos {n} v0 v1\nlt v1 i:900\nfunc rr_substr v2 v0 i:0 i:3\npos {m} v2\nhead v2 v1"),
-            // A split's second part at the last "." as an atom's key (`rf_via_import`'s `rf_imported(_, m, x, t)`).
-            format!("pos {n} v0 v1\ncat v0 v2 v3\ntest contains v3 {} 0\npos {m} v3\nhead v0 v1", sym(".")),
         ];
         // Each case on the device, then on the CPU. The device first: a
         // text the host makes (a lower past ASCII) is kept for the runs after it (the rolling cache), so only the
@@ -2873,7 +2876,7 @@ head v0 v2");
         // automata or program walked where the automata block holds them.
         let regexes: Vec<String> = rules.iter().filter(|r| r.contains("replace") || r.contains("rx_")).cloned().collect();
         assert_eq!(regexes.len(), 16);
-        for (case, rules, on_device) in [("regexes", &regexes[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("unicode lower", &unicode[..], true), ("made keys", &keyed[..], true)] {
+        for (case, rules, on_device) in [("regexes", &regexes[..], true), ("splits", &splits[..], false), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("unicode lower", &unicode[..], true), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
             for device in [true, false] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();

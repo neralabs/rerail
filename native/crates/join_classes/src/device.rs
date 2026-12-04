@@ -1375,6 +1375,36 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
     Launch::new(rules, heads)?.run(rules, heads)
 }
 
+/// A head's rows sorted into its first order `order` where they lie in `block` (`parts.uglykl`'s `class_sort`, as a
+/// launch sorts a head it makes), in a pass of its own: a head whose rules make texts, once the host has named them
+/// (`name_class_texts`), its launch having had no values of them to sort by. Whether they now lie in it: false where
+/// `order` is more columns than a sort's record holds, or its key needs more than 64 bits.
+#[cfg(feature = "device")]
+pub fn sort_head(block: &Block, rel: &Relation, order: &[u32]) -> Result<bool, String> {
+    use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
+    if order.is_empty() || order.len() > sw::COLS {
+        return Ok(false);
+    }
+    let device = rerail_accel_gpu::gpu::join::device()?;
+    let pipe = pipeline("class_sort", "class_sort", || round_source("CLASS_SORT"))?;
+    let rows = u32::try_from(offset(block, rel) + 40).map_err(|_| "a head's rows past 4 GB of its block")?;
+    let bytes: Vec<u8> = sw::words(rows, order, None, &[]).iter().flat_map(|x| x.to_le_bytes()).collect();
+    let words = Held::of(bytes.iter().copied())?;
+    let rest = sw::buffers(rel.rows.reserved() as usize)?;
+    let none = Held::zeroed(64)?;
+    let hb = block.device_buffer(device)?;
+    let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(&hb, 0), (&words.buffer, 0)];
+    bound.extend(rest.iter().map(|b| (&b.buffer, 0)));
+    // No rounds' words or maps: a stratum's head.
+    bound.extend([(&none.buffer, 0), (&none.buffer, 0)]);
+    let pass = Pass::new()?;
+    pass.chain_on(&pipe, &bound, &[], &words.buffer, &sw::grids(0));
+    pass.commit_wait()?;
+    // SAFETY: the pass is done; the buffer holds the sort's `sw::WORDS` words.
+    let w = unsafe { std::slice::from_raw_parts(words.buffer.contents().cast::<u32>(), sw::WORDS) };
+    Ok(w[sw::SORTED] == 1)
+}
+
 /// A stratum's run on the device (`run_stratum`), launch after launch: what its rules make ready once (each rule's
 /// kernel, its queues' room, the rows its heads had), and the buffers of the launch encoded last. A launch is encoded
 /// into a pass (`encode`, one of its own or a wave's, decision 0386), and read once that pass's work is done
@@ -2904,7 +2934,8 @@ mod tests {
 
     /// The text parts on the device (`MadeText`, `TextIs`, `TextOp`, a site of atoms' ids): each case's rows the CPU
     /// class's over the same block and atoms, texts made of symbols (one no atom is: no text), cats dotted and not,
-    /// found among the atoms, a number's digits, a text between two, a replacement, comparisons and a set's test; each
+    /// found among the atoms, a number's digits, a text between two, a replacement, a split at the last ".",
+    /// comparisons and a set's test; each
     /// case's text parts keep some rows and drop others (the kernel's own counts).
     #[test]
     fn texts_made_and_compared_on_the_device_are_the_cpus() {
@@ -2941,6 +2972,10 @@ mod tests {
             ("y no prefix of between", Opnd::Sym(x), Make::Between { y: Opnd::Sym(k("a")), z: Opnd::Sym(k("a")) }, false, Some((Opnd::Sym(y), Opnd::Made(Val::Slot(4)), 1, false, false)), vec![0, 2]),
             ("found replace", Opnd::Sym(x), Make::LitReplace { y: Opnd::Sym(k("-")), z: Opnd::Sym(y) }, true, None, vec![0, 4]),
             ("a set's suffix", Opnd::Sym(x), Make::Copy, false, Some((Opnd::Sym(k("a\u{1f}b.a")), Opnd::Cat(x, y, true), 2, true, true)), vec![0, 1, 2]),
+            // `split_dot`'s parts (`Make::LastDot`), each compared with "a": before the last "." ("" where none), after it
+            // (the name where none).
+            ("before the last dot is a", Opnd::Sym(x), Make::LastDot { after: false }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(k("a")), 0, true, false)), vec![0, 1, 2]),
+            ("after the last dot is a", Opnd::Sym(x), Make::LastDot { after: true }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(k("a")), 0, true, false)), vec![0, 1, 2]),
         ];
         for (what, mx, make, found, cmp, slots) in cases {
             let out = Out::new(slots.len(), 16);
