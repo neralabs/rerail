@@ -4431,6 +4431,9 @@ UKL_DEFINE_KERNEL(join, join_run,
         // A dispatch of one group that finishes the phase the dispatch before ran (`UKL_CHAIN_LATER`): its first thread.
         if (l != 0u) return;
         ukl_atomic_and(&ctl[3], ~4u);
+        // Its dispatch counted with the phase's (`ctl[8]`: the programs' dispatches, `prog_finished` counting the one
+        // its groups ran): the phase took two.
+        ukl_atomic_add(&ctl[8], 1u);
         prog_finished(JB, jobs, items, ctl, phases, segs, done, target, slot, p, d, a.end, a.phases, false);
         return;
     }
