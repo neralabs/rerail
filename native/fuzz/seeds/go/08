@@ -1,0 +1,18 @@
+package a
+
+var (
+	a = F[int](x)
+	b = pkg.F[T](x)
+	c = f[i](x, y)
+	d = G[*pkg.T](x, y)
+	e = (*T)(p)
+	f = (*S[A])(p)
+	g = *(*[]T)(p)
+	h = T{A: 1, B: {2}}
+	i = func(x int) int { return x }(1)
+	j = interface{}(x)
+	k = new(T)
+	l = make([]int, 0, n)
+	m = a[1:2:3]
+	n = x.(T)
+)

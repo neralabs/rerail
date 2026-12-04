@@ -240,29 +240,29 @@ ses_pkg_dir(n, x) :- ses_walk(x, k), k > 0, dir_entry(x, "package.json", 0), f =
     file_line(f, i, l), match("\\s*\"name\"\\s*:\\s*\"(?<n>[^\"]+)\".*", l),
     i = min j : { file_line(f, j, l2), match("\\s*\"name\"\\s*:.*", l2) }.
 
-// The cases, `cases/prisma-practice-side-effect-in-transaction/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-side-effect-in-transaction/package.json"
-    .fixture "packages/emails/package.json" from "../cases/prisma-practice-side-effect-in-transaction/packages/emails/package.json"
-    .fixture "packages/emails/src/index.ts" from "../cases/prisma-practice-side-effect-in-transaction/packages/emails/src/index.ts"
-    .fixture "packages/emails/src/transport.ts" from "../cases/prisma-practice-side-effect-in-transaction/packages/emails/src/transport.ts"
-    .fixture "src/__tests__/orders.test.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/__tests__/orders.test.ts"
-    .fixture "src/app/admin/actions.tsx" from "../cases/prisma-practice-side-effect-in-transaction/src/app/admin/actions.tsx"
-    .fixture "src/app/orders/actions.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/app/orders/actions.ts"
-    .fixture "src/emails/welcome.tsx" from "../cases/prisma-practice-side-effect-in-transaction/src/emails/welcome.tsx"
-    .fixture "src/lib/audit.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/audit.ts"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/db.ts"
-    .fixture "src/lib/email.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/email.ts"
-    .fixture "src/lib/notify/index.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/notify/index.ts"
-    .fixture "src/lib/notify/slack.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/notify/slack.ts"
-    .fixture "src/lib/notify/sms.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/notify/sms.ts"
-    .fixture "src/lib/queue.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/queue.ts"
-    .fixture "src/lib/stripe.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/lib/stripe.ts"
-    .fixture "src/server/billing.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/server/billing.ts"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-side-effect-in-transaction/tsconfig.json"
-    .fixture "src/server/ai/summaries.ts" from "../cases/prisma-practice-side-effect-in-transaction/src/server/ai/summaries.ts"
-    .fixture "packages/emails/src/digest.ts" from "../cases/prisma-practice-side-effect-in-transaction/packages/emails/src/digest.ts"
+    .fixture "package.json" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/package.json"
+    .fixture "packages/emails/package.json" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/packages/emails/package.json"
+    .fixture "packages/emails/src/index.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/packages/emails/src/index.ts"
+    .fixture "packages/emails/src/transport.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/packages/emails/src/transport.ts"
+    .fixture "src/__tests__/orders.test.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/__tests__/orders.test.ts"
+    .fixture "src/app/admin/actions.tsx" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/app/admin/actions.tsx"
+    .fixture "src/app/orders/actions.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/app/orders/actions.ts"
+    .fixture "src/emails/welcome.tsx" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/emails/welcome.tsx"
+    .fixture "src/lib/audit.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/audit.ts"
+    .fixture "src/lib/db.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/db.ts"
+    .fixture "src/lib/email.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/email.ts"
+    .fixture "src/lib/notify/index.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/notify/index.ts"
+    .fixture "src/lib/notify/slack.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/notify/slack.ts"
+    .fixture "src/lib/notify/sms.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/notify/sms.ts"
+    .fixture "src/lib/queue.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/queue.ts"
+    .fixture "src/lib/stripe.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/lib/stripe.ts"
+    .fixture "src/server/billing.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/server/billing.ts"
+    .fixture "tsconfig.json" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/tsconfig.json"
+    .fixture "src/server/ai/summaries.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/src/server/ai/summaries.ts"
+    .fixture "packages/emails/src/digest.ts" from "../upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/packages/emails/src/digest.ts"
     .expect _ at "src/app/admin/actions.tsx":10
     .expect _ at "src/app/orders/actions.ts":16
     .expect _ at "src/app/orders/actions.ts":17

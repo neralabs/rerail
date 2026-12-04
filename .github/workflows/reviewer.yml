@@ -6,8 +6,9 @@
 # ("@neralabs-reviewer help" lists the commands). Only people with write access can trigger it. A Dependabot PR
 # is reviewed on its own once CI passes on its head (workflow_run below), so that an approval can auto-merge it
 # (dependabot-automerge.yml). Pushes do nothing else. The review reads the PR and its CI results; it never builds,
-# runs or pushes anything. It approves (allow_approve: true) only when it finds nothing blocking, CI passed, and the
-# PR touches no high-risk path that REVIEW.md lists; otherwise its verdict is a comment review. Main requires one approval and no code owner, so
+# runs or pushes anything. It approves (allow_approve: true) only when it finds nothing blocking, CI passed, the PR
+# touches no high-risk path that REVIEW.md lists, and the review asks no person to decide (it escalates user-facing
+# changes, REVIEW.md "User-facing changes"); otherwise its verdict is a comment review. Main requires one approval and no code owner, so
 # the bot's approval counts as the required review. It reviews only pull requests whose head branch is in this
 # repo: a fork PR is never reviewed by the bot, whoever asks.
 name: reviewer

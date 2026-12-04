@@ -5,13 +5,17 @@ import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } fr
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
 import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import {
+  checkoutAcceptance,
   checkoutStatus,
+  cliRecordedBy,
   createCheckoutResolver,
   lookupCheckout,
   lookupCheckoutAt,
   nestedCheckouts,
   parentCheckouts,
   recordCheckout,
+  refuseUnacceptedForAgent,
+  shownCheckoutStatus,
   spelledCheckout,
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
@@ -120,6 +124,25 @@ export function idRefusedStatus(location: RepositoryIdentityLocation, name: stri
   return `${first}\n${idRefusedNotice(read.reason, recorded)}\n`;
 }
 
+/**
+ * What `rerail status` says of `workspace`, named `name` and read in start state `state`, where its checkout is recorded
+ * under a repository no person accepted it into ({@link checkoutAccepted}): a coding agent's session there recorded it by
+ * its remote alone, so none of that repository's rules run there until the person runs `rerail start` there in a terminal
+ * of their own. It names no repository: a coding agent can run `rerail status` too, and the remote alone is not the
+ * agent's to learn a repository by. Undefined anywhere else, and where Rerail is stopped.
+ */
+export function unacceptedStatus(workspace: string, name: string, state: RepositoryStartState, databasePath = defaultRerailDatabasePath()): string | undefined {
+  if (state === "stopped" || !existsSync(databasePath)) return undefined;
+  const unaccepted = readOnly(databasePath, database => {
+    if (!hasStartTables(database)) return false;
+    const checkout = lookupCheckout(database, workspace);
+    return checkout !== undefined && checkoutAcceptance(database, checkout) === "unaccepted";
+  });
+  if (unaccepted !== true) return undefined;
+  return `A coding agent's session recorded ${name} by its remote alone, so Rerail runs none of that repository's rules here `
+    + "until a person runs rerail start here, in a terminal of their own.\n";
+}
+
 /** The clone id the checkout at `location` was recorded with, as its lookup gives it ({@link CheckoutContext.recordedCloneId}); read-only. */
 function recordedCloneIdAt(location: RepositoryIdentityLocation): string | undefined {
   const databasePath = defaultRerailDatabasePath();
@@ -134,7 +157,7 @@ function recordedCloneIdAt(location: RepositoryIdentityLocation): string | undef
 export function readOnlyStartState(workspace: string, databasePath = defaultRerailDatabasePath()): RepositoryStartState | undefined {
   if (!existsSync(databasePath)) return stateOf(STOPPED);
   return readOnly(databasePath, database =>
-    hasStartTables(database) ? stateOf(checkoutStatus(database, lookupCheckout(database, workspace))) : undefined);
+    hasStartTables(database) ? stateOf(shownCheckoutStatus(database, lookupCheckout(database, workspace))) : undefined);
 }
 
 /** `read` over a read-only connection; undefined when the database cannot be opened or read. */
@@ -156,14 +179,16 @@ const NOT_SET_UP: SessionNoteRules = { setUp: false };
 
 /**
  * What the session-start note says about `workspace`'s rules: how many are on in the checkout once its repository
- * is set up, else that it is not set up yet. Read-only, like {@link readOnlyStartState}; the note is only sent where
- * Rerail is started, so the start state is not read again here.
+ * is set up, else that it is not set up yet, or that no person accepted it into the repository its remote names
+ * ({@link checkoutAccepted}). Read-only, like {@link readOnlyStartState}; the note is only sent where Rerail is started,
+ * so the start state is not read again here.
  */
 export function sessionNoteRules(workspace: string, databasePath = defaultRerailDatabasePath()): SessionNoteRules {
   if (!existsSync(databasePath)) return NOT_SET_UP;
   return readOnly(databasePath, database => {
     if (!hasStartTables(database)) return NOT_SET_UP;
     const checkout = lookupCheckout(database, workspace);
+    if (checkout !== undefined && checkoutAcceptance(database, checkout) === "unaccepted") return { setUp: false, accepted: false } satisfies SessionNoteRules;
     if (checkout === undefined || !checkoutStatus(database, checkout).setUp) return NOT_SET_UP;
     return { setUp: true, ruleCount: onRuleCount(database, checkout) } satisfies SessionNoteRules;
   }) ?? NOT_SET_UP;
@@ -178,7 +203,7 @@ export function startStateReader(database: RerailDatabase): (workspace: string, 
   const resolveCheckout = createCheckoutResolver(database);
   return (workspace, spelling) => {
     const checkout = resolveCheckout(workspace);
-    return stateOf(checkoutStatus(database, spelling === undefined ? checkout : spelledCheckout(checkout, spelling)));
+    return stateOf(shownCheckoutStatus(database, spelling === undefined ? checkout : spelledCheckout(checkout, spelling)));
   };
 }
 
@@ -409,7 +434,10 @@ export function stopRerail(workspace: string, io: RepositorySetupIo, options: Re
       io.say(`○ Rerail has not been started in ${name}, so there is nothing to stop. Start it with ${startCommand}.`);
       return previous;
     }
-    setStarted(database, recordCheckout(database, workspace), false, wholeRepository);
+    const by = cliRecordedBy();
+    const checkout = recordCheckout(database, workspace, by);
+    refuseUnacceptedForAgent(database, checkout, by);
+    setStarted(database, checkout, false, wholeRepository);
     const session = options.session;
     steered = session?.sessionId === undefined ? [] : sessionSteeredRules({ database, log: options.log ?? process.stderr }, session.host, session.sessionId);
   } finally {

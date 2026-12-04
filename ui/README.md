@@ -20,16 +20,23 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   the theme, the writes, opening and closing the sheet, navigation.
 - `actions.js` holds the actions any region may carry (open the sheet, move to a view or repository, a rule's
   switch, a pack's Add and Remove, the time range); `sheet.js` the sheet's own and what a poll loads while it is open.
-- `views/` holds one module per view (`overview`, whose banner for a newer Rerail copies `/rerail-update`; `pack` for
-  a pack page and Created by you; `packs` for the catalog, which lists the packs Rerail suggests for the repository
-  first, each with why, then the others, and after the installed packs of each the ones only published on npm, each
+- `views/` holds one module per view (`overview`, whose banner for a newer Rerail copies `/rerail-update` and whose day-one welcome opens one of the added packs' pages; `pack` for
+  a pack page and Created by you; `packs` for the catalog, which opens as cards and lists the packs Rerail suggests for the repository
+  first, each with why and one button that adds them all, then the others, and after the installed packs of each the ones only published on npm, each
   with the command that installs it, and the review; `create`, `history`, `sessions`, `settings`, `merge` for Merge Assist) and the pages shown in their
-  place (`access`, `no-repo`, `missing`, `not-set-up`); `views/index.js` lists them and says what each module exports.
+  place (`access`, `no-repo`, `missing`, `not-set-up`, whose one button opens the catalog); `views/index.js` lists them and says what each module exports.
   Merge Assist's page shows, while it is on, its status strip, its Settings (the conflict hook command) and the
   conflicts with work in flight: open ones as cards, those not quiet first and then the newest, a quiet one saying it
   is quiet, with Dismiss (not a conflict) as the one action, then the dismissed ones folded with who dismissed each
   and when. It renders other people's titles, summaries, hunks, names and links as text nodes only, and links a pull
   request only when `safePeerUrl` accepts it.
+- `render/rule-changes.js` says what changed in the rules created by you, after the fact: a rule added or edited
+  from a coding agent's session or a terminal runs as it is set at once, with nothing asked. Overview's notice counts
+  such rules added and edited since it was last dismissed (a week back for a
+  browser that never dismissed it; kept per repository in the browser's storage); a pack's page names its rules that
+  are off while their edited copy runs in their place, and those rows read "Edited"; a rule's Source shows Last edited,
+  what an edited copy was edited from and what changed, and on the original a link to its edited copy. A worktree's
+  own rule files and other publishers' packs are not counted.
 - `render/` holds what several views or the sheet share: a pack page's rule table (Rule · Enforcement · Violations ·
   On/off, as Overview's Most violations logged) and its controls (`rules.js`, `rule-controls.js`), the range control, the repository choices (`repos.js`), the rule sheet (`panel.js`, its
   state and clicks in `rule-sheet-actions.js`, its pure text and prompts in `rule-sheet-model.js`), a rule pack in the
@@ -39,7 +46,9 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   change stream (`GET /api/changes`, followed through `api.js`) says something changed, at most every 5 s while changes
   keep coming;
   `repo-rule-counts.js` reads each repository's rule counts; `attachments.js` writes
-  rule pack changes in click order, `rule-remove.js` deletes a rule created by you from the repository (with Undo),
+  rule pack changes in click order, `rule-remove.js` deletes a rule created by you from the repository (with Undo:
+  the daemon dates the rule it adds back as new, so Undo keeps when it was first added, per repository in the
+  browser's storage, and `keepRestoredDates` in `state.js` gives the rules read after that their first date back),
   and `settings-writes.js` writes rule settings. Merge Assist's writes go through `writeMergeAssist` in `poll.js`:
   each answers the checkout's status, which replaces the page's unless a later write was sent, and a read sent before
   the write answered is dropped.

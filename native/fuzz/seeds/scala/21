@@ -1,0 +1,29 @@
+object B {
+  def a(x: Expr[Int])(using Quotes) = '{ $x + 1 }
+  def b = '[List[Int]]
+  def c = ${ d('e) }
+  x match {
+    case '{ $y: Int } => y
+    case '[r] => 1
+  }
+  type L = [X] =>> List[X]
+  val m: [T] => T => T = [T] => (t: T) => t
+  def n(cost: Me ?=> Cost): Int = 1
+  def o = p(List(0 to 9: _*), 1)
+  val q = (r \\ "s" headOption)
+  y match {
+    case GET -> Root / "1" as z => z
+  }
+  given [T](using u: U[T]): V[T] = W
+  given w[T]: X[T] with {}
+  given [T: Y] => Z[T] = W
+  def x1(e: io.pebble.extension.Extension) = 1
+  type ≺:[F[_], G[_]] = H[F, G]
+  val y1 = a ⊕ b + c
+  val y2 = f[(b: Box) => b.T]
+  val y3 = v.traverse[({ type L[x] = C[x] })#L]
+  val y4 = (r \\ "s" headOption)
+  extension (inline ctx: StringContext) {
+    inline def uri(inline args: Any*): Int = 1
+  }
+}

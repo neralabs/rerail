@@ -145,14 +145,44 @@ function trustedFolder(folder: string, { windows, paths, repository, probe }: Gi
   return ![absolute, probe.realpath(absolute)].some(form => repository.some(root => within(root, form, paths)));
 }
 
-/** The Git on each `PATH` entry Rerail may run a program from, in order; each entry is resolved only when reached. */
-function* pathCandidates(search: GitSearch, trust: GitTrust): Generator<string> {
+/** The `PATH` entries Rerail may run a program from ({@link trustedFolder}), in order, as written; each is checked only when reached. */
+function* trustedEntries(search: GitSearch, trust: GitTrust): Generator<string> {
   if (search.path === undefined) return;
   for (const written of search.path.split(trust.windows ? ";" : ":")) {
     // Windows allows a quoted entry, which cmd.exe and CreateProcess unquote.
     const entry = trust.windows ? written.replace(/^"(.*)"$/, "$1") : written;
-    if (trustedFolder(entry, trust)) yield trust.paths.join(entry, trust.windows ? "git.exe" : "git");
+    if (trustedFolder(entry, trust)) yield entry;
   }
+}
+
+/** `program` (Git by default) on each `PATH` entry Rerail may run a program from, in order; each entry is resolved only when reached. */
+function* pathCandidates(search: GitSearch, trust: GitTrust, program = trust.windows ? "git.exe" : "git"): Generator<string> {
+  for (const entry of trustedEntries(search, trust)) yield trust.paths.join(entry, program);
+}
+
+/**
+ * The `PATH` entries Rerail may run a program from, by the trust Git's search applies ({@link trustedFolder}), in
+ * order: the `PATH` to hand a program Rerail starts that itself looks for programs on `PATH` (as `xdg-open` does), so
+ * none of those comes from the repository either. `search` overrides this process's own, as for
+ * {@link trustedProgramOnPath}.
+ */
+export function trustedPathEntries(search: Partial<GitSearch> = {}, probe: GitPathProbe = machine): string[] {
+  const full = { ...currentSearch(), ...search };
+  return [...trustedEntries(full, gitTrust(full, probe))];
+}
+
+/**
+ * The first runnable `name` on a `PATH` entry Rerail may run a program from, by the trust Git's search applies
+ * ({@link trustedFolder}): absolute, outside every `node_modules`, and outside the repository Rerail runs in; undefined
+ * when there is none. For a program Rerail hands something private to, such as the browser opener. `search` overrides
+ * this process's own (`PATH`, the platform, the folder it runs in).
+ */
+export function trustedProgramOnPath(name: string, search: Partial<GitSearch> = {}, probe: GitProbe & GitPathProbe = machine): string | undefined {
+  const full = { ...currentSearch(), ...search };
+  for (const candidate of pathCandidates(full, gitTrust(full, probe), name)) {
+    if (probe.runnable(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 /** The nearest folder at or above `folder` that holds a `.git` entry, read from disk without running Git. */

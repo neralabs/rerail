@@ -8,7 +8,8 @@
  * engine; a repository's values for a pack rule's options reach the run as `option` facts (decision 0720). One that
  * reads the coding agent's tool calls (`.scope tool_calls`) is a conversation rule, run at each call.
  */
-import { describeRerailPoliciesSync, type RrDescription } from "../../rr/rr-runner.js";
+import type { RrDescription } from "../../rr/rr-runner.js";
+import { describeRuleFiles } from "../../rr/rr-rule-reads.js";
 import type { RuleMode } from "../rule-mode.js";
 
 /** The extension of a rule document written in `.rerail`. */
@@ -136,8 +137,11 @@ export type RerailDescription = Extract<RrDescription, { ok: true }>;
 /** Reads `.rerail` rule files and states each one's facts, one row per path in the order given. */
 export type RerailDescriber = (paths: readonly string[]) => readonly RrDescription[];
 
-/** Every path described by the engine, in a child process that runs nothing (`describeRerailPoliciesSync`). */
-export const describeRerailRules: RerailDescriber = paths => (paths.length === 0 ? [] : describeRerailPoliciesSync([...paths]));
+/**
+ * Every path described by the engine, in a child process that runs nothing (`describeRuleFiles`): waited for in a
+ * command, read off the thread in the daemon, where a file not read yet is refused as being read until it is.
+ */
+export const describeRerailRules: RerailDescriber = paths => (paths.length === 0 ? [] : describeRuleFiles(paths));
 
 /**
  * Why a `.rerail` rule cannot run yet, in a pack or outside one, or undefined: what a finding of it carries or where it

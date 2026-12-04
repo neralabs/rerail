@@ -130,11 +130,11 @@ async function repositoryWith(rows: ReadonlyArray<{ readonly path: (main: string
   mkdirSync(main, { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: main });
   execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/factory.git"], { cwd: main });
-  const { repositoryKey, cloneId } = recordCheckout(db, main);
+  const { repositoryKey, cloneId } = recordCheckout(db, main, "person");
   db.update(repositories).set({ started: true, configuredAt: 1 }).where(eq(repositories.repositoryKey, repositoryKey)).run();
   if (rows.length > 0) {
     db.insert(checkouts).values(rows.map(row => ({
-      checkoutPath: row.path(main, root), repositoryKey, cloneId, started: row.started, createdAt: 1, lastSeenAt: 1,
+      checkoutPath: row.path(main, root), repositoryKey, cloneId, started: row.started, createdAt: 1, lastSeenAt: 1, accepted: true,
     }))).run();
   }
   return { stores, db, main, repositoryKey, cloneId, app };
@@ -269,7 +269,7 @@ describe("a repository's context", () => {
     const reused = join(main, "..", "reused");
     const other = "remote:github.com/acme/other";
     db.insert(repositories).values({ repositoryKey: other, displayName: "other", configuredAt: 1, started: true, createdAt: 1, updatedAt: 1 }).run();
-    db.insert(checkouts).values({ checkoutPath: reused, repositoryKey: other, cloneId: "old-clone", started: false, createdAt: 1, lastSeenAt: 1 }).run();
+    db.insert(checkouts).values({ checkoutPath: reused, repositoryKey: other, cloneId: "old-clone", started: false, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
     addWorktree(main, reused);
     expect(await shownStates(app, reused)).toEqual({ listed: null, dashboard: "stopped", statusLine: "stopped" });
   });
@@ -279,11 +279,11 @@ describe("a repository's context", () => {
       const { db, main, repositoryKey, cloneId, app } = await repositoryWith([]);
       // One folder on Windows, recorded under two spellings a millisecond apart: stopped as wt, started as WT. Elsewhere two folders.
       for (const [index, segment] of order.entries()) {
-        db.insert(checkouts).values({ checkoutPath: join(main, segment), repositoryKey, cloneId, started: segment === "WT", createdAt: index + 1, lastSeenAt: 1 }).run();
+        db.insert(checkouts).values({ checkoutPath: join(main, segment), repositoryKey, cloneId, started: segment === "WT", createdAt: index + 1, lastSeenAt: 1, accepted: true }).run();
       }
       const inner = join(main, "wt", "inner");
       addWorktree(main, inner);
-      db.insert(checkouts).values({ checkoutPath: inner, repositoryKey, cloneId, started: null, createdAt: 3, lastSeenAt: 1 }).run();
+      db.insert(checkouts).values({ checkoutPath: inner, repositoryKey, cloneId, started: null, createdAt: 3, lastSeenAt: 1, accepted: true }).run();
       // Of one folder's spellings the one recorded first holds the checkout, as it did before the readers shared an order.
       const holder = process.platform === "win32" ? order[0] : "wt";
       const state = holder === "WT" ? "started" : "stopped";
@@ -296,8 +296,8 @@ describe("a checkout replaced at its path while the daemon runs", () => {
   /** Two known repositories, each recorded at a clone of its own: `app` (acme/app) and `other` (acme/other). */
   async function twoRepositories() {
     const { root, stores, db, app } = await daemonStores();
-    const first = recordCheckout(db, cloneAt(join(root, "app"), "git@github.com:acme/app.git"));
-    const second = recordCheckout(db, cloneAt(join(root, "other"), "git@github.com:acme/other.git"));
+    const first = recordCheckout(db, cloneAt(join(root, "app"), "git@github.com:acme/app.git"), "person");
+    const second = recordCheckout(db, cloneAt(join(root, "other"), "git@github.com:acme/other.git"), "person");
     return { root, stores, db, api: app, first, second };
   }
   const worktreeAdd = (clone: string, path: string, branch: string) => execFileSync("git", ["worktree", "add", "-q", "-b", branch, path], { cwd: clone, stdio: "ignore" });
@@ -317,7 +317,7 @@ describe("a checkout replaced at its path while the daemon runs", () => {
     const { root, db, api, first, second } = await twoRepositories();
     const replaced = join(root, "feature");
     worktreeAdd(first.checkoutPath, replaced, "feature");
-    recordCheckout(db, replaced);
+    recordCheckout(db, replaced, "person");
     expect(await namedRepositories(api, replaced)).toEqual(allNaming(first.repositoryKey));
 
     await removeFolder(replaced);
@@ -368,7 +368,7 @@ describe("a checkout replaced at its path while the daemon runs", () => {
     it(`names the new clone's repository at once when a clone replaces ${layout}`, async () => {
       const { root, db, api, first, second } = await twoRepositories();
       const replaced = make(root, first.checkoutPath);
-      const recorded = recordCheckout(db, replaced).repositoryKey;
+      const recorded = recordCheckout(db, replaced, "person").repositoryKey;
       expect(await namedRepositories(api, replaced)).toEqual(allNaming(recorded));
 
       await removeFolder(replaced);
@@ -382,7 +382,7 @@ describe("a checkout replaced at its path while the daemon runs", () => {
     const { root, stores, db, first } = await twoRepositories();
     const worktree = join(root, "feature");
     worktreeAdd(first.checkoutPath, worktree, "feature");
-    recordCheckout(db, worktree);
+    recordCheckout(db, worktree, "person");
     // Not recorded: the resolver names its repository by its remote.
     const unrecorded = cloneAt(join(root, "fresh"), "git@github.com:acme/app.git");
     // The daemon's own resolver, which its reads of a folder go through.
@@ -406,8 +406,8 @@ describe("a remote changed in place in a checkout not recorded, while the daemon
   /** Two known repositories, acme/app and acme/other, each recorded at a clone of its own, and the daemon's own resolver. */
   async function twoRepositories() {
     const { root, stores, db, app } = await daemonStores();
-    const first = recordCheckout(db, cloneAt(join(root, "app"), APP)).repositoryKey;
-    const second = recordCheckout(db, cloneAt(join(root, "other"), OTHER)).repositoryKey;
+    const first = recordCheckout(db, cloneAt(join(root, "app"), APP), "person").repositoryKey;
+    const second = recordCheckout(db, cloneAt(join(root, "other"), OTHER), "person").repositoryKey;
     return { root, db, api: app, first, second, resolveCheckout: stores.checkouts() };
   }
 
@@ -582,8 +582,8 @@ describe("a folder of a checkout made a repository of its own, while the daemon 
   async function twoRepositories() {
     const { root, stores, db, app } = await daemonStores();
     const top = cloneAt(join(root, "app"), "git@github.com:acme/app.git");
-    const first = recordCheckout(db, top).repositoryKey;
-    const second = recordCheckout(db, cloneAt(join(root, "other"), OTHER)).repositoryKey;
+    const first = recordCheckout(db, top, "person").repositoryKey;
+    const second = recordCheckout(db, cloneAt(join(root, "other"), OTHER), "person").repositoryKey;
     return { top, api: app, first, second, resolveCheckout: stores.checkouts() };
   }
 

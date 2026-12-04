@@ -1,5 +1,5 @@
 /**
- * The page's rule setting writes: rules on or off, and a whole rule pack on or off. Each change is one
+ * The page's rule setting writes: rules on or off, rules' mode, and a whole rule pack on or off. Each change is one
  * `PUT /api/repository/settings` per folder and setting it writes, owned by this worktree or the repository
  * (`owner(packId)`, given the pack the change is to, when it is to one pack), sent in click order. The page shows the change at once; after a failed write it puts back what nothing saved and reads
  * the rules in full, so it ends on what the daemon holds. `toast` and `invalidate` are the page's.
@@ -138,10 +138,13 @@ export function settingWrites({ toast, invalidate, owner }) {
   /** Switch rules on or off, at every folder each is added at. */
   function setEnabled(ids, enabled, label, failed) {
     const rules = storedRules(ids);
-    // Rules all present through one pack are a change to that pack's rules.
-    const packs = new Set(rules.map(r => (r.source?.kind === "pack" ? r.source.id : null)));
-    const packId = packs.size === 1 ? [...packs][0] ?? undefined : undefined;
-    return save(writesOf(ruleTargets(rules), { on: enabled }), rules, r => { r.enabled = enabled; }, label, failed, packId);
+    return save(writesOf(ruleTargets(rules), { on: enabled }), rules, r => { r.enabled = enabled; }, label, failed, onePackOf(rules));
+  }
+
+  /** Set rules' mode (`steer`, `log`), at every folder each is added at; the rule keeps following its pack. */
+  function setMode(ids, mode, label, failed) {
+    const rules = storedRules(ids);
+    return save(writesOf(ruleTargets(rules), { mode }), rules, r => { r.rule = { ...r.rule, mode }; }, label, failed, onePackOf(rules));
   }
 
   /** Switch every rule of pack `packId` on or off (`packSwitchWrites`). */
@@ -150,10 +153,17 @@ export function settingWrites({ toast, invalidate, owner }) {
     return save(packSwitchWrites(packId, enabled), rules, r => { r.enabled = enabled; }, label, failed, packId);
   }
 
-  return { setEnabled, setPackEnabled };
+  return { setEnabled, setMode, setPackEnabled };
+}
+
+/** Rules all present through one pack are a change to that pack's rules: that pack, else undefined. */
+function onePackOf(rules) {
+  const packs = new Set(rules.map(r => (r.source?.kind === "pack" ? r.source.id : null)));
+  return packs.size === 1 ? [...packs][0] ?? undefined : undefined;
 }
 
 /** Put back on stored rule `r` what a write that saved nothing showed (`shown`, over `was`), unless a later change has replaced it since. */
 function undo(r, was, shown) {
   if (r.enabled === shown.enabled) r.enabled = was.enabled;
+  if (r.rule === shown.rule) r.rule = was.rule;
 }

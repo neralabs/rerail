@@ -14,10 +14,12 @@
 //     dependabot-pins.yml does not push these: run npm run deps:sync on Dependabot's github-actions pull request.
 //
 // `--check` changes nothing and fails when a pin is out of step; it compares the files only, so it needs no network.
+// It also fails on any `uses:` in a workflow or composite action under .github that names neither a full 40-hex commit
+// SHA nor a local `./` path: a tag or branch moves under the workflow, a commit does not.
 // GH_TOKEN or GITHUB_TOKEN, when set, authenticates the release lookup.
 //
 //   node scripts/deps/sync-pins.mjs [--check]   (npm run deps:sync; --check is npm run check:pins, part of npm run check)
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,11 +38,55 @@ export const REVIEWER_CALLERS = [
   { file: ".github/workflows/reviewer.yml", called: "review.yml", versioned: true },
   { file: ".github/workflows/release-prep.yml", called: "task.yml", versioned: false },
 ];
+/** The directories whose workflows and composite actions must pin every `uses:` to a commit. */
+export const ACTION_DIRECTORIES = [".github/workflows", ".github/actions"];
 
 const VERSION_LINE = /^const version = "([^"]+)";$/mu;
 const DIGESTS_BLOCK = /^(const digests = \{\n)([\s\S]*?)(\n\};)$/mu;
 const DIGEST_ENTRY = /^ {2}"([^"]+)": "([0-9a-f]{64})",$/u;
 const REVIEWER_REF = /^( +reviewer_ref: )(\S+)$/mu;
+const PINNED_USES = /^[^\s@]+@[0-9a-f]{40}$/u;
+const LOCAL_USES = /^\.\/\S*$/u;
+
+/** Every workflow and composite action file under `root`'s ACTION_DIRECTORIES: repository path → text. */
+export function actionFiles(root) {
+  const files = {};
+  for (const directory of ACTION_DIRECTORIES) {
+    const entries = readdirSync(join(root, directory), { recursive: true, withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !/\.ya?ml$/u.test(entry.name)) continue;
+      const path = join(entry.parentPath, entry.name);
+      files[path.slice(root.length + 1).split("\\").join("/")] = readFileSync(path, "utf8");
+    }
+  }
+  return files;
+}
+
+/**
+ * Each `uses` in `files` (path → workflow or action YAML) that names neither a full commit SHA nor a local `./` path,
+ * as `{ file, line, uses }`: a tag (`@v7`), a branch, a short SHA, a Docker image, or no value at all. Each file is
+ * parsed as YAML, so every mapping key `uses` counts whatever its form (`- uses:`, `uses :`, a quoted key, a flow
+ * mapping `{ uses: … }`), and text inside a block scalar (a `run:` script) does not. A file YAML cannot parse throws.
+ * The parser is loaded here, not at the top: dependabot-pins.yml runs this script's sync without `npm ci`.
+ */
+export async function unpinnedUses(files) {
+  const { isScalar, LineCounter, parseDocument, visit } = await import("yaml");
+  const unpinned = [];
+  for (const [file, text] of Object.entries(files)) {
+    const lineCounter = new LineCounter();
+    const document = parseDocument(text, { lineCounter });
+    if (document.errors.length > 0) throw new Error(`${file}: not YAML: ${document.errors[0].message}`);
+    visit(document, {
+      Pair(_, pair) {
+        if (!isScalar(pair.key) || pair.key.value !== "uses") return;
+        const uses = isScalar(pair.value) ? String(pair.value.value ?? "") : String(pair.value ?? "");
+        const line = lineCounter.linePos(pair.key.range[0]).line;
+        if (!PINNED_USES.test(uses) && !LOCAL_USES.test(uses)) unpinned.push({ file, line, uses });
+      },
+    });
+  }
+  return unpinned;
+}
 
 /** The OMP host pin in install-omp-host.mjs: its version, and each pinned release asset with its digest. */
 export function ompHostPin(text) {
@@ -145,9 +191,15 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   };
   const drift = pinDrift(files);
   if (process.argv.includes("--check")) {
+    const unpinned = await unpinnedUses(actionFiles(root));
     for (const { file, pin, has, wants } of drift) console.error(`${file}: ${pin} is ${has}, should be ${wants}`);
-    console.log(drift.length === 0 ? "check-pins: every pin is in step" : `check-pins: ${drift.length} pin(s) out of step; run npm run deps:sync`);
-    process.exit(drift.length === 0 ? 0 : 1);
+    for (const { file, line, uses } of unpinned) console.error(`${file}:${line}: uses: ${uses || "(no value)"} is not pinned to a full commit SHA`);
+    const problems = [
+      ...(drift.length === 0 ? [] : [`${drift.length} pin(s) out of step; run npm run deps:sync`]),
+      ...(unpinned.length === 0 ? [] : [`${unpinned.length} uses: not pinned to a commit; pin each to its tag's full SHA with a # vX.Y.Z comment`]),
+    ];
+    console.log(problems.length === 0 ? "check-pins: every pin is in step" : `check-pins: ${problems.join("; ")}`);
+    process.exit(problems.length === 0 ? 0 : 1);
   }
   const sdk = exactVersion(files.manifest, OMP_SDK);
   if (drift.some((entry) => entry.file === OMP_HOST)) {

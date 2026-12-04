@@ -331,23 +331,23 @@ rmwp_fn_decl(g, x) :- kind(g, "function_declaration"), field(g, "name", n), text
 rmwp_fn_decl(g, x) :- kind(s, "variable_declarator"), field(s, "name", n), kind(n, "identifier"), text(n, x),
     field(s, "value", v), deparen(v, g), (kind(g, "arrow_function") ; kind(g, "function_expression")).
 
-// The cases, `cases/prisma-practice-read-modify-write/`, read as one repository: each line ending in `// caught` is
-// reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-read-modify-write/`, read as one repository: each line
+// ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-read-modify-write/package.json"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-read-modify-write/tsconfig.json"
-    .fixture "prisma/schema.prisma" from "../cases/prisma-practice-read-modify-write/prisma/schema.prisma"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-read-modify-write/src/lib/db.ts"
-    .fixture "src/app/api/orders/route.ts" from "../cases/prisma-practice-read-modify-write/src/app/api/orders/route.ts"
-    .fixture "src/server/wallet.ts" from "../cases/prisma-practice-read-modify-write/src/server/wallet.ts"
-    .fixture "src/server/board.ts" from "../cases/prisma-practice-read-modify-write/src/server/board.ts"
-    .fixture "src/server/jobs.ts" from "../cases/prisma-practice-read-modify-write/src/server/jobs.ts"
-    .fixture "src/server/stock.ts" from "../cases/prisma-practice-read-modify-write/src/server/stock.ts"
-    .fixture "src/server/wallet.test.ts" from "../cases/prisma-practice-read-modify-write/src/server/wallet.test.ts"
-    .fixture "src/server/locks.ts" from "../cases/prisma-practice-read-modify-write/src/server/locks.ts"
-    .fixture "src/server/inventory.ts" from "../cases/prisma-practice-read-modify-write/src/server/inventory.ts"
-    .fixture "src/db/drizzle.ts" from "../cases/prisma-practice-read-modify-write/src/db/drizzle.ts"
-    .fixture "src/drizzle/stock.ts" from "../cases/prisma-practice-read-modify-write/src/drizzle/stock.ts"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/package.json"
+    .fixture "tsconfig.json" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/tsconfig.json"
+    .fixture "prisma/schema.prisma" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/prisma/schema.prisma"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/lib/db.ts"
+    .fixture "src/app/api/orders/route.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/app/api/orders/route.ts"
+    .fixture "src/server/wallet.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/wallet.ts"
+    .fixture "src/server/board.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/board.ts"
+    .fixture "src/server/jobs.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/jobs.ts"
+    .fixture "src/server/stock.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/stock.ts"
+    .fixture "src/server/wallet.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/wallet.test.ts"
+    .fixture "src/server/locks.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/locks.ts"
+    .fixture "src/server/inventory.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/inventory.ts"
+    .fixture "src/db/drizzle.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/db/drizzle.ts"
+    .fixture "src/drizzle/stock.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/drizzle/stock.ts"
     .expect _ at "src/app/api/orders/route.ts":13
     .expect _ at "src/app/api/orders/route.ts":25
     .expect _ at "src/server/board.ts":8

@@ -1,11 +1,15 @@
 // scripts/deps/sync-pins.mjs: the files that pin a version in step with a dependency, and bringing them back in step.
 
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  actionFiles,
   ompHostPin,
   pinDrift,
   REVIEWER_CALLERS,
   reviewerPin,
+  unpinnedUses,
   withAstGrepReference,
   withOmpHostPin,
   withReviewerRef,
@@ -134,5 +138,76 @@ describe("withReviewerRef", () => {
 
   it("sets release-prep.yml's reviewer_ref the same way", () => {
     expect(withReviewerRef(taskWorkflow(commitB, commitA), commitB, taskCaller)).toBe(taskWorkflow(commitB, commitB));
+  });
+});
+
+describe("unpinnedUses", () => {
+  const sha = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+  const workflow = (...steps) => ["permissions:", "  statuses: read", "jobs:", "  a:", "    steps:", ...steps, ""].join("\n");
+
+  it("passes a step pinned to a full commit SHA, with or without its version comment, and a local action", async () => {
+    const files = {
+      ".github/workflows/ci.yml": workflow(
+        `      - uses: actions/checkout@${sha} # v7.0.1`,
+        "      - name: Save the cache",
+        `        uses: actions/cache/save@${sha}`,
+        `      - uses: "actions/setup-node@${sha}"`,
+        "      - uses: ./.github/actions/node-deps",
+        "      # uses: actions/checkout@v7 (a comment)",
+        "      - run: |",
+        "          echo 'uses: actions/checkout@v7 is text in a script, no step'",
+      ),
+      ".github/actions/lfs/action.yml": `runs:\n  using: composite\n  steps:\n    - uses: actions/cache@${sha} # v6.1.0\n`,
+    };
+    expect(await unpinnedUses(files)).toEqual([]);
+  });
+
+  it("names each step on a tag, a branch, a short SHA or a Docker image, with its file and line", async () => {
+    const files = {
+      ".github/workflows/release.yml": workflow(
+        "      - name: Checkout repository",
+        "        uses: actions/checkout@v7",
+        "      - uses: actions/upload-artifact@main # v7",
+        `      - 'uses': actions/cache@${sha.slice(0, 12)}`,
+        "      - uses: docker://alpine:3.20",
+        "      - uses:",
+      ),
+    };
+    expect(await unpinnedUses(files)).toEqual([
+      { file: ".github/workflows/release.yml", line: 7, uses: "actions/checkout@v7" },
+      { file: ".github/workflows/release.yml", line: 8, uses: "actions/upload-artifact@main" },
+      { file: ".github/workflows/release.yml", line: 9, uses: `actions/cache@${sha.slice(0, 12)}` },
+      { file: ".github/workflows/release.yml", line: 10, uses: "docker://alpine:3.20" },
+      { file: ".github/workflows/release.yml", line: 11, uses: "" },
+    ]);
+  });
+
+  it("names a step whose uses is written in any other YAML form: a flow mapping, a space before the colon", async () => {
+    const files = {
+      ".github/workflows/flow.yml": workflow(
+        "      - { uses: actions/checkout@v7 }",
+        "      - name: Spaced",
+        "        uses : actions/cache@v6",
+        `      - {name: Quoted, "uses": "actions/setup-node@v7"}`,
+      ),
+      ".github/actions/flow/action.yml": "runs: {using: composite, steps: [{uses: actions/cache@main}]}\n",
+    };
+    expect(await unpinnedUses(files)).toEqual([
+      { file: ".github/workflows/flow.yml", line: 6, uses: "actions/checkout@v7" },
+      { file: ".github/workflows/flow.yml", line: 8, uses: "actions/cache@v6" },
+      { file: ".github/workflows/flow.yml", line: 9, uses: "actions/setup-node@v7" },
+      { file: ".github/actions/flow/action.yml", line: 1, uses: "actions/cache@main" },
+    ]);
+  });
+
+  it("refuses a file YAML cannot parse rather than pass it unread", async () => {
+    await expect(unpinnedUses({ ".github/workflows/bad.yml": "jobs:\n  a: [\n" })).rejects.toThrow(/bad\.yml: not YAML/u);
+  });
+
+  it("finds every uses: in this repository's workflows and composite actions pinned", async () => {
+    const files = actionFiles(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+    expect(Object.keys(files)).toContain(".github/workflows/release.yml");
+    expect(Object.keys(files)).toContain(".github/actions/lfs/action.yml");
+    expect(await unpinnedUses(files)).toEqual([]);
   });
 });

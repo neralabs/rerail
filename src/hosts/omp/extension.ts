@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
 import { execFile } from "../../engine/child-process.js";
+import { markAgentShell, OMP_AGENT_VARIABLE } from "../../engine/agent-session.js";
 import type * as RepositoryStart from "../../runtime/repository-start.js";
 import {
   assistantAbortEvent,
@@ -143,6 +144,9 @@ export function deliverOmpGuidance(pi: Pick<ExtensionAPI, "sendMessage">, delive
 
 export function createConversationRulesExtension(options: ConversationRulesOptions = {}): ExtensionFactory {
   return function conversationRulesExtension(pi: ExtensionAPI): void {
+    // OMP's shell tool inherits OMP's environment and sets no variable of its own that says an agent runs the command:
+    // without one, `rerail start` the agent runs reads as the person's (`agentSession`).
+    markAgentShell(process.env, OMP_AGENT_VARIABLE);
     pi.setLabel("Cosine Rules");
     registerOmpSteerRenderer(pi);
 

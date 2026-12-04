@@ -57,7 +57,7 @@ pub fn encode(grammar: &Grammar, source: &str, budget: &dyn Fn() -> bool) -> Res
         }
         Ok(code)
     };
-    rerail_csharp_lean::tape_into(source.as_bytes(), &mut super::formats::lean(grammar, source, budget, &code_of))
+    rerail_csharp_lean::tape_into(source.as_bytes(), budget, &mut super::formats::lean(grammar, source, budget, &code_of))
 }
 
 /// C#'s tree parser: the lean parser, standing in for tree-sitter-c-sharp where it reads the file.

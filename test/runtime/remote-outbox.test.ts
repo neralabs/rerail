@@ -493,7 +493,7 @@ describe("remote sink outbox", () => {
   /** An audit the repository owns (a change in another worktree no session made), of a checkout of {@link REPOSITORY}. */
   function seedRepositoryAudit(sessionId: string): string {
     const database = new Database(databasePath());
-    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/work/w', ?, 'c', 1, 1)").run(REPOSITORY);
+    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/work/w', ?, 'c', 1, 1, 1)").run(REPOSITORY);
     database.close();
     const audits = new SqliteAuditStore(databasePath());
     const auditId = audits.start({
@@ -592,7 +592,7 @@ describe("remote sink outbox", () => {
     const database = new Database(databasePath());
     // The repository was known by a clone id before it had a remote: sessions from then carry the old key.
     database.prepare("UPDATE repositories SET aliases_json = ? WHERE repository_key = ?").run(JSON.stringify(["clone:old"]), REPOSITORY);
-    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/work/app', ?, 'c', 1, 1)").run(REPOSITORY);
+    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/work/app', ?, 'c', 1, 1, 1)").run(REPOSITORY);
     database.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at) VALUES ('old-key', 'omp', '/elsewhere', 'clone:old', 1)").run();
     database.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at) VALUES ('by-folder', 'omp', '/work/app/sub', NULL, 1)").run();
     database.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at) VALUES ('unplaced', 'omp', '/nowhere', NULL, 1)").run();
