@@ -393,6 +393,40 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
     assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by (0, 2): an order made ahead of its walk");
 }
 
+/// `serving::written` over a record in layers (decision 0742 §2: the run's as filed, then a stratum's layer of the
+/// writes it reads from), each relation's reads read where they lie: a key read only in the later layer is written,
+/// and a key whose layers each hold part (no probes in the first, the probes in the second) is folded across them as
+/// `Filed::absorb` folds it, its probes found. A key read only by another relation writes nothing here.
+#[test]
+fn written_reads_a_record_in_layers_as_one() {
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000u64;
+    // The run's record: `p` by (1, 2) with no probes yet, and `q` (another relation) by (1, 2).
+    super::serving::note("p", 3, &[2, 1], 0, 0, n);
+    super::serving::note("q", 3, &[1, 2], n / 2, n / 2, n);
+    // A chunk's writes, filed over it as a stratum's layer: `p` by (1, 2) probed, and by (0, 1), its first order's lead.
+    let chunk = filed::ChunkFiled::new(filed::snapshot());
+    {
+        let _bound = filed::bind(&chunk);
+        super::serving::note("p", 3, &[1, 2], n / 2, n / 2, n);
+        super::serving::note("p", 3, &[2, 0], n / 4, n / 4, n);
+    }
+    let layered = filed::ChunkFiled::new(filed::snapshot().with(&[&*chunk]));
+    let _bound = filed::bind(&layered);
+    let layers = filed::read_filed(|layers: &[&super::serving::Reads]| layers.len());
+    assert_eq!(layers, 2, "the run's record and the chunk's layer");
+    let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
+    super::serving::written(&mut rels);
+    let mut rel = rels.pop().expect("p");
+    for id in 0..n as i64 {
+        rel.push(&[id % 7, id, id % 5]);
+    }
+    let rel = InRel::moved(rel);
+    assert!(rel.chains.iter().any(|c| c.answers(&[1, 2])), "the read by (1, 2), its probes in the later layer: an order written for it");
+    assert_eq!(rel.chains.iter().filter(|c| c.answers(&[1, 2])).count(), 1, "one order for the key, its layers folded");
+}
+
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's
 /// path (`InRel::probe_each_in`), over rows shaped as `rf_bind_rr_dk`'s (a node, a kind of 40, a node near the first,
 /// an id; written in 64 waves, each sorted in the first order), in CPU ns: its make a row, and a probe of keys in its key order and at random (as many keys as find about

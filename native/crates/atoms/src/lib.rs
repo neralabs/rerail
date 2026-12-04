@@ -177,6 +177,14 @@ impl Interner {
         self.stored.hash(s)
     }
 
+    /// `hash_of`, a stored atom's view kept in `near` from the id before (`stored::Stored::hash_near`).
+    fn hash_of_near(&self, s: Sym, near: &std::cell::Cell<stored::Near>) -> Option<u64> {
+        if s >= self.base || s == 0 {
+            return self.hash_of(s);
+        }
+        self.stored.hash_near(s, near)
+    }
+
     pub fn get(&self, s: &str) -> Option<Sym> {
         self.get_h(s, hash_str(s))
     }
@@ -974,7 +982,9 @@ impl Atoms {
     /// texts is the same whatever order the run interned them in (`RERAIL_SKETCH_TEXT_HASH`, decision 0742).
     pub fn with_hashes<R>(&self, f: impl FnOnce(&dyn Fn(Sym) -> Option<u64>) -> R) -> R {
         let state = self.state.read();
-        f(&|s| state.atoms.hash_of(s))
+        // The view of the id before kept: a reader's ids come in runs within a block.
+        let near = std::cell::Cell::new(stored::Near::default());
+        f(&|s| state.atoms.hash_of_near(s, &near))
     }
 
     /// The atom `intern` would give `value` without making one: in memory, or found where interning finds a stored

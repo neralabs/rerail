@@ -140,34 +140,32 @@ pub(super) fn written(rels: &mut [Rel]) {
         return;
     }
     let wanted: Vec<(usize, Vec<usize>, bool)> = rerail_prof::code_rule_dsl::logic::profile::filed::read_filed(|layers: &[&Reads]| {
-        // The layers as one record (`Filed::absorb`, in their order).
-        let merged;
-        let base: &Reads = match layers {
-            [] => return Vec::new(),
-            [one] => one,
-            [first, rest @ ..] => {
-                let mut all = (*first).clone();
-                for l in rest {
-                    rerail_prof::code_rule_dsl::logic::profile::filed::Filed::absorb(&mut all, l);
-                }
-                merged = all;
-                &merged
-            }
-        };
         let mut out = Vec::new();
         for (i, rel) in rels.iter().enumerate().filter(|(_, r)| r.k > 0) {
+            // Its reads in every layer, read where they lie and folded by key set as `Filed::absorb` folds them: the
+            // layers merged into one record at each component's build cost the record's size (2.1 s of the rules'
+            // reference graph over all, 2026-12-03), for a relation's few entries.
+            let mut reads: BTreeMap<&[usize], Seen> = BTreeMap::new();
             let from = (rel.table.clone(), rel.k, Vec::new());
-            for ((name, k, cols), seen) in base.0.range(from..).take_while(|((n, k, _), _)| *n == rel.table && *k == rel.k) {
-                let _ = (name, k);
+            for layer in layers {
+                for ((_, _, cols), s) in layer.0.range(&from..).take_while(|((n, k, _), _)| *n == rel.table && *k == rel.k) {
+                    let e = reads.entry(cols.as_slice()).or_default();
+                    e.probes += s.probes;
+                    e.found += s.found;
+                    e.rows += s.rows;
+                    e.chunks += s.chunks;
+                }
+            }
+            for (cols, seen) in reads {
                 if seen.probes == 0 {
                     continue;
                 }
                 // Its rows not written yet, a column's distinct values unknown: as many as the rows it held.
                 let distinct = cols.iter().map(|&c| rel.sketches.get(c).map(|s| s.ndv()).filter(|&d| d > 0).map_or(seen.rows as f64, |d| d as f64)).sum();
                 let lies = rel.idx.first().is_some_and(|ix| ix.answers(cols));
-                let (form, _) = access::cheapest(&read_of(*seen, cols.len(), distinct, lies, true));
+                let (form, _) = access::cheapest(&read_of(seen, cols.len(), distinct, lies, true));
                 if form.written_by_producer() {
-                    out.push((i, cols.clone(), form == Form::WaveHashOrder));
+                    out.push((i, cols.to_vec(), form == Form::WaveHashOrder));
                 }
             }
         }
