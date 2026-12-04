@@ -1923,6 +1923,8 @@ enum TMake {
     Between { y: TOp, z: TOp },
     LitReplace { y: Key, z: Key },
     Digits { n: Key, width: Option<Key> },
+    /// A split's part at the last "." (`Make::LastDot`).
+    LastDot { after: bool },
 }
 
 /// A text part's text, as the device stages the step: a text made into slot `to` (its place in the run's book, or,
@@ -1960,6 +1962,7 @@ fn binds_of(step: &Step) -> Vec<usize> {
         Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
         Step::Let { a, .. } => vec![*a],
         Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } | Step::Scalar { out, bind: true, .. } | Step::Cat { out, bind: true, .. } => vec![*out],
+        Step::Split { a, b, .. } => a.iter().chain(b).copied().collect(),
         _ => Vec::new(),
     }
 }
@@ -2449,10 +2452,10 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
     let unbound = |k: &Key| matches!(k, Key::Slot(x) if !bound.contains(x));
     let in_head = |x: usize| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x));
     let finds = |bind: bool| bind && j.probes.get(i).is_some_and(|p| p & super::PROBE_OUT != 0);
-    // A made text, compared with bound slot `out` (`bind` false): into a slot of the class's own, then compared.
-    let made = |ts: &mut TextState, x: TOp, make: TMake, out: usize, bind: bool| -> Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str> {
+    // A made text, compared with bound slot `out` (`bind` false): into a slot of the class's own, then compared. Bound,
+    // its atom where the walk only looks it up (`found`), no row where none is.
+    let made = |ts: &mut TextState, x: TOp, make: TMake, out: usize, bind: bool, found: bool| -> Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str> {
         if bind {
-            let found = finds(true);
             let mut parts = Vec::with_capacity(2);
             if !found {
                 if made_readers(j, i, out).is_err() {
@@ -2487,7 +2490,7 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         let of_made = [a, b].iter().any(|k| matches!(*k, Key::Slot(x) if ts.texty(x)));
         let r = if of_made {
             let (x, y) = (ts.op(a), ts.op(b));
-            made(ts, x, TMake::Cat { dot, y }, out, bind)
+            made(ts, x, TMake::Cat { dot, y }, out, bind, finds(bind))
         } else if bind && !in_head(out) && j.steps[i + 1..].iter().filter(|s| s.mentions(out)).all(|s| held_reader(s, out) && held_read_here(s, out)) {
             // Held: read where it is read, from its parts (the device's `deferred`). One read otherwise (a function
             // of it) is made, below.
@@ -2495,7 +2498,7 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             ts.last = None;
             Ok(vec![(Kind::Pass, 1, None)])
         } else if bind {
-            made(ts, TOp::Cat(a, b, dot), TMake::Copy, out, true)
+            made(ts, TOp::Cat(a, b, dot), TMake::Copy, out, true, finds(true))
         } else {
             if ts.texty(out) {
                 return Some(Err("a cat compared with a text no symbol is"));
@@ -2504,6 +2507,52 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             Ok(vec![(Kind::TextOp, 1, Some(TextPart::Op { x: TOp::Cat(a, b, dot), y: TOp::Sym(Key::Slot(out)), op: 0, keep: true, split: false }))])
         };
         return Some(r);
+    }
+    // A split at its last "." (`split_dot`'s, `Step::Split::last`: at most one a row): each part it binds a text made
+    // of the whole (`TMake::LastDot`), its atom where the walk only looks it up (`PROBE_A`, `PROBE_B`), none where no
+    // step reads it (the walk's 0); a part it compares (`ka`, `kb`) made into a slot of the class's own and compared.
+    // One part at least, so a whole whose first byte is its last "." makes no row, as the walk's split makes none.
+    if let Step::Split { whole, a, b, ka, kb, last } = step {
+        if !*last {
+            return Some(Err("a split at every \".\""));
+        }
+        if i == 0 || unbound(whole) {
+            return Some(Err("a split of an unbound slot"));
+        }
+        let probe = j.probes.get(i).copied().unwrap_or(0);
+        let x = ts.op(*whole);
+        let own = |ts: &mut TextState, after: bool, y: Option<Key>| {
+            let to = ts.extra;
+            ts.extra += 1;
+            ts.made.push(to);
+            ts.last = None;
+            let made = (Kind::MadeText, 0, Some(TextPart::Made { x, make: TMake::LastDot { after }, to, found: false, none: false }));
+            match y {
+                Some(y) => vec![made, (Kind::TextIs, 0, Some(TextPart::Is { range: to, y, keep: true }))],
+                None => vec![made],
+            }
+        };
+        let mut parts = Vec::new();
+        for (after, part, k, look, unread) in [(false, *a, *ka, super::PROBE_A, super::UNREAD_A), (true, *b, *kb, super::PROBE_B, super::UNREAD_B)] {
+            match part {
+                Some(_) if probe & unread != 0 => {}
+                Some(out) => match made(ts, x, TMake::LastDot { after }, out, true, probe & look != 0) {
+                    Ok(p) => parts.extend(p),
+                    Err(e) => return Some(Err(e)),
+                },
+                None if matches!(k, Key::Slot(y) if ts.texty(y)) => return Some(Err("a made text compared with a text no symbol is")),
+                None => parts.extend(own(ts, after, Some(k))),
+            }
+        }
+        if parts.is_empty() {
+            parts.extend(own(ts, false, None));
+        }
+        // The step's one span, its last part's.
+        for p in &mut parts {
+            p.1 = 0;
+        }
+        parts.last_mut().expect("a split's part").1 = 1;
+        return Some(Ok(parts));
     }
     match step {
         // A node's text whole, read through the walk's node source (`Step::Func`'s `texts`). A node's path is a number
@@ -2569,7 +2618,7 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
                 _ => TMake::Digits { n: args[0], width: Some(args[1]) },
             };
             let x = if nt > 0 { ts.op(args[0]) } else { TOp::Sym(Key::Const(0)) };
-            Some(made(ts, x, make, *out, *bind))
+            Some(made(ts, x, make, *out, *bind, finds(*bind)))
         }
         Step::Eq { a, b } | Step::Ne { a, b } if [a, b].iter().any(|k| matches!(**k, Key::Slot(x) if ts.texty(x))) => {
             let keep = matches!(step, Step::Eq { .. });
@@ -3772,6 +3821,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                            TMake::LastDot { after } => Make::LastDot { after },
                         };
                         let m = MadeTextSetup::new(atoms, book, op(x), make, to);
                         Part::MadeText(match (found, none) {
@@ -5475,6 +5525,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                             TMake::Between { y, z } => Make::Between { y: op(y), z: op(z) },
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
+                            TMake::LastDot { after } => Make::LastDot { after },
                         };
                         let p = ClassPart::made_text(op(x), make, to, found)?;
                         if none { p.or_none() } else { p }

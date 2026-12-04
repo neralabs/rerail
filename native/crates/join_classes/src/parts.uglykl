@@ -1548,13 +1548,15 @@ UKL_DEFINE_KERNEL(classes, class_sort,
 
 // How a made text is made (`text::Make`): X whole, a cat of X and Y (dotted where X is not empty, or not), X between
 // Y and Z (`str_between`), Y's every place in X by Z (`sql_replace`), a number's digits (Y's first read, zero-padded
-// to Y's second's width where it has one).
+// to Y's second's width where it has one), X before or after its last "." (`split_dot`'s parts).
 #define CPT_COPY 0u
 #define CPT_CAT 1u
 #define CPT_DOT 2u
 #define CPT_BETWEEN 3u
 #define CPT_REPLACE 4u
 #define CPT_DIGITS 5u
+#define CPT_LASTDOT_BEFORE 6u
+#define CPT_LASTDOT_AFTER 7u
 // An operand's kind (`text::Opnd`): a symbol, a cat of two (`str_concat`'s, or dotted: `cat`'s), a made text; none.
 #define CPO_SYM 0u
 #define CPO_CAT 1u
@@ -1854,6 +1856,21 @@ UKL_INLINE bool cp_made_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
         if (lx < ly + lz || !cp_txt_same(x, 0u, y, 0u, ly) || !cp_txt_same(x, lx - lz, z, 0u, lz)) return false;
         from = ly;
         n = lx - ly - lz;
+        len = n;
+    } else if (m == CPT_LASTDOT_BEFORE || m == CPT_LASTDOT_AFTER) {
+        // Before its last "." ("" where it has none) or after it (X whole where it has none); no row where X's first
+        // byte is its last "." (`text::Make::LastDot`).
+        bool dot = false;
+        uint32_t d = 0u;
+        for (uint32_t i = lx; i > 0u && !dot; i--) {
+            if (cp_txt_byte(x, i - 1u) == (uint8_t)'.') {
+                dot = true;
+                d = i - 1u;
+            }
+        }
+        if (dot && d == 0u) return false;
+        from = m == CPT_LASTDOT_AFTER && dot ? d + 1u : 0u;
+        n = m == CPT_LASTDOT_AFTER ? lx - from : (dot ? d : 0u);
         len = n;
     } else if (m == CPT_REPLACE) {
         places = cp_places(x, lx, y, ly);
