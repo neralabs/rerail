@@ -176,7 +176,12 @@ pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Opti
             return Ok(c);
         }
         let t = std::time::Instant::now();
-        let ssa = crate::ssa::build(&k.tape, p.data(), &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).map_err(|e| e.0)?;
+        // The compiler's own calls, as an optimizing compiler's inliner chooses them (`rsa::library`, the kernels'
+        // Rust's): a function the source leaves inline is a call where its copies, at every call, would come to more
+        // than `INLINED_VALUES` (a small read stays inline wherever it is called), or where the kernel would be too
+        // large to compile with it inlined. The source's `noinline` (`Func::called`) stays a call.
+        let lib = crate::rsa::library(&[(p, k)], crate::rsa::INLINED_VALUES).map_err(|e| e.0)?;
+        let ssa = crate::ssa::build(&k.tape, p.data(), &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called || lib.calls(p, id)).map_err(|e| e.0)?;
         let st = t.elapsed().as_secs_f64();
         let (c, bytes) = cl::compile(&ssa, &k.name, width(), &places()).map_err(|e| e.0)?;
         if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
