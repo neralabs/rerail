@@ -12,6 +12,8 @@ rerail-section = { path = "../section" }
 rerail-logic-core = { path = "../logic_core", default-features = false }
 # A class's read form, its head's write (`Emit`) and why a chain has none (`Unfit`): plain data, no dependencies.
 rerail-join-forms = { path = "../join_forms" }
+# A part's row program as its record holds it (`rule::fuse::record_prog`): plain data, no dependencies but the chunk's.
+rerail-jp-rowprog = { path = "../jp_rowprog" }
 # The run's record of its reads (a filed record), its settings and its profile's decisions (the order planner's).
 rerail-prof = { path = "../prof" }
 # A run's errors, as the planner's (`Prepared::run`, `RunAt::done`).

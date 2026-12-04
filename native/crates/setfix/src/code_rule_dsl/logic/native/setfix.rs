@@ -12168,6 +12168,9 @@ fn dedup_methods(probes: &[ProbeRule], store: &Store) -> Vec<(usize, rerail_join
 /// `forms`: per step, its count-table form's state (`table`).
 pub struct JoinRule {
     pub plan: Section<steps::Plan>,
+    /// Its steps as exec reads them (`rowcode::plain`): what its fusions (`rowcode::fused`) and its chain of parts
+    /// (`class_site::chain`) are made of.
+    pub plain: rowcode::Plained,
     pub counts: Vector<[Count; 2]>,
     // Per step, its count table's run state (flags, the table once built), no plan data.
     forms: Vec<table::StepForm>,
@@ -12298,6 +12301,7 @@ impl JoinRule {
             est: Vector::new(),
             on_device: Count::default(),
             in_stage: (0..n).map(|_| Default::default()).collect(),
+            plain: rowcode::plain(&plan),
             plan,
             cells: None,
             class: Default::default(),
@@ -12326,7 +12330,7 @@ impl JoinRule {
             return Some(std::borrow::Cow::Borrowed(f));
         }
         let Step::Atom { binds, .. } = &self.steps[i] else { return None };
-        rowcode::fused(binds, &self.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
+        rowcode::fused(binds, &self.plain.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
     }
 
     /// Step `i`'s range (`Ranged`) where its read takes only the rows in it, every run: an input's whose index is an
@@ -12348,7 +12352,7 @@ impl JoinRule {
             return Some(std::borrow::Cow::Borrowed(f));
         }
         let Step::Atom { binds, .. } = &self.steps[i] else { return None };
-        rowcode::fused(binds, &self.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
+        rowcode::fused(binds, &self.plain.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
     }
 
     /// Step `i`'s spanning fusion (`rowcode::spanning`), where it is a fused probe: its keyed batch's chunk form.
@@ -13512,28 +13516,41 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_
 /// sources are bound.
 fn fused_tail(mut plan: steps::Plan, fuse: bool) -> Section<steps::Plan> {
     let s = plan.encode();
-    // A fused test by a derived input's view (t57 E6) reads a whole view's source, of an input with no dead rows, or a
-    // view its constants filter whose rows the read checks them against (`View::read_by_own`).
-    let view = |src: &Src| -> Option<(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Vector<usize>, Vec<(usize, i64)>)> {
-        let Src::In(rel, _) = src else { return None };
-        let rel = s.bound(rel);
-        let v = rel.view.as_ref()?;
-        (v.read_by_own() && rel.ndead == 0 && view_tests_on()).then(|| (Arc::clone(&v.src), v.cols.clone(), v.eqs.clone()))
-    };
     plan.one = (0..s.steps.len()).map(|i| at_most_one(&s, i).is_some()).collect();
     let s = plan.encode();
     plan.lookups = lookups(&s, &plan.ranges);
-    plan.fused = if fuse { rowcode::fuse(&s.steps, &plan.lookups, &view).into_iter().map(|f| f.map(|f| rerail_section::Bound(Arc::from(f)))).collect() } else { s.steps.iter().map(|_| None).collect() };
+    let plain = rowcode::plain(&s);
+    plan.fused = if fuse { rowcode::fuse(&plain.steps, &plan.lookups, &Views(&plain.ins)).into_iter().map(|f| f.map(|f| rerail_section::Bound(Arc::from(f)))).collect() } else { s.steps.iter().map(|_| None).collect() };
     // A fused probe's spanning form, for the walk's keyed batch: its candidates of many bindings in one chunk.
     plan.spans = s.steps.iter().enumerate().map(|(i, st)| match st {
         Step::Atom { neg: false, keys, binds, .. } if i > 0 && !keys.is_empty() && plan.fused[i].is_some() => {
-            rowcode::spanning(binds, &s.steps[i + 1..], plan.lookups.get(i + 1..).unwrap_or(&[])).map(|f| rerail_section::Bound(Arc::from(f)))
+            rowcode::spanning(binds, &plain.steps[i + 1..], plan.lookups.get(i + 1..).unwrap_or(&[])).map(|f| rerail_section::Bound(Arc::from(f)))
         }
         _ => None,
     }).collect();
     let s = plan.encode();
     scalars::register(&s, None);
     s
+}
+
+/// The views a fused test reads (t57 E6), of a plan's inputs (`rowcode::Plained::ins`): a whole view's source, of an
+/// input with no dead rows, or a view its constants filter whose rows the read checks them against
+/// (`View::read_by_own`).
+struct Views<'a>(&'a [Arc<InRel>]);
+
+impl rerail_exec::rule::fuse::Views for Views<'_> {
+    type Src = Arc<dyn crate::code_rule_dsl::facts::vtab::Source>;
+    fn view(&self, n: usize) -> Option<rerail_exec::rule::fuse::View<Self::Src>> {
+        let rel = &self.0[n];
+        let v = rel.view.as_ref()?;
+        (v.read_by_own() && rel.ndead == 0 && view_tests_on()).then(|| rerail_exec::rule::fuse::View { src: Arc::clone(&v.src), cols: v.cols.clone(), eqs: v.eqs.clone() })
+    }
+    fn pairs(&self, src: &Self::Src, cols: [usize; 2]) -> bool {
+        kinds::keyed_enabled() && src.holds_batch(cols, &[], &mut [])
+    }
+    fn own(&self, src: &Self::Src, col: usize) -> bool {
+        src.read_own_batch(col, &[], &[], &mut [], &mut [], &mut crate::code_rule_dsl::facts::vtab::ProbeCursor::default())
+    }
 }
 
 /// Whether a fused row program tests nodes by views (t57 E6): `RERAIL_VIEW_TESTS=off` leaves each such test to its

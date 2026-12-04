@@ -4,9 +4,11 @@
 //! lookup, its range), and the functions' (the device's forms of them, their kinds). Setfix reads its steps as these
 //! (`class_site::plan`); the class executor reads them without setfix.
 //!
-//! S4b1 moved the chain here; the analyses and the spec's compile into steps follow (S4b2, S4b3). Until then the fused
-//! programs are setfix's: a chain asks for them (`RuleFacts::Fused`) and carries them, read by nothing here but their
-//! span and their fit to a record.
+//! S4b1 moved the chain here, S4b2a the fusion of a step's filters into a row program (`fuse`) and its fit to a
+//! record; the analyses and the spec's compile into steps follow (S4b2b, S4b3). A chain asks the facts for a step's
+//! fused program (`RuleFacts::Fused`: exec's plain one, as the run holds it) and carries it.
+
+pub mod fuse;
 
 use rerail_logic_core::code_rule_dsl::logic::analysis::Decision;
 use rerail_logic_core::code_rule_dsl::logic::analysis::scalars::Kind as ScalarKind;
@@ -267,8 +269,11 @@ pub struct InputFacts {
 
 /// The facts a chain reads beyond the steps: the run's, setfix's until S4b2 and S4b3 move them here.
 pub trait RuleFacts {
-    /// A fused row program (setfix's `rowcode::Fused`).
-    type Fused;
+    /// A view's source, as a fused test reads it (`fuse::Views::Src`).
+    type View: Clone;
+    /// A fused row program: exec's plain one (`fuse::Fused`), as the run holds it (setfix's `rowcode::Fused`, its
+    /// `BlockProgram` beside it).
+    type Fused: std::ops::Deref<Target = fuse::Fused<Self::View>>;
     fn steps(&self) -> &[Step];
     fn out(&self) -> &[Term];
     fn nslots(&self) -> usize;
@@ -298,12 +303,8 @@ pub trait RuleFacts {
     fn device_fused(&self, i: usize) -> bool;
     /// Step `i`'s program as the device fuses it (`JoinRule::device_fused_at`).
     fn device_fused_at(&self, i: usize) -> Option<Self::Fused>;
-    /// The filters of steps `from..stop` fused over the slots `slots` (`rowcode::fused`), where they fuse to steps.
+    /// The filters of steps `from..stop` fused over the slots `slots` (`fuse::fused`), where they fuse to steps.
     fn filters_fused(&self, slots: &[(usize, usize)], from: usize, stop: usize) -> Option<Self::Fused>;
-    /// The steps a fused program spans.
-    fn fused_steps(&self, f: &Self::Fused) -> usize;
-    /// Why a fused program fits no record (`record_prog`): a filter's (`filter`) or an atom's.
-    fn fits(&self, f: &Self::Fused, filter: bool) -> Result<(), &'static str>;
     /// The device's form of function `name`.
     fn device_fn(&self, name: &str) -> Option<DeviceFn>;
     /// Function `name`'s result, where it is one of known signature (`strings::functions::signature`).
@@ -981,8 +982,8 @@ fn part_at<R: RuleFacts>(j: &R, i: usize, bound: &[usize], ts: &TextState) -> Re
             let made: Vec<usize> = lead.iter().filter_map(|s| match s { Step::DocOf { out, bind: true, .. } => Some(*out), _ => None }).collect();
             let slots: Vec<(usize, usize)> = (0..j.nslots()).filter(|&x| !made.contains(&x) && lead.iter().any(|s| s.mentions(x))).map(|s| (s, s)).collect();
             let f = j.filters_fused(&slots, 0, stop).ok_or("a first filter with no row program")?;
-            j.fits(&f, true)?;
-            (Kind::Bindings, j.fused_steps(&f), Some(f))
+            fuse::fits(&f, true)?;
+            (Kind::Bindings, f.steps, Some(f))
         }
         Step::Scalar { keys: _, col, kind, out, bind, bound: limit, .. } if i > 0 => {
             // A sum past 64 bits is the walk's (its pending sum: the class leaves its run to the walk); a least or most
@@ -1042,13 +1043,13 @@ fn part_at<R: RuleFacts>(j: &R, i: usize, bound: &[usize], ts: &TextState) -> Re
                 Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin => j.device_fused_at(i),
                 _ => None,
             };
-            if fused.as_ref().is_some_and(|f| i + 1 + j.fused_steps(f) > stop) {
+            if fused.as_ref().is_some_and(|f| i + 1 + f.steps > stop) {
                 return Err("a made text read otherwise than as a text");
             }
             if let Some(f) = &fused {
-                j.fits(f, false)?;
+                fuse::fits(f, false)?;
             }
-            (kind, 1 + fused.as_ref().map_or(0, |f| j.fused_steps(f)), fused)
+            (kind, 1 + fused.as_ref().map_or(0, |f| f.steps), fused)
         }
         Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } if i > 0 => {
             // The filters over the bindings, every slot bound so far a column of its own (the device's).
@@ -1057,8 +1058,8 @@ fn part_at<R: RuleFacts>(j: &R, i: usize, bound: &[usize], ts: &TextState) -> Re
             slots.dedup();
             let slots: Vec<(usize, usize)> = slots.into_iter().map(|s| (s, s)).collect();
             let f = j.filters_fused(&slots, i, stop).ok_or("a filter with no row program")?;
-            j.fits(&f, true)?;
-            (Kind::Filter, j.fused_steps(&f), Some(f))
+            fuse::fits(&f, true)?;
+            (Kind::Filter, f.steps, Some(f))
         }
         Step::Func { args, bind: true, .. } if i > 0 && arith_of(j, step).is_some() => {
             if args.iter().any(|a| matches!(a, Key::Slot(x) if !bound.contains(x))) {

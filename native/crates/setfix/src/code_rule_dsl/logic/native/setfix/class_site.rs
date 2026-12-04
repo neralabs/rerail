@@ -18,7 +18,8 @@ use rerail_join_classes::text::{Book, MadeTextSetup, Make, Opnd, TextIsSetup, Te
 use rerail_join_classes::CHUNK;
 use rerail_join_forms::{ClassSig, Emit, Form, PartSig, Unfit};
 // The chain of parts, below setfix (S4b1): its facts of a rule are setfix's (`Facts`).
-use rerail_exec::rule::{self, Chain, Kind, RECORD_MOST, TMake, TOp, TextPart, anti_key};
+use rerail_exec::rule::{self, Chain, Kind, TMake, TOp, TextPart, anti_key};
+use rerail_exec::rule::fuse::record_prog;
 
 use super::*;
 use crate::code_rule_dsl::facts::rows::Rows as FactRows;
@@ -277,56 +278,6 @@ pub(super) struct Plan {
     first_consts: bool,
 }
 
-/// A record's most operations (`metal_join::Stage`'s, which a part's row program is read from:
-/// `rerail_join_classes::class::row_prog`); its most columns, parameters, binds and outputs `rule::RECORD_MOST`.
-const RECORD_OPS: usize = 64;
-
-/// Fused program `f` as a part's row program, into `prog`, as the device's record holds it (its `program` and
-/// `binds`) and the class reads it back (`row_prog`): its columns read by `col` (an atom's row's column, or a
-/// binding's slot), its parameters by `par`. `filter`: a filter's, whose binds of a slot to itself are left out. Why
-/// none: a program larger than a record holds, an operation none holds, or a parameter `par` cannot read.
-fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut dyn FnMut(Key) -> Result<Col, &'static str>, filter: bool, prog: &mut RowProg) -> Result<(), &'static str> {
-    use rerail_compiler::block::{BlockOp, CmpOp, Rhs};
-    let (ops, outputs) = (f.program.ops(), f.program.outputs());
-    if f.columns.len() > RECORD_MOST || f.params.len() > RECORD_MOST || ops.len() > RECORD_OPS || outputs.len() > RECORD_MOST || f.steps > RECORD_MOST || f.binds.len() > RECORD_MOST {
-        return Err("a row program larger than a record holds");
-    }
-    let cols = f.columns.iter().map(|w| match *w {
-        rowcode::Word::Col(c) => Ok(Read { src: col(c), doc: false }),
-        rowcode::Word::Doc(c) => Ok(Read { src: col(c), doc: true }),
-        _ => Err("a fused test of an input"),
-    }).collect::<Result<Vec<Read>, &'static str>>()?;
-    let pars = f.params.iter().map(|p| Ok(Read { src: par(p.key)?, doc: p.doc })).collect::<Result<Vec<Read>, &'static str>>()?;
-    prog.ops = ops.iter().map(|op| Ok(match *op {
-        BlockOp::Cmp { col, op, rhs, width } => {
-            let b = match rhs { Rhs::Col(c) => u32::from(c), Rhs::Param(p) => 0x8000_0000 | u32::from(p) };
-            let o = match op { CmpOp::Eq => 0, CmpOp::Ne => 1, CmpOp::Lt => 2, CmpOp::Le => 3 };
-            [0, u32::from(col), b, o | (u32::from(width) << 8)]
-        }
-        BlockOp::Const(0) => [1, 0, 0, 0],
-        BlockOp::Const(u64::MAX) => [1, 1, 0, 0],
-        BlockOp::Not(a) => [2, u32::from(a), 0, 0],
-        BlockOp::And(a, b) => [3, u32::from(a), u32::from(b), 0],
-        BlockOp::Or(a, b) => [4, u32::from(a), u32::from(b), 0],
-        BlockOp::Xor(a, b) => [5, u32::from(a), u32::from(b), 0],
-        BlockOp::AndNot(a, b) => [6, u32::from(a), u32::from(b), 0],
-        _ => return Err("a row program's operation no record holds"),
-    })).collect::<Result<Vec<[u32; 4]>, &'static str>>()?;
-    prog.last = Some(u32::from(outputs[f.last]));
-    prog.passed = f.passed.iter().map(|q| q.map(|k| u32::from(outputs[k]))).collect();
-    for &(slot, b) in &f.binds {
-        let read = match b {
-            rowcode::Bind::Column(k) if filter && f.columns[k] == rowcode::Word::Col(slot) => continue,
-            rowcode::Bind::Column(k) => cols[k],
-            rowcode::Bind::Param(k) => pars[k],
-        };
-        prog.binds.push((Bind::Read(read), slot));
-    }
-    prog.cols = cols;
-    prog.pars = pars;
-    Ok(())
-}
-
 /// The class of `j`, where its shape has one: every step an atom of a component relation or of an input held as
 /// rows (no view) probed by its order; its first a positive scan with no key; past the tail (`tail`) one witness, as
 /// the walk's `cut_from` takes (`chain`: the device's `Witness`, or parts that make at most a row a binding, a last
@@ -390,67 +341,18 @@ fn chain(j: &JoinRule) -> Result<Chain<rowcode::Fused>, &'static str> {
     })
 }
 
-/// `j`'s steps as plain ones (`rule::Step`), its inputs numbered as its steps first read them, and what a chain reads
-/// of the run (`rule::RuleFacts`): setfix's of `j`.
+/// `j`'s steps as plain ones (`rule::Step`, `JoinRule::plain`), its inputs numbered as its steps first read them, and
+/// what a chain reads of the run (`rule::RuleFacts`): setfix's of `j`.
 struct Facts<'a> {
     j: &'a JoinRule,
-    steps: Vec<rule::Step>,
+    steps: &'a [rule::Step],
     out: Vec<Term>,
-    ins: Vec<&'a Arc<InRel>>,
+    ins: &'a [Arc<InRel>],
 }
 
 impl<'a> Facts<'a> {
     fn of(j: &'a JoinRule) -> Facts<'a> {
-        use crate::code_rule_dsl::logic::strings::functions::Kind as FnKind;
-        let names = j.plan.names();
-        let mut ins: Vec<&'a Arc<InRel>> = Vec::new();
-        let mut src = |s: &Src| match s {
-            Src::Delta(r) => rule::Src::Delta(*r),
-            Src::Full(r) => rule::Src::Full(*r),
-            Src::FullMulti(r, cols) => rule::Src::FullMulti(*r, cols.as_slice().to_vec()),
-            Src::In(rel, ix) => {
-                let rel = j.src_in(rel, ix).0;
-                let n = ins.iter().position(|r| Arc::ptr_eq(r, rel)).unwrap_or_else(|| {
-                    ins.push(rel);
-                    ins.len() - 1
-                });
-                rule::Src::In(n)
-            }
-        };
-        let of = |k: &FnKind| match k {
-            FnKind::Text => rule::Of::Text,
-            FnKind::Number => rule::Of::Number,
-        };
-        let steps = j.steps.iter().map(|s| match s {
-            Step::Unused { proof } => rule::Step::Unused { proof: rerail_section::Decode::decode(proof, &names) },
-            Step::Atom { src: s, neg, keys, binds, tests } => rule::Step::Atom { src: src(s), neg: *neg, keys: keys.to_vec(), binds: binds.to_vec(), tests: tests.to_vec() },
-            Step::Cat { out, a, b, bind } => rule::Step::Cat { out: *out, a: *a, b: *b, bind: *bind },
-            Step::Split { whole, a, b, ka, kb, last } => rule::Step::Split { whole: *whole, a: *a, b: *b, ka: *ka, kb: *kb, last: *last },
-            Step::Eq { a, b } => rule::Step::Eq { a: *a, b: *b },
-            Step::Lt { a, b, or_eq } => rule::Step::Lt { a: *a, b: *b, or_eq: *or_eq },
-            Step::Scalar { src: s, keys, tests, col, kind, out, bind, bag, bound } => {
-                rule::Step::Scalar { src: src(s), keys: keys.to_vec(), tests: tests.to_vec(), col: *col, kind: *kind, out: *out, bind: *bind, bag: bag.is_some(), bound: *bound }
-            }
-            Step::Let { a, b } => rule::Step::Let { a: *a, b: *b },
-            Step::Ne { a, b } => rule::Step::Ne { a: *a, b: *b },
-            Step::Func { name, kinds, args, out, bind, texts, kept } => rule::Step::Func {
-                name: name.as_str().to_owned(),
-                kinds: kinds.iter().map(of).collect(),
-                args: args.to_vec(),
-                out: *out,
-                bind: *bind,
-                texts: texts.is_some(),
-                kept: *kept,
-            },
-            Step::Doc { a, b, eq } => rule::Step::Doc { a: *a, b: *b, eq: *eq },
-            Step::DocOf { out, n, bind } => rule::Step::DocOf { out: *out, n: *n, bind: *bind },
-            Step::Test { op, s, p, matcher, test, want } => rule::Step::Test { op: String::from(&**op), s: *s, p: *p, matcher: matcher.is_some(), test: *test, want: *want },
-            Step::In { a, set, want } => rule::Step::In { a: *a, set: set.as_slice().to_vec(), want: *want },
-            Step::StrJoin { src: s, keys, tests, x, by, sep, out, bind } => {
-                rule::Step::StrJoin { src: src(s), keys: keys.to_vec(), tests: tests.to_vec(), x: *x, by: by.to_vec(), sep: *sep, out: *out, bind: *bind }
-            }
-        }).collect();
-        Facts { j, steps, out: j.out.to_vec(), ins }
+        Facts { j, steps: &j.plain.steps, out: j.out.to_vec(), ins: &j.plain.ins }
     }
 }
 
@@ -474,9 +376,10 @@ fn device_form(name: &str) -> Option<rule::DeviceFn> {
 }
 
 impl rule::RuleFacts for Facts<'_> {
+    type View = Arc<dyn crate::code_rule_dsl::facts::vtab::Source>;
     type Fused = rowcode::Fused;
     fn steps(&self) -> &[rule::Step] {
-        &self.steps
+        self.steps
     }
     fn out(&self) -> &[Term] {
         &self.out
@@ -494,10 +397,10 @@ impl rule::RuleFacts for Facts<'_> {
         rule::InputFacts { view: self.ins[n].view.as_ref().map(|v| v.whole() && v.eqs.is_empty()) }
     }
     fn device_readable(&self, n: usize, keys: usize) -> bool {
-        super::device_readable(self.ins[n], keys, false).is_ok()
+        super::device_readable(&self.ins[n], keys, false).is_ok()
     }
     fn device_viewed(&self, n: usize, cols: &[usize]) -> bool {
-        super::device_viewed(self.ins[n], cols, true, super::STAGE_KEYS)
+        super::device_viewed(&self.ins[n], cols, true, super::STAGE_KEYS)
     }
     fn probed_by(&self, i: usize) -> Result<(), &'static str> {
         match &self.j.steps[i] {
@@ -527,14 +430,7 @@ impl rule::RuleFacts for Facts<'_> {
         self.j.device_fused_at(i).map(std::borrow::Cow::into_owned)
     }
     fn filters_fused(&self, slots: &[(usize, usize)], from: usize, stop: usize) -> Option<rowcode::Fused> {
-        rowcode::fused(slots, &self.j.steps[from..stop], false, &[]).filter(|f| f.steps > 0)
-    }
-    fn fused_steps(&self, f: &rowcode::Fused) -> usize {
-        f.steps
-    }
-    /// A fused program's fit to a record, its reads aside.
-    fn fits(&self, f: &rowcode::Fused, filter: bool) -> Result<(), &'static str> {
-        record_prog(f, &mut |x| Col::Col(x), &mut |_| Ok(Col::Const(0)), filter, &mut RowProg::default())
+        rowcode::fused(slots, &self.steps[from..stop], false, &[]).filter(|f| f.steps > 0)
     }
     fn device_fn(&self, name: &str) -> Option<rule::DeviceFn> {
         device_form(name)

@@ -5378,6 +5378,7 @@ dependencies = [
  "anyhow",
  "rerail-blocks",
  "rerail-join-forms",
+ "rerail-jp-rowprog",
  "rerail-logic-core",
  "rerail-prof",
  "rerail-section",
