@@ -32,6 +32,8 @@ would only refuse; the HTTP API and the OpenAPI document keep it. The daemon's `
 (`experiments`), and the dashboard shows only theirs.
 
 - `rerail settings` and the `audit_settings_*` operations are not tagged yet; their scope is undecided.
+- Graduated: the headless scan, `rerail scan` without `--session` (for CI). It no longer needs
+  `RERAIL_EXPERIMENTAL_HEADLESS_SCAN`, which does nothing now.
 - The daemon's HTTP API, OpenAPI document and MCP endpoint are in the [reference](reference.md#run); the dashboard uses
   them internally.
 - Found something in this list? Feedback is welcome in an issue labelled as internal testing.

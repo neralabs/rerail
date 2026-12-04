@@ -156,7 +156,7 @@ rerail rules show <id> > draft.json     # one rule as a draft, a By Rerail one t
 ```
 
 A `.rerail` file is a rule in Rerail's new rule language. `rules test` runs its tests from any install, and checks
-the repo as it does a draft ([what the report shows](#what-the-report-shows-and-skips)).
+the repo as it does a draft (what the report shows and skips, below).
 
 <details>
 <summary>Adding a rule written in .rerail</summary>

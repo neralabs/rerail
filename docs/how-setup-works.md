@@ -661,7 +661,7 @@ in the background first creates `autostart.claim` in the Rerail home, naming the
 leave the start to that one. The claim ends when that start ends, whether the daemon came up or not. Its launcher
 renews it every second while it runs, for 45 s at most, and a claim nothing renewed for 5 s no longer holds, so a
 launcher that was killed holds a start back for 5 s at most, whatever process gets its pid. CLI commands such as
-`rerail settings` and `rerail scan` (in internal testing) use its API.
+`rerail settings` and `rerail scan --session` (in internal testing) use its API.
 
 Any other process opening the machine-wide store gets an error and a failed policy run, not a second writer.
 Development builds never take the main-instance lock and never open that store.

@@ -952,7 +952,7 @@ database of the home it lost. End the pid it names, then run `rerail daemon star
 
 ### `not-on-disk: the change was made, but Rerail could not confirm it is on the disk …`
 
-The daemon made a change you asked for in the dashboard, with `rerail settings` or `rerail scan` (in internal testing),
+The daemon made a change you asked for in the dashboard, with `rerail settings` or `rerail scan --session` (in internal testing),
 or through an MCP tool, then waited for the disk to keep it, and the disk gave the error the message ends with. The
 dashboard shows the same message. Rerail says a change is made only once it is on the disk, so a power cut cannot undo
 it; this one is made, but a power cut or an operating system crash may still undo it. Do not make it again unless you

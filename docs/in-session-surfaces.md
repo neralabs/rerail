@@ -32,7 +32,7 @@ Every coding agent gets the same commands:
 - `/rerail-show-me`: a demo that breaks a throwaway rule, gets steered, fixes it and cleans up.
 - `/rerail-bug-report`: fix your own rule, or report a Rerail bug in an issue.
 
-Terminal only: `rerail settings`, `rerail status`, `rerail update check`, `rerail reset`, and audits (`rerail scan`, in [internal testing](../README.md#internal-testing)).
+Terminal only: `rerail settings`, `rerail status`, `rerail update check`, `rerail reset`, and audits (`rerail scan`; `rerail scan --session` is in [internal testing](../README.md#internal-testing)).
 
 <details>
 <summary>How each coding agent registers them</summary>
