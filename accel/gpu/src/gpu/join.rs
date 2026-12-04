@@ -2342,7 +2342,9 @@ UKL_DEFINE_KERNEL(kept_tests, kept_get,
     /// host wrote, and each phase's finisher sizes the next: 1 group, 2,000 (past `CHAIN_GROUPS`: a GPU with no
     /// indirect dispatch re-dispatches them), 7, then 0, which ends the chain. Each phase's groups run once each, with
     /// the phase and the group the dispatch gives them, and the 205 dispatches are one launch in the ledger (the
-    /// user's), past `KERNEL_LAUNCH_LIMIT` dispatches.
+    /// user's), past `KERNEL_LAUNCH_LIMIT` dispatches. Where plain data is not shared within a dispatch, a phase's last
+    /// group is told to finish later (`UKL_CHAIN_LATER`): the next dispatch, one group, sizes the phase after it, so the
+    /// dispatches are counted apart from the phases (`ctl[2]`, `ctl[1]` the finisher's mark).
     #[test]
     fn a_chains_phases_size_each_other_and_are_one_launch() {
         if device().is_err() {
@@ -2354,21 +2356,26 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
     RWBUFFER, uint32_t, done, \"[256]\",\n\
     RWBUFFER, uint32_t, seen, \"[5 * 2048]\",\n\
     ROBUFFER, uint32_t, plan, \"[8]\",\n\
-    SHARED, uint32_t, fin, 2,\n\
+    SHARED, uint32_t, fin, 4,\n\
     GID0, uint32_t, gid, ,\n\
     GSZ0, uint32_t, gsz, ,\n\
     LID0, uint32_t, l, ,\n\
     LSZ0, uint32_t, lsz, )\n\
 {\n\
     uint32_t g = gid / lsz, groups = gsz / lsz;\n\
-    if (l == 0u) fin[0] = ukl_atomic_poll(&ctl[0]);\n\
+    if (l == 0u) { fin[0] = ukl_atomic_poll(&ctl[0]); fin[2] = ukl_atomic_poll(&ctl[1]); fin[3] = ukl_atomic_poll(&ctl[2]); }\n\
     ukl_tg_barrier();\n\
-    uint32_t p = fin[0];\n\
+    uint32_t p = fin[0], d = fin[3];\n\
+    if (fin[2] != 0u) {\n\
+        if (l == 0u) { ukl_atomic_store(&ctl[1], 0u); ukl_atomic_store(&ctl[2], d + 1u); ukl_chain_set(&ctl[4u + 4u * (d + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); }\n\
+        return;\n\
+    }\n\
     if (l == 0u && p < 5u && g < 2048u) ukl_atomic_add(&seen[p * 2048u + g], g + 1u);\n\
     ukl_tg_barrier_device();\n\
-    if (l == 0u) fin[1] = ukl_chain_count(&done[p], groups, &ctl[4u + 4u * (p + 1u)]) == UKL_CHAIN_LAST ? 1u : 0u;\n\
+    if (l == 0u) fin[1] = ukl_chain_count(&done[p], groups, &ctl[4u + 4u * (d + 1u)]);\n\
     ukl_tg_barrier();\n\
-    if (l == 0u && fin[1] != 0u) { ukl_chain_set(&ctl[4u + 4u * (p + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); }\n\
+    if (l == 0u && fin[1] == UKL_CHAIN_LAST) { ukl_atomic_store(&ctl[2], d + 1u); ukl_chain_set(&ctl[4u + 4u * (d + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); }\n\
+    if (l == 0u && fin[1] == UKL_CHAIN_LATER) { ukl_atomic_store(&ctl[2], d + 1u); ukl_atomic_store(&ctl[1], 1u); }\n\
 }\n";
         let pipe = pipeline("chain", "chain_test", || SRC.to_owned()).unwrap();
         let (ctl, done, seen, plan) = (Held::zeroed(4 * (4 + 4 * 256)).unwrap(), Held::zeroed(4 * 256).unwrap(), Held::zeroed(4 * 5 * 2048).unwrap(), Held::zeroed(4 * 8).unwrap());
@@ -2399,7 +2406,9 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         let seen = read(&seen, 5 * 2048);
         for (p, n) in [3usize, 1, 2000, 7, 0].into_iter().enumerate() {
             let want: Vec<u32> = (0..2048u32).map(|g| if (g as usize) < n { g + 1 } else { 0 }).collect();
-            assert!(seen[p * 2048..(p + 1) * 2048] == want[..], "phase {p}: its {n} groups, each once");
+            let got = &seen[p * 2048..(p + 1) * 2048];
+            let wrong: Vec<(usize, u32)> = got.iter().copied().enumerate().filter(|&(g, v)| v != want[g]).take(8).collect();
+            assert!(got == &want[..], "phase {p}: its {n} groups, each once; (group, seen) wrong: {wrong:?}; ctl {:?}", read(&ctl, 24));
         }
         assert_eq!(read(&ctl, 1)[0], 4, "the chain ended at the phase of no groups");
     }
