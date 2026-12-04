@@ -4413,21 +4413,6 @@ unsafe fn head_key(t: *const i64, d: &Dedup, p: &HeadKeyP, x: u32) -> u64 {
 }
 
 
-/// A row's index among every row its key's bounds allow (a held bitmap's, `HeldBits`): its parts less their least,
-/// end to end, no tag; `val(c)` its value in column `c` of the key's.
-#[inline(always)]
-unsafe fn held_index(p: &HeadKeyP, val: impl Fn(u32) -> u64) -> u64 {
-    let mut x = 0u64;
-    for part in &p.part[..p.nparts.min(16) as usize] {
-        let w = part[1];
-        if w == 0 || w >= 64 {
-            continue;
-        }
-        x = x << w | val(part[0]).wrapping_sub(u64::from(part[2]) | u64::from(part[3]) << 32);
-    }
-    x
-}
-
 /// A sorted dedup's held bitmap (`Dedup::seen`, its index bits in `hmask`, its first word at `h_at` of `vc`), and its
 /// keys' index mask: a key's low bits are its index (its tag and rank above them, `head_key`).
 #[inline(always)]

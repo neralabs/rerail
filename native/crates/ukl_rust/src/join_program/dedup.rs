@@ -696,7 +696,8 @@ pub(super) fn places(code: u32) -> bool {
 /// - code 7: a round's new rows, past the relation's rows, as many as the word at `h0_at` of `ob` (at most `n`), in its
 ///   map after its head's gate, from their hashes as their dedup wrote them: column `top` of its rows out `t` (`pmask`
 ///   its rows' room; `Map::place`'s seen 2). No row is read and none hashed again;
-/// - code 6: rows `s` of the first `n`, each its bit in the held bitmap (`held_index`).
+/// - code 6: rows `s` of the first `n`, each its bit in the held bitmap, at its index among every row its key's
+///   bounds allow (its parts less their least, end to end, in lanes).
 pub(super) unsafe fn place_range(r: *const u8, t: *const i64, ob: *const u8, hb: *mut u8, p: &LatP, s0: u32, s1: u32) {
     let h = hb.add(p.h_at as usize) as *mut u32;
     if p.code == 7 {
