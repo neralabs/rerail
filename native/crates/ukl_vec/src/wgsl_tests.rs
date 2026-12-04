@@ -1209,3 +1209,12 @@ fn the_rolling_cache_is_wgsl() {
     let block = written_at(&format!("{KERNELS}/cache_block.uglykl")).wgsl;
     assert!(!block.contains("65536u"), "{block}");
 }
+
+/// The lattice's fixpoint where plain data is not shared within a dispatch (`device_metal`'s `lattice.uglykl`): as
+/// WGSL that naga takes, with no barrier: each hand-off keyed on the launch, none ordered within one.
+#[test]
+fn the_lattice_is_wgsl() {
+    let k = written_at(concat!(env!("CARGO_MANIFEST_DIR"), "/../device_metal/src/code_rule_dsl/transducer/packed/lattice.uglykl")).wgsl;
+    assert!(!k.contains("Barrier"), "the lattice orders by a barrier:\n{k}");
+    assert!(k.contains("atomicMax("), "{k}");
+}

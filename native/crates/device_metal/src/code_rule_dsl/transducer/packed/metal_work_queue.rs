@@ -22,9 +22,9 @@ const ITEMS: u64 = 1 << 20;
 /// A worker's budget is this many shares: one that finishes its items sooner takes more.
 const SHARES: u64 = 4;
 
-/// A linear queue: `slots` (an item + 1 per slot), `control` (head, tail, active, overflow, and the takes' reach:
-/// `<ukl/workqueue.h>`'s `limit`, the tail before each launch, read only where a backend does not share plain data
-/// within a launch).
+/// A linear queue: `slots` (an item + 1 per slot), `control` (head, tail, active, overflow, the takes' reach:
+/// `<ukl/workqueue.h>`'s `limit`, the tail before each launch, and the launch's count from 1, both read only where a
+/// backend does not share plain data within a launch).
 pub(in crate::code_rule_dsl) struct Queue {
     pub(in crate::code_rule_dsl) slots: super::blocks::Block,
     pub(in crate::code_rule_dsl) control: super::blocks::Block,
@@ -45,7 +45,7 @@ impl Queue {
         let count = initial.len() as u32;
         Ok(Self {
             slots: super::blocks::upload(&slots)?,
-            control: super::blocks::upload(&[0, count, count, 0_u32, count])?,
+            control: super::blocks::upload(&[0, count, count, 0_u32, count, 0])?,
             capacity: capacity as u32,
         })
     }
@@ -61,11 +61,14 @@ impl Queue {
         [words[0], words[1], words[2], words[3]]
     }
 
-    /// The takes' reach for the next launch: the tail (what the launches before pushed).
-    fn reach(&self) {
+    /// The takes' reach for the next launch, `launch` (from 1): the tail (what the launches before pushed).
+    fn reach(&self, launch: usize) {
         let tail = self.control()[1];
-        // SAFETY: the control's five words; no launch runs while the host writes.
-        unsafe { self.control.host().cast::<u32>().add(4).write(tail) };
+        // SAFETY: the control's six words; no launch runs while the host writes.
+        unsafe {
+            self.control.host().cast::<u32>().add(4).write(tail);
+            self.control.host().cast::<u32>().add(5).write(launch as u32);
+        }
     }
 }
 
@@ -113,7 +116,7 @@ pub(in crate::code_rule_dsl) fn run(
     let mut gpu = 0.0;
     for launch in 1..=launches(queue.capacity, budget) {
         let at = host_seconds();
-        queue.reach();
+        queue.reach(launch);
         let mut command = lane::Command::new(label);
         bind(command.launch(kernel, label)).groups([groups, 1, 1], [WIDTH, 1, 1]);
         phases[2] += host_seconds() - at;

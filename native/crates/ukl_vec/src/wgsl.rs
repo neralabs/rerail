@@ -3181,6 +3181,17 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         let (l, r) = (convert(&l, &t), convert(&r, &t));
         let ((ll, lh), (rl, rh)) = (l.words(), r.words());
         let narrow = lh.is("0u") && rh.is("0u");
+        // Constants' sums, differences and products: written as the constant (C's `-9223372036854775807L - 1L`,
+        // a negated literal).
+        let value = |lo: &E, hi: &E| Some(u64::from(word_value(lo)?) | u64::from(word_value(hi)?) << 32);
+        if let (Some(a), Some(b), "+" | "-" | "*") = (value(&ll, &lh), value(&rl, &rh), op) {
+            let v = match op {
+                "+" => a.wrapping_add(b),
+                "-" => a.wrapping_sub(b),
+                _ => a.wrapping_mul(b),
+            };
+            return Ok(E::wide(E::u(word_literal(v as u32)), E::u(word_literal((v >> 32) as u32)), signed));
+        }
         let word_op = |o: &str, a: &E, b: &E| -> E {
             let f = Form::of(o);
             match o {
@@ -3473,6 +3484,15 @@ fn convert(e: &E, to: &T) -> E {
 /// A word's constant: decimal while short, else hex.
 fn word_literal(v: u32) -> String {
     if v < 1 << 16 { format!("{v}u") } else { format!("{v:#x}u") }
+}
+
+/// The value of a word `word_literal` wrote; `None` for any other expression.
+fn word_value(e: &E) -> Option<u32> {
+    let digits = e.s.strip_suffix('u')?;
+    match digits.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => digits.parse().ok(),
+    }
 }
 
 /// `convert` where either type is 64-bit.
