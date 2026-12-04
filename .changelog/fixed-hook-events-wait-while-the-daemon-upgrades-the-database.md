@@ -1,1 +1,0 @@
-While the daemon upgrades a large database, hooks keep their events instead of losing them. `rerail status` says it is upgrading and for how long, `rerail update` no longer says no daemon runs, and `rerail stop` says to try again instead of showing a bare SQLite error.

@@ -1,1 +1,0 @@
-Rerail now redacts more secrets before they reach disk: Slack webhook URLs, PGP private keys, `Authorization` headers under any scheme, long numbers under secret-like keys, keys such as `SECRET_KEY_BASE`, and values in escaped JSON. Rule runs keep their working files in `~/.rerail/rr/`, private to you, and `rerail scrub` and the next daemon start remove any a crash left.

@@ -147,6 +147,20 @@ jobs:
           BASE: origin/${{ github.event.pull_request.base.ref }}
         run: node scripts/release/core-changelog-check.mjs "$BASE"
 
+      # The Release pull request also needs the release-prep agent's commit on top (docs/release.md, "Release pull
+      # request"); this fails `CI result` until it is, so the pull request cannot merge without the agent's notes.
+      # Only while the repository variable RELEASE_PREP_GUARD is `on`: it is turned on after the first green
+      # release-prep run, and off again when the agent cannot run (Bedrock down), since the ruleset has no bypass.
+      - name: Check the Release pull request carries the release-prep commit
+        if: vars.RELEASE_PREP_GUARD == 'on' && github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Depth 3: the commit under the Release commit must be in the history, or git prints no parents for the Release
+          # commit (the boundary of a shallow fetch has none) and the guard cannot tell it from a foreign one.
+          git fetch --depth=3 origin "$HEAD_SHA"
+          node scripts/release/prep/guard.mjs "$HEAD_SHA"
+
       # `npm run check` type-checks and runs the structure gate (docs/repository-structure.md); then the UI
       # token reference check and the policy DSL reference grammar check.
       - name: Type-check, structure gate, and generated references
