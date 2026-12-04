@@ -186,7 +186,7 @@ fn solve(trees: &Trees<'_>, sets: &[Vector<i64>], binding: Binding) -> StoreResu
 }
 
 mod on_version;
-pub use on_version::{FileLocal, Layered};
+pub use on_version::{Carried, FileLocal, Layered};
 pub use on_version::reads_a_node;
 mod node_crossings;
 pub use node_crossings::{MAKES_A_NODE, NodeColumns, NodeCrossing, crossing_chain, crossings_under, node_crossings, nodes_checked, regex_group_only};

@@ -915,7 +915,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     };
     let before_staging = began.elapsed();
     let mut staging = match layers.as_deref().and_then(Option::as_ref).filter(|_| one_pass) {
-        Some(l) => crate::code_rule_dsl::typing::file_local::FileLocal::staging_after(&l.first, &l.shared, &l.earlier, &l.alone, &requests, &constants),
+        Some(l) => crate::code_rule_dsl::typing::file_local::FileLocal::staging_after(&l.first, &l.shared, &l.earlier, &l.alone, &l.carry, &l.gone, &requests, &constants),
         None => crate::code_rule_dsl::typing::file_local::FileLocal::staging(v, &requests, &constants),
     }
     .map_err(Error::Plan)?;
@@ -1583,13 +1583,16 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     // What the next layer stages over: the first layer's program, this layer's relations gone from it.
     if let Some(slot) = layers.as_deref_mut() {
         let alone_now: BTreeSet<String> = below.iter().filter(|r| stage_alone(r)).cloned().collect();
+        // What the next layer's program changes of the one this layer's split is of: the exports but those staged (the
+        // split's own, `staging_in`, took those), and the relations alone.
+        let gone: BTreeSet<String> = exported.iter().chain(&alone_now).filter(|r| !staging.staged.contains(*r)).cloned().collect();
         let (first, shared, mut earlier, mut alone) = match slot.take().filter(|_| one_pass) {
             Some(l) => (l.first, l.shared, l.earlier, l.alone),
             None => (v.clone(), std::sync::Arc::new(crate::code_rule_dsl::typing::file_local::Layered::of(v)), BTreeSet::new(), BTreeSet::new()),
         };
         earlier.extend(exported.iter().cloned());
         alone.extend(alone_now);
-        *slot = Some(Layers { first, shared, earlier, alone });
+        *slot = Some(Layers { first, shared, earlier, alone, carry: staging.carry, gone });
     }
     Ok(Some((left, bind_staged(name, stage, exports, probes, whole, shared))))
 }
@@ -1721,6 +1724,10 @@ pub struct Layers {
     shared: std::sync::Arc<crate::code_rule_dsl::typing::file_local::Layered>,
     earlier: BTreeSet<String>,
     alone: BTreeSet<String>,
+    /// The last layer's split, of the program its staged relations left (`Staging::carry`, by relation id), and what
+    /// the next layer's program changes of it: carried in waves (`FileLocal::staging_after`).
+    carry: crate::code_rule_dsl::typing::file_local::Carried,
+    gone: BTreeSet<String>,
 }
 
 /// Whether the cut checks its one pass against the loop of whole stages (`RERAIL_CUT_CHECK`).

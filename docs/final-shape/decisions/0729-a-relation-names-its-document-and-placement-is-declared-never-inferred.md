@@ -326,15 +326,19 @@ relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the ma
   (`Program::without`), and each stage's own relations (`stage_alone`) with no rule, read by none
   (`Program::without_dropping`), as the program they left holds them. The program's rules' forms (a function of the
   version and the rule) and its column domains are made once for all layers (`Layered`).
-- **A later layer's split is whole**, over that one program. A cone of what the last layer took is not enough: a
-  relation declared `staged` and made by no stage is every file's rows, so taking one moves relations that do not read
-  it, and a pass reads its own relations (`rr_pass_…`) by name, outside any rule (`RERAIL_SPLIT_CHECK` found both).
-  Carried from the last layer's split in waves (`FileLocal::in_waves`, the edit's carry, seeded with what the last
-  layer took, its staging's refusals taken off) it was exact: 9 to 15 of 2,650 relations split again, in four waves.
-  And dearer: each wave splits every relation's columns, causes and places by name, about 7 ms, where a later
-  layer's whole split is 18 ms (sampled: `staging_after` 148 samples carried, 124 whole). Not kept. What a split reads
-  whole of its program, its components, keys and its version's readers, is made once a program (`Program::made`),
-  shared by a layer's staging and split.
+- **A later layer's split is carried** from the last layer's (`FileLocal::in_waves_ids`, the edit's carry, seeded with
+  what the last layer took and the readers' cone of it), by relation id. A cone of what the last layer took is not
+  enough alone: a relation declared `staged` and made by no stage is every file's rows, so taking one moves relations
+  that do not read it, and a pass reads its own relations (`rr_pass_…`) by name, outside any rule
+  (`RERAIL_SPLIT_CHECK` found both); the waves find those. A relation declared `staged` whose stage was refused is
+  derived again by the next layer's program and was by none of the last's: every relation the last split holds no
+  place of is split again (`ById::derived`). Carried by name, each wave split every relation's columns, causes and
+  places by name, about 7 ms, where a later layer's whole split is 18 ms (sampled: 148 against 124). By id
+  (`ById`: every fixpoint, `run_only`, `of_run` and `one_row` among them, seeded outside the scope from the last
+  split, the split by name made once, of the last wave), with the program's settings, its `staged` flags and the
+  version's readers made once (`Program::made`, `Layered`): 72 samples where the whole split took 124, 9 to 53
+  relations split again a layer. The whole run of the 50-file data layer is the same within noise (330.51 → 330.51
+  G and 330.59 → 329.27 G instructions, two pairs).
 - **The read graph is the cones' one** (`program_image::cones::Graph`, decision 0765, held by the version): its
   components, their reads (rules' and natives') and readers, what leaves the program, and each relation's rules and
   their reads, which the cut's walks read. A layer's walk of the program it leaves builds the next layer's.
