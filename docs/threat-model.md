@@ -194,7 +194,8 @@ controls bind only an agent that reaches Rerail through MCP (see T1).
 - **People-only tools.** `repository_reset`, `repository_link`, `presentation_preferences_*` and
   `audit_settings_update` refuse an `agent`. An agent can turn Follow `.gitignore` on but never off, change
   whole-repository settings only before set-up (except that adding its copy of a By Rerail rule turns the original off
-  in a set-up repository), and never remove a library rule another repository uses.
+  in a set-up repository), add rule packs to its own repository set up or not, and never remove a library rule another
+  repository uses.
 - **Git's ignore rules.** An agent can still widen what Git ignores, and so what Rerail checks, by writing an ignore
   file or pointing `core.excludesFile` at one. Nothing blocks it. The session records a change that can make the rules
   ignore more: a `.gitignore` a tool edit wrote or a walk found (including one that ignores itself), and
@@ -464,7 +465,8 @@ data (`codingAgentStates` in `src/setup/coding-agents.ts`).
 </details>
 
 **Rules an agent adds are not guarded.** A coding agent can add or change a rule in its own session, and the rule
-runs as it is set at once: `rerail rules add` and `/rerail-create` add a coding agent's rule as they add the person's.
+runs as it is set at once: `rerail rules add` and `/rerail-create` add a coding agent's rule as they add the person's,
+and `rerail packs add` adds a pack, a folder of the agent's own rules included, to the repository it runs in.
 An edit of a rule created by you changes it in place, in every repository it is added to. A copy of a By Rerail rule
 turns the original off wherever the copy is added. In Claude Code, `/rerail-create`'s command file pre-approves
 `rerail rules add`, so the host asks no one; elsewhere the host's permission flow decides whether the person is asked.
@@ -481,11 +483,11 @@ that checks less (T4), with no person in the loop.
   on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores.
 - **Agent-session refusals.** In a coding agent's session `rerail rules import` is refused, since it replaces the
   person's rule library; `rerail rules add` is refused for another repository than the one the agent works in (a
-  checkout inside its own is allowed), as the API refuses it; and `rerail packs add` changes nothing in a set-up
-  repository. Through MCP, an agent changes
-  a set-up repository only by adding a rule it creates in the same call, or a copy of a By Rerail rule it edits, and
-  changes nothing in another repository ([Coding agents](rule-scoping.md#coding-agents)). The CLI reads the session
-  from a variable the agent sets and can unset, so these refusals are advisory.
+  checkout inside its own is allowed), as the API refuses it; and `rerail packs add` adds only to the repository it
+  runs in, as `rules add` does. Through MCP, an agent changes
+  a set-up repository only by adding rule packs, a rule it creates in the same call, or a copy of a By Rerail rule it
+  edits, and changes nothing in another repository ([Coding agents](rule-scoping.md#coding-agents)). The CLI reads the
+  session from a variable the agent sets and can unset, so these refusals are advisory.
 - **What the person sees.** `/rerail-create` adds a rule the person asks for only after they say yes to its read-back,
   and lists every rule it suggests and adds with each message the rule can steer with. The dashboard lists every rule
   created by you, and a rule's page sets it to Log, turns it off or removes it. This shows a change after it is made;

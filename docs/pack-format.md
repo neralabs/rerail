@@ -114,6 +114,8 @@ packs/<id>/
 - **`repository`**: this repository and the pack's directory. `publishConfig.access` is `public`, like core.
 - **`private`**: `true` makes a pack that is never published. It needs no `publishConfig`; `false` is refused (a
   published pack omits `private`).
+- **`license`**: check 5 requires it of every pack here. Core never reads it, so a pack kept outside this repository
+  and never published may leave it out ([a project's own pack](rule-packs.md#the-packs)).
 
 <details>
 <summary>Why these fields</summary>

@@ -13,7 +13,7 @@ import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
 import { physicalPath } from "../engine/catalog/checkout-control.js";
 import { repositoryIdentityLocation, repositoryName, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { checkoutStatus, lookupCheckout, lookupCheckoutAt } from "../engine/catalog/repository-registry.js";
+import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout } from "../engine/catalog/repository-registry.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
@@ -327,21 +327,19 @@ interface CheckoutPacksAdded {
   readonly setUp: boolean;
 }
 
-/** Why `addPacksTo` changed nothing: the repository is set up, and the coding agent of `session` runs the command. */
+/** Why `placeByFolder` changed nothing in a repository: the coding agent of `refused` runs the command outside it. */
 interface AgentRefused {
   readonly refused: AgentSession;
 }
 
 /**
  * Adds packs `ids` to `checkout`'s repository for the whole repository, in one transaction: setting it up with them
- * when it is not set up, and leaving a pack added there already where it is. Changes nothing when it is set up and
- * `session` is a coding agent's.
+ * when it is not set up, and leaving a pack added there already where it is.
  */
-function addPacksTo(database: RerailDatabase, checkout: CheckoutContext, ids: readonly string[], session: AgentSession | undefined): CheckoutPacksAdded | AgentRefused {
+function addPacksTo(database: RerailDatabase, checkout: CheckoutContext, ids: readonly string[]): CheckoutPacksAdded {
   const { repositoryKey } = checkout;
-  return database.transaction((tx): CheckoutPacksAdded | AgentRefused => {
+  return database.transaction((tx): CheckoutPacksAdded => {
     const setUp = checkoutStatus(tx, checkout).setUp;
-    if (setUp && session !== undefined) return { refused: session };
     const attached = new Set(tx.select({ id: ruleAttachments.sourceId }).from(ruleAttachments)
       .where(and(eq(ruleAttachments.repositoryKey, repositoryKey), eq(ruleAttachments.sourceKind, "pack"))).all().map(row => row.id));
     const adding = ids.filter(id => !attached.has(id));
@@ -462,11 +460,12 @@ function withUnknownPack(held: { folders: readonly string[]; ids: readonly strin
  * Adds each of `packs` to the repository of the checkout holding the folder it came from, for when the command runs in
  * no checkout Rerail knows: a pack kept in a repository is that repository's. Packs from npm, from a Git repository
  * Rerail does not know, and from a folder outside every checkout are unplaced. Every repository is written in one
- * transaction, so a failure adds the packs to none of them.
+ * transaction, so a failure adds the packs to none of them. From a coding agent's session none is changed: run in no
+ * checkout, the agent works in none of them, and a coding agent adds packs only to the repository it works in, as the
+ * API holds it to.
  */
 function placeByFolder(database: RerailDatabase, packs: readonly NamedPack[], session: AgentSession | undefined): Placement[] {
-  // By repository, so packs kept in two worktrees of one are added together: from a coding agent's session the second
-  // would otherwise meet the set-up repository the first just made.
+  // By repository, so packs kept in two worktrees of one are added together.
   const held = new Map<string, RepositoryGroup>();
   const unknown = new Map<string, { folders: readonly string[]; ids: readonly string[] }>();
   const unplaced: string[] = [];
@@ -476,8 +475,10 @@ function placeByFolder(database: RerailDatabase, packs: readonly NamedPack[], se
     else if ("root" in holding) unknown.set(holding.root, withUnknownPack(unknown.get(holding.root), holding.folder, pack.id));
     else held.set(holding.checkout.repositoryKey, withPack(held.get(holding.checkout.repositoryKey), holding, pack.id));
   }
-  const added = held.size === 0 ? [] : database.transaction(() => [...held.values()].map(({ checkouts, folders, ids }): Placement =>
-    ({ checkouts, added: addPacksTo(database, checkouts[0], ids, session), folders })), { behavior: "immediate" });
+  const added = held.size === 0 ? [] : session !== undefined
+    ? [...held.values()].map(({ checkouts, folders }): Placement => ({ checkouts, added: { refused: session }, folders }))
+    : database.transaction(() => [...held.values()].map(({ checkouts, folders, ids }): Placement =>
+      ({ checkouts, added: addPacksTo(database, checkouts[0], ids), folders })), { behavior: "immediate" });
   return [
     ...added,
     ...[...unknown].map(([root, { folders, ids }]): Placement => ({ unplaced: ids, repository: { root, folders } })),
@@ -486,16 +487,29 @@ function placeByFolder(database: RerailDatabase, packs: readonly NamedPack[], se
 }
 
 /**
- * Adds `packs` in the database at `databasePath` (`addPacksTo`): to the repository of the checkout at `cwd`, or, when
- * Rerail has not recorded that checkout, to the repository holding each pack's folder (`placeByFolder`). Throws what
- * the database throws.
+ * The Git checkout at `cwd`, recorded, for a folder of a Git repository Rerail does not know yet, as `rules add`
+ * records it; undefined outside Git, without Git, where Git gave no answer, or in a linked worktree whose Git folder
+ * is gone.
+ */
+function recordedGitCheckout(database: RerailDatabase, cwd: string): CheckoutContext | undefined {
+  if (!gitFound()) return undefined;
+  const location = repositoryIdentityLocation(cwd);
+  if (!location.git || location.unanswered !== undefined || location.gitFolderGone === true) return undefined;
+  return recordCheckout(database, cwd);
+}
+
+/**
+ * Adds `packs` in the database at `databasePath` (`addPacksTo`): to the repository of the checkout at `cwd`, recorded
+ * first when it is a Git checkout Rerail does not know, or, when `cwd` is in no checkout, to the repository holding
+ * each pack's folder (`placeByFolder`). The checkout at `cwd` is the repository a coding agent works in, so its
+ * session adds there, set up or not. Throws what the database throws.
  */
 function addInDatabase(databasePath: string, packs: readonly NamedPack[], cwd: string, session: AgentSession | undefined): Placement[] {
   const database = openRerailDatabase(databasePath);
   try {
-    const checkout = lookupCheckout(database, cwd);
+    const checkout = lookupCheckout(database, cwd) ?? recordedGitCheckout(database, cwd);
     if (checkout === undefined) return placeByFolder(database, packs, session);
-    return [{ checkouts: [checkout], added: addPacksTo(database, checkout, packs.map(pack => pack.id), session) }];
+    return [{ checkouts: [checkout], added: addPacksTo(database, checkout, packs.map(pack => pack.id)) }];
   } finally {
     database.$client.close();
   }
@@ -504,8 +518,15 @@ function addInDatabase(databasePath: string, packs: readonly NamedPack[], cwd: s
 /** Why `rerail packs add`, run in `cwd`, added packs `ids` (every pack named, when undefined) to no repository. */
 function unknownLine(cwd: string, ids?: readonly string[]): string {
   return `Not added to a repository${ids === undefined ? "" : `: ${ids.map(clean).join(", ")}`}: Rerail does not know ${clean(cwd)}. `
-    + "Run `rerail packs add` in a repository Rerail is set up or started in, or add the pack on the dashboard's Rule packs page (rerail manage).";
+    + "Run `rerail packs add` in the Git repository the pack is for, which it sets up with the pack, or add the pack on the dashboard's Rule packs page (rerail manage).";
 }
+
+/**
+ * Why `rerail packs add` added the packs to no repository on a machine where Rerail keeps no database, as on a CI
+ * machine that installs packs for `rerail scan --pack`: running it again anywhere changes nothing.
+ */
+const NO_DATABASE_LINE = "Only installed: Rerail is not set up on this machine, so the pack is added to no repository. "
+  + "`rerail start` in a repository sets Rerail up there; `rerail packs add` there then adds the pack.";
 
 /**
  * Why `rerail packs add` added packs `ids` to no repository: Git repository `root` holds their `folders`, and Rerail
@@ -513,7 +534,7 @@ function unknownLine(cwd: string, ids?: readonly string[]): string {
  */
 function unknownRepositoryLine(ids: readonly string[], { root, folders }: UnknownRepository): string {
   return `Not added to a repository: ${ids.map(clean).join(", ")}: ${folders.map(clean).join(" and ")} ${folders.length === 1 ? "is" : "are"} in ${clean(root)}, `
-    + "a Git repository Rerail does not know. Start Rerail there with `rerail start`, which sets it up, then run `rerail packs add` in it.";
+    + "a Git repository Rerail does not know. Run `rerail packs add` in it, which sets it up with the pack.";
 }
 
 /** Why `rerail packs add` added nothing after installing: the database's `error`, and what adds the pack then. */
@@ -522,9 +543,9 @@ function notAddedProblem(error: unknown): string {
     + "The pack is installed: run `rerail packs add` again, or add it on the dashboard's Rule packs page (rerail manage).";
 }
 
-/** Why `rerail packs add`, run by `refused`'s coding agent, did not add to set-up repository `name`, and what the person can run: `args`. */
+/** Why `rerail packs add`, run by `refused`'s coding agent outside repository `name`, did not add to it, and what the person can run: `args`. */
 function refusedLine(name: string, { refused }: AgentRefused, args: readonly string[]): string {
-  return `Not added to ${clean(name)}: it is set up, so a coding agent can't add a pack to the whole repository (${refused.agent} runs this command, ${refused.variable} is set). `
+  return `Not added to ${clean(name)}: a coding agent adds a pack only to the repository it runs in, which ${clean(name)} is not (${refused.agent} runs this command, ${refused.variable} is set). `
     + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ${args.map(clean).join(" ")} in their own terminal.`;
 }
 
@@ -547,17 +568,18 @@ function placementLines(placement: Placement, { args, home, cwd, others }: { arg
 
 /**
  * Adds `packs` to the repository of the checkout at `cwd`, for the whole repository, as `repository_attachments_set`
- * does (`addPacksTo`). Run in no checkout Rerail has recorded in `home`, a pack from a folder or tarball inside one is
- * added to that checkout's repository; any other pack (from npm, or a folder outside one, as on a CI machine installing
- * packs for `rerail scan --pack`) is only installed, and no database is made. From a coding agent's session a set-up
- * repository is not changed, as the API refuses it. Returns what `rerail packs add` prints of it, and the problem when
- * the database could not be read or written (`SQLITE_BUSY` past its wait while another Rerail process writes, say);
- * `args` are the command's, for the person to run.
+ * does (`addPacksTo`), recording a Git checkout Rerail does not know yet. Run in no checkout, a pack from a folder or
+ * tarball inside one Rerail has recorded in `home` is added to that checkout's repository; any other pack (from npm, or
+ * a folder outside one, as on a CI machine installing packs for `rerail scan --pack`) is only installed, and no
+ * database is made. A coding agent's session adds to the repository it runs in, as `rules add` does, and changes no
+ * other set-up repository. Returns what `rerail packs add` prints of it, and the problem when the database could not
+ * be read or written (`SQLITE_BUSY` past its wait while another Rerail process writes, say); `args` are the
+ * command's, for the person to run.
  */
 function addToCheckout(packs: readonly NamedPack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string } {
   if (packs.length === 0) return { lines: [] };
   const databasePath = join(home, RERAIL_DATABASE_FILE);
-  if (!existsSync(databasePath)) return { lines: [unknownLine(cwd)] };
+  if (!existsSync(databasePath)) return { lines: [NO_DATABASE_LINE] };
   let placements: Placement[];
   try {
     placements = addInDatabase(databasePath, packs, cwd, session);
