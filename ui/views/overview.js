@@ -15,7 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
-import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
+import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steeredTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
 
@@ -347,7 +347,8 @@ function build() {
 
 function renderLists(top, repo) {
   const label = rangeLabel();
-  setText(page.topNote, `Rules ranked by violations logged, ${label}.`);
+  const removed = removedRulesNote(removedRuleTally(data.activity, id => data.rules.has(id)));
+  setText(page.topNote, `Rules ranked by violations logged, ${label}.${removed === "" ? "" : ` ${removed}`}`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
 
   const recent = data.recentSessions;

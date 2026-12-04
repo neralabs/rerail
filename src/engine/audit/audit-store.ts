@@ -320,20 +320,18 @@ export interface RepositoryAuditEntryPage {
 }
 
 /**
- * What one rule's audits in a time range say about it; absent evidence is zeros, never a guess. Each distinct violation
- * is decided once across every owner in scope: steered when any audit in range steered it, else Log only (#1031).
- * Unattributed audits (`AuditAttribution`) stay out of every figure but `unattributedViolations`.
+ * What one rule's audits in a time range say about it; absent evidence is zeros, never a guess. A violation is one
+ * audit's record of the rule broken at one place: each counts, as a session's row and `violations_list` count them, so
+ * a rule's figure is its list's length (#1426). Unattributed audits (`AuditAttribution`) stay out of every figure but
+ * `unattributedViolations`.
  */
 export interface RuleActivityTotals {
-  distinctViolations: number;
+  violations: number;
   sessions: number;
   lastSeenAt: number | null;
   /** Distinct audits in range whose compiled rule set included this rule; 0 means never evaluated. */
   audits: number;
-  /**
-   * Of `distinctViolations`, those recorded in Log mode and steered by no audit in range: the mode at the time, not the
-   * rule's mode now.
-   */
+  /** Of `violations`, those recorded in Log mode, the coding agent not told: the mode at the time, not the rule's mode now. */
   loggedViolations: number;
   /** Distinct violations unattributed audits in range recorded, counted apart from the others. */
   unattributedViolations: number;
@@ -838,41 +836,55 @@ function listRepositoryAuditEntries(
  * tables (`audit-history.ts`): a range `[since, now)` holds a violation exactly when its rollup row
  * was last seen at or after `since`, and an audit's rules are those of its rule set.
  *
- * Each violation key is decided once over every owner's rollup row in scope: Log only when some audit in range logged
- * it and none steered it (`last_steered_at`), so one steered in one session and logged in another is steered (#1031).
+ * A rule's violations are counted from `audit_violations`, one for each audit that recorded one, and each is Log only
+ * or not by its own audit (#1426). The violation key is not an identity to count by: it holds the path as the audit's
+ * folder has it, so the same file in two worktrees, or the same line in two sessions, shares a key, and a count of
+ * keys read 3 for five steered edits of five files. The rollup rows in range drive the read, each an
+ * `audit_violations_key` probe for its owner's rows, so the unattributed rows, most of a long history, are not read;
+ * a session's rows and the repository's are probed apart, each with `=` (`audit-history.ts`).
+ *
  * Unattributed violations have no rollup row and their audits no rule set use; they are counted apart, from
- * `audit_violations` (its `audit_violations_unattributed` index).
+ * `audit_violations` (its `audit_violations_unattributed` index), each key once: the repository's own check records an
+ * unfixed violation again every time it runs.
  */
 function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Repository): Map<string, RuleActivityTotals> {
   const rows = database.all<{
     ruleId: string;
-    distinctViolations: number;
+    violations: number;
     sessions: number;
     lastSeenAt: number | null;
     audits: number;
     loggedViolations: number;
     unattributedViolations: number;
   }>(sql`
-    WITH sightings AS MATERIALIZED (
+    WITH seen AS MATERIALIZED (
       SELECT
         ${ruleViolationRollup.ruleId} AS ruleId,
         ${ruleViolationRollup.violationKey} AS violationKey,
         ${ruleViolationRollup.sessionId} AS sessionId,
-        ${ruleViolationRollup.lastSeenAt} AS lastSeenAt,
-        coalesce(${ruleViolationRollup.lastSteeredAt} >= ${since}, 0) AS steered,
-        coalesce(${ruleViolationRollup.lastLoggedAt} >= ${since}, 0) AS logged
+        ${ruleViolationRollup.repositoryId} AS repositoryId,
+        ${ruleViolationRollup.lastSeenAt} AS lastSeenAt
       FROM ${ruleViolationRollup}
       WHERE ${ruleViolationRollup.lastSeenAt} >= ${since} AND ${scopedOwner(ruleViolationRollup.sessionId, ruleViolationRollup.repositoryId, repositoryId)}
     ),
-    decided AS (
-      SELECT ruleId, max(steered) AS steered, max(logged) AS logged FROM sightings GROUP BY ruleId, violationKey
+    recorded AS (
+      SELECT seen.ruleId AS ruleId, violation.logged AS logged
+      FROM seen CROSS JOIN ${auditViolations} violation
+        ON violation.session_id = seen.sessionId AND violation.rule_id = seen.ruleId
+          AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
+      WHERE seen.sessionId IS NOT NULL
+      UNION ALL
+      SELECT seen.ruleId, violation.logged
+      FROM seen CROSS JOIN ${auditViolations} violation
+        ON violation.session_id IS NULL AND violation.rule_id = seen.ruleId
+          AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
+      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND violation.attribution IS NOT 'unattributed'
     ),
     violations AS (
-      SELECT ruleId, count(*) AS distinctViolations, sum(logged = 1 AND steered = 0) AS loggedViolations
-      FROM decided GROUP BY ruleId
+      SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations FROM recorded GROUP BY ruleId
     ),
     reach AS (
-      SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(lastSeenAt) AS lastSeenAt FROM sightings GROUP BY ruleId
+      SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(lastSeenAt) AS lastSeenAt FROM seen GROUP BY ruleId
     ),
     unattributed AS (
       SELECT ${auditViolations.ruleId} AS ruleId, count(DISTINCT ${auditViolations.violationKey}) AS unattributedViolations
@@ -901,7 +913,7 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
     )
     SELECT
       measured.ruleId AS ruleId,
-      coalesce(violations.distinctViolations, 0) AS distinctViolations,
+      coalesce(violations.violations, 0) AS violations,
       coalesce(reach.sessions, 0) AS sessions,
       reach.lastSeenAt AS lastSeenAt,
       coalesce(audited.audits, 0) AS audits,
@@ -914,7 +926,7 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
     LEFT JOIN audited ON audited.ruleId = measured.ruleId
   `);
   return new Map(rows.map(row => [row.ruleId, {
-    distinctViolations: row.distinctViolations,
+    violations: row.violations,
     sessions: row.sessions,
     lastSeenAt: row.lastSeenAt,
     audits: row.audits,

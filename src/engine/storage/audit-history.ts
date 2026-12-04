@@ -25,8 +25,10 @@
  */
 
 /**
- * The identity a violation keeps across audits within its rule: `violations_json` is each audit's current state,
- * so an unfixed violation is written again by every later audit and must not count more than once. `json_extract`
+ * The place of a violation within its rule: clause, path, span and code. An audit that records the same place twice
+ * keeps one copy, and the rollup keeps one row for each owner, rule and key, which says where a rule was broken in a
+ * range. It is no identity to count a rule's violations by (#1426): the path is as the audit's folder has it, so one
+ * path in two worktrees is one key, as one line in two sessions is, and each of those is a violation. `json_extract`
  * renders `span` as its JSON text, the serialized form the key needs.
  */
 export function violationKeySql(value: string): string {

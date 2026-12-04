@@ -1,0 +1,1 @@
+The dashboard counts a violation each time a check records a rule broken, on every page. The Overview and History by rule no longer read lower than a session's row and its steers when the same file was edited in two worktrees, or the same line in two sessions. Most violations logged says when removed rules have violations it omits.

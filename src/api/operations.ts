@@ -22,7 +22,7 @@ import {
 } from "../engine/audit/audit-control-schema.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { rulePackListSchema } from "./rule-pack-contracts.js";
-import { SESSION_EVENT_PAGE_LIMIT, type DeclinedViolations, type DeclineNote, type DeliveredViolations, type StoredSessionSummary } from "../runtime/session-store.js";
+import { SESSION_EVENT_PAGE_LIMIT, type DeclineNote, type DeliveredViolations, type StoredSessionSummary } from "../runtime/session-store.js";
 import type { ApiCaller } from "../engine/catalog/repository-model.js";
 import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import { mergeAssistOperations } from "./merge-assist-operations.js";
@@ -157,10 +157,12 @@ function viewedViolation(view: (violation: CodeRuleViolation) => CodeRuleViolati
   return { viewed, withheldId: viewed === violation ? undefined : viewed.id };
 }
 
-/** Rule `id`'s declined violations as `rules_activity` reports them; zeros for a rule with none. */
-function declinedOf(declined: ReadonlyMap<string, DeclinedViolations>, id: string) {
-  const counts = declined.get(id);
-  return { declinedViolations: counts?.declined ?? 0, declinedLoggedViolations: counts?.alsoLogged ?? 0 };
+/**
+ * Rule `id`'s declined violations as `rules_activity` reports them; zeros for a rule with none. None is also Log only:
+ * a declined violation was recorded on Steer.
+ */
+function declinedOf(declined: ReadonlyMap<string, number>, id: string) {
+  return { declinedViolations: declined.get(id) ?? 0, declinedLoggedViolations: 0 };
 }
 
 /**
@@ -428,16 +430,16 @@ const nextCursorSchema = z.string().nullable().describe("Pass as `cursor` for th
  */
 const ruleActivitySchema = z.object({
   measured: z.boolean(),
-  distinctViolations: z.number().int().nonnegative().describe("Distinct (rule, clause, path, span, code) violations; one unfixed problem seen by six audits counts once. Unattributed audits' are left out (unattributedViolations)."),
+  violations: z.number().int().nonnegative().describe("Violations of the rule in range: one for each audit that recorded the rule broken at a place, as a session's `violationCount` and `violations_list` count them, so it is the length of the rule's list. Unattributed audits' are left out (unattributedViolations)."),
   sessions: z.number().int().nonnegative(),
   lastSeenAt: z.number().int().nullable(),
   audits: z.number().int().nonnegative().describe("Distinct audits in range that compiled this rule, so a zero violation count over a positive number of audits is evidence rather than silence. Unattributed audits are left out."),
-  loggedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those recorded in Log mode at the time (whatever the rule's mode is now) that no audit in range steered: a violation steered anywhere counts as steered, though another audit logged it."),
-  declinedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those of a steer the coding agent declined with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why. A declined violation was steered, so it is never in loggedViolations: counting each violation once, Log only is loggedViolations, Declined these, Steered the rest."),
-  declinedLoggedViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in loggedViolations: none, as a declined violation was steered and a violation steered anywhere is never Log only."),
-  deliveredViolations: z.number().int().nonnegative().describe("Of distinctViolations, those a steer reached the coding agent for (a receipt in its session's ledger names the rule and came at or after their audit finished); such a violation was steered, so it is never in loggedViolations. Steered is these less declinedDeliveredViolations; the rest of those not in loggedViolations or declinedViolations were not sent."),
+  loggedViolations: z.number().int().nonnegative().describe("Of violations, those recorded in Log mode at the time (whatever the rule's mode is now): the coding agent was not told."),
+  declinedViolations: z.number().int().nonnegative().describe("Of violations, those of a steer the coding agent declined with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why. A declined violation was recorded on Steer, so it is never in loggedViolations: Log only is loggedViolations, Declined these, and the rest were on Steer."),
+  declinedLoggedViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in loggedViolations: none, as a declined violation was recorded on Steer."),
+  deliveredViolations: z.number().int().nonnegative().describe("Of violations, those a steer reached the coding agent for (a receipt in its session's ledger names the rule and came at or after their audit finished); such a violation was recorded on Steer, so it is never in loggedViolations. Steered is these less declinedDeliveredViolations; the rest of those not in loggedViolations or declinedViolations were not sent."),
   declinedDeliveredViolations: z.number().int().nonnegative().describe("Of deliveredViolations, those also in declinedViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
-  unattributedViolations: z.number().int().nonnegative().describe("Distinct violations in range from unattributed audits: changes no agent claimed, which steered no one. Not part of distinctViolations or any figure above."),
+  unattributedViolations: z.number().int().nonnegative().describe("Distinct violations in range from unattributed audits: changes no agent claimed, which steered no one. Each (rule, clause, path, span, code) counts once, since the repository's own check records an unfixed violation again every time it runs. Not part of violations or any figure above."),
   rerails: z.number().int().nonnegative(),
   ...inactiveField,
   removed: z.literal(true).optional().describe("Set on a rule no longer among the rules reported (taken out of the repository, or no longer installed or in the library) that has violations in range: listed for its history, with nothing to turn off."),
@@ -450,7 +452,7 @@ interface RuleActivityCounts {
   activity: ReturnType<RerailApiStores["audits"]["ruleActivity"]>;
   rerails: ReadonlyMap<string, number>;
   delivered: ReadonlyMap<string, DeliveredViolations>;
-  declined: ReadonlyMap<string, DeclinedViolations>;
+  declined: ReadonlyMap<string, number>;
 }
 
 /**
@@ -466,7 +468,7 @@ function catalogRuleActivity(
   const totals = kind === "conversation" ? undefined : counts.activity.get(id);
   return {
     measured: kind !== "conversation" && inactive === undefined,
-    distinctViolations: totals?.distinctViolations ?? 0,
+    violations: totals?.violations ?? 0,
     sessions: totals?.sessions ?? 0,
     lastSeenAt: totals?.lastSeenAt ?? null,
     audits: totals?.audits ?? 0,
@@ -482,7 +484,7 @@ function catalogRuleActivity(
 /** A rule taken out since keeps its violations: History still lists it, marked removed, while it has some in range. */
 function addRemovedRuleActivity(rules: Record<string, RuleActivity>, counts: RuleActivityCounts): void {
   for (const [id, totals] of counts.activity) {
-    if (rules[id] !== undefined || (totals.distinctViolations === 0 && totals.unattributedViolations === 0)) continue;
+    if (rules[id] !== undefined || (totals.violations === 0 && totals.unattributedViolations === 0)) continue;
     rules[id] = { measured: true, ...totals, ...declinedOf(counts.declined, id), ...deliveredOf(counts.delivered, id), rerails: counts.rerails.get(id) ?? 0, removed: true };
   }
 }
@@ -623,7 +625,7 @@ export const operations: readonly Operation[] = [
     id: "rules_activity",
     method: "GET",
     path: "/api/rules/activity",
-    summary: "Report what each rule actually caught since a given time: distinct violations, sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed are counted apart, in `unattributedViolations`. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
+    summary: "Report what each rule actually caught since a given time: violations (one for each audit that recorded the rule broken at a place), sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed are counted apart, in `unattributedViolations`. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
     query: z.object({ since: sinceParameter, ...repositoryFilter }).strict(),
     output: z.object({
       since: z.number().int().nonnegative(),
