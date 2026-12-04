@@ -581,8 +581,9 @@ that checks less (T4), with no person in the loop.
   `.rerail` rule reads one, so a rule the agent writes cannot report on what such a file holds (B2, T5).
 - **What the person sees.** `/rerail-create` adds a rule the person asks for only after they say yes to its read-back,
   and lists every rule it suggests and adds with each message the rule can steer with. The dashboard lists every rule
-  in Custom rules, and a rule's page sets it to Log, turns it off or removes it. This shows a change after it is made;
-  it does not prevent it.
+  in Custom rules, and a rule's page sets it to Log or turns it off, and removes one kept on this computer; a rule
+  written in the repository's `.rerail/rules/` also shows in the pull request's diff. This shows a change after it is
+  made; it does not prevent it.
 - **CI.** `rerail scan --rules-ref <ref>` judges a pull request with the rules at a ref the pull request does not
   change ([headless scan](headless-scan.md)).
 - **Not built.** Managed approval, where a person or an organisation's policy approves a rule's or pack's content

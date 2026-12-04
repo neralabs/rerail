@@ -16,8 +16,9 @@ so Suggest adds only rules that pass their tests and lists each one it added, an
 person says yes.
 
 An edit changes the rule in place, at once. An edit of a By Rerail rule is saved as the person's copy (`<id>-copy`),
-which turns the original off where the copy is added. A rule's page in the dashboard changes its mode, turns it off or
-removes it: `rules add` prints its link while the Rerail daemon runs. A dashboard link you pass on
+which turns the original off where the copy is added. A rule's page in the dashboard changes its mode or turns it off,
+and removes a rule kept on this computer; a rule in the repo is removed by deleting its file. `rules add` prints the
+page's link while the Rerail daemon runs. A dashboard link you pass on
 shows the dashboard only in a browser already connected to Rerail: say so with it, and that for another browser the
 person runs `rerail manage` in a terminal.
 
@@ -316,8 +317,10 @@ around it.
    for a rule that ships with Rerail, whose copy is new. For such a copy, add a line above the card: `Saved as your copy
    <id>-copy; adding it turns <id> off here.` A JSON rule from before titles has none: add one, as Write
    step 2 says, and show it in the read-back.
-4. **Test, read back and add** as in Write, steps 4 to 7; a repository's own rule's file is written over in place. The edit
-   changes the person's rule in place and runs at once, in every repository the rule is added to. In the read-back, add
+4. **Test, read back and add** as in Write, steps 4 to 7, except that the rule stays where it lives: a repository's own
+   rule's file is written over in place, and a rule kept on this computer, or a copy of a rule that ships with Rerail, is
+   saved with `rerail rules add`, as Write step 7 does On this computer only. The Where it lives row says where it is
+   now. The edit changes the person's rule in place and runs at once, in every repository the rule is added to. In the read-back, add
    one line above the card, at most two sentences:
    `Changed: inline type imports (import { type User }) now pass; a mixed import is still caught.`
 
