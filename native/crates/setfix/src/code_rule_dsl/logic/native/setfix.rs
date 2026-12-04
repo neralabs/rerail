@@ -2101,6 +2101,10 @@ impl Rel {
                     r0 += n;
                 }
                 debug_assert!(runs.is_empty() || r0 == at + m, "a lot's runs its rows");
+            } else {
+                // A lot its writer put in no order (a head the device could not sort: a key past its sort's bits, or
+                // the store asked to sort it): recorded as it lies, its runs where a row falls below the one before.
+                self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, at, at + m);
             }
             at += m;
         }
