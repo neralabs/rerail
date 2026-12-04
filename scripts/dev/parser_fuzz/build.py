@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[3]
 TEST = "code_rule_dsl::tape::corpus_parity::generated::libfuzzer::source_and_tape"
 FLAGS = ["-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=3",
          "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters", "-Cllvm-args=-sanitizer-coverage-pc-table",
-         "-Cllvm-args=-sanitizer-coverage-trace-compares"]
+         "-Cllvm-args=-sanitizer-coverage-trace-compares", "-Coverflow-checks=on"]
 PACKAGES = sorted({"rerail-" + p.name.replace("_", "-") for p in (ROOT / "native/crates").glob("*_lean")}
                   - {"rerail-json-lean"} | {"rerail-rr-syntax", "rerail-json-aot", "rerail-simdjson",
                   "rerail-lang-json", "rerail-lean-tapes", "rerail-tape-format", "rerail-reads", "rerail-forte"})
@@ -55,15 +55,15 @@ def build(*, literals=False):
     lib = runtime()
     packages = PACKAGES
     if literals:
-        packages = sorted(set(packages) | {"rerail-adapters", "rerail-lang-python", "rerail-lang-php",
-                                          "rerail-lang-rust", "rerail-lang-ecma"})
+        packages = sorted(set(packages) | {"rerail-adapters", "rerail-facts-base", "rerail-lang-python",
+                                          "rerail-lang-php", "rerail-lang-rust", "rerail-lang-ecma"})
     link = ["-Clink-arg=" + str(lib), "-Clink-arg=-l" + ("c++" if sys.platform == "darwin" else "stdc++"), "-Clink-arg=-lm"]
     command = ["nice", "-n", "19", "cargo", "-Z", "profile-rustflags"]
     for package in packages:
         command.extend(["--config", f"profile.test.package.{package}.rustflags=" + json.dumps(FLAGS + link)])
     # Its build script links the instrumented tape writer through rerail-ukl.
     command.extend(["--config", "profile.test.package.rerail-forest.rustflags=" + json.dumps(link)])
-    final_flags = ["--cfg=rerail_libfuzzer"] + link
+    final_flags = ["--cfg=rerail_libfuzzer", "-Coverflow-checks=on"] + link
     if sys.platform.startswith("linux"):
         # The instrumented test binary needs branch-range thunks on arm64.
         host = next(x[6:] for x in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()

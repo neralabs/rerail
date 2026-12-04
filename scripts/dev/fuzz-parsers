@@ -16,7 +16,10 @@ from parser_fuzz.build import ROOT, TEST, build
 from parser_fuzz import tape_seeds
 
 CATALOG = Path(__file__).resolve().parent / "parser_fuzz/seeds.jsonl"
+REGRESSIONS = ROOT / "native/crates/tests_tape/src/code_rule_dsl/tape/fuzz_regressions.jsonl"
 PRIORITY = ["rr", "python", "json", "java", "rust"]
+INPUT_TIMEOUT_SECONDS = 5
+RSS_LIMIT_MB = 2048
 
 
 def save(path, value):
@@ -35,6 +38,13 @@ def load_seeds(extra):
             add(entry["dialect"], path, (ROOT / path).read_bytes())
         else:
             add(entry["dialect"], entry["origin"], entry["text"].encode())
+    if REGRESSIONS.is_file():
+        for line in REGRESSIONS.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            entry = json.loads(line)
+            add(entry["dialect"], "regression/" + entry["id"], entry["text"].encode("utf-8"))
     for origin, shape in tape_seeds.seeds():
         add("tape", origin, shape)
     if extra:
@@ -49,12 +59,24 @@ def prepare(base, corpus, resume):
     manifest = [{"sha256": digest, "origin": origin, "bytes": len(data)}
                 for digest, (origin, data) in sorted(corpus.items())]
     if resume:
-        if json.loads((base / "seeds.json").read_text()) != manifest:
-            raise SystemExit(f"The seeds for {base.name} differ from this campaign.")
-        for row in manifest:
+        existing = json.loads((base / "seeds.json").read_text())
+        for row in existing:
             path = seeds / row["sha256"]
             if hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
                 raise SystemExit(f"Seed contents changed: {path}")
+        existing_by_sha = {row["sha256"]: row for row in existing}
+        added = False
+        for digest, (origin, data) in sorted(corpus.items()):
+            path = seeds / digest
+            if not path.exists():
+                path.write_bytes(data)
+                added = True
+            if digest not in existing_by_sha:
+                existing_by_sha[digest] = {"sha256": digest, "origin": origin, "bytes": len(data)}
+                added = True
+        manifest = [existing_by_sha[k] for k in sorted(existing_by_sha)]
+        if added:
+            save(base / "seeds.json", manifest)
     else:
         seeds.mkdir(parents=True)
         for digest, (_, data) in sorted(corpus.items()):
@@ -99,7 +121,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--farm", action="store_true", help="run on the farm and bring the campaign directory back")
     parser.add_argument("--farm-arch", choices=("arm64", "x86_64"), default="arm64", help="farm CPU architecture")
-    parser.add_argument("--out", type=Path, required=True, help="directory for seeds, reusable corpus, findings and logs")
+    parser.add_argument("--out", type=Path, help="directory for seeds, reusable corpus, findings and logs")
     parser.add_argument("--dialect", action="append", help="one file dialect or tape per flag; default is all targets, priority dialects first")
     parser.add_argument("--runs", type=int, default=10000, help="executions per priority or explicitly selected dialect")
     parser.add_argument("--other-runs", type=int, default=2000, help="executions per remaining dialect in an all-dialect run")
@@ -113,6 +135,12 @@ def main():
     mode.add_argument("--continuous", action="store_true", help="start or resume a checkpointed campaign")
     mode.add_argument("--status", action="store_true", help="show the saved campaign progress")
     mode.add_argument("--pause", action="store_true", help="stop the campaign after its next checkpoint")
+    mode.add_argument("--triage", action="store_true", help="list deduplicated findings and crash/oom/timeout artifacts")
+    mode.add_argument("--promote", type=Path, help="promote a reproducer input file into fuzz_regressions.jsonl")
+    parser.add_argument("--id", dest="regression_id", help="regression id for --promote")
+    parser.add_argument("--issue", help="short description of the bug for --promote")
+    parser.add_argument("--json", action="store_true", help="emit JSON output for --triage")
+    parser.add_argument("--all", action="store_true", help="include findings already covered by fuzz_regressions.jsonl in --triage")
     parser.add_argument("--turn-seconds", type=int, help="fuzzing time per target visit (default 600)")
     parser.add_argument("--turns", type=int, help="return after this many target visits")
     parser.add_argument("--import-corpus", type=Path, action="append", help="import a previous campaign's target corpora")
@@ -120,6 +148,26 @@ def main():
     args = parser.parse_args()
     if any(n is not None and n < 1 for n in (args.runs, args.other_runs, args.max_len, args.seed, args.turn_seconds, args.turns)):
         parser.error("run counts, length and seed must be positive")
+    if args.promote:
+        from parser_fuzz import triage
+        if not args.dialect or len(args.dialect) != 1:
+            parser.error("--promote requires exactly one --dialect")
+        if not args.regression_id or not args.issue:
+            parser.error("--promote requires --id and --issue")
+        triage.promote_finding(
+            args.promote,
+            dialect=args.dialect[0],
+            regression_id=args.regression_id,
+            issue=args.issue,
+        )
+        return 0
+    if not args.out:
+        parser.error("--out is required")
+    if args.triage:
+        from parser_fuzz import triage
+        if not args.out.is_dir():
+            parser.error("campaign output directory does not exist")
+        return triage.print_triage(args.out, dialects=args.dialect, include_covered=args.all, as_json=args.json)
     if not args.continuous and (args.turns or args.turn_seconds or args.import_corpus or args.launchd):
         parser.error("campaign options require --continuous")
     if args.launchd and (args.turns or sys.platform != "darwin"):
@@ -198,6 +246,7 @@ def run(args, parser):
         dest = base / run
         budget = args.runs if args.dialect or d in PRIORITY else args.other_runs
         options = [f"-seed={args.seed}", f"-max_len={args.max_len}", "-shuffle=0", "-print_final_stats=1",
+                   f"-timeout={INPUT_TIMEOUT_SECONDS}", f"-rss_limit_mb={RSS_LIMIT_MB}",
                    f"-artifact_prefix={run}/"]
         args_for_engine = [str(args.replay.resolve())] if args.replay else [f"-runs={budget}", "corpus", "seeds"]
         counts = invoke(exe, d, base, dest, options + args_for_engine)

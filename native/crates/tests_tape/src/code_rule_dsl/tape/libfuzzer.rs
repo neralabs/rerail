@@ -37,9 +37,46 @@ struct Campaign {
     refused_fragments: usize,
     differences: usize,
     saved: BTreeSet<String>,
+    saved_signatures: BTreeSet<String>,
     heartbeat: Option<Instant>,
     max_depth: usize,
     max_fanout: usize,
+}
+
+/// Collapse per-input byte offsets, source text snippets, and node indices from a diagnostic so
+/// one recurring defect does not fill all finding slots in a fuzzing turn.
+fn diagnostic_signature(detail: &str) -> String {
+    let first = detail.split(" | ").next().unwrap_or(detail).trim();
+    // Missing table entry: keep exact kind/field/flags/alias/classes.
+    if let Some(pos) = first.find("code Entry {") {
+        return first[pos..].to_owned();
+    }
+    // Node record mismatch: keep layout prefix + expected/actual node kind names.
+    if first.contains("node record mismatch") {
+        let prefix = first.split(':').next().unwrap_or("");
+        let mut kinds = Vec::new();
+        for part in first.split("kind: \"").skip(1).take(2) {
+            if let Some(end) = part.find('"') {
+                kinds.push(&part[..end]);
+            }
+        }
+        return format!("{prefix}:mismatch:{}", kinds.join("!="));
+    }
+    // Generic fallback: first line capped to 120 chars with digits collapsed.
+    let mut out = String::with_capacity(120);
+    let mut prev_digit = false;
+    for ch in first.chars().take(120) {
+        if ch.is_ascii_digit() {
+            if !prev_digit {
+                out.push('#');
+                prev_digit = true;
+            }
+        } else {
+            out.push(ch);
+            prev_digit = false;
+        }
+    }
+    out
 }
 
 static CAMPAIGN: OnceLock<Mutex<Campaign>> = OnceLock::new();
@@ -125,14 +162,17 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
     };
     if let Err(detail) = result {
         state.differences += 1;
-        if state.saved.len() < 8 {
-            let id = crate::lower_hex(&Sha256::digest(bytes));
-            if state.saved.insert(id.clone()) {
-                let temp = state.out.join("finding.tmp");
-                std::fs::write(&temp, detail).unwrap();
-                std::fs::rename(&temp, state.out.join(format!("{id}.diagnostic"))).unwrap();
-                std::fs::write(&temp, bytes).unwrap();
-                std::fs::rename(temp, state.out.join(format!("{id}.input"))).unwrap();
+        if state.saved.len() < 16 {
+            let sig = diagnostic_signature(&detail);
+            if state.saved_signatures.insert(sig) {
+                let id = crate::lower_hex(&Sha256::digest(bytes));
+                if state.saved.insert(id.clone()) {
+                    let temp = state.out.join("finding.tmp");
+                    std::fs::write(&temp, detail).unwrap();
+                    std::fs::rename(&temp, state.out.join(format!("{id}.diagnostic"))).unwrap();
+                    std::fs::write(&temp, bytes).unwrap();
+                    std::fs::rename(temp, state.out.join(format!("{id}.input"))).unwrap();
+                }
             }
         }
     }
@@ -215,6 +255,7 @@ fn source_and_tape() {
         refused_fragments: 0,
         differences: 0,
         saved: BTreeSet::new(),
+        saved_signatures: BTreeSet::new(),
         heartbeat: std::env::var_os("RERAIL_FUZZ_HEARTBEAT").map(|_| Instant::now()),
         max_depth: 0,
         max_fanout: 0,

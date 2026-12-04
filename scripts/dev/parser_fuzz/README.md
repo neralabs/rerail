@@ -2,6 +2,35 @@
 
 Run these commands from the repository root.
 
+## Closed-loop TDD workflow
+
+Every bug discovered by fuzzing becomes a permanent regression testcase AND a mutation seed for future runs:
+
+1. **Inspect findings** (deduplicated by signature, prioritizing crashes, OOMs, and timeouts):
+   ```sh
+   scripts/dev/fuzz-parsers --triage --out "$HOME/.local/state/rerail/parser-fuzzing"
+   # or: just fuzz-triage
+   ```
+2. **Promote a reproducer** to `native/crates/tests_tape/src/code_rule_dsl/tape/fuzz_regressions.jsonl`:
+   ```sh
+   scripts/dev/fuzz-parsers --promote <finding-input> --dialect <lang> --id <slug> --issue "<why>"
+   ```
+3. **Run the failing test (red)** and **fix the parser (green)**:
+   ```sh
+   just fuzz-regressions <slug>
+   ```
+4. **Commit and keep fuzzing**:
+   - The continuous campaign automatically syncs newly checked-in entries from `fuzz_regressions.jsonl` into each target's `seeds/` directory on the next turn so mutations explore around every fixed bug.
+   - Committing moves `git rev-parse HEAD`, which automatically un-holds any targets that were held on the previous revision.
+
+## Hardening & resource bounds
+
+- The instrumented fuzz build enables `-C overflow-checks=on` in every instrumented parser, tape, reader, and regex crate so integer underflows/overflows panic immediately as `crash-*` artifacts.
+- libFuzzer runs with `-timeout=5` and `-rss_limit_mb=2048`, catching exponential backtracking hangs (`timeout-*`) and unbounded allocation loops (`oom-*`).
+- The worker streams `crash-*`, `oom-*`, `timeout-*`, and `slow-unit-*` artifacts back into `<out>/<target>/findings/<attempt>/` alongside content-addressed diagnostic pairs (`<sha256>.input`/`.diagnostic`).
+- Each turn deduplicates diagnostic findings by normalized signature (up to 16 distinct signatures per turn) so one recurring bug cannot crowd out other findings.
+- The `literal-regex` target also exercises `rerail_facts_base::code_rule_dsl::text::check_regex_compile`, verifying Thompson NFA compilation stays within its 10 MiB size limit.
+
 ## Run a continuous campaign
 
 Choose a directory on a persistent disk. On macOS, this command starts the campaign as a user service.

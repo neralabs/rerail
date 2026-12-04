@@ -18,6 +18,10 @@ from build import TEST, build
 
 PREFIX = "RERAIL_FUZZ_EVENT "
 IDLE_SECONDS = 600
+LIBFUZZER_ARTIFACT = re.compile(r"^(crash|oom|timeout|slow-unit)-([a-f0-9]{40})$")
+FINDING_FILE = re.compile(r"^[a-f0-9]{64}\.(input|diagnostic)$")
+INPUT_TIMEOUT_SECONDS = 5
+RSS_LIMIT_MB = 2048
 
 
 def emit(kind, **values):
@@ -27,16 +31,25 @@ def emit(kind, **values):
 def snapshot(work, known, elapsed, coverage):
     for directory in ("corpus", "findings"):
         for path in (work / directory).iterdir():
+            if not path.is_file():
+                continue
             key = (directory, path.name)
             if key in known:
                 continue
-            if directory == "findings" and not re.fullmatch(r"[a-f0-9]{64}\.(input|diagnostic)", path.name):
-                continue
-            data = path.read_bytes()
-            if directory == "corpus" and hashlib.sha1(data).hexdigest() != path.name:
-                continue  # libFuzzer can still be writing this entry.
-            if directory == "findings" and not path.with_suffix(".input").is_file():
-                continue
+            if directory == "findings":
+                artifact = LIBFUZZER_ARTIFACT.fullmatch(path.name)
+                if not artifact and not FINDING_FILE.fullmatch(path.name):
+                    continue
+                data = path.read_bytes()
+                if artifact:
+                    if hashlib.sha1(data).hexdigest() != artifact.group(2):
+                        continue  # libFuzzer can still be writing this artifact.
+                elif not path.with_suffix(".input").is_file():
+                    continue
+            else:
+                data = path.read_bytes()
+                if hashlib.sha1(data).hexdigest() != path.name:
+                    continue  # libFuzzer can still be writing this entry.
             emit("file", directory=directory, name=path.name, data=base64.b64encode(data).decode())
             known.add(key)
     summary = work / "findings/summary.json"
@@ -59,6 +72,8 @@ def run(packet, work):
         "-print_final_stats=1",
         "-shuffle=0",
         "-handle_usr1=1",
+        f"-timeout={spec.get('input_timeout', INPUT_TIMEOUT_SECONDS)}",
+        f"-rss_limit_mb={spec.get('rss_limit_mb', RSS_LIMIT_MB)}",
         "-artifact_prefix=findings/",
         f"-seed={spec['seed']}",
         f"-max_len={spec['max_len']}",

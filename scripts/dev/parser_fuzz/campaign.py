@@ -36,6 +36,7 @@ TREES = PRIORITY + [
 READERS = {"reader-vector": "vector", "reader-metal": "device", "reader-cuda": "device"}
 PREFIX = "RERAIL_FUZZ_EVENT "
 DB = "campaign.sqlite3"
+LIBFUZZER_ARTIFACT = re.compile(r"^(crash|oom|timeout|slow-unit)-([a-f0-9]{40})$")
 
 
 def checkout_revision():
@@ -237,6 +238,11 @@ def status(out):
     if last and last["state"] == "running" and not active:
         last["state"] = "interrupted"
     corpus_inputs = sum(1 for p in out.glob("*/corpus/*") if not p.name.startswith(".") and p.is_file())
+    artifacts = sum(
+        1
+        for p in out.glob("*/findings/*/*")
+        if p.is_file() and LIBFUZZER_ARTIFACT.fullmatch(p.name)
+    )
     print(
         json.dumps(
             dict(
@@ -244,6 +250,7 @@ def status(out):
                 target_count=len(cfg["targets"]),
                 turn_seconds=cfg["seconds"],
                 corpus_inputs=corpus_inputs,
+                artifact_findings=artifacts,
                 mutations=sum(item["mutations"] for item in counts.values()),
                 latest=last,
                 progress=counts,
@@ -253,6 +260,38 @@ def status(out):
             indent=2,
         )
     )
+
+
+def sync_seeds(out, targets, load_seeds):
+    """Append newly checked-in seeds (such as promoted TDD regressions) into an existing campaign."""
+    seeds = load_seeds(None)
+    added = 0
+    for target in targets:
+        target_seeds = seeds.get(target)
+        if not target_seeds:
+            continue
+        base = out / target
+        seeds_dir = base / "seeds"
+        if not seeds_dir.is_dir():
+            continue
+        manifest_path = base / "seeds.json"
+        manifest = json.loads(manifest_path.read_bytes()) if manifest_path.is_file() else []
+        existing = {row["sha256"] for row in manifest}
+        changed = False
+        for digest, (origin, data) in sorted(target_seeds.items()):
+            dest = seeds_dir / digest
+            if not dest.exists():
+                atomic(dest, data)
+                added += 1
+                changed = True
+            if digest not in existing:
+                manifest.append(dict(sha256=digest, origin=origin, bytes=len(data)))
+                existing.add(digest)
+                changed = True
+        if changed:
+            manifest.sort(key=lambda row: row["sha256"])
+            atomic(manifest_path, json.dumps(manifest).encode())
+    return added
 
 
 def make_packet(tmp, out, spec):
@@ -275,6 +314,9 @@ def store_file(base, attempt, event):
     elif directory == "findings" and re.fullmatch(r"[a-f0-9]{64}\.(input|diagnostic)", name):
         if name.endswith(".input") and name.split(".")[0] != hashlib.sha256(data).hexdigest():
             raise ValueError("Invalid finding digest")
+    elif directory == "findings" and (artifact := LIBFUZZER_ARTIFACT.fullmatch(name)):
+        if hashlib.sha1(data).hexdigest() != artifact.group(2):
+            raise ValueError("Invalid artifact digest")
     else:
         raise ValueError("Unexpected checkpoint file")
     folder = base / directory
@@ -505,6 +547,7 @@ def run(args, load_seeds):
         if args.launchd:
             start_service(out)
             return 0
+        sync_seeds(out, cfg["targets"], load_seeds)
         finished = 0
         backoff = 2
         while args.turns is None or finished < args.turns:
@@ -525,6 +568,7 @@ def run(args, load_seeds):
             while cfg["targets"][turn % len(cfg["targets"])] in held:
                 turn += 1
             target = cfg["targets"][turn % len(cfg["targets"])]
+            sync_seeds(out, [target], load_seeds)
             tier = db.execute(
                 "SELECT COUNT(*) FROM attempts WHERE target=? AND state='done'", (target,)
             ).fetchone()[0]

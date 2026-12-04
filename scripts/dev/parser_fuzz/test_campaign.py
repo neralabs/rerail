@@ -116,3 +116,40 @@ class CampaignTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 campaign.store_file(out, 2, {**event, "data": base64.b64encode(b"different")})
             self.assertEqual((out / "corpus" / event["name"]).read_bytes(), b"seed")
+
+    def test_store_file_accepts_libfuzzer_artifacts_and_checks_sha1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            payload = b"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["
+            sha1 = hashlib.sha1(payload).hexdigest()
+            for kind in ("crash", "oom", "timeout", "slow-unit"):
+                name = f"{kind}-{sha1}"
+                event = dict(directory="findings", name=name, data=base64.b64encode(payload))
+                campaign.store_file(out, 7, event)
+                self.assertEqual((out / "findings/7" / name).read_bytes(), payload)
+            with self.assertRaises(ValueError):
+                campaign.store_file(
+                    out, 7, dict(directory="findings", name=f"oom-{sha1}", data=base64.b64encode(b"wrong"))
+                )
+
+    def test_sync_seeds_appends_new_regression_seeds_on_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            base = out / "java"
+            (base / "seeds").mkdir(parents=True)
+            old_data = b"class A {}"
+            old_sha = hashlib.sha256(old_data).hexdigest()
+            (base / "seeds" / old_sha).write_bytes(old_data)
+            (base / "seeds.json").write_text(
+                f'[{{"sha256":"{old_sha}","origin":"initial","bytes":{len(old_data)}}}]'
+            )
+            new_data = b"(0x"
+            new_sha = hashlib.sha256(new_data).hexdigest()
+            added = campaign.sync_seeds(
+                out,
+                ["java"],
+                lambda _: {"java": {old_sha: ("initial", old_data), new_sha: ("regression/ne1", new_data)}},
+            )
+            self.assertEqual(added, 1)
+            self.assertEqual((base / "seeds" / new_sha).read_bytes(), new_data)
+            self.assertIn(new_sha, (base / "seeds.json").read_text())

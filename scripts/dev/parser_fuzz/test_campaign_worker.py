@@ -43,3 +43,22 @@ class CampaignWorkerTest(unittest.TestCase):
             self.assertEqual(kind, ("finished",))
             self.assertFalse(details["ok"])
             self.assertIn("The fuzz callback count did not advance for 1 seconds.", details["detail"])
+
+    def test_snapshot_streams_valid_libfuzzer_artifacts_only(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "corpus").mkdir()
+            (work / "findings").mkdir()
+            payload = b"(0x"
+            good_sha1 = hashlib.sha1(payload).hexdigest()
+            (work / "findings" / f"oom-{good_sha1}").write_bytes(payload)
+            # Partial/corrupt artifact whose sha1 does not match filename must not be streamed yet.
+            (work / "findings" / f"crash-{'0' * 40}").write_bytes(b"partial")
+            known = set()
+            with patch.object(worker, "emit") as emit:
+                worker.snapshot(work, known, 1.0, {})
+            file_events = [c.kwargs for c in emit.call_args_list if c.args == ("file",)]
+            self.assertEqual([e["name"] for e in file_events], [f"oom-{good_sha1}"])
+            self.assertIn(("findings", f"oom-{good_sha1}"), known)
