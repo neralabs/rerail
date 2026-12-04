@@ -2,7 +2,7 @@
 //! over a small domain, and chains of edits drawn from the catalogue of edits that break delta engines. Fixed seeds:
 //! a failure is printed whole and runs again the same.
 
-use super::spec::{Lit, Op, Program, Rule, Term};
+use super::spec::{Fun, Lit, Op, Program, Rule, Term};
 use super::{INPUTS, OUTPUTS};
 use crate::contract::Chain;
 use std::collections::BTreeSet;
@@ -11,22 +11,35 @@ use std::collections::BTreeSet;
 /// join, repeat and form cycles.
 pub const DOMAIN: (i64, i64) = (8, 32);
 
-/// A seeded stream of numbers, and the case's domain of values (`DOMAIN`), the stream's first draw.
+/// A seeded stream of numbers, and the case's domain of values (`DOMAIN`), the stream's first draw, from its base (0;
+/// from R13, `TEXT_FIRST`: each value one of the ladder's texts, `super::TEXTS`).
 pub struct Rng {
     state: u64,
     domain: i64,
+    base: i64,
 }
 
 impl Rng {
     pub fn new(seed: u64) -> Rng {
-        let mut r = Rng { state: seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1), domain: DOMAIN.0 };
+        let mut r = Rng { state: seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1), domain: DOMAIN.0, base: 0 };
         r.domain = DOMAIN.0 + r.below((DOMAIN.1 - DOMAIN.0 + 1) as usize) as i64;
         r
     }
 
-    /// How many values the case's facts and constants take: `0..domain`.
+    /// The stream with its values the ladder's texts' atoms (R13): `TEXT_FIRST + 0..domain`.
+    pub fn texts(mut self) -> Rng {
+        self.base = super::TEXT_FIRST;
+        self
+    }
+
+    /// How many values the case's facts and constants take: `base..base + domain`.
     pub fn domain(&self) -> i64 {
         self.domain
+    }
+
+    /// `v` brought into the domain: its distance from the base, modulo the domain.
+    pub fn wrap(&self, v: i64) -> i64 {
+        self.base + (v - self.base).rem_euclid(self.domain)
     }
 
     pub fn word(&mut self) -> u64 {
@@ -45,7 +58,7 @@ impl Rng {
     }
 
     pub fn value(&mut self) -> i64 {
-        self.below(self.domain as usize) as i64
+        self.base + self.below(self.domain as usize) as i64
     }
 }
 
@@ -75,6 +88,9 @@ pub struct Features {
     pub among: bool,
     /// Documents (R12): edits of one document, a document gone, a row moving document.
     pub docs: bool,
+    /// Calls (R13): arithmetic and texts, each binding its result, testing it, or read backwards; values the ladder's
+    /// texts (`Rng::texts`); edits that change a key's text (`Kind::Retext`).
+    pub calls: bool,
 }
 
 impl Features {
@@ -92,6 +108,7 @@ impl Features {
             mutual: rung >= 10,
             among: rung >= 11,
             docs: rung >= 12,
+            calls: rung >= 13,
         }
     }
 }
@@ -103,10 +120,22 @@ impl Features {
 pub fn program(rng: &mut Rng, f: Features) -> Program {
     loop {
         let p = program_once(rng, f);
-        if !f.mutual || stratified(&p) {
+        if (!f.mutual || stratified(&p)) && (!f.calls || calls_outside_recursion(&p)) {
             return p;
         }
     }
+}
+
+/// Whether no rule that reads a relation of its own head's recursive part calls a function (R13): a call there could
+/// make values without end. A rule drawn with its own recursion has none (`rule`); a mutual one formed by rules drawn
+/// apart may.
+fn calls_outside_recursion(p: &Program) -> bool {
+    let strata = p.strata();
+    p.rules.iter().all(|r| {
+        let part = strata.iter().find(|s| s.contains(&r.head));
+        let reads_own = r.body.iter().any(|l| matches!(l, Lit::Atom { rel, .. } if part.is_some_and(|s| s.contains(rel))));
+        !reads_own || !r.body.iter().any(|l| matches!(l, Lit::Call { .. }))
+    })
 }
 
 /// Whether no rule negates a relation of its own head's recursive part.
@@ -221,6 +250,42 @@ fn rule(rng: &mut Rng, f: Features, head: usize, own: Option<(usize, bool)>) -> 
     let pick = |rng: &mut Rng, bound: &[String]| -> Term {
         if !bound.is_empty() && rng.odds(80) { Term::Var(bound[rng.below(bound.len())].clone()) } else { Term::Num(rng.value()) }
     };
+    // Calls (R13), in rules that are not recursive (a call in a recursion makes values without end): each binds its
+    // result, tests it, or reads backwards (a `+`, `-` or `@str_concat` whose result is bound binds an operand).
+    if f.calls && own.is_none() && !bound.is_empty() {
+        for _ in 0..rng.below(3) {
+            let g = Fun::ALL[rng.below(Fun::ALL.len())];
+            let (kinds, text) = g.sig();
+            let operand = |rng: &mut Rng, bound: &[String], as_text: bool| -> Term {
+                if rng.odds(75) {
+                    Term::Var(bound[rng.below(bound.len())].clone())
+                } else if as_text {
+                    Term::Str(super::TEXTS[rng.below(super::TEXTS.len())].to_string())
+                } else {
+                    Term::Num(rng.below(4) as i64 + 1)
+                }
+            };
+            let mut args: Vec<Term> = kinds.iter().map(|&k| operand(rng, &bound, k)).collect();
+            let fresh = format!("v{}", bound.len());
+            let out = if g.inverse() && rng.odds(25) {
+                // Backwards: the result a bound variable, an operand a new one.
+                let i = rng.below(args.len());
+                args[i] = Term::Var(fresh.clone());
+                bound.push(fresh);
+                Term::Var(bound[rng.below(bound.len() - 1)].clone())
+            } else if rng.odds(55) {
+                bound.push(fresh.clone());
+                Term::Var(fresh)
+            } else if rng.odds(60) {
+                Term::Var(bound[rng.below(bound.len())].clone())
+            } else if text {
+                Term::Str(super::TEXTS[rng.below(super::TEXTS.len())].to_string())
+            } else {
+                Term::Num(rng.below(8) as i64)
+            };
+            body.push(Lit::Call { f: g, args, out });
+        }
+    }
     if f.filters {
         for _ in 0..rng.below(3) {
             if bound.is_empty() {
@@ -294,6 +359,10 @@ pub enum Kind {
     /// A row moves document (R12): a live row gone and the same row in another document added, so a head that projects
     /// the document away keeps its row, its support moved.
     Moves,
+    /// A key's text changed (R13): a live row gone and the row with its last column another text added, one related to
+    /// it where one is (the same letters in another case, or one a prefix or suffix of the other), so a call's result
+    /// changes a little or not at all.
+    Retext,
 }
 
 /// The edit kinds a rung's chains draw after their first (§4): R1's add, remove, identity (by value too), to ∅,
@@ -325,6 +394,9 @@ pub fn kinds(f: Features) -> Vec<Kind> {
     }
     if f.docs {
         k.extend([Kind::Document, Kind::DocumentGone, Kind::Moves]);
+    }
+    if f.calls {
+        k.push(Kind::Retext);
     }
     k
 }
@@ -396,7 +468,8 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
                     let mut n = r.clone();
                     let last = n.len() - 1;
-                    n[last] = (n[last] + 1 + rng.value()) % rng.domain();
+                    let v = n[last] + 1 + rng.value();
+                    n[last] = rng.wrap(v);
                     step[p].push((r, -1));
                     if !live[p].contains(&n) {
                         step[p].push((n, 1));
@@ -437,7 +510,13 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     if form == 1 {
                         let held: BTreeSet<i64> = live.iter().flatten().flatten().copied().collect();
                         let d = rng.domain();
-                        if let Some(v) = (0..d).map(|i| (rng.value() + i) % d).find(|v| !held.contains(v)) {
+                        if let Some(v) = (0..d)
+                            .map(|i| {
+                                let v = rng.value() + i;
+                                rng.wrap(v)
+                            })
+                            .find(|v| !held.contains(v))
+                        {
                             let r = vec![v, rng.value()];
                             step[p].push((r.clone(), 1));
                             step[q].push((key(&r), 1));
@@ -521,7 +600,37 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
                     let mut n = r.clone();
                     let d = rng.domain();
-                    n[0] = (r[0] + 1 + rng.below(d as usize - 1) as i64) % d;
+                    let v = r[0] + 1 + rng.below(d as usize - 1) as i64;
+                    n[0] = rng.wrap(v);
+                    if !live[p].contains(&n) {
+                        step[p].push((r, -1));
+                        step[p].push((n, 1));
+                    }
+                }
+            }
+            Kind::Retext => {
+                let p = 1 + rng.below(INPUTS.len() - 1);
+                let p = if INPUTS[p].1 < 2 { 0 } else { p };
+                if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
+                    let last = r.len() - 1;
+                    let text = |v: i64| usize::try_from(v - super::TEXT_FIRST).ok().and_then(|k| super::TEXTS.get(k).copied());
+                    let related: Vec<usize> = match text(r[last]) {
+                        Some(t) => (0..super::TEXTS.len())
+                            .filter(|&k| {
+                                let o = super::TEXTS[k];
+                                o != t && (o.eq_ignore_ascii_case(t) || o.starts_with(t) || t.starts_with(o) || o.ends_with(t) || t.ends_with(o))
+                            })
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    let mut n = r.clone();
+                    n[last] = match related.get(rng.below(related.len().max(1))) {
+                        Some(&k) => super::TEXT_FIRST + k as i64,
+                        None => {
+                            let v = r[last] + 1 + rng.below(rng.domain() as usize - 1) as i64;
+                            rng.wrap(v)
+                        }
+                    };
                     if !live[p].contains(&n) {
                         step[p].push((r, -1));
                         step[p].push((n, 1));
@@ -684,7 +793,12 @@ pub fn parse_chain(text: &str) -> Result<Chain, String> {
             let (head, tail) = rest[1..].split_once(')').ok_or_else(|| format!("a pair ends with ): {rest}"))?;
             let (rel, vals) = head.split_once('(').ok_or_else(|| format!("a pair is rel(values): {head}"))?;
             let p = INPUTS.iter().position(|i| i.0 == rel.trim()).ok_or_else(|| format!("{rel}: no input of the schema"))?;
-            let row: Vec<i64> = vals.split(',').map(|v| v.trim().parse::<i64>().map_err(|e| format!("{v}: {e}"))).collect::<Result<_, _>>()?;
+            // A value: a number, or one of the ladder's texts (R13), `"ab"`: its atom id.
+            let value = |v: &str| match v.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                Some(t) => super::TEXTS.iter().position(|x| *x == t).map(|k| super::TEXT_FIRST + k as i64).ok_or_else(|| format!("{v}: not one of the ladder's texts")),
+                None => v.parse::<i64>().map_err(|e| format!("{v}: {e}")),
+            };
+            let row: Vec<i64> = vals.split(',').map(|v| value(v.trim())).collect::<Result<_, _>>()?;
             if row.len() != INPUTS[p].1 {
                 return Err(format!("{rel} has {} columns: {head})", INPUTS[p].1));
             }
