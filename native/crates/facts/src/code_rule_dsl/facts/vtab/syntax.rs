@@ -1973,7 +1973,7 @@ pub struct Projected {
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
     /// asked for, never the ids'.
     path_granules: OnceLock<(granules::PathCut, Vec<String>)>,
-    /// Its node paths over those granules (`paths::DocPaths`, AD-024): made the first time a path is asked.
+    /// Its node paths over those granules (`paths::DocPaths`, 0765): made the first time a path is asked.
     doc_paths: OnceLock<Option<paths::DocPaths>>,
     /// Its nodes' cells' base in its growth plus one (decision 0724 §9: a node's or a token's cell is its document's
     /// base and its tape position, `global`), set where its batch's cells are based (`set_cells`); 0: its ids keyed.
@@ -3281,7 +3281,7 @@ impl Batch {
         }
     }
 
-    /// Document `i`'s node paths (AD-024) and the projection they are over: its own where that is core.rerail's whole
+    /// Document `i`'s node paths (0765) and the projection they are over: its own where that is core.rerail's whole
     /// tree numbered by definition, else the document projected so (`made::Docs::whole`), so a path is the same
     /// whatever a batch narrowed. Each made the first time a path of the document is asked, held with the projection.
     /// `None` where ids are not by definition.
@@ -3299,7 +3299,7 @@ impl Batch {
     }
 
     /// Node `n`'s path (`@node_path`, decision 0722): its granule's key atom, then its steps, made from its chain on
-    /// each ask, each step a few reads of its tape (AD-024). None for a span, an extra or a node of a document not in
+    /// each ask, each step a few reads of its tape (0765). None for a span, an extra or a node of a document not in
     /// the batch.
     pub fn node_path(&self, n: i64) -> Option<i64> {
         let (i, low) = self.cell_at(n, &mut 0)?;

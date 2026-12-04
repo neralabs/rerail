@@ -1232,7 +1232,7 @@ impl Writer {
             out[at..at + bytes.len()].copy_from_slice(&bytes);
             home = at + bytes.len();
         }
-        // The E list after them (AD-024), its start in the header (`g17::e_list`): node paths' steps read from it.
+        // The E list after them (0765), its start in the header (`g17::e_list`): node paths' steps read from it.
         {
             let tag = self.state.tag as u8;
             if let Some(lang) = super::lang(tag) {

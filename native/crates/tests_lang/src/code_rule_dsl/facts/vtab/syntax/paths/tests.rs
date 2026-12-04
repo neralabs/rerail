@@ -170,7 +170,7 @@ fn a_node_path_decodes_to_its_node_in_every_language() {
     }
 }
 
-/// Each step read from the tape (AD-024: format 17's E list, its held places, a node and its next sibling) is the
+/// Each step read from the tape (0765: format 17's E list, its held places, a node and its next sibling) is the
 /// step counted among its parent's children (`Steps::of`, what a path is decoded by), in each language, and so is
 /// each step read from the list made in the facts (`EOrds::of`, for a tape without one). A Python tape holds its
 /// writer's list. Of a 70,000-element list too: no step counts its siblings.
@@ -217,7 +217,7 @@ fn each_step_from_the_tapes_list_is_the_step_counted_among_its_siblings() {
 }
 
 /// A document's granules cut a granule at a time (`granules::granule_cut`: no node's id table) are the id table's
-/// cut (`number_keyed`): the same starts, ends, parents and keys, from the tape's granule list (AD-028), in every
+/// cut (`number_keyed`): the same starts, ends, parents and keys, from the tape's granule list (0766), in every
 /// grammar.
 #[test]
 fn a_documents_granules_cut_alone_are_the_tables() {
