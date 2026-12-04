@@ -45,7 +45,7 @@ fn oracle() {
                 refused += 1;
                 let at = match r {
                     crate::Refusal::Lex(a) | crate::Refusal::Parse(a) => a as usize,
-                    crate::Refusal::TooLarge => 0,
+                    crate::Refusal::TooLarge | crate::Refusal::Stopped(_) => 0,
                 };
                 if let Some(out) = &mut diffs {
                     writeln!(out, "R\t{name}\t{r:?}\t{}\t>>{}", flat(at.saturating_sub(40), at), flat(at, at + 30)).unwrap();

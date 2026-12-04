@@ -41,7 +41,7 @@ async function cloudVm(): Promise<CloudVm> {
 function setUp(vm: CloudVm): void {
   const database = openRerailDatabase(vm.databasePath);
   try {
-    setUpRepository(database, recordCheckout(database, vm.repo).repositoryKey, { packs: [] });
+    setUpRepository(database, recordCheckout(database, vm.repo, "person").repositoryKey, { packs: [] });
   } finally {
     database.$client.close();
   }

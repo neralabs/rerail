@@ -24,14 +24,21 @@ export function isStoredItem(value: unknown, item: StoredItem): boolean {
 export const ITEMS: Record<StoredItem, string> = { text: "strings", object: "objects" };
 
 /**
+ * Why a stored text holds no JSON value, in a fixed form: the parser's message quotes the text around where it stopped,
+ * and a line naming the row goes to `daemon.log`, `rerail support-bundle`'s output and `rerail scrub`'s own line, so it
+ * would copy a secret stored beside the damage into each of them.
+ */
+const NO_JSON = "it is no JSON";
+
+/**
  * The JSON value `text` holds, or why it holds none, for a column whose stored JSON is one value rather than a list (a
  * checkout's scan settings): the value comes wrapped, since a JSON string is a string too.
  */
 export function storedValue(text: string): { value: unknown } | string {
   try {
     return { value: JSON.parse(text) };
-  } catch (error) {
-    return (error as SyntaxError).message; // JSON.parse throws nothing else
+  } catch {
+    return NO_JSON;
   }
 }
 

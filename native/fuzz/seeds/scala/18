@@ -1,0 +1,23 @@
+trait A { self: B
+  with C
+  with D =>
+  given E: F = G
+}
+
+trait H {
+  given format: I[J]
+  given formats: I[K] = L
+  given M[N] with {}
+  def o(implicit p: Q[R] { type C <: R }): R = s
+  def t: U { type V = W } =
+    x
+  implicit val y: Z & A1
+    & B1 = c1
+  def d1(x: Any) = x match {
+    case x: (E1, ?) => x._1
+  }
+  type F1 = (user: G1, rating: H1)
+  extension (inline ctx: I1) {
+    def j1 = 1
+  }
+}

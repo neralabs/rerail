@@ -226,23 +226,23 @@ nrt_fn_of(f, f) :- kind(f, "function_declaration").
 nrt_fn_of(v, f) :- kind(v, "variable_declarator"), field(v, "value", f),
     (kind(f, "arrow_function") ; kind(f, "function_expression")).
 
-// The cases, `cases/next-practice-redirect-in-try/`, read as one repository: each line ending in `// caught` is
-// reported, and no other line.
+// The cases, `upstream/next-practice/authored/next-practice-redirect-in-try/`, read as one repository: each line ending
+// in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "rr-app/package.json" from "../cases/next-practice-redirect-in-try/rr-app/package.json"
-    .fixture "rr-app/react-router.config.ts" from "../cases/next-practice-redirect-in-try/rr-app/react-router.config.ts"
-    .fixture "rr-app/app/routes/posts/actions.ts" from "../cases/next-practice-redirect-in-try/rr-app/app/routes/posts/actions.ts"
-    .fixture "package.json" from "../cases/next-practice-redirect-in-try/package.json"
-    .fixture "tsconfig.json" from "../cases/next-practice-redirect-in-try/tsconfig.json"
-    .fixture "src/lib/auth.ts" from "../cases/next-practice-redirect-in-try/src/lib/auth.ts"
-    .fixture "src/lib/db.ts" from "../cases/next-practice-redirect-in-try/src/lib/db.ts"
-    .fixture "src/lib/guards/index.ts" from "../cases/next-practice-redirect-in-try/src/lib/guards/index.ts"
-    .fixture "src/app/settings/actions.ts" from "../cases/next-practice-redirect-in-try/src/app/settings/actions.ts"
-    .fixture "src/app/posts/actions.ts" from "../cases/next-practice-redirect-in-try/src/app/posts/actions.ts"
-    .fixture "src/app/posts/[id]/page.tsx" from "../cases/next-practice-redirect-in-try/src/app/posts/[id]/page.tsx"
-    .fixture "src/app/api/callback/route.ts" from "../cases/next-practice-redirect-in-try/src/app/api/callback/route.ts"
-    .fixture "src/app/posts/actions.test.ts" from "../cases/next-practice-redirect-in-try/src/app/posts/actions.test.ts"
-    .fixture "src/components/delete-post-button.tsx" from "../cases/next-practice-redirect-in-try/src/components/delete-post-button.tsx"
+    .fixture "rr-app/package.json" from "../upstream/next-practice/authored/next-practice-redirect-in-try/rr-app/package.json"
+    .fixture "rr-app/react-router.config.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/rr-app/react-router.config.ts"
+    .fixture "rr-app/app/routes/posts/actions.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/rr-app/app/routes/posts/actions.ts"
+    .fixture "package.json" from "../upstream/next-practice/authored/next-practice-redirect-in-try/package.json"
+    .fixture "tsconfig.json" from "../upstream/next-practice/authored/next-practice-redirect-in-try/tsconfig.json"
+    .fixture "src/lib/auth.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/lib/auth.ts"
+    .fixture "src/lib/db.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/lib/db.ts"
+    .fixture "src/lib/guards/index.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/lib/guards/index.ts"
+    .fixture "src/app/settings/actions.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/app/settings/actions.ts"
+    .fixture "src/app/posts/actions.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/app/posts/actions.ts"
+    .fixture "src/app/posts/[id]/page.tsx" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/app/posts/[id]/page.tsx"
+    .fixture "src/app/api/callback/route.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/app/api/callback/route.ts"
+    .fixture "src/app/posts/actions.test.ts" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/app/posts/actions.test.ts"
+    .fixture "src/components/delete-post-button.tsx" from "../upstream/next-practice/authored/next-practice-redirect-in-try/src/components/delete-post-button.tsx"
     .expect _ at "src/app/posts/actions.ts":17
     .expect _ at "src/app/posts/actions.ts":201
     .expect _ at "src/app/posts/actions.ts":25

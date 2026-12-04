@@ -458,7 +458,7 @@ fn changes_of(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&fron
         return Ok(None);
     }
     let language = prog.settings.iter().find(|(key, _)| key == "language").map(|(_, value)| value.trim().trim_matches('"').to_owned());
-    let found = scoped(corpus_files(root)?, &prog, options);
+    let found = corpus_documents(root, &prog, options)?;
     let label = corpus_language(language.as_deref(), typing, &found);
     let files = if none_named { Default::default() } else { found.of(label) };
     let docs: Vec<&(String, String, String)> = consulted.iter().filter(|c| c.0 == "doc").collect();
@@ -536,8 +536,8 @@ pub mod session;
 /// runs once, over the base relations held in memory and the exports read once from `x`, all bound in `main`. Memory
 /// is two chunks', the held base columns, and the cross-file part's own.
 /// Repository readers publish typed rows once, before file-local partitioning.
-fn external_inputs(prog: &mut front::Program, root: &Path) -> Result<()> {
-    inputs::populate(prog, root)?;
+fn external_inputs(prog: &mut front::Program, root: &Path, options: &serde_json::Value) -> Result<()> {
+    inputs::populate(prog, root, secret_names(options)?.as_ref())?;
     // `core.rerail` relations the engine does not make yet, read as empty, each named in the profile (open item O76).
     for (rel, what) in NOT_MADE {
         if prog.inputs.iter().any(|i| i == rel) {
@@ -2873,14 +2873,15 @@ fn message_templates(programs: &[&str], settings: &[(String, String)]) -> HashMa
 }
 
 /// `part`'s rows of a finding's relation (`rr::lower`'s `diagnostic_rule`) with their message made from their policy's
-/// and clause's template and their last `holes` columns' values (`findings::HOLE`), and those columns dropped: the
-/// message's words are the writer's, not the program's (decision 0225 §3). A run of one dialect of a language of
-/// several writes no finding in another dialect's file, which it read as text and that dialect's run reports
-/// (`lane::reporter`, decision 0337).
-fn compose_messages(part: &output::Rows, holes: usize, templates: &HashMap<(String, String), String>) -> output::Rows {
+/// and clause's template and their last holes' values (`findings::HOLE`; `texts` says which of them hold a node's text,
+/// `findings::TEXT_HOLE`), each as the message shows it (`shown_value`, the program's own texts `literals`), and those
+/// columns dropped: the message's words are the writer's, not the program's (decision 0225 §3). A run of one dialect of
+/// a language of several writes no finding in another dialect's file, which it read as text and that dialect's run
+/// reports (`lane::reporter`, decision 0337).
+fn compose_messages(part: &output::Rows, texts: &[bool], templates: &HashMap<(String, String), String>, literals: &RuleLiterals) -> output::Rows {
     use crate::code_rule_dsl::logic::rr::lower::findings::{message_of, MESSAGE_COLUMN, PATH_COLUMN};
     let w = part.width();
-    let kept = w.saturating_sub(holes);
+    let kept = w.saturating_sub(texts.len());
     let text = |i: usize, c: usize| match part.cell(i, c) {
         output::Cell::Text(t) => t.to_owned(),
         output::Cell::Int(v) => v.to_string(),
@@ -2888,7 +2889,7 @@ fn compose_messages(part: &output::Rows, holes: usize, templates: &HashMap<(Stri
     let reported = lane::reporter();
     let mut composed = output::Rows::new(part.types()[..kept].to_vec());
     for i in (0..part.len()).filter(|&i| reported(&text(i, PATH_COLUMN))) {
-        let values: Vec<String> = (kept..w).map(|c| text(i, c)).collect();
+        let values: Vec<String> = (kept..w).zip(texts).map(|(c, &node_text)| shown_value(&text(i, c), node_text, literals)).collect();
         let (policy, clause) = (text(i, 0), text(i, 1));
         let message = match templates.get(&(policy, clause.clone())).or_else(|| templates.get(&(String::new(), clause))) {
             Some(t) => message_of(t, &values),
@@ -2898,6 +2899,142 @@ fn compose_messages(part: &output::Rows, holes: usize, templates: &HashMap<(Stri
         composed.push(&cells);
     }
     composed
+}
+
+/// What a run's program states itself, as a finding's message reads it (`shown_value`). `long`: its texts that a
+/// message's length cut would shorten (longer than `MESSAGE_CAPTURE_CHARS`). `sentences`: each sentence a rule
+/// composes with `cat`, as its pieces: its texts, and a slot for each other value (nested `cat`s written in). Texts
+/// are the strings of its rules (its own file's, the files beside it and the libraries it includes) and of the facts
+/// it writes out; not those of rows the run reads from outside the program: a repository file an `.input` names, the
+/// run's settings (`env`, which `rerail.env` gives), its tool calls, typing's declarations, and what an earlier phase
+/// handed on (`<phase>__<export>`). Made once for a run's program (`run_observed`).
+struct RuleLiterals {
+    long: std::collections::HashSet<String>,
+    sentences: Vec<Sentence>,
+}
+
+/// A sentence a rule composes with `cat`: its pieces, `Some` a text of the program and `None` a slot, and its regex,
+/// compiled at the first value that may be one (`Sentence::matches`).
+struct Sentence {
+    pieces: Vec<Option<String>>,
+    regex: std::cell::OnceCell<Option<regex::Regex>>,
+}
+
+/// How many sentences `shown_value` tries a value against, at most: those whose texts the value holds, in the
+/// program's order. A value none of them is is cut.
+const SENTENCES_TRIED: usize = 32;
+
+impl Sentence {
+    /// Whether `value` is this sentence whole, each slot holding at most `MESSAGE_CAPTURE_CHARS` characters of one line
+    /// or one of the program's long texts whole (`long`, as a regex's alternatives). The regex is anchored at both
+    /// ends and each slot bounded, so the checkout's text a slot holds runs no further than a capture does, however
+    /// often it repeats the sentence's own texts; the regex crate matches in linear time.
+    fn matches(&self, value: &str, long: &str) -> bool {
+        let candidate = self.pieces.iter().flatten().all(|text| value.contains(text.as_str()))
+            && self.pieces.first().is_none_or(|p| p.as_deref().is_none_or(|text| value.starts_with(text)))
+            && self.pieces.last().is_none_or(|p| p.as_deref().is_none_or(|text| value.ends_with(text)));
+        if !candidate {
+            return false;
+        }
+        let regex = self.regex.get_or_init(|| {
+            let slot = format!("(?:[^\\n]{{0,{}}}{long})", crate::code_rule_dsl::lines::MESSAGE_CAPTURE_CHARS);
+            let body: String = self.pieces.iter().map(|p| p.as_deref().map_or_else(|| slot.clone(), regex::escape)).collect();
+            regex::Regex::new(&format!(r"\A{body}\z")).ok()
+        });
+        regex.as_ref().is_some_and(|r| r.is_match(value))
+    }
+}
+
+impl RuleLiterals {
+    fn of(prog: &front::Program) -> RuleLiterals {
+        /// A `cat`'s pieces in order (Soufflé's `cat` is `concat` here, nested two by two): texts, and a slot for each
+        /// other value; a `cat` within it is written in.
+        fn pieces(t: &front::Term, out: &mut Vec<Option<String>>) {
+            match t {
+                front::Term::Call(f, args) if f.as_str() == "concat" => args.iter().for_each(|a| pieces(a, out)),
+                front::Term::Str(s) => match out.last_mut() {
+                    Some(Some(text)) => text.push_str(s),
+                    _ => out.push(Some(s.to_string())),
+                },
+                _ => out.push(None),
+            }
+        }
+        fn term(t: &front::Term, texts: &mut std::collections::BTreeSet<String>, sentences: &mut std::collections::BTreeSet<Vec<Option<String>>>) {
+            match t {
+                front::Term::Str(s) => {
+                    texts.insert(s.to_string());
+                }
+                front::Term::Call(f, args) => {
+                    if f.as_str() == "concat" {
+                        let mut out = Vec::new();
+                        pieces(t, &mut out);
+                        // A sentence of slots alone would pass any text the checkout gives, a slot at a time.
+                        if out.iter().flatten().any(|text| !text.is_empty()) {
+                            sentences.insert(out);
+                        }
+                    }
+                    args.iter().for_each(|a| term(a, texts, sentences));
+                }
+                _ => {}
+            }
+        }
+        let (mut texts, mut sentences) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for rule in &prog.rules {
+            rule.head.args.iter().for_each(|t| term(t, &mut texts, &mut sentences));
+            for literal in rule.body.iter() {
+                match literal {
+                    front::Literal::Atom(a) | front::Literal::Agg { atom: a, .. } => a.args.iter().for_each(|t| term(t, &mut texts, &mut sentences)),
+                    front::Literal::Cmp { l, r, .. } => [l, r].into_iter().for_each(|t| term(t, &mut texts, &mut sentences)),
+                    front::Literal::Nearest { .. } | front::Literal::Ast { .. } => {}
+                }
+            }
+        }
+        let read: std::collections::BTreeSet<String> = prog.settings.iter()
+            .filter(|(k, _)| k == "input")
+            .filter_map(|(_, s)| s.split_once('(').map(|(rel, _)| rel.trim().to_owned()))
+            .chain(["input_error", "env", "declared_ret"].map(str::to_owned))
+            .chain(crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.map(str::to_owned))
+            .collect();
+        for rows in prog.facts.iter().filter(|(rel, _)| !read.contains(rel.as_str()) && !rel.contains("__")).map(|(_, rows)| rows) {
+            for row in rows {
+                row.iter().for_each(|v| if let front::Value::Str(s) = v { texts.insert(s.to_string()); });
+            }
+        }
+        let long = |s: &String| s.chars().count() > crate::code_rule_dsl::lines::MESSAGE_CAPTURE_CHARS;
+        RuleLiterals {
+            long: texts.into_iter().filter(long).collect(),
+            sentences: sentences.into_iter().map(|pieces| Sentence { pieces, regex: std::cell::OnceCell::new() }).collect(),
+        }
+    }
+
+    /// Whether `value` is the program's own words: one of its long texts whole, or a sentence a rule composes of its
+    /// texts around slots of at most `MESSAGE_CAPTURE_CHARS` characters of one line each (`Sentence::matches`), the
+    /// first `SENTENCES_TRIED` whose texts it holds tried.
+    fn states(&self, value: &str) -> bool {
+        if self.long.contains(value) {
+            return true;
+        }
+        // A slot may hold one of the program's long texts whole (a table's advice a sentence quotes), single-line.
+        let long: String = self.long.iter().filter(|text| !text.contains('\n') && value.contains(text.as_str()))
+            .map(|text| format!("|{}", regex::escape(text))).collect();
+        self.sentences.iter()
+            .filter(|s| s.pieces.iter().flatten().all(|text| value.contains(text.as_str())))
+            .take(SENTENCES_TRIED)
+            .any(|s| if long.is_empty() { s.matches(value, "") } else { Sentence { pieces: s.pieces.clone(), regex: std::cell::OnceCell::new() }.matches(value, &long) })
+    }
+}
+
+/// A hole's value as a finding's message shows it: its first line, at most `MESSAGE_CAPTURE_CHARS` characters, as a
+/// JSON rule's message shows a capture (`lines::message_capture`), so text the rule took from the checkout (a node's,
+/// a comment bound to a symbol, a file's line) adds no line of its own and runs on no further. A value that is the
+/// program's own words (`RuleLiterals::states`: a rule's advice whole, or a sentence a rule composes around short
+/// values of the checkout) shows its first line however long (`lines::message_line`).
+fn shown_value(value: &str, node_text: bool, literals: &RuleLiterals) -> String {
+    use crate::code_rule_dsl::lines::{message_capture, message_line, MESSAGE_CAPTURE_CHARS};
+    if !node_text && value.chars().count() > MESSAGE_CAPTURE_CHARS && literals.states(value) {
+        return message_line(value).into_owned();
+    }
+    message_capture(value).into_owned()
 }
 
 /// Whether a run keeps its statistics by file (decision 0096 §3, `keptstats::Keeper`): a memoised run that holds base
@@ -3106,7 +3243,7 @@ fn run_observed(
             && options.get(constants::OWN).is_none()
             && std::env::var("RERAIL_SOURCES_PHASE").map_or(true, |v| v != "off")
         {
-            let found = scoped(corpus_files(root)?, prog, options);
+            let found = corpus_documents(root, prog, options)?;
             let label = corpus_language(language.as_deref(), typing, &found);
             let files = found.of(label);
             // The observer's facts: each source file of the run's grammar, its module, and its content's digest (read
@@ -3190,12 +3327,12 @@ fn run_observed(
         }
         None => {
             let (files, label) = if let Some(supplied) = options.get("inputFiles") {
-                supplied_documents(supplied, &prog, language.as_deref(), options)?
+                supplied_documents(supplied, root, &prog, language.as_deref(), options)?
             } else {
                 let (files, label) = match listing.take() {
                     Some(listed) => listed,
                     None => {
-                        let found = scoped(corpus_files(root)?, &prog, options);
+                        let found = corpus_documents(root, &prog, options)?;
                         let label = corpus_language(language.as_deref(), typing, &found);
                         (found.of(label), label)
                     }
@@ -3285,7 +3422,7 @@ fn run_observed(
         p
     };
     // Typing may rebuild the combined program. Publish external facts after that rebuild.
-    external_inputs(&mut prog, root)?;
+    external_inputs(&mut prog, root, options)?;
     // The repository files, artifacts and base revision the readers read are consulted too (`inputs::still`).
     let read = inputs::take_consulted();
     if t.is_none() {
@@ -9092,6 +9229,7 @@ fn run_observed(
         node_columns.entry(rel.clone()).or_default();
     }
     let templates: std::cell::OnceCell<HashMap<(String, String), String>> = std::cell::OnceCell::new();
+    let literals: std::cell::OnceCell<RuleLiterals> = std::cell::OnceCell::new();
     // A node column's values (none where a part holds the column as text: rows a phase handed of its texts).
     let node_values = |part: &output::Rows, c: usize| -> Vec<i64> {
         (0..part.len())
@@ -9159,8 +9297,12 @@ fn run_observed(
             let messaged: Vec<Arc<output::Rows>>;
             let parts: &[Arc<output::Rows>] = if crate::code_rule_dsl::logic::rr::is_diagnostic(rel) {
                 let templates = templates.get_or_init(|| message_templates(programs, &prog.settings));
-                let holes = prog.decls.get(rel.as_str()).map_or(0, |d| d.iter().filter(|(c, _)| c.starts_with(crate::code_rule_dsl::logic::rr::lower::findings::HOLE)).count());
-                messaged = parts.iter().map(|p| Arc::new(compose_messages(p, holes, templates))).collect();
+                let texts: Vec<bool> = prog.decls.get(rel.as_str()).map_or_else(Vec::new, |d| d.iter()
+                    .filter(|(c, _)| c.starts_with(crate::code_rule_dsl::logic::rr::lower::findings::HOLE))
+                    .map(|(c, _)| c.starts_with(crate::code_rule_dsl::logic::rr::lower::findings::TEXT_HOLE))
+                    .collect());
+                let literals = literals.get_or_init(|| RuleLiterals::of(prog));
+                messaged = parts.iter().map(|p| Arc::new(compose_messages(p, &texts, templates, literals))).collect();
                 &messaged
             } else {
                 parts
@@ -10306,7 +10448,7 @@ pub fn run_language(root: &Path, prog: &front::Program, options: &serde_json::Va
     if let Some(label) = language.as_deref().and_then(crate::code_rule_dsl::language::label_named) {
         return Ok(label);
     }
-    Ok(corpus_language(language.as_deref(), &Typing::default(), &scoped(corpus_files(root)?, prog, options)))
+    Ok(corpus_language(language.as_deref(), &Typing::default(), &corpus_documents(root, prog, options)?))
 }
 
 fn corpus_language(language: Option<&str>, typing: &Typing, found: &CorpusFiles) -> &'static str {
@@ -10356,6 +10498,37 @@ pub fn run_dialects_in(files: &dyn Fn() -> Result<CorpusFiles>, prog: &front::Pr
 /// (the `dialect` option), the others' files in scope read as text (`lane::with_other_dialects`, decision 0337).
 fn scoped(found: CorpusFiles, prog: &front::Program, options: &serde_json::Value) -> CorpusFiles {
     lane::with_other_dialects(policies_scope(found, prog, options), options)
+}
+
+/// The files of the corpus under `root` a run of `prog` with `options` reads: those its scope selects (`scoped`), less
+/// those the host names as holding secrets (`withheld`).
+fn corpus_documents(root: &Path, prog: &front::Program, options: &serde_json::Value) -> Result<CorpusFiles> {
+    Ok(scoped(withheld(corpus_files(root)?, root, options)?, prog, options))
+}
+
+/// The names the run's host judges secret-like (the `secretNames` setting, `{files, folders}` as
+/// `content_store::secret_names` reads them); none where the run is given none.
+fn secret_names(options: &serde_json::Value) -> Result<Option<crate::content_store::secret_names::SecretNames>> {
+    let Some(given) = options.get("secretNames") else { return Ok(None) };
+    let list = |key: &str| -> Result<Vec<String>> {
+        given.get(key).and_then(serde_json::Value::as_array).ok_or_else(|| Error::Plan(format!("secretNames.{key} must be a list of names")))?
+            .iter()
+            .map(|name| name.as_str().map(str::to_owned).ok_or_else(|| Error::Plan(format!("secretNames.{key} must contain strings"))))
+            .collect()
+    };
+    crate::content_store::secret_names::SecretNames::compile(&list("files")?, &list("folders")?).map(Some).map_err(Error::Plan)
+}
+
+/// `found` less the files the host names as holding secrets (`secret_names`), by their path or where they really are,
+/// and those that really are outside `root`. A rule's message and fix can carry the text of any file its run reads,
+/// whatever file its finding is at, so a file no run reads is the one way to keep that text out of every finding.
+fn withheld(mut found: CorpusFiles, root: &Path, options: &serde_json::Value) -> Result<CorpusFiles> {
+    let Some(names) = secret_names(options)? else { return Ok(found) };
+    let at = names.at(root);
+    for files in found.by_label.values_mut().chain([&mut found.text]) {
+        files.retain(|p| !at.withholds(p));
+    }
+    Ok(found)
 }
 
 /// The files the program's policies select (`front::Program::doc_scopes`, their `.scope`): a document outside
@@ -10532,12 +10705,13 @@ fn git_listed(under: Vec<String>, overlays: usize, enters: fn(&str) -> bool) -> 
 }
 
 /// The walk, into the directories `enters` allows: phase 0's observer lists each directory, again only when its stat
-/// changed (t23).
+/// changed (t23). A directory link is entered only where it leads within the root (`walk_directory`).
 fn walked(root: &Path, enters: fn(&str) -> bool) -> Result<Vec<String>> {
     preload_root(root);
+    let real_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let (mut pending, mut out) = (vec![root.to_path_buf()], Vec::new());
     while let Some(dir) = pending.pop() {
-        walk_directory(root, &dir, enters, &mut pending, &mut out)?;
+        walk_directory(root, &real_root, &dir, enters, &mut pending, &mut out)?;
     }
     Ok(out)
 }
@@ -10556,13 +10730,16 @@ fn preload_root(root: &Path) {
 }
 
 /// One directory of the walk: the subdirectories `enters` allows go to `pending`, the files to `out`, named with `/`
-/// (`slashed`) as Git's listing names them.
-fn walk_directory(root: &Path, dir: &Path, enters: fn(&str) -> bool, pending: &mut Vec<std::path::PathBuf>, out: &mut Vec<String>) -> Result<()> {
+/// (`slashed`) as Git's listing names them. A directory that is a link is entered only where it leads within the
+/// root (`real_root`, its real path): one that leads out of it (`~/.kube`, Rerail's own folder) is no part of the
+/// checkout, and Git's listing would not enter it either.
+fn walk_directory(root: &Path, real_root: &Path, dir: &Path, enters: fn(&str) -> bool, pending: &mut Vec<std::path::PathBuf>, out: &mut Vec<String>) -> Result<()> {
     let listing = observe(|o| o.listing(dir)).ok_or_else(|| Error::Plan(format!("{}: not a readable directory", dir.display())))?;
     for (name, is_dir) in listing.iter() {
         let path = dir.join(name);
         if *is_dir {
-            pending.extend(enters(name).then_some(path));
+            let within = !path.is_symlink() || dunce::canonicalize(&path).is_ok_and(|real| real.starts_with(real_root));
+            pending.extend((enters(name) && within).then_some(path));
         } else if path.is_file() {
             out.push(slashed(&path.strip_prefix(root).map_err(|e| Error::Plan(e.to_string()))?.to_string_lossy(), std::path::MAIN_SEPARATOR));
         }
@@ -10599,8 +10776,12 @@ pub fn run_listing(root: &Path, options: &serde_json::Value) -> Result<CorpusFil
 /// files (`policies_scope`); a file of no grammar is the caller's to send, read as text with no `.scope text` glob.
 /// Of a run of one dialect of a language of several, the other dialects' files are read as text and reported by
 /// their own runs (`lane::with_other_dialects`), as a listed corpus's are.
-fn supplied_documents(supplied: &serde_json::Value, prog: &front::Program, language: Option<&str>, options: &serde_json::Value) -> Result<(Vec<String>, &'static str)> {
+fn supplied_documents(supplied: &serde_json::Value, root: &Path, prog: &front::Program, language: Option<&str>, options: &serde_json::Value) -> Result<(Vec<String>, &'static str)> {
     let mut files = supplied_paths(supplied)?;
+    if let Some(names) = secret_names(options)? {
+        let at = names.at(root);
+        files.retain(|p| !at.withholds(p));
+    }
     let label = supplied_label(language, &files)?;
     let doc_scopes = prog.doc_scopes.clone().or_else(|| json_scopes(&prog.policies));
     if doc_scopes.is_some() {
@@ -11055,6 +11236,25 @@ pub mod tests {
         let mut every: Vec<String> = listed.iter().map(|p| p.to_string()).chain(skipped).chain(["vendor-1.0.dist-info/RECORD".to_owned()]).collect();
         every.sort();
         assert_eq!(files(site.path()), every, "a site directory");
+    }
+
+    /// The walk enters a directory link only where it leads within the root: one to a folder outside it (a home's
+    /// `.kube`) lists nothing, one to a folder inside it lists what that folder holds.
+    #[cfg(unix)]
+    #[test]
+    fn the_walk_enters_no_directory_link_out_of_the_root() {
+        let base = tempfile::tempdir().unwrap();
+        let (root, outside) = (base.path().join("checkout"), base.path().join("home"));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(outside.join(".kube")).unwrap();
+        std::fs::write(root.join("src/a.yml"), "a: 1\n").unwrap();
+        std::fs::write(outside.join(".kube/config.yml"), "token: x\n").unwrap();
+        std::os::unix::fs::symlink(outside.join(".kube"), root.join("k")).unwrap();
+        std::os::unix::fs::symlink("src", root.join("same")).unwrap();
+        let found = super::corpus_files(&root).unwrap();
+        let mut all: Vec<String> = found.by_label.into_values().flatten().chain(found.text).collect();
+        all.sort();
+        assert_eq!(all, ["same/a.yml", "src/a.yml"]);
     }
 
     /// A walked path is named with `/` on every platform, as Git's listing names it: Windows' `\` divides its parts,

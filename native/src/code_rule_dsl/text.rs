@@ -118,6 +118,13 @@ fn lower_uncached(source: &Source, domain: Domain) -> Result<Lowered, Error> {
         source::Parsed::Regular(hir) => {
             let (pattern, rewrites) = canon::normalize(Pattern::of(hir), domain);
             let (plan, production) = productions::lower(&pattern, domain);
+            // An automaton no engine can compile within its size limit is refused here, as the rule's error, not
+            // left to match nothing.
+            if let Plan::Automaton { anchor, core } = &plan
+                && let Some(why) = scan::too_large(&Plan::automaton_hir(*anchor, core))
+            {
+                return Err(Error(format!("{:?}: {why}", source.spelling)));
+            }
             Ok(lowered(plan, production, rewrites))
         }
         // Not a regular language (backreferences): no rewrite or production applies, and the plan

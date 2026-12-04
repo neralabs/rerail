@@ -213,6 +213,8 @@ export interface LibraryRule {
   readonly copiedFromRuleId: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /** Whether a coding agent wrote the rule as it is now; a person's write clears it (`library_rules.changed_by_agent`). */
+  readonly changedByAgent: boolean;
 }
 
 /** An installed pack the catalog left out, and why. */

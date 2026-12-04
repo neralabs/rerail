@@ -1,14 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { removeFolder } from "../../support/platform/remove-folder.js";
-import { mergeAssistState, openRerailDatabase, type GithubReadiness, type MergeAssistStatus } from "../../../src/engine/index.js";
+import { lookupCheckout, mergeAssistState, openRerailDatabase, type GithubReadiness, type MergeAssistStatus } from "../../../src/engine/index.js";
 import { PULL_REQUEST_LIMIT, type GithubRepository, type PullRequestListing, type PullRequestSummary } from "../../../src/runtime/merge-assist/github.js";
-import { createMergeAssistService, type MergeAssistRuntime } from "../../../src/runtime/merge-assist/service.js";
+import { createMergeAssistService, MergeAssistError, type MergeAssistRuntime } from "../../../src/runtime/merge-assist/service.js";
 import { SignInReads } from "../../../src/runtime/merge-assist/sign-in.js";
 import { commit, git } from "../../support/merge-assist/git.js";
 import { FakeGithub, mergeAssistWorkspaces, type Workspace } from "../../support/merge-assist/workspace.js";
@@ -850,5 +850,39 @@ describe("Merge Assist service", { timeout: 30_000 }, () => {
     expect((await service.setEnabled(ws.repo, false)).conflicts).toEqual([]);
     await service.settled();
     expect(hook()).toEqual(["detected", "closed"]);
+  });
+
+  it("records a checkout it turns on as whoever asks: a person's names its GitHub repository by its remote, a coding agent's its clone", async () => {
+    const ws = await workspace();
+    const service = ws.service();
+    const cloneOf = (name: string, remote: string): string => {
+      const path = join(ws.folder, name);
+      git(ws.folder, "init", "-q", "-b", "main", path);
+      git(path, "remote", "add", "origin", remote);
+      return path;
+    };
+    const web = cloneOf("web", "https://github.com/acme/web.git");
+    expect((await service.setEnabled(web, true, "person")).enabled).toBe(true);
+    expect(lookupCheckout(ws.database, web)?.repositoryKey).toBe("remote:github.com/acme/web");
+    // A coding agent's recording claims no remote's repository: it stays the clone's own until a person records it.
+    const api = cloneOf("api", "https://github.com/acme/api.git");
+    await service.setEnabled(api, true, "automatic");
+    expect(lookupCheckout(ws.database, api)?.repositoryKey).toMatch(/^clone:/u);
+  });
+
+  it("refuses a coding agent's change where its checkout's clone id file no longer names the clone recorded there, as a Merge Assist refusal", async () => {
+    const ws = await workspace();
+    const service = ws.service();
+    const other = join(ws.folder, "other");
+    git(ws.folder, "init", "-q", "-b", "main", other);
+    git(other, "remote", "add", "origin", "https://github.com/acme/other.git");
+    await service.setEnabled(other, true, "person");
+    // The agent points its checkout at the other repository's remote and removes its clone id file.
+    git(ws.repo, "remote", "add", "origin", "https://github.com/acme/other.git");
+    unlinkSync(join(ws.repo, ".git", "rerail-repository-id"));
+    const refused = await service.scan(ws.repo, "automatic").then(() => undefined, (error: unknown) => error);
+    expect(refused).toBeInstanceOf(MergeAssistError);
+    expect(refused).toMatchObject({ code: "invalid-state", message: expect.stringContaining(`Rerail recorded ${ws.repo} for another clone than its clone id file names now`) });
+    expect(lookupCheckout(ws.database, other)?.repositoryKey).toBe("remote:github.com/acme/other");
   });
 });

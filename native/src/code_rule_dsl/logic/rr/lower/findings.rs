@@ -19,6 +19,10 @@ pub const HEAD: [&str; 9] = ["policy", "clause", "code", "path", "line", "at", "
 /// writer composes `message` from them and the template and writes the row without them (decision 0225 §3).
 pub const HOLE: &str = "hole";
 
+/// The start of the name of a hole that holds a node's text (`hole_text0`, …: `{n}` of a node, span or loc column, and
+/// `{n.name}`), which the writer shows as a capture (`lines::message_capture`); it starts as every hole's does.
+pub const TEXT_HOLE: &str = "hole_text";
+
 /// The index of `message` in a finding's row (`HEAD`).
 pub const MESSAGE_COLUMN: usize = 6;
 
@@ -88,7 +92,8 @@ pub fn message_skeleton(template: &str) -> String {
     }
 }
 
-/// A message from its template and its placeholders' values, as the rule made them (`diagnostic_rule`).
+/// A message from its template and its placeholders' values as the message shows them (`diagnostic_rule`; the writer
+/// cuts each, `corpus::shown_value`).
 pub fn message_of(template: &str, values: &[String]) -> String {
     let Ok((texts, _)) = message_parts(template) else { return values.concat() };
     let mut out = String::new();
@@ -173,8 +178,8 @@ impl Lowerer {
             args.push(s(name));
             args.push(cols[i].clone());
         }
-        for (j, hole) in holes.into_iter().enumerate() {
-            decl.push((format!("{HOLE}{j}"), "sym".to_owned()));
+        for (j, (hole, node_text)) in holes.into_iter().enumerate() {
+            decl.push((format!("{}{j}", if node_text { TEXT_HOLE } else { HOLE }), "sym".to_owned()));
             args.push(hole);
         }
         let rel = diagnostic_name(policy, &finding.name, place);
@@ -186,10 +191,11 @@ impl Lowerer {
         Ok(())
     }
 
-    /// The values of the placeholders of `row`'s finding's message, in order, each read in `body`; its texts are not the
-    /// program's (decision 0225 §3): the writer puts them in from the template (`message_of`), kept beside the program
-    /// (`MESSAGE`) for `rr::print` and the writer, so a message's edit is no edit of the rules.
-    fn message_holes(&mut self, row: &DiagnosticRow<'_>, body: &mut Vec<Literal>) -> Result<Vec<Term>, Error> {
+    /// The values of the placeholders of `row`'s finding's message, in order, each read in `body` and marked where it is
+    /// a node's text; its texts are not the program's (decision 0225 §3): the writer puts them in from the template
+    /// (`message_of`), kept beside the program (`MESSAGE`) for `rr::print` and the writer, so a message's edit is no
+    /// edit of the rules.
+    fn message_holes(&mut self, row: &DiagnosticRow<'_>, body: &mut Vec<Literal>) -> Result<Vec<(Term, bool)>, Error> {
         let finding = row.finding;
         let (_, keys) = message_parts(&finding.message).map_err(|e| Error::Syntax(format!(".violation {} message: {e}", finding.name)))?;
         let holes = keys.iter().map(|key| self.message_hole(row, key, body)).collect::<Result<Vec<_>, _>>()?;
@@ -201,11 +207,12 @@ impl Lowerer {
     }
 
     /// The value of the message placeholder `key` of `row`'s finding, as a text, read in `body`: a column's, a node's
-    /// text, its line or name, or a relation's value of it.
-    fn message_hole(&mut self, row: &DiagnosticRow<'_>, key: &str, body: &mut Vec<Literal>) -> Result<Term, Error> {
+    /// text, its line or name, or a relation's value of it; and whether it is a node's text (a node column's, or a
+    /// name's).
+    fn message_hole(&mut self, row: &DiagnosticRow<'_>, key: &str, body: &mut Vec<Literal>) -> Result<(Term, bool), Error> {
         let value = self.fresh("message");
         if let Some((node, property)) = key.split_once('.') {
-            return self.property_hole(row, (row.column(node)?, property), key, &value, body);
+            return Ok((self.property_hole(row, (row.column(node)?, property), key, &value, body)?, property == "name"));
         }
         if let Some((relation, argument)) = key.strip_suffix(')').and_then(|key| key.split_once('(')) {
             let i = row.column(argument)?;
@@ -213,9 +220,11 @@ impl Lowerer {
                 return Err(Error::Syntax(format!(".violation {} message: no relation {relation}", row.finding.name)));
             }
             body.push(atom(relation, vec![row.cols[i].clone(), v(&value)]));
-            return Ok(v(&value));
+            return Ok((v(&value), false));
         }
-        Ok(row.column_hole(row.column(key)?, &value, body))
+        let i = row.column(key)?;
+        let node_text = matches!(row.finding.columns[i].1.as_str(), "node" | "span" | "loc") && !(i == 0 && row.place);
+        Ok((row.column_hole(i, &value, body), node_text))
     }
 
     /// The value of the message placeholder `key`, property `property` of `row`'s column `i` (`{a.line}`, `{a.name}`),

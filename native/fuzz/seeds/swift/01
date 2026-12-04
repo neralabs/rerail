@@ -1,0 +1,4 @@
+a?.b?.c()
+self?.foo(x)
+x!.y
+let z = a?[0]

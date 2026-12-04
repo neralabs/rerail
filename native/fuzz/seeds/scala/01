@@ -1,0 +1,8 @@
+package a.b
+
+import c.d
+
+class A(x: Int) extends B {
+  private val y = 1
+  def f(a: Int): Int = a + y
+}

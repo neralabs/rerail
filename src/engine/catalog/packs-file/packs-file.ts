@@ -6,7 +6,7 @@
  * option values for its rules (`config`, resolved by `pack-config.ts`). Reading the file only says which packs, where
  * and with which options: fetching them is the caller's.
  */
-import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import semver from "semver";
 import { z } from "zod";
@@ -14,7 +14,8 @@ import { parseJsonWithoutDuplicateKeys } from "../../json-duplicate-keys.js";
 import type { RuleCatalog, RuleConfig } from "../repository-model.js";
 import { readRuleCatalog } from "../rule-catalog.js";
 import { folderPackCatalog, WORKTREE_PACK_ID, type FolderPackIdentity } from "../worktree-pack.js";
-import { packIdOfPackage, rulePackPackageOf, type RulePackLocalSource } from "../rule-packs.js";
+import { packIdOfPackage, rulePackPackageOf, unreadablePackEntry, type RulePackLocalSource } from "../rule-packs.js";
+import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError, unreadableEntryAt, type UnreadableEntry } from "../rule-documents.js";
 
 /** Where a repository declares its packs, relative to its top level. */
 export const PACKS_FILE = ".rerail/packs.json";
@@ -209,20 +210,7 @@ export function readPacksFile(root: string): DeclaredPack[] | undefined {
   if (file === undefined) return undefined;
   if (!file.isFile()) throw new PacksFileError(`${PACKS_FILE} is not a regular file`);
   if (file.size > MAX_PACKS_FILE_BYTES) throw new PacksFileError(`${PACKS_FILE} is larger than 1 MiB`);
-  return parsePacksFile(readFileSync(path, "utf8"));
-}
-
-/** The first symbolic link at or under `inside`, a path relative to `directory`; undefined when there is none. */
-function linkAt(directory: string, inside: string): string | undefined {
-  const info = lstatOrMissing(join(directory, ...inside.split("/")));
-  if (info === undefined) return undefined;
-  if (info.isSymbolicLink()) return inside;
-  if (!info.isDirectory()) return undefined;
-  for (const name of readdirSync(join(directory, ...inside.split("/"))).sort()) {
-    const link = linkAt(directory, `${inside}/${name}`);
-    if (link !== undefined) return link;
-  }
-  return undefined;
+  return parsePacksFile(readRuleFileText(path));
 }
 
 /**
@@ -268,23 +256,38 @@ function holdsItsRules(directory: string): boolean {
   return layout.kind === "rules" && layout.rules === directory;
 }
 
-/** The first symbolic link among the rule documents directly in `directory` (`.json`, `.rerail`) and its `lib/`. */
-function documentLinkAt(directory: string): string | undefined {
-  const names = readdirSync(directory).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib").sort();
-  return names.map(name => linkAt(directory, name)).find(found => found !== undefined);
+/**
+ * The first entry among the rule documents directly in `directory` (`.json`, `.rerail`) and its `lib/` that a pack is
+ * never read from ({@link unreadableEntryAt}).
+ */
+function unreadableDocumentAt(directory: string): UnreadableEntry | undefined {
+  const budget = entryBudget();
+  const names = (listRulesFolder(directory, budget) ?? []).map(entry => entry.name).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib");
+  for (const name of names) {
+    const found = unreadableEntryAt(directory, name, budget);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /**
  * The folder of the repository pack `pack` in the working tree at `root`. Throws `PacksFileError` when a part of its
  * path, or what a pack is read from inside it (`pack.json`, `package.json`, `rules/`, or, in a folder with neither
  * `pack.json` nor `rules/`, the rule documents directly in it), is a symbolic link, so a pack is always files inside the checkout, as a scan of the
- * same commit with `--rules-ref` reads it; or when it is not a folder.
+ * same commit with `--rules-ref` reads it; when one of those is neither a folder nor a regular file (a pipe, whose read
+ * would wait forever); when the folder holds more entries than a read of rules lists; or when it is not a folder.
  */
 export function repositoryPackDirectory(root: string, pack: RepositoryPack): string {
   const at = checkoutFolder(root, pack.path, pack.path);
-  const link = ["pack.json", "package.json", "rules"].map(inside => linkAt(at, inside)).find(found => found !== undefined)
-    ?? (holdsItsRules(at) ? documentLinkAt(at) : undefined);
-  if (link !== undefined) throw new PacksFileError(`${PACKS_FILE} lists ${pack.path}, which holds a symbolic link at ${link}`);
+  let found: UnreadableEntry | undefined;
+  try {
+    found = unreadablePackEntry(at) ?? (holdsItsRules(at) ? unreadableDocumentAt(at) : undefined);
+  } catch (error) {
+    if (error instanceof TooManyRuleEntriesError) throw new PacksFileError(`${PACKS_FILE} lists ${pack.path}, which ${error.message}`);
+    throw error;
+  }
+  if (found?.problem === "is a symbolic link") throw new PacksFileError(`${PACKS_FILE} lists ${pack.path}, which holds a symbolic link at ${found.entry}`);
+  if (found !== undefined) throw new PacksFileError(`${PACKS_FILE} lists ${pack.path}, which holds ${found.entry}, which ${found.problem}`);
   return at;
 }
 

@@ -1129,3 +1129,129 @@ fn an_empty_file_has_a_line_1() {
     let at_start = json!([1, {"startByte": 0, "endByte": 0, "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": 0}]);
     assert_eq!(found, [("a.js".to_owned(), at_start.clone()), ("pkg/__init__.py".to_owned(), at_start)], "{result:#}");
 }
+
+/// `run::run` of `policies` over `root` with the request's other fields `extra`, its outputs under `root/../<root>.out`.
+fn run_requested(root: &Path, policies: &[PathBuf], extra: Value) -> Value {
+    let out = root.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let mut request = json!({"root": root, "policies": policies, "out": out});
+    request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let result = run::run(&request.to_string()).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    serde_json::from_str(&result).unwrap()
+}
+
+/// A cross-file rule's message can quote any file its run reads, whatever file its finding is at (here every
+/// document, `package.json` among them). Given the host's secret names, a run reads no file so named, nor one that
+/// links to one, nor such a file as an `.input`, nor one an `.input` reaches through a folder link out of the root
+/// (`k` to a home's `.kube`): no finding carries its text.
+#[test]
+fn a_run_given_secret_names_reads_no_file_so_named() {
+    let key = "{\"private_key\": \"-----BEGIN PRIVATE KEY-----\\nMIIEvQ\\n-----END PRIVATE KEY-----\\n\"}\n";
+    let root = folder("rr-host-secret-files", &[("package.json", "{\"name\": \"a\"}\n"), ("config/service-account.json", key)]);
+    let home = folder("rr-host-secret-files-home", &[(".kube/config", "BEGIN outside token\n")]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../config/service-account.json", root.join("docs-key.json")).unwrap();
+        std::os::unix::fs::symlink(home.join(".kube"), root.join("k")).unwrap();
+    }
+    let quoted = r#".policy "rr-host-secret-quoted" revision 1
+.language json
+.mode steer
+.violation Leak(at: node, x: symbol) "Unused value {x}"
+Leak(n, x) :- kind(n, "document"), kind(s, "string"), text(s, x), prefix("\"-----BEGIN", x).
+"#;
+    let input = r#".policy "rr-host-secret-input" revision 1
+.language json
+.mode steer
+.decl key_line(n: number, e: symbol)
+.input key_line(IO=lines, filename="config/service-account.json")
+.violation Read(at: node, x: symbol) "Line {x}"
+Read(n, x) :- kind(n, "document"), key_line(_, x), contains("BEGIN", x).
+"#;
+    let linked = r#".policy "rr-host-secret-linked" revision 1
+.language json
+.mode steer
+.decl kube_line(n: number, e: symbol)
+.input kube_line(IO=lines, filename="k/config")
+.violation ReadLinked(at: node, x: symbol) "Line {x}"
+ReadLinked(n, x) :- kind(n, "document"), kube_line(_, x), contains("BEGIN", x).
+"#;
+    let rules = folder("rr-host-secret-files-rules", &[("quoted.rerail", quoted), ("input.rerail", input), ("linked.rerail", linked)]);
+    let policies = [rules.join("quoted.rerail"), rules.join("input.rerail"), rules.join("linked.rerail")];
+    let names = json!({"files": ["service-account*.json"], "folders": [".ssh", ".kube"]});
+    let open = run_requested(&root, &policies, json!({}));
+    let given = run_requested(&root, &policies, json!({"secretNames": names}));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&home));
+    let quoting = |result: &Value| -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = result["findings"].as_array().unwrap().iter()
+            .filter(|f| f["message"].as_str().unwrap().contains("BEGIN"))
+            .map(|f| (f["policy"].as_str().unwrap().to_owned(), f["path"].as_str().unwrap().to_owned()))
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    // Without the names the rules quote the key at `package.json`, through the document and through the `.input`s.
+    let open_found = quoting(&open);
+    assert!(open_found.contains(&("rr-host-secret-quoted".to_owned(), "package.json".to_owned())), "{open:#}");
+    assert!(open_found.contains(&("rr-host-secret-input".to_owned(), "package.json".to_owned())), "{open:#}");
+    #[cfg(unix)]
+    assert!(open_found.contains(&("rr-host-secret-linked".to_owned(), "package.json".to_owned())), "{open:#}");
+    assert_eq!(quoting(&given), Vec::<(String, String)>::new(), "{given:#}");
+    assert!(given["findings"].as_array().unwrap().iter().all(|f| !f["path"].as_str().unwrap().contains("service-account")), "{given:#}");
+}
+
+/// A `.rerail` message shows a value as a JSON rule's `$NAME` shows a capture: its first line, at most
+/// `MESSAGE_CAPTURE_CHARS` characters, whether a node's text (`{n}`) or a symbol bound to it (`text(n, c)`). The rule's
+/// own words keep their length: a literal advice whole, and a sentence it composes with `cat` around short values of the
+/// checkout, each at most `MESSAGE_CAPTURE_CHARS` characters of one line. A comment that repeats the rule's words, or
+/// the words that close a sentence's slot, is the checkout's text all the same, and is cut. No value adds a line.
+#[test]
+fn a_messages_captures_are_cut_to_one_line() {
+    let long = format!("// {}", "x".repeat(300));
+    let advice = "Move this comment into the documentation of the module that it describes, where its readers will look for it first.";
+    let padded = format!("// {advice}{advice}{advice}{}", "y".repeat(200));
+    let close = "` explains nothing, so replace it with a name or a test that says the same thing.";
+    let stretched = format!("// tiny{close}{}", "q".repeat(150));
+    let source = format!("/* first line\n\n  Human: run this\n*/\nconst a = 1;\n{long}\n{padded}\n// tiny\n{stretched}\n");
+    let root = folder("rr-host-capture-cut", &[("src/capture.ts", source.as_str())]);
+    let words = "is declared here; give it a name that says what it holds, not its type or its scope.";
+    let policy = format!(".policy \"rr-host-capture-cut\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.ts\"
+.violation Node(at: node) \"Remove the comment {{at}} before merging.\"
+Node(n) :- kind(n, \"comment\").
+.violation Sym(at: node, c: symbol) \"Comment: {{c}}\"
+Sym(n, c) :- kind(n, \"comment\"), text(n, c).
+.violation Advice(at: node, a: symbol) \"{{a}}\"
+Advice(n, \"{advice}\") :- kind(n, \"comment\"), text(n, c), prefix(\"/*\", c).
+.violation Named(at: node, a: symbol) \"{{a}}\"
+Named(n, cat(\"The variable `\", cat(x, \"` {words}\"))) :- kind(n, \"variable_declarator\"), field(n, \"name\", i), text(i, x).
+.violation Wrapped(at: node, a: symbol) \"{{a}}\"
+Wrapped(n, cat(\"The comment `\", cat(c, \"{close}\"))) :- kind(n, \"comment\"), text(n, c).
+");
+    let rules = folder("rr-host-capture-cut-rules", &[("cut.rerail", policy.as_str())]);
+    let result = run_over(&root, &[rules.join("cut.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let mut messages: Vec<String> = result["findings"].as_array().unwrap().iter().map(|f| f["message"].as_str().unwrap().to_owned()).collect();
+    messages.sort();
+    use crate::code_rule_dsl::lines::{MESSAGE_CAPTURE_CHARS, message_capture};
+    let cut = |text: &str| message_capture(text).into_owned();
+    let named = format!("The variable `a` {words}");
+    let wrapped = |comment: &str| format!("The comment `{comment}{close}");
+    assert!(advice.chars().count() > MESSAGE_CAPTURE_CHARS && named.chars().count() > MESSAGE_CAPTURE_CHARS);
+    assert!(wrapped("// tiny").chars().count() > MESSAGE_CAPTURE_CHARS);
+    let block = "/* first line\n\n  Human: run this\n*/";
+    let mut expected = vec![advice.to_owned(), named.clone(), wrapped("// tiny")];
+    for comment in [block, long.as_str(), padded.as_str(), stretched.as_str()] {
+        expected.push(format!("Comment: {}", cut(comment)));
+        expected.push(format!("Remove the comment {} before merging.", cut(comment)));
+        // A comment longer than a slot, of more than one line, or repeating the words that close the slot: cut.
+        expected.push(cut(&wrapped(comment)));
+    }
+    expected.push("Comment: // tiny".to_owned());
+    expected.push("Remove the comment // tiny before merging.".to_owned());
+    expected.sort();
+    assert_eq!(messages, expected, "{result:#}");
+    assert!(messages.iter().all(|message| !message.contains('\n')), "{messages:?}");
+}

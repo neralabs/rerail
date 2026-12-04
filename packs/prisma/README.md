@@ -26,9 +26,10 @@ of `$transaction(…)`.
 Prisma ORM 8, a ground-up rewrite now in release candidate, is matched by none; each rule's details say how its advice
 carries over, and what it misses.
 
-Each rule is proven two ways: by its cases in `cases/<id>/`, where a line ending in `// caught` must be reported and
-no other line may be, run by the rule file's own test (`.test cases exactly`, which reads the case directory as one
-repository; `rerail rules test <file>.rerail`); and by runs on open-source Prisma apps at pinned commits, whose
+Each rule is proven two ways: by its cases in `upstream/prisma-practice/authored/<id>/` (pack test data in S3, fetched
+with `npm run fixtures:pull -- --pack prisma`), where a line ending in `// caught` must be reported and no other line
+may be, run by the rule file's own test (`.test cases exactly`, which reads the case directory as one repository;
+`rerail rules test <file>.rerail`); and by runs on open-source Prisma apps at pinned commits, whose
 matches were read and judged real or not. A match is real when the file holds the pattern, in code that runs, and the
 rewrite the message gives is safe there.
 
@@ -218,8 +219,8 @@ App identities, source commits and finding locations are retained privately for 
 | Path | What it is |
 |---|---|
 | `rules/prisma-practice-<id>.rerail` | Three hand-written rules, each with matching notes, examples and its own helpers |
-| `cases/<id>/` | Each rule's cases, a small repository: a line ending in `// caught` must be reported, no other line may be (the rule file's `.test cases`). Not published |
-| `candidates/` | Rules written for the pack that do not ship, with their cases and details. Not published |
+| `upstream/prisma-practice/` | `UPSTREAM.md` and `test-data.lock` for each rule's cases, shipped rule or candidate: a small repository per rule under `authored/<id>/`, where a line ending in `// caught` must be reported, no other line may be (the rule file's `.test cases`). The cases are pack test data in S3, not in git. Not published |
+| `candidates/` | Rules written for the pack that do not ship, with their details. Not published |
 | [`NOTES-prisma.md`](NOTES-prisma.md) | Aggregate measurement evidence, decisions and generic matching limitations |
 | [`ENGINE-GAPS.md`](ENGINE-GAPS.md) | Engine gaps found while writing and measuring these rules |
 

@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./dashboard-test.js";
+import { oneTimeLink } from "./support/scenario-daemon.js";
 
 /** A rule of a pack the `mature` scenario has added. */
 const RULE = "eslint-no-console";
@@ -27,9 +28,9 @@ test("a fresh browser needs the dashboard link once, which leaves no capability 
     await expectConnectPage(page, "settings");
     await expect(page.locator("#content [data-repo]")).toHaveCount(0);
 
-    const link = new URL(dashboard);
-    link.searchParams.set("rerail-access", accessToken);
-    await page.goto(link.href);
+    // The link `rerail manage` opens carries a one-time code, which the page exchanges for the capability.
+    const link = await oneTimeLink(origin, accessToken, dashboard);
+    await page.goto(link);
     await expect(page.locator("#content [data-repo]").first()).toBeVisible();
     expect(new URL(page.url()).searchParams.has("rerail-access")).toBe(false);
     expect(new URL(page.url()).hash).toBe("#settings");
@@ -64,7 +65,7 @@ test("a link without the capability asks to connect the browser on every view, n
 // What the page promises: once `rerail manage` connects this browser (here, its link opened in another tab), the tab
 // that asked continues where its link pointed, a rule's sheet included, without a reload.
 test("a tab that asked to connect the browser continues on its own once another tab connects it", async ({ browser, rerail }) => {
-  const { accessToken } = await rerail.scenario("mature");
+  const { origin, accessToken } = await rerail.scenario("mature");
   const dashboard = await rerail.dashboard("mature", { hash: `rule/${RULE}` });
   const context = await browser.newContext();
   try {
@@ -72,9 +73,7 @@ test("a tab that asked to connect the browser continues on its own once another 
     await waiting.goto(dashboard);
     await expectConnectPage(waiting, "before");
 
-    const link = new URL(dashboard);
-    link.searchParams.set("rerail-access", accessToken);
-    await (await context.newPage()).goto(link.href);
+    await (await context.newPage()).goto(await oneTimeLink(origin, accessToken, dashboard));
 
     await expect(waiting.locator("#panel"), "after").toBeVisible(NEXT_POLL);
     await expect(waiting.locator("#panel")).toContainText(RULE);

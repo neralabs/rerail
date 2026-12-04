@@ -1176,7 +1176,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
       expect(await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId: "hook-check", text: "next" })).toEqual([]);
       const stop = await turnEnd("turn");
       expect(stop).toEqual([expect.objectContaining({ requested: "steer", ruleIds: ["test:no-bad"], content: DIGEST })]);
-      expect(stop[0]!.content).toContain("- a.ts:2:7 — Do not write bad. [test:no-bad]");
+      expect(stop[0]!.content).toContain("- `a.ts:2:7` — Do not write bad. [test:no-bad]");
       // Listed once.
       expect(await turnEnd("turn-2")).toEqual([]);
     } finally {

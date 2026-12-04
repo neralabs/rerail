@@ -1,12 +1,31 @@
 /**
- * The rule sheet's own state and clicks: the "Edit with coding agent" box, the "What the agent sees" hand-off and the
- * two-step Delete. At most one of the three is open; opening one closes the others.
+ * The rule sheet's own state and clicks: the Steer · Log only choice, the "Edit with coding agent" box, the "What the
+ * agent sees" hand-off and the two-step Delete. At most one of the three boxes is open; opening one closes the others.
  */
 import { data, ui, panelRuleId, titleOf } from "../state.js";
 import { modeLabel, scopeText } from "../derive.js";
-import { copyText, invalidate, renderNow } from "../shell.js";
+import { copyText, invalidate, renderNow, writes } from "../shell.js";
 import { removeRule } from "../rule-remove.js";
 import { askPrompt, agentSeesPrompt } from "./rule-sheet-model.js";
+import { MODE_CHOICES, shownMode } from "./enforcement.js";
+
+/** What the toast says once rule `title` is set to `mode`. */
+export const modeSetText = (title, mode) => (mode === "log"
+  ? `${title} is Log only: Rerail records its violations and doesn’t tell your coding agent.`
+  : `${title} steers: Rerail tells your coding agent from its next edit.`);
+
+/**
+ * Set the open rule's mode, at every folder it is added at. Choosing the chip already pressed changes nothing: a rule
+ * set to Block shows Steer pressed (`shownMode`), so its Steer keeps Block, which could not be written back while
+ * Block is experimental.
+ */
+function setMode(mode) {
+  const stored = openRuleStored();
+  const label = MODE_CHOICES.find(([value]) => value === mode)?.[1];
+  if (!stored || label === undefined || shownMode(stored) === mode) return;
+  const title = titleOf(stored);
+  return writes.setMode([stored.rule.id], mode, modeSetText(title, mode), `Couldn’t set ${title} to ${label}`);
+}
 
 /** The sheet's open boxes, for rule `ruleId`; a different rule starts closed (`syncSheetState`). */
 export const sheetState = { ruleId: null, agentEdit: false, delConfirm: false };
@@ -30,6 +49,7 @@ const openRuleStored = () => {
 const scrollSheetTo = selector => document.querySelector(`#panel ${selector}`)?.scrollIntoView({ block: "nearest" });
 
 export const ruleSheetActions = {
+  setmode: mode => setMode(mode),
   asktoggle: () => {
     ui.askOpen = !ui.askOpen;
     if (ui.askOpen) { sheetState.agentEdit = false; sheetState.delConfirm = false; }

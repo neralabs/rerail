@@ -215,28 +215,28 @@ gct_sym(n, @qname(t, x)) :- gct_sym_ask(n), resolved_name(n, t, x), !tsx_names__
 gct_sym(n, @qname(s, x)) :- gct_sym_ask(n), ref_site(n, sp), import_binding(sp, _, s, x), x != "*", docof(n, d),
     !prefix(".", s), !target(d, s, _).
 
-// The cases, `cases/prisma-practice-global-client-in-transaction/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-global-client-in-transaction/package.json"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-global-client-in-transaction/tsconfig.json"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-global-client-in-transaction/src/lib/db.ts"
-    .fixture "src/lib/analytics-db.ts" from "../cases/prisma-practice-global-client-in-transaction/src/lib/analytics-db.ts"
-    .fixture "src/lib/audit.ts" from "../cases/prisma-practice-global-client-in-transaction/src/lib/audit.ts"
-    .fixture "src/lib/__tests__/orders.test.ts" from "../cases/prisma-practice-global-client-in-transaction/src/lib/__tests__/orders.test.ts"
-    .fixture "src/app/orders/actions.ts" from "../cases/prisma-practice-global-client-in-transaction/src/app/orders/actions.ts"
-    .fixture "src/app/orders/deferred.ts" from "../cases/prisma-practice-global-client-in-transaction/src/app/orders/deferred.ts"
-    .fixture "src/server/billing/invoices.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/billing/invoices.ts"
-    .fixture "src/server/billing/ledger.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/billing/ledger.ts"
-    .fixture "src/server/jobs/migrate-plugins.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/jobs/migrate-plugins.ts"
-    .fixture "src/server/api/routers/post.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/api/routers/post.ts"
-    .fixture "src/server/db/index.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/db/index.ts"
-    .fixture "src/server/billing/refunds.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/billing/refunds.ts"
-    .fixture "src/server/jobs/stock.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/jobs/stock.ts"
-    .fixture "src/server/jobs/sync.ts" from "../cases/prisma-practice-global-client-in-transaction/src/server/jobs/sync.ts"
-    .fixture "src/app/admin/orders/page.tsx" from "../cases/prisma-practice-global-client-in-transaction/src/app/admin/orders/page.tsx"
-    .fixture "src/app/admin/orders/close-button.tsx" from "../cases/prisma-practice-global-client-in-transaction/src/app/admin/orders/close-button.tsx"
-    .fixture "src/app/admin/orders/archive.tsx" from "../cases/prisma-practice-global-client-in-transaction/src/app/admin/orders/archive.tsx"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/package.json"
+    .fixture "tsconfig.json" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/tsconfig.json"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/lib/db.ts"
+    .fixture "src/lib/analytics-db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/lib/analytics-db.ts"
+    .fixture "src/lib/audit.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/lib/audit.ts"
+    .fixture "src/lib/__tests__/orders.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/lib/__tests__/orders.test.ts"
+    .fixture "src/app/orders/actions.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/app/orders/actions.ts"
+    .fixture "src/app/orders/deferred.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/app/orders/deferred.ts"
+    .fixture "src/server/billing/invoices.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/billing/invoices.ts"
+    .fixture "src/server/billing/ledger.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/billing/ledger.ts"
+    .fixture "src/server/jobs/migrate-plugins.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/jobs/migrate-plugins.ts"
+    .fixture "src/server/api/routers/post.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/api/routers/post.ts"
+    .fixture "src/server/db/index.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/db/index.ts"
+    .fixture "src/server/billing/refunds.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/billing/refunds.ts"
+    .fixture "src/server/jobs/stock.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/jobs/stock.ts"
+    .fixture "src/server/jobs/sync.ts" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/server/jobs/sync.ts"
+    .fixture "src/app/admin/orders/page.tsx" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/app/admin/orders/page.tsx"
+    .fixture "src/app/admin/orders/close-button.tsx" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/app/admin/orders/close-button.tsx"
+    .fixture "src/app/admin/orders/archive.tsx" from "../../upstream/prisma-practice/authored/prisma-practice-global-client-in-transaction/src/app/admin/orders/archive.tsx"
     .expect _ at "src/app/orders/actions.ts":10
     .expect _ at "src/app/orders/actions.ts":11
     .expect _ at "src/app/orders/deferred.ts":11

@@ -37,10 +37,35 @@ A checkout is recorded once, under its physical (symlink-resolved) Git top level
 2. the repository its remote names, by key or alias;
 3. a new repository.
 
-When a checkout of a clone-keyed repository later has a remote, the remote's repository adopts it:
+When a checkout of a clone-keyed repository later has a remote, the remote's repository adopts it once you record it
+(below):
 
 - **Not set up:** the two merge, and the old key becomes an alias.
 - **Set up:** only the checkouts move.
+
+Who records a checkout matters, because a folder's remote and clone id file are anyone's in it to change:
+
+- **You** (`rerail start`, set-up, in a terminal of your own) record it as above, and accept it. Only your recording
+  makes a repository keyed by a remote, or joins one by its remote. A path recorded for another clone (a re-clone at
+  the same path, or a clone id file removed or replaced) is recorded again as the new clone, and a clone-keyed
+  checkout moves to the repository its new remote names. When your recording joins a repository by its remote, the
+  checkouts of other clones there that only a coding agent's session recorded lose their acceptance, until you accept
+  them too.
+- **A coding agent's session start**, and any Rerail command run inside a coding agent's session (`/rerail-start`
+  included; the CLI tells by the variable the agent's host sets, below), records it as above too, but makes a new
+  repository keyed by the clone id (`clone:<id>`), never by the remote; never records a path again for another clone
+  (it fails, naming `rerail start`); and adopts no remote for a clone-keyed checkout. A checkout it files under a
+  repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it under, is
+  not accepted. A new repository, or a worktree an accepted checkout lists, is accepted at once.
+
+A database a Rerail older than this one shares gets the checkouts that older Rerail records not accepted; run
+`rerail start` there with this one, or update every Rerail that uses the database.
+
+A checkout not accepted counts as unrecorded: none of that repository's rules run there (a checkout around it judges
+its files with its own), its sessions are filed under no repository, a coding agent's MCP tools there reach no
+repository, and a Rerail command from a coding agent's session that would start, stop, set up or add rules there is
+refused. The session-start note and `rerail status` say so, naming no repository. You accept it by running
+`rerail start` there in a terminal of your own, or with `checkouts_accept`.
 
 A checkout Git no longer lists as a checkout of its clone is forgotten with its own settings, as after
 `git worktree remove`, `git worktree prune` or `git worktree move`: the daemon looks when it starts and every hour
@@ -275,15 +300,21 @@ What a coding agent may change, and what only a person may do.
 The HTTP API (`/api`) is for people; MCP callers (`/mcp`) are coding agents. The distinction is advisory, not a security boundary. A coding agent may:
 
 - start, stop and change settings in its own checkout and the checkouts inside it, at any time;
-- change the repository's attachments and settings only while it is not set up;
-- add a rule it creates in the same call, or the copy of a By Rerail rule it edits, to a set-up repository.
+- add rule packs to the repository, set up or not, in a call that changes nothing else;
+- change the repository's attachments and settings otherwise only while it is not set up;
+- add a rule it creates in the same call, or the copy of a By Rerail rule it edits, to a set-up repository;
+- change nothing in another repository.
 
-Anything else is refused with `403 agent-not-permitted` and the dashboard URL where a person can make the change. Only a person links repository addresses, or starts and stops a whole repository. A rule a coding agent adds runs as it is set at once: its message reaches every coding agent at work where it runs, with no person reading it first ([threat model, T1](threat-model.md#t1-agent-escalates-from-agent-to-person)).
+Anything else is refused with `403 agent-not-permitted` and the dashboard URL where a person can make the change. Only a person links repository addresses, accepts a checkout, or starts and stops a whole repository. A rule a coding agent adds runs as it is set at once: its message reaches every coding agent at work where it runs, with no person reading it first ([threat model, T1](threat-model.md#t1-agent-escalates-from-agent-to-person)). A JSON code rule a coding agent last wrote in your library runs on no file named like one holding secrets (`.env`, `secrets.yaml`, anything under `.ssh/`) until a person edits it, and a checkout's own rules (`.rerail/rules/` and the packs `.rerail/packs.json` lists) run on none either.
+
+A coding agent's repository is the one Rerail recorded its checkout in, as an accepted checkout, never the one its Git remote or clone id file alone names ([Repositories and checkouts](#repositories-and-checkouts)). In a checkout not accepted, its tools reach no repository and read no history, and none of that repository's rules run, until you run `rerail start` there in a terminal of your own.
 
 **The CLI in a coding agent's session.** The CLI reads a coding agent's session from the variable the agent sets for the commands its shell runs: `CLAUDECODE` (Claude Code), `CODEX_THREAD_ID` (Codex), `CURSOR_AGENT` (Cursor), `PI_CODING_AGENT` (Pi), or `AI_AGENT`, which several set. OMP sets none of them, so its sessions are not seen. There, as for an MCP caller:
 
+- `rerail start`, `rerail stop`, set-up and `rerail rules add` record the checkout as a session's start does: they accept nothing, and are refused in a checkout not accepted into the repository its remote names. `/rerail-start` runs in the agent's session, so it accepts nothing either, except in OMP, whose sessions are not seen.
+- A rule `rerail rules add` (and so `/rerail-create`) stores is marked as the coding agent's, as one written through MCP is: a JSON code rule then runs on no file named like one holding secrets until you edit it. `rerail rules export` and `import` keep the mark.
 - `rerail rules import` is refused: it replaces your rule library.
-- `rerail packs add` changes nothing in a set-up repository: as through the API, a coding agent adds a pack to the whole repository only while it is not set up.
+- `rerail packs add` adds to the repository the command runs in, set up or not, as `rerail rules add` does and as through the API. Run outside every checkout, it adds to no repository holding a pack's folder: that is not the repository the agent works in.
 - `rerail rules add` adds only to the repository the agent works in, or a checkout inside its own: `--repo` naming another repository is refused, as the API refuses it.
 - `rerail rules add` of a draft that changes one of your rules changes it in place, in every repository it is added to, as it does in a terminal of your own.
 
@@ -328,6 +359,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 | `repository_attachments_set` | `PUT /api/repository/attachments` | Add or remove packs and rules per folder, with optional repository settings. The first addition, or `configure: true`, sets the repository up. |
 | `repository_start`, `repository_stop` | `POST /api/repository/start`, `/stop` | Scope `checkout` (with the checkouts inside it) or `repository`. |
 | `repository_link` | `POST /api/repository/aliases` | Make another remote address resolve to this repository. People only. |
+| `checkouts_accept` | `POST /api/checkouts/accept` | Accept a recorded checkout into its repository for coding agents, as `rerail start` there does. People only. |
 | `rule_packs_recommend` | `GET /api/rule-packs/recommendations` | The packs that fit a checkout, each with the folder to add it in. |
 | `rule_packs_published` | `GET /api/rule-packs/published` | The packs `rerail packs recommend` offers, installed or not, each with the folder to add it in where it fits. |
 | `coding_agents_list` | `GET /api/coding-agents` | Each coding agent Rerail works with: found on this computer, connected, and any problem. Changes nothing. |
@@ -344,6 +376,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 - The daemon resolves it to the caller's checkout and folder. A malformed header is a JSON-RPC `-32602` error.
 - A direct MCP client without the header must name a target, and reads no history.
 - A coding agent reads the history (sessions, transcript events, work links, audits, violations, rule activity) of its own checkout's repository only. Naming another repository is `403 agent-not-permitted`; another repository's session or audit answers `404`, as if it did not exist.
+- `library_rules_list` and `library_rules_get` show a coding agent only the rules its own repository adds and those no repository adds; `presentation_preferences_list` only the defaults and its own repository's folders.
 - A coding agent may turn Follow `.gitignore` on, before set-up, but never off.
 
 </details>

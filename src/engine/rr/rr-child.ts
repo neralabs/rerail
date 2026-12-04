@@ -13,17 +13,27 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { removeScratch } from "../file-replace.js";
-import { loadNativeBinding, type NativeRrSession } from "../native/native.js";
+import { loadNativeBinding, type NativeRrSession, type RrRunRequest } from "../native/native.js";
+import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */
 const MEMORY_REPORT_MS = 200;
 
+/**
+ * `run` as the engine is given it: with the names of files that hold secrets, which no policy of the run reads. A
+ * rule's message and fix can quote any file its run reads, whatever file its finding is at, so judging a finding by
+ * its own path cannot keep a secret out of it; a file no run reads can.
+ */
+function engineRequest(run: RrRunRequest): string {
+  return JSON.stringify({ ...run, secretNames: { files: SENSITIVE_FILE_NAMES, folders: SENSITIVE_FOLDER_NAMES } });
+}
+
 /** The addon's answer to `request`, parsed. */
 async function answer(request: RrChildRequest): Promise<unknown> {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   if (request.kind === "describe") return JSON.parse(runtime.describeRr(JSON.stringify(request.paths)));
-  return JSON.parse(await runtime.runRr(JSON.stringify(request.run)));
+  return JSON.parse(await runtime.runRr(engineRequest(request.run)));
 }
 
 /** The process's peak resident memory so far (`maxRSS` is in kibibytes). */
@@ -60,7 +70,7 @@ const PARENT_WATCH_MS = 1000;
 /**
  * The watch thread's code: every `PARENT_WATCH_MS`, it looks for the parent, by signal 0 and, on Linux, by its state
  * (a parent killed and not reaped yet answers signal 0 as a zombie). Once it is gone, the temporary directory goes and
- * the child ends. A thread of its own, for a child with no IPC channel (`describeRerailPoliciesSync`), whose main
+ * the child ends. A thread of its own, for a child with no IPC channel (`runChildSync`), whose main
  * thread the synchronous `describeRr` holds for as long as it runs.
  */
 const PARENT_WATCH = `
@@ -107,7 +117,7 @@ async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest
     mkdirSync(out, { recursive: true });
     const earlier = readdirSync(dirname(out), { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name !== basename(out));
     for (const entry of earlier) void removeScratch(join(dirname(out), entry.name));
-    return { id: request.id, ok: true, value: JSON.parse(await session.run(JSON.stringify(request.run))) as unknown };
+    return { id: request.id, ok: true, value: JSON.parse(await session.run(engineRequest(request.run))) as unknown };
   } catch (error) {
     return { id: request.id, ok: false, message: messageOf(error) };
   }
@@ -131,6 +141,9 @@ async function serveSession(directory: string | undefined): Promise<never> {
 }
 
 async function main(args: string[]): Promise<void> {
+  // What the child and the engine in it write (the answer, a run's outputs, a session's store) holds source text and
+  // findings: this user's alone, whatever umask the parent had.
+  process.umask(0o077);
   if (args[0] === "--session") return await serveSession(args[1]);
   const [requestFile, resultFile] = args;
   if (requestFile === undefined || resultFile === undefined) throw new Error("usage: rr-child <request file> <result file>");
