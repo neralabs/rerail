@@ -28,36 +28,67 @@ Each cone lists its exits, inputs (derived relations outside it that it reads) a
 it (`parent`), and the cones it reads exits of (`Call`). `RERAIL_CONES_REPORT=FILE` writes a run's table, before the
 stage cut.
 
-A cone's **key** digests its relations by name and their rules as written: each rule's text (`show_rule`) with the
-split's id-range guards (`$d < 1610612736`) dropped and its body's literals sorted (`cones::canonical`). The same
-rules give the same key in every program; the guards differed between two programs holding the same cone.
+Each relation's **digest** (`Graph::digest`) is its name and its rules as written: each rule's text (`show_rule`) with
+the split's id-range guards (`$d < 1610612736`) dropped and its body's literals sorted (`cones::canonical`). The same
+rules give the same digest in every program; the guards differed between two programs holding the same cone.
 
 ## Executors
 
-An **executor** (`facts::vtab::syntax::cones::Executor`) makes a cone's exits in Rust. It names its key, the exits it
-can make (with their column types), the relations it reads as rows (`reads`), those it answers from the tape itself
-(`tape`, e.g. `kind`), and the executors whose values it reads (`calls`). It runs once a batch (`run`, its value kept
-on the `Batch`), and each exit's rows are read off that value (`rows`). Each exit is a Rust form, `cone.NAME.EXIT`
-(`forms::form`), so the planner, the Forms pass and the run take it as any form.
+An **executor** (`facts::vtab::syntax::cones::Executor`) makes a cone's exits in Rust. It names the relations whose
+rules it makes, each with its digest (`relations`), the exits it can make (with their column types), the relations it
+reads as rows (`reads`), those it answers from the tape itself (`tape`, e.g. `kind`), and the executors whose values
+it reads (`calls`). It runs once a batch (`run`, its value kept on the `Batch`), and each exit's rows are read off
+that value (`rows`). Each exit is a Rust form, `cone.NAME.EXIT` (`forms::form`), so the planner, the Forms pass and
+the run take it as any form.
 
-The **swap** (`corpus::swap_cones`), after the run's options and `.references` are stated: for each registered
-executor, those with no calls first,
+The **swap** (`corpus::swap_cones`) runs on each program the stage cut makes (decision 0764), after the run's options
+and `.references` are stated: for each registered executor, those with no calls first,
 
 1. its cone is drawn with what it reads as rows, what it answers from the tape, and the exits of executors already
-   matched as inputs (`Graph::taking`): what it does not make is not in its cone;
-2. the cone's key must be the executor's, else the cone runs by its rules (with `RERAIL_CONES_REPORT` set, the
-   cone, its key and its rules are written, to pin a key);
-3. every matched cone's relations lose their rules, but for its exits that a rule left reads, or that leave the
-   program: each of those is a `.form`. An exit read only by an executor that calls it is not made as rows: the
-   caller reads the callee's value (`ExecCall::value`), typed, made once a batch for both.
+   matched as inputs (`Graph::taking`): what it does not make is not in its cone. A read the program derives from the
+   executor's own relations is no input there: `rf_module_alias`, made across files from python.refs'
+   `rf_member_import` in the stage that makes it, reads the cone. Cut there, the exits it reads looked unread, and the
+   cone took their inputs in and dropped their rules;
+2. every relation of the cone must be in the executor's table with an equal digest, else the cone runs by its rules
+   (with `RERAIL_CONES_REPORT` set, the cone, its relations' digests and its rules are written, to pin a table). A
+   stage holds some of an executor's relations; matching by relation, one table serves every stage;
+3. its reads are resolved against the cone's inputs and bases, and those of the executors it calls: by name, or by a
+   stage's copy (`staged_…__NAME`). One no cone reaches here is not given (`ExecCall::read_opt` is `None`): what
+   reads it is not made here;
+4. every matched cone's relations lose their rules (and any `.form` of theirs), but for its exits that a rule left
+   reads, or that leave the program: each of those is a `.form`, with the reads it is given. An exit read only by an
+   executor that calls it is not made as rows: the caller reads the callee's value (`ExecCall::value`), typed.
+
+A value is kept on the batch by its executor and the reads it was given: the stage that makes `rf_module_alias` runs
+python.refs without it, a later stage on the same batch with it, and the two values differ.
+
+An exit keyed by its document (`rf_doc_name(d: doc, n)`) is a base relation once swapped. The file-local split places a
+Rust form's relation by its `doc` columns (`file_local::formed_docs`), as the rules' relation was placed; without
+them it was taken for the run's, no document's, and its per-file readers broke rule 3 (RR323).
 
 `RERAIL_CONES=rules` runs every cone by its rules. The stage cut kept in the store (decision 0764) is keyed by the
-swap too: `RERAIL_CONES` and each registered executor's name, version and key.
+swap too: `RERAIL_CONES` and each registered executor's name, version and relation table.
 
 Executors are Rust written to the rules for now. Generating an executor from its cone's rules is the later step this
-interface is shaped for: its inputs, exits and key are the cone's.
+interface is shaped for: its inputs, exits and relations are the cone's.
 
-## The first executor: `python.look`
+## The executors
+
+`python.scopes` (P1) makes all of python/scopes.rerail's module cone (64 relations, 11 exits: `nameref`, `param`,
+`param_list`, `defn`, `asg`, `tp_ref`, `bind_only`, `look`, `binding`, `del_site`, `del_unbinds`). Its value is each
+document's rows in local ids. It replaced `python.look` (below), which made `look`'s sub-cone alone.
+
+`python.refs` (P3) makes the reference graph's per-file part: python/references.rerail's and references-defs.rerail's
+per-file relations (146), with 30 exits that the cross-file rules read (`rf_ref_sym`, `rf_member_import`,
+`rf_named_sym`, `rf_binder`, ...) and `reference_def`. It calls python.scopes and reads its value, not its rows: none
+of python.scopes' exits is made as rows where python.refs is matched. It reads `doc`, the imports' `import_alias`,
+`builtin`, `guest_of`, `unpackaged`, `tape_error`, the `references` setting's relations, and `rf_module_alias` (staged,
+made from its own exits across files).
+
+Done when the dead-code program's reference cone is all executors, and `reference_edge` / `reference_at` are its only
+rows: the cross-file part (`rf_target` and what reads it) and the imports' cone are next.
+
+## The first executor: `python.look` (replaced by python.scopes)
 
 The samples (`work.tsv`, one-chunk run) put scopes.rerail's module cone (71 relations, 11 exits) at 24.0 s, and its
 `look` sub-cone at 16.2 s. `python.look` makes `look` with `walk`, `bound_in`, `scope_up`, the class-body cases
@@ -93,11 +124,11 @@ executors, at this one's ratio, about a third of it.
 
 Tests (rerail-boot, `tests::reference_tests`):
 
-- `a_cone_with_an_executors_key_is_made_by_the_executor`: a toy executor's cone is swapped, its internal relations
-  have no rules, and the outputs are the rules' run's;
-- `the_look_executor_makes_the_rules_rows`: `look`'s rows by the executor and by the rules are equal on files with
-  each case its rules tell apart, and the cone has the pinned key;
-- `the_reference_graph_is_the_same_with_the_look_executor`: under `internal_dead_code`'s policy;
+- `a_cone_of_an_executors_relations_is_made_by_the_executor`: a toy executor's cone (its table from the program's
+  digests) is swapped, its internal relations have no rules, and the outputs are the rules' run's;
+- `the_scopes_executor_makes_its_cones_exits_and_the_graph`: under `internal_dead_code`'s policy, on files with each
+  case the rules tell apart, both executors run, no cone is reported as another's, and python.scopes' 11 exits,
+  python.refs' 30, `rf_module_alias`, `reference_edge` and `reference_open` equal the rules' rows;
 - `the_dead_code_programs_cones_hold_scopes_as_one_module`, and rerail-tests-rr's
   `a_programs_cones_are_found_by_their_exits`, for the analysis.
 
