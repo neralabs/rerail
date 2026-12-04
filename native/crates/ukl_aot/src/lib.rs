@@ -32,6 +32,12 @@ pub mod parent_link_w8;
 pub mod parent_step_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod wide_lanes_w8;
+#[cfg(target_arch = "aarch64")]
+pub mod slots_chain_w8;
+#[cfg(target_arch = "aarch64")]
+pub mod slots_each_w8;
+#[cfg(target_arch = "aarch64")]
+pub mod slots_ret_w8;
 /// The same kernels at 32 lanes (rerail-ukl-vec's `the_kernels_rust_at_32_lanes_is_the_checked_in_one`): its Rust of more
 /// than two registers, which its tests run as they run those of 8.
 #[cfg(target_arch = "aarch64")]
@@ -213,6 +219,32 @@ pub unsafe fn exits_run(k: Kernel, input: &[u32], table: &[u32], pairs: &[u32], 
     ];
     unsafe { launch(k, &argv, args.n.div_ceil(block), block) };
     r
+}
+
+/// The slots kernels' arguments' struct (`SlotsArgs`, `kernels/slots.uglykl`), as their kernels read its bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SlotsArgs {
+    pub n: u32,
+    pub bits: u32,
+    pub a: u32,
+    pub b: u32,
+}
+
+/// A slots kernel (its Rust `k`: `slots_ret`, `slots_chain` or `slots_each`) over `mem`, `n` items in groups of
+/// `block` threads, its slots' blocks at words `a` and `b`, cleared where `bits` says: what `mem` holds after.
+///
+/// # Safety
+///
+/// `k` is a kernel of `SlotsArgs`'s arguments; each slot's block and its index lie in `mem`.
+pub unsafe fn slots_run(k: Kernel, mem: &[u32], n: u32, bits: u32, a: u32, b: u32, block: u32) -> Vec<u32> {
+    let mut out = mem.to_vec();
+    let mp = out.as_mut_ptr();
+    let args = SlotsArgs { n, bits, a, b };
+    let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
+    let argv = [(&raw const mp).cast::<u8>(), (&raw const args).cast::<u8>(), (&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()];
+    unsafe { launch(k, &argv, n.div_ceil(block), block) };
+    out
 }
 
 /// `wide_lanes`'s arguments' struct (`WideArgs`, `kernels/wide.uglykl`), as its kernel reads its bytes.

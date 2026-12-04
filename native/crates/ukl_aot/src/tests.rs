@@ -277,6 +277,36 @@ fn the_kernels_rust_exits_is_the_scalar_one() {
     }
 }
 
+/// rerail-ukl-vec's Rust of the slots kernels at 8 lanes, each form of the delta clear phase: the scalar answer (every
+/// index word of the slots whose bits are set zero, every other word as it was), on indexes of no words, fewer than
+/// a chunk, a chunk's, and more, each slot cleared or not, as many items as both indexes hold; at groups that end in
+/// part of a chunk, and of one thread.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_kernels_rust_slots_is_the_scalar_one() {
+    const POISON: u32 = 0x2D2D_2D2D;
+    let forms: [(&str, crate::Kernel); 3] =
+        [("slots_ret", crate::slots_ret_w8::slots_ret_w8), ("slots_chain", crate::slots_chain_w8::slots_chain_w8), ("slots_each", crate::slots_each_w8::slots_each_w8)];
+    for (na, nb) in [(0u32, 0u32), (1, 0), (0, 1), (3, 5), (8, 8), (9, 7), (20, 30), (33, 2)] {
+        // Slot 0's block at word 0, slot 1's at word 2; slot 0's index from word 8, slot 1's past it.
+        let (a, b) = (0u32, 2u32);
+        let mut mem = vec![POISON; (8 + na + nb + 8) as usize];
+        mem[0] = 8;
+        mem[1] = na;
+        mem[2] = 8 + na;
+        mem[3] = nb;
+        for bits in 0..4u32 {
+            let want = crate::scalar::slots(&mem, bits, a, b);
+            for block in [1u32, 8, 20, 32, 64] {
+                for (name, k) in forms {
+                    let got = unsafe { crate::slots_run(k, &mem, na + nb, bits, a, b, block) };
+                    assert_eq!(got, want, "{name}: slots of {na} and {nb} words, bits {bits:02b}, groups of {block}");
+                }
+            }
+        }
+    }
+}
+
 /// rerail-ukl-vec's Rust of `wide_lanes` at 8 lanes (64-bit lanes as their halves): the scalar answers, on values
 /// that carry and borrow between the halves, of each sign, equal in either half, zero, and shifted by every count
 /// that ends below, at and past 32; at groups that end in part of a chunk.

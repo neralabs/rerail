@@ -4773,6 +4773,18 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Rp::L(r)
                 }
             }
+            O::Select if i.shape == Shape::Uniform => {
+                // Of uniform values by a uniform truth, or a mask whole for the running lanes (`ssa`'s `finish`).
+                let c = if self.f.inst(i.a).shape == Shape::Uniform {
+                    self.u(i.a)
+                } else {
+                    let k = self.mask(i.a);
+                    self.any(&k)
+                };
+                let t = self.b.ins().icmp_imm(IntCC::NotEqual, c, 0);
+                let (a, b) = (self.u(i.b), self.u(i.c));
+                Rp::U(self.b.ins().select(t, a, b))
+            }
             O::Select => {
                 let a = self.lanes(i.b, m);
                 let b = self.lanes(i.c, m);
@@ -4875,6 +4887,10 @@ impl<'a, 'b> Cg<'a, 'b> {
             O::Global | O::Shared => {
                 let base = self.b.ins().load(I64, mf(), self.env, if i.op == O::Global { self.pl.data } else { self.pl.shared });
                 Rp::U(self.b.ins().iadd_imm(base, i64::from(i.a)))
+            }
+            O::FrameAddr if i.shape == Shape::Uniform => {
+                // A variable one for the lanes (`ssa`'s `Fb::ones`): the chunk's first lane's place.
+                Rp::U(self.frame_start(i.a, i.b))
             }
             O::FrameAddr => {
                 // Lane `j`'s variable at the chunk's first one's plus `j` strides.

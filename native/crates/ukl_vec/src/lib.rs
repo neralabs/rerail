@@ -23,6 +23,7 @@ pub mod lower;
 pub mod ops;
 pub mod pressure;
 pub mod rs;
+pub mod rsa;
 pub mod sig;
 pub mod simplify;
 pub mod run;
@@ -157,10 +158,9 @@ pub fn group_rust(path: &str, text: &str, w: u32) -> Result<Vec<(String, String)
     Ok(out)
 }
 
-/// `group_rust` of several programs (each its path and text) at once: each function that is written once for its
-/// calls (`rs::Joins`) of one shape in all their kernels, its calls' shapes in every kernel joined, so the kernels'
-/// instances of a function the programs share are one (`rs::share`). Rounds until the shapes settle. The 64-bit lane
-/// operations their Rust has (`rs::wide_ops`) are added to `wide`. For target `t` (`rs::Target`).
+/// `group_rust` of several programs (each its path and text) at once, for target `t` (`rs::Target`): each kernel's
+/// Rust of its SSA (`rsa`), with one library for all (`rsa::library`), so a library function the programs share is
+/// one text, written once (`rs::share`). `wide` is cleared: the SSA's printer makes no 64-bit lane operation to warn of.
 pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, wide: &mut std::collections::BTreeSet<String>) -> Result<Vec<Vec<(String, String)>>, Error> {
     let tv = std::time::Instant::now();
     let progs: Vec<_> = programs.iter().map(|(path, text)| program(&preprocess_at(w).file(path.as_str(), text.as_str()), path)).collect::<Result<_, _>>()?;
@@ -184,73 +184,31 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, w
         let (i, name, vk) = m?;
         kernels[i].push((name, vk));
     }
-    // A function whose instance of the shapes joined across the kernels is refused (an offset of a thread's array
-    // made each lane's) is joined in each kernel alone, as `group_rust` writes it.
-    let mut alone: Vec<String> = Vec::new();
-    let mut seed = rs::Joins::default();
-    let trace = std::env::var("RERAIL_UKL_VEC_TRACE").is_ok();
-    if trace {
-        eprintln!("kernels vectorized: {:.2} s", tv.elapsed().as_secs_f64());
+    // One library for every kernel (`rsa::library`): its functions built alike in each, so written once (`rs::share`).
+    let all: Vec<(&lower::Program, &vector::Kernel)> = kernels.iter().zip(&progs).flat_map(|(ks, p)| ks.iter().map(move |(_, vk)| (p, vk))).collect();
+    let lib = rsa::library(&all, rsa::SHARED_INLINED_VALUES)?;
+    if std::env::var("RERAIL_UKL_VEC_TRACE").is_ok() {
+        eprintln!("the kernels' library: {:.2} s", tv.elapsed().as_secs_f64());
     }
-    let t0 = tv;
-    'rounds: for round in 0..64 {
-        if trace {
-            eprintln!("joined round {round}: {:.2} s", t0.elapsed().as_secs_f64());
+    // Each kernel's Rust on its own (`par_map`), then taken in order. Every launch's group is one SIMD group (the
+    // delta programs' on the CPU: `delta_group`), so a chunk is every lane.
+    wide.clear();
+    let mut each: Vec<(usize, usize)> = kernels.iter().enumerate().flat_map(|(i, ks)| (0..ks.len()).map(move |j| (i, j))).collect();
+    let mut written = par_map(&mut each, |&mut (i, j)| rsa::kernel_in(&progs[i], &kernels[i][j].1, w, t, &lib, true)).into_iter();
+    let mut out = Vec::new();
+    for ks in &kernels {
+        let mut o = Vec::new();
+        for (name, _) in ks {
+            let rust = written.next().expect("each kernel's Rust").map_err(|e| Error(format!("{name}: {}", e.0)))?;
+            o.push((name.clone(), rust));
         }
-        // A round's operations are its Rust's: the last round's stand.
-        wide.clear();
-        let mut next = seed.clone();
-        let mut out = Vec::new();
-        // Each kernel's Rust of the round's shapes on its own (`par_map`), then taken in order.
-        let mut each: Vec<(usize, usize)> = kernels.iter().enumerate().flat_map(|(i, ks)| (0..ks.len()).map(move |j| (i, j))).collect();
-        let mut written = par_map(&mut each, |&mut (i, j)| {
-            let mut failed = None;
-            let r = rs::kernel_group_joined(&progs[i], &kernels[i][j].1, w, t, &seed, &mut failed);
-            (r, failed)
-        })
-        .into_iter();
-        for (p, ks) in progs.iter().zip(&kernels) {
-            let mut o = Vec::new();
-            for (name, vk) in ks {
-                let (got, failed) = written.next().expect("each kernel's Rust");
-                let (rust, mut joins, ops) = match got {
-                    Ok(x) => x,
-                    Err(_) => match failed {
-                        Some(f) if seed.remove(&f) => {
-                            alone.push(f);
-                            continue 'rounds;
-                        }
-                        // Of a function the shapes reach through its callers: the kernel's own joins alone, and none
-                        // of its shapes given to the others.
-                        _ => match rs::kernel_group_joined(p, vk, w, t, &rs::Joins::default(), &mut None) {
-                            Ok((rust, _, ops)) => {
-                                wide.extend(ops);
-                                o.push((name.clone(), rust));
-                                continue;
-                            }
-                            Err(e) => return Err(Error(format!("{name}: {}", e.0))),
-                        },
-                    },
-                };
-                for f in &alone {
-                    joins.remove(f);
-                }
-                next.join(&joins);
-                wide.extend(ops);
-                o.push((name.clone(), rust));
-            }
-            out.push(o);
-        }
-        if next == seed {
-            return Ok(out);
-        }
-        seed = next;
+        out.push(o);
     }
-    Err(Error("the kernels' joined shapes did not settle in 64 rounds".into()))
+    Ok(out)
 }
 
 /// `f` of each item, on the machine's threads (each takes the next item in turn), the results in the items' order.
-fn par_map<T: Send, U: Send>(items: &mut [T], f: impl Fn(&mut T) -> U + Sync) -> Vec<U> {
+pub(crate) fn par_map<T: Send, U: Send>(items: &mut [T], f: impl Fn(&mut T) -> U + Sync) -> Vec<U> {
     let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let slots: Vec<std::sync::Mutex<(Option<&mut T>, Option<U>)>> = items.iter_mut().map(|t| std::sync::Mutex::new((Some(t), None))).collect();
@@ -273,8 +231,9 @@ fn par_map<T: Send, U: Send>(items: &mut [T], f: impl Fn(&mut T) -> U + Sync) ->
 /// The bytes of each module of the delta kernels' shared instances (`rs::share_parts`): a codegen unit each.
 const SHARED_PART_BYTES: usize = 120_000;
 
-/// A delta program's digest, by which the CPU device finds its kernels' Rust (`rerail_ukl_rust::digest` of its text
-/// and no defines: FNV-1a; rerail-delta-device's test holds the two to one).
+/// A program's digest with no defines, by which the CPU device finds its kernels' Rust (`rerail_ukl_rust::digest` of its
+/// text and no defines: FNV-1a; rerail-delta-device's test holds the two to one). The tests here take it, not
+/// rerail-ukl-rust's: writing the kernels' Rust builds none of it.
 pub fn delta_digest(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }

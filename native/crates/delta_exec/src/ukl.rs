@@ -155,6 +155,23 @@ pub fn header_kernels(sig: &Signature) -> String {
         }
         s += &format!("        delta_begin_runs(SLOT({0}), desc_row(t.tab, slots[{0}])->len);\n    }}\n", r.slot);
     }
+    s += "}\n";
+    if sig.runs.is_empty() {
+        return s;
+    }
+    // The clear phase (`op::CLEAR`): each begun runs block's index whose memory may hold earlier bytes (the begins'
+    // second word), a word an item: as many items as the largest index's words, each clearing its word in every
+    // index that has it.
+    let (name, clear) = (sig.name, crate::op::CLEAR);
+    let words = |k: usize, slot: usize| format!("(((U32(p, {}u) >> {k}u) & 1u) != 0u ? delta_runs_index_words(SLOT({slot})) : 0u)", begins + 4);
+    s += &format!("\n// {name}'s clear phase (generated from its RUNS rows: `ukl::header_kernels`).\nDELTA_COUNT({name}_{clear}_items) {{\n    uint32_t n = 0u;\n");
+    for (k, r) in sig.runs.iter().enumerate() {
+        s += &format!("    uint32_t n{k} = {};\n    if (n{k} > n) n = n{k};\n", words(k, r.slot));
+    }
+    s += &format!("    return n;\n}}\nDELTA_LANES({name}_{clear})\n{{\n    DELTA_ITEM(w);\n");
+    for (k, r) in sig.runs.iter().enumerate() {
+        s += &format!("    if (w < {}) U32(SLOT({1}), U32(SLOT({1}), RUNS_KEYS_AT) + 4u * w) = 0u;\n", words(k, r.slot), r.slot);
+    }
     s + "}\n"
 }
 

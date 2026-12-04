@@ -22,8 +22,9 @@ const COMMON: &str = r#"
 // A binding: mode 1 one node `a`, mode 2 the `n` children of node `a` from its child `from`.
 typedef struct Var { uint32_t mode,a,from,n,multi; } Var;
 // The item's document (decision 0032): nodes are the batch's numbering, read at `node - d.node_base`.
-// Its documents' blocks (decision 0749: `tape_batch`'s, the kernel's), a document's tape read through them.
-typedef struct Ctx { TapeBlocks s; DocView d; UKL_TABLE_SPACE const uint8_t* text; } Ctx;
+// Its documents' blocks (decision 0749: `tape_batch`'s, the kernel's), a document's tape read through them: each item's document
+// and its source resolved once, where the item takes them (`tape_doc`, `tape_source`).
+typedef struct Ctx { TapeDoc t; UKL_GLOBAL const uint8_t* source; UKL_TABLE_SPACE const uint8_t* text; } Ctx;
 // A pattern pass (its roots: its rule at `root` in `roots`, `LANES` threads a group of 64 nodes) or a fact's
 // findings on a file (at `root` in `facts`: a thread a row, or a word of its bits); its threads from `threadStart`.
 typedef struct Item { uint32_t pattern,target,root,constraintStart,constraintCount,threadStart; } Item;
@@ -33,25 +34,25 @@ typedef struct Pair { uint32_t x,y; } Pair;
 // The label passes' shape (`label_passes.uglykl`'s), of which these kernels read the first fields.
 typedef struct Shape { uint32_t nodeCount,words,resultArena,taskCount,itemCount,targetCount,round,finish,recursive,lastLevel,fileCount,steps,profile,queue,budget,lanes,frames; } Shape;
 UKL_REFLECT_STRUCT(Shape, nodeCount,words,resultArena,taskCount,itemCount,targetCount,round,finish,recursive,lastLevel,fileCount,steps,profile,queue,budget,lanes,frames)
-UKL_INLINE uint32_t c_local(Ctx c,uint32_t node){return node-c.d.node_base;}
-UKL_INLINE uint32_t c_global(Ctx c,uint32_t at){return at==TAPE_NONE?TAPE_NONE:at+c.d.node_base;}
-UKL_INLINE uint32_t c_kind(Ctx c,uint32_t node){return tape_kind(c.s,c.d,c_local(c,node));}
-UKL_INLINE uint32_t c_flags(Ctx c,uint32_t node){return tape_flags(c.s,c.d,c_local(c,node));}
-UKL_INLINE uint32_t c_count(Ctx c,uint32_t node){return tape_child_count(c.s,c.d,c_local(c,node));}
-UKL_INLINE uint32_t c_first(Ctx c,uint32_t node){return c_global(c,tape_first_child(c.s,c.d,c_local(c,node)));}
-UKL_INLINE uint32_t c_next(Ctx c,uint32_t node){return c_global(c,tape_next(c.s,c.d,c_local(c,node)));}
-UKL_INLINE uint32_t c_child(Ctx c,uint32_t node,uint32_t k){return c_global(c,tape_child(c.s,c.d,c_local(c,node),k));}
+UKL_INLINE uint32_t c_local(Ctx c,uint32_t node){return node-c.t.d.node_base;}
+UKL_INLINE uint32_t c_global(Ctx c,uint32_t at){return at==TAPE_NONE?TAPE_NONE:at+c.t.d.node_base;}
+UKL_INLINE uint32_t c_kind(Ctx c,uint32_t node){return tape_kind(c.t,c_local(c,node));}
+UKL_INLINE uint32_t c_flags(Ctx c,uint32_t node){return tape_flags(c.t,c_local(c,node));}
+UKL_INLINE uint32_t c_count(Ctx c,uint32_t node){return tape_child_count(c.t,c_local(c,node));}
+UKL_INLINE uint32_t c_first(Ctx c,uint32_t node){return c_global(c,tape_first_child(c.t,c_local(c,node)));}
+UKL_INLINE uint32_t c_next(Ctx c,uint32_t node){return c_global(c,tape_next(c.t,c_local(c,node)));}
+UKL_INLINE uint32_t c_child(Ctx c,uint32_t node,uint32_t k){return c_global(c,tape_child(c.t,c_local(c,node),k));}
 // A parent's children read in order: the last one read is kept, so a scan hops once a child.
 typedef struct Kids { uint32_t parent,at,node; } Kids;
 UKL_INLINE uint32_t kid(Ctx c,UKL_PRIVATE Kids* k,uint32_t i){if(k->at==0xffffffffu||i<k->at){k->at=0u;k->node=c_first(c,k->parent);}while(k->at<i&&k->node!=TAPE_NONE){k->node=c_next(c,k->node);k->at++;}return k->node;}
 UKL_INLINE bool kinds_match(uint32_t goal,uint32_t kind){return goal==kind||goal==65535u;}
-UKL_INLINE bool named_leaf(Ctx c,uint32_t node){return (c_flags(c,node)&1u)!=0u&&tape_size(c.s,c.d,c_local(c,node))==1u;}
-UKL_INLINE bool same_text(Ctx c,uint32_t left,uint32_t right){uint32_t l=c_local(c,left),r=c_local(c,right);uint32_t ls=tape_start(c.s,c.d,l),rs=tape_start(c.s,c.d,r);uint32_t n=tape_end(c.s,c.d,l)-ls;if(n!=tape_end(c.s,c.d,r)-rs)return false;UKL_GLOBAL const uint8_t* source=tape_source(c.s,c.d);for(uint32_t i=0u;i<n;i++)if(source[ls+i]!=source[rs+i])return false;return true;}
-UKL_INLINE bool text_is(Ctx c,uint32_t node,uint32_t start,uint32_t length){uint32_t l=c_local(c,node);uint32_t from=tape_start(c.s,c.d,l);if(tape_end(c.s,c.d,l)-from!=length)return false;UKL_GLOBAL const uint8_t* source=tape_source(c.s,c.d);for(uint32_t i=0u;i<length;i++)if(source[from+i]!=c.text[start+i])return false;return true;}
+UKL_INLINE bool named_leaf(Ctx c,uint32_t node){return (c_flags(c,node)&1u)!=0u&&tape_size(c.t,c_local(c,node))==1u;}
+UKL_INLINE bool same_text(Ctx c,uint32_t left,uint32_t right){uint32_t l=c_local(c,left),r=c_local(c,right);uint32_t ls=tape_start(c.t,l),rs=tape_start(c.t,r);uint32_t n=tape_end(c.t,l)-ls;if(n!=tape_end(c.t,r)-rs)return false;UKL_GLOBAL const uint8_t* source=c.source;for(uint32_t i=0u;i<n;i++)if(source[ls+i]!=source[rs+i])return false;return true;}
+UKL_INLINE bool text_is(Ctx c,uint32_t node,uint32_t start,uint32_t length){uint32_t l=c_local(c,node);uint32_t from=tape_start(c.t,l);if(tape_end(c.t,l)-from!=length)return false;UKL_GLOBAL const uint8_t* source=c.source;for(uint32_t i=0u;i<length;i++)if(source[from+i]!=c.text[start+i])return false;return true;}
 // Two subtrees are equal where their preorder runs are (a subtree is contiguous in the tape):
 // pair by pair the same kind and child count, the same text at a named leaf, a node shared by
 // both skipped whole. No stack: thread memory is the driver's scratch for every thread in flight.
-UKL_INLINE bool exact(Ctx c,uint32_t left,uint32_t right){uint32_t a=c_local(c,left),b=c_local(c,right);uint32_t aEnd=a+tape_size(c.s,c.d,a),bEnd=b+tape_size(c.s,c.d,b);while(a<aEnd&&b<bEnd){if(a==b){uint32_t n=tape_size(c.s,c.d,a);a+=n;b+=n;continue;}uint32_t x=c_global(c,a),y=c_global(c,b);if(named_leaf(c,x)||named_leaf(c,y)){if(!same_text(c,x,y))return false;a+=tape_size(c.s,c.d,a);b+=tape_size(c.s,c.d,b);continue;}if(c_kind(c,x)!=c_kind(c,y)||c_count(c,x)!=c_count(c,y))return false;a++;b++;}return a==aEnd&&b==bEnd;}
+UKL_INLINE bool exact(Ctx c,uint32_t left,uint32_t right){uint32_t a=c_local(c,left),b=c_local(c,right);uint32_t aEnd=a+tape_size(c.t,a),bEnd=b+tape_size(c.t,b);while(a<aEnd&&b<bEnd){if(a==b){uint32_t n=tape_size(c.t,a);a+=n;b+=n;continue;}uint32_t x=c_global(c,a),y=c_global(c,b);if(named_leaf(c,x)||named_leaf(c,y)){if(!same_text(c,x,y))return false;a+=tape_size(c.t,a);b+=tape_size(c.t,b);continue;}if(c_kind(c,x)!=c_kind(c,y)||c_count(c,x)!=c_count(c,y))return false;a++;b++;}return a==aEnd&&b==bEnd;}
 UKL_INLINE uint32_t var_at(Ctx c,Var v,uint32_t i){return v.mode==1u?v.a:c_child(c,v.a,v.from+i);}
 UKL_INLINE bool bind_single(Ctx c,UKL_PRIVATE Var* v,uint32_t node){if(v->mode!=0u)return v->n==1u&&exact(c,var_at(c,*v,0u),node);v->mode=1u;v->a=node;v->from=0u;v->n=1u;v->multi=0u;return true;}
 UKL_INLINE bool bind_multi(Ctx c,UKL_PRIVATE Var* v,uint32_t mode,uint32_t a,uint32_t from,uint32_t n){
@@ -93,7 +94,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
         pool.iter().map(|byte| byte.to_string()).collect::<Vec<_>>().join(",")
     );
     out.push_str(&bodies);
-    // Whether the item's pattern matches at `node` (`c.d` its document) with its constraints held.
+    // Whether the item's pattern matches at `node` (`c.t` its document) with its constraints held.
     let _ = write!(
         out,
         "UKL_INLINE bool item_matches(Ctx c,Item item,uint32_t node,UKL_GLOBAL const uint32_t* labels,UKL_GLOBAL const Pair* constraints,UKL_GLOBAL const uint32_t* facts,uint32_t row,Shape shape){{\n  switch(item.pattern){{\n"
@@ -108,7 +109,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
     }
     let _ = writeln!(
         out,
-        "  case {FACT}u:{{(void)node;UKL_GLOBAL const uint32_t* targets=facts+item.root+row*(item.constraintCount+1u)+1u;for(uint32_t at=0u;at<item.constraintCount;at++){{uint32_t t=c.d.node_base+targets[at],label=constraints[item.constraintStart+1u+at].y;if(((labels[label*shape.words+t/32u]>>(t%32u))&1u)==0u)return false;}}return true;}}"
+        "  case {FACT}u:{{(void)node;UKL_GLOBAL const uint32_t* targets=facts+item.root+row*(item.constraintCount+1u)+1u;for(uint32_t at=0u;at<item.constraintCount;at++){{uint32_t t=c.t.d.node_base+targets[at],label=constraints[item.constraintStart+1u+at].y;if(((labels[label*shape.words+t/32u]>>(t%32u))&1u)==0u)return false;}}return true;}}"
     );
     out.push_str("  default:return false;\n  }\n}\n");
     // A pattern pass's item is a group of 64 of the batch's nodes, `LANES` threads, each finding the roots among its
@@ -139,7 +140,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
   uint32_t low=0u,high=shape.taskCount;while(high-low>1u){{uint32_t middle=(low+high)/2u;if(items[middle].threadStart<=tid)low=middle;else high=middle;}}
   Item item=items[low];at=low;
   if(item.pattern=={FACT}u){{uint32_t rel=tid-item.threadStart;Pair first=constraints[item.constraintStart];file=first.x;base=docs[file].node_base;if(first.y!=0u){{mask=(uint64_t)facts[item.root+2u*rel]|((uint64_t)facts[item.root+2u*rel+1u]<<32u);base+=rel*64u;}}else{{row=rel;base+=facts[item.root+rel*(item.constraintCount+1u)];mask=1ul;}}}}
-  else{{uint32_t rel=tid-item.threadStart,part=rel%{lanes}u;group=rel/{lanes}u;file=roots_file(roots,group);group-=roots_first_group(roots,file);mask=root_mask_in(chunk,docs[file],roots,item.root,file,group,part*{per}u,(part+1u)*{per}u);base=docs[file].node_base;}}
+  else{{uint32_t rel=tid-item.threadStart,part=rel%{lanes}u;group=rel/{lanes}u;file=roots_file(roots,group);group-=roots_first_group(roots,file);mask=root_mask_in(tape_doc(chunk,docs[file]),roots,item.root,file,group,part*{per}u,(part+1u)*{per}u);base=docs[file].node_base;}}
   }}
   SimdRoots r=simd_roots(mask,lane __UKL_ARGS);
   for(uint32_t round=0u;round<r.total;round+=UKL_SIMD_WIDTH){{
@@ -147,7 +148,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
     uint32_t lo=ukl_sg_shuffle((uint32_t)(mask),owner __UKL_ARGS),hi=ukl_sg_shuffle((uint32_t)(mask>>32u),owner __UKL_ARGS),from=ukl_sg_shuffle(r.prefix,owner __UKL_ARGS);
     uint32_t a=ukl_sg_shuffle(at,owner __UKL_ARGS),f=ukl_sg_shuffle(file,owner __UKL_ARGS),b=ukl_sg_shuffle(base,owner __UKL_ARGS),g=ukl_sg_shuffle(group,owner __UKL_ARGS),w=ukl_sg_shuffle(row,owner __UKL_ARGS);
     if(i>=r.total)continue;
-    Item item=items[a];Ctx c;c.s=chunk;c.d=docs[f];c.text=TEXT;
+    Item item=items[a];Ctx c;c.t=tape_doc(chunk,docs[f]);c.source=tape_source(chunk,docs[f]);c.text=TEXT;
     uint32_t node=b+g*ROOT_GROUP+mask_nth(lo,hi,i-from);
     if(item_matches(c,item,node,head+2,constraints,facts,w,shape))ukl_atomic_or(&scratch[item.target*shape.words+node/32u],1u<<(node%32u));
   }}

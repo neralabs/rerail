@@ -635,6 +635,12 @@ impl Block {
         self.ext.kind.store(kind, Relaxed);
     }
 
+    /// Whether its memory may hold earlier bytes (a backing that does not read zero: a pool's slab, a region's chunk
+    /// taken again): a structure that needs a clear start clears it itself where this holds, and only there.
+    pub fn holds_earlier(&self) -> bool {
+        self.dirty
+    }
+
     /// The block whose memory it is a chunk of, and the chunk's offset there (`Backing::outer`): none for a block of
     /// its own memory.
     pub fn outer(&self) -> Option<(&Block, usize)> {

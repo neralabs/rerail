@@ -306,6 +306,21 @@ pub fn begin_runs(bytes: &mut [u8], shape: &ShapeW) {
     init_runs(bytes, shape, runs_cap(shape, bytes.len()));
 }
 
+/// A begun runs block's index (its slots' keys and nets, each key column's buckets and nexts: from `keys_at` to its
+/// body's end), which its writers read before they write: the bytes a first writer clears where the block's memory may
+/// hold earlier ones (`Block::holds_earlier`; the UKL's `<name>_clear` phase, `delta_runs_index_words`).
+pub fn runs_index(bytes: &[u8]) -> core::ops::Range<usize> {
+    let h: RunsHead = word(bytes, BODY_AT);
+    assert_eq!(h.magic, RUNS_MAGIC, "a begun runs block");
+    h.keys_at as usize..BODY_AT + h.len as usize
+}
+
+/// Clears a begun runs block's index (`runs_index`): its first writer's, where its memory may hold earlier bytes.
+pub fn clear_runs_index(bytes: &mut [u8]) {
+    let r = runs_index(bytes);
+    bytes[r].fill(0);
+}
+
 /// Lays an empty runs block out in a write pin's bytes: `cap` rows of `shape`.
 pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
     let l = runs_layout(shape, cap);
