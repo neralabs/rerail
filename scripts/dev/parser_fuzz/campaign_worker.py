@@ -57,6 +57,7 @@ def run(packet, work):
         "fuzz-parsers",
         "-print_final_stats=1",
         "-shuffle=0",
+        "-handle_usr1=1",
         "-artifact_prefix=findings/",
         f"-seed={spec['seed']}",
         f"-max_len={spec['max_len']}",
@@ -76,6 +77,7 @@ def run(packet, work):
     with log_path.open("wb") as output, log_path.open(errors="replace") as log:
         proc = subprocess.Popen(command, env=env, cwd=work, stdout=output, stderr=subprocess.STDOUT)
         started = None
+        stopping = False
         tail = collections.deque(maxlen=12)
         coverage = {}
         try:
@@ -89,17 +91,21 @@ def run(packet, work):
                     match = re.search(r"cov:\s*(\d+)\s+ft:\s*(\d+)", line)
                     if match:
                         coverage.update(edges=int(match[1]), features=int(match[2]))
+                    if match := re.search(r"stat::number_of_executed_units:\s*(\d+)", line):
+                        coverage["executions"] = int(match[1])
                     if started is None and re.match(r"#\d+\s+INITED\b", line):
                         started = time.monotonic()
                         coverage["initial_callbacks"] = int(line[1:].split()[0])
                 elapsed = time.monotonic() - started if started is not None else 0
                 stats = snapshot(work, known, elapsed, coverage)
-                if elapsed >= spec["seconds"]:
-                    (work / "findings/turn-complete").touch()
                 if proc.poll() is not None:
                     break
+                if not stopping and elapsed >= spec["seconds"]:
+                    proc.send_signal(signal.SIGUSR1)
+                    stopping = True
             ok = (
                 proc.returncode == 0
+                and stopping
                 and elapsed >= spec["seconds"]
                 and stats.get("callbacks", 0) > 0
                 and "edges" in coverage

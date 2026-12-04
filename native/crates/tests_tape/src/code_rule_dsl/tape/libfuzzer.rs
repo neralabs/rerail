@@ -76,11 +76,6 @@ extern "C" fn compare(data: *const u8, len: usize) -> c_int {
         .heartbeat
         .is_some_and(|at| at.elapsed().as_secs() >= 2)
     {
-        if state.out.join("turn-complete").exists() {
-            // The exit hook writes the final counters and takes the same lock.
-            drop(state);
-            std::process::exit(0);
-        }
         state.write_summary();
         state.heartbeat = Some(Instant::now());
     }
