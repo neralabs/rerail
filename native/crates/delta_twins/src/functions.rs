@@ -1,0 +1,810 @@
+//! The functions a rule calls (R13; the *Incremental Primitives* page, §9): one table, each function's name, argument
+//! kinds and result kind, its meaning, and the patterns it can be read in.
+//!
+//! A function is a relation read with its arguments bound. It binds its result, or tests it where the result is bound
+//! already. For some arguments it has no value (`x / 0`, `to_number("a")`), and then it gives no row. It never
+//! changes, so its Δ is always empty.
+//!
+//! The meanings are the main engine's (`strings::functions`), ported, with its tests' cases copied into this module's
+//! tests. A text is an argument's bytes (an atom's text, UTF-8). A text result is written by `Out`, which first counts
+//! it (a map step's `count` phase: its length) and then writes it into the room it was given (its `write` phase): the
+//! same code both times.
+//!
+//! Not here: functions that read the tape (`rr_node_*`, R15's), the world (`git_*`, R19's) or the machine's planning
+//! (`rr_admit_pairs`). `by_name` names none of them, and the lowering refuses a call to one, naming why.
+
+use core::fmt::Write as _;
+
+/// An argument or a result: a text (an atom's) or a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Number,
+}
+
+/// A function's signature: the name the table knows it by, its arguments and its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: &'static str,
+    pub args: &'static [Kind],
+    pub ret: Kind,
+}
+
+macro_rules! functions {
+    ($( $(#[$m:meta])* $id:ident = $name:literal ( $($k:ident),* ) -> $r:ident ;)*) => {
+        /// A function, by its place in `FUNCTIONS`.
+        #[repr(u32)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum F { $( $(#[$m])* $id ),* }
+
+        /// Every function, in `F`'s order.
+        pub const FUNCTIONS: &[Function] = &[ $( Function { name: $name, args: &[$(Kind::$k),*], ret: Kind::$r } ),* ];
+
+        impl F {
+            /// Every function, in its order.
+            pub const ALL: &[F] = &[ $( F::$id ),* ];
+        }
+    };
+}
+
+functions! {
+    // Integer arithmetic (`.rerail`'s `+`, `-`, `*`, `/`, `%`, `@add`, …): no value on overflow or for a zero divisor;
+    // division truncates.
+    Add = "rr_add"(Number, Number) -> Number;
+    Sub = "rr_sub"(Number, Number) -> Number;
+    Mul = "rr_mul"(Number, Number) -> Number;
+    Div = "rr_div"(Number, Number) -> Number;
+    Mod = "mod"(Number, Number) -> Number;
+    Max = "max"(Number, Number) -> Number;
+    Min = "min"(Number, Number) -> Number;
+    /// A flat lattice's `@flat_bin(op, a, b)`: `top` (1 << 62) when either side is, the op is not `+`, `-` or `*`,
+    /// a product's sides are 2^40 or more, or it overflows.
+    FlatBin = "flat_bin"(Text, Number, Number) -> Number;
+    /// `@place(path, line)` (`located::place`): the path a symbol's atom; `unset` (-1) for a line outside `0 .. 2^32`.
+    Place = "rr_place"(Number, Number) -> Number;
+    PlacePath = "rr_place_path"(Number) -> Number;
+    PlaceLine = "rr_place_line"(Number) -> Number;
+    /// Characters, as SQLite's `length` counts them.
+    Strlen = "rr_strlen"(Text) -> Number;
+    /// -1, 0 or 1 as `a` sorts before, with or after `b`, by bytes.
+    StrCmp = "str_cmp"(Text, Text) -> Number;
+    /// Soufflé's `to_number`: C's `strtoll` (`0x…`, `0b…`), none without digits or out of range.
+    ToNumber = "to_number"(Text) -> Number;
+    SqlInstr = "sql_instr"(Text, Text) -> Number;
+    SqlCastInt = "sql_cast_int"(Text) -> Number;
+    SqlChar = "sql_char"(Number) -> Text;
+    /// `x LIKE pattern`, `x` first (`@like(pattern, x)`, SQL's call order, swaps them: `by_name`).
+    SqlLike = "sql_like"(Text, Text) -> Number;
+    ToString = "rr_to_string"(Number) -> Text;
+    /// C's `%0Nd`, the width clamped to 0..=64.
+    ZeroPad = "zero_pad"(Number, Number) -> Text;
+    Qname = "qname"(Text, Text) -> Text;
+    PkgUp = "pkg_up"(Text, Number) -> Text;
+    Head = "head"(Text) -> Text;
+    Dir = "dir"(Text) -> Text;
+    Join = "join"(Text, Text) -> Text;
+    GlobSub = "glob_sub"(Text, Text, Text) -> Text;
+    PackageOf = "package_of"(Text) -> Text;
+    Slice = "slice"(Text, Number, Number) -> Text;
+    JsonStr = "json_str"(Text) -> Text;
+    ShellUnquote = "shell_unquote"(Text) -> Text;
+    AsciiLower = "ascii_lower"(Text) -> Text;
+    SqlUpper = "sql_upper"(Text) -> Text;
+    StrConcat = "str_concat"(Text, Text) -> Text;
+    /// `str_concat` read backwards: the text between a prefix and a suffix, none when the text has not both.
+    StrBetween = "str_between"(Text, Text, Text) -> Text;
+    SqlSubstr = "sql_substr"(Text, Number, Number) -> Text;
+    SqlSubstr2 = "sql_substr2"(Text, Number) -> Text;
+    /// SQLite's `substr` over bytes, read back as text (a cut inside a character reads as U+FFFD); none for "".
+    SqlSubstrBytes = "sql_substr_bytes"(Text, Number, Number) -> Text;
+    SqlTrim = "sql_trim"(Text) -> Text;
+    SqlTrim2 = "sql_trim2"(Text, Text) -> Text;
+    SqlLtrim = "sql_ltrim"(Text) -> Text;
+    SqlLtrim2 = "sql_ltrim2"(Text, Text) -> Text;
+    SqlRtrim2 = "sql_rtrim2"(Text, Text) -> Text;
+    SqlReplace = "sql_replace"(Text, Text, Text) -> Text;
+    /// `.rerail`'s `substr(s, i, n)`: SQLite's `substr(s, i + 1, n)`.
+    Substr = "rr_substr"(Text, Number, Number) -> Text;
+    /// Soufflé's floats, as keys that order as the floats do (`float_key`).
+    ToFloat = "to_float"(Text) -> Number;
+    FloatAdd = "float_add"(Number, Number) -> Number;
+    FloatSub = "float_sub"(Number, Number) -> Number;
+    FloatMul = "float_mul"(Number, Number) -> Number;
+    FloatDiv = "float_div"(Number, Number) -> Number;
+    FloatStr = "float_str"(Number) -> Text;
+    /// The text's SHA-256, in lower-case hex.
+    Sha256 = "sha256"(Text) -> Text;
+}
+
+impl F {
+    /// The function at `i` in `FUNCTIONS`.
+    pub fn of(i: u32) -> Option<F> {
+        F::ALL.get(i as usize).copied()
+    }
+
+    /// Its signature.
+    pub fn sig(self) -> &'static Function {
+        &FUNCTIONS[self as usize]
+    }
+}
+
+/// The function a rule's call `name` with `arity` arguments is, and whether its first two arguments swap: an
+/// operator (`+`, `-`, `*`, `/`, `%`), `.rerail`'s names (`@add`, `@strlen`, `@substr`, …), the data layer's SQL
+/// names (`@instr`, `@like`, …; `like(x, pattern)` is SQL's `like(pattern, x)`), or the table's own.
+pub fn by_name(name: &[u8], arity: usize) -> Option<(F, bool)> {
+    let f = match (name, arity) {
+        (b"+" | b"add", 2) => F::Add,
+        (b"-" | b"sub", 2) => F::Sub,
+        (b"*" | b"mul", 2) => F::Mul,
+        (b"/" | b"div", 2) => F::Div,
+        (b"%", 2) => F::Mod,
+        (b"max" | b"rr_max", 2) => F::Max,
+        (b"min" | b"rr_min", 2) => F::Min,
+        (b"strlen" | b"length" | b"sql_length", 1) => F::Strlen,
+        (b"to_string", 1) => F::ToString,
+        (b"substr", 3) => F::Substr,
+        (b"place", 2) => F::Place,
+        (b"place_path", 1) => F::PlacePath,
+        (b"place_line", 1) => F::PlaceLine,
+        (b"instr", 2) => F::SqlInstr,
+        (b"trim", 1) => F::SqlTrim,
+        (b"trim", 2) => F::SqlTrim2,
+        (b"ltrim", 1) => F::SqlLtrim,
+        (b"ltrim", 2) => F::SqlLtrim2,
+        (b"rtrim", 2) => F::SqlRtrim2,
+        (b"upper", 1) => F::SqlUpper,
+        (b"replace", 3) => F::SqlReplace,
+        (b"like", 2) => return Some((F::SqlLike, true)),
+        (b"cast_int", 1) => F::SqlCastInt,
+        (b"char", 1) => F::SqlChar,
+        (b"substr_bytes", 3) => F::SqlSubstrBytes,
+        (b"sql_lower", 1) => F::AsciiLower,
+        _ => *F::ALL.iter().find(|f| f.sig().name.as_bytes() == name && f.sig().args.len() == arity)?,
+    };
+    Some((f, false))
+}
+
+/// Where an inverse reading takes an argument from: the call's result, one of its arguments, or the empty text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Src {
+    Result,
+    Arg(u8),
+    Empty,
+}
+
+/// A function read backwards: with its result and the arguments `bound` (a mask of argument places) bound, argument
+/// `binds` is `via` of `args`. Reading it so gives the rows the forward reading gives where it has a value, and no
+/// others: `via`'s value put back through the function gives the result again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inverse {
+    pub bound: u8,
+    pub binds: u8,
+    pub via: F,
+    pub args: [Src; 3],
+}
+
+/// The inverse readings of `f`: `@add` with its result and one operand bound gives the other; `@sub` alike;
+/// `@str_concat` with its result and one part bound gives the other (`str_between`).
+pub fn inverses(f: F) -> &'static [Inverse] {
+    use Src::{Arg, Empty, Result};
+    const fn inv(bound: u8, binds: u8, via: F, args: [Src; 3]) -> Inverse {
+        Inverse { bound, binds, via, args }
+    }
+    const ADD: &[Inverse] = &[inv(0b01, 1, F::Sub, [Result, Arg(0), Empty]), inv(0b10, 0, F::Sub, [Result, Arg(1), Empty])];
+    const SUB: &[Inverse] = &[inv(0b01, 1, F::Sub, [Arg(0), Result, Empty]), inv(0b10, 0, F::Add, [Result, Arg(1), Empty])];
+    const CONCAT: &[Inverse] = &[inv(0b01, 1, F::StrBetween, [Result, Arg(0), Empty]), inv(0b10, 0, F::StrBetween, [Result, Empty, Arg(1)])];
+    match f {
+        F::Add => ADD,
+        F::Sub => SUB,
+        F::StrConcat => CONCAT,
+        _ => &[],
+    }
+}
+
+/// An argument's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arg<'a> {
+    Number(i64),
+    Text(&'a [u8]),
+}
+
+/// A call's value: a number, or a text, which its `Out` holds (counted, or written).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    Number(i64),
+    Text,
+}
+
+/// A text result: counted (`Out::count`: its length, the map step's `count` phase), or written into the room the
+/// count gave it (`Out::into`). The same code makes it both times, so the count is the length written.
+pub struct Out<'a> {
+    buf: Option<&'a mut [u8]>,
+    n: usize,
+}
+
+impl Out<'_> {
+    /// A count: nothing written, the length kept.
+    pub fn count() -> Out<'static> {
+        Out { buf: None, n: 0 }
+    }
+
+    /// The length counted or written.
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    /// Whether nothing was put.
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    fn push(&mut self, b: &[u8]) {
+        if let Some(d) = self.buf.as_deref_mut().and_then(|buf| buf.get_mut(self.n..self.n + b.len())) {
+            d.copy_from_slice(b);
+        }
+        self.n += b.len();
+    }
+
+    fn push_str(&mut self, s: &str) {
+        self.push(s.as_bytes());
+    }
+
+    fn push_char(&mut self, c: char) {
+        self.push_str(c.encode_utf8(&mut [0; 4]));
+    }
+
+    /// `s` written at `at`, a place this text's count gave (a text made back to front: `join`).
+    fn put_at(&mut self, at: usize, s: &str) {
+        if let Some(d) = self.buf.as_deref_mut().and_then(|buf| buf.get_mut(at..at + s.len())) {
+            d.copy_from_slice(s.as_bytes());
+        }
+    }
+}
+
+impl<'a> Out<'a> {
+    /// A text written into `buf`, the room its count gave.
+    pub fn into(buf: &'a mut [u8]) -> Out<'a> {
+        Out { buf: Some(buf), n: 0 }
+    }
+}
+
+impl core::fmt::Write for Out<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.push_str(s);
+        Ok(())
+    }
+}
+
+/// Function `f` of `args` (its signature's kinds, in order): its value, a text's put into `out`; `None` where it has
+/// none (a wrong kind, a text that is not UTF-8, or a value the function has none for).
+pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
+    let sig = f.sig();
+    if args.len() != sig.args.len() {
+        return None;
+    }
+    let mut t: [&str; 3] = [""; 3];
+    let mut n: [i64; 3] = [0; 3];
+    for (i, (a, k)) in args.iter().zip(sig.args).enumerate() {
+        match (a, k) {
+            (Arg::Text(b), Kind::Text) => t[i] = core::str::from_utf8(b).ok()?,
+            (Arg::Number(v), Kind::Number) => n[i] = *v,
+            _ => return None,
+        }
+    }
+    let num = |v: i64| Some(Value::Number(v));
+    let text = Some(Value::Text);
+    match f {
+        F::Add => n[0].checked_add(n[1]).map(Value::Number),
+        F::Sub => n[0].checked_sub(n[1]).map(Value::Number),
+        F::Mul => n[0].checked_mul(n[1]).map(Value::Number),
+        F::Div => n[0].checked_div(n[1]).map(Value::Number),
+        F::Mod => n[0].checked_rem(n[1]).map(Value::Number),
+        F::Max => num(n[0].max(n[1])),
+        F::Min => num(n[0].min(n[1])),
+        F::FlatBin => num(flat_bin(t[0], n[1], n[2])),
+        F::Place => num(rerail_blocks::located::place(n[0], n[1]).unwrap_or(-1)),
+        F::PlacePath => rerail_blocks::located::place_parts(n[0]).map(|(p, _)| Value::Number(p)),
+        F::PlaceLine => rerail_blocks::located::place_parts(n[0]).map(|(_, l)| Value::Number(l)),
+        F::Strlen => num(t[0].chars().count() as i64),
+        F::StrCmp => num(t[0].cmp(t[1]) as i64),
+        F::ToNumber => to_number(t[0]).map(Value::Number),
+        F::SqlInstr => num(t[0].find(t[1]).map_or(0, |at| t[0][..at].chars().count() as i64 + 1)),
+        F::SqlCastInt => num(sql_cast_int(t[0])),
+        F::SqlChar => {
+            out.push_char(u32::try_from(n[0]).ok().and_then(char::from_u32).unwrap_or('\u{FFFD}'));
+            text
+        }
+        F::SqlLike => num(i64::from(sql_like(t[1], t[0]))),
+        F::ToString => {
+            let _ = write!(out, "{}", n[0]);
+            text
+        }
+        F::ZeroPad => {
+            let _ = write!(out, "{:0w$}", n[0], w = n[1].clamp(0, 64) as usize);
+            text
+        }
+        F::Qname => {
+            out.push_str(t[0]);
+            out.push_str("#");
+            out.push_str(t[1]);
+            text
+        }
+        F::PkgUp => {
+            out.push_str(pkg_up(t[0], n[1]));
+            text
+        }
+        F::Head => {
+            out.push_str(t[0].split('.').next().unwrap_or(""));
+            text
+        }
+        F::Dir => {
+            out.push_str(t[0].rsplit_once('/').map_or("", |(d, _)| d));
+            text
+        }
+        F::Join => {
+            join(t[0], t[1], out);
+            text
+        }
+        F::GlobSub => {
+            glob_sub(t[0], t[1], t[2], out);
+            text
+        }
+        F::PackageOf => {
+            out.push_str(t[0]);
+            text
+        }
+        F::Slice => {
+            out.push_str(slice(t[0], n[1], n[2]));
+            text
+        }
+        F::JsonStr => {
+            json_str(t[0], out);
+            text
+        }
+        F::ShellUnquote => {
+            shell_unquote(t[0], out);
+            text
+        }
+        F::AsciiLower => {
+            for b in t[0].bytes() {
+                out.push(&[b.to_ascii_lowercase()]);
+            }
+            text
+        }
+        F::SqlUpper => {
+            for b in t[0].bytes() {
+                out.push(&[b.to_ascii_uppercase()]);
+            }
+            text
+        }
+        F::StrConcat => {
+            out.push_str(t[0]);
+            out.push_str(t[1]);
+            text
+        }
+        F::StrBetween => {
+            out.push_str(t[0].strip_prefix(t[1]).and_then(|rest| rest.strip_suffix(t[2]))?);
+            text
+        }
+        F::SqlSubstr => {
+            out.push_str(chars_range(t[0], substr_range(t[0].chars().count(), n[1], Some(n[2]))));
+            text
+        }
+        F::SqlSubstr2 => {
+            out.push_str(chars_range(t[0], substr_range(t[0].chars().count(), n[1], None)));
+            text
+        }
+        F::SqlSubstrBytes => {
+            if t[0].is_empty() {
+                return None;
+            }
+            let (a, b) = substr_range(t[0].len(), n[1], Some(n[2]));
+            for chunk in t[0].as_bytes()[a..b].utf8_chunks() {
+                out.push_str(chunk.valid());
+                if !chunk.invalid().is_empty() {
+                    out.push_char('\u{FFFD}');
+                }
+            }
+            text
+        }
+        F::SqlTrim => {
+            out.push_str(t[0].trim_matches(' '));
+            text
+        }
+        F::SqlTrim2 => {
+            out.push_str(t[0].trim_matches(|c| t[1].contains(c)));
+            text
+        }
+        F::SqlLtrim => {
+            out.push_str(t[0].trim_start_matches(' '));
+            text
+        }
+        F::SqlLtrim2 => {
+            out.push_str(t[0].trim_start_matches(|c| t[1].contains(c)));
+            text
+        }
+        F::SqlRtrim2 => {
+            out.push_str(t[0].trim_end_matches(|c| t[1].contains(c)));
+            text
+        }
+        F::SqlReplace => {
+            if t[1].is_empty() {
+                out.push_str(t[0]);
+            } else {
+                let mut last = 0;
+                for (at, _) in t[0].match_indices(t[1]) {
+                    out.push_str(&t[0][last..at]);
+                    out.push_str(t[2]);
+                    last = at + t[1].len();
+                }
+                out.push_str(&t[0][last..]);
+            }
+            text
+        }
+        F::Substr => {
+            out.push_str(chars_range(t[0], substr_range(t[0].chars().count(), n[1].saturating_add(1), Some(n[2]))));
+            text
+        }
+        F::ToFloat => t[0].trim().parse::<f64>().ok().filter(|f| !f.is_nan()).map(|f| Value::Number(float_key(f))),
+        F::FloatAdd | F::FloatSub | F::FloatMul | F::FloatDiv => {
+            let (a, b) = (float_of(n[0]), float_of(n[1]));
+            let v = match f {
+                F::FloatAdd => a + b,
+                F::FloatSub => a - b,
+                F::FloatMul => a * b,
+                _ => a / b,
+            };
+            (!v.is_nan()).then(|| Value::Number(float_key(v)))
+        }
+        F::FloatStr => {
+            let _ = write!(out, "{}", float_of(n[0]));
+            text
+        }
+        F::Sha256 => {
+            for b in sha256(t[0].as_bytes()) {
+                let _ = write!(out, "{b:02x}");
+            }
+            text
+        }
+    }
+}
+
+fn flat_bin(op: &str, x: i64, y: i64) -> i64 {
+    const TOP: i64 = 1 << 62;
+    let small = |v: i64| v.unsigned_abs() < 1 << 40;
+    let v = match op {
+        _ if x == TOP || y == TOP => None,
+        "+" => x.checked_add(y),
+        "-" => x.checked_sub(y),
+        "*" if small(x) && small(y) => x.checked_mul(y),
+        _ => None,
+    };
+    v.unwrap_or(TOP)
+}
+
+/// A float as an integer key that orders as the floats do: its bits, with every bit but the sign flipped for a
+/// negative float; -0.0 is 0.0.
+pub fn float_key(f: f64) -> i64 {
+    let bits = (if f == 0.0 { 0.0 } else { f }).to_bits() as i64;
+    if bits < 0 { bits ^ i64::MAX } else { bits }
+}
+
+/// The float of a key (`float_key`).
+pub fn float_of(key: i64) -> f64 {
+    f64::from_bits((if key < 0 { key ^ i64::MAX } else { key }) as u64)
+}
+
+/// Soufflé's `to_number(s)`: `0x…` hexadecimal and `0b…` binary (either after a `-`), else decimal, as C's `strtoll`.
+fn to_number(s: &str) -> Option<i64> {
+    if let Some(rest) = s.strip_prefix("-0b") {
+        return strtoll(rest, 2, true);
+    }
+    if let Some(rest) = s.strip_prefix("0b") {
+        return strtoll(rest, 2, false);
+    }
+    strtoll(s, if s.starts_with("0x") || s.starts_with("-0x") { 16 } else { 10 }, false)
+}
+
+/// C's `strtoll(s, base)` as C++'s `stoll` uses it: none where `stoll` throws (no digits, out of range). `signed` is a
+/// `-` already read (`-0b…` is `strtoll("-…", 2)`: its sign read, the digits next).
+fn strtoll(s: &str, base: u32, signed: bool) -> Option<i64> {
+    let (neg, s) = if signed {
+        (true, s)
+    } else {
+        let s = s.trim_start_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r']);
+        match s.as_bytes().first() {
+            Some(b'-') => (true, &s[1..]),
+            Some(b'+') => (false, &s[1..]),
+            _ => (false, s),
+        }
+    };
+    let s = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(rest) if base == 16 && rest.starts_with(|c: char| c.is_ascii_hexdigit()) => rest,
+        _ => s,
+    };
+    let digits = s.find(|c: char| !c.is_digit(base)).unwrap_or(s.len());
+    if digits == 0 {
+        return None;
+    }
+    let magnitude = i128::from_str_radix(&s[..digits], base).ok()?;
+    i64::try_from(if neg { -magnitude } else { magnitude }).ok()
+}
+
+/// SQLite's `CAST(x AS INTEGER)` of text: its leading integer (after spaces, with a sign), 0 where it has none.
+fn sql_cast_int(x: &str) -> i64 {
+    let t = x.trim_start();
+    let (sign, digits) = match t.as_bytes().first() {
+        Some(b'-') => (-1, &t[1..]),
+        Some(b'+') => (1, &t[1..]),
+        _ => (1, t),
+    };
+    let end = digits.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(digits.len());
+    digits[..end].parse::<i64>().map_or(0, |v| sign * v)
+}
+
+/// SQLite's `x LIKE pattern` (`like(pattern, x)`): `%` any run, `_` one character, ASCII letters in either case.
+fn sql_like(p: &str, s: &str) -> bool {
+    let mut pc = p.chars();
+    match pc.next() {
+        None => s.is_empty(),
+        Some('%') => {
+            let rest = pc.as_str();
+            let mut t = s;
+            loop {
+                if sql_like(rest, t) {
+                    return true;
+                }
+                let mut tc = t.chars();
+                if tc.next().is_none() {
+                    return false;
+                }
+                t = tc.as_str();
+            }
+        }
+        Some(c) => {
+            let mut sc = s.chars();
+            match sc.next() {
+                Some(d) if c == '_' || c.eq_ignore_ascii_case(&d) => sql_like(pc.as_str(), sc.as_str()),
+                _ => false,
+            }
+        }
+    }
+}
+
+/// `@pkg_up("a.b.c", 1)` = `"a.b"`: `q` without its last `k` dotted parts; `""` past the root.
+fn pkg_up(q: &str, k: i64) -> &str {
+    if q.is_empty() {
+        return "";
+    }
+    let parts = q.split('.').count();
+    let keep = parts.saturating_sub(usize::try_from(k.max(0)).unwrap_or(usize::MAX));
+    if keep == 0 {
+        return "";
+    }
+    q.match_indices('.').nth(keep - 1).map_or(q, |(at, _)| &q[..at])
+}
+
+/// `@join("src/a", "../c")` = `"src/c"`: the path `rel` names from `dir`, with `.` and `..` resolved. Made back to
+/// front: a part is kept unless a `..` after it takes it, so the parts are walked from the end, counted, then written
+/// from the end of the room the count gave.
+fn join(dir: &str, rel: &str, out: &mut Out<'_>) {
+    let base = if rel.starts_with('/') { "" } else { dir };
+    // Every part, from the last: `rel`'s, whose `.` and `..` are resolved, then `dir`'s, taken as they stand.
+    let parts = || rel.rsplit('/').map(|p| (p, true)).chain(base.rsplit('/').map(|p| (p, false)));
+    let kept = || {
+        let mut skip = 0usize;
+        parts()
+            .filter(move |&(p, resolved)| match p {
+                "" => false,
+                "." if resolved => false,
+                ".." if resolved => {
+                    skip += 1;
+                    false
+                }
+                _ if skip > 0 => {
+                    skip -= 1;
+                    false
+                }
+                _ => true,
+            })
+            .map(|(p, _)| p)
+    };
+    let (len, count) = kept().fold((0, 0), |(l, c), p| (l + p.len(), c + 1));
+    let total = len + count.max(1) - 1;
+    let start = out.n;
+    let mut end = start + total;
+    for (i, p) in kept().enumerate() {
+        if i > 0 {
+            end -= 1;
+            out.put_at(end, "/");
+        }
+        end -= p.len();
+        out.put_at(end, p);
+    }
+    out.n = start + total;
+}
+
+/// `@glob_sub("@/*", "src/*", "@/lib/x")` = `"src/lib/x"`: `s` matched against `pat` (one `*`, or none), and what
+/// the `*` matched put in `to`'s first `*`; `""` if it does not match.
+fn glob_sub(pat: &str, to: &str, s: &str, out: &mut Out<'_>) {
+    match pat.split_once('*') {
+        None if s == pat => out.push_str(to),
+        None => {}
+        Some((before, after)) if s.len() >= before.len() + after.len() && s.starts_with(before) && s.ends_with(after) => {
+            let mid = &s[before.len()..s.len() - after.len()];
+            match to.split_once('*') {
+                Some((a, b)) => {
+                    out.push_str(a);
+                    out.push_str(mid);
+                    out.push_str(b);
+                }
+                None => out.push_str(to),
+            }
+        }
+        Some(_) => {}
+    }
+}
+
+/// `@slice("_name", 1, 5)` = `"name"`: characters `start` to `end - 1`, a negative position counting from the end.
+fn slice(s: &str, start: i64, end: i64) -> &str {
+    let n = s.chars().count() as i64;
+    let at = |i: i64| (if i < 0 { n + i } else { i }).clamp(0, n) as usize;
+    let (a, b) = (at(start), at(end));
+    if a >= b { "" } else { chars_range(s, (a, b)) }
+}
+
+/// Characters `a..b` of `s`.
+fn chars_range(s: &str, (a, b): (usize, usize)) -> &str {
+    let byte = |k: usize| s.char_indices().nth(k).map_or(s.len(), |(i, _)| i);
+    let from = byte(a);
+    &s[from..from + s[from..].char_indices().nth(b - a).map_or(s.len() - from, |(i, _)| i)]
+}
+
+/// `substr`'s range of `len` items, as SQLite's `substrFunc` computes it (`y` from 1, or from the end where negative;
+/// `z` none for `substr(x, y)`, a negative `z` the items before `y`).
+fn substr_range(len: usize, y: i64, z: Option<i64>) -> (usize, usize) {
+    let len = len as i64;
+    let (mut p1, mut p2) = (y, z.unwrap_or(i64::MAX / 2));
+    let negative = p2 < 0;
+    if negative {
+        p2 = p2.saturating_neg();
+    }
+    if p1 < 0 {
+        p1 += len;
+        if p1 < 0 {
+            p2 = p2.saturating_add(p1).max(0);
+            p1 = 0;
+        }
+    } else if p1 > 0 {
+        p1 -= 1;
+    } else if p2 > 0 {
+        p2 -= 1;
+    }
+    if negative {
+        p1 -= p2;
+        if p1 < 0 {
+            p2 += p1;
+            p1 = 0;
+        }
+    }
+    let start = p1.clamp(0, len) as usize;
+    let end = p1.saturating_add(p2).clamp(0, len) as usize;
+    (start, end.max(start))
+}
+
+/// `s` as a JSON string literal, quotes included: `"`, `\` and controls escaped, non-ASCII kept.
+fn json_str(s: &str, out: &mut Out<'_>) {
+    out.push_str("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push_char(c),
+        }
+    }
+    out.push_str("\"");
+}
+
+/// A POSIX shell word's value: `'…'` as it stands, `"…"` with `\` escaping only `$`, `` ` ``, `"`, `\` and a newline,
+/// and a `\` outside quotes escaping the next character.
+fn shell_unquote(w: &str, out: &mut Out<'_>) {
+    let mut chars = w.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                for c in chars.by_ref().take_while(|&c| c != '\'') {
+                    out.push_char(c);
+                }
+            }
+            '"' => {
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some(e @ ('$' | '`' | '"' | '\\')) => out.push_char(e),
+                            Some('\n') => {}
+                            Some(e) => {
+                                out.push_char('\\');
+                                out.push_char(e);
+                            }
+                            None => out.push_char('\\'),
+                        },
+                        c => out.push_char(c),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') => {}
+                Some(e) => out.push_char(e),
+                None => out.push_char('\\'),
+            },
+            c => out.push_char(c),
+        }
+    }
+}
+
+/// SHA-256 (FIPS 180-4) of `m`.
+fn sha256(m: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    // The message's blocks, the last one or two padded: `0x80`, zeros, then its length in bits.
+    let blocks = (m.len() + 9).div_ceil(64);
+    for b in 0..blocks {
+        let mut block = [0u8; 64];
+        for (i, x) in block.iter_mut().enumerate() {
+            let at = b * 64 + i;
+            *x = match at {
+                _ if at < m.len() => m[at],
+                _ if at == m.len() => 0x80,
+                _ if at >= blocks * 64 - 8 => ((m.len() as u64 * 8) >> (8 * (blocks * 64 - 1 - at))) as u8,
+                _ => 0,
+            };
+        }
+        let mut w = [0u32; 64];
+        for i in 0..64 {
+            w[i] = if i < 16 {
+                u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]])
+            } else {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+            };
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for (x, y) in h.iter_mut().zip(v) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut d = [0u8; 32];
+    for (i, x) in h.iter().enumerate() {
+        d[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+    }
+    d
+}
+
+#[cfg(test)]
+mod tests;

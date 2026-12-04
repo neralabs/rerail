@@ -2050,6 +2050,7 @@ pub fn px_patterns(chb: &[u8], rels: &[u8], group: u32) -> Option<([(u32, u32); 
 
 /// A map's facts by meaning: its keys' count, its entries as a set (where a key lies is the device's race), and each
 /// pattern index's words, then each bucket's places as a set (their order in it the writers' race).
+#[cfg(any(test, feature = "facts"))]
 pub fn map_facts(map: &[u8]) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
     use alloc::vec::Vec;
     if map.len() < MAP_AT {
