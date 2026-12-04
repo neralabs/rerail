@@ -1,0 +1,1 @@
+The rules in a repository's `.rerail/rules` folder are called this repository's own rules, in `rerail packs list`, `rerail rules show`, the note on a steer and the docs, where they were this worktree's own rules.

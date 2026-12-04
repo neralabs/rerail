@@ -36,7 +36,7 @@ Install Rerail, write rules, and see what it does in a session.
 ## Rules, packs and languages
 How rule packs are built, ported, checked and extended.
 
-- [rule-packs.md](rule-packs.md): packs, matching and recommendation, the shipped packs, and a worktree's own rules
+- [rule-packs.md](rule-packs.md): packs, matching and recommendation, the shipped packs, and a repository's own rules
 - [pack-format.md](pack-format.md): pack layout, pack data, provenance records and the validation contract
 - [rule-dimensions.md](rule-dimensions.md): slicing rules across packs by risk, layer, severity and hazard, the values,
   and the side packs they lead to

@@ -9,8 +9,8 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   and the sheet (`#panel`). `app.js` renders it and routes clicks to the region's actions.
 - `frame/` draws the frame: `topbar.js` the top bar (sidebar toggle, the wordmark, which opens Overview, repository
   pill and menu, status with the version, "Pre-release" while it is one, and while there is a release to update to (a newer one, or the pre-release running once promoted to `latest`) "Update available", whose popover gives the
-  command to paste into a coding agent's session, `/rerail-update`, with Copy and Details in Settings) and `sidenav.js` the sidebar (Overview, one item per added rule pack with how many of its
-  rules are on, Created by you, Add rule packs, Create a rule, History by rule and by session, Merge Assist with how
+  command to paste into a coding agent's session, `/rerail-update`, with Copy and Details in Settings) and `sidenav.js` the sidebar (Overview, Custom rules, Create a rule, one item per added rule
+  pack with how many of its rules are on, Add rule packs, History by rule and by session, Merge Assist with how
   many of its conflicts are open and not quiet, Settings).
 - `routes.js` holds the routes as pure functions of the URL: `#overview`, `#pack/<id>`, `#created`, `#packs`,
   `#packs?review=1`, `#create`, `#history` (`?rule=<id>`, and `?outcome=steered|logged` for its chip), `#sessions`
@@ -21,7 +21,8 @@ daemon's `/api` operations and `/healthz` (`api.js`).
 - `actions.js` holds the actions any region may carry (open the sheet, move to a view or repository, a rule's
   switch, a pack's Add and Remove, the time range); `sheet.js` the sheet's own and what a poll loads while it is open.
 - `views/` holds one module per view (`overview`, whose banner for a newer Rerail copies `/rerail-update` and whose day-one welcome opens one of the added packs' pages; `pack` for
-  a pack page and Created by you; `packs` for the catalog, which opens as cards and lists the packs Rerail suggests for the repository
+  a pack page and Custom rules, the rules that come from no pack: the checkout's own `.rerail/rules` and the ones kept on
+  this computer; `packs` for the catalog, which opens as cards and lists the packs Rerail suggests for the repository
   first, each with why and one button that adds them all, then the others, and after the installed packs of each the ones only published on npm, each
   with the command that installs it, and the review; `create`, `history`, `sessions`, `settings`, `merge` for Merge Assist) and the pages shown in their
   place (`access`, `no-repo`, `missing`, `not-set-up`, whose one button opens the catalog); `views/index.js` lists them and says what each module exports.
@@ -30,7 +31,7 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   is quiet, with Dismiss (not a conflict) as the one action, then the dismissed ones folded with who dismissed each
   and when. It renders other people's titles, summaries, hunks, names and links as text nodes only, and links a pull
   request only when `safePeerUrl` accepts it.
-- `render/rule-changes.js` says what changed in the rules created by you, after the fact: a rule added or edited
+- `render/rule-changes.js` says what changed in the custom rules kept on this computer, after the fact: a rule added or edited
   from a coding agent's session or a terminal runs as it is set at once, with nothing asked. Overview's notice counts
   such rules added and edited since it was last dismissed (a week back for a
   browser that never dismissed it; kept per repository in the browser's storage); a pack's page names its rules that
@@ -46,7 +47,7 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   change stream (`GET /api/changes`, followed through `api.js`) says something changed, at most every 5 s while changes
   keep coming;
   `repo-rule-counts.js` reads each repository's rule counts; `attachments.js` writes
-  rule pack changes in click order, `rule-remove.js` deletes a rule created by you from the repository (with Undo:
+  rule pack changes in click order, `rule-remove.js` deletes a custom rule kept on this computer from the repository (with Undo:
   the daemon dates the rule it adds back as new, so Undo keeps when it was first added, per repository in the
   browser's storage, and `keepRestoredDates` in `state.js` gives the rules read after that their first date back),
   and `settings-writes.js` writes rule settings. Merge Assist's writes go through `writeMergeAssist` in `poll.js`:
