@@ -3479,7 +3479,7 @@ impl Em<'_> {
             }
             bytes = m.bytes();
         }
-        (size > 8 && bytes != 0 && size % bytes == 0).then(|| (size / bytes, bytes))
+        (size > bytes && bytes != 0 && size % bytes == 0).then(|| (size / bytes, bytes))
     }
 
     /// If address `a` is in a thread's array: the array (a Rust place), its elements and their bytes, and the
@@ -5346,6 +5346,7 @@ impl Em<'_> {
                         let l = self.lanes(&a, m)?;
                         match op {
                             Op::Not => V::L(self.map(|r| format!("vmvnq_u32({l}[{r}])")), m),
+                            Op::Neg if m == M::F32 => V::L(self.map(|r| format!("veorq_u32({l}[{r}], vdupq_n_u32(0x8000_0000))")), m),
                             Op::Neg => V::L(self.map(|r| format!("vreinterpretq_u32_s32(vnegq_s32(vreinterpretq_s32_u32({l}[{r}])))")), m),
                             Op::LNot => V::K(self.map(|r| format!("vceqzq_u32({l}[{r}])"))),
                             _ => return err(format!("a unary {op:?}")),
@@ -6809,6 +6810,31 @@ impl Em<'_> {
             }
             _ => {}
         }
+        if m == M::F32 {
+            let (x, y) = (self.lanes(a, m)?, self.lanes(b, m)?);
+            let (w, p) = (self.w, self.p);
+            let (xa, ya, out) = (self.tmp(), self.tmp(), self.tmp());
+            self.line(format!("let {xa} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({x});"));
+            self.line(format!("let {ya} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({y});"));
+            self.line(format!("let mut {out} = [0u32; {w}];"));
+            let (expr, cmp) = match op {
+                Op::Add => (format!("(f32::from_bits({xa}[j]) + f32::from_bits({ya}[j])).to_bits()"), false),
+                Op::Sub => (format!("(f32::from_bits({xa}[j]) - f32::from_bits({ya}[j])).to_bits()"), false),
+                Op::Mul => (format!("(f32::from_bits({xa}[j]) * f32::from_bits({ya}[j])).to_bits()"), false),
+                Op::Div => (format!("(f32::from_bits({xa}[j]) / f32::from_bits({ya}[j])).to_bits()"), false),
+                Op::Eq => (format!("if f32::from_bits({xa}[j]) == f32::from_bits({ya}[j]) {{ u32::MAX }} else {{ 0 }}"), true),
+                Op::Ne => (format!("if f32::from_bits({xa}[j]) != f32::from_bits({ya}[j]) {{ u32::MAX }} else {{ 0 }}"), true),
+                Op::Lt => (format!("if f32::from_bits({xa}[j]) < f32::from_bits({ya}[j]) {{ u32::MAX }} else {{ 0 }}"), true),
+                Op::Le => (format!("if f32::from_bits({xa}[j]) <= f32::from_bits({ya}[j]) {{ u32::MAX }} else {{ 0 }}"), true),
+                Op::Gt => (format!("if f32::from_bits({xa}[j]) > f32::from_bits({ya}[j]) {{ u32::MAX }} else {{ 0 }}"), true),
+                Op::Ge => (format!("if f32::from_bits({xa}[j]) >= f32::from_bits({ya}[j]) {{ u32::MAX }} else {{ 0 }}"), true),
+                _ => return err(format!("{op:?} of lanes of {m:?}")),
+            };
+            self.line(format!("for j in 0..{w} {{ {out}[j] = {expr}; }}"));
+            let r = self.tmp();
+            self.line(format!("let {r} = core::mem::transmute::<[u32; {w}], [uint32x4_t; {p}]>({out});"));
+            return Ok(if cmp { V::K(r) } else { V::L(r, M::F32) });
+        }
         if m.bytes() != 4 || m.float() {
             return err(format!("{op:?} of lanes of {m:?}"));
         }
@@ -7260,6 +7286,27 @@ impl Em<'_> {
                 self.of_halves(h, to)
             }
             V::L(l, _) if to == M::B => V::K(self.map(|r| format!("vtstq_u32({l}[{r}], {l}[{r}])"))),
+            V::L(l, _) if (from == M::F32 || to == M::F32) && from != to && from.bytes() <= 4 && to.bytes() <= 4 => {
+                let (w, p) = (self.w, self.p);
+                let (xa, out) = (self.tmp(), self.tmp());
+                self.line(format!("let {xa} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({l});"));
+                self.line(format!("let mut {out} = [0u32; {w}];"));
+                let body = if to == M::F32 {
+                    if from.signed() {
+                        format!("(({xa}[j] as i32) as f32).to_bits()")
+                    } else {
+                        format!("({xa}[j] as f32).to_bits()")
+                    }
+                } else if to.signed() {
+                    format!("(f32::from_bits({xa}[j]) as i32) as u32")
+                } else {
+                    format!("f32::from_bits({xa}[j]) as u32")
+                };
+                self.line(format!("for j in 0..{w} {{ {out}[j] = {body}; }}"));
+                let r = self.tmp();
+                self.line(format!("let {r} = core::mem::transmute::<[u32; {w}], [uint32x4_t; {p}]>({out});"));
+                if to.bytes() < 4 { self.narrowed(r, to) } else { V::L(r, to) }
+            }
             V::L(l, _) if to.bytes() <= 4 && from.bytes() == 4 => self.narrowed(l, to),
             V::L(l, _) if to.bytes() == 4 && from.bytes() < 4 => V::L(l, to),
             V::Iota(f, _) if to.bytes() == 4 => V::Iota(f, to),
@@ -7443,7 +7490,13 @@ impl Em<'_> {
             }
             V::L(l, _) => l.clone(),
             V::S(s, sm) => {
-                let e = if *sm == M::B { format!("if {s} {{ 1 }} else {{ 0 }}") } else { conv(s, *sm, M::U32) };
+                let e = if *sm == M::B {
+                    format!("if {s} {{ 1 }} else {{ 0 }}")
+                } else if *sm == M::F32 {
+                    format!("({s}).to_bits()")
+                } else {
+                    conv(s, *sm, M::U32)
+                };
                 let t = self.tmp();
                 self.line(format!("let {t} = [vdupq_n_u32({e}); {}];", self.p));
                 t
@@ -8613,6 +8666,34 @@ impl Em<'_> {
                     V::L(self.mulhi32(&xs, &ys), m)
                 }
                 (a, _) => return err(format!("the high half of {a:?}'s product of {m:?}")),
+            },
+            Builtin::As => match &args[0] {
+                V::S(s, sm) if *sm == m => V::S(s.clone(), m),
+                V::S(s, _) if m == M::F32 => V::S(format!("f32::from_bits(({s}) as u32)"), M::F32),
+                V::S(s, sm) if *sm == M::F32 => V::S(format!("(({s}).to_bits() as {})", scalar(m)?), m),
+                V::S(s, _) if m == M::F64 => V::S(format!("f64::from_bits(({s}) as u64)"), M::F64),
+                V::S(s, sm) if *sm == M::F64 => V::S(format!("(({s}).to_bits() as {})", scalar(m)?), m),
+                V::S(s, sm) => V::S(conv(s, *sm, m), m),
+                a if m.bytes() == 4 => V::L(self.lanes(a, m)?, m),
+                a if wide(m) => V::L(self.lanes(a, m)?, m),
+                a => return err(format!("As of {a:?} to {m:?}")),
+            },
+            Builtin::Fma => match (&args[0], &args[1], &args[2]) {
+                (V::S(a, _), V::S(b, _), V::S(c, _)) => V::S(format!("(({a}) * ({b}) + ({c}))"), m),
+                (a, b, c) if m == M::F32 => {
+                    let (al, bl, cl) = (self.lanes(a, m)?, self.lanes(b, m)?, self.lanes(c, m)?);
+                    let (w, p) = (self.w, self.p);
+                    let (aa, ba, ca, out) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.line(format!("let {aa} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({al});"));
+                    self.line(format!("let {ba} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({bl});"));
+                    self.line(format!("let {ca} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({cl});"));
+                    self.line(format!("let mut {out} = [0u32; {w}];"));
+                    self.line(format!("for j in 0..{w} {{ {out}[j] = (f32::from_bits({aa}[j]) * f32::from_bits({ba}[j]) + f32::from_bits({ca}[j])).to_bits(); }}"));
+                    let r = self.tmp();
+                    self.line(format!("let {r} = core::mem::transmute::<[u32; {w}], [uint32x4_t; {p}]>({out});"));
+                    V::L(r, M::F32)
+                }
+                _ => return err(format!("Fma of {m:?}")),
             },
             b => return err(format!("the intrinsic {b:?}")),
         })

@@ -33,6 +33,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Error;
 use crate::k::{Builtin, M, Op};
+pub use crate::wasm_wat::disassemble;
 use crate::ssa::{Func, Inst, NONE, O, Shape, Ssa, V};
 
 const SG: u32 = crate::run::W as u32;

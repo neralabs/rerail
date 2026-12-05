@@ -398,7 +398,7 @@ launch's bound blocks.</p>
     <code>launch</code>.</li>
 </ul>
 <div class="note web"><p>Open the <a href="#explorer" data-go="explorer">Explorer</a> and click
-<strong>Validate all 8 kernels</strong> to run every runnable kernel on <strong>AOT Rust WASM SIMD</strong>,
+<strong>Validate all 9 kernels</strong> to run every runnable kernel on <strong>AOT Rust WASM SIMD</strong>,
 <strong>Direct <code>.wasm</code> SIMD</strong>, and <strong>WebGPU WGSL</strong> side-by-side
 against the interpreter oracle right in your browser.</p></div>
 
@@ -414,7 +414,7 @@ against the interpreter oracle right in your browser.</p></div>
       <p>Every stage produced by the engine's own compilers; WebGPU and WASM SIMD run live here.</p>
     </div>
     <div class="val-actions">
-      <button class="val-btn" type="button" id="btn-validate-all">Validate all 8 kernels (WASM + WebGPU)</button>
+      <button class="val-btn" type="button" id="btn-validate-all">Validate all 9 kernels (WASM + WebGPU)</button>
       <span id="gpu-cap" style="font-size:0.8rem;color:var(--muted)"></span>
     </div>
   </div>
@@ -481,6 +481,7 @@ against the interpreter oracle right in your browser.</p></div>
     if (lang === 'plain') return esc(text);
     let re;
     if (lang === 'scm') re = /(;[^\n]*)|("(?:[^"\\]|\\.)*")|(#:[\w-]+)|(\b\d+\b)|(\((?:define|word|room|queue|when|unless|if|do|loop|seed|drain|by-kind|call|phase|begin|break)\b)/g;
+    else if (lang === 'wat') re = /(;;[^\n]*|\(;[\s\S]*?;\))|("(?:[^"\\\n]|\\.)*")|(\$[A-Za-z0-9_.\-]+)|(\b0x[0-9a-fA-F]+\b|-?\b\d+(?:\.\d+)?\b)|(\b(?:v128|i8x16|i16x8|i32x4|i64x2|f32x4|f64x2|i32|i64|f32|f64|local|global|memory)\.[a-z0-9_]+|\b(?:module|type|func|param|result|local|global|memory|export|data|block|loop|if|else|end|br|br_if|br_table|return|call|select|drop|nop|unreachable|mut|i32|i64|f32|f64|v128)\b)/gm;
     else if (lang === 'wgsl') re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*")|(@[A-Za-z_]\w*)|(\b0x[0-9a-fA-F]+[ui]?\b|\b\d+(?:\.\d+)?[uif]?\b)|(\b[A-Za-z_]\w*)/gm;
     else re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)')|(^\s*#\s*\w+)|(\b0x[0-9a-fA-F]+\w*\b|\b\d+\w*\b)|(\b[A-Za-z_]\w*!?)/gm;
     let out = '', last = 0, m;
@@ -494,7 +495,12 @@ against the interpreter oracle right in your browser.</p></div>
       else if (m[4]) cls = 'n';
       else if (m[5]) {
         if (lang === 'scm') cls = 'k';
-        else if (lang === 'wgsl') {
+        else if (lang === 'wat') {
+          if (/^(v128|i8x16|i16x8|i32x4|i64x2|f32x4|f64x2)\./.test(t)) cls = 'm';
+          else if (/^(i32|i64|f32|f64|v128)$/.test(t)) cls = 't';
+          else if (/^(local|global|memory)\./.test(t)) cls = 'p';
+          else cls = 'k';
+        } else if (lang === 'wgsl') {
           if (WGSL_KW.has(t)) cls = 'k';
           else if (TY.test(t)) cls = 't';
           else if (/^(subgroup|workgroup|storage|atomic|count)/.test(t)) cls = 'm';
@@ -544,7 +550,7 @@ against the interpreter oracle right in your browser.</p></div>
     { key: 'avx2', label: 'Rust AVX2', kind: 'cpu', lang: 'rust' },
     { key: 'avx512', label: 'Rust AVX-512', kind: 'cpu', lang: 'rust' },
     { key: 'wasm', label: 'Rust wasm', kind: 'web', lang: 'rust' },
-    { key: 'wasm_direct', label: 'Direct .wasm', kind: 'web', lang: 'plain' },
+    { key: 'wasm_direct', label: 'Direct .wasm', kind: 'web', lang: 'wat' },
   ];
 
   const STAGE_NOTE = {
@@ -1045,7 +1051,7 @@ against the interpreter oracle right in your browser.</p></div>
     btn.disabled = true;
     panel.hidden = false;
     tbody.innerHTML = '';
-    summary.textContent = 'Running all 8 runnable kernels across AOT Rust WASM SIMD, Direct .wasm SIMD, and WebGPU WGSL…';
+    summary.textContent = 'Running all 9 runnable kernels across AOT Rust WASM SIMD, Direct .wasm SIMD, and WebGPU WGSL…';
 
     const order = runnableOrder();
     let aot = null, aotErr = null;

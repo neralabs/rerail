@@ -945,3 +945,17 @@ fn wasm_real_library_and_label_kernels_compile_and_validate() {
     let lm32 = wasm::kernel(&lprog, &lparents, 32).unwrap_or_else(|e| panic!("wasm::kernel label_parents: {e}"));
     validate_with_wasmtime("label_parents_w32", &lm32.bytes);
 }
+
+#[test]
+fn wasm_disassemble_emits_real_wat() {
+    let text = include_str!("../examples/explorer/tile_mma.uglykl");
+    let (prog, k) = compile_ukl("/<kernels>/tile_mma.uglykl", text, "tile_mma");
+    let m = wasm::kernel(&prog, &k, 32).unwrap();
+    let wat = wasm::disassemble(&m.bytes).expect("disassemble tile_mma");
+    assert!(wat.starts_with("(module\n"));
+    assert!(wat.contains("(export \"tile_mma\" (func 1))"));
+    assert!(wat.contains("i32x4."));
+    assert!(wat.contains("f32x4."));
+    assert!(!wat.contains(";; 0xfd"), "unexpected undecoded SIMD opcode in WAT");
+    assert!(!wat.contains(";; 0xfc"), "unexpected undecoded 0xfc opcode in WAT");
+}
