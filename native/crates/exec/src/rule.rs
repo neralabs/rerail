@@ -432,6 +432,18 @@ pub fn chain<R: RuleFacts>(j: &R) -> Result<Chain<R::Fused>, Refused> {
         }
         let mut span = 0;
         for (kind, n, fused, text) in made {
+            // Coalesce consecutive `Kind::Pass` parts (e.g. multiple held `Cat`s or `Step::Unused`s in a row)
+            // without crossing a witness or tail `cut` boundary.
+            if kind == Kind::Pass
+                && kinds.last() == Some(&Kind::Pass)
+                && witness.is_none_or(|(wp, _)| wp != kinds.len())
+                && i + span != cut
+                && spans.last().is_some_and(|&(si, sn)| si + sn == i + span)
+            {
+                spans.last_mut().expect("non-empty").1 += n;
+                span += n;
+                continue;
+            }
             before.push(bound.clone());
             kinds.push(kind);
             spans.push((i + span, n));

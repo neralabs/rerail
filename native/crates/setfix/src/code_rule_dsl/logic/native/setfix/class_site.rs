@@ -289,9 +289,11 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     // cells' (`Cells::document`), as the walk's: each row program and map is given them (`docs_of`,
     // `rowprog::doc_of`), so such a rule has its class (`parsed_strings_are_reached_through_parsed`).
     let steps = &j.steps;
+    let log_unfit_forms = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_LOG_UNFIT_FORMS").is_some());
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-        let built = rerail_join_classes::class::built_kinds(&names);
+        let built = rerail_join_classes::class::built_kinds(&names)
+            || (log_unfit_forms && names.iter().all(|n| rerail_join_classes::class::PART_NAMES.contains(n)));
         // Each chain the site looks up and finds no class of, as the site names it: what `join-lab gen-classes
         // --unfit` builds (`class::UNFIT`, `class::UNBUILT`), the cut's, the whole's, and each from a level's pairs.
         if !built && crate::code_rule_dsl::prof::on() {

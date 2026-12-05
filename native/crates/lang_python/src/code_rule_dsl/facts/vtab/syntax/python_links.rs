@@ -304,8 +304,18 @@ pub struct LinksValue {
     rows: Vec<Vec<i64>>,
 }
 
-/// A read's rows, its symbols as the value's, its documents and numbers as they are.
-struct Read(Vec<Vec<i64>>);
+/// A read's rows, stored flat (`cols` values per row, zero per-row `Vec` allocations), its symbols as the value's,
+/// its documents and numbers as they are.
+struct Read {
+    cols: usize,
+    data: Vec<i64>,
+}
+
+impl Read {
+    fn rows(&self) -> std::slice::ChunksExact<'_, i64> {
+        self.data.chunks_exact(self.cols.max(1))
+    }
+}
 
 impl Executor for Links {
     fn name(&self) -> &'static str {
@@ -335,27 +345,60 @@ impl Executor for Links {
     fn run_cross(&self, call: &CrossCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
         LINKS_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _span = crate::code_rule_dsl::logic::profile::span(|| "python.links".to_owned());
-        // Every read's rows, its symbols' texts asked once for all.
-        let raw: Vec<Vec<Vec<i64>>> = LINKS_READS
-            .iter()
-            .map(|(n, cols)| call.read_opt(n).map_or_else(Vec::new, |r| (0..r.len()).map(|i| (0..cols.len()).map(|c| r.value(i, c)).collect()).collect()))
-            .collect();
+        // Every read's rows into one flat buffer per relation (zero per-row Vec allocations), then remap symbol
+        // columns in-place after one batched atom->text lookup.
+        let mut raw: Vec<(&'static str, &'static str, Vec<i64>)> = Vec::with_capacity(LINKS_READS.len());
         let mut atoms: Vec<i64> = Vec::new();
-        for ((_, cols), rows) in LINKS_READS.iter().zip(&raw) {
-            for row in rows {
-                atoms.extend(cols.bytes().zip(row).filter(|(t, _)| *t == b's').map(|(_, v)| *v));
+        for &(n, cols) in LINKS_READS {
+            let ncols = cols.len();
+            let mut data = Vec::new();
+            if let Some(r) = call.read_opt(n) {
+                let len = r.len();
+                data.reserve(len * ncols);
+                let mut sym_cols = [false; 8];
+                for (c, b) in cols.bytes().enumerate() {
+                    sym_cols[c] = b == b's';
+                }
+                for i in 0..len {
+                    for c in 0..ncols {
+                        let v = r.value(i, c);
+                        data.push(v);
+                        if sym_cols[c] {
+                            atoms.push(v);
+                        }
+                    }
+                }
             }
+            raw.push((n, cols, data));
         }
         atoms.sort_unstable();
         atoms.dedup();
         let texts = (call.texts)(&atoms)?;
         let mut syms = Interner::default();
-        let of: FxHashMap<i64, S> = atoms.iter().zip(&texts).map(|(&a, t)| (a, syms.sym(t))).collect();
-        let reads: FxHashMap<&str, Read> = LINKS_READS
-            .iter()
-            .zip(raw)
-            .map(|((n, cols), rows)| (*n, Read(rows.into_iter().map(|row| cols.bytes().zip(row).map(|(t, v)| if t == b's' { i64::from(of[&v]) } else { v }).collect()).collect())))
-            .collect();
+        syms.texts.reserve(atoms.len());
+        syms.at.reserve(atoms.len());
+        let mut of: FxHashMap<i64, S> = FxHashMap::with_capacity_and_hasher(atoms.len(), Default::default());
+        for (&a, t) in atoms.iter().zip(&texts) {
+            of.insert(a, syms.sym(t));
+        }
+        let mut reads: FxHashMap<&str, Read> = FxHashMap::with_capacity_and_hasher(LINKS_READS.len(), Default::default());
+        for (n, cols, mut data) in raw {
+            let ncols = cols.len();
+            if !data.is_empty() && cols.as_bytes().contains(&b's') {
+                let mut sym_cols = [false; 8];
+                for (c, b) in cols.bytes().enumerate() {
+                    sym_cols[c] = b == b's';
+                }
+                for row in data.chunks_exact_mut(ncols) {
+                    for c in 0..ncols {
+                        if sym_cols[c] {
+                            row[c] = i64::from(of[&row[c]]);
+                        }
+                    }
+                }
+            }
+            reads.insert(n, Read { cols: ncols, data });
+        }
         let given = |n: &str| call.read_opt(n).is_some();
         let rows = links(&reads, &given, &mut syms)?;
         Ok(Arc::new(LinksValue { syms: syms.texts, rows }))
@@ -384,8 +427,13 @@ fn split_dot(q: &str) -> (&str, &str) {
 }
 
 /// The shortlex order of two routes (`rf_shortlex`, and the rules' "later" tests): the shorter first, then by text.
+#[inline]
 fn shortlex(a: &str, b: &str) -> std::cmp::Ordering {
-    strlen(a).cmp(&strlen(b)).then_with(|| a.cmp(b))
+    if a.is_ascii() && b.is_ascii() {
+        a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+    } else {
+        strlen(a).cmp(&strlen(b)).then_with(|| a.cmp(b))
+    }
 }
 
 type Map2<V> = FxHashMap<(S, S), Vec<V>>;
@@ -400,9 +448,10 @@ fn push<K: std::hash::Hash + Eq, V: PartialEq>(m: &mut FxHashMap<K, Vec<V>>, k: 
 /// The cross part, its exits' rows.
 #[allow(clippy::too_many_lines)]
 fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut Interner) -> Result<Vec<Vec<i64>>, String> {
-    let r = |n: &str| reads.get(n).map_or(&[][..], |x| x.0.as_slice());
+    static EMPTY_READ: Read = Read { cols: 1, data: Vec::new() };
+    let r = |n: &str| reads.get(n).unwrap_or(&EMPTY_READ).rows();
     let s = |v: i64| v as S;
-    let set1 = |n: &str, c: usize| -> FxHashSet<S> { r(n).iter().map(|row| s(row[c])).collect() };
+    let set1 = |n: &str, c: usize| -> FxHashSet<S> { r(n).map(|row| s(row[c])).collect() };
     let empty = syms.sym("");
     let class_name = set1("rf_class_name", 1);
     let nonclass = set1("rf_nonclass_name", 1);
@@ -446,7 +495,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
     for row in r("rf_declared") {
         push(&mut declared, (s(row[1]), s(row[2])), s(row[3]));
     }
-    let bare_declared: FxHashSet<(S, S)> = r("rf_bare_declared").iter().map(|row| (s(row[1]), s(row[2]))).collect();
+    let bare_declared: FxHashSet<(S, S)> = r("rf_bare_declared").map(|row| (s(row[1]), s(row[2]))).collect();
     let mut field_decl: Map2<S> = FxHashMap::default();
     for row in r("rf_field_decl") {
         push(&mut field_decl, (s(row[1]), s(row[2])), s(row[3]));
@@ -455,8 +504,8 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
     for row in r("rf_init_param") {
         push(&mut init_param, (s(row[1]), s(row[2])), s(row[3]));
     }
-    let init_named: FxHashSet<(S, S)> = r("rf_init_named").iter().map(|row| (s(row[1]), s(row[2]))).collect();
-    let refs_field: Vec<(S, S)> = r("references_field").iter().map(|row| (s(row[0]), s(row[1]))).collect();
+    let init_named: FxHashSet<(S, S)> = r("rf_init_named").map(|row| (s(row[1]), s(row[2]))).collect();
+    let refs_field: Vec<(S, S)> = r("references_field").map(|row| (s(row[0]), s(row[1]))).collect();
     // The cross part's staged relations, where a stage before made them; else as their rules make them.
     let only_classes: FxHashSet<S> = if given("rf_only_classes") { set1("rf_only_classes", 1) } else { class_name.iter().copied().filter(|&c| is_class(c)).collect() };
     let mut by_class: Map2<S> = FxHashMap::default();
@@ -475,18 +524,22 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
     for row in r("rf_global_class") {
         push(&mut global_class, s(row[1]), s(row[2]));
     }
-    let ref_sym: Vec<[S; 5]> = r("rf_ref_sym").iter().map(|row| [s(row[1]), s(row[2]), s(row[3]), s(row[4]), s(row[5])]).collect();
-    let unq_sym: Vec<[S; 5]> = r("rf_unq_sym").iter().map(|row| [s(row[1]), s(row[2]), s(row[3]), s(row[4]), s(row[5])]).collect();
-    let sib_sym: Vec<(S, S)> = r("rf_sib_sym").iter().map(|row| (s(row[1]), s(row[2]))).collect();
+    let ref_sym: Vec<[S; 5]> = r("rf_ref_sym").map(|row| [s(row[1]), s(row[2]), s(row[3]), s(row[4]), s(row[5])]).collect();
+    let unq_sym: Vec<[S; 5]> = r("rf_unq_sym").map(|row| [s(row[1]), s(row[2]), s(row[3]), s(row[4]), s(row[5])]).collect();
+    let sib_sym: Vec<(S, S)> = r("rf_sib_sym").map(|row| (s(row[1]), s(row[2]))).collect();
+    let mut scratch = String::new();
     let own_fn: FxHashSet<(S, S)> = if given("rf_own_fn") {
-        r("rf_own_fn").iter().map(|row| (s(row[1]), s(row[2]))).collect()
+        r("rf_own_fn").map(|row| (s(row[1]), s(row[2]))).collect()
     } else {
         let unq = syms.sym("unq");
         let mut out = FxHashSet::default();
         for &[_, form, c, x, _] in &ref_sym {
             if form == unq {
-                let q = format!("{}.{}", syms.text(c), syms.text(x));
-                if syms.get(&q).is_some_and(|q| named_fn.contains_key(&q)) {
+                scratch.clear();
+                scratch.push_str(syms.text(c));
+                scratch.push('.');
+                scratch.push_str(syms.text(x));
+                if syms.get(&scratch).is_some_and(|q| named_fn.contains_key(&q)) {
                     out.insert((c, x));
                 }
             }
@@ -579,8 +632,11 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             }
             for (f, route) in first {
                 for (b, _) in bs.iter().filter(|(_, r)| r == route) {
-                    let q = format!("{}.{}", syms.text(*b), syms.text(f));
-                    if let Some(ds) = syms.get(&q).and_then(|q| named_fn.get(&q)) {
+                    scratch.clear();
+                    scratch.push_str(syms.text(*b));
+                    scratch.push('.');
+                    scratch.push_str(syms.text(f));
+                    if let Some(ds) = syms.get(&scratch).and_then(|q| named_fn.get(&q)) {
                         for &d in ds {
                             push(if sup { &mut super_method } else { &mut method }, (c, f), d);
                         }
@@ -969,7 +1025,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
     }
 
     // ---- open definitions: rf_open_name to a fixpoint, then rf_open.
-    let file_open: FxHashSet<i64> = r("rf_file_open").iter().map(|row| row[0]).collect();
+    let file_open: FxHashSet<i64> = r("rf_file_open").map(|row| row[0]).collect();
     let mut open_doc_names: FxHashSet<S> = FxHashSet::default();
     for row in r("rf_doc_name") {
         if file_open.contains(&row[0]) {
@@ -1012,7 +1068,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             break;
         }
     }
-    let mut open: FxHashSet<S> = r("rf_sym_open").iter().map(|row| s(row[1])).collect();
+    let mut open: FxHashSet<S> = r("rf_sym_open").map(|row| s(row[1])).collect();
     for &(t, q) in &sib_sym {
         if open_name.contains(&q) {
             open.insert(t);
