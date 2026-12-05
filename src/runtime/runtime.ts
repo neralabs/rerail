@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { z } from "zod/v4";
@@ -24,10 +24,10 @@ import { autostartDaemon } from "./daemon-control.js";
 import { CallEffectSchema, InactiveSessionError } from "./event-protocol.js";
 import {
   changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, OwedEntrySchema, restoredFinding,
-  type FileDigests, type OwedEntry, type OwedFinding, type OwedSteer,
+  type FileDigests, type OwedEntry, type OwedSteer,
 } from "./owed-ledger.js";
 import {
-  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, ledgerPreimage, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
+  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
   type SessionWalkResume, checkAtResult, type SourceObservationCache,
 } from "../engine/code-rule/code-rule-bridge.js";
 import type { SessionOwner, UnheldSteer } from "../engine/code-rule/attribution/checkout-reader.js";
@@ -41,7 +41,7 @@ import {
 import type { AuditSettings as CheckoutAuditSettings } from "../engine/audit/audit-control-schema.js";
 import { conversationRulesEnabled, firstRepositoryAuditEnabled, missedSteerDigestEnabled, requireExperiment, steerStrategiesEnabled } from "../engine/experimental-features.js";
 import type { AuditRecorder, AuditRecord } from "../engine/audit/audit.js";
-import { SqliteAuditStore, VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
+import { SqliteAuditStore } from "../engine/audit/audit-store.js";
 import { SqliteAuditControlStore, type PolicyOwnerClaim } from "../engine/audit/audit-control.js";
 import { DEFAULT_AUDIT_SETTINGS } from "../engine/audit/audit-control-schema.js";
 import { CheckoutCatalogs, configurationSignatureOf, startingCheckout } from "../engine/code-rule/code-rule-dsl-catalog.js";
@@ -49,11 +49,11 @@ import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
 import { defaultRerailDatabasePath, failWhileWriteLocked } from "../engine/storage/database.js";
-import { makeLedgerFolder, openLedgerFile, readLedgerFile, readLedgerLines, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { makeLedgerFolder, readLedgerFile, readLedgerLines } from "../engine/storage/ledger-paths.js";
 import { keepFolderPrivate } from "../engine/storage/private-files.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { callNamesSecretPath, WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
-import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
+import { scrubValue } from "../engine/secret-scrub.js";
 import { AutomaticRecordingRefused, mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { placeCheckout, placeReached } from "../engine/catalog/checkouts/checkout-placement.js";
 import { GitReads } from "../engine/git.js";
@@ -76,6 +76,7 @@ import { steerOrigin, steerTitle } from "../engine/code-rule/steer-origin.js";
 import { checkoutPathBoundary } from "../engine/path-boundary.js";
 import { SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
 import { isDefaultStorageRoot, sessionDirectory } from "./session-paths.js";
+import { appendRecordLine, RECORDS_GITIGNORE, SESSION_LEDGER, WATERMARKS, writeFixedRecord, type JsonlAppendState } from "./session-records.js";
 import type {
   ContentItem,
   ContentSnapshot,
@@ -669,7 +670,7 @@ const LedgerEntrySchema = z.union([
   OwedEntrySchema,
 ]);
 
-type LedgerEntry =
+export type LedgerEntry =
   | { type: "event"; eventId: string; kind?: string; observedAt?: number }
   | { type: "hud-tracking-start" }
   | { type: "sample"; item: ContentItem }
@@ -691,147 +692,9 @@ export function compactValidated<T>(value: unknown): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/** Whether `value` is a JSON object: a record of keys, not a list. */
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-type RuleMutationEntry = Extract<LedgerEntry, { type: "rule-mutation" }>;
-type EditEffect = Extract<CallEffect, { kind: "edit" }>;
-
-/** What a conversation rule's line keeps as written: its rule, which a session opened again gives back as it was made. */
-const RULE_LINE_KEPT: ReadonlySet<keyof RuleMutationEntry> = new Set(["mutation"] satisfies Array<keyof RuleMutationEntry>);
-/**
- * What a code-rule call's line keeps out of the walk: the files it names and the folder it ran in, as written, since a
- * session opened again checks the call by them, and its effect and preimages, which take their own forms
- * (`callLineForDisk`).
- */
-const CALL_LINE_KEPT: ReadonlySet<keyof RestoredCall> = new Set(["paths", "cwd", "effect", "preimages"] satisfies Array<keyof RestoredCall>);
-/** What a code-rule call's effect keeps as written: the files an edit wrote, which a session opened again checks. */
-const EFFECT_KEPT: ReadonlySet<keyof EditEffect> = new Set(["files"] satisfies Array<keyof EditEffect>);
-/** What a preimage keeps as written: its text, which `ledgerPreimage` has judged and a rewind puts back as the file. */
-const PREIMAGE_KEPT: ReadonlySet<keyof Preimage> = new Set(["text"] satisfies Array<keyof Preimage>);
-/** What an owed line keeps out of the walk: its steers and findings, which take their own form (`owedPlaceForDisk`). */
-const OWED_LINE_KEPT: ReadonlySet<keyof OwedEntry> = new Set(["steers", "findings"] satisfies Array<keyof OwedEntry>);
-/**
- * What an owed steer or finding keeps out of the walk: the files it speaks of (`scope`), as written, since a session
- * opened again judges it stale by them (`changedFiles`), and what each held (`digests`) and its finding (`violation`),
- * which take their own forms (`owedPlaceForDisk`).
- */
-const OWED_PLACE_KEPT: ReadonlySet<keyof OwedSteer | keyof OwedFinding> = new Set(
-  ["scope", "digests", "violation"] satisfies Array<keyof OwedSteer | keyof OwedFinding>,
-);
-
-/**
- * A session ledger line's value as every writer of the ledger (`appendLedgerEntry`) and `rerail scrub`
- * (`scrubbedLedgerLine`) write it, whatever its type and keys, so the two cannot differ: every string scrubbed of
- * secrets (`scrubValue`), under whatever key and at whatever depth, keys included, but what the ledger keeps as
- * written, named once a kind of line: a conversation rule's `mutation` (`RULE_LINE_KEPT`), a code-rule call's files,
- * folder and preimages' text (`callLineForDisk`), and the files and finding an owed steer or finding names
- * (`owedLineForDisk`). The session keeps the original in memory, so matching and steers see it. `line` itself when
- * nothing changes.
- */
-function ledgerLineForDisk<Line>(line: Line): Line {
-  if (!isRecord(line)) return scrubValue(line);
-  // Each form gives back a line of the kind it was given, with every key it held.
-  if (line.type === "rule-mutation") return scrubValueBut(line, RULE_LINE_KEPT);
-  if (line.type === "policy-call") return callLineForDisk(line) as Line;
-  if (line.type === "owed") return owedLineForDisk(line) as Line;
-  return scrubValue(line);
-}
-
-/**
- * A code-rule call's line as the ledger keeps it: what `CALL_LINE_KEPT` names as written, its effect with what
- * `EFFECT_KEPT` names as written, and each preimage under its path as written, in its ledger form (`preimageForDisk`);
- * every other string scrubbed.
- */
-function callLineForDisk(line: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const effect = keptForDisk(line.effect, EFFECT_KEPT);
-  const preimages = valuesForDisk(line.preimages, preimageForDisk);
-  return withValues(scrubValueBut(line, CALL_LINE_KEPT), { effect, preimages });
-}
-
-/**
- * One preimage as the ledger keeps it: one with a text in its ledger form (`ledgerPreimage`), judged on that text
- * alone, whatever its other fields hold: the text whole, every other string scrubbed, or, where it holds a secret, only
- * its SHA-256 and size, never a redacted text, which a rewind would put back as the file. One without a text is
- * scrubbed whole.
- */
-function preimageForDisk(preimage: unknown): unknown {
-  if (!isRecord(preimage) || typeof preimage.text !== "string") return scrubValue(preimage);
-  // A text the session found in a file named like one holding secrets is withheld whatever it holds (`secretTarget`).
-  const { withheld } = ledgerPreimage(preimage.secretTarget === true ? { text: preimage.text, secretTarget: true } : { text: preimage.text });
-  return withheld === undefined ? scrubValueBut(preimage, PREIMAGE_KEPT) : { withheld };
-}
-
-/** What a closed session owes as the ledger keeps it: each steer and finding in its form (`owedPlaceForDisk`). */
-function owedLineForDisk(line: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const steers = listForDisk(line.steers, owedPlaceForDisk);
-  const findings = listForDisk(line.findings, owedPlaceForDisk);
-  return withValues(scrubValueBut(line, OWED_LINE_KEPT), { steers, findings });
-}
-
-/**
- * An owed steer or finding as the ledger keeps it: its `scope` as written, what each file held under the file's path
- * as written, and what identifies its finding, as the audit store keeps a violation's (`VIOLATION_IDENTITY`); every
- * other string scrubbed.
- */
-function owedPlaceForDisk(place: unknown): unknown {
-  if (!isRecord(place)) return scrubValue(place);
-  const digests = valuesForDisk(place.digests, scrubValue);
-  const violation = keptForDisk(place.violation, VIOLATION_IDENTITY);
-  return withValues(scrubValueBut(place, OWED_PLACE_KEPT), { digests, violation });
-}
-
-/** `value` with its own keys in `kept` as it holds them, every other string scrubbed; scrubbed whole when no record. */
-function keptForDisk(value: unknown, kept: ReadonlySet<string>): unknown {
-  return isRecord(value) ? scrubValueBut(value, kept) : scrubValue(value);
-}
-
-/**
- * `record` with each value in the form `form` gives it, under its key as written: the path of a file, which a session
- * opened again reads. Scrubbed whole when it is no record; `record` itself when nothing changes.
- */
-function valuesForDisk(record: unknown, form: (value: unknown) => unknown): unknown {
-  if (!isRecord(record)) return scrubValue(record);
-  const entries = Object.entries(record);
-  const stored = entries.map(([key, value]) => [key, form(value)] as const);
-  return stored.every(([, value], index) => value === entries[index]![1]) ? record : Object.fromEntries(stored);
-}
-
-/** `list` with each item in the form `form` gives it; scrubbed whole when it is no list. `list` itself when nothing changes. */
-function listForDisk(list: unknown, form: (item: unknown) => unknown): unknown {
-  if (!Array.isArray(list)) return scrubValue(list);
-  const stored = list.map((item: unknown) => form(item));
-  return stored.every((item, index) => item === list[index]) ? list : stored;
-}
-
-/** `record` with `values` laid over it, each under its key; `record` itself when each is the value it holds there. */
-function withValues(record: Readonly<Record<string, unknown>>, values: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const changed = Object.entries(values).filter(([key, value]) => value !== record[key]);
-  return changed.length === 0 ? record : { ...record, ...Object.fromEntries(changed) };
-}
-
-/** Appends `entry` to the session ledger at `path` in the ledger's disk form (`ledgerLineForDisk`). */
+/** Appends `entry` to the session ledger at `path` in the ledger's disk form (`SESSION_LEDGER`). */
 async function appendLedgerEntry(path: string, entry: LedgerEntry, state: JsonlAppendState): Promise<void> {
-  await appendJsonLine(path, ledgerLineForDisk(entry), state);
-}
-
-/**
- * One line of an existing session ledger as `rerail scrub` rewrites it: its value in the form every writer of the
- * ledger writes (`ledgerLineForDisk`), so a text under a key this build does not know, or one a damaged byte or a hand
- * edit renamed or added, is scrubbed as a sample's text is. Undefined when the value stays as it is, or the line is no
- * JSON.
- */
-export function scrubbedLedgerLine(line: string): string | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
-  const stored = ledgerLineForDisk(value);
-  return stored === value ? undefined : JSON.stringify(stored);
+  await appendRecordLine(SESSION_LEDGER, path, entry, state);
 }
 
 /**
@@ -860,11 +723,6 @@ class MutableContentSource implements ContentSource {
   async read(): Promise<ContentSnapshot> {
     return { id: `${this.id}@${this.#revision}`, items: [...this.#items.values()] };
   }
-}
-
-interface JsonlAppendState {
-  prefix: "" | "\n";
-  truncateTo: number | null;
 }
 
 /** A line of `watermarks.jsonl`: every assignment as of one revision. */
@@ -915,7 +773,8 @@ class JsonlWatermarkStore implements WatermarkStore {
     }
     if (changed.length > 0) {
       this.#revision += 1;
-      await appendJsonLine(
+      await appendRecordLine(
+        WATERMARKS,
         this.#path,
         { revision: this.#revision, assignments: [...this.#assignments.values()] },
         this.#appendState,
@@ -1439,34 +1298,6 @@ async function readLines(path: string, take: (value: unknown) => void): Promise<
 }
 
 /**
- * Appends one line through a descriptor that follows no symlink, in a folder checked as `makeLedgerFolder` checks it,
- * first cutting off a last line a write left unfinished (`truncateTo`) through a descriptor of its own: on Windows one
- * opened to append may only append, and its truncate fails with EPERM.
- */
-async function appendJsonLine(path: string, value: unknown, state: JsonlAppendState): Promise<void> {
-  await makeLedgerFolder(dirname(path));
-  if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
-  try {
-    await handle.appendFile(`${state.prefix}${JSON.stringify(value)}\n`, "utf8");
-  } finally {
-    await handle.close();
-  }
-  state.prefix = "";
-  state.truncateTo = null;
-}
-
-/** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
-async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_CREAT);
-  try {
-    await handle.truncate(bytes);
-  } finally {
-    await handle.close();
-  }
-}
-
-/**
  * What the session store keeps of `event`: scrubbed of secrets (`scrubValue`), and a result whose call named a
  * secret-like path (`withheld`) without its output. The live event, which rules match, keeps them.
  */
@@ -1493,7 +1324,7 @@ function withheldOutput(output: unknown): Withheld & { bytes?: number } {
   };
 }
 
-const SESSION_RECORDS_GITIGNORE = "# Created by Rerail: session records stay out of Git.\n*\n";
+const SESSION_RECORDS_GITIGNORE = RECORDS_GITIGNORE.text;
 
 /**
  * Session records hold what the person typed, and the storage root defaults to `<checkout>/.rerail/sessions`. A
@@ -1516,7 +1347,7 @@ async function ignoreInGit(storageRoot: string): Promise<void> {
   const path = join(storageRoot, ".gitignore");
   if (keptAsFound(await foundGitignore(path, storageRoot))) return;
   try {
-    await writeLedgerFile(path, storageRoot, SESSION_RECORDS_GITIGNORE, 0o644);
+    await writeFixedRecord(RECORDS_GITIGNORE, path);
   } catch (error) {
     if (!newFileRefused(error) || !leftToAnother(await foundGitignore(path, storageRoot))) throw error;
     process.stderr.write(`rerail: left ${path} to the account that may add files to ${storageRoot}: this account may not, and that account's Rerail writes it\n`);

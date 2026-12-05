@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AdapterDelivery, sessionStartNote } from "../../src/engine/index.js";
-import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, type DaemonMachine, type EngineEndpoint } from "../../src/runtime/index.js";
+import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, HELD_STEERS, type DaemonMachine, type EngineEndpoint } from "../../src/runtime/index.js";
 import { defaultEngineSocketPath } from "../../src/daemon/index.js";
 import {
   emitHookOutput,
@@ -18,7 +18,6 @@ import {
   readPending,
   replacePending,
   routeDeliveries,
-  scrubbedPendingText,
   serveHook,
   takePending,
   withPendingFileLock,
@@ -616,7 +615,8 @@ describe("hook host durable state", () => {
       expect(text).not.toContain(secret);
       // Each text is written, scrubbed: none is dropped.
       expect(JSON.parse(text)).toContainEqual(expect.objectContaining(stored));
-      expect(scrubbedPendingText(text)).toBeUndefined();
+      const held: unknown = JSON.parse(text);
+      expect(HELD_STEERS.form(held)).toBe(held);
     };
 
     await holdStopSteers(path, [titled]);
@@ -630,17 +630,16 @@ describe("hook host durable state", () => {
     await asTheScrubWrites();
   });
 
-  it("rewrites a pending file held before steers were scrubbed, and leaves a clean or foreign one", async () => {
+  // A file a hand edit left holding no list, or no JSON, is the scrub's to name or walk (test/cli/scrub-cli.test.ts).
+  it("rewrites a pending file held before steers were scrubbed, and leaves a clean one", async () => {
     const secret = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
-    const older = JSON.stringify([delivery(`key ${secret}`), delivery("plain"), "stray"]);
-    const rewritten = scrubbedPendingText(older);
-    expect(rewritten).not.toContain(secret);
-    expect(JSON.parse(rewritten!)).toEqual([
+    const older: unknown = [delivery(`key ${secret}`), delivery("plain"), "stray"];
+    const rewritten = HELD_STEERS.form(older);
+    expect(JSON.stringify(rewritten)).not.toContain(secret);
+    expect(rewritten).toEqual([
       delivery(`key [redacted:gitlab-token:${createHash("sha256").update(secret).digest("hex").slice(0, 6)}]`), delivery("plain"), "stray",
     ]);
-    expect(scrubbedPendingText(rewritten!)).toBeUndefined();
-    expect(scrubbedPendingText("{\"not\": \"an array\"}")).toBeUndefined();
-    expect(scrubbedPendingText("not json")).toBeUndefined();
+    expect(HELD_STEERS.form(rewritten)).toBe(rewritten);
   });
 
   it("locks a pending file with the lock its session's hooks hold", async () => {

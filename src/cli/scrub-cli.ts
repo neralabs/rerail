@@ -1,6 +1,6 @@
 import { constants, type Dirent, existsSync, lstatSync, writeFileSync } from "node:fs";
 import { type FileHandle, opendir } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
@@ -11,15 +11,17 @@ import { openNoFollow } from "../engine/no-follow.js";
 import {
   eraseFreedPages, openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase,
 } from "../engine/storage/database.js";
-import { openLedgerFile, readLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { readLedgerFile } from "../engine/storage/ledger-paths.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
-import { isStoredItem, storedList } from "../engine/storage/stored-list.js";
+import { storedList } from "../engine/storage/stored-list.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
-import { type HookHost, pendingPath, scrubbedPendingText, withPendingFileLock } from "../harness/hook-adapter.js";
+import { type HookHost, withPendingFileLock } from "../harness/hook-adapter.js";
 import { preUpdateSnapshotPath } from "./project-cli.js";
 import { DAEMON_LOG_FILE } from "../runtime/daemon-control.js";
-import { scrubbedLedgerLine } from "../runtime/runtime.js";
+import {
+  openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine, SESSION_RECORD_STORES, type WholeStore, writeRecord,
+} from "../runtime/session-records.js";
 import { defaultStorageRoot, sessionDirectory } from "../runtime/session-paths.js";
 
 /** Rows read and rewritten per transaction: a running daemon waits on at most one batch. */
@@ -59,8 +61,10 @@ interface DatabaseReport {
 
 /** What `rerail scrub` rewrote below the checkouts' session folders, the files it left, and the folders it could not list. */
 interface SessionFilesReport {
+  /** Lines rewritten in the files a session appends to (its ledger and its watermarks), and the files, its ledgers. */
   lines: number;
   files: number;
+  /** Files rewritten in the held-steers folders: held steers and the files hooks keep beside them. */
   pendingFiles: number;
   checkouts: number;
   skipped: string[];
@@ -117,8 +121,8 @@ function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: B
 }
 
 /**
- * A stored findings list that does not read: its text is no JSON array of objects, or an item lacks a text the audit
- * store scrubs. Only a damaged file or a hand edit leaves one.
+ * A stored findings list that does not read: its text is no JSON array of objects. Only a damaged file or a hand edit
+ * leaves one.
  */
 interface UnreadList {
   readonly why: string;
@@ -126,44 +130,18 @@ interface UnreadList {
   readonly left: boolean;
 }
 
-/** Why a stored item lacks a text its list's `store` scrubs, or null when it holds each one. */
-type MissingText = (item: Readonly<Record<string, unknown>>) => string | null;
-
-/** The text a failure holds, which `storedFailures` scrubs with every other string of it: its message. */
-const failureMissingText: MissingText = item => (typeof item.message === "string" ? null : "an item of it has no message text");
-
 /**
- * The texts a violation holds, which `storedViolations` scrubs with every other string of it: its message, and its
- * fix's text where it has a fix.
+ * How the audit store writes one findings list: each item with every string scrubbed but what identifies it, under
+ * whatever key, so a list whose items hold renamed or added keys is scrubbed and stays JSON.
  */
-const violationMissingText: MissingText = item => {
-  const { fix } = item;
-  const fixText = isStoredItem(fix, "object") ? (fix as { text?: unknown }).text : undefined;
-  if (fix !== undefined && typeof fixText !== "string") return "an item of it has a fix with no text";
-  return failureMissingText(item);
-};
-
-/** How the audit store writes one findings list (`store`), and the texts of an item it scrubs (`missing`). */
 interface FindingsList<Item> {
   readonly store: (items: readonly Item[]) => Item[];
-  readonly missing: MissingText;
 }
 
 /** An audit's or a result page's violations. */
-const VIOLATIONS = { store: storedViolations, missing: violationMissingText };
+const VIOLATIONS = { store: storedViolations };
 /** An audit's or a result page's failures. */
-const FAILURES = { store: storedFailures, missing: failureMissingText };
-
-/**
- * The items of the findings list `text` holds, or why it does not read (`UnreadList`): `storedList`'s reason, a fixed
- * one for a text that is no JSON, or the text an item lacks.
- */
-function findingsItems(text: string, missing: MissingText): unknown[] | string {
-  const items = storedList(text, "object");
-  if (typeof items === "string") return items;
-  // Objects, as `storedList` checked.
-  return items.map(item => missing(item as Readonly<Record<string, unknown>>)).find(why => why !== null) ?? items;
-}
+const FAILURES = { store: storedFailures };
 
 /**
  * A findings list that does not read, with its secrets replaced. One that is JSON has each of its strings scrubbed
@@ -193,10 +171,10 @@ function scrubbedList<Item, Stored extends string | Buffer>(
   list: FindingsList<Item>,
   asText?: (text: Stored) => Stored,
 ): { text: string | Stored; unread: UnreadList | null } {
-  const before = findingsItems(String(stored), list.missing);
+  const before = storedList(String(stored), "object");
   const left = asText === undefined;
   if (typeof before === "string") return { text: left ? stored : asText(stored), unread: { why: before, left } };
-  // Objects holding each text `list.store` scrubs, as `findingsItems` checked; the audit store wrote them as `Item`s.
+  // Objects, as `storedList` checked; the audit store wrote them as `Item`s.
   const items = before as Item[];
   const after = list.store(items);
   const changed = after.some((item, index) => item !== items[index]) || heldOnlyInText(String(stored), () => JSON.stringify(after));
@@ -635,9 +613,9 @@ function writtenFromValue(stored: string): string | undefined {
   return heldOnlyInText(text, write) ? written : undefined;
 }
 
-/** One session ledger line as it is now written (`scrubbedLedgerLine`, `writtenFromValue`); undefined when it stays. */
-function ledgerLine(line: string): string | undefined {
-  return line === "" ? undefined : scrubbedLedgerLine(line) ?? writtenFromValue(line);
+/** One line of a file of `store` as it is now written (`scrubbedRecordLine`, `writtenFromValue`); undefined when it stays. */
+function recordLine(store: LineStore): (line: string) => string | undefined {
+  return line => (line === "" ? undefined : scrubbedRecordLine(store, line) ?? writtenFromValue(line));
 }
 
 /** One `daemon.log` line as the daemon now writes it (`scrubWrites`); undefined when it stays. */
@@ -646,35 +624,79 @@ function logLine(line: string): string | undefined {
   return scrubbed === line ? undefined : scrubbed;
 }
 
+/** The stores of `SESSION_RECORD_STORES` whose files lie in `folder`. */
+const storesIn = (folder: RecordFolder): readonly RecordStore[] => SESSION_RECORD_STORES.filter(store => store.folder === folder);
+
+/** The store a held-steers folder's file named `name` is of (`<digest><store.file>`); undefined for any other file. */
+const heldStoreOf = (name: string): RecordStore | undefined => storesIn("held").find(store => name.endsWith(store.file));
+
 /**
- * Scrubs the steers hooks hold between hooks (`<sessions>/<host>-pending/<session>.json`). A hook reads and replaces
- * one only while it holds that session's lock, and so does this (`withPendingFileLock`), so neither replaces a steer
- * the other wrote. A folder or file that is a link is skipped, never followed. In a held-steer folder this account may
- * not list, those of the sessions the database records, the folder named in `report` as unlisted ({@link listedOrRecorded}).
+ * Scrubs the files hooks keep between hooks (`<sessions>/<host>-pending/`): each file of a store `SESSION_RECORD_STORES`
+ * names there, held steers and the files beside them, in its store's form (`scrubRecordFile`). A folder or file that is
+ * a link is skipped, never followed. In a held-steer folder this account may not list, those of the sessions the
+ * database records, the folder named in `report` as unlisted ({@link listedOrRecorded}).
  */
-async function scrubPending(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
+async function scrubHeldFiles(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
   for (const host of PENDING_HOSTS) {
     const folder = join(sessions, `${host}-pending`);
     if (!realDirectory(folder)) continue;
-    const recorded = () => sessionIds.map(id => pendingPath(sessions, host, id)).filter(path => realFile(path));
-    const paths = await listedOrRecorded(folder, entry => entry.isFile() && entry.name.endsWith(".json"), recorded, "held steer file", report);
-    for (const path of paths) await scrubPendingFile(path, folder, report);
+    const digests = sessionIds.map(id => basename(sessionDirectory(sessions, id)));
+    const recorded = () => digests.flatMap(digest => storesIn("held").map(store => join(folder, `${digest}${store.file}`))).filter(path => realFile(path));
+    const paths = await listedOrRecorded(folder, entry => entry.isFile() && heldStoreOf(entry.name) !== undefined, recorded, "held steer file", report);
+    for (const path of paths) {
+      const store = heldStoreOf(basename(path));
+      if (store !== undefined) await scrubRecordFile(store, path, report);
+    }
   }
 }
 
-/** Scrubs one held-steer file under its session's lock, counting it in `report`, or naming it there as left. */
-async function scrubPendingFile(path: string, folder: string, report: SessionFilesReport): Promise<void> {
+/**
+ * Scrubs the file of `store` at `path` in the store's form, counting it in `report`, or naming it there as left: a file
+ * appended a line at a time in place (`scrubLines`), one replaced whole as its writers replace it (`scrubWhole`). A
+ * store that holds Rerail's own text alone has nothing to scrub.
+ */
+async function scrubRecordFile(store: RecordStore, path: string, report: SessionFilesReport): Promise<void> {
+  if (store.kind === "lines") await scrubLines(store, path, report);
+  else if (store.kind === "whole") await scrubWhole(store, path, report);
+}
+
+/**
+ * Scrubs one file a store replaces whole (`rewriteWhole`), under the lock a hook holds for its session where it is a
+ * hook's (`underHookLock`), counting it in `report`. One that is no JSON is named there as left: no reader takes it, and
+ * the scrub cannot write it back as the JSON its store holds.
+ */
+async function scrubWhole(store: WholeStore, path: string, report: SessionFilesReport): Promise<void> {
   try {
-    const scrubbed = await withPendingFileLock(path, async () => {
-      const text = await readLedgerFile(path, folder);
-      const next = text === undefined ? undefined : scrubbedPendingText(text) ?? writtenFromValue(text);
-      if (next !== undefined) await writeLedgerFile(path, folder, next);
-      return next !== undefined;
-    });
-    if (scrubbed) report.pendingFiles += 1;
+    const outcome = await underHookLock(store, path, () => rewriteWhole(store, path));
+    if (outcome === "scrubbed") report.pendingFiles += 1;
+    if (outcome === "no JSON") report.skipped.push(`${path} (it is no JSON, which only a damaged file or a hand edit leaves, so no reader takes it; delete it to remove what it holds)`);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
   }
+}
+
+/**
+ * Writes the file of `store` at `path` again in the store's form (`writeRecord`) where that changes it, or where its
+ * text holds a secret its value lacks (`writtenFromValue`): whether it did, or that its text is no JSON.
+ */
+async function rewriteWhole(store: WholeStore, path: string): Promise<"scrubbed" | "kept" | "no JSON"> {
+  const text = await readLedgerFile(path, dirname(path));
+  if (text === undefined) return "kept";
+  const read = jsonValue(text);
+  if (read === undefined) return "no JSON";
+  const changed = store.form(read.value) !== read.value || writtenFromValue(text) !== undefined;
+  if (changed) await writeRecord(store, path, read.value);
+  return changed ? "scrubbed" : "kept";
+}
+
+/**
+ * Runs `work` on the file of `store` at `path`; a file in a held-steers folder under the lock a hook holds for its
+ * session (`withPendingFileLock`, by that session's held steers' name), so neither replaces what the other wrote.
+ */
+async function underHookLock<T>(store: WholeStore, path: string, work: () => Promise<T>): Promise<T> {
+  if (store.folder !== "held") return await work();
+  const name = basename(path);
+  return await withPendingFileLock(join(dirname(path), `${name.slice(0, name.length - store.file.length)}.json`), work);
 }
 
 /** A real file at `path`, never a link to one. */
@@ -727,10 +749,10 @@ async function sessionFolders(sessions: string, sessionIds: readonly string[], r
 }
 
 /**
- * Scrubs the session ledgers (`<checkout>/.rerail/sessions/<session>/events.jsonl`, `rewriteAppendedFile`) and held
- * steers (`scrubPending`) of every checkout the database records. A checkout, `.rerail`, `sessions` or session folder
- * that is a link, or not a folder, is skipped, never followed; so is a ledger that is a link. A checkout whose files
- * fail to be read (a folder the system fails to list) is named in `report` as left, and the next checkout is still read.
+ * Scrubs the session records of every checkout the database records (`scrubCheckout`). A checkout, `.rerail`,
+ * `sessions` or session folder that is a link, or not a folder, is skipped, never followed; so is a ledger that is a
+ * link. A checkout whose files fail to be read (a folder the system fails to list) is named in `report` as left, and the
+ * next checkout is still read.
  */
 async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFilesReport> {
   const report: SessionFilesReport = { lines: 0, files: 0, pendingFiles: 0, checkouts: 0, skipped: [], unlisted: [] };
@@ -739,13 +761,24 @@ async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFil
       const sessions = recordsFolder(checkout);
       if (sessions === undefined) continue;
       report.checkouts += 1;
-      for (const folder of await sessionFolders(sessions, recorded.sessionIds, report)) await scrubLedger(join(folder, "events.jsonl"), report);
-      await scrubPending(sessions, recorded.sessionIds, report);
+      await scrubCheckout(sessions, recorded.sessionIds, report);
     } catch (error) {
       report.skipped.push(`the session files of ${checkout} (${message(error)})`);
     }
   }
   return report;
+}
+
+/**
+ * Scrubs one checkout's session records folder, `sessions`: each file of each store `SESSION_RECORD_STORES` names, in
+ * the folder itself, in each session's folder (`sessionFolders`) and in each held-steers folder (`scrubHeldFiles`).
+ */
+async function scrubCheckout(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
+  for (const store of storesIn("records")) await scrubRecordFile(store, join(sessions, store.file), report);
+  for (const folder of await sessionFolders(sessions, sessionIds, report)) {
+    for (const store of storesIn("session")) await scrubRecordFile(store, join(folder, store.file), report);
+  }
+  await scrubHeldFiles(sessions, sessionIds, report);
 }
 
 /** `<checkout>/.rerail/sessions` when the checkout path is absolute and it, `.rerail` and `sessions` are each a real folder. */
@@ -755,10 +788,13 @@ function recordsFolder(checkout: string): string | undefined {
   return real ? sessions : undefined;
 }
 
-/** Scrubs one session ledger in place (`rewriteAppendedFile`), counting it in `report`, or naming it there as left. */
-async function scrubLedger(path: string, report: SessionFilesReport): Promise<void> {
+/**
+ * Scrubs one file a store appends to a line at a time in place (`rewriteAppendedFile`), counting it in `report` among the
+ * session ledgers, or naming it there as left.
+ */
+async function scrubLines(store: LineStore, path: string, report: SessionFilesReport): Promise<void> {
   try {
-    const lines = await rewriteAppendedFile(flags => openLedgerFile(path, flags), ledgerLine);
+    const lines = await rewriteAppendedFile(flags => openRecordLines(store, path, flags), recordLine(store));
     if (lines === undefined) report.skipped.push(`${path} (a session kept writing to it)`);
     else if (lines > 0) {
       report.lines += lines;

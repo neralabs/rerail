@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
 import { openRerailDatabase, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
+import { type RecordStore, SESSION_RECORD_STORES } from "../../src/runtime/index.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -629,7 +630,9 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
-  it("scrubs the audits around one whose stored violations lack a message, names it with the delete that finishes, and exits 1 until it is deleted", async () => {
+  // The audit store walks every string of an item but what identifies it, whatever its keys, so a list whose item lacks
+  // its message reads as any other, stays JSON where the violation history reads it, and needs no delete.
+  it("scrubs an audit whose stored violations lack a message, as JSON, with the audits around it, names nothing and exits 0", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
@@ -637,29 +640,24 @@ describe("rerail scrub alongside running sessions", () => {
 
       const exitCode = await runScrubCommand([], () => "usage");
       expect(printed()).not.toContain(`Could not scrub ${path}`);
-      expect(exitCode).toBe(1);
+      expect(exitCode).toBe(0);
 
       const rows = live.$client.prepare("SELECT audit_id AS id, violations_json AS v, failures_json AS f FROM audits ORDER BY audit_id").all() as Array<{ id: string; v: string; f: string }>;
       expect(rows.map(row => [row.id, row.v.includes(token), row.f.includes(token)])).toEqual([
-        ["a1", false, false], ["a2", true, false], ["a3", false, false], ["a4", false, false],
+        ["a1", false, false], ["a2", false, false], ["a3", false, false], ["a4", false, false],
       ]);
-      expect(rows[1]!.v).toBe(damagedViolations);
+      expect(JSON.parse(rows[1]!.v)).toEqual(JSON.parse(redacted(damagedViolations, token)));
       expect(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get()).not.toContain(token);
-      expect(databaseBytes(path).split(token)).toHaveLength(2);
-      const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
-      expect(lines).toEqual([
-        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(an item of it has no message text\), .+; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u),
-      ]);
-
-      live.$client.exec(deletionAfter(printed(), lines[0]!).statement);
-      expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(printed()).toContain(", 0 of 4 audits,");
     } finally {
       live.$client.close();
     }
   });
 
-  it("scrubs a stored failures list whose item lacks its message and a result page's list whose fix lacks its text, names each, and exits 0", async () => {
+  it("scrubs a stored failures list whose item lacks its message and a result page's list whose fix lacks its text, names neither, and exits 0", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
@@ -675,17 +673,14 @@ describe("rerail scrub alongside running sessions", () => {
       expect(rows[2]).toContain(`"nessage":"read `);
       expect(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get()).toContain(`"next":"remove it"`);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
-      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
-        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has a fix with no text\), .+; scrubbed as they are\.$/u),
-      ]);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([]);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
     } finally {
       live.$client.close();
     }
   });
 
-  it("scrubs each string of a failures list and a result page's list that are JSON but do not read, so a quoted keyed secret beside a damaged key goes, and exits 0", async () => {
+  it("scrubs each string of a failures list and a result page's list whose item lacks its message, so a quoted keyed secret beside a damaged key goes, and exits 0", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
@@ -698,17 +693,14 @@ describe("rerail scrub alongside running sessions", () => {
       expect(databaseBytes(path).split(token)).toHaveLength(1);
       const failures = live.$client.prepare("SELECT failures_json FROM audits WHERE audit_id = 'a3'").pluck().get() as string;
       expect((JSON.parse(failures) as unknown[]).map(item => Object.keys(item as object).includes("nessage"))).toEqual([true, false]);
-      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
-        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
-      ]);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([]);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
     } finally {
       live.$client.close();
     }
   });
 
-  it("scrubs a token under a duplicated key or held as a key, beside a quoted keyed secret, in lists that are JSON but do not read, and exits 0", async () => {
+  it("scrubs a token under a duplicated key or held as a key, beside a quoted keyed secret, in lists whose item lacks its message, and exits 0", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
@@ -719,10 +711,7 @@ describe("rerail scrub alongside running sessions", () => {
 
       expect(databaseBytes(path)).not.toContain(password);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
-      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
-        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
-      ]);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([]);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
     } finally {
       live.$client.close();
@@ -1044,7 +1033,7 @@ const redacted = (text: string, token: string): string => text.replaceAll(token,
 describe("rerail scrub under a key the record's writer does not use", () => {
   const added = `note-${randomUUID().slice(0, 8)}`;
 
-  it("scrubs a stored violation's secret under a renamed variables or fix key or an added key, and a failure's, keeps what identifies each, and exits 0", async () => {
+  it("scrubs a stored violation's secret under a renamed variables or fix key, an added key or its fix's own text, and a failure's, keeps what identifies each, and exits 0", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
@@ -1056,6 +1045,8 @@ describe("rerail scrub under a key the record's writer does not use", () => {
         ["b1", [{ ...violation, wariables: { note: `key ${token}` } }], []],
         ["b2", [{ ...violation, variables: {}, gix: { span, text: `// key ${token}` } }], []],
         ["b3", [{ ...violation, variables: {}, [added]: `key ${token}` }], [{ clauseId: "read", code: "adapter-error", path: keyFile, stage: "evaluate", message: "read failed", [added]: `key ${token}` }]],
+        // A secret in the fix's text under its own key: the fix is no part of what identifies the violation.
+        ["b4", [{ ...violation, variables: {}, fix: { span, text: `// key ${token}` } }], []],
       ];
       const audit = live.$client.prepare(
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
@@ -1071,10 +1062,10 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const stored = live.$client.prepare("SELECT violations_json AS v, failures_json AS f FROM audits ORDER BY audit_id").all() as Array<{ v: string; f: string }>;
       expect(stored.map(row => [JSON.parse(row.v), JSON.parse(row.f)])).toEqual(lists.map(([, v, f]) => [JSON.parse(redacted(JSON.stringify(v), token)), JSON.parse(redacted(JSON.stringify(f), token))]));
       expect(history.all()).toEqual(keysBefore);
-      expect(printed()).toContain(", 3 of 3 audits,");
+      expect(printed()).toContain(", 4 of 4 audits,");
       expect(printed()).not.toContain(`In ${path}, `);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
-      expect(printed()).toContain(", 0 of 3 audits,");
+      expect(printed()).toContain(", 0 of 4 audits,");
     } finally {
       live.$client.close();
     }
@@ -1210,7 +1201,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const span = { startByte: 0, endByte: 5, startLine: 1, startColumn: 1, endLine: 1, endColumn: 6, note: kept };
       const violation = {
         id: `v-${kept}`, ruleId: `acme:${kept}`, clauseId: `c-${kept}`, code: `C-${kept}`, mode: `steer ${kept}`, path: file, span,
-        message: `key ${token}`, [added]: `key ${token}`,
+        message: `key ${token}`, fix: { span: { startByte: 0, endByte: 5 }, text: `// key ${token}` }, [added]: `key ${token}`,
       };
       return {
         type: "owed",
@@ -1284,6 +1275,94 @@ describe("rerail scrub under a key the record's writer does not use", () => {
   });
 });
 
+/** Where `rerail scrub` finds the file of `store` of session `s1` in the checkout's records folder `sessions`. */
+function storeFile(sessions: string, store: RecordStore): string {
+  const digest = createHash("sha256").update("s1").digest("hex");
+  if (store.folder === "records") return join(sessions, store.file);
+  return store.folder === "session" ? join(sessions, digest, store.file) : join(sessions, "codex-pending", `${digest}${store.file}`);
+}
+
+/** The store of the list `noun` names. */
+const storeNamed = (noun: string): RecordStore => SESSION_RECORD_STORES.find(store => store.noun === noun)!;
+
+// The scrub reads the list of a session's stores its writers write through, each with its own form, so a store added
+// to the list is scrubbed with no change to the scrub; a writer that goes round the list fails `npm run check`.
+describe("rerail scrub over each store of a session's records", () => {
+  const added = `note-${randomUUID().slice(0, 8)}`;
+  const formed = SESSION_RECORD_STORES.filter(store => store.kind !== "fixed").map(store => [store.noun, store] as const);
+
+  it.each(formed)("scrubs a secret under an added key in a %s, and a second run changes nothing", async (_noun, store) => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    try {
+      const file = storeFile(sessions, store);
+      mkdirSync(join(file, ".."), { recursive: true });
+      const written = JSON.stringify({ [added]: `key ${token}` });
+      writeFileSync(file, `${written}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const after = readFileSync(file, "utf8");
+      expect(JSON.parse(after)).toEqual(JSON.parse(redacted(written, token)));
+      expect(printed()).toMatch(store.kind === "lines" ? /Scrubbed 1 line in 1 session ledger\b/u : /\b1 held steer file\b/u);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe(after);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  // Each reader reads back as written what says where or which: an assignment's id and target and its mark's names, a
+  // Codex patch call's id, a Cursor call's digest and id, the path of the transcript a Cursor hook read. Each holds a
+  // token of another shape than the one scrubbed, so a form that keeps too little fails, value by value.
+  it("keeps as written what each store beside the ledger and the held steers reads back, and scrubs every other string", async () => {
+    const { sessions, token, live } = await scrubFixture();
+    try {
+      const kept = ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("");
+      const watermark = { namespace: `ns-${kept}`, key: `k-${kept}`, value: `key ${token}`, owner: `o ${token}`, visibility: "private", createdAt: 1, provenance: `from ${token}`, [added]: `key ${token}` };
+      const values = new Map<string, unknown>([
+        ["watermarks file", { revision: 1, assignments: [{ id: `a-${kept}`, target: { source: "host:event", id: `e-${kept}` }, watermark, [added]: `key ${token}` }], [added]: `key ${token}` }],
+        ["Codex patch call file", [`call_${kept}`, { [added]: `key ${token}` }]],
+        ["Cursor tool call file", [{ key: "0".repeat(64), toolUseId: `tool_${kept}`, [added]: `key ${token}` }]],
+        ["Cursor transcript mark", { path: `/work/${kept}.jsonl`, offset: 10, latestAssistantText: `here is ${token}`, nativeTextMode: false }],
+        ["Cursor cloud start file", { owedNote: `note ${token}` }],
+      ]);
+      const files = new Map([...values].map(([noun, value]) => [storeFile(sessions, storeNamed(noun)), JSON.stringify(value)]));
+      for (const [file, text] of files) {
+        mkdirSync(join(file, ".."), { recursive: true });
+        writeFileSync(file, `${text}\n`);
+      }
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      for (const [file, text] of files) expect(JSON.parse(readFileSync(file, "utf8")), file).toEqual(JSON.parse(redacted(text, token)));
+      const after = new Map([...files.keys()].map(file => [file, readFileSync(file, "utf8")]));
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      for (const [file, text] of after) expect(readFileSync(file, "utf8"), file).toBe(text);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  // A store whose writers give no value holds Rerail's own text alone: the scrub has nothing to read there.
+  it("leaves as it is the file of each store that holds Rerail's own text alone", async () => {
+    const { sessions, live } = await scrubFixture();
+    try {
+      const fixed = SESSION_RECORD_STORES.flatMap(store => (store.kind === "fixed" ? [store] : []));
+      expect(fixed.map(store => store.noun)).toEqual(["Claude Code background mark", "records .gitignore"]);
+      for (const store of fixed) {
+        mkdirSync(join(storeFile(sessions, store), ".."), { recursive: true });
+        writeFileSync(storeFile(sessions, store), store.text);
+      }
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(fixed.map(store => readFileSync(storeFile(sessions, store), "utf8"))).toEqual(fixed.map(store => store.text));
+    } finally {
+      live.$client.close();
+    }
+  });
+});
+
 // A hook writes held steers as a JSON list, and drops a file holding anything else unread (`readPending`): only a hand
 // edit leaves one. Each is written as an editor saves it, a newline at its end, or as `JSON.stringify` writes it.
 describe("rerail scrub over a held-steers file that is no list", () => {
@@ -1315,9 +1394,10 @@ describe("rerail scrub over a held-steers file that is no list", () => {
     }
   });
 
-  // No JSON reader reads such a file, and its text is no value to walk: the scrub leaves it as it is and counts nothing,
-  // as at main. The hook that reads it next names it in the hook failure log and drops it.
-  it("leaves a held-steers file that is no JSON as it is, counts nothing and exits 0", async () => {
+  // No JSON reader reads such a file, and its text is no value the scrub can write back as the JSON a hook writes: the
+  // scrub names it as left and exits 1, as it does for an audit's list it cannot read. The hook that reads it next names
+  // it in the hook failure log and drops it.
+  it("names a held-steers file that is no JSON as left, with what removes its secret, and exits 1", async () => {
     const { sessions, token, live, printed } = await scrubFixture();
     try {
       mkdirSync(join(sessions, "claude-code-pending"), { recursive: true });
@@ -1325,10 +1405,12 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       const text = `[{"sessionId":"s1","content":"key ${token}"`;
       writeFileSync(file, text);
 
-      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
 
       expect(readFileSync(file, "utf8")).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
+      expect(printed()).toContain(`Left ${file} (it is no JSON, which only a damaged file or a hand edit leaves, so no reader takes it; delete it to remove what it holds); run rerail scrub again.\n`);
+      expect(printed()).not.toContain(token.slice(4));
     } finally {
       live.$client.close();
     }

@@ -3,7 +3,8 @@ import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
-import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { CURSOR_TOOL_CALLS, writeRecord } from "../../runtime/session-records.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 
 /**
@@ -79,11 +80,11 @@ export async function recordToolCall(input: HookInput, pending: string): Promise
   const calls = await readCalls(pending);
   if (step.opens) {
     const key = callKey(input);
-    if (key !== undefined) await writeLedgerFile(file, dirname(pending), JSON.stringify([...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS)));
+    if (key !== undefined) await writeRecord(CURSOR_TOOL_CALLS, file, [...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS));
     return;
   }
   const open = calls.filter(call => call.toolUseId !== step.toolUseId);
-  if (open.length !== calls.length) await writeLedgerFile(file, dirname(pending), JSON.stringify(open));
+  if (open.length !== calls.length) await writeRecord(CURSOR_TOOL_CALLS, file, open);
 }
 
 /** The call a hook opens (`preToolUse`) or ends (`postToolUse`, `postToolUseFailure`), by its id; none for any other. */

@@ -179,11 +179,45 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
+  // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
+  // planted again, however it reaches the two.
+  it("flags a write into a session's folder or a held-steers folder outside session-records.ts, however it reaches the write", () => {
+    const problems = ownedBuiltinProblems([
+      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), "watermarks.jsonl");\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
+      { path: "src/hosts/codex/b.ts", text: 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nawait writeLedgerFile(`${pendingPath(root, "codex", id)}.notes`, folder, text);\n' },
+      { path: "src/hosts/cursor/c.ts", text: 'const { writeLedgerFile: write } = await import("../../engine/storage/ledger-paths.js");\nawait write(path, folder, text);\n' },
+      { path: "src/harness/d.ts", text: 'export { openLedgerFile } from "../engine/storage/ledger-paths.js";\n' },
+    ]);
+    expect(rules(problems)).toEqual([
+      "src/runtime/a.ts:3:session-records", "src/hosts/codex/b.ts:1:session-records", "src/hosts/cursor/c.ts:1:session-records", "src/harness/d.ts:1:session-records",
+    ]);
+    expect(problems[0].message).toContain(rule("session-records").owner);
+  });
+
+  it("allows session-records.ts its writes, ledger-paths.ts its own, and every reader of a session's records", () => {
+    expect(ownedBuiltinProblems([
+      { path: rule("session-records").owner, text: 'import { openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";\nawait writeLedgerFile(path, folder, text);\n' },
+      { path: "src/engine/storage/ledger-paths.ts", text: "export async function writeLedgerFile(path) {\n  return await openLedgerFile(path, 1);\n}\n" },
+      { path: "src/hosts/codex/a.ts", text: 'import { readLedgerFile, readLedgerLines } from "../../engine/storage/ledger-paths.js";\nawait readLedgerFile(path, folder);\n' },
+      { path: "src/b.ts", text: 'import { writeLedgerFile } from "./ledger-paths.js";\n' },
+    ])).toEqual([]);
+  });
+
   it("exits 0 as a process over a repository whose src/ reaches each owned built-in through its owner, reading src/ alone", () => {
     const run = runCheck("check-owned-builtins.mjs", OWNED);
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
     expect(run.stdout).toContain(": 2 files ");
+  });
+
+  it("exits 1 as a process, naming a raw writer of a held-steers folder planted in a host's hooks", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      "src/hosts/cursor/planted.ts": 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nexport const keep = (pending, note) => writeLedgerFile(`${pending}.note`, ".", note);\n',
+    });
+    expect(printedPlaces(run.stderr)).toEqual(["src/hosts/cursor/planted.ts:1"]);
+    expect(run.status).toBe(1);
   });
 
   it("exits 1 as a process, naming the file and line of each built-in reached past its owner", () => {

@@ -7,7 +7,8 @@ import {
   CodeRuleBridge, RepositoryWorktreeWalks, renderSteer, SqliteAuditControlStore, type CodeRuleViolation, type RuleSteerDelivery, type SteerRuleSource,
 } from "../../../src/engine/index.js";
 import type { FileDigests } from "../../../src/runtime/owed-ledger.js";
-import { RerailRuntime, scrubbedLedgerLine, type SessionSuspension, type SuspendedSessions } from "../../../src/runtime/runtime.js";
+import { RerailRuntime, type SessionSuspension, type SuspendedSessions } from "../../../src/runtime/runtime.js";
+import { scrubbedRecordLine, SESSION_LEDGER } from "../../../src/runtime/session-records.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 /** The next look at whether an owed item's files changed (`changedFiles`), held while a test sets it (`holdNextLook`). */
@@ -97,7 +98,7 @@ function ledgerDelivery(sessionId: string) {
 /** A ledger line, as far as the steers it records. */
 type LedgerLine =
   | { type: "delivery"; delivery: { rules: unknown[]; conflict?: unknown } }
-  | { type: "owed"; steers: { delivery: { rules: unknown[]; conflict?: unknown } }[] }
+  | { type: "owed"; steers: { delivery: { rules: unknown[]; conflict?: unknown }; scope?: unknown; digests?: Record<string, unknown> }[] }
   | { type: "other" };
 
 /** What `a.ts` holds once an edit writes `bad`, which its rule steers on. */
@@ -437,7 +438,8 @@ describe("what a session owes its agent while it is closed", () => {
       await owing.reopen();
       const ledger = await readFile(owing.ledger, "utf8");
       expect((await owing.prompt("after-restart")).map(delivery => delivery.content)).toEqual([STEER]);
-      expect(ledger).toContain(`"scope":[${JSON.stringify(path)}],"digests":{${JSON.stringify(path)}:`);
+      const owed = ledger.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as LedgerLine).findLast(line => line.type === "owed");
+      expect(owed?.type === "owed" ? owed.steers.map(steer => [steer.scope, Object.keys(steer.digests ?? {})]) : owed).toEqual([[[path], [path]]]);
     } finally {
       await owing.runtime.dispose();
     }
@@ -481,9 +483,11 @@ describe("what a session owes its agent while it is closed", () => {
       await owing.reopen();
       await writeFile(file, BAD);
       await owing.runtime.ingest({ kind: "result", eventId: "result", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", output: "ok" });
-      const restored = () => begin.mock.calls.filter(([id, , , preimages]) => id === "t1" && preimages !== undefined).map(args => args.slice(1, 5));
+      // What `begin` was given for the call, whatever the position, an options object's values among them.
+      const given = (args: readonly unknown[]): unknown[] => args.flatMap(arg => (typeof arg === "object" && arg !== null ? [arg, ...Object.values(arg)] : [arg]));
+      const restored = () => begin.mock.calls.map(given).filter(values => values.includes("t1") && values.some(value => typeof value === "object" && value !== null && name in value));
       await waitForCheck(owing, () => expect(restored()).not.toEqual([]));
-      expect(restored()[0]).toEqual([{ kind: "edit", files: [file] }, undefined, { [name]: { text: "export const b = 1;\n" } }, cwd]);
+      expect(restored()[0]).toEqual(expect.arrayContaining([{ kind: "edit", files: [file] }, { [name]: { text: "export const b = 1;\n" } }, cwd]));
     } finally {
       begin.mockRestore();
       await owing.runtime.dispose();
@@ -515,7 +519,7 @@ describe("what a session owes its agent while it is closed", () => {
 
       const written = (await readFile(owing.ledger, "utf8")).split("\n").filter(line => line !== "" && line !== older);
       expect(written.join("\n")).not.toContain(SECRET);
-      for (const line of written) expect(scrubbedLedgerLine(line), line).toBeUndefined();
+      for (const line of written) expect(scrubbedRecordLine(SESSION_LEDGER, line), line).toBeUndefined();
       // Each text is written, scrubbed: none is dropped.
       const deliveries = written.map(line => JSON.parse(line) as LedgerLine).flatMap(line => (line.type === "owed" ? line.steers.map(steer => steer.delivery) : line.type === "delivery" ? [line.delivery] : []));
       expect(deliveries.map(delivery => [delivery.rules[0], delivery.conflict])).toEqual([[stored, undefined], [stored, undefined], [ledgerDelivery("").rules[0], { ...conflict, text: `your edit overlaps ${REDACTED}` }]]);

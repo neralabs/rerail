@@ -12,12 +12,12 @@ import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
 import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
-import { scrubValue } from "../engine/secret-scrub.js";
-import { makeLedgerFolder, readLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { makeLedgerFolder, readLedgerFile } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "./launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
 import { recordHookFailure } from "./hook-failures.js";
+import { HELD_STEERS, writeRecord } from "../runtime/session-records.js";
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
@@ -160,21 +160,9 @@ function recordHeldSteersDropped(path: string, why: string, event: string): void
   recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason });
 }
 
-/**
- * A pending file's value as every hook that writes one (`writePending`) and `rerail scrub` (`scrubbedPendingText`)
- * write it, so the two cannot differ: every string scrubbed of secrets (`scrubValue`), under whatever key and at
- * whatever depth, keys included, as the session ledger stores a delivery. A held steer keeps nothing as written. A hook
- * writes a list of steers; the scrub walks whatever JSON value the file holds, a list or not. The caller keeps the
- * original, so a steer delivered now carries its text whole; one held for a later event goes out as it was written
- * here. `held` itself when nothing changes.
- */
-function pendingForDisk<Held>(held: Held): Held {
-  return scrubValue(held);
-}
-
-/** Writes `steers` as the steers held at `path`, in their disk form (`pendingForDisk`). */
+/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS`). */
 async function writePending(path: string, steers: readonly HeldDelivery[]): Promise<void> {
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk(steers)));
+  await writeRecord(HELD_STEERS, path, steers);
 }
 
 /** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
@@ -195,23 +183,6 @@ export async function replacePending(path: string, deliveries: readonly HeldDeli
     return;
   }
   await writePending(path, deliveries);
-}
-
-/**
- * A pending file's text as `rerail scrub` rewrites it: its value in the form every hook writes held steers
- * (`pendingForDisk`), so a text under a key a damaged byte or a hand edit renamed or added is scrubbed as a steer's
- * `content` is, and so is one in a file a hand edit left holding JSON that is no list, which a hook drops unread
- * (`readPending`). Undefined when nothing changes or the text is no JSON.
- */
-export function scrubbedPendingText(text: string): string | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  const stored = pendingForDisk(parsed);
-  return stored === parsed ? undefined : JSON.stringify(stored);
 }
 
 /**

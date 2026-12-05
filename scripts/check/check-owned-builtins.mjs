@@ -26,16 +26,24 @@
 //                   (a spread, a variable), anywhere in src/; any other rm is free. That rm repeats the retries at every
 //                   level of the folder, each try at a folder removing its contents with a full set again: a file
 //                   Windows held one folder down kept a removal trying for minutes rather than 5.5 s.
+//   session-records writeLedgerFile and openLedgerFile of src/engine/storage/ledger-paths.ts, anywhere in src/: the
+//                   writes into a session's records, which follow no symbolic link below `.rerail`. Each file there
+//                   (the ledger, the watermarks, the held steers and each file hooks keep beside them) is written
+//                   through its store in src/runtime/session-records.ts, in the store's disk form, and `rerail scrub`
+//                   scrubs each store that list names with the same form. Each writer that called these itself chose
+//                   what to scrub alone: the watermarks and four files beside the held steers went to disk raw, and the
+//                   scrub, which kept its own list of files, never read them.
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
 // `module.require`, `process.getBuiltinModule`), then member access, destructuring and aliases of those
 // (`fs.promises.rename`, `const { renameSync } = fs`, `(await import("node:fs/promises")).rename`). Handing a name on
 // is a finding too: `export ... from` the module (named, `*` or `* as`), or a local `export` of a binding that holds
-// it. Type-only imports and `typeof import(...)` load nothing.
+// it. Type-only imports and `typeof import(...)` load nothing. A module of src/ is named by its repository path, which
+// a relative import resolves to from the file that holds it.
 //
 //   node scripts/check/check-owned-builtins.mjs   (npm run check:owned-builtins; part of npm run check)
-import { dirname, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { CODE, codeFiles, eachNode, FS_MODULES as FS, lineOf, originalName, parseSource } from "./source-files.mjs";
@@ -57,6 +65,9 @@ export const KEYED = [
 ];
 
 const inSrc = path => path.startsWith("src/");
+
+/** The module of src/ that reads and writes session record files, by its repository path. */
+const LEDGER_PATHS = "src/engine/storage/ledger-paths.ts";
 const keyed = path => KEYED.some(entry => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
 
 /**
@@ -105,6 +116,14 @@ export const RULES = [
     options: ["maxRetries"],
     covers: inSrc,
     message: "gives rm maxRetries, which rm repeats at every level of the folder, so a file Windows holds a folder down stalls the removal for minutes; use removeWithRetry from src/engine/file-replace.ts, which counts its own tries",
+  },
+  {
+    id: "session-records",
+    owner: "src/runtime/session-records.ts",
+    modules: [LEDGER_PATHS],
+    names: ["writeLedgerFile", "openLedgerFile"],
+    covers: inSrc,
+    message: "writes a session record file itself; write it through its store in src/runtime/session-records.ts, whose disk form rerail scrub writes back from the same list of stores, adding the store there if it is new",
   },
 ].map(rule => ({ ...rule, names: rule.names?.map(name => name.split(".")) }));
 
@@ -179,7 +198,15 @@ function declaredModule(node, modules) {
   const specifier = ts.isImportEqualsDeclaration(node)
     ? (ts.isExternalModuleReference(node.moduleReference) ? node.moduleReference.expression : undefined)
     : node.moduleSpecifier;
-  return specifier !== undefined && ts.isStringLiteralLike(specifier) && modules.has(specifier.text) ? specifier.text : undefined;
+  if (specifier === undefined || !ts.isStringLiteralLike(specifier)) return undefined;
+  const module = specifierModule(specifier.text, node.getSourceFile().fileName);
+  return modules.has(module) ? module : undefined;
+}
+
+/** A module as a rule names it: a relative import by the repository path of its TypeScript source, any other as written. */
+function specifierModule(specifier, importer) {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return specifier;
+  return posix.normalize(posix.join(posix.dirname(importer), specifier)).replace(/\.js$/u, ".ts");
 }
 
 const isImport = node => ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node);
@@ -290,7 +317,12 @@ class Walk {
 
   /** Whether `node` is a string naming a watched module. */
   namesModule(node) {
-    return ts.isStringLiteralLike(node) && this.modules.has(node.text);
+    return ts.isStringLiteralLike(node) && this.modules.has(this.moduleOf(node));
+  }
+
+  /** The module the string `node` names from this file (`specifierModule`). */
+  moduleOf(node) {
+    return specifierModule(node.text, this.source.fileName);
   }
 
   /** What `node` evaluates to inside a watched module, if the walk can tell. */
@@ -313,7 +345,7 @@ class Walk {
   /** The watched module a call loads by naming it as an argument (`require`, `import()`, `process.getBuiltinModule`). */
   loaded(call) {
     const named = call.arguments.find(argument => this.namesModule(argument));
-    return named === undefined ? undefined : { module: named.text, path: [] };
+    return named === undefined ? undefined : { module: this.moduleOf(named), path: [] };
   }
 
   /** What a variable's value reaches inside a watched module, if it has one the walk can tell. */
@@ -404,7 +436,7 @@ class Walk {
   /** A watched module named as an argument of any call loads it, reported at the statement the call is in. */
   checkLoadingArgument(node) {
     if (!this.namesModule(node) || !isArgument(node)) return;
-    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, node.text);
+    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, this.moduleOf(node));
   }
 
   /** A member read of an owned name: `fs.rename`, `fs["rename"]`, `fs.promises.rename`. */
