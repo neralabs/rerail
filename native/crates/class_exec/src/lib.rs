@@ -181,8 +181,7 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
                 }
             }
         }
-        let mut state = runner::ConeState::new(&plan);
-        state.prepare_jit(&plan, &*self.jit);
+        let state = runner::ConeState::new(&plan);
         Ok(Box::new(PreparedCone { plan, state, jit: Arc::clone(&self.jit), gpu_fraction: self.gpu_fraction }))
     }
 }

@@ -549,9 +549,22 @@ pub trait JitRegistry: Send + Sync {
     fn compile_step_run(&self, _ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
         None
     }
+    /// Cache-only lookup for a fused native `StepJitFn` (never triggers compilation).
+    fn cached_step_run(&self, _ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
+        None
+    }
     /// Compiles (or retrieves from cache) a whole-cone `ConeJitFn` taking `*mut JitConeVtable` as its `cone_ctx`.
     fn compile_cone(&self, _plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
         None
+    }
+    /// Cache-only lookup for a whole-cone `ConeJitFn` (never triggers compilation).
+    fn cached_cone(&self, _plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
+        None
+    }
+    /// Minimum estimated root-scan row count required before triggering a fresh JIT compile on a cache miss
+    /// (`0` = always compile on miss; cached kernels are always reused regardless of row count).
+    fn min_rows(&self) -> usize {
+        0
     }
 }
 

@@ -36,7 +36,8 @@ pub struct ConeState {
     pub step_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>>,
     /// Pre-compiled Tier 2 whole-cone Cranelift JIT kernel (taking `*mut JitConeVtable`).
     pub compiled_cone: Option<ConeJitFn>,
-    pub jit_prepared: bool,
+    pub cone_jit_checked: bool,
+    pub step_jit_checked: bool,
 }
 
 impl ConeState {
@@ -51,21 +52,38 @@ impl ConeState {
             total_rounds: 0,
             step_runs: Vec::new(),
             compiled_cone: None,
-            jit_prepared: false,
+            cone_jit_checked: false,
+            step_jit_checked: false,
         }
     }
 
-    /// Pre-compiles/retrieves cached Tier 1 fused step-run kernels and Tier 2 whole-cone kernel once per prepare/run.
-    pub fn prepare_jit(&mut self, plan: &ConePlan, jit: &dyn JitRegistry) {
-        if self.jit_prepared {
-            return;
-        }
-        self.jit_prepared = true;
-        if plan.gates.is_empty() && plan.requests.is_empty() {
-            if let Some((cfn, _)) = jit.compile_cone(plan) {
-                self.compiled_cone = Some(cfn);
+    /// Lazily resolves a Tier 2 whole-cone JIT kernel once we know the cone is eligible (`!prefer_aot && all_stored`)
+    /// and its estimated root-scan rows (`est_scan_rows`): cache hits always reuse the native kernel; fresh compiles
+    /// only trigger when `est_scan_rows >= jit.min_rows()`.
+    pub fn ensure_cone_jit(&mut self, plan: &ConePlan, jit: &dyn JitRegistry, est_scan_rows: usize) -> Option<ConeJitFn> {
+        if !self.cone_jit_checked {
+            self.cone_jit_checked = true;
+            if plan.gates.is_empty() && plan.requests.is_empty() {
+                if let Some((cfn, _)) = jit.cached_cone(plan) {
+                    self.compiled_cone = Some(cfn);
+                } else if est_scan_rows >= jit.min_rows()
+                    && let Some((cfn, _)) = jit.compile_cone(plan)
+                {
+                    self.compiled_cone = Some(cfn);
+                }
             }
         }
+        self.compiled_cone
+    }
+
+    /// Lazily resolves Tier 1 fused step-run JIT kernels only when executing the generic/AOT stage loop (never
+    /// compiled when Tier 2 `compiled_cone` handled the cone), gated by `jit.min_rows()` on cache misses.
+    pub fn ensure_step_jit(&mut self, plan: &ConePlan, jit: &dyn JitRegistry, est_scan_rows: usize) {
+        if self.step_jit_checked {
+            return;
+        }
+        self.step_jit_checked = true;
+        let allow_compile = est_scan_rows >= jit.min_rows();
         let mut any_step = false;
         let mut all_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>> = Vec::with_capacity(plan.pipelines.len());
         for p in &plan.pipelines {
@@ -78,7 +96,10 @@ impl ConeState {
                     while end < nops && jit.supports_step_op(&p.ops[end]) {
                         end += 1;
                     }
-                    if let Some((f, c)) = jit.compile_step_run(&p.ops[i..end]) {
+                    let got = jit
+                        .cached_step_run(&p.ops[i..end])
+                        .or_else(|| allow_compile.then(|| jit.compile_step_run(&p.ops[i..end])).flatten());
+                    if let Some((f, c)) = got {
                         row[i] = Some((end - i, f, c));
                         any_step = true;
                     }
@@ -263,7 +284,6 @@ pub fn run_cone_windowed<R: RunAt + ?Sized>(
     window: ScanWindow,
 ) -> anyhow::Result<LocalRels> {
     let mut state = ConeState::new(plan);
-    state.prepare_jit(plan, jit);
     run_cone_state_inner(plan, &mut state, at, jit, window, false)?;
     Ok(state.locals)
 }
@@ -302,7 +322,6 @@ pub fn run_cone_morsels<R: RunAt + ?Sized>(
     merged.set_row_cap_all(cap);
 
     let mut state = ConeState::new(plan);
-    state.prepare_jit(plan, jit);
     let mut reported: Vec<String> = Vec::new();
     for m in 0..morsels {
         let lo = (m as u32).saturating_mul(stride);
@@ -344,7 +363,6 @@ pub fn run_cone_morsels<R: RunAt + ?Sized>(
 /// Runs `plan` over `at`, consulting `jit` for whole-cone and per-step native kernels.
 pub fn run_cone<R: RunAt + ?Sized>(plan: &ConePlan, at: &mut R, jit: &dyn JitRegistry) -> anyhow::Result<()> {
     let mut state = ConeState::new(plan);
-    state.prepare_jit(plan, jit);
     match run_cone_state(plan, &mut state, at, jit)? {
         Ran::Done => Ok(()),
         Ran::Asking(_) => Err(anyhow::anyhow!("cone {} suspended on requests in synchronous run_cone", plan.name)),
@@ -387,37 +405,45 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
     publish: bool,
 ) -> anyhow::Result<Ran> {
     let t0 = Instant::now();
-    state.prepare_jit(plan, jit);
     let mut inputs = Vec::with_capacity(plan.inputs.len());
     for s in &plan.inputs {
         let rel = at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?;
         inputs.push(rel);
     }
+    let est_scan_rows: usize = plan
+        .pipelines
+        .iter()
+        .map(|p| match p.ops.first() {
+            Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => inputs[*i].n,
+            Some(OpPlan::Scan { src: ScanSrc::HeadFull(_), .. }) => usize::MAX / 2,
+            _ => 0,
+        })
+        .fold(0usize, usize::saturating_add);
     let input_orders = vec![Vec::new(); inputs.len()];
     let input_lying_fences = vec![Vec::new(); inputs.len()];
     let input_view_indexes = (0..inputs.len()).map(|_| Vec::new()).collect();
     let (width_cap, width_cut) = at.width_limits();
     let mut locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
     locals.set_row_cap_all(width_cap);
-    let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
-    let mut ctx = ConeRuntimeCtx {
-        plan,
-        at,
-        inputs,
-        input_orders,
-        input_lying_fences,
-        input_view_indexes,
-        locals,
-        in_recursive: false,
-        step_runs: step_runs_ref,
-        scan_window,
-    };
     let mut cap_reported: Vec<String> = Vec::new();
 
-    // Whole-cone JIT fast path (only when fresh, no gates/requests).
+    // Whole-cone JIT fast path (only when fresh, no gates/requests). Check eligibility (`!prefer_aot && all_stored`)
+    // BEFORE invoking Cranelift so AOT-preferred, `HeldView`-scanning, or tiny strata never waste compile time.
     if state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
         // 1) Custom pre-registered `cone_kernel` (takes `*mut ConeRuntimeCtx`).
         if let Some((cone_fn, _jctx)) = jit.cone_kernel(plan.digest) {
+            let mut ctx = ConeRuntimeCtx {
+                plan,
+                at,
+                inputs,
+                input_orders,
+                input_lying_fences,
+                input_view_indexes,
+                locals,
+                in_recursive: false,
+                step_runs: &[],
+                scan_window,
+            };
             let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
             if rc != 0 {
                 state.locals = ctx.locals;
@@ -434,58 +460,104 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         }
         // 2) Cranelift Tier 2 `compile_cone` (takes `*mut JitConeVtable`) when all scanned root inputs are stored rows
         //    (when AOT `BUILT` is enabled, let single-pipeline non-streamed probe-only shapes keep their zero-copy
-        //    `Emit<ToHead>` AOT fast path; streamed cones, arith/InSet cones, and non-BUILT shapes run Tier 2 JIT!).
-        if let Some(cone_fn) = state.compiled_cone {
-            let prefer_aot = crate::aot::is_enabled()
-                && plan.pipelines.len() == 1
-                && matches!(plan.pipelines[0].sink, SinkPlan::Head { .. })
-                && plan.pipelines[0].ops[1..].iter().any(|op| matches!(op, OpPlan::Probe { .. }))
-                && !plan.pipelines[0].ops[1..]
-                    .iter()
-                    .any(|op| matches!(op, OpPlan::Func { .. } | OpPlan::InSet { .. }));
-            let all_stored = !prefer_aot
-                && plan.pipelines.iter().all(|p| match p.ops.first() {
-                    Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => {
-                        let rel = &ctx.inputs[*i];
-                        rel.view.is_none() && rel.k > 0
-                    }
-                    Some(OpPlan::Scan { src: ScanSrc::HeadFull(h), .. }) => {
-                        ctx.locals.get(*h).is_none_or(|l| l.k > 0)
-                    }
-                    Some(OpPlan::Scan { src: ScanSrc::Streamed, .. }) => true,
-                    _ => false,
-                });
-            if all_stored {
-                let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
-                let mut chunk_buf = ChunkBuf::new(max_slots);
-                let mut vtable = JitConeVtable {
-                    ctx: (&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>(),
-                    chunk: chunk_buf.as_chunk_mut() as *mut FlatChunk,
-                    scan_next: jit_scan_next::<R>,
-                    semi_anti: jit_semi_anti::<R>,
-                    probe_expand: jit_probe_expand::<R>,
-                    emit_head: jit_emit_head::<R>,
-                    advance_all: jit_advance_all::<R>,
-                    tape_handle: jit_tape_handle::<R>,
-                    tape_expand: jit_tape_expand::<R>,
-                    ast_match: jit_ast_match::<R>,
-                };
-                let rc = unsafe { cone_fn((&mut vtable as *mut JitConeVtable).cast::<u8>()) };
-                if rc != 0 {
-                    state.locals = ctx.locals;
-                    return Err(anyhow::anyhow!("compiled cone JIT {} failed with status {rc}", plan.name));
-                }
-                if let Err(e) = check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported) {
-                    state.locals = ctx.locals;
-                    return Err(e);
-                }
-                let res = if publish { finish_exits(&mut ctx, plan.stages.len() as u64, t0) } else { Ok(()) };
-                state.locals = ctx.locals;
-                res?;
-                return Ok(Ran::Done);
+        //    `Emit<ToHead>` AOT fast path; streamed cones, arith/InSet/TapeAxis/AstMatch cones, and non-BUILT shapes
+        //    run Tier 2 JIT!). Skip dead empty pipelines left behind when a streamed consumer was inlined.
+        let mut active_count = 0usize;
+        let mut only_pipe: Option<&PipelinePlan> = None;
+        for p in &plan.pipelines {
+            if !p.ops.is_empty() {
+                active_count += 1;
+                only_pipe = Some(p);
             }
         }
+        let prefer_aot = crate::aot::is_enabled()
+            && active_count == 1
+            && only_pipe.is_some_and(|p| {
+                matches!(p.sink, SinkPlan::Head { .. })
+                    && p.ops[1..].iter().any(|op| matches!(op, OpPlan::Probe { .. }))
+                    && !p.ops[1..].iter().any(|op| {
+                        matches!(
+                            op,
+                            OpPlan::Func { .. }
+                                | OpPlan::InSet { .. }
+                                | OpPlan::TapeAxis { .. }
+                                | OpPlan::AstMatch { .. }
+                        )
+                    })
+            });
+        let all_stored = !prefer_aot
+            && active_count > 0
+            && plan.pipelines.iter().filter(|p| !p.ops.is_empty()).all(|p| match p.ops.first() {
+                Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => {
+                    let rel = &inputs[*i];
+                    rel.view.is_none() && rel.k > 0
+                }
+                Some(OpPlan::Scan { src: ScanSrc::HeadFull(h), .. }) => {
+                    locals.get(*h).is_none_or(|l| l.k > 0)
+                }
+                Some(OpPlan::Scan { src: ScanSrc::Streamed, .. }) => true,
+                _ => false,
+            });
+        if all_stored
+            && let Some(cone_fn) = state.ensure_cone_jit(plan, jit, est_scan_rows)
+        {
+            let mut ctx = ConeRuntimeCtx {
+                plan,
+                at,
+                inputs,
+                input_orders,
+                input_lying_fences,
+                input_view_indexes,
+                locals,
+                in_recursive: false,
+                step_runs: &[],
+                scan_window,
+            };
+            let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
+            let mut chunk_buf = ChunkBuf::new(max_slots);
+            let mut vtable = JitConeVtable {
+                ctx: (&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>(),
+                chunk: chunk_buf.as_chunk_mut() as *mut FlatChunk,
+                scan_next: jit_scan_next::<R>,
+                semi_anti: jit_semi_anti::<R>,
+                probe_expand: jit_probe_expand::<R>,
+                emit_head: jit_emit_head::<R>,
+                advance_all: jit_advance_all::<R>,
+                tape_handle: jit_tape_handle::<R>,
+                tape_expand: jit_tape_expand::<R>,
+                ast_match: jit_ast_match::<R>,
+            };
+            let rc = unsafe { cone_fn((&mut vtable as *mut JitConeVtable).cast::<u8>()) };
+            if rc != 0 {
+                state.locals = ctx.locals;
+                return Err(anyhow::anyhow!("compiled cone JIT {} failed with status {rc}", plan.name));
+            }
+            if let Err(e) = check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported) {
+                state.locals = ctx.locals;
+                return Err(e);
+            }
+            let res = if publish { finish_exits(&mut ctx, plan.stages.len() as u64, t0) } else { Ok(()) };
+            state.locals = ctx.locals;
+            res?;
+            return Ok(Ran::Done);
+        }
     }
+
+    // Falling through to the stage loop: lazily resolve Tier 1 fused step-run kernels only now (gated by `min_rows`).
+    state.ensure_step_jit(plan, jit, est_scan_rows);
+    let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
+    let mut ctx = ConeRuntimeCtx {
+        plan,
+        at,
+        inputs,
+        input_orders,
+        input_lying_fences,
+        input_view_indexes,
+        locals,
+        in_recursive: false,
+        step_runs: step_runs_ref,
+        scan_window,
+    };
 
     while state.stage_idx < plan.stages.len() {
         match &plan.stages[state.stage_idx] {

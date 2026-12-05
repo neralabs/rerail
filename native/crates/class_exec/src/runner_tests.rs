@@ -2632,3 +2632,59 @@ fn multi_scc_cone_stages_separate_recursive_strata_in_topological_order() {
     runner::run_cone(&cone, &mut r, &NoJit).expect("run_cone");
     assert_eq!(r.exit_rows("sym"), BTreeSet::from([vec![10], vec![20]]));
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn cranelift_jit_min_rows_skips_tiny_compiles_and_reuses_warm_cache() {
+    let jit = Arc::new(crate::jit::CraneliftJit::with_min_rows(1000).expect("jit"));
+
+    let make_run = |n: i64| -> (TestRun, ComponentSpec) {
+        let mut r = TestRun::new();
+        let rows_owned: Vec<[i64; 2]> = (0..n).map(|i| [i, i * 2]).collect();
+        let rows_ref: Vec<&[i64]> = rows_owned.iter().map(|row| row.as_slice()).collect();
+        r.add_rel("a", 2, &rows_ref, vec![(0, n as u32, vec![0, 1])], true);
+        let join = jspec(vec![
+            JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+            JoinItem::Lt { a: Tok::Slot(0), b: Tok::Int(10), or_eq: false },
+            JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+        ]);
+        let cs = ComponentSpec {
+            name: "jit_gate_test".into(),
+            lines: vec![
+                SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![n as f64]) },
+            ],
+        };
+        (r, cs)
+    };
+
+    let want: BTreeSet<Vec<i64>> = (0..10).map(|i| vec![i, i * 2]).collect();
+
+    // 1) Small input (16 rows < 1000): skips fresh Cranelift compile, produces exact output.
+    let (mut r_small, cs_small) = make_run(16);
+    let planned_small = plan_component(&cs_small.encode(), &mut r_small, CLASS_LIMITS).expect("plan small");
+    let exec = ClassExecutor::executing(Arc::clone(&jit) as Arc<dyn JitRegistry>);
+    let mut prep = exec.prepare(&planned_small.as_comp_plan()).expect("prepare small");
+    assert!(matches!(prep.run(&mut r_small).expect("run small"), Ran::Done));
+    assert_eq!(r_small.exit_rows("out"), want);
+    assert_eq!(jit.compiled_cones(), 0, "tiny input must not trigger fresh Tier 2 compile");
+    assert_eq!(jit.compiled_steps(), 0, "tiny input must not trigger fresh Tier 1 compile");
+
+    // 2) Large input (1024 rows >= 1000): compiles Tier 2 cone once and skips Tier 1 step compile.
+    let (mut r_big, cs_big) = make_run(1024);
+    let planned_big = plan_component(&cs_big.encode(), &mut r_big, CLASS_LIMITS).expect("plan big");
+    let mut prep_big = exec.prepare(&planned_big.as_comp_plan()).expect("prepare big");
+    assert!(matches!(prep_big.run(&mut r_big).expect("run big"), Ran::Done));
+    assert_eq!(r_big.exit_rows("out"), want);
+    assert_eq!(jit.compiled_cones(), 1, "large input must compile Tier 2 cone once");
+    assert_eq!(jit.compiled_steps(), 0, "Tier 2 cone must not eagerly compile Tier 1 step runs");
+
+    // 3) Subsequent small input (16 rows < 1000): reuses already-compiled Tier 2 kernel from cache.
+    let (mut r_small2, cs_small2) = make_run(16);
+    let planned_small2 = plan_component(&cs_small2.encode(), &mut r_small2, CLASS_LIMITS).expect("plan small2");
+    let mut prep_small2 = exec.prepare(&planned_small2.as_comp_plan()).expect("prepare small2");
+    assert!(matches!(prep_small2.run(&mut r_small2).expect("run small2"), Ran::Done));
+    assert_eq!(r_small2.exit_rows("out"), want);
+    assert_eq!(jit.compiled_cones(), 1, "cache hit must not recompile");
+    assert_eq!(jit.cone_cache_hits(), 1, "small input must reuse cached Tier 2 kernel");
+}
