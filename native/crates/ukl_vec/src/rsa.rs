@@ -724,10 +724,18 @@ impl<'a> Mo<'a> {
                 }
                 // Kept once for the lanes (`ssa::one_vars`): each address of it uniform, in the first lane's place.
                 if at.iter().all(|&(a, uni)| uni && a < off * SG + bytes) {
-                    let _ = write!(fill, "core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({}), {bytes}); ", off * SG);
+                    if m == M::PTR && self.t == Target::Wasm {
+                        let _ = write!(fill, "(fp.add({}) as *mut u64).write_unaligned((argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64); ", off * SG);
+                    } else {
+                        let _ = write!(fill, "core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({}), {bytes}); ", off * SG);
+                    }
                     continue;
                 }
-                let _ = write!(fill, "for lane in 0..{w} {{ core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({} + lane * {bytes}), {bytes}); }} ", off * SG);
+                if m == M::PTR && self.t == Target::Wasm {
+                    let _ = write!(fill, "{{ let p = (argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..{w} {{ (fp.add({} + lane * {bytes}) as *mut u64).write_unaligned(p); }} }} ", off * SG);
+                } else {
+                    let _ = write!(fill, "for lane in 0..{w} {{ core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({} + lane * {bytes}), {bytes}); }} ", off * SG);
+                }
             }
         }
         if regioned {
@@ -2012,6 +2020,10 @@ impl<'m, 'a> Fp<'m, 'a> {
                     let (_, pm) = self.m.params[i.a as usize];
                     if pm.is_agg() {
                         self.def(x, format!("(*cx.argv.add({}) as u64)", i.a));
+                    } else if m == M::PTR && self.m.t == Target::Wasm {
+                        // On wasm32 pointers are 32-bit; reading `usize` zero-extends both 4-byte `*const u8` slots
+                        // and little-endian 8-byte `u64` device addresses without reading past a 4-byte stack slot.
+                        self.def(x, format!("((*cx.argv.add({}) as *const usize).read_unaligned() as u64)", i.a));
                     } else {
                         self.def(x, format!("(*cx.argv.add({}) as *const {}).read_unaligned()", i.a, Self::uty(m)?));
                     }

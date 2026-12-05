@@ -10,7 +10,7 @@ fn main() {
         [_, src, out] => (src, out, "neon"),
         [_, src, out, t] => (src, out, t.as_str()),
         _ => {
-            eprintln!("usage: ukl-delta-rust SOURCES OUT [neon|avx2|avx512]");
+            eprintln!("usage: ukl-delta-rust SOURCES OUT [neon|avx2|avx512|wasm]");
             std::process::exit(2);
         }
     };
@@ -19,8 +19,9 @@ fn main() {
         "neon" => Target::Neon,
         "avx2" => Target::Avx2,
         "avx512" => Target::Avx512,
+        "wasm" => Target::Wasm,
         t => {
-            eprintln!("a target of neon, avx2 or avx512, not {t}");
+            eprintln!("a target of neon, avx2, avx512 or wasm, not {t}");
             std::process::exit(2);
         }
     };

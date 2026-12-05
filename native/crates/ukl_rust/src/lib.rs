@@ -9,22 +9,27 @@ pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
-/// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16, with their operations (`x86`, decision 0747).
+/// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
+/// (`delta_wasm`, decision 0753).
 #[cfg(target_arch = "aarch64")]
 pub mod delta;
 #[cfg(target_arch = "x86_64")]
 pub mod delta_avx2;
 #[cfg(target_arch = "x86_64")]
 pub mod delta_avx512;
+#[cfg(target_arch = "wasm32")]
+pub mod delta_wasm;
 /// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
 /// (`x86::avx2`, `x86::avx512`).
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx2_w8;
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx512_w16;
-/// `label_parents` on wasm's 128-bit SIMD at 8 lanes (the browser's build).
+/// `label_parents` and `label_leaves` on wasm's 128-bit SIMD at 8 lanes (the browser's / WASI build).
 #[cfg(target_arch = "wasm32")]
 pub mod label_parents_wasm_w8;
+#[cfg(target_arch = "wasm32")]
+pub mod label_leaves_wasm_w8;
 /// x86-64's operations of the generator's vector Rust (rerail-ukl-vec's `rs::Target::Avx2` and `Avx512`, decision
 /// 0747): NEON's names at AVX2's 8 lanes and AVX-512's 16, rerail-ukl-lanes' with the kernels' preludes there.
 #[cfg(target_arch = "x86_64")]
@@ -117,7 +122,11 @@ fn delta_set() -> Option<DeltaSet> {
         None
     }
 }
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(target_arch = "wasm32")]
+fn delta_set() -> Option<DeltaSet> {
+    Some((&delta_wasm::PROGRAMS, delta_wasm::kernels))
+}
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32")))]
 fn delta_set() -> Option<DeltaSet> {
     None
 }
@@ -144,14 +153,19 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     if d == LABEL_PASSES_16 {
         out.push(("label_parents", label_parents_w8::label_parents_w8));
     }
+    #[cfg(target_arch = "wasm32")]
+    if d == LABEL_PASSES_16 {
+        out.push(("label_parents", label_parents_wasm_w8::label_parents_w8));
+        out.push(("label_leaves", label_leaves_wasm_w8::label_leaves_w8));
+    }
     if let Some((programs, kernels)) = delta_set()
         && programs.contains(&d)
     {
         out.extend(kernels(d));
     } else if is_cpu_delta_program(text) {
         return Err(format!(
-            "a delta program whose Rust (rerail_ukl_rust::delta, delta_avx2 or delta_avx512, of this processor's \
-             features: decision 0747) was not written from this source (digest {d:#018x}): \
+            "a delta program whose Rust (rerail_ukl_rust::delta, delta_avx2, delta_avx512 or delta_wasm, of this \
+             processor's features: decisions 0747, 0753) was not written from this source (digest {d:#018x}): \
              write it again (UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust). Its UKL's build \
              is not run in the Rust's place."
         ));
@@ -183,5 +197,96 @@ mod tests {
     #[test]
     fn another_program_has_no_rust() {
         assert!(super::kernels("kernel text", &[("UKL_CONSTANT_0", "16")]).unwrap().is_empty());
+    }
+
+    /// On wasm32, `delta_wasm` is wired into `delta_set` and executes a real delta kernel (`square_map_items` +
+    /// `square_map`) using 128-bit WASM SIMD over the full `DeltaTab`/`UKL_BLOCKS` ABI.
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn delta_wasm_programs_are_registered_and_run() {
+        let (programs, lookup) = super::delta_set().expect("delta_wasm on wasm32");
+        assert!(!programs.is_empty(), "delta_wasm programs registered");
+        let (sq_items, sq_map) = programs
+            .iter()
+            .copied()
+            .find_map(|d| {
+                let ks = lookup(d);
+                let items = ks.iter().find(|(n, _)| *n == "square_map_items").map(|(_, f)| *f)?;
+                let map = ks.iter().find(|(n, _)| *n == "square_map").map(|(_, f)| *f)?;
+                Some((items, map))
+            })
+            .expect("square_map in delta_wasm");
+        // Run `square_map_items` and `square_map` on 16 signed 64-bit values through `DeltaTab` + `UKL_BLOCKS`.
+        const BODY_AT: usize = rerail_delta_core::block::BODY_AT;
+        const N: usize = 16;
+        let mut src_blk = vec![0u8; BODY_AT + 16 + 8 * N];
+        let mut dst_blk = vec![0u8; BODY_AT + 16 + 8 * N];
+        src_blk[BODY_AT + 8..BODY_AT + 16].copy_from_slice(&(N as u64).to_le_bytes());
+        for i in 0..N {
+            let v: i64 = (i as i64) - 5;
+            src_blk[BODY_AT + 16 + 8 * i..BODY_AT + 24 + 8 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        // Descriptor table: 2 rows (id=1 -> desc=10, off=0; id=2 -> desc=20, off=0).
+        let mut tab = vec![0u8; 8 + 2 * 32];
+        tab[0..8].copy_from_slice(&2u64.to_le_bytes());
+        let put_row = |buf: &mut [u8], idx: usize, id: u32, desc: u32, len: u64| {
+            let at = 8 + idx * 32;
+            buf[at..at + 4].copy_from_slice(&id.to_le_bytes());
+            buf[at + 16..at + 24].copy_from_slice(&(u64::from(desc) << 32).to_le_bytes());
+            buf[at + 24..at + 32].copy_from_slice(&len.to_le_bytes());
+        };
+        put_row(&mut tab, 0, 1, 10, src_blk.len() as u64);
+        put_row(&mut tab, 1, 2, 20, dst_blk.len() as u64);
+        let slots = [1u32, 2u32];
+        let params = [0u8; 16];
+        #[repr(C)]
+        struct PhaseP { k: u32, group: u32, w: u32, ns: u32, ps: u32, pad: u32 }
+        let ph = PhaseP { k: 0, group: 0, w: 1, ns: 2, ps: 16, pad: 0 };
+        // Single-instance state buffer: meter (4*30+2 = 122, aligned to 128) + ctl (6*32 = 192) + wide (4+32 = 36).
+        let mut state = vec![0u32; 512];
+        let meter_ptr = state.as_mut_ptr();
+        let ctl_ptr = unsafe { state.as_mut_ptr().add(128) };
+        // Capacities for slots 0 and 1 in meter, and `ctl[DELTA_GO_AT + 0] = 1`.
+        state[0] = src_blk.len() as u32;
+        state[1] = dst_blk.len() as u32;
+        state[128 + 32] = 1;
+        let mut blkd = [0u32; 40];
+        blkd[0] = 10;
+        blkd[2] = 20;
+        let tab_p = tab.as_ptr();
+        let slots_p = slots.as_ptr().cast::<u8>();
+        let params_p = params.as_ptr();
+        let ctl_p = ctl_ptr.cast::<u8>().cast_const();
+        let meter_p = meter_ptr.cast::<u8>().cast_const();
+        let mut blk_ptrs = [core::ptr::null::<u8>(); 20];
+        blk_ptrs[0] = src_blk.as_ptr();
+        blk_ptrs[1] = dst_blk.as_mut_ptr().cast_const();
+        let blkd_p = blkd.as_ptr().cast::<u8>();
+        let (counts, first): (*const u32, u32) = (core::ptr::null(), 0);
+        let p = |x: &*const u8| (&raw const *x).cast::<u8>();
+        let mut argv = vec![
+            p(&tab_p),
+            p(&slots_p),
+            p(&params_p),
+            (&raw const ph).cast::<u8>(),
+            p(&ctl_p),
+            p(&meter_p),
+        ];
+        argv.extend(blk_ptrs.iter().map(p));
+        argv.extend([p(&blkd_p), (&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
+        unsafe {
+            super::launch(sq_items, &argv, 1, 8);
+            assert_eq!(state[128], N as u32, "square_map_items count");
+            let groups = state[128 + 2 * 32];
+            assert_eq!(groups, 2, "16 items / 8 lanes = 2 groups");
+            super::launch(sq_map, &argv, groups, 8);
+        }
+        let out_n = u64::from_le_bytes(dst_blk[BODY_AT + 8..BODY_AT + 16].try_into().unwrap());
+        assert_eq!(out_n, N as u64);
+        for i in 0..N {
+            let v: i64 = (i as i64) - 5;
+            let got = i64::from_le_bytes(dst_blk[BODY_AT + 16 + 8 * i..BODY_AT + 24 + 8 * i].try_into().unwrap());
+            assert_eq!(got, v * v, "item {i}");
+        }
     }
 }

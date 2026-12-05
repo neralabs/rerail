@@ -19,7 +19,7 @@ rerail-reads = { path = "../reads" }
 # The UglyKL library's Rust and its values, which the kernels' Rust calls (`rerail_ukl_lanes::lib_ukl`).
 rerail-ukl-lanes = { path = "../ukl_lanes" }
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # The JIT of the CLIF reads, which the Rust reads are held to (`lanes::tests`; the views' in tests_lang).
 rerail-clif = { path = "../clif", features = ["test-hooks", "ir"] }
 rerail-blocks = { path = "../blocks", features = ["test-hooks"] }
