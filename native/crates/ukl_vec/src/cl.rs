@@ -311,6 +311,30 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
         return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at 32 lanes, not {w}", f.name)));
     }
     let waits = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Bar | O::Yield)));
+    // Which functions may fail the SIMD group (integer div/rem by 0, `Agree`, or transitively calling one that may):
+    // calls to non-faulting callees skip `check_failed` and avoid splitting basic blocks at every helper call.
+    let mut can_fail: Vec<bool> = ssa
+        .funcs
+        .iter()
+        .map(|f| {
+            f.insts.iter().any(|i| {
+                i.op == O::Agree
+                    || (i.op == O::Bin && !i.m.float() && matches!(Op::of(u32::from(i.sub)), Op::Div | Op::Rem))
+            })
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (k, f) in ssa.funcs.iter().enumerate() {
+            if !can_fail[k] && f.insts.iter().any(|i| i.op == O::Call && can_fail[i.a as usize]) {
+                can_fail[k] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     let wk = crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
     let ps = crate::pressure::of(ssa);
     let mut module = module(crate::pressure::loops_short_of_vectors(&ps, wk, crate::pressure::Files::host()), r.bits == 256)?;
@@ -356,7 +380,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
             let mut local_fbc = FunctionBuilderContext::new();
             {
                 let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
-                let mut g = Cg::new(b, ssa, f, *k == 0, r, places, cc, Vec::new());
+                let mut g = Cg::new(b, ssa, f, *k == 0, r, places, cc, Vec::new(), &can_fail);
                 g.full = *full;
                 if chunked && *k == 0 {
                     g.chunked = true;
@@ -418,7 +442,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
             {
                 let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
                 let refs = Vec::new();
-                let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs);
+                let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs, &can_fail);
                 g.full = full;
                 if chunked && k == 0 {
                     g.chunked = true;
@@ -956,6 +980,7 @@ struct Cg<'a, 'b> {
     pl: &'a Places,
     cc: cranelift_codegen::isa::CallConv,
     callees: Vec<ir::FuncRef>,
+    can_fail: &'a [bool],
     blocks: Vec<ir::Block>,
     vals: Vec<Rp>,
     sg: Value,
@@ -1058,7 +1083,7 @@ struct Cg<'a, 'b> {
 
 impl<'a, 'b> Cg<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
-    fn new(b: FunctionBuilder<'b>, ssa: &'a Ssa, f: &'a Func, kernel: bool, r: Regs, pl: &'a Places, cc: cranelift_codegen::isa::CallConv, callees: Vec<ir::FuncRef>) -> Self {
+    fn new(b: FunctionBuilder<'b>, ssa: &'a Ssa, f: &'a Func, kernel: bool, r: Regs, pl: &'a Places, cc: cranelift_codegen::isa::CallConv, callees: Vec<ir::FuncRef>, can_fail: &'a [bool]) -> Self {
         let w = r.w;
         // The lanes it runs under: its entry's, or every lane (the kernel's all-lanes function, `Ssa::full`).
         let entry_v = (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::Entry).or_else(|| (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::AllLanes)).unwrap_or(NONE);
@@ -1073,6 +1098,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             pl,
             cc,
             callees,
+            can_fail,
             blocks: Vec::new(),
             vals: vec![Rp::None; f.insts.len()],
             sg: dummy,
@@ -4641,30 +4667,90 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// One lane's atomic at `ptr` (uniform values): the old value.
     fn atomic_u(&mut self, bi: Builtin, m: M, ptr: Value, x: Value, y: Value) -> Value {
-        let old = self.load_u(m, ptr, 0);
-        let new = match bi {
-            Builtin::AtomicAdd => self.b.ins().iadd(old, x),
-            Builtin::AtomicSub => self.b.ins().isub(old, x),
-            Builtin::AtomicAnd => self.b.ins().band(old, x),
-            Builtin::AtomicOr => self.b.ins().bor(old, x),
-            Builtin::AtomicXor => self.b.ins().bxor(old, x),
-            Builtin::AtomicXchg | Builtin::AtomicStore => x,
-            Builtin::AtomicLoad => old,
-            Builtin::AtomicInc => self.b.ins().iadd_imm(old, 1),
-            Builtin::AtomicDec => self.b.ins().iadd_imm(old, -1),
-            Builtin::AtomicMin | Builtin::AtomicMax => {
-                let less = self.u_bin(Op::Lt, m, x, old);
-                let (p, q) = if bi == Builtin::AtomicMin { (x, old) } else { (old, x) };
-                self.b.ins().select(less, p, q)
-            }
-            _ => {
-                let nx = norm_u(&mut self.b, m, x);
-                let eq = self.b.ins().icmp(IntCC::Equal, old, nx);
-                self.b.ins().select(eq, y, old)
+        let ty = match m.bytes() {
+            1 => I8,
+            2 => I16,
+            4 => I32,
+            _ => I64,
+        };
+        let to_ty = |b: &mut FunctionBuilder, v: Value| {
+            let vt = b.func.dfg.value_type(v);
+            if vt == ty {
+                v
+            } else if vt.bits() > ty.bits() {
+                b.ins().ireduce(ty, v)
+            } else if m.signed() {
+                b.ins().sextend(ty, v)
+            } else {
+                b.ins().uextend(ty, v)
             }
         };
-        self.store_u(m, ptr, new, 0);
-        old
+        let from_ty = |b: &mut FunctionBuilder, v: Value| {
+            if ty == I64 {
+                v
+            } else if m.signed() {
+                b.ins().sextend(I64, v)
+            } else {
+                b.ins().uextend(I64, v)
+            }
+        };
+        let af = MemFlags::new();
+        let old = match bi {
+            Builtin::AtomicLoad => self.b.ins().atomic_load(ty, af, ptr),
+            Builtin::AtomicStore => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_store(af, xv, ptr);
+                xv
+            }
+            Builtin::AtomicAdd => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Add, ptr, xv)
+            }
+            Builtin::AtomicSub => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Sub, ptr, xv)
+            }
+            Builtin::AtomicAnd => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::And, ptr, xv)
+            }
+            Builtin::AtomicOr => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Or, ptr, xv)
+            }
+            Builtin::AtomicXor => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Xor, ptr, xv)
+            }
+            Builtin::AtomicXchg => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Xchg, ptr, xv)
+            }
+            Builtin::AtomicInc => {
+                let one = self.b.ins().iconst(ty, 1);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Add, ptr, one)
+            }
+            Builtin::AtomicDec => {
+                let one = self.b.ins().iconst(ty, 1);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Sub, ptr, one)
+            }
+            Builtin::AtomicMin => {
+                let xv = to_ty(&mut self.b, x);
+                let op = if m.signed() { ir::AtomicRmwOp::Smin } else { ir::AtomicRmwOp::Umin };
+                self.b.ins().atomic_rmw(ty, af, op, ptr, xv)
+            }
+            Builtin::AtomicMax => {
+                let xv = to_ty(&mut self.b, x);
+                let op = if m.signed() { ir::AtomicRmwOp::Smax } else { ir::AtomicRmwOp::Umax };
+                self.b.ins().atomic_rmw(ty, af, op, ptr, xv)
+            }
+            _ => {
+                let xv = to_ty(&mut self.b, x);
+                let yv = to_ty(&mut self.b, y);
+                self.b.ins().atomic_cas(af, ptr, xv, yv)
+            }
+        };
+        from_ty(&mut self.b, old)
     }
 
     // The instructions.
@@ -5481,7 +5567,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let fr = self.callees[i.a as usize];
                 let call = self.b.ins().call(fr, &args);
                 let res = self.b.inst_results(call).to_vec();
-                self.check_failed();
+                if self.can_fail[i.a as usize] {
+                    self.check_failed();
+                }
                 match callee.ret.1 {
                     Shape::Uniform => Rp::U(res[0]),
                     Shape::Lanes => Rp::L(res),

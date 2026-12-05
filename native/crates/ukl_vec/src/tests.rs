@@ -2586,3 +2586,51 @@ fn a_variable_only_its_address_passed_takes_its_size() {
         group_rust_at(pre, "LID0,     uint32_t, lid, ", "    out[lid] = (uint32_t)walk(out, out[lid] & 7u);", w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
     }
 }
+
+/// A non-waiting kernel fanned out across multiple OS threads via `exec::run_with_pool` updates shared counters via
+/// hardware atomics without losing updates.
+#[test]
+fn parallel_non_waiting_launch_atomics_do_not_lose_updates() {
+    let text = r#"
+#include <ukl/backend.h>
+UKL_DEFINE_KERNEL(t, par_add, RWBUFFER, uint32_t, out, "[2]", GID0, uint32_t, i, )
+{
+    ukl_atomic_add(&out[0], 1u);
+    ukl_atomic_max(&out[1], i + 1u);
+}
+"#;
+    let src = super::source("/<test>/par_add.uglykl", text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap();
+    let k = super::vector::vectorize(&p, p.kernel("par_add").unwrap()).unwrap();
+    let mut out = [0u32; 2];
+    let args = [
+        super::run::Arg::Bytes((out.as_mut_ptr() as u64).to_le_bytes().to_vec()),
+        super::run::Arg::Bytes(vec![0; 8]),
+        super::run::Arg::Bytes(vec![0; 4]),
+    ];
+    let par = |n: usize, grain: usize, f: &(dyn Fn(std::ops::Range<usize>) + Sync)| {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| loop {
+                    let start = next.fetch_add(grain, std::sync::atomic::Ordering::Relaxed);
+                    if start >= n {
+                        break;
+                    }
+                    f(start..(start + grain).min(n));
+                });
+            }
+        });
+    };
+    super::run::run_with_pool(
+        &p,
+        &k,
+        &args,
+        super::run::Launch { grid: [512, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Ssa },
+        Some(&par),
+    )
+    .unwrap();
+    assert_eq!(out[0], 512 * 64);
+    assert_eq!(out[1], 512 * 64);
+}

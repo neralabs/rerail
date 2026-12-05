@@ -258,8 +258,20 @@ pub fn kept_width() -> u32 {
     width()
 }
 
+/// A parallel range runner: partitions `0..n` into chunks of at least `grain` and calls `f` on each chunk.
+pub type ParMap<'a> = &'a dyn Fn(usize, usize, &(dyn Fn(std::ops::Range<usize>) + Sync));
+
+/// Minimum threadgroups in a non-waiting (`!waits`) launch to fan out across the shared pool.
+const PAR_GROUPS: usize = 32;
+const PAR_GRAIN: usize = 4;
+
 /// Runs `k` over `launch`'s grid as `run::run` does, its compiled SSA.
 pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
+    run_with_pool(p, k, args, launch, None)
+}
+
+/// Runs `k` over `launch`'s grid, fanning out non-waiting (`!waits`) launches across `par` when given.
+pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par: Option<ParMap<'_>>) -> R<()> {
     let Launch { grid, block, local, resident, .. } = launch;
     let cv = View::new(&k.code);
     let words = cv.p(0);
@@ -317,83 +329,49 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
             }
         })
         .collect();
-    let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
-    let mut env = Box::new(Env {
-        data: p.data().as_ptr() as u64,
-        shared: 0,
-        grid,
-        block,
-        group: [0; 3],
-        _pad: 0,
-        scratch: 0,
-        helpers: [
-            h_bar as *const () as u64,
-            h_yield as *const () as u64,
-            h_agree as *const () as u64,
-            h_fail as *const () as u64,
-            h_copy as *const () as u64,
-            h_zero as *const () as u64,
-            h_clock as *const () as u64,
-        ],
-        // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
-        cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
-        scratch_mem: [0; 4],
-    });
-    env.scratch = env.scratch_mem.as_mut_ptr() as u64;
-    let envp = &mut *env as *mut Env as u64;
+    let waits = c.waits;
     let (bx, by) = (block[0].max(1), block[1].max(1));
     let xhalf = cl::XHALF as usize;
     // A chunked kernel's SIMD group runs on a copy of its frame for each chunk (`cl::Places::cframe`).
     let copies = if c.chunked { W / c.width as usize } else { 1 };
-    let shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), copies];
-    let kept = SLOTS.with(|c| {
-        let mut c = c.borrow_mut();
-        let at = c.iter().position(|e| e.0 == shape)?;
-        Some(c.remove(at).1)
-    });
-    let waits = c.waits;
     // A chunked kernel's SIMD groups' exchange areas (`cl::Cg::split`).
     let xwords = if c.chunked { 2 * xhalf / 16 } else { 0 };
-    let mut slots: Vec<Slot> = kept.filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        (0..resident.clamp(1, groups))
-            .map(|_| {
-                let mut frames = vec![0u128; (nsg * copies * frame).div_ceil(16).max(1)];
-                let base = frames.as_mut_ptr() as u64;
-                let mut xbufs = vec![0u128; (nsg * xwords).max(1)];
-                let xb = xbufs.as_mut_ptr() as u64;
-                let g = (0..nsg as u32)
-                    .map(|s| {
-                        let lin = |l: usize| s * W as u32 + l as u32;
-                        Sg {
-                            env: 0,
-                            frame: base + u64::from(s) * (copies * frame) as u64,
-                            cframe: frame as u64,
-                            live: 0,
-                            failed: 0,
-                            args: 0,
-                            lid: [std::array::from_fn(|l| lin(l) % bx), std::array::from_fn(|l| lin(l) / bx % by), std::array::from_fn(|l| lin(l) / (bx * by))],
-                            xpar: 0,
-                            xbuf: xb + u64::from(s) * (xwords * 16) as u64,
-                            index: s,
-                            done: false,
-                            wait: Wait::Run,
-                            entry: None,
-                            own: Default::default(),
-                            back: Default::default(),
-                            stack: None,
-                        }
-                    })
-                    .collect();
-                Slot { _frames: frames, xbufs, shared: vec![0u128; (own + local).div_ceil(16) as usize + 1], g, agreed: HashMap::new(), group: [0; 3], busy: false }
-            })
-            .collect()
-    });
     let live = |s: usize| {
         let n = (threads - s * W).min(W);
         if n == W { u32::MAX } else { (1u32 << n) - 1 }
     };
+    let make_slot = || {
+        let mut frames = vec![0u128; (nsg * copies * frame).div_ceil(16).max(1)];
+        let base = frames.as_mut_ptr() as u64;
+        let mut xbufs = vec![0u128; (nsg * xwords).max(1)];
+        let xb = xbufs.as_mut_ptr() as u64;
+        let g = (0..nsg as u32)
+            .map(|s| {
+                let lin = |l: usize| s * W as u32 + l as u32;
+                Sg {
+                    env: 0,
+                    frame: base + u64::from(s) * (copies * frame) as u64,
+                    cframe: frame as u64,
+                    live: 0,
+                    failed: 0,
+                    args: 0,
+                    lid: [std::array::from_fn(|l| lin(l) % bx), std::array::from_fn(|l| lin(l) / bx % by), std::array::from_fn(|l| lin(l) / (bx * by))],
+                    xpar: 0,
+                    xbuf: xb + u64::from(s) * (xwords * 16) as u64,
+                    index: s,
+                    done: false,
+                    wait: Wait::Run,
+                    entry: None,
+                    own: Default::default(),
+                    back: Default::default(),
+                    stack: None,
+                }
+            })
+            .collect();
+        Slot { _frames: frames, xbufs, shared: vec![0u128; (own + local).div_ceil(16) as usize + 1], g, agreed: HashMap::new(), group: [0; 3], busy: false }
+    };
     let entry = c.entry;
-    let start = |sl: &mut Slot, at: usize| {
+    let init_slot = |sl: &mut Slot, at: usize, envp: u64, with_fibers: bool| {
         let (gx, gy) = (grid[0] as usize, grid[1] as usize);
         sl.group = [(at % gx) as u32, (at / gx % gy) as u32, (at / (gx * gy)) as u32];
         sl.agreed.clear();
@@ -423,7 +401,7 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
                     unsafe { fill(base + k * frame as u64, m.bytes() as usize, b, mask) };
                 }
             }
-            if waits {
+            if with_fibers {
                 let sgp = &mut *sg as *mut Sg;
                 let stack = sg.stack.get_or_insert_with(crate::fiber::Stack::new);
                 // SAFETY: the stack is the SIMD group's, kept while its fiber runs; `fiber_start` never returns.
@@ -432,6 +410,111 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
         }
         sl.busy = true;
     };
+    // Non-waiting kernels (`!waits`: no barriers, no yields) have independent threadgroups, so large launches fan out
+    // across cores on the caller's pool, each worker keeping a single thread-local Slot.
+    if !waits && groups >= PAR_GROUPS && let Some(par_for) = par {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let aborted = AtomicBool::new(false);
+        let first_err: Mutex<Option<Error>> = Mutex::new(None);
+        let par_shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, 1, copies];
+        let _keep_aggs = &aggs;
+        par_for(groups, PAR_GRAIN, &|range| {
+            if aborted.load(Ordering::Relaxed) {
+                return;
+            }
+            let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
+            let mut env = Box::new(Env {
+                data: p.data().as_ptr() as u64,
+                shared: 0,
+                grid,
+                block,
+                group: [0; 3],
+                _pad: 0,
+                scratch: 0,
+                helpers: [
+                    h_bar as *const () as u64,
+                    h_yield as *const () as u64,
+                    h_agree as *const () as u64,
+                    h_fail as *const () as u64,
+                    h_copy as *const () as u64,
+                    h_zero as *const () as u64,
+                    h_clock as *const () as u64,
+                ],
+                // SAFETY: `cx` lives until this chunk finishes.
+                cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
+                scratch_mem: [0; 4],
+            });
+            env.scratch = env.scratch_mem.as_mut_ptr() as u64;
+            let envp = &mut *env as *mut Env as u64;
+            let mut slots = SLOTS.with(|c| {
+                let mut c = c.borrow_mut();
+                let at = c.iter().position(|e| e.0 == par_shape)?;
+                Some(c.remove(at).1)
+            }).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![make_slot()]);
+            let sl = &mut slots[0];
+            for at in range {
+                if aborted.load(Ordering::Relaxed) {
+                    break;
+                }
+                init_slot(sl, at, envp, false);
+                (env.shared, env.group) = (sl.shared.as_mut_ptr() as u64, sl.group);
+                std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
+                let ended = group_calls(&cx, &mut sl.g);
+                std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
+                sl.busy = false;
+                if let Err(e) = ended {
+                    aborted.store(true, Ordering::Relaxed);
+                    let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(e);
+                    }
+                    break;
+                }
+            }
+            SLOTS.with(|c| {
+                let mut c = c.borrow_mut();
+                c.insert(0, (par_shape, slots));
+                c.truncate(KEPT_SHAPES);
+            });
+        });
+        if let Some(e) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(e);
+        }
+        return Ok(());
+    }
+    let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
+    let mut env = Box::new(Env {
+        data: p.data().as_ptr() as u64,
+        shared: 0,
+        grid,
+        block,
+        group: [0; 3],
+        _pad: 0,
+        scratch: 0,
+        helpers: [
+            h_bar as *const () as u64,
+            h_yield as *const () as u64,
+            h_agree as *const () as u64,
+            h_fail as *const () as u64,
+            h_copy as *const () as u64,
+            h_zero as *const () as u64,
+            h_clock as *const () as u64,
+        ],
+        // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
+        cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
+        scratch_mem: [0; 4],
+    });
+    env.scratch = env.scratch_mem.as_mut_ptr() as u64;
+    let envp = &mut *env as *mut Env as u64;
+    let shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), copies];
+    let kept = SLOTS.with(|c| {
+        let mut c = c.borrow_mut();
+        let at = c.iter().position(|e| e.0 == shape)?;
+        Some(c.remove(at).1)
+    });
+    let mut slots: Vec<Slot> = kept.filter(|v| !v.is_empty()).unwrap_or_else(|| (0..resident.clamp(1, groups)).map(|_| make_slot()).collect());
+    let start = |sl: &mut Slot, at: usize| init_slot(sl, at, envp, waits);
     let mut next = 0usize;
     let result = loop {
         let mut any = false;

@@ -181,6 +181,13 @@ impl CpuInterpreter for Interpreted {
             )
             .map_err(|e| e.0)?;
         }
-        rerail_ukl_vec::run::run(&self.program, &vk, &args, rerail_ukl_vec::run::Launch { grid, block, local: shared, resident, exec }).map_err(|e| e.0)
+        rerail_ukl_vec::run::run_with_pool(
+            &self.program,
+            &vk,
+            &args,
+            rerail_ukl_vec::run::Launch { grid, block, local: shared, resident, exec },
+            Some(&rerail_device::compute_kernel_cpu::cores_map),
+        )
+        .map_err(|e| e.0)
     }
 }
