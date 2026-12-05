@@ -6,7 +6,7 @@
 //! integer's ([`El::Int`]), named by its type: one instantiation, no test of types. `None` where there is no vector
 //! form (a select or conversion of 8- or 16-bit lanes): the caller's scalar form then.
 
-use crate::{Cmp, El, Op2};
+use crate::{El, cmp_op};
 use rerail_simd::chunks::{self, Chunks};
 
 /// `a`'s bits as `[W; N]`, `T` and `W` of one size.
@@ -50,24 +50,6 @@ fn un_v<C: Chunks, const OP: u8, const N: usize>(a: [C; N]) -> [C; N] {
     r
 }
 
-/// `op` of each lane of `a` and `b`, `C`'s chunks'.
-#[inline(always)]
-fn bin_c<C: Chunks, const N: usize>(op: Op2, a: [C; N], b: [C; N]) -> [C; N] {
-    use chunks::*;
-    match op {
-        Op2::Add => bin_v::<C, ADD, N>(a, b),
-        Op2::Sub => bin_v::<C, SUB, N>(a, b),
-        Op2::Mul => bin_v::<C, MUL, N>(a, b),
-        Op2::And => bin_v::<C, AND, N>(a, b),
-        Op2::Or => bin_v::<C, OR, N>(a, b),
-        Op2::Xor => bin_v::<C, XOR, N>(a, b),
-        Op2::Shl => bin_v::<C, SHL, N>(a, b),
-        Op2::Shr => bin_v::<C, SHR, N>(a, b),
-        Op2::Min => bin_v::<C, MIN, N>(a, b),
-        Op2::Max => bin_v::<C, MAX, N>(a, b),
-    }
-}
-
 /// Each lane's condition (all ones or none, of `C`'s width) as a 32-bit word.
 #[inline(always)]
 fn words<C: Chunks + Default, const N: usize>(m: [C; N]) -> [u32; N] {
@@ -87,32 +69,34 @@ fn words<C: Chunks + Default, const N: usize>(m: [C; N]) -> [u32; N] {
     }
 }
 
-/// Each lane's `op` of `a` and `b`, as vector instructions.
+/// Each lane's operation `OP` (`crate::op`'s, `rerail-simd`'s chunk operation) of `a` and `b`, as vector
+/// instructions. `OP` a const: a call's Rust is its own operation's alone, not every operation's for the compiler to
+/// fold away at each of thousands of calls.
 #[inline(always)]
-pub fn bin<T: El, const N: usize>(op: Op2, a: [T; N], b: [T; N]) -> Option<[T; N]> {
+pub fn bin<const OP: u8, T: El, const N: usize>(a: [T; N], b: [T; N]) -> Option<[T; N]> {
     // A product of 64-bit lanes has no instruction: `rerail-simd` makes it of 32-bit products, about nine
     // instructions a register of two lanes, against one scalar `mul` a lane.
-    if op == Op2::Mul && T::BITS == 64 {
+    if OP == chunks::MUL && T::BITS == 64 {
         return None;
     }
-    Some(as_(bin_c::<T::Int, N>(op, as_(a), as_(b))))
+    Some(as_(bin_v::<T::Int, OP, N>(as_(a), as_(b))))
 }
 
 /// Each lane's comparison `op` of `a` and `b`, as words all ones where true.
 #[inline(always)]
-pub fn cmp<T: El, const N: usize>(op: Cmp, a: [T; N], b: [T; N]) -> Option<[u32; N]> {
+pub fn cmp<const OP: u8, T: El, const N: usize>(a: [T; N], b: [T; N]) -> Option<[u32; N]> {
     use chunks::*;
     type C<T> = <T as El>::Int;
     let (a, b): ([C<T>; N], [C<T>; N]) = (as_(a), as_(b));
-    let m = match op {
-        Cmp::Eq | Cmp::Ne => bin_v::<C<T>, EQ, N>(a, b),
-        Cmp::Lt => bin_v::<C<T>, LT, N>(a, b),
-        Cmp::Le => bin_v::<C<T>, LE, N>(a, b),
-        Cmp::Gt => bin_v::<C<T>, LT, N>(b, a),
-        Cmp::Ge => bin_v::<C<T>, LE, N>(b, a),
-    };
-    let w = words(m);
-    Some(if op == Cmp::Ne { un_v::<u32, NOT, N>(w) } else { w })
+    // A `match` of the const: each instance's Rust its one arm (the others not instantiated).
+    Some(match OP {
+        cmp_op::EQ => words(bin_v::<C<T>, EQ, N>(a, b)),
+        cmp_op::NE => un_v::<u32, NOT, N>(words(bin_v::<C<T>, EQ, N>(a, b))),
+        cmp_op::LT => words(bin_v::<C<T>, LT, N>(a, b)),
+        cmp_op::LE => words(bin_v::<C<T>, LE, N>(a, b)),
+        cmp_op::GT => words(bin_v::<C<T>, LT, N>(b, a)),
+        _ => words(bin_v::<C<T>, LE, N>(b, a)),
+    })
 }
 
 /// `(m & a) | (!m & b)`: `rerail-simd`'s select, one `bsl` a register.

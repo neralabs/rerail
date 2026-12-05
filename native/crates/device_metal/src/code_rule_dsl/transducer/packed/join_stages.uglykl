@@ -4508,10 +4508,13 @@ typedef struct AxisP {
 UKL_STATIC_ASSERT(sizeof(AxisP) == 40, "AxisP: size");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(AxisP, rows_at) == 24, "AxisP.rows_at");
 
-UKL_INLINE bool axis_in(Bases JB, UKL_GLOBAL const AxisP* p, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const uint32_t* bits, uint32_t q) {
+UKL_INLINE bool axis_in(UKL_GLOBAL const AxisP* p, UKL_GLOBAL const uint32_t* bits,
+                        UKL_GLOBAL const uint8_t* ch, uint64_t entry, UKL_GLOBAL const uint8_t* t,
+                        UKL_GLOBAL const uint32_t* view, UKL_GLOBAL const uint8_t* zc,
+                        UKL_GLOBAL const uint8_t* ls, uint64_t la, UKL_GLOBAL const uint8_t* codes,
+                        uint32_t idx) {
     if (p->bits == 0u) return true;
-    uint32_t memo = NONE;
-    uint32_t at = (uint32_t)vread(JB, 1u, d, q, 2u, &memo);
+    uint32_t at = (uint32_t)clif_view_node(ch, entry, t, view, zc, ls, la, codes, idx, 2u);
     return ((bits[at >> 5] >> (at & 31u)) & 1u) != 0u;
 }
 
@@ -4541,19 +4544,21 @@ UKL_DEFINE_KERNEL(join, axis_count,
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
+    UKL_GLOBAL const uint8_t* zc = view_zcache(JB, d);
+    UKL_GLOBAL const uint8_t* codes = view_codes(JB, d);
     uint64_t la = e->lines;
     uint32_t first = e->rows[0];
     uint32_t count = 0u;
     uint32_t below = v - first;
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), below);
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
-        if (axis_in(JB, p, d, bits, first + up)) {
+        if (axis_in(p, bits, ch, e->entry, t, e->view, zc, ls, la, codes, up)) {
             // With the child: a row only where a node lies between (`below` climbed past the node itself).
             if (p->child == 0u || below != v - first) count++;
             if (p->inside == 0u) break;
         }
         below = up;
-        up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), up);
+        up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, up);
     }
     start[v] = count;
 }
@@ -4577,30 +4582,31 @@ UKL_DEFINE_KERNEL(join, axis_write,
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
+    UKL_GLOBAL const uint8_t* zc = view_zcache(JB, d);
+    UKL_GLOBAL const uint8_t* codes = view_codes(JB, d);
     uint64_t la = e->lines;
     uint32_t first = e->rows[0];
     uint32_t at = start[v];
-    uint32_t memo = NONE;
-    int64_t n_id = vread(JB, 1u, d, v, 1u, &memo);
     uint32_t below = v - first;
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), below);
+    uint64_t n_id = clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, below, 1u);
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
-        if (axis_in(JB, p, d, bits, first + up)) {
+        if (axis_in(p, bits, ch, e->entry, t, e->view, zc, ls, la, codes, up)) {
             if (p->child == 0u) {
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(JB, 1u, d, first + up, 1u, &memo));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, n_id);
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, up, 1u));
                 at++;
             } else if (below != v - first) {
                 // The last hop: the member's child the climb came up through, and the field it hangs by.
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(JB, 1u, d, first + up, 1u, &memo));
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 2u, (uint64_t)vread(JB, 1u, d, first + below, 1u, &memo));
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 3u, clif_view_label(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), below));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, n_id);
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, up, 1u));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 2u, clif_view_node(ch, e->entry, t, e->view, zc, ls, la, codes, below, 1u));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 3u, clif_view_label(ch, e->entry, t, e->view, zc, ls, la, codes, below));
                 at++;
             }
             if (p->inside == 0u) break;
         }
         below = up;
-        up = clif_view_up(ch, e->entry, t, e->view, view_zcache(JB, d), ls, la, view_codes(JB, d), up);
+        up = clif_view_up(ch, e->entry, t, e->view, zc, ls, la, codes, up);
     }
 }

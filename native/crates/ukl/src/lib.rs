@@ -95,7 +95,7 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// Whether the backend's language is C (OpenCL C, the vector code's): every other's is C++.
+    /// Whether the backend's language is C (OpenCL C, the vector code's, WebGPU's): every other's is C++.
     pub fn is_c(self) -> bool {
         matches!(self, Backend::OpenCl | Backend::Vec | Backend::WebGpu)
     }

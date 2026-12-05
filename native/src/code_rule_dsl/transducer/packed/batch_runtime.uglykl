@@ -52,28 +52,29 @@ UKL_INLINE uint32_t step_limit(Task task){return ukl_min(task.workLimit,1u<<20u)
 // are hops over their elder siblings' subtrees (`descendantEnd`): no child list is read. The documents' blocks are
 // bound as `UKL_BLOCKS3` (decision 0749): each document's tape and source by its block's descriptor.
 // `RERAIL_RESIDENT` (the label passes) chooses the task model alone: tasks from roots, not records.
-typedef struct NodeTable { TapeBlocks s; DocView d; } NodeTable;
+// A task's document, resolved once where the task takes it (`tape_doc`): its reads take it whole.
+typedef TapeDoc NodeTable;
 // A node of the batch: its table and its number, each field read on the tape when asked (decision 0310), no record.
 typedef struct Node { UKL_PRIVATE const NodeTable* t; uint32_t g; } Node;
 UKL_INLINE Node node_at(UKL_PRIVATE const NodeTable* t,uint32_t g){Node n={t,g};return n;}
-UKL_INLINE bool node_has_class(UKL_PRIVATE const NodeTable* t,uint32_t g,uint32_t kind){return tape_has_class(t->s,t->d,g-t->d.node_base,kind);}
-UKL_SHARED uint32_t Node_kind(Node n){return tape_kind(n.t->s,n.t->d,n.g-n.t->d.node_base);}
-UKL_SHARED uint32_t Node_field(Node n){return tape_field(n.t->s,n.t->d,n.g-n.t->d.node_base);}
-UKL_SHARED uint32_t Node_flags(Node n){return tape_flags(n.t->s,n.t->d,n.g-n.t->d.node_base);}
-UKL_SHARED uint32_t Node_sourceStart(Node n){return n.t->d.source_base+tape_start(n.t->s,n.t->d,n.g-n.t->d.node_base);}
-UKL_SHARED uint32_t Node_sourceEnd(Node n){return n.t->d.source_base+tape_end(n.t->s,n.t->d,n.g-n.t->d.node_base);}
-UKL_SHARED uint32_t Node_descendantEnd(Node n){return n.g+tape_size(n.t->s,n.t->d,n.g-n.t->d.node_base);}
-UKL_INLINE uint32_t node_parent(UKL_PRIVATE const NodeTable* t,uint32_t g){uint32_t p=tape_parent(t->s,t->d,g-t->d.node_base);return p==TAPE_NONE?NONE:p+t->d.node_base;}
-UKL_INLINE uint32_t node_end(UKL_PRIVATE const NodeTable* t,uint32_t g){return g+tape_size(t->s,t->d,g-t->d.node_base);}
-UKL_INLINE uint32_t node_flags(UKL_PRIVATE const NodeTable* t,uint32_t g){return tape_flags(t->s,t->d,g-t->d.node_base);}
-UKL_INLINE uint32_t node_field(UKL_PRIVATE const NodeTable* t,uint32_t g){return tape_field(t->s,t->d,g-t->d.node_base);}
+UKL_INLINE bool node_has_class(UKL_PRIVATE const NodeTable* t,uint32_t g,uint32_t kind){return tape_has_class(*t,g-t->d.node_base,kind);}
+UKL_SHARED uint32_t Node_kind(Node n){return tape_kind(*n.t,n.g-n.t->d.node_base);}
+UKL_SHARED uint32_t Node_field(Node n){return tape_field(*n.t,n.g-n.t->d.node_base);}
+UKL_SHARED uint32_t Node_flags(Node n){return tape_flags(*n.t,n.g-n.t->d.node_base);}
+UKL_SHARED uint32_t Node_sourceStart(Node n){return n.t->d.source_base+tape_start(*n.t,n.g-n.t->d.node_base);}
+UKL_SHARED uint32_t Node_sourceEnd(Node n){return n.t->d.source_base+tape_end(*n.t,n.g-n.t->d.node_base);}
+UKL_SHARED uint32_t Node_descendantEnd(Node n){return n.g+tape_size(*n.t,n.g-n.t->d.node_base);}
+UKL_INLINE uint32_t node_parent(UKL_PRIVATE const NodeTable* t,uint32_t g){uint32_t p=tape_parent(*t,g-t->d.node_base);return p==TAPE_NONE?NONE:p+t->d.node_base;}
+UKL_INLINE uint32_t node_end(UKL_PRIVATE const NodeTable* t,uint32_t g){return g+tape_size(*t,g-t->d.node_base);}
+UKL_INLINE uint32_t node_flags(UKL_PRIVATE const NodeTable* t,uint32_t g){return tape_flags(*t,g-t->d.node_base);}
+UKL_INLINE uint32_t node_field(UKL_PRIVATE const NodeTable* t,uint32_t g){return tape_field(*t,g-t->d.node_base);}
 // The next sibling (named: the next named one), or NONE.
-UKL_SHARED uint32_t node_next(UKL_PRIVATE const NodeTable* t,uint32_t g,bool named){uint32_t i=g-t->d.node_base,p=tape_parent(t->s,t->d,i);if(p==TAPE_NONE)return NONE;uint32_t end=tape_end_of(t->s,t->d,p);uint32_t j=named?tape_next_named_in(t->s,t->d,i,end):tape_next_in(t->s,t->d,i,end);return j==TAPE_NONE?NONE:j+t->d.node_base;}
+UKL_SHARED uint32_t node_next(UKL_PRIVATE const NodeTable* t,uint32_t g,bool named){uint32_t i=g-t->d.node_base,p=tape_parent(*t,i);if(p==TAPE_NONE)return NONE;uint32_t end=tape_end_of(*t,p);uint32_t j=named?tape_next_named_in(*t,i,end):tape_next_in(*t,i,end);return j==TAPE_NONE?NONE:j+t->d.node_base;}
 // The task's document's lines in the batch's numbering of source bytes, read off its tape (`tape_line`): a byte's
 // line (from 0, past the end the last), and a line's first byte.
-typedef struct LineTable { TapeBlocks s; DocView d; } LineTable;
-UKL_INLINE uint32_t line_of(UKL_PRIVATE const LineTable* t,uint32_t byte){return tape_line(t->s,t->d,ukl_min(byte-ukl_min(byte,t->d.source_base),t->d.source_len));}
-UKL_INLINE uint32_t line_start(UKL_PRIVATE const LineTable* t,uint32_t k){return t->d.source_base+tape_line_start(t->s,t->d,k);}
+typedef TapeDoc LineTable;
+UKL_INLINE uint32_t line_of(UKL_PRIVATE const LineTable* t,uint32_t byte){return tape_line(*t,ukl_min(byte-ukl_min(byte,t->d.source_base),t->d.source_len));}
+UKL_INLINE uint32_t line_start(UKL_PRIVATE const LineTable* t,uint32_t k){return t->d.source_base+tape_line_start(*t,k);}
 typedef struct FileTable { UKL_GLOBAL const DocView* docs; } FileTable;
 UKL_INLINE File file_at(UKL_PRIVATE const FileTable* t,uint32_t i){DocView d=t->docs[i];File f;f.nodeStart=d.node_base;f.nodeCount=d.nodes;f.sourceStart=d.source_base;f.source_length=d.source_len;f.lineStart=d.line_base;f.line_count=d.line_count;f.superStart=0u;f.superCount=0u;return f;}
 
@@ -227,24 +228,24 @@ UKL_LARGE void run_task_in(Task task,UKL_GLOBAL const BatchHeader* header,UKL_PR
 // A resident task's step budget (decision 0334): the root's subtree (its file, where the program
 // repeats) times the evaluation's budget per node (`assign_resident`; bit 31: the program repeats),
 // within [256, 2^26]. Under the full budget a node's is 2^26, so every task's is the ceiling.
-UKL_INLINE uint32_t resident_work(TapeBlocks chunk,DocView doc,uint32_t perNode,uint32_t here){
- uint64_t nodes=(perNode&0x80000000u)!=0u?doc.nodes:tape_size(chunk,doc,here);
+UKL_INLINE uint32_t resident_work(TapeDoc doc,uint32_t perNode,uint32_t here){
+ uint64_t nodes=(perNode&0x80000000u)!=0u?doc.d.nodes:tape_size(doc,here);
  return (uint32_t)(ukl_min(ukl_max(nodes*(uint64_t)(perNode&0x7fffffffu),(uint64_t)(256u)),(uint64_t)(1u<<26u)));
 }
 // A resident label batch's task (decision 0033): no task records. Its evaluation names its
 // program, its document and its roots' rule in `roots` (the run's, bound in place of the tasks);
 // task `index` is a group of 64 of the document's nodes, and a root of it (`root_mask`) is `local`.
-UKL_INLINE Task resident_task(TapeBlocks chunk,DocView doc,UKL_GLOBAL const Evaluation* evaluation,uint32_t evaluationIndex,uint32_t index,uint32_t here){
- {Task ukl_item={evaluationIndex,index,evaluation->file,evaluation->program,doc.node_base+here,0u,resident_work(chunk,doc,evaluation->workLimit,here)};return ukl_item;}
+UKL_INLINE Task resident_task(TapeDoc doc,UKL_GLOBAL const Evaluation* evaluation,uint32_t evaluationIndex,uint32_t index,uint32_t here){
+ {Task ukl_item={evaluationIndex,index,evaluation->file,evaluation->program,doc.d.node_base+here,0u,resident_work(doc,evaluation->workLimit,here)};return ukl_item;}
 }
 // The evaluation holding task `index`: tasks are numbered through the evaluations in order.
 UKL_INLINE uint32_t resident_evaluation(UKL_GLOBAL const Evaluation* evaluations,uint32_t count,uint32_t index){uint32_t low=0u,high=count;while(high-low>1u){uint32_t middle=(low+high)/2u;if(evaluations[middle].taskStart<=index)low=middle;else high=middle;}return low;}
 #endif
 
-UKL_INLINE void run_task(Task task,UKL_GLOBAL const BatchHeader* header,UKL_GLOBAL const DocView* files,TapeBlocks chunk,UKL_GLOBAL const Program* programs,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint64_t* longs,UKL_GLOBAL const Supertype* supertypes,UKL_GLOBAL Pending* pending,UKL_GLOBAL Link* captures,UKL_GLOBAL Link* cursors,UKL_GLOBAL RepeatLink* repeats,UKL_GLOBAL uint8_t* schedulerStorage,UKL_GLOBAL Result* results,UKL_GLOBAL Status* status,UKL_GLOBAL const ValueRecord* values,UKL_GLOBAL const StringRecord* strings,UKL_GLOBAL const NfaState* nfaStates,UKL_GLOBAL const uint32_t* nfaData,UKL_GLOBAL const NfaRange* nfaRanges,UKL_GLOBAL const LuaInstruction* luaInstructions,UKL_GLOBAL const LuaMember* luaMembers,UKL_GLOBAL const Assertion* assertions,UKL_GLOBAL const uint32_t* assertionData,UKL_GLOBAL const uint8_t* stringBytes,UKL_GLOBAL uint32_t* valueWork,UKL_GLOBAL FinalCapture* finalCaptures,UKL_GLOBAL uint8_t* outputStorage,UKL_GLOBAL Evaluation* evaluation,UKL_GLOBAL Evaluation* sharedEvaluation){
- DocView doc=files[task.file];
- NodeTable nodeTable={chunk,doc};LineTable lineTable={chunk,doc};FileTable fileTable={files};
- run_task_in(task,header,&(fileTable),&(nodeTable),programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,tape_source(chunk,doc)-doc.source_base,valueWork,&(lineTable),finalCaptures,outputStorage,evaluation,sharedEvaluation);
+UKL_INLINE void run_task(Task task,UKL_GLOBAL const BatchHeader* header,UKL_GLOBAL const DocView* files,TapeDoc doc,UKL_GLOBAL const uint8_t* source,UKL_GLOBAL const Program* programs,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint64_t* longs,UKL_GLOBAL const Supertype* supertypes,UKL_GLOBAL Pending* pending,UKL_GLOBAL Link* captures,UKL_GLOBAL Link* cursors,UKL_GLOBAL RepeatLink* repeats,UKL_GLOBAL uint8_t* schedulerStorage,UKL_GLOBAL Result* results,UKL_GLOBAL Status* status,UKL_GLOBAL const ValueRecord* values,UKL_GLOBAL const StringRecord* strings,UKL_GLOBAL const NfaState* nfaStates,UKL_GLOBAL const uint32_t* nfaData,UKL_GLOBAL const NfaRange* nfaRanges,UKL_GLOBAL const LuaInstruction* luaInstructions,UKL_GLOBAL const LuaMember* luaMembers,UKL_GLOBAL const Assertion* assertions,UKL_GLOBAL const uint32_t* assertionData,UKL_GLOBAL const uint8_t* stringBytes,UKL_GLOBAL uint32_t* valueWork,UKL_GLOBAL FinalCapture* finalCaptures,UKL_GLOBAL uint8_t* outputStorage,UKL_GLOBAL Evaluation* evaluation,UKL_GLOBAL Evaluation* sharedEvaluation){
+ // The task's document and its source, resolved by the caller (`tape_doc`, `tape_source`) once for its tasks.
+ NodeTable nodeTable=doc;LineTable lineTable=doc;FileTable fileTable={files};
+ run_task_in(task,header,&(fileTable),&(nodeTable),programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,source-doc.d.source_base,valueWork,&(lineTable),finalCaptures,outputStorage,evaluation,sharedEvaluation);
 }
 
 
@@ -330,13 +331,15 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
 #ifdef RERAIL_RESIDENT
   uint32_t evaluationIndex=resident_evaluation(evaluations,header->evaluationCount,task);
   UKL_GLOBAL Evaluation* evaluation=&evaluations[evaluationIndex];
-  DocView rootDoc=files[evaluation->file];
+  // The evaluation's document and its source, resolved once for its roots.
+  TapeDoc rootDoc=tape_doc(chunk,files[evaluation->file]);
+  UKL_GLOBAL const uint8_t* rootSource=tape_source(chunk,files[evaluation->file]);
   uint32_t rootGroup=task-evaluation->taskStart;
-  uint64_t rootMask=root_mask(chunk,rootDoc,(UKL_GLOBAL const uint32_t*)tasks,evaluation->rootRule,evaluation->file,rootGroup);
+  uint64_t rootMask=root_mask(rootDoc,(UKL_GLOBAL const uint32_t*)tasks,evaluation->rootRule,evaluation->file,rootGroup);
   ROOTS_EACH(rootMask,rootGroup,rootLocal){
-   Task own=resident_task(chunk,rootDoc,evaluation,evaluationIndex,task,rootLocal);
+   Task own=resident_task(rootDoc,evaluation,evaluationIndex,task,rootLocal);
    lane_begin(lane,evaluation);
-   run_task(own,header,files,chunk,programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);
+   run_task(own,header,files,rootDoc,rootSource,programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);
    // A stop at a budget below the ceiling is an overrun (decision 0334): the run is replanned, not failed. Its
    // evaluation records it (bit 1; bit 2 a stop at the ceiling), which the host reads to replan that evaluation alone
    // (`Runner::unfinished`).
@@ -348,7 +351,7 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
   UKL_GLOBAL Evaluation* evaluation=&evaluations[tasks[task].evaluation];
   Task own=tasks[task];
   lane_begin(lane,evaluation);
-  run_task(own,header,files,chunk,programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,&statuses[task],values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);
+  run_task(own,header,files,tape_doc(chunk,files[own.file]),tape_source(chunk,files[own.file]),programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,&statuses[task],values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);
 #endif
  }
 #ifdef RERAIL_RESIDENT
@@ -378,8 +381,8 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
 // {kind count or NONE (any kind), kinds, test count, tests (op << 16 | argument)}.
 // The evaluation of (file, program), or NONE: evaluations are ordered by file, then program.
 UKL_INLINE uint32_t sweep_evaluation(UKL_GLOBAL const Evaluation* evaluations,uint32_t count,uint32_t file,uint32_t program){uint32_t low=0u,high=count;while(low<high){uint32_t middle=(low+high)/2u;uint32_t f=evaluations[middle].file,p=evaluations[middle].program;if(f<file||(f==file&&p<program))low=middle+1u;else high=middle;}return low<count&&evaluations[low].file==file&&evaluations[low].program==program?low:0xffffffffu;}
-#define SWEEP_TASK(E,NODE) {uint32_t sweepEvaluation=(E);UKL_GLOBAL Evaluation* evaluation=&evaluations[sweepEvaluation];lane_begin(lane,evaluation);Task own={sweepEvaluation,0u,evaluation->file,evaluation->program,(NODE),0u,resident_work(chunk,doc,evaluation->workLimit,(NODE)-doc.node_base)};UKL_GLOBAL Status* sweepStatus=&statuses[tid];run_task(own,header,files,chunk,programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,sweepStatus,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);if(sweepStatus->error==4u)ukl_atomic_or(&evaluation->outcome,own.workLimit<(1u<<26u)?1u:2u);else if(sweepStatus->error!=0u)failed=true;else if((sweepStatus->reserved&0x80000000u)!=0u)changed=true;}
-#define SWEEP_NODE(LOCAL) {uint32_t sweepLocal=(LOCAL),node=doc.node_base+sweepLocal;UKL_GLOBAL const DeviceCode* code=tape_code(chunk,doc,sweepLocal);for(uint32_t e=0u;e<entryCount;e++){UKL_GLOBAL const uint32_t* entry=entries+4u*e;if(entry[0]==0u){if(!code_admits(sweep+entry[3],code))continue;uint32_t at=sweep_evaluation(evaluations,header->evaluationCount,file,entry[1]);if(at!=0xffffffffu)SWEEP_TASK(at,node)}else{uint32_t bit=1u<<(node%32u);UKL_GLOBAL uint32_t* target=&labelBits[entry[1]*labelWords+node/32u];bool set=(ukl_atomic_load(&labelBits[entry[2]*labelWords+node/32u])&bit)==0u;uint32_t old=set?ukl_atomic_or(target,bit):ukl_atomic_and(target,~bit);if(((old&bit)!=0u)!=set)changed=true;}}}
+#define SWEEP_TASK(E,NODE) {uint32_t sweepEvaluation=(E);UKL_GLOBAL Evaluation* evaluation=&evaluations[sweepEvaluation];lane_begin(lane,evaluation);Task own={sweepEvaluation,0u,evaluation->file,evaluation->program,(NODE),0u,resident_work(sweepDoc,evaluation->workLimit,(NODE)-doc.node_base)};UKL_GLOBAL Status* sweepStatus=&statuses[tid];run_task(own,header,files,sweepDoc,sweepSource,programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,sweepStatus,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);if(sweepStatus->error==4u)ukl_atomic_or(&evaluation->outcome,own.workLimit<(1u<<26u)?1u:2u);else if(sweepStatus->error!=0u)failed=true;else if((sweepStatus->reserved&0x80000000u)!=0u)changed=true;}
+#define SWEEP_NODE(LOCAL) {uint32_t sweepLocal=(LOCAL),node=doc.node_base+sweepLocal;UKL_GLOBAL const DeviceCode* code=tape_code(sweepDoc,sweepLocal);for(uint32_t e=0u;e<entryCount;e++){UKL_GLOBAL const uint32_t* entry=entries+4u*e;if(entry[0]==0u){if(!code_admits(sweep+entry[3],code))continue;uint32_t at=sweep_evaluation(evaluations,header->evaluationCount,file,entry[1]);if(at!=0xffffffffu)SWEEP_TASK(at,node)}else{uint32_t bit=1u<<(node%32u);UKL_GLOBAL uint32_t* target=&labelBits[entry[1]*labelWords+node/32u];bool set=(ukl_atomic_load(&labelBits[entry[2]*labelWords+node/32u])&bit)==0u;uint32_t old=set?ukl_atomic_or(target,bit):ukl_atomic_and(target,~bit);if(((old&bit)!=0u)!=set)changed=true;}}}
 // The sweep's rows are the batch's (`run_batch`'s, bound alike), then its thread and the grid's size.
 UKL_DEFINE_KERNEL(batch_runtime, label_sweep,
                ROBUFFER, Task,           tasks,           "[header.taskCount]",
@@ -435,6 +438,8 @@ UKL_DEFINE_KERNEL(batch_runtime, label_sweep,
  bool changed=false,failed=false;
  for(uint32_t file=tid;file<header->fileCount;file+=lanesCount){
   DocView doc=files[file];
+  // The file's document and source, resolved once for its walk (`SWEEP_NODE`, `SWEEP_TASK`).
+  TapeDoc sweepDoc=tape_doc(chunk,doc);UKL_GLOBAL const uint8_t* sweepSource=tape_source(chunk,doc);
   // One walk, either way: each `SWEEP_NODE` inlines the interpreter (`run_task`), and the back end's register
   // allocation grows faster than the function: two walks compiled in 30 s on the M3 Max, one in 10 s.
   for(uint32_t step=0u;step<doc.nodes;step++)SWEEP_NODE(reverse?doc.nodes-1u-step:step)

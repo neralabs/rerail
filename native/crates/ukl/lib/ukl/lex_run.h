@@ -77,12 +77,11 @@ typedef struct UklLex {
     UKL_LOCAL uint32_t* uni;
     // WRITE_G's: its SIMD group's stage of a step's records (`<ukl/warp.h>`'s `ukl_g_put_exact`).
     UKL_LOCAL uint32_t* gst;
-    uint32_t phase;
 } UklLex;
 
 // File `f`'s parts (its row of the table: in the block, its source in bytes, then its pool, records, types and tokens
-// in words; its arrivals in `meet`, in words), for phase `ph`.
-UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* meet, uint32_t ph)
+// in words; its arrivals in `meet`, in words).
+UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* meet)
 {
     r->blk = blk;
     r->src = at[0];
@@ -91,7 +90,6 @@ UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* a
     r->types = at[3];
     r->tokens = at[4];
     r->meet = meet + at[5];
-    r->phase = ph;
 }
 
 // WRITE_G's writes (a measurement's switch: 0 runs its pass counting, nothing written).
@@ -467,11 +465,13 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
     // record's.)
 }
 
-// Thread `t` of phase `r->phase`'s grid: lane `t % UKL_SIMD_WIDTH` of chunk `t / UKL_SIMD_WIDTH`'s group; none past the
-// chunks, and the writes none past the records' room (each a group's whole).
-UKL_INLINE void ukl_lex_thread(UKL_PRIVATE UklLex* r, uint32_t t __UKL_PARAMS)
+// Thread `t` of phase `ph`'s grid: lane `t % UKL_SIMD_WIDTH` of chunk `t / UKL_SIMD_WIDTH`'s group; none past the
+// chunks, and the writes none past the records' room (each a group's whole). The phase is each kernel's constant,
+// passed as a value: a compiler that builds only the side a constant condition takes (the CPU's vector path,
+// rerail-ukl-vec's `ssa`) then builds only the kernel's own phase.
+UKL_INLINE void ukl_lex_thread(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t ph __UKL_PARAMS)
 {
-    uint32_t ph = r->phase, c = t / UKL_SIMD_WIDTH, sg = t % UKL_SIMD_WIDTH;
+    uint32_t c = t / UKL_SIMD_WIDTH, sg = t % UKL_SIMD_WIDTH;
     if (c >= UKL_LEX_M(r)[UKL_LEX_CHUNKS])
         return;
     if (ph >= UKL_LEX_PH_WRITE && ukl_atomic_poll(&UKL_LEX_M(r)[UKL_LEX_SHORT]) != 0u)

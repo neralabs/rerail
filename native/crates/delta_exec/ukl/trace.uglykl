@@ -29,9 +29,10 @@
 // The rows a layer is made from: a run's δ runs (`consolidate`), or the merged members (`merge`, newest first: a
 // layer's own rows, then its kills; a delta's pairs, each with its diff, AD-004), and the layer below the new one (a
 // fold takes every delta, so it is a layer).
+// Its `shape` is the new layer's (its header's, which the sort's count writes: `tr_spec`), `src_shape` the source's.
 typedef struct Src {
     DT t;
-    CBlk runs, shape;
+    CBlk runs, shape, src_shape;
     uint32_t head, count, below, n;
 } Src;
 
@@ -41,9 +42,10 @@ UKL_INLINE uint32_t layer_kills_n(Layer l) { return l.delta ? 0u : rel_end(l.gon
 UKL_INLINE Src src_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, bool cons) {
     Src s;
     s.t = t;
+    s.shape = SLOT(T_OUT) + LAYER_SHAPE_AT;
     if (cons) {
         s.runs = SLOT(0);
-        s.shape = s.runs + RUNS_SHAPE_AT;
+        s.src_shape = s.runs + RUNS_SHAPE_AT;
         s.below = PARAMS(ConsolidateP).below;
         s.n = runs_len(s.runs);
         s.head = NONE;
@@ -55,7 +57,7 @@ UKL_INLINE Src src_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const u
     s.head = q.head;
     s.count = q.count;
     s.below = q.below;
-    s.shape = blk(t, q.head) + (is_delta(blk(t, q.head)) ? RUNS_SHAPE_AT : LAYER_SHAPE_AT);
+    s.src_shape = blk(t, q.head) + (is_delta(blk(t, q.head)) ? RUNS_SHAPE_AT : LAYER_SHAPE_AT);
     s.n = 0u;
     uint32_t k = q.head;
     for (uint32_t j = 0u; j < q.count; j++) {
@@ -67,6 +69,86 @@ UKL_INLINE Src src_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const u
 }
 
 UKL_INLINE uint32_t src_arity(Src s) { return U32(s.shape, SHAPE_ARITY_AT); }
+
+UKL_INLINE uint32_t tr_pop(uint32_t m) {
+    uint32_t n = 0u;
+    for (uint32_t c = 0u; c < 32u; c++) n += m >> c & 1u;
+    return n;
+}
+
+// The new layer's shape (the twin's `trace::spec`, the *Priced Chain Orders* page §5), written at `dst` (its header's):
+// the source's `src`, its sorted orders those the patterns' table of the chain block `ch` lists for relation `sym`
+// (0: the source's own). A pattern's key is its bound columns in column order (a recursive relation's level column
+// last), the longest first, each in increasing order of its columns; a key an order already leads (the canonical one,
+// or one taken before) is not taken again. Its other indexes kept, in their order. Whether they fit (`MAX_IX`,
+// `MAX_KEY`).
+UKL_INLINE bool tr_spec(CBlk src, CBlk ch, uint32_t sym, Blk dst) {
+    for (uint32_t q = 0u; q < SHAPE_BYTES; q += 4u) U32(dst, q) = U32(src, q);
+    if (sym == 0u) return true;
+    uint32_t n = 0u, nidx = U32(src, SHAPE_NIDX_AT);
+    for (uint32_t x = 0u; x < nidx; x++) {
+        if ((U32(src, SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES) & IX_ORDER) != 0u) continue;
+        for (uint32_t q = 0u; q < SHAPE_INDEX_BYTES; q += 4u) U32(dst, SHAPE_INDEXES_AT + n * SHAPE_INDEX_BYTES + q) = U32(src, SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES + q);
+        n++;
+    }
+    uint32_t ptable = U32(ch, CH_PTABLE_AT), pcap = U32(ch, CH_PCAP_AT), a = U32(src, SHAPE_ARITY_AT);
+    uint32_t levels = U32(src, SHAPE_LEVELS_AT) != 0u ? 1u : 0u;
+    bool fits = true;
+    for (uint32_t pop = MAX_COLS; pop >= 1u; pop--) {
+        uint32_t last = 0u, any = 0u;
+        for (;;) {
+            uint32_t next = NONE;
+            for (uint32_t e = 0u; e < pcap; e++) {
+                if (U32(ch, ptable + 8u * e) != sym) continue;
+                uint32_t m = U32(ch, ptable + 8u * e + 4u) >> 16u;
+                if (tr_pop(m) == pop && (any == 0u || m > last) && (next == NONE || m < next)) next = m;
+            }
+            if (next == NONE) break;
+            any = 1u;
+            last = next;
+            // Its key: its columns, then the level column. Its length first.
+            uint32_t k = levels;
+            for (uint32_t c = 0u; c + levels < a; c++) k += next >> c & 1u;
+            // The key's `t`th column, read off the mask (no array: 0540).
+            bool led = k <= a;
+            for (uint32_t t = 0u, c = 0u; c + levels < a && led; c++) {
+                if ((next >> c & 1u) == 0u) continue;
+                led = dst[SHAPE_ORDER_AT + t] == c;
+                t++;
+            }
+            if (led && levels != 0u) led = dst[SHAPE_ORDER_AT + k - 1u] == a - 1u;
+            for (uint32_t y = 0u; y < n && !led; y++) {
+                uint32_t at = SHAPE_INDEXES_AT + y * SHAPE_INDEX_BYTES;
+                bool same = (U32(dst, at) & IX_ORDER) != 0u && U32(dst, at + 4u) >= k;
+                for (uint32_t t = 0u, c = 0u; c + levels < a && same; c++) {
+                    if ((next >> c & 1u) == 0u) continue;
+                    same = dst[at + 8u + t] == c;
+                    t++;
+                }
+                if (same && levels != 0u) same = dst[at + 8u + k - 1u] == a - 1u;
+                led = same;
+            }
+            if (led) continue;
+            if (n == MAX_IX || k > MAX_KEY) { fits = false; continue; }
+            uint32_t at = SHAPE_INDEXES_AT + n * SHAPE_INDEX_BYTES;
+            U32(dst, at) = IX_ORDER;
+            U32(dst, at + 4u) = k;
+            U32(dst, at + 8u) = 0u;
+            U32(dst, at + 12u) = 0u;
+            for (uint32_t t = 0u, c = 0u; c + levels < a; c++) {
+                if ((next >> c & 1u) == 0u) continue;
+                dst[at + 8u + t] = (uint8_t)c;
+                t++;
+            }
+            if (levels != 0u) dst[at + 8u + k - 1u] = (uint8_t)(a - 1u);
+            n++;
+        }
+    }
+    for (uint32_t y = n; y < MAX_IX; y++)
+        for (uint32_t q = 0u; q < SHAPE_INDEX_BYTES; q += 4u) U32(dst, SHAPE_INDEXES_AT + y * SHAPE_INDEX_BYTES + q) = 0u;
+    U32(dst, SHAPE_NIDX_AT) = n;
+    return fits;
+}
 
 // Merged item `i`: its layer, and its own row's id (`*kill` false) or the id it kills.
 UKL_INLINE Layer src_item(Src s, uint32_t i, UKL_PRIVATE uint32_t* id, UKL_PRIVATE bool* kill) {
@@ -124,16 +206,17 @@ UKL_INLINE uint32_t shape_ix_key(CBlk shape, uint32_t x, UKL_PRIVATE uint32_t* k
 // Whether the kernels write the source's shape: Open, its declared indexes `Hash` ones (the relation's own, built at
 // its freeze), `Order` and `Bloom` ones.
 UKL_INLINE bool src_written(Src s) {
+    CBlk sh = s.src_shape;
     bool known = true;
-    for (uint32_t x = 0u; x < U32(s.shape, SHAPE_NIDX_AT); x++) {
-        uint32_t kind = shape_ix_kind(s.shape, x);
+    for (uint32_t x = 0u; x < U32(sh, SHAPE_NIDX_AT); x++) {
+        uint32_t kind = shape_ix_kind(sh, x);
         known = known && (kind == IX_HASH || kind == IX_BLOOM || kind == IX_PERM || (kind & ~(IX_FENCES | IX_PRINTS)) == IX_ORDER);
     }
     // Every encoding (AD-005 step 4); a permutation index is a packed layer's (`layer_write::encode_open`).
-    uint32_t enc = U32(s.shape, SHAPE_ENCODING_AT);
+    uint32_t enc = U32(sh, SHAPE_ENCODING_AT);
     bool perms = false;
-    for (uint32_t x = 0u; x < U32(s.shape, SHAPE_NIDX_AT); x++) perms = perms || shape_ix_kind(s.shape, x) == IX_PERM;
-    return known && enc <= ENC_DICT && !(enc == ENC_RANGED && perms) && src_arity(s) <= MAX_COLS;
+    for (uint32_t x = 0u; x < U32(sh, SHAPE_NIDX_AT); x++) perms = perms || shape_ix_kind(sh, x) == IX_PERM;
+    return known && enc <= ENC_DICT && !(enc == ENC_RANGED && perms) && U32(sh, SHAPE_ARITY_AT) <= MAX_COLS;
 }
 
 // The layer's indexes' keys, as its directory's entries hold them: the hashed ones (`LayerSpec::rows`: each `Hash`
@@ -490,8 +573,8 @@ UKL_INLINE void phase_open(Src s, Work w, Blk out, Sw x, uint32_t scratch_k, UKL
     U64(out, LAYER_ROWS_AT) = rows;
     U64(out, LAYER_PARTS_AT) = parts;
     U64(out, LAYER_GONE_AT) = gone;
+    // Its shape is in place: the sort's count wrote it (`tr_spec`).
     for (uint32_t q = LAYER_ADDED_AT; q < LAYER_SHAPE_AT; q += 4u) U32(out, q) = 0u;
-    for (uint32_t q = 0u; q < SHAPE_BYTES; q += 4u) U32(out, LAYER_SHAPE_AT + q) = U32(s.shape, q);
     if (enc) {
         uint32_t at = enc_open(s, out, na, meter);
         if (at == NONE) return;
@@ -1727,7 +1810,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
 #define NBR (blooms_n(s.shape) * n_add(w))
 
 #define TRACE_KERNELS(op)                                                                                           \
-    ITEMS(op##_sort) TR; return sort_items(s, w, meter); }                                                          \
+    ITEMS(op##_sort) TR; uint32_t si = sort_items(s, w, meter); tr_spec(s.src_shape, SLOT(PATTERNS), PARAMS(OPP).sym, out + LAYER_SHAPE_AT); return si; } \
     DELTA_LANES(op##_sort) { DELTA_ITEM(k); TR; W(w, pa, src_rank(s, s.n, k)) = k; }                                 \
     ITEMS(op##_passes) TR; return delta_sort_items(w.b, W_SORT, s.n); }                                             \
     DELTA_LANES(op##_passes) { DELTA_ITEM(k); TR; src_place_pass(s, w.b, W_SORT, w.b, w.pa, w.pb, s.n, k); }         \
@@ -1755,6 +1838,8 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
         TR;                                                                                                         \
         phase_scan(w, lid, lsz, scratch __UKL_ARGS);                                                                \
         if (lid != 0u || refused(w)) return;                                                                        \
+        /* the table's sorted orders past what a layer holds: refused (the twin's `open`) */                         \
+        if (!tr_spec(s.src_shape, SLOT(PATTERNS), PARAMS(OPP).sym, out + LAYER_SHAPE_AT)) { refuse(w, TRACE_REFUSED_INDEXES); return; } \
         Sw x = sw_of(SLOT(SCRATCH), s, n_add(w));                                                                       \
         phase_open(s, w, out, x, SCRATCH, meter);                                                                   \
         if (!DELTA_STOPPED) phase_ixopen(out, ix_of(s, out), meter);                                                \
@@ -1828,7 +1913,7 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
     ITEMS(op##_enckeys) TRX; return GATE(2u * x.np * x.GB); }                                                       \
     DELTA_LANES(op##_enckeys) { DELTA_ITEM(k); TRX; phase_enckeys(enc_of(s, w, out, x), k); }                       \
     ITEMS(op##_encplan) TRX; return GATE(x.NL != 0u ? 1u : 0u); }                                                   \
-    DELTA_LANES(op##_encplan) { DELTA_ITEM(k); TRX; phase_encplan(enc_of(s, w, out, x), out, meter); }              \
+    DELTA_LANES(op##_encplan) { DELTA_ONE_ITEM(k); TRX; phase_encplan(enc_of(s, w, out, x), out, meter); }              \
     ITEMS(op##_encwords) TRX; return GATE(x.NL != 0u ? U32(x.b, x.rg + 4u) : 0u); }                                 \
     DELTA_LANES(op##_encwords) { DELTA_ITEM(k); TRX; phase_encwords(enc_of(s, w, out, x), out, k); }                \
     ITEMS(op##_stats) TR; return GATE(stat_items(stats_of(s, out))); }                                   \
@@ -1857,16 +1942,24 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
 
 #define CONS true
 #define SCRATCH 3u
+#define PATTERNS 4u
+#define OPP ConsolidateP
 #define CONTROL SLOT(T_CTL)
 TRACE_KERNELS(consolidate)
 #undef CONS
 #undef SCRATCH
+#undef PATTERNS
+#undef OPP
 #undef CONTROL
 
 #define CONS false
 #define SCRATCH 2u
+#define PATTERNS 3u
+#define OPP MergeP
 #define CONTROL ((Blk)0)
 TRACE_KERNELS(merge)
 #undef CONS
 #undef SCRATCH
+#undef PATTERNS
+#undef OPP
 #undef CONTROL

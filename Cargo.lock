@@ -5003,6 +5003,7 @@ dependencies = [
  "regex",
  "rerail-adapters",
  "rerail-cpython",
+ "rerail-delta-twins",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
@@ -5129,6 +5130,7 @@ dependencies = [
  "rerail-delta-twins",
  "rerail-rr-syntax",
  "rerail-uglycl",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -5589,6 +5591,7 @@ dependencies = [
  "rerail-accel",
  "rerail-blocks",
  "rerail-clif",
+ "rerail-delta-twins",
  "rerail-device",
  "rerail-facts-base",
  "rerail-lang",
@@ -6308,6 +6311,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-delta-twins",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-ecma",
@@ -10626,6 +10630,7 @@ dependencies = [
 name = "rerail-ukl-lanes"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "rerail-simd",
 ]
 
@@ -10664,7 +10669,6 @@ dependencies = [
  "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl",
- "rerail-ukl-rust",
  "rerail-ukl-vec",
 ]
 

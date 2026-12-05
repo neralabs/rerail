@@ -142,6 +142,8 @@ pub struct Directory {
     residency: crate::residency::Residency,
     /// The `.rerail` language's table for `intern` (`intern::language`), made once.
     pub(crate) language: Option<BlockId>,
+    /// The waves' scratch blocks (`wave::Scratch::kept`), kept between runs at the capacity the runs grew them to.
+    pub(crate) wave_scratch: Option<crate::wave::Scratch>,
     /// The validation mode's (`validate`): each operation's work, measured inside its launches.
     work: Work,
     /// The open batch (AD-001): the device launches queued into one command, flushed when the host reaches a block
@@ -191,6 +193,12 @@ pub struct Directory {
 /// from the blocks an operation makes and lets go, so the regions they keep alive hold the layers, not one layer each
 /// among the dead blocks of the time it was made.
 pub const LAYERS: u64 = 1;
+
+/// An empty reference table: its magic, and no references.
+const EMPTY_REFS: [u8; 8] = {
+    let m = gens::REFS_MAGIC.to_le_bytes();
+    [m[0], m[1], m[2], m[3], 0, 0, 0, 0]
+};
 
 /// A region's bytes: the directory's blocks of at most a quarter of it are chunks of one. A directory that keeps
 /// copies in a device's domain (`with_device_budget`) copies a region whole there (`region_copy`): its regions are
@@ -289,6 +297,50 @@ pub struct PhaseWork {
     pub turns: u64,
     pub items: u64,
     pub reads: u64,
+    /// The rows its probes and walks examined (P1's touched rows: a scan's grow with the state, an index's do not).
+    pub walked: u64,
+    /// The versions its probes read that no fold had removed yet (a row of the key killed above): the traces'
+    /// log-structured work, which the run's total amortizes, not the edit's.
+    pub unfolded: u64,
+    /// Its turns stopped at a slot's capacity and run again over it grown (or the launch from its first phase): their
+    /// items and rows walked are the room's sizing (what the runs before it needed), not the program's, and are not
+    /// in `items` and `walked`.
+    pub stopped: u64,
+}
+
+/// A turn's work, as the turn log keeps it (`log_turns`): its operation and phase, its launch's first four params words
+/// (a wave's position, whether it opens, its mode and its group), its items and rows walked.
+#[derive(Clone, Debug)]
+pub struct TurnWork {
+    pub op: &'static str,
+    pub phase: &'static str,
+    pub params: [u32; 4],
+    pub items: u64,
+    pub walked: u64,
+}
+
+std::thread_local! {
+    /// The turn log, where it is on: every turn the ledger counts, in the order run, on the thread that runs it (the
+    /// ladder's trace mode: where an edit's work goes, launch by launch). A twin's tiles run on the launching thread.
+    static TURNS: RefCell<Option<Vec<TurnWork>>> = const { RefCell::new(None) };
+    /// The params of the launch whose turns are being counted.
+    static PARAMS: Cell<[u32; 4]> = const { Cell::new([0; 4]) };
+}
+
+/// The turn log turned on (emptied) or off, on this thread.
+pub fn log_turns(on: bool) {
+    TURNS.with(|t| *t.borrow_mut() = on.then(Vec::new));
+}
+
+/// The turns logged since last taken, on this thread (none where the log is off).
+pub fn take_turns() -> Vec<TurnWork> {
+    TURNS.with(|t| t.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// The params of the launch whose turns follow, for the turn log.
+pub(crate) fn turn_params(params: &[u8]) {
+    let w = |i: usize| params.get(4 * i..4 * i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("four bytes")));
+    PARAMS.with(|p| p.set([w(0), w(1), w(2), w(3)]));
 }
 
 /// The validation mode: whether it is on, the count its launches' state reads go into, and the ledger.
@@ -296,6 +348,8 @@ pub struct PhaseWork {
 struct Work {
     on: Cell<bool>,
     reads: std::sync::atomic::AtomicU64,
+    walked: std::sync::atomic::AtomicU64,
+    unfolded: std::sync::atomic::AtomicU64,
     ledger: RefCell<Vec<PhaseWork>>,
     /// The word a device launch's kernels count their state reads into (`kind::WORK`): made when the mode is first
     /// turned on.
@@ -495,7 +549,7 @@ impl Directory {
     /// (`work_word`).
     pub fn validate(&mut self, on: bool) {
         if on && self.work.word.is_none() {
-            self.work.word = Some(self.make(kind::WORK, 8));
+            self.work.word = Some(self.make(kind::WORK, 12));
         }
         self.work.on.set(on);
     }
@@ -506,11 +560,13 @@ impl Directory {
         Ok(self.work.word.filter(|_| self.validating()))
     }
 
-    /// The state reads a device launch's kernels counted into the validation mode's word.
-    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<u64, String> {
-        // Its count's 4 bytes alone, from where the device left them.
-        let r = self.read_range("the validation mode's count", id, BODY_AT, 4)?;
-        Ok(u64::from(u32::from_le_bytes(r.bytes().try_into().expect("4 bytes"))))
+    /// The state reads, the rows walked and the versions no fold had removed read (`unfolded`) a device launch's
+    /// kernels counted into the validation mode's words.
+    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<(u64, u64, u64), String> {
+        // Its three counts' 12 bytes alone, from where the device left them.
+        let r = self.read_range("the validation mode's count", id, BODY_AT, 12)?;
+        let w = |k: usize| u64::from(u32::from_le_bytes(r.bytes()[4 * k..4 * k + 4].try_into().expect("4 bytes")));
+        Ok((w(0), w(1), w(2)))
     }
 
     /// Whether the validation mode is on.
@@ -523,8 +579,18 @@ impl Directory {
         &self.work.reads
     }
 
+    /// The count a validating launch's walked rows go into (`gens::Table::walking`).
+    pub(crate) fn state_walked(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.walked
+    }
+
+    /// The count a validating launch's reads of versions no fold has removed go into (`gens::Table::unfolding`).
+    pub(crate) fn state_unfolded(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.unfolded
+    }
+
     /// One turn of `op`'s phase `phase` over `items` items, its state reads `reads`; `first`, its launch's first turn.
-    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64) {
+    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64, walked: u64, stopped: bool) {
         let mut l = self.work.ledger.borrow_mut();
         let w = match l.iter().position(|w| w.op == op && w.phase == phase) {
             Some(i) => &mut l[i],
@@ -537,6 +603,45 @@ impl Directory {
         w.turns += 1;
         w.items += items;
         w.reads += reads;
+        w.walked += walked;
+        w.stopped += u64::from(stopped);
+        if items > 0 || walked > 0 {
+            TURNS.with(|t| {
+                if let Some(log) = t.borrow_mut().as_mut() {
+                    log.push(TurnWork { op, phase, params: PARAMS.with(Cell::get), items, walked });
+                }
+            });
+        }
+    }
+
+    /// The versions no fold had removed that a turn of `op`'s phase `phase` read (`PhaseWork::unfolded`).
+    pub(crate) fn account_unfolded(&self, op: &'static str, phase: &'static str, unfolded: u64) {
+        if unfolded == 0 {
+            return;
+        }
+        let mut l = self.work.ledger.borrow_mut();
+        match l.iter_mut().find(|w| w.op == op && w.phase == phase) {
+            Some(w) => w.unfolded += unfolded,
+            None => l.push(PhaseWork { op, phase, unfolded, ..PhaseWork::default() }),
+        }
+    }
+
+    /// A phase's run's items, rows walked and versions unfolded moved to its stopped runs: the launch stopped at a
+    /// capacity and runs again from its first phase (`op::drive`).
+    pub(crate) fn stopped(&self, op: &'static str, phase: &'static str, items: u64, walked: u64, unfolded: u64) {
+        if let Some(w) = self.work.ledger.borrow_mut().iter_mut().find(|w| w.op == op && w.phase == phase) {
+            w.items -= items;
+            w.walked -= walked;
+            w.unfolded -= unfolded;
+            w.stopped += 1;
+        }
+        TURNS.with(|t| {
+            if let Some(log) = t.borrow_mut().as_mut()
+                && let Some(i) = log.iter().rposition(|w| w.op == op && w.phase == phase && w.items == items && w.walked == walked)
+            {
+                log.remove(i);
+            }
+        });
     }
 
     /// The work ledger since it was last taken, by operation and phase in the order first run; emptied.
@@ -647,35 +752,29 @@ impl Directory {
     }
 
     fn adopt_new(&mut self, b: Block, body: usize, file: Option<PathBuf>) -> BlockId {
-        let (refs, fresh) = b.try_alloc_fresh(BODY_AT - gens::REFS_AT, 64).expect("a new block's reference table");
-        assert_eq!(refs, gens::REFS_AT, "a new block's first allocation is its reference table");
-        let (at, fresh_body) = b.try_alloc_fresh(body.max(8), 64).expect("a new block's body");
-        assert_eq!(at, BODY_AT, "and its body follows");
-        // Its reference table is its filler's (AD-003 A4): a new block's bytes are zero, which refers to nothing. A
-        // backing that may hold earlier bytes (a pool's slab) is made so where it does.
-        // SAFETY: the bytes just taken, the new block's alone.
-        unsafe {
-            b.zero_where_used(refs, BODY_AT - gens::REFS_AT, fresh);
-            b.zero_where_used(at, body.max(8), fresh_body);
-        }
+        assert_eq!(b.alloc(BODY_AT - gens::REFS_AT, 64), gens::REFS_AT, "a new block's first allocation is its reference table");
+        assert_eq!(b.alloc(body.max(8), 64), BODY_AT, "and its body follows");
+        // Its reference table, empty, written (explicit, never read from its memory: a chunk taken again holds an
+        // earlier block's table at the same place). The operation that fills the block writes its own over it (AD-003
+        // A4, `delta_refer`); its body is the filler's, handed over as it lies.
+        // SAFETY: the table's bytes, just taken, the new block's alone.
+        unsafe { std::ptr::copy_nonoverlapping(EMPTY_REFS.as_ptr(), b.base_ptr().add(gens::REFS_AT), EMPTY_REFS.len()) };
         let b = Arc::new(b);
         let weak = Arc::downgrade(&b);
         self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
         BlockId(self.entries.len() as u32 - 1)
     }
 
-    /// Block `id`'s body grown to `body` bytes, within its reservation (made zero as a new body is): a runs block's,
+    /// Block `id`'s body grown to `body` bytes, within its reservation, handed over as it lies: a runs block's,
     /// whose writer lays its arrays over the room the reservation gives (`runs_cap`), so that its freeze keeps them.
     pub fn grow_body(&mut self, id: BlockId, body: usize) -> Result<(), String> {
         let was = self.entry(id)?.body;
         if body > was {
             let b = self.block(id).ok_or_else(|| format!("{id} is held by nothing"))?;
-            let (at, fresh) = b.try_alloc_fresh(body - was, 1).ok_or_else(|| format!("{id}'s body grown to {body} bytes: past its reservation"))?;
+            let at = b.try_alloc(body - was, 1).ok_or_else(|| format!("{id}'s body grown to {body} bytes: past its reservation"))?;
             if at != BODY_AT + was {
                 return Err(format!("{id}'s body grown at {at}, not after its body"));
             }
-            // SAFETY: the bytes just taken, past the body, this directory's block's alone: clear where not fresh.
-            unsafe { b.zero_where_used(at, body - was, fresh) };
             self.entries[id.0 as usize].body = body;
         }
         Ok(())
@@ -720,7 +819,12 @@ impl Directory {
         let b = self.block(id).ok_or_else(|| format!("{what}: a runs block, held by nothing"))?;
         let mut w = pin_block(&b, what, true)?;
         if !self.begun(id) {
-            rerail_blocks::layer::begin_runs(w.bytes_mut().expect("a write pin"), shape);
+            let bytes = w.bytes_mut().expect("a write pin");
+            rerail_blocks::layer::begin_runs(bytes, shape);
+            // Its index cleared where its memory may hold earlier bytes (fresh memory reads zero as mapped).
+            if b.holds_earlier() {
+                rerail_blocks::layer::clear_runs_index(bytes);
+            }
             self.set_begun(id);
         }
         Ok(w)
