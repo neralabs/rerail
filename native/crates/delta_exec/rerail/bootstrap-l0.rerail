@@ -14,10 +14,19 @@ k_arg(d, c, k, -1, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(
 // A negated atom is an anti-join.
 k_step(d, c, k, -1, "not", r) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "negation"), field(d, l, "operand", o), field(d, o, "relation", n), text(d, n, r).
 k_arg(d, c, k, -1, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "negation"), field(d, l, "operand", o), field(d, o, "arguments", al), child(d, al, a, i).
-// A comparison filters: its operator, its left and right terms.
-k_step(d, c, k, -1, "cmp", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, op).
-k_arg(d, c, k, -1, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "left", a).
-k_arg(d, c, k, -1, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "right", a).
+// A comparison filters: its operator, its left and right terms. One whose right side is a call is a function's.
+k_step(d, c, k, -1, "cmp", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, op), field(d, l, "right", r), !kind(d, r, "functor_call"), !kind(d, r, "binary_expression").
+k_arg(d, c, k, -1, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "left", a), field(d, l, "right", r), !kind(d, r, "functor_call"), !kind(d, r, "binary_expression").
+k_arg(d, c, k, -1, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "right", a), !kind(d, a, "functor_call"), !kind(d, a, "binary_expression").
+// A function's call, v = @f(a, ...): the function's step, its arguments from 0, its result v argument -1.
+k_step(d, c, k, -1, "fn", f) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "functor_call"), field(d, r, "function", n), text(d, n, f).
+k_arg(d, c, k, -1, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "functor_call"), field(d, r, "arguments", al), child(d, al, a, i).
+// An operation, v = a + b: the operator's step, a and b its arguments 0 and 1, v argument -1.
+k_step(d, c, k, -1, "fn", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, r, "operator", bo), text(d, bo, op).
+k_arg(d, c, k, -1, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, r, "left", a).
+k_arg(d, c, k, -1, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, r, "right", a).
+k_arg(d, c, k, -1, -1, v) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "functor_call"), field(d, l, "left", v).
+k_arg(d, c, k, -1, -1, v) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, l, "left", v).
 // What a term is.
 k_var(d, t, v) :- kind(d, t, "variable"), text(d, t, v).
 k_str(d, t, s) :- kind(d, t, "string"), value(d, t, s).

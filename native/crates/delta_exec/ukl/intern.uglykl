@@ -203,3 +203,44 @@ DELTA_GROUPS(intern_scan)
     if (lid == 0u) DELTA_SEAL(3u, SYMS_NODES_AT - BODY_AT + 8u * nodes);
 }
 
+
+// ---- made texts (R13) -----------------------------------------------------------------------------------------------
+
+// `intern_made` (the twin's `INTERN_MADE`; the *Incremental Primitives* page, §9): the texts a wave's functions made, in
+// its value room past the entries done, interned. The hash phase (an item an entry) finds each text's atom, its value
+// then; the rest left VL_NEW. The scan (one item, in the room's order) makes them, so new ids follow the room's order
+// on every device; then every entry done.
+
+// Entry `x`'s text (false: a number), in the texts block.
+UKL_INLINE bool made_text(CBlk vals, CBlk texts, uint32_t x, UKL_PRIVATE Text* out) {
+    uint32_t e = VL_AT + 4u * VL_WORDS * x, place = U32(vals, e + 8u), len = U32(vals, e + 12u);
+    if (place == NONE) return false;
+    *out = text_in(texts, VT_AT + place, VT_AT + place + len);
+    return true;
+}
+DELTA_COUNT(intern_made_hash_items) { return U32(SLOT(MADE_VALS), VL_N_AT) - U32(SLOT(MADE_VALS), VL_DONE_AT); }
+DELTA_LANES(intern_made_hash)
+{
+    DELTA_ITEM(i);
+    Blk vals = SLOT(MADE_VALS);
+    Atoms a = atoms_of(SLOT(MADE_ATOMS));
+    uint32_t x = U32(vals, VL_DONE_AT) + i;
+    Text tx;
+    if (!made_text(vals, SLOT(MADE_TEXTS), x, &tx)) return;
+    uint32_t id = atoms_find(a, tx, atom_hash(tx));
+    if (id != NONE) U64(vals, VL_AT + 4u * VL_WORDS * x) = (uint64_t)id;
+}
+DELTA_ONE(intern_made_scan)
+{
+    DELTA_ONE_ITEM(one);
+    Blk vals = SLOT(MADE_VALS);
+    Atoms a = atoms_of(SLOT(MADE_ATOMS));
+    uint32_t n = U32(vals, VL_N_AT);
+    for (uint32_t x = U32(vals, VL_DONE_AT); x < n; x++) {
+        uint32_t e = VL_AT + 4u * VL_WORDS * x;
+        Text tx;
+        if (U64(vals, e) != VL_NEW || !made_text(vals, SLOT(MADE_TEXTS), x, &tx)) continue;
+        U64(vals, e) = (uint64_t)atoms_put(a, tx);
+    }
+    U32(vals, VL_DONE_AT) = n;
+}

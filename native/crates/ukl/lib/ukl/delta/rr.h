@@ -13,6 +13,9 @@ UKL_INLINE uint32_t rr_tape_u32(CBlk tp, uint64_t at) { return *(CLIF_BLOCK_SPAC
 // (the thread's, as the reads take it).
 typedef struct Rr {
     CBlk src, tape, syms, lang;
+    // A wave's value room (R13: a function's values its frame columns read; `rerail_delta_twins::wave`'s `VL_*`): set
+    // by the wave's reads of a document (`wv_doc`); none elsewhere.
+    CBlk vals;
     uint32_t v[VIEW_WORDS];
 } Rr;
 
@@ -66,6 +69,7 @@ UKL_INLINE Rr rr_of(CBlk src, uint64_t src_at, CBlk tape, uint64_t tape_at, uint
     r.tape = tape + tape_at;
     r.syms = syms;
     r.lang = lang;
+    r.vals = 0;
     rr_view(r.tape, tape_len, r.v);
     return r;
 }
@@ -146,3 +150,9 @@ UKL_INLINE Text rr_lang_name(CBlk lang, uint32_t k) {
     return x;
 }
 UKL_INLINE uint32_t rr_lang_names(CBlk lang) { return U32(lang, LANG_NAMES_N_AT); }
+// Where the language's function names' words lie (`intern::lang_fns_at`): the word past its names' bytes.
+UKL_INLINE uint32_t rr_lang_fns_at(CBlk lang) {
+    uint32_t nc = U32(lang, LANG_CODES_N_AT), nn = U32(lang, LANG_NAMES_N_AT);
+    uint32_t ends = LANG_CODES_AT + 4u * nc;
+    return (ends + 4u * nn + U32(lang, ends + 4u * (nn - 1u)) + 3u) & ~3u;
+}

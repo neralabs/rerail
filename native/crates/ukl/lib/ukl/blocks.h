@@ -237,7 +237,7 @@ UKL_INLINE UklBlocks8 ukl_blocks8(CLIF_BLOCK_SPACE uint8_t* b0, CLIF_BLOCK_SPACE
                 __UKL_BLK(0), blkd)
 
 // `ukl_block_in` of eight slots.
-UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block8_in(UKL_PRIVATE const UklBlocks8* B, uint32_t desc)
+UKL_HOT CLIF_BLOCK_SPACE uint8_t* ukl_block8_in(UKL_PRIVATE const UklBlocks8* B, uint32_t desc)
 {
 #define __UKL_BLOCK_SLOT_IN(k)                                                                                        \
     {                                                                                                                 \

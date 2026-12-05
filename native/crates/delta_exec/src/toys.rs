@@ -380,10 +380,11 @@ pub fn piped_chain(seed: u64, steps: usize) -> Chain {
 
 /// Runs the pipeline of `stages` wired by `wires` over a piped chain of one input, on `bench`.
 pub fn piped(bench: &mut Bench, seed: u64, make: &dyn Fn(&mut Directory) -> Vec<Box<dyn Stage + 'static>>, wires: &[Vec<Wire>]) -> Result<Piped, Broken> {
-    let (ins, heads) = inputs_of(bench, &[in_shape()], &piped_chain(seed, 12)).map_err(|e| Broken { law: "setup", step: 0, what: e })?;
+    let chain = piped_chain(seed, 12);
+    let mut feed = crate::contract::Feed::new(&[in_shape()], &[], &chain).map_err(|e| Broken { law: "setup", step: 0, what: e })?;
     let mut stages = make(&mut bench.dir);
-    let (globals, gwires) = (vec![Vec::new(); heads.len()], vec![Vec::new(); stages.len()]);
-    pipeline_laws(bench, &ins, &heads, &globals, &mut stages, wires, &gwires)
+    let (globals, gwires) = (vec![Vec::new(); feed.states()], vec![Vec::new(); stages.len()]);
+    pipeline_laws(bench, &mut feed, &globals, &mut stages, wires, &gwires)
 }
 
 pub static TOY: Toy = Toy(Flaw::None);

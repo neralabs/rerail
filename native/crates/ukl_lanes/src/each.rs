@@ -5,6 +5,7 @@
 /// over the register as an array of its lanes (`arr`, `reg`), for each target that names NEON's operations on its own
 /// registers (`x86`, `wasm`). LLVM writes each as the target's
 /// shuffles and extracts where it has them.
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
 macro_rules! lanes {
     ($l:literal) => {
         /// A register's lanes as an array, and an array as a register.
@@ -118,6 +119,7 @@ macro_rules! lanes {
         }
     };
 }
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
 pub(crate) use lanes;
 
 /// Each operation held to its lanes' meaning (NEON's, `rerail_ukl_vec::rs`'s vocabulary), lane by lane: the tests of
