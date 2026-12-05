@@ -150,13 +150,13 @@ fn an_edited_files_delta_is_the_diff_of_two_cold_runs() {
 }
 
 #[test]
-fn l1_cold_on_l0_gives_its_14_rules() {
+fn l1_cold_on_l0_gives_its_rules() {
     let mut bench = Bench::new().unwrap();
     let mut disk = Disk::new(&mut bench, "b6-cold");
     disk.run(&mut bench).unwrap();
     let o = &disk.inst.outs[0];
     let rules = oracle_rows(&bench.dir, o, o.head()).unwrap();
-    assert_eq!(rules.len(), 14);
+    assert_eq!(rules.len(), crate::L0_RULES);
     let heads: BTreeSet<String> = rules.iter().map(|r| disk.atoms.name(&bench.dir, r[2])).collect();
     assert!(heads.iter().all(|h| RELATIONS.iter().any(|(n, _)| n == h)), "{heads:?}");
 }
@@ -274,7 +274,7 @@ fn a_run_retires_the_least_recently_used_slab_past_the_budget_and_keeps_the_cont
     let (retired, _) = bench.dir.residency();
     assert!(retired >= 1, "past the budget, a slab retired");
     assert!(bench.blobs.place_now(&bench.dir, &cold.after.tape).unwrap().is_none(), "l0's, the least recently used");
-    assert_eq!(rules(&disk, &bench), 14, "the live document resident, its rows read");
+    assert_eq!(rules(&disk, &bench), crate::L0_RULES, "the live document resident, its rows read");
     // Unchanged runs retire nothing more and read nothing.
     for _ in 0..3 {
         let (doc, work) = disk.run(&mut bench).unwrap();
@@ -288,7 +288,7 @@ fn a_run_retires_the_least_recently_used_slab_past_the_budget_and_keeps_the_cont
     assert!(!doc.is_identity());
     assert_eq!(disk.docs.world.asked.parses, asked.parses, "a content hit: not parsed");
     assert_eq!(disk.docs.world.asked.loads, asked.loads + 1, "loaded where the store holds it");
-    assert_eq!(rules(&disk, &bench), 14);
+    assert_eq!(rules(&disk, &bench), crate::L0_RULES);
 }
 
 /// Everything resident is dropped `DROP_AFTER` after the last run (the residency's drop); the next run finds the live
@@ -309,7 +309,7 @@ fn the_residency_drops_all_after_a_run_and_the_next_run_loads_again() {
     let (doc, work) = disk.run(&mut bench).unwrap();
     assert!(doc.is_identity() && work.is_checks_only(), "{work:?}");
     assert_eq!((disk.docs.world.asked.parses, disk.docs.world.asked.loads), (asked.parses, asked.loads + 1));
-    assert_eq!(oracle_rows(&bench.dir, &disk.inst.outs[0], disk.inst.outs[0].head()).unwrap().len(), 14);
+    assert_eq!(oracle_rows(&bench.dir, &disk.inst.outs[0], disk.inst.outs[0].head()).unwrap().len(), crate::L0_RULES);
 }
 
 /// What a run keeps lasts across processes (*Operations* §5, P§11.4): its traces' layers, the symbols blocks and the
@@ -364,7 +364,7 @@ fn a_later_process_starts_where_the_last_run_left_off() {
     let (doc, work) = disk.run(&mut bench).unwrap();
     assert!(!doc.is_identity());
     assert_eq!(work.rows_read, 2, "{work:?}");
-    assert_eq!(oracle_rows(&bench.dir, &disk.inst.outs[0], disk.inst.outs[0].head()).unwrap().len(), 15, "l0's 14 rules and the one added");
+    assert_eq!(oracle_rows(&bench.dir, &disk.inst.outs[0], disk.inst.outs[0].head()).unwrap().len(), crate::L0_RULES + 1, "l0's rules and the one added");
 }
 
 /// l0's cold boot run, `RERAIL_BOOT_RUNS` times (default 1), each on a bench and root of its own: what a profiler

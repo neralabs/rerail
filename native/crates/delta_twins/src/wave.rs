@@ -14,7 +14,9 @@
 //! its bound columns: a bound node read where it lies, a bound parent's children walked, else every node; a trace
 //! probed on its step's side by its bound columns, or its change walked, each row with its sign; each match a tuple,
 //! the row a column when the step adds one), `semi` (the same probe, a tuple kept when a match exists, or when none
-//! does for a `not`), `filter` (a comparison of two terms; and a chain's end, moved into the ends frame), each
+//! does for a `not`), `filter` (a comparison of two terms; and a chain's end, moved into the ends frame), `map` (a
+//! function's call, R13: a tuple kept where the function has a value for its arguments, its value written once into
+//! the run's value room and its index there the frame column the step adds, or tested against a result bound), each
 //! appending its tuples to the next frame (`open`: the first to write it). At the longest chain's end `filter` moves
 //! the last ends, and `head` launches once a group of outputs over the ends frame.
 //!
@@ -39,7 +41,8 @@
 //! in its runs, the counts' and the candidates' in theirs) and `write`. The operators count the run's work (P1's
 //! counters) in the candidates' header.
 
-use crate::chains::{self as ch, CHAIN_WORDS, COL_WORDS, FCOL_NONE, KFORM, NONE32, SRC_DOC, STEP_WORDS, VIEW_DOC, VIEW_NODE_COL};
+use crate::chains::{self as ch, CHAIN_WORDS, COL_WORDS, FCOL_NONE, KFORM, NONE32, SRC_DOC, SRC_VALUE, STEP_WORDS, VIEW_DOC, VIEW_NODE_COL};
+use crate::functions::{self as fns, Out, Value};
 use crate::tape::Reads;
 use crate::{Ctx, Tile, TwinPhase};
 use rerail_blocks::bistate::{ColumnIndex, Read, RowId};
@@ -270,6 +273,9 @@ pub const S_CANDS: usize = 3;
 pub const S_ENDS: usize = 4;
 /// The round's candidates to check (`gate`'s pick list), which a check's seed reads.
 pub const S_PICK: usize = 5;
+/// The run's value room (read-write): each pass's seed empties it, a pass's frames reading only its own values.
+pub const S_VALS: usize = 6;
+pub const S_TEXTS: usize = 7;
 /// The slots of a frame operator (the language's table: the device's tape reads).
 pub const F_CHAIN: usize = 0;
 pub const F_IN: usize = 1;
@@ -299,6 +305,54 @@ pub const H_RELS: usize = H_RUNS + OUTS;
 pub const H_CANDS: usize = H_RELS + 1;
 /// The component's map: each row its rounds wrote, by its key (Δfix's distinct rows across rounds; the siblings' maps).
 pub const H_MAP: usize = H_CANDS + 1;
+/// The run's value room (R13; the *Incremental Primitives* page, §9), each frame operator's after its memo (read; a
+/// `map`'s read-write): a function's values, each written once where its map step computes it.
+pub const F_VALS: usize = F_MEMO + 1;
+/// A `map`'s further slots: the room's texts' bytes (read-write) and the atoms (read: a text argument's bytes, by its
+/// symbol).
+pub const F_TEXTS: usize = F_VALS + 1;
+pub const F_ATOMS: usize = F_TEXTS + 1;
+/// The value room, `head`'s after its map (read).
+pub const H_VALS: usize = H_MAP + 1;
+
+/// The value room's words: its entries' count and the entries `intern_made` has given their atoms; then each entry,
+/// `VL_WORDS` words: its value (a number; a text's atom once interned, `VL_NEW` before), its text's place in the
+/// texts block and its length (`NONE32`: a number).
+pub const VL_N_AT: usize = BODY_AT;
+pub const VL_DONE_AT: usize = BODY_AT + 4;
+pub const VL_AT: usize = BODY_AT + 64;
+pub const VL_WORDS: usize = 4;
+pub const VL_NEW: u64 = u64::MAX;
+/// The texts block's words: its bytes so far, then the bytes from `VT_AT`.
+pub const VT_N_AT: usize = BODY_AT;
+pub const VT_AT: usize = BODY_AT + 8;
+
+/// Entry `x`'s byte in the value room.
+pub const fn vl_at(x: usize) -> usize {
+    VL_AT + 4 * VL_WORDS * x
+}
+
+/// Entry `x`'s value.
+pub fn vl_value(vals: &[u8], x: usize) -> i64 {
+    word::<u64>(vals, vl_at(x)) as i64
+}
+
+#[cfg(any(test, feature = "facts"))]
+/// A value room's facts: its header (entries, entries interned), then each entry's value, text place and length.
+pub fn vals_facts(vals: &[u8]) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
+    let n = word::<u32>(vals, VL_N_AT) as usize;
+    let mut out = alloc::vec![[VL_N_AT, VL_DONE_AT].iter().map(|&at| i64::from(word::<u32>(vals, at))).collect::<alloc::vec::Vec<i64>>()];
+    out.extend((0..n).map(|x| alloc::vec![vl_value(vals, x), i64::from(word::<u32>(vals, vl_at(x) + 8)), i64::from(word::<u32>(vals, vl_at(x) + 12))]));
+    out
+}
+
+/// A texts block's facts: its bytes so far.
+#[cfg(any(test, feature = "facts"))]
+pub fn texts_facts(texts: &[u8]) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
+    let n = word::<u32>(texts, VT_N_AT) as usize;
+    alloc::vec![texts[VT_AT..VT_AT + n].iter().map(|&b| i64::from(b)).collect()]
+}
+
 /// The slots of `gate`: the relations bound, the candidates (the component's words), the group's runs from `G_RUNS`.
 pub const G_RELS: usize = 0;
 pub const G_CANDS: usize = 1;
@@ -323,6 +377,7 @@ pub const K_JOIN: u32 = ch::OP_JOIN;
 pub const K_SEMI: u32 = ch::OP_SEMI;
 pub const K_FILTER: u32 = ch::OP_FILTER;
 pub const K_HEAD: u32 = ch::OP_HEAD;
+pub const K_MAP: u32 = ch::OP_MAP;
 
 /// The kernel that runs a step of operator `op`.
 pub const fn kernel_of(op: u32) -> u32 {
@@ -340,10 +395,12 @@ pub struct Doc<'t> {
     pub module: i64,
     pub t: Reads<'t>,
     pub syms: &'t [u8],
+    /// The run's value room: a function's values a frame column reads (`SRC_VALUE`).
+    pub vals: &'t [u8],
 }
 
-/// Document `k` of the docs block `docs`, its blocks reached through the descriptor table.
-pub fn doc_at<'t>(table: &Table<'t>, docs: &[u8], k: usize) -> Doc<'t> {
+/// Document `k` of the docs block `docs`, its blocks reached through the descriptor table; the run's value room `vals`.
+pub fn doc_at<'t>(table: &Table<'t>, docs: &[u8], k: usize, vals: &'t [u8]) -> Doc<'t> {
     use crate::k0::{DOC_WORDS, DOCS_AT};
     let w = |i: usize| word::<u64>(docs, DOCS_AT + 8 * (DOC_WORDS * k + i));
     let source = table.block(w(1) as u32).expect("a source's block, reached by reference");
@@ -351,7 +408,7 @@ pub fn doc_at<'t>(table: &Table<'t>, docs: &[u8], k: usize) -> Doc<'t> {
     let src = core::str::from_utf8(&source[w(4) as usize..(w(4) + w(5)) as usize]).expect("a source the file layer checked is UTF-8");
     let t = Reads::in_place(&tape[w(6) as usize..(w(6) + w(7)) as usize], src).expect("a tape the parser wrote");
     let syms = table.block(w(3) as u32).expect("a symbols block, reached by reference");
-    Doc { module: w(0) as i64, t, syms }
+    Doc { module: w(0) as i64, t, syms, vals }
 }
 
 /// The documents of a docs block.
@@ -526,6 +583,9 @@ pub struct Env<'c> {
     pub docs: &'c [u8],
     pub rels: &'c [u8],
     pub fix: Fix<'c>,
+    /// The run's value room (`SRC_VALUE`'s values), and the atoms (a `map`'s text arguments; empty elsewhere).
+    pub vals: &'c [u8],
+    pub atoms: &'c [u8],
 }
 
 /// A run's rounds, as a launch reads them (the candidates' words, `CD_ROUND_AT`): the round under way (0: a run of no
@@ -619,8 +679,13 @@ fn below(env: &Env<'_>, e: usize, own: Option<u32>) -> Option<(ColumnIndex, i64)
 }
 
 impl<'c> Env<'c> {
-    pub fn new(chb: &'c [u8], table: &'c Table<'c>, docs: &'c [u8], rels: &'c [u8], fix: Fix<'c>) -> Env<'c> {
-        Env { chb, table, docs, rels, fix }
+    pub fn new(chb: &'c [u8], table: &'c Table<'c>, docs: &'c [u8], rels: &'c [u8], fix: Fix<'c>, vals: &'c [u8]) -> Env<'c> {
+        Env { chb, table, docs, rels, fix, vals, atoms: &[] }
+    }
+
+    /// Document `k` of the run, its value room the run's.
+    pub fn doc(&self, k: usize) -> Doc<'c> {
+        doc_at(self.table, self.docs, k, self.vals)
     }
 
     /// Entry `e`'s output in the component's group, when it is the run's own (an output a chain reads: a recursive
@@ -728,6 +793,9 @@ pub fn value_at(chb: &[u8], d: &Doc<'_>, cols: &[u32], l: u32) -> i64 {
     if src == SRC_DOC {
         return d.module;
     }
+    if src == SRC_VALUE {
+        return vl_value(d.vals, cols[f as usize] as usize);
+    }
     assert!(src < ch::VIEWS as u32, "a single-file location in a view");
     let n = if src == VIEW_DOC || f == FCOL_NONE { 0 } else { cols[f as usize] as usize };
     d.cell(chb, src, n, c as usize)
@@ -747,6 +815,9 @@ fn known(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step, i: usize) -> Option<i
 /// flip, the other).
 pub fn xvalue_at(env: &Env<'_>, t: &[u32], l: u32) -> i64 {
     let (f, c) = (ch::loc_fcol(l), ch::loc_col(l) as usize);
+    if ch::loc_src(l) == SRC_VALUE {
+        return vl_value(env.vals, t[T_COLS + f as usize] as usize);
+    }
     let st = adder(env.chb, t[T_CHAIN], f);
     let e = rel_find(env.rels, st.rel).expect("a relation the run binds");
     // A round's source row: a place in its output's runs.
@@ -1419,7 +1490,7 @@ fn seed_items(c: &Ctx<'_, '_, '_>) -> u32 {
 /// `open`: one item. The run's first seed (its `open` param) empties the candidates, starts the run's work and its
 /// rounds (the first under way when the run has a recursive component: its `group` param is then 1 past the
 /// component's group; 0 when it has none), a delta's in its removal and a cold run's in its adds. Frame 0's header
-/// (its tuples, by its mode, and its stride), the frame grown to them; the ends frame emptied.
+/// (its tuples, by its mode, and its stride), the frame grown to them; the ends frame and the value room emptied.
 fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
     if w.open != 0 {
@@ -1445,14 +1516,17 @@ fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     }
     let n = seed_items(c) as usize;
     let stride = stride_of(c.read(S_CHAIN));
-    if !c.reach(S_OUT, frame_bytes(stride, n)) || !c.reach(S_ENDS, frame_bytes(stride, 0)) {
+    if !c.reach(S_OUT, frame_bytes(stride, n)) || !c.reach(S_ENDS, frame_bytes(stride, 0)) || !c.reach(S_VALS, VL_AT) || !c.reach(S_TEXTS, VT_AT) {
         return;
     }
-    let ([], [out, ends]) = c.views([], [S_OUT, S_ENDS]);
+    let ([], [out, ends, vals, texts]) = c.views([], [S_OUT, S_ENDS, S_VALS, S_TEXTS]);
     set_word::<u32>(out, FR_N_AT, n as u32);
     set_word::<u32>(out, FR_STRIDE_AT, stride as u32);
     set_word::<u32>(ends, FR_N_AT, 0);
     set_word::<u32>(ends, FR_STRIDE_AT, stride as u32);
+    set_word::<u32>(vals, VL_N_AT, 0);
+    set_word::<u32>(vals, VL_DONE_AT, 0);
+    set_word::<u32>(texts, VT_N_AT, 0);
 }
 
 /// `seed`: a lane a tuple, at its own place: a (document, single-file chain), a cold chain, a term, or a (candidate,
@@ -1525,10 +1599,17 @@ fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn F
         f(cols, 1);
         return;
     }
+    // A function's call: the tuple, where it holds (its value's index in the room the column it adds, `scan`'s).
+    if k == K_MAP {
+        if fn_holds(env, t, &st).is_some() {
+            f(cols, 1);
+        }
+        return;
+    }
     if wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE {
         return xoutputs(env, cands, t, cols, &st, p, f);
     }
-    let d = doc_at(env.table, env.docs, t[T_DOC] as usize);
+    let d = env.doc(t[T_DOC] as usize);
     match k {
         K_SOURCE | K_JOIN => {
             let mut out = [0u32; MAX_STRIDE - T_COLS];
@@ -1586,7 +1667,7 @@ fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
     if wave_of(chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
         let cols = &t[T_COLS..T_COLS + word::<u32>(chb, ch::CH_WIDEST_AT) as usize];
         return match st.op {
-            ch::OP_SOURCE | ch::OP_JOIN => match_bound(chb, &doc_at(env.table, env.docs, t[T_DOC] as usize), cols, &st),
+            ch::OP_SOURCE | ch::OP_JOIN => match_bound(chb, &env.doc(t[T_DOC] as usize), cols, &st),
             ch::OP_SEMI | ch::OP_ANTI => 1,
             _ => exact(),
         };
@@ -1670,7 +1751,7 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, p: 
 
 /// `count`: a lane a tuple of the frame: its outputs' bound under kernel `k` (`bound`: no row walked), its tag.
 /// A frame operator's reads: the chain block, the docs, the relations, the candidates, then the group's runs.
-const FRAME_READS: [usize; 5 + OUTS] = [F_CHAIN, F_DOCS, F_RELS, F_CANDS, F_RUNS, F_RUNS + 1, F_RUNS + 2, F_RUNS + 3, F_RUNS + 4, F_RUNS + 5, F_RUNS + 6, F_RUNS + 7, F_MAP];
+const FRAME_READS: [usize; 6 + OUTS] = [F_CHAIN, F_DOCS, F_RELS, F_CANDS, F_RUNS, F_RUNS + 1, F_RUNS + 2, F_RUNS + 3, F_RUNS + 4, F_RUNS + 5, F_RUNS + 6, F_RUNS + 7, F_MAP, F_VALS];
 const _: () = assert!(OUTS == 8, "FRAME_READS lists a runs slot for each output of a group");
 
 /// Whether chain `x` ends at the component's set head (a levelled output of its group, not counted).
@@ -1694,8 +1775,11 @@ fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let p = w.p;
     let table = c.table;
-    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map], [fin]) = c.views(FRAME_READS, [F_IN]);
-    let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
+    if K == K_MAP {
+        return map_count(c, tile);
+    }
+    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, vals], [fin]) = c.views(FRAME_READS, [F_IN]);
+    let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), vals);
     for i in tile.items() {
         let t = tuple(fin, i);
         let Some(_) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K && K != K_HEAD && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
@@ -1709,10 +1793,10 @@ fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
     let stride = stride_of(c.read(F_CHAIN));
-    let (n, total, ends, owned) = {
+    let (n, total, ends, owned, room) = {
         let (chb, fin) = (c.read(F_CHAIN), c.read(F_IN));
         let n = frame_len(fin);
-        let (mut total, mut ends, mut owned) = (0usize, 0usize, 0u64);
+        let (mut total, mut ends, mut owned, mut room) = (0usize, 0usize, 0u64, (0usize, 0usize));
         for i in 0..n {
             let g = tag(fin, i);
             if g >> TAG_SHIFT != K {
@@ -1724,12 +1808,24 @@ fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 total += (g & TAG_MASK) as usize;
                 owned += 1;
             }
+            if let Some((_, len)) = room_entry(chb, fin, i, w.p) {
+                room = (room.0 + 1, room.1 + if len == NONE32 { 0 } else { len as usize });
+            }
         }
-        (n, total, ends, owned)
+        (n, total, ends, owned, room)
     };
     let base = if w.open != 0 { 0 } else { frame_len(c.read(F_OUT)) };
     let ebase = frame_len(c.read(F_ENDS));
     if !c.reach(F_OUT, frame_bytes(stride, base + total)) || !c.reach(F_ENDS, frame_bytes(stride, ebase + ends)) {
+        return;
+    }
+    // A map's values: an entry in the room each tuple that binds one, a text's bytes in the texts block after it.
+    let (vbase, tbase) = if K == K_MAP {
+        (word::<u32>(c.read(F_VALS), VL_N_AT) as usize, word::<u32>(c.read(F_TEXTS), VT_N_AT) as usize)
+    } else {
+        (0, 0)
+    };
+    if K == K_MAP && (!c.reach(F_VALS, vl_at(vbase + room.0)) || !c.reach(F_TEXTS, VT_AT + tbase + room.1)) {
         return;
     }
     // Past its growth (a scan grown runs again), each tuple it owns into its line's memo entry: a binding of the step
@@ -1748,6 +1844,21 @@ fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 set_word::<u32>(memo, e + ch::ME_FOUND, word::<u32>(memo, e + ch::ME_FOUND).saturating_add(g & TAG_MASK));
             }
         }
+    }
+    if K == K_MAP {
+        let ([chb], [fin, vals, texts]) = c.views([F_CHAIN], [F_IN, F_VALS, F_TEXTS]);
+        let (mut x, mut at) = (vbase as u32, tbase as u32);
+        for i in 0..n {
+            let Some((col, len)) = room_entry(chb, fin, i, w.p) else { continue };
+            let e = vl_at(x as usize);
+            set_word::<u32>(vals, e + 8, if len == NONE32 { NONE32 } else { at });
+            set_word::<u32>(vals, e + 12, if len == NONE32 { 0 } else { len });
+            set_tuple_word(fin, i, T_COLS + col, x);
+            x += 1;
+            at += if len == NONE32 { 0 } else { len };
+        }
+        set_word::<u32>(vals, VL_N_AT, x);
+        set_word::<u32>(texts, VT_N_AT, at);
     }
     let ([chb], [fin, out, endf, cands]) = c.views([F_CHAIN], [F_IN, F_OUT, F_ENDS, F_CANDS]);
     let (mut place, mut eplace) = (base as u32, ebase as u32);
@@ -1775,12 +1886,15 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let p = w.p;
     let table = c.table;
-    let mut reads = [F_IN; 6 + OUTS];
-    reads[..5 + OUTS].copy_from_slice(&FRAME_READS);
+    if K == K_MAP {
+        return map_write(c, tile);
+    }
+    let mut reads = [F_IN; 7 + OUTS];
+    reads[..6 + OUTS].copy_from_slice(&FRAME_READS);
     let (mut read, mut extra, mut scanned) = (0u64, 0u64, 0u64);
     {
-        let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
-        let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
+        let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, vals, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
+        let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), vals);
         let stride = frame_stride(out);
         for i in tile.items() {
             let t = tuple(fin, i);
@@ -1859,6 +1973,176 @@ frame_phases!(SOURCE_PHASES, K_SOURCE);
 frame_phases!(JOIN_PHASES, K_JOIN);
 frame_phases!(SEMI_PHASES, K_SEMI);
 frame_phases!(FILTER_PHASES, K_FILTER);
+frame_phases!(MAP_PHASES, K_MAP);
+
+// ---- map (R13) ------------------------------------------------------------------------------------------------------
+
+/// Map step `st`'s function (`chains::OP_MAP`'s `where`).
+fn fn_of_step(st: &Step) -> fns::F {
+    fns::F::of(st.wh & 0xFF).expect("a map step's function, the table's")
+}
+
+/// Symbol `v`'s text, in the atoms (`None`: no atom).
+fn atom_text(atoms: &[u8], v: i64) -> Option<&[u8]> {
+    u32::try_from(v).ok().and_then(|id| rerail_blocks::atoms::name_in(atoms, id)).map(str::as_bytes)
+}
+
+/// Map step `st`'s call, its located values read by `at`: its function of its arguments (each entry but its last, of
+/// the function's kinds: a text argument a symbol, read in the atoms), its value, a text's put into `out`; `None` where
+/// an argument is of the other kind or the function has no value for them.
+fn fn_call(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64, out: &mut Out<'_>) -> Option<Value> {
+    let f = fn_of_step(st);
+    let kinds = f.sig().args;
+    let mut args = [fns::Arg::Number(0); 3];
+    for (i, k) in kinds.iter().enumerate() {
+        let (tag, l, v) = st.col(chb, i);
+        args[i] = match (tag, k) {
+            (ch::TAG_READ, fns::Kind::Number) => fns::Arg::Number(at(l)),
+            (ch::TAG_READ, fns::Kind::Text) => fns::Arg::Text(atom_text(atoms, at(l))?),
+            (ch::TAG_NUM, fns::Kind::Number) => fns::Arg::Number(v),
+            (ch::TAG_SYM, fns::Kind::Text) => fns::Arg::Text(atom_text(atoms, v)?),
+            (ch::TAG_EMPTY, fns::Kind::Text) => fns::Arg::Text(b""),
+            _ => return None,
+        };
+    }
+    fns::call(f, &args[..kinds.len()], out)
+}
+
+/// Whether map step `st`'s call holds, its located values read by `at`, and its text's length where it binds a text
+/// (`NONE32`: a number, or no value bound): its result bound by it (a value), tested (the value bound: a number equal,
+/// a text the same as the symbol's), or `_` (a value).
+fn fn_holds_at(atoms: &[u8], chb: &[u8], st: &Step, at: &dyn Fn(u32) -> i64) -> Option<u32> {
+    let ret = fn_of_step(st).sig().ret;
+    let (tag, l, v) = st.col(chb, st.arity - 1);
+    let want = match tag {
+        ch::TAG_READ => Some(at(l)),
+        ch::TAG_SYM if ret == fns::Kind::Text => Some(v),
+        ch::TAG_NUM if ret == fns::Kind::Number => Some(v),
+        ch::TAG_SYM | ch::TAG_NUM => return None,
+        _ => None,
+    };
+    match (want, ret) {
+        (None, _) => {
+            let mut o = Out::count();
+            match fn_call(atoms, chb, st, at, &mut o)? {
+                Value::Text if tag == ch::TAG_BIND => Some(o.len() as u32),
+                _ => Some(NONE32),
+            }
+        }
+        (Some(w), fns::Kind::Number) => (fn_call(atoms, chb, st, at, &mut Out::count())? == Value::Number(w)).then_some(NONE32),
+        (Some(w), fns::Kind::Text) => {
+            let mut o = Out::compare(atom_text(atoms, w)?);
+            fn_call(atoms, chb, st, at, &mut o)?;
+            o.matches().then_some(NONE32)
+        }
+    }
+}
+
+/// `fn_holds_at` for tuple `t`, its values located in its document (single-file) or its rows (cross-file).
+fn fn_holds(env: &Env<'_>, t: &[u32], st: &Step) -> Option<u32> {
+    fn_with(env, t, &mut |at| fn_holds_at(env.atoms, env.chb, st, at))
+}
+
+/// A reader of a step's located values: a column's value by its location.
+type Located<'a> = &'a dyn Fn(u32) -> i64;
+
+/// `f` with tuple `t`'s located values' reader: its document's (single-file) or its rows' (cross-file).
+fn fn_with<R>(env: &Env<'_>, t: &[u32], f: &mut dyn FnMut(Located<'_>) -> R) -> R {
+    let cols = &t[T_COLS..T_COLS + word::<u32>(env.chb, ch::CH_WIDEST_AT) as usize];
+    if wave_of(env.chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
+        let d = env.doc(t[T_DOC] as usize);
+        f(&|l| value_at(env.chb, &d, cols, l))
+    } else {
+        f(&|l| xvalue_at(env, t, l))
+    }
+}
+
+/// Tuple `i` of `fin` at position `p`'s room entry, when its map step binds a value and holds (its count 1): the frame
+/// column the step adds, and its text's length (`NONE32`: a number). Its count's, in `count`'s scratch: the column
+/// `count` left the text's length in (`scan` writes the entry's index there).
+fn room_entry(chb: &[u8], fin: &[u8], i: usize, p: u32) -> Option<(usize, u32)> {
+    let g = tag(fin, i);
+    if g >> TAG_SHIFT != K_MAP || g & TAG_MASK == 0 {
+        return None;
+    }
+    let t = tuple(fin, i);
+    let st = step_of(chb, t[T_CHAIN], p).filter(|st| st.op == ch::OP_MAP && st.adds != NONE32)?;
+    Some((st.adds as usize, t[T_COLS + st.adds as usize]))
+}
+
+/// A `map` launch's reads: a frame operator's, then the atoms and the frame in.
+const MAP_READS: [usize; 8 + OUTS] = [F_CHAIN, F_DOCS, F_RELS, F_CANDS, F_RUNS, F_RUNS + 1, F_RUNS + 2, F_RUNS + 3, F_RUNS + 4, F_RUNS + 5, F_RUNS + 6, F_RUNS + 7, F_MAP, F_VALS, F_ATOMS, F_IN];
+
+/// `map`'s `count`: a lane a tuple: whether its call holds (its count, one or none), and where it binds a value, its
+/// text's length (`NONE32`: a number) in the column it adds (scratch: no step has read it yet).
+fn map_count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let w = wave_p(c);
+    let (p, table) = (w.p, c.table);
+    let mut reads = [F_IN; 7 + OUTS];
+    reads.copy_from_slice(&MAP_READS[..7 + OUTS]);
+    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, vals, atoms], [fin]) = c.views(reads, [F_IN]);
+    let env = Env { atoms, ..Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), vals) };
+    for i in tile.items() {
+        let t = tuple(fin, i);
+        let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K_MAP && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
+        let held = fn_holds(&env, &t, &st);
+        set_tuple_word(fin, i, T_TAG, K_MAP << TAG_SHIFT | u32::from(held.is_some()));
+        if let (Some(len), true) = (held, st.adds != NONE32) {
+            set_tuple_word(fin, i, T_COLS + st.adds as usize, len);
+        }
+    }
+}
+
+/// `map`'s `write`: a lane a tuple it owns: where its call holds, the tuple at its place in the next frame, and where
+/// it binds a value, the value written into its room entry (a text's bytes at its place in the texts block, its
+/// atom `intern_made`'s: `VL_NEW` until then). The run's work: a row a tuple it keeps.
+fn map_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let w = wave_p(c);
+    let (p, table) = (w.p, c.table);
+    let mut reads = [F_IN; 7 + OUTS];
+    reads[..5 + OUTS].copy_from_slice(&MAP_READS[..5 + OUTS]);
+    reads[5 + OUTS] = F_ATOMS;
+    let mut read = 0u64;
+    {
+        let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, atoms, fin], [out, vals, texts]) = c.views(reads, [F_OUT, F_VALS, F_TEXTS]);
+        let stride = frame_stride(out);
+        for i in tile.items() {
+            let t = tuple(fin, i);
+            if t[T_TAG] >> TAG_SHIFT != K_MAP {
+                continue;
+            }
+            let st = step_of(chb, t[T_CHAIN], p).expect("a tuple's map step");
+            let room = (st.adds != NONE32).then(|| t[T_COLS + st.adds as usize] as usize);
+            // Its call again (its count's): a text written where `scan` placed it.
+            let value = {
+                let env = Env { atoms, ..Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode), &*vals) };
+                if fn_holds(&env, &t, &st).is_none() {
+                    continue;
+                }
+                room.map(|x| {
+                    let (tp, tl) = (word::<u32>(env.vals, vl_at(x) + 8) as usize, word::<u32>(env.vals, vl_at(x) + 12) as usize);
+                    let mut o = if tp == NONE32 as usize { Out::count() } else { Out::into(&mut texts[VT_AT + tp..VT_AT + tp + tl]) };
+                    match fn_with(&env, &t, &mut |at| fn_call(atoms, chb, &st, at, &mut o)) {
+                        Some(Value::Number(v)) => v as u64,
+                        _ => VL_NEW,
+                    }
+                })
+            };
+            if let (Some(x), Some(v)) = (room, value) {
+                set_word::<u64>(vals, vl_at(x), v);
+            }
+            let o = FR_TUPLES_AT + 4 * stride * (t[T_TAG] & TAG_MASK) as usize;
+            for (w, v) in [t[T_CHAIN], t[T_DOC], t[T_SIGN], 0].into_iter().chain(t[T_COLS..stride].iter().copied()).enumerate() {
+                set_word::<u32>(out, o + 4 * w, v);
+            }
+            read += 1;
+        }
+    }
+    if read > 0 {
+        let ([], [cands]) = c.views([], [F_CANDS]);
+        add_work(cands, CD_READ_AT, read);
+    }
+}
 
 // ---- head ---------------------------------------------------------------------------------------------------------
 
@@ -1911,15 +2195,15 @@ pub fn end_of(chb: &[u8], rels: &[u8], t: &[u32], p: u32, group: u32) -> Option<
 
 /// A head launch's reads, by slot: the chain block, the docs, the relations, the candidates, the group's runs (a
 /// round's source rows, read where they lie) and the component's map.
-const HEAD_READS: [usize; 5 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP];
+const HEAD_READS: [usize; 6 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP, H_VALS];
 
 /// The `head` launch's Env from its reads (`HEAD_READS` first).
 fn henv<'c>(table: &'c Table<'c>, r: &[&'c [u8]], group: u32) -> Env<'c> {
-    Env::new(r[0], table, r[1], r[2], Fix::of(r[3], group, core::array::from_fn(|k| r[4 + k]), r[4 + OUTS], MODE_TERMS))
+    Env::new(r[0], table, r[1], r[2], Fix::of(r[3], group, core::array::from_fn(|k| r[4 + k]), r[4 + OUTS], MODE_TERMS), r[5 + OUTS])
 }
 
 /// `HEAD_READS`, then the ends frame and the set.
-const HEAD_READS_ENDS: [usize; 7 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP, H_IN, H_SET];
+const HEAD_READS_ENDS: [usize; 8 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP, H_VALS, H_IN, H_SET];
 
 /// Whether output `out` (of every group's) is a recursive relation's: its shape keeps a level column (0364).
 pub fn levelled(rels: &[u8], out: u32) -> bool {
@@ -2142,7 +2426,7 @@ fn map_place(env: &Env<'_>, k: u32, key: &[i64]) -> usize {
 fn row_of(env: &Env<'_>, t: &[u32], st: &Step) -> Row {
     let widest = word::<u32>(env.chb, ch::CH_WIDEST_AT) as usize;
     if wave_of(env.chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
-        let d = doc_at(env.table, env.docs, t[T_DOC] as usize);
+        let d = env.doc(t[T_DOC] as usize);
         head_row(env.chb, &d, &t[T_COLS..T_COLS + widest], st)
     } else {
         xhead_row(env, t, st)
@@ -2436,7 +2720,7 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     {
         let (r, []) = c.views(HEAD_READS_ENDS, []);
         let env = henv(table, &r, w.group);
-        let (chb, rels, fin, set) = (r[0], r[2], r[13], r[14]);
+        let (chb, rels, fin, set) = (r[0], r[2], r[6 + OUTS], r[7 + OUTS]);
         for i in 0..frame_len(fin) {
             match writer(chb, rels, fin, i) {
                 Some((_, true)) => lost += 1,
@@ -2519,9 +2803,9 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             cbases[k] = runs_claim_in(runs, cn[k]).unwrap_or(UNPLACED);
         }
     }
-    let ([chb, docs, rels, r0, r1, r2, r3, r4, r5, r6, r7], [fin, cands, set]) =
-        c.views([H_CHAIN, H_DOCS, H_RELS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7], [H_IN, H_CANDS, H_SET]);
-    let env = Env::new(chb, table, docs, rels, Fix::bare(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7]));
+    let ([chb, docs, rels, r0, r1, r2, r3, r4, r5, r6, r7, vals], [fin, cands, set]) =
+        c.views([H_CHAIN, H_DOCS, H_RELS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_VALS], [H_IN, H_CANDS, H_SET]);
+    let env = Env::new(chb, table, docs, rels, Fix::bare(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7]), vals);
     let mut written = 0u64;
     for i in 0..frame_len(fin) {
         if let Some((Key { counts: Some((_, cout)), .. }, h, c0, c1)) = counted_claim(&env, rels, fin, set, i, w.p, w.group)
@@ -2571,7 +2855,7 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let (out, mut row, mut arity, place, sign, cand_row, counted, own, slot) = {
             let (r, []) = c.views(HEAD_READS_ENDS, []);
             let env = henv(table, &r, w.group);
-            let (chb, rels, fin, set) = (r[0], r[2], r[13], r[14]);
+            let (chb, rels, fin, set) = (r[0], r[2], r[6 + OUTS], r[7 + OUTS]);
             let t = tuple(fin, i);
             if t[T_TAG] >> TAG_SHIFT != K_HEAD {
                 continue;
@@ -2824,7 +3108,7 @@ fn retract_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 continue;
             }
             let e = cand(cands, k, CW_REL) as usize;
-            let env = Env::new(&[], table, &[], rels, Fix::of(cands, g, core::array::from_fn(|q| r[2 + q]), r[2 + OUTS], mode));
+            let env = Env::new(&[], table, &[], rels, Fix::of(cands, g, core::array::from_fn(|q| r[2 + q]), r[2 + OUTS], mode), &[]);
             let s = env.state(e, rel(rels, e, RL_BEFORE)).expect("a candidate's state");
             let arity = rel(rels, e, RL_ARITY) as usize;
             let mut row = [0i64; ch::MAX_ARITY + 1];

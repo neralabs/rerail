@@ -82,19 +82,21 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
-    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
+    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_cross_case, plan_wider_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case], shape: None },
     Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
     Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
+    Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck, wave_map_table], shape: None },
+    Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls, intern_made_table], shape: None },
     Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd, wave_retract_rise], shape: None },
     Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
@@ -880,6 +882,17 @@ fn k0_pass_case(dir: &mut Directory) -> Case {
     ])
 }
 
+/// Four documents, two of them appended to the cache past a let-go entry: each entry at the length the cache's walk
+/// steps by (its sizes rounded to 8 bytes).
+fn k0_four_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\n", "q(x) :- e(x, _).\n", "r(x) :- e(x, _).\n"])
+}
+
+/// Functions' calls (`v = @f(…)`, `w = x * 2`), read as `fn` steps beside a comparison, and one with no argument.
+fn k0_fn_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["e(1, 2).\n", "h(v, w) :- e(x, y), v = @add(x, \"k\"), w = x * 2, v < w.\nk(t) :- e(t, _), t = @now().\n"])
+}
+
 /// A join shape hint that is neither `B after A` nor `B bound x, …`, in a run of documents that are K0: refused, named.
 fn k0_shape_refused_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\n.shape e near x\n", "q(y) :- e(y, _).\n.shape e bound y\n"])
@@ -971,7 +984,25 @@ fn chains_l0_case(dir: &mut Directory) -> Case {
 fn chains_refused_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[
         ("a.rerail", "p(d, x) :- kind(d, x, \"atom\"), field(d, x, \"head\", h).\nr(x) :- q(x), !s(x, y).\nt(x) :- q(x), x < y.\n"),
-        ("b.rerail", "u(x, y) :- q(x).\nv(n) :- doc(d, _, _), kind(d, n, \"clause\"), q(n).\nw(x) :- q(x), s(x, y), x != y, !t(y).\n"),
+        ("b.rerail", "u(x, y) :- q(x).\nv(n) :- doc(d, _, _), kind(d, n, \"clause\"), q(n).\nw(x) :- q(x), s(x, y), x != y, !t(y).\nz(v) :- q(x), v = x + 1.\n"),
+    ])
+}
+
+/// Functions' calls (R13): a map forwards, a test of a bound or constant result, two inverse readings (`+` and
+/// `@str_concat`), `@like`'s swapped arguments, a single-file call on a view's text, and the refusals of an unknown
+/// function and of a call bound too late.
+fn chains_calls_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[
+        ("a.rerail", "h(x, v) :- e(x), v = x + 1.
+t(x) :- e(x), 3 = x * 2.
+i(y) :- e(x), x = y + 1, f(y).
+s(a) :- g(t, b), t = @str_concat(a, b).
+l(x) :- g(x, p), _ = @like(p, x).
+"),
+        ("b.rerail", "n(d, x, w) :- kind(d, x, \"atom\"), text(d, x, t), w = @strlen(t).
+u(v) :- e(x), v = @nothing(x).
+b(v) :- v = x + 1, e(x).
+"),
     ])
 }
 
@@ -1009,13 +1040,24 @@ const PROBE: &str = "k_var(d, n, t) :- kind(d, n, \"variable\"), text(d, n, t), 
 k_wild(d, n) :- kind(d, n, \"wildcard\"), !kind(d, n, \"string\").\n\
 k_num(d, p, i) :- child(d, p, i, n), kind(d, n, \"variable\"), kind(d, p, \"atom\").\n";
 
+/// Single-file rules with calls (R13): a number bound, a text made, a number tested and a text tested.
+const CALLS_PROBE: &str = "k_num(d, n, l) :- kind(d, n, \"variable\"), text(d, n, t), l = @strlen(t).\n\
+k_str(d, n, u) :- kind(d, n, \"variable\"), text(d, n, t), u = @sql_upper(t).\n\
+k_var(d, n, t) :- kind(d, n, \"identifier\"), text(d, n, t), 3 = @strlen(t).\n\
+k_wild(d, n) :- kind(d, n, \"variable\"), text(d, n, t), \"X\" = @sql_upper(t).\n";
+
 /// A launch of the single-file wave's operation `sig` where it has work: P2 (the chains l0's K-form lowers into) and
 /// `PROBE`'s rules run over the documents `docs`, its launches before it run on the CPU; the first of `sig`'s launches
 /// whose input frame holds a tuple of its (the seed's: the first launch).
 fn wave_launch(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str)]) -> Case {
+    wave_launch_of(dir, sig, docs, PROBE)
+}
+
+/// `wave_launch` with the probe rules `probe` beside l0's.
+fn wave_launch_of(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str)], probe: &str) -> Case {
     use rerail_delta_twins::wave as wt;
     let cpu = Runner::new().expect("the CPU's runner");
-    let p2 = kform_of(dir, &[("bootstrap-l0.rerail", crate::L0), ("probe.rerail", PROBE)]);
+    let p2 = kform_of(dir, &[("bootstrap-l0.rerail", crate::L0), ("probe.rerail", probe)]);
     let ch = crate::chains::chains(&cpu, dir, &p2.heads, p2.atoms).expect("P2's chains");
     let read = kform_of(dir, docs);
     let d = crate::k0::DocsIn::of(&cpu, dir, &read.docs).expect("the docs block");
@@ -1023,14 +1065,17 @@ fn wave_launch(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str
     let runs: Vec<crate::dir::BlockId> = (0..8).map(|k| Trace::new(&crate::kform::shape(k)).expect("a K-form trace").open(dir, 4096)).collect();
     let shapes: Vec<_> = (0..8).map(|k| crate::kform::shape(k).encode().expect("a K-form shape")).collect();
     let rels = crate::wave::rels_block(dir, &[], &shapes, None).expect("the relations block");
-    let kernel = |s: &Signature| [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, s)).map(|(_, k)| k);
-    let program = crate::wave::program(ch.answer.longest, 1, None, crate::wave::Pass::Single).expect("the wave's program");
+    let kernel = |s: &Signature| [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::MAP, wt::K_MAP), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, s)).map(|(_, k)| k);
+    let program = crate::wave::program(ch.answer.longest, 1, None, crate::wave::Pass::Single, ch.answer.maps != 0).expect("the wave's program");
     let named = s.named(&ch, d.first, read.lang, rels, &runs);
     let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
     let chains = ch.block;
     let mut stop = |dir: &Directory, l: &'static Signature, slots: &[crate::dir::BlockId], params: &[u8]| -> bool {
         if !core::ptr::eq(l, sig) {
             return false;
+        }
+        if core::ptr::eq(sig, &crate::intern::INTERN_MADE) {
+            return made_due(dir, slots);
         }
         let Some(k) = kernel(sig) else { return true };
         let p = <wt::WaveP as rerail_delta_twins::Params>::read(params).p;
@@ -1081,7 +1126,7 @@ fn waved(dir: &mut Directory, x: &Cross) -> crate::dir::BlockId {
     let docs = crate::k0::empty_docs(dir).expect("an empty docs block");
     let s = crate::wave::Scratch::new(dir);
     let spare: Vec<_> = (x.runs.len()..wt::OUTS).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta).expect("the wave's program");
+    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta, x.chains.answer.maps != 0).expect("the wave's program");
     let all: Vec<crate::dir::BlockId> = x.runs.iter().chain(&spare).copied().collect();
     let named = s.named(&x.chains, docs, lang, rels, &all);
     let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
@@ -1224,6 +1269,16 @@ fn plan_wider_case(dir: &mut Directory) -> Case {
     let a: Vec<Vec<i64>> = (1..=4).flat_map(|x| (1..=4).map(move |y| vec![x, y])).collect();
     let e: Vec<Vec<i64>> = (1..=4).map(|y| vec![y, y + 10]).collect();
     let x = rule_over(dir, "p(x, z) :- a(x, y), e(y, z), !g(z).\n", &[("a", a, vec![(vec![5, 1], 1)]), ("e", e, vec![(vec![5, 15], 1)]), ("g", vec![vec![99]], vec![(vec![11], 1)])], 2);
+    plan_launch(dir, x, 0)
+}
+
+/// A rule with a function's call, priced (R13: a call reads no relation, and is placed as soon as its pattern's places
+/// are bound): `a`'s term maps `y` from `x` before it probes `b` by it; `b`'s term reads `x` back by the inverse
+/// (`y - 1`) before it tests `a`.
+fn plan_call_case(dir: &mut Directory) -> Case {
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=20).flat_map(|y| (0..3).map(move |z| vec![y, z])).collect();
+    let x = rule_over(dir, "p(x, z) :- a(x), b(y, z), y = x + 1.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![5, 7], 1)])], 2);
     plan_launch(dir, x, 0)
 }
 
@@ -1398,7 +1453,7 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
     let s = crate::wave::Scratch::new(dir);
     let cands = s.cands;
     let spare: Vec<_> = (x.runs.len()..wt::OUTS).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta).expect("the wave's program");
+    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta, x.chains.answer.maps != 0).expect("the wave's program");
     let all: Vec<crate::dir::BlockId> = x.runs.iter().chain(&spare).copied().collect();
     let named = s.named(&x.chains, docs, lang, rels, &all);
     let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
@@ -1406,6 +1461,9 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
     let mut stop = |dir: &Directory, l: &'static Signature, slots: &[crate::dir::BlockId], params: &[u8]| -> bool {
         if !core::ptr::eq(l, sig) {
             return false;
+        }
+        if core::ptr::eq(sig, &crate::intern::INTERN_MADE) {
+            return made_due(dir, slots);
         }
         let (mode, p) = if core::ptr::eq(l, &crate::wave::GATE) {
             (<wt::WaveGateP as rerail_delta_twins::Params>::read(params).mode, 0)
@@ -1415,7 +1473,7 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
         };
         let r = dir.read("a launch's reads", &[chains, slots[1], cands]).expect("its blocks");
         let (chb, f, cd) = (r.block(0), r.block(1), r.block(2));
-        let k = [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(s, _)| core::ptr::eq(*s, sig)).map(|(_, k)| k);
+        let k = [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::MAP, wt::K_MAP), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(s, _)| core::ptr::eq(*s, sig)).map(|(_, k)| k);
         // A seed's first launch; a frame operator's or a head's first with a tuple of its (a head's: in a recheck,
         // its checks too); a retract's first with a candidate no recheck derived.
         let round = rerail_blocks::gens::word::<u32>(cd, wt::CD_ROUND_AT) >= x.round
@@ -1433,6 +1491,168 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
         Ok(None) => panic!("{}: no launch of the cross-file wave has work for it", sig.name),
         Err(e) => panic!("{}: the cross-file wave before its case: {e}", sig.name),
     }
+}
+
+/// Whether an `intern_made` launch over `slots` has a text to intern: a value room entry past those done that is a text.
+fn made_due(dir: &Directory, slots: &[crate::dir::BlockId]) -> bool {
+    use rerail_delta_twins::wave as wt;
+    let r = dir.read("a value room", &[slots[rerail_delta_twins::intern::MADE_VALS]]).expect("the room");
+    let vals = r.block(0);
+    let (done, n) = (rerail_blocks::gens::word::<u32>(vals, wt::VL_DONE_AT), rerail_blocks::gens::word::<u32>(vals, wt::VL_N_AT));
+    (done..n).any(|x| rerail_blocks::gens::word::<u32>(vals, wt::vl_at(x as usize) + 8) != rerail_delta_twins::chains::NONE32)
+}
+
+/// Cross-file rules with calls (R13) over an edit of `edge` and `label` (texts): a number bound, a number tested, a
+/// text made, a text tested against a symbol, a text read backwards (`str_concat`'s inverse, its part made). `twice`
+/// has a second derivation through `pick` (neither projects: no counts): removing `pick(1, 2)` leaves a candidate
+/// `twice(1, 2)` whose recheck finds `edge(1, 2)` and tests `2 = 1 * 2` in its map.
+fn calls_rules(dir: &mut Directory) -> Cross {
+    let p = kform_of(
+        dir,
+        &[(
+            "calls.rerail",
+            "next(x, z, y) :- edge(x, z), y = z + 1.\n\
+             twice(x, y) :- edge(x, y), y = x * 2.\n\
+             twice(x, y) :- pick(x, y), y = x * 2.\n\
+             shown(x, y, t) :- edge(x, y), t = @to_string(y).\n\
+             upper(x, t) :- label(x, t), \"AB\" = @sql_upper(t).\n\
+             upper(x, \"ab\") :- label(x, \"xb\").\n\
+             pre(x, t, a) :- label(x, t), t = @str_concat(a, \"b\").\n",
+        )],
+    );
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a name") as u32;
+    let (ab, b, up, xb) = (i64::from(sym(dir, "ab")), i64::from(sym(dir, "b")), i64::from(sym(dir, "AB")), i64::from(sym(dir, "xb")));
+    let edge: Vec<Vec<i64>> = [[1, 2], [2, 4], [3, 5], [4, 8]].iter().map(|r| r.to_vec()).collect();
+    let label: Vec<Vec<i64>> = vec![vec![1, ab], vec![2, b], vec![3, up], vec![4, xb]];
+    let e = two_states(dir, &pair_shape(), &edge, &[(vec![2, 4], -1), (vec![5, 10], 1), (vec![6, 7], 1)]);
+    let l = two_states(dir, &pair_shape(), &label, &[(vec![1, ab], -1), (vec![5, xb], 1), (vec![6, up], 1)]);
+    let pick: Vec<Vec<i64>> = vec![vec![1, 2], vec![3, 6]];
+    let k = two_states(dir, &pair_shape(), &pick, &[(vec![1, 2], -1)]);
+    let next: Vec<Vec<i64>> = edge.iter().map(|r| vec![r[0], r[1], r[1] + 1]).collect();
+    let mut twice: Vec<Vec<i64>> = edge.iter().chain(&pick).filter(|r| r[1] == 2 * r[0]).cloned().collect();
+    twice.sort();
+    twice.dedup();
+    let (next_b, _) = two_states(dir, &cols_shape(3), &next, &[] as &[(Vec<i64>, i32)]);
+    let (twice_b, _) = two_states(dir, &pair_shape(), &twice, &[] as &[(Vec<i64>, i32)]);
+    let out = |sym: u32, arity: usize, before, k: usize| crate::wave::Bind { sym, arity, before, after: None, out: Some(k), docs: None, counts: None };
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "edge"), arity: 2, before: e.0, after: e.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "label"), arity: 2, before: l.0, after: l.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "pick"), arity: 2, before: k.0, after: k.1, out: None, docs: None, counts: None },
+        out(sym(dir, "next"), 3, next_b, 0),
+        out(sym(dir, "twice"), 2, twice_b, 1),
+        out(sym(dir, "shown"), 3, None, 2),
+        out(sym(dir, "upper"), 2, None, 3),
+        out(sym(dir, "pre"), 3, None, 4),
+    ];
+    let shapes: Vec<Shape> = vec![cols_shape(3), pair_shape(), cols_shape(3), pair_shape(), cols_shape(3)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
+}
+
+/// The texts every function of the table is called on (`table_rules`): its first text argument any of `TABLE_TEXTS`,
+/// a later one any of the first `TABLE_LATER` of them; likewise its numbers, `TABLE_NUMBERS`.
+const TABLE_TEXTS: [&str; 30] = [
+    "dash", "max-age", "", "a", "maxAge_v2.x/y z", "Straße",
+    // `ed25519_ok`'s signature (RFC 8032's test 1, of the empty message), among the texts every argument takes.
+    "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==",
+    "ΣΑΣ ΟΔΟΣ", "İz", "1.5", "-0x1F", "  a b  ", "a.b.c", "ǅungla", "%a_", "😀é'", "abcabc",
+    // NFKC's: compatibility forms and long decompositions, marks out of order and blocked, Hangul made of its jamo
+    // and a mark before any starter.
+    "ﬁ½①ｶﾞ", "e\u{301}\u{323}\u{1E0B}\u{323}", "한\u{1100}\u{1161}\u{11A8}\u{212B}", "\u{301}a\u{FDFA}\u{F900}",
+    // Python's `repr`'s: both quotes with a backslash and controls, and characters `str.isprintable` rejects at each
+    // escape's width beside ones it keeps.
+    "say \"hi\" it's\\ \t\n\r\u{7}\u{7f}", "\u{a0}\u{ad}\u{378}\u{200b}\u{2028}\u{e000}\u{10ffff}\u{1f600}\u{e9}",
+    // `to_precision`'s: a small float, a tie in white space, the least subnormal, an infinity.
+    "123.456e-12", " -9.995 ", "5e-324", "-inf",
+    // `ed25519_ok`'s keys: the signature's in lower and upper case, and RFC 8032 test 2's (a point, the wrong key).
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A",
+    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+];
+const TABLE_LATER: usize = 7;
+const TABLE_NUMBERS: [i64; 7] = [2, 0, -1, 1, 5, 100, -40];
+
+/// Every function of the table (`rerail_delta_twins::functions`) called forwards: a rule each, `fx(f, a0, a1, a2, r)
+/// :- …, r = @name(a0, …)`, over a delta that adds every argument (`TABLE_TEXTS`' atoms, `TABLE_NUMBERS`), so its map
+/// step calls each function on every one of their combinations; texts made are interned (`intern_made`).
+fn table_rules(dir: &mut Directory) -> Cross {
+    use rerail_delta_twins::functions::{F, Kind};
+    let mut rules = String::new();
+    for f in F::ALL {
+        let sig = f.sig();
+        let args: Vec<String> = (0..sig.args.len()).map(|i| format!("a{i}")).collect();
+        let reads: Vec<String> = sig.args.iter().enumerate().map(|(i, k)| format!("{}{}(a{i})", if *k == Kind::Text { "t" } else { "n" }, if i == 0 { "w" } else { "n" })).collect();
+        let head: Vec<String> = (0..3).map(|i| if i < args.len() { args[i].clone() } else { "0".into() }).collect();
+        rules += &format!("fx({}, {}, r) :- {}, r = @{}({}).\n", *f as u32, head.join(", "), reads.join(", "), sig.name, args.join(", "));
+    }
+    let p = kform_of(dir, &[("table.rerail", &rules)]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    // The vocabulary's texts, interned (not lowered): a document of them, as the ladder's (`ladder::atoms`).
+    let words: String = TABLE_TEXTS.iter().map(|t| format!("text({}).\n", rerail_rr_syntax::syntax::quote(t))).collect();
+    let mut blobs = crate::files::BlobRows::new();
+    let ids = crate::files::doc_of(&cpu, dir, &mut blobs, &words).expect("the words' document");
+    let (s, t) = (blobs.place_now(dir, &ids.source).unwrap().expect("housed"), blobs.place_now(dir, &ids.tape).unwrap().expect("housed"));
+    crate::intern::intern(&cpu, dir, &mut blobs, crate::sym::Atoms(p.atoms), s, t, "words.rerail", "words").expect("the words interned");
+    blobs.commit(&cpu, dir).expect("the words' blobs");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the table's chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).unwrap_or_else(|| panic!("{s:?}: an atom")) as u32;
+    let texts: Vec<Vec<i64>> = TABLE_TEXTS.iter().map(|t| vec![i64::from(sym(dir, t))]).collect();
+    let numbers: Vec<Vec<i64>> = TABLE_NUMBERS.iter().map(|&v| vec![v]).collect();
+    // Each input none before, its rows after.
+    let input = |dir: &mut Directory, rows: &[Vec<i64>]| {
+        let mut t = Trace::new(&cols_shape(1)).expect("a trace").with_roll_up(RollUp::Never);
+        let pairs: Vec<(&[i64], i32)> = rows.iter().map(|r| (&r[..], 1)).collect();
+        (None, Some(push_layer(&cpu, dir, &mut t, &pairs).expect("the after state")))
+    };
+    let (tw, tn) = (input(dir, &texts), input(dir, &texts[..TABLE_LATER]));
+    let (nw, nn) = (input(dir, &numbers), input(dir, &numbers[..TABLE_LATER.min(TABLE_NUMBERS.len())]));
+    let bind = |dir: &Directory, name: &str, (before, after): (Option<crate::dir::BlockId>, Option<crate::dir::BlockId>)| crate::wave::Bind { sym: sym(dir, name), arity: 1, before, after, out: None, docs: None, counts: None };
+    let binds = vec![
+        bind(dir, "tw", tw),
+        bind(dir, "tn", tn),
+        bind(dir, "nw", nw),
+        bind(dir, "nn", nn),
+        crate::wave::Bind { sym: sym(dir, "fx"), arity: 5, before: None, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let shapes: Vec<Shape> = vec![cols_shape(5)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 1 << 16)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
+}
+
+/// `calls_rules`' delta in its recheck: a call's bound result tested.
+fn calls_recheck(dir: &mut Directory) -> Cross {
+    Cross { mode: Some(rerail_delta_twins::wave::MODE_RECHECK), ..calls_rules(dir) }
+}
+
+/// `map`'s launch with work: single-file calls over l0's tape; a cross-file delta's terms; its recheck.
+fn wave_map_l0(dir: &mut Directory) -> Case {
+    wave_launch_of(dir, &crate::wave::MAP, &[("bootstrap-l0.rerail", crate::L0)], CALLS_PROBE)
+}
+fn wave_map_calls(dir: &mut Directory) -> Case {
+    let x = calls_rules(dir);
+    cross_launch(dir, &crate::wave::MAP, x)
+}
+fn wave_map_calls_recheck(dir: &mut Directory) -> Case {
+    let x = calls_recheck(dir);
+    cross_launch(dir, &crate::wave::MAP, x)
+}
+fn wave_map_table(dir: &mut Directory) -> Case {
+    let x = table_rules(dir);
+    cross_launch(dir, &crate::wave::MAP, x)
+}
+/// `intern_made`'s first launch with a text to intern: single-file over l0's tape; a cross-file delta's.
+fn intern_made_l0(dir: &mut Directory) -> Case {
+    wave_launch_of(dir, &crate::intern::INTERN_MADE, &[("bootstrap-l0.rerail", crate::L0)], CALLS_PROBE)
+}
+fn intern_made_calls(dir: &mut Directory) -> Case {
+    let x = calls_rules(dir);
+    cross_launch(dir, &crate::intern::INTERN_MADE, x)
+}
+fn intern_made_table(dir: &mut Directory) -> Case {
+    let x = table_rules(dir);
+    cross_launch(dir, &crate::intern::INTERN_MADE, x)
 }
 
 /// A trace of `shape` with a layer of `rows` (+1), then one of `edit`: its two heads.
@@ -2682,6 +2902,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("KIND_ATOM", Kind::Atom as usize),
         ("KIND_NEGATION", Kind::Negation as usize),
         ("KIND_COMPARISON", Kind::Comparison as usize),
+        ("KIND_FUNCTOR_CALL", Kind::FunctorCall as usize),
+        ("KIND_BINARY_EXPRESSION", Kind::BinaryExpression as usize),
         ("KIND_SETTING", Kind::Setting as usize),
         ("FIELD_NAME", field("name")),
         ("FIELD_ARGUMENT", field("argument")),
@@ -2695,6 +2917,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("FIELD_OPERATOR", field("operator")),
         ("FIELD_LEFT", field("left")),
         ("FIELD_RIGHT", field("right")),
+        ("FIELD_FUNCTION", field("function")),
         // `rerail_delta_twins::k0`'s slots and control.
         ("K0_DOCS", k0_twin::DOCS),
         ("K0_ATOMS", k0_twin::ATOMS),
@@ -2735,6 +2958,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_NAMES", ch_twin::NAMES),
         ("CH_N_NOT", ch_twin::N_NOT),
         ("CH_N_CMP", ch_twin::N_CMP),
+        ("CH_N_FN", ch_twin::N_FN),
+        ("CH_N_EQ", ch_twin::N_EQ),
         ("CH_N_AFTER", ch_twin::N_AFTER),
         ("CH_N_BOUND", ch_twin::N_BOUND),
         ("CH_VIEWS", ch_twin::VIEWS),
@@ -2749,6 +2974,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_OP_HEAD", ch_twin::OP_HEAD as usize),
         ("CH_OP_GIVEN", ch_twin::OP_GIVEN as usize),
         ("CH_OP_CHECK", ch_twin::OP_CHECK as usize),
+        ("CH_OP_MAP", ch_twin::OP_MAP as usize),
+        ("CH_MAPS_AT", ch_twin::CH_MAPS_AT),
         ("CH_WAVE_SINGLE", ch_twin::WAVE_SINGLE as usize),
         ("CH_WAVE_CROSS", ch_twin::WAVE_CROSS as usize),
         ("CH_WAVE_RECHECK", ch_twin::WAVE_RECHECK as usize),
@@ -2758,6 +2985,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_TAG_SYM", ch_twin::TAG_SYM as usize),
         ("CH_TAG_NUM", ch_twin::TAG_NUM as usize),
         ("CH_TAG_WILD", ch_twin::TAG_WILD as usize),
+        ("CH_TAG_EMPTY", ch_twin::TAG_EMPTY as usize),
+        ("CH_SRC_VALUE", ch_twin::SRC_VALUE as usize),
         ("CH_SRC_TRACE", ch_twin::SRC_TRACE as usize),
         ("CH_SRC_DOC", ch_twin::SRC_DOC as usize),
         ("CH_FCOL_NONE", ch_twin::FCOL_NONE as usize),
@@ -2781,6 +3010,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
         ("CH_WHY_NEG_RECURSIVE", ch_twin::WHY_NEG_RECURSIVE as usize),
+        ("CH_WHY_FN_UNKNOWN", ch_twin::WHY_FN_UNKNOWN as usize),
+        ("CH_WHY_FN_UNBOUND", ch_twin::WHY_FN_UNBOUND as usize),
         ("CH_WIDEST_AT", ch_twin::CH_WIDEST_AT),
         ("CH_SINGLE_AT", ch_twin::CH_SINGLE_AT),
         ("CH_SLIST_AT", ch_twin::CH_SLIST_AT),
@@ -2793,6 +3024,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_RLIST_AT", ch_twin::CH_RLIST_AT),
         ("CH_ROUNDS_AT", ch_twin::CH_ROUNDS_AT),
         ("CH_LSYMS_AT", ch_twin::CH_LSYMS_AT),
+        ("CH_FNS_AT", ch_twin::CH_FNS_AT),
+        ("CH_FN_BYTES", ch_twin::CH_FN_BYTES),
+        ("CH_FN_NAMES", rerail_delta_twins::functions::NAMES),
+        ("CH_FN_WORDS", rerail_delta_twins::functions::NAME_WORDS),
         ("CH_KINDS", ch_twin::KINDS),
         ("CH_FIELDS", ch_twin::FIELDS),
         ("CH_N_KFORM", ch_twin::N_KFORM),
@@ -2911,6 +3146,21 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("H_RELS", wave_twin::H_RELS),
         ("H_CANDS", wave_twin::H_CANDS),
         ("H_MAP", wave_twin::H_MAP),
+        ("H_VALS", wave_twin::H_VALS),
+        ("F_VALS", wave_twin::F_VALS),
+        ("F_TEXTS", wave_twin::F_TEXTS),
+        ("F_ATOMS", wave_twin::F_ATOMS),
+        ("S_VALS", wave_twin::S_VALS),
+        ("S_TEXTS", wave_twin::S_TEXTS),
+        ("VL_N_AT", wave_twin::VL_N_AT),
+        ("VL_DONE_AT", wave_twin::VL_DONE_AT),
+        ("VL_AT", wave_twin::VL_AT),
+        ("VL_WORDS", wave_twin::VL_WORDS),
+        ("VT_N_AT", wave_twin::VT_N_AT),
+        ("VT_AT", wave_twin::VT_AT),
+        ("MADE_VALS", intern_twin::MADE_VALS),
+        ("MADE_TEXTS", intern_twin::MADE_TEXTS),
+        ("MADE_ATOMS", intern_twin::MADE_ATOMS),
         ("G_RELS", wave_twin::G_RELS),
         ("G_CANDS", wave_twin::G_CANDS),
         ("G_RUNS", wave_twin::G_RUNS),
@@ -3001,6 +3251,58 @@ fn field(f: &str) -> usize {
 }
 
 /// `<ukl/delta/layout.h>`'s text: `layout`'s constants.
+/// `ukl/delta/unicode.h`: the twin's Unicode tables (`rerail_delta_twins::functions::unicode`), as UKL tables of words:
+/// a run four (`first, last, delta` as its bits, `stride`), a many-character entry four (the character, then its up to
+/// three), a range two (inclusive).
+pub fn unicode_h() -> String {
+    use rerail_delta_twins::functions::nfkc as nk;
+    use rerail_delta_twins::functions::unicode as u;
+    let mut s = String::from(
+        "// Generated by native/crates/delta_exec/src/ukl.rs (`unicode_h`); do not edit. The twin's Unicode tables\n\
+         // (`rerail_delta_twins::functions::unicode`: Rust's case maps and the properties `str::to_lowercase` reads;\n\
+         // `functions::nfkc`: NFKC's decompositions, classes and composites; `functions::printable`: what CPython's\n\
+         // `str.isprintable` rejects; `functions`' SHA-512 and Ed25519 constants), as words. `RERAIL_WRITE_UNICODE=1 cargo test -p rerail-delta-exec --lib ukl::tests::the_unicode_header_is_the_twins`\n\
+         // writes it again.\n#pragma once\n",
+    );
+    let table = |s: &mut String, name: &str, words: Vec<u32>, per: usize| {
+        *s += &format!("#define {name}_N {}u\nUKL_TABLE uint32_t {name}[{}] = {{\n", words.len() / per, words.len().max(1));
+        for line in words.chunks(per * 4) {
+            *s += &format!("    {}\n", line.iter().map(|w| format!("{w:#x}u,")).collect::<Vec<_>>().join(" "));
+        }
+        if words.is_empty() {
+            *s += "    0u,\n";
+        }
+        *s += "};\n";
+    };
+    let runs = |r: &[(u32, u32, i32, u32)]| r.iter().flat_map(|&(a, b, d, k)| [a, b, d as u32, k]).collect::<Vec<u32>>();
+    let multi = |m: &[(u32, [u32; 3])]| m.iter().flat_map(|&(c, t)| [c, t[0], t[1], t[2]]).collect::<Vec<u32>>();
+    let ranges = |r: &[(u32, u32)]| r.iter().flat_map(|&(a, b)| [a, b]).collect::<Vec<u32>>();
+    table(&mut s, "UC_LOWER_RUNS", runs(&u::LOWER_RUNS), 4);
+    table(&mut s, "UC_LOWER_MULTI", multi(&u::LOWER_MULTI), 4);
+    table(&mut s, "UC_UPPER_RUNS", runs(&u::UPPER_RUNS), 4);
+    table(&mut s, "UC_UPPER_MULTI", multi(&u::UPPER_MULTI), 4);
+    table(&mut s, "UC_LOWERCASE", ranges(&u::LOWERCASE), 2);
+    table(&mut s, "UC_UPPERCASE", ranges(&u::UPPERCASE), 2);
+    table(&mut s, "UC_SIGMA_SKIP", ranges(&u::SIGMA_SKIP), 2);
+    table(&mut s, "UC_SIGMA_CASED", ranges(&u::SIGMA_CASED), 2);
+    let triples = |r: &[(u32, u32, u32)]| r.iter().flat_map(|&(a, b, c)| [a, b, c]).collect::<Vec<u32>>();
+    table(&mut s, "UC_NK_DECOMP", triples(&nk::DECOMP), 3);
+    table(&mut s, "UC_NK_CHARS", nk::CHARS.to_vec(), 1);
+    table(&mut s, "UC_NK_CLASS", triples(&nk::CLASS), 3);
+    table(&mut s, "UC_NK_COMPOSE", triples(&nk::COMPOSE), 3);
+    table(&mut s, "UC_PY_NOT_PRINTABLE", ranges(&rerail_delta_twins::functions::printable::NOT_PRINTABLE), 2);
+    // `ed25519_ok`'s: SHA-512's constants as (high, low) words; the curve's d, 2d, sqrt(-1), base x and y as 16-bit
+    // limbs; ℓ's bytes.
+    use rerail_delta_twins::functions as f;
+    let halves = |w: &[u64]| w.iter().flat_map(|&x| [(x >> 32) as u32, x as u32]).collect::<Vec<u32>>();
+    table(&mut s, "ED_SHA512_K", halves(&f::SHA512_K), 2);
+    table(&mut s, "ED_SHA512_H", halves(&f::SHA512_H), 2);
+    let limbs = [f::ED_D, f::ED_D2, f::ED_I, f::ED_BX, f::ED_BY].iter().flatten().map(|&l| l as u32).collect::<Vec<u32>>();
+    table(&mut s, "ED_GF", limbs, 16);
+    table(&mut s, "ED_L", f::ED_L.iter().map(|&b| b as u32).collect(), 1);
+    s
+}
+
 pub fn layout_h() -> String {
     let mut s = String::from(
         "// Generated by native/crates/delta_exec/src/ukl.rs (`layout_h`); do not edit. The block layouts the delta operations'\n\
@@ -3012,6 +3314,27 @@ pub fn layout_h() -> String {
     }
     // The signed ones, as their bits: `k0`'s no document.
     s += &format!("#define NO_DOC ((int64_t){:#x}ull)\n", k0_twin::NO_DOC as u64);
+    // A value room's text not interned yet (64 bits).
+    s += &format!("#define VL_NEW {:#x}ull\n", wave_twin::VL_NEW);
+    // The functions (R13, `functions::F`): each one's number, and the table of their signatures (`<ukl/delta/fns.h>`'s
+    // `FN_SIG`: the arguments' count, each a text at bit 4 + its place, the result a text at bit 8).
+    use rerail_delta_twins::functions::{F, Kind};
+    for &f in F::ALL {
+        let mut name = String::new();
+        for (i, c) in format!("{f:?}").chars().enumerate() {
+            if c.is_ascii_uppercase() && i > 0 {
+                name.push('_');
+            }
+            name.push(c.to_ascii_uppercase());
+        }
+        s += &format!("#define FN_{name} {}u\n", f as u32);
+    }
+    let sig = |f: F| {
+        let g = f.sig();
+        g.args.len() as u32 | g.args.iter().enumerate().map(|(i, k)| u32::from(*k == Kind::Text) << (4 + i)).sum::<u32>() | u32::from(g.ret == Kind::Text) << 8
+    };
+    s += &format!("#define FN_COUNT {}u\n", F::ALL.len());
+    s += &format!("#define FN_SIGS {{{}}}\n", F::ALL.iter().map(|&f| format!("{}u", sig(f))).collect::<Vec<_>>().join(", "));
     s
 }
 

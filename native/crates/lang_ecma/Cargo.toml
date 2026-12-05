@@ -129,5 +129,7 @@ metal = "0.33.0"
 rerail-lean-tapes = { path = "../lean_tapes", features = ["test-hooks"] }
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
 rerail-lang-ecma = { path = ".", features = ["test-hooks"] }
+# The delta twins' `to_precision` (R13's function table), its answers held to this crate's (`calls::twin_tests`).
+rerail-delta-twins = { path = "../delta_twins", features = ["test-hooks"] }
 ast-grep-language = { version = "=0.51.0", default-features = false, features = ["tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-c-sharp", "tree-sitter-css", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-json", "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-php", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-scala", "tree-sitter-swift"] }
 rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "hooks", "array"] }

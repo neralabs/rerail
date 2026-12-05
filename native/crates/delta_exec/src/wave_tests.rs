@@ -23,7 +23,7 @@ fn p2_reads_p2() {
         heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs).unwrap());
     }
     let ch = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap();
-    assert_eq!((ch.answer.single, ch.answer.unported), (13, 0), "l0's thirteen single-file rules, each its chain");
+    assert_eq!((ch.answer.single, ch.answer.unported), (20, 0), "l0's twenty single-file rules, each its chain");
     let doc = crate::k0::K0Doc { module: 1, src: fx.place(&d.ids.source), tape: fx.place(&d.ids.tape), syms: fx.place(&d.syms).block };
     let docs = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, &[doc]).unwrap();
     let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
@@ -464,7 +464,7 @@ fn a_waves_scratch_blocks_are_kept_between_runs() {
         let ports: Vec<crate::contract::InPort<'_>> = ins.iter().enumerate().map(|(p, t)| (t, heads[k][p], heads[k + 1][p])).collect();
         inst.step(&op, &mut bench.cx(), &ports, &[], None).unwrap();
         let s = bench.dir.wave_scratch.expect("the wave's scratch, kept by the directory after a run");
-        let ids: Vec<crate::dir::BlockId> = s.frames.into_iter().chain([s.ends, s.set, s.cands, s.map, s.pick]).collect();
+        let ids: Vec<crate::dir::BlockId> = s.frames.into_iter().chain([s.ends, s.set, s.cands, s.map, s.pick, s.vals, s.texts]).collect();
         let caps: Vec<usize> = ids.iter().map(|&b| bench.dir.capacity(b)).collect();
         if let Some((was, was_caps)) = &kept {
             assert_eq!(&ids, was, "step {k}: the scratch blocks the runs before it used");

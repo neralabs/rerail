@@ -393,8 +393,8 @@ pub fn demand_moves(bench: &mut Bench, base: &Path) -> Result<(), String> {
         return Err("D5: l0 asked again is not back, from the store, with no parse".into());
     }
     let o = outs(bench, &inst)?;
-    if o[0].len() != 14 || o.iter().flatten().any(|r| r[0] != l0) {
-        return Err("D5: l0 asked again is not its 14 rules alone".into());
+    if o[0].len() != crate::L0_RULES || o.iter().flatten().any(|r| r[0] != l0) {
+        return Err("D5: l0 asked again is not its rules alone".into());
     }
     plain(bench, &docs, &inst)
 }

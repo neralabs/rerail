@@ -729,20 +729,19 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
 
 /// The delta join ladder (*Delta Join Ladder*) on the tests' device and on mixed runners: R0's, R6's, R8's, R10's,
 /// R11's and R12's programs (the closure's edits adding and removing: R9's removal by levels; R10's mutual and
-/// non-linear recursion; R11's recursion among strata; R12's inputs partitioned by document) and a case of each grid reached, every checker against the oracle (C9, C10:
+/// non-linear recursion; R11's recursion among strata; R12's inputs partitioned by document) and a case of each grid reached (R13's calls among them), every checker against the oracle (C9, C10:
 /// C10 at rung `rung`: its grid, a quarter of its seeds (four), on the device and on a mixed runner: every checker, the
 /// device's outputs the oracle's as the CPU's are.
 fn rung_on_the_device_or_mixed(rung: u32) {
     use rerail_delta_exec::contract::Bench;
     use rerail_delta_exec::ladder::check::grid_case;
-    use rerail_delta_exec::sym::Atoms;
     device();
     let benches = [
         ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
         ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
     ];
     for (name, mut bench) in benches {
-        let atoms = Atoms::new(&mut bench.dir);
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
         for seed in 0..4 {
             grid_case(&mut bench, atoms, rung, seed).unwrap_or_else(|e| panic!("R{rung}, {name}: {e}"));
         }
@@ -755,14 +754,13 @@ fn rung_on_the_device_or_mixed(rung: u32) {
 fn every_order_gives_the_same_answers_on_the_device_or_mixed() {
     use rerail_delta_exec::contract::Bench;
     use rerail_delta_exec::ladder::check::{answers, drawn_case};
-    use rerail_delta_exec::sym::Atoms;
     device();
     let benches = [
         ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
         ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
     ];
     for (name, mut bench) in benches {
-        let atoms = Atoms::new(&mut bench.dir);
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
         for rung in [4, 9, 10] {
             for seed in 0..3u64 {
                 let (prog, chain, _, _) = drawn_case(rung, seed);
@@ -779,7 +777,6 @@ fn every_order_gives_the_same_answers_on_the_device_or_mixed() {
 fn p7_a_heavy_key_holds_on_the_device_or_mixed() {
     use rerail_delta_exec::contract::Bench;
     use rerail_delta_exec::ladder::check::{heavy_key_case, named};
-    use rerail_delta_exec::sym::Atoms;
     device();
     let benches = [
         ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
@@ -787,7 +784,7 @@ fn p7_a_heavy_key_holds_on_the_device_or_mixed() {
     ];
     let (program, chain, edits) = heavy_key_case();
     for (name, mut bench) in benches {
-        let atoms = Atoms::new(&mut bench.dir);
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
         named(&mut bench, atoms, program, &chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
@@ -798,7 +795,6 @@ fn p7_a_heavy_key_holds_on_the_device_or_mixed() {
 fn p8_a_join_shape_hint_holds_on_the_device_or_mixed() {
     use rerail_delta_exec::contract::Bench;
     use rerail_delta_exec::ladder::check::{hint_case, named};
-    use rerail_delta_exec::sym::Atoms;
     device();
     let benches = [
         ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
@@ -806,7 +802,7 @@ fn p8_a_join_shape_hint_holds_on_the_device_or_mixed() {
     ];
     let (program, chain, edits) = hint_case();
     for (name, mut bench) in benches {
-        let atoms = Atoms::new(&mut bench.dir);
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
         named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
@@ -883,12 +879,36 @@ fn r12_holds_on_the_device_or_mixed() {
     rung_on_the_device_or_mixed(12);
 }
 
+/// C10 at R13.
+#[test]
+fn r13_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(13);
+}
+
+/// R13's named cases (`check::R13_CASES`) on the device and a mixed runner: calls made, tested and run backwards, texts
+/// made and interned there, every checker as on the twins.
+#[test]
+fn r13_named_cases_hold_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{R13_CASES, named};
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    for (name, mut bench) in benches {
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
+        for (program, chain, edits) in R13_CASES {
+            named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}
+
 /// the UKL versions give the twins' rows, work and launches wherever each launch runs).
 #[test]
 fn the_ladder_holds_on_the_device_or_mixed() {
     use rerail_delta_exec::contract::Bench;
     use rerail_delta_exec::ladder::check::{R0_PROGRAMS, R6_PROGRAM, R8_PROGRAM, R10_PROGRAMS, R11_PROGRAM, R12_PROGRAM, grid_case, program_case};
-    use rerail_delta_exec::sym::Atoms;
     device();
     // One bench a placement, every case on it: a runner on the device loads its kernels once.
     let benches = [
@@ -896,11 +916,11 @@ fn the_ladder_holds_on_the_device_or_mixed() {
         ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 5).unwrap_or_else(|e| panic!("{e}")))),
     ];
     for (name, mut bench) in benches {
-        let atoms = Atoms::new(&mut bench.dir);
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
         for text in R0_PROGRAMS.into_iter().chain([R6_PROGRAM, R8_PROGRAM]).chain(R10_PROGRAMS).chain([R11_PROGRAM, R12_PROGRAM]) {
             program_case(&mut bench, atoms, text, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        for rung in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+        for rung in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
             grid_case(&mut bench, atoms, rung, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }

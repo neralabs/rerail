@@ -89,7 +89,7 @@ pub const CHAIN_NAMES: [&str; 24] = [
     "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
     "after", "bound",
 ];
-pub const NAMES: usize = CHAIN_NAMES.len() + 3;
+pub const NAMES: usize = CHAIN_NAMES.len() + 4;
 /// The K-form's relations' first name, and their count.
 pub const N_KFORM: usize = 13;
 pub const KFORM: usize = 8;
@@ -100,6 +100,11 @@ pub const N_AFTER: usize = 22;
 pub const N_BOUND: usize = 23;
 pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
 pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
+/// A function's call (`fn`; R13, the *Incremental Primitives* page §9).
+pub const N_FN: usize = CHAIN_NAMES.len() + 3;
+/// The comparison `=`, which a function's call is read from (`v = @f(…)`).
+pub const N_EQ: usize = 7;
+const _: () = assert!(CHAIN_NAMES[N_EQ].len() == 1 && CHAIN_NAMES[N_EQ].as_bytes()[0] == b'=');
 /// The views: their arities, and the column holding the node a row is (`NONE32`: `doc`, a row the document).
 pub const VIEWS: usize = 7;
 pub const VIEW_DOC: u32 = 6;
@@ -140,16 +145,23 @@ pub const CH_RLIST_AT: usize = BODY_AT + 212;
 /// The round chains (the *Δfix by Levels* page's §4): the terms whose source is their head's own relation, first in the
 /// terms' list, their count here. A round past the first that reads no input's change runs these alone.
 pub const CH_ROUNDS_AT: usize = BODY_AT + 216;
+/// The map steps of the chains lowered (R13): a wave's program runs `map` and `intern_made` at each position only when
+/// there are some.
+pub const CH_MAPS_AT: usize = BODY_AT + 220;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
 pub const FIELDS: usize = rerail_rr_syntax::tape::FIELD_NAMES.len();
 pub const CH_LSYMS_AT: usize = BODY_AT + 256;
 const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT);
+/// The names a call of a function may use (`functions::names`, the language's): each one's symbol (0: an atom the
+/// atoms lack), then its words (`functions::name_words`), `CH_FN_BYTES` a name.
+pub const CH_FNS_AT: usize = CH_LSYMS_AT + 4 * (KINDS + FIELDS);
+pub const CH_FN_BYTES: usize = 4 * (1 + crate::functions::NAME_WORDS);
 /// Each rule's item, four words: `count` writes its chain's words, its chains, its steps and its trace steps (the low
 /// and high half), and why it is refused (0: not); `scan` its first chain's number in place of its words; `place`
 /// a refusal its walk found.
-pub const CH_ITEMS_AT: usize = (CH_LSYMS_AT + 4 * (KINDS + FIELDS)).next_multiple_of(16);
+pub const CH_ITEMS_AT: usize = (CH_FNS_AT + CH_FN_BYTES * crate::functions::NAMES).next_multiple_of(16);
 pub const ITEM_BYTES: usize = 16;
 
 /// A chain's words (u32s): its module, rule and head; its stratum (`k_order`'s; `NONE32`: none); its term (the source
@@ -178,6 +190,11 @@ pub const OP_HEAD: u32 = 6;
 pub const OP_GIVEN: u32 = 7;
 /// A recheck chain's end: its candidate derived.
 pub const OP_CHECK: u32 = 8;
+/// A function's call (R13; the *Incremental Primitives* page §9): its `where` the function (`functions::F`), read
+/// forwards or by an inverse; its entries the function's arguments, then its result. A result it binds is its frame
+/// column's (`adds`): the index of its value in the wave's value room (`SRC_VALUE`). A result bound already, or a
+/// constant, is tested against the value; `_` asks only that it has one.
+pub const OP_MAP: u32 = 9;
 
 /// A chain's wave: the single-file wave's, the cross-file wave's (a cold chain or a term), or a recheck chain (0328: a
 /// head row a lost derivation made a candidate, derived again over the after side or retracted).
@@ -191,8 +208,12 @@ pub const TAG_SAME: u32 = 3;
 pub const TAG_SYM: u32 = 4;
 pub const TAG_NUM: u32 = 5;
 pub const TAG_WILD: u32 = 6;
+/// The empty text: an inverse's argument (`@str_concat` read backwards by `str_between`, `functions::Src::Empty`).
+pub const TAG_EMPTY: u32 = 7;
 
-/// A location's sources past the views: the trace of the step that added its frame column, and the run's document.
+/// A location's sources past the views: a function's value (its frame column the value's index in the wave's value
+/// room), the trace of the step that added its frame column, and the run's document.
+pub const SRC_VALUE: u32 = 0xFD;
 pub const SRC_TRACE: u32 = 0xFE;
 pub const SRC_DOC: u32 = 0xFF;
 /// A frame column of none.
@@ -225,9 +246,14 @@ pub const WHY_BAD_TERM: u32 = 8;
 /// A rule that negates a relation of its own recursive part (its head, or one that reaches it): recursion through
 /// negation, which no stratum order can run (R11).
 pub const WHY_NEG_RECURSIVE: u32 = 9;
+/// A call of a name no function of the table has with that many arguments (`functions::by_name`): the functions that
+/// read the tape are R15's, the world's R19's.
+pub const WHY_FN_UNKNOWN: u32 = 10;
+/// A function's call whose arguments no earlier step binds, and that no inverse reads from its result.
+pub const WHY_FN_UNBOUND: u32 = 11;
 
 /// Why a rule is refused, by its code.
-pub const WHY: [&str; 10] = [
+pub const WHY: [&str; 12] = [
     "",
     "a body longer than a chain is built for",
     "a step or head wider than a chain is built for",
@@ -238,6 +264,8 @@ pub const WHY: [&str; 10] = [
     "a comparison of no known operator",
     "an argument that is no term",
     "a negation of its own recursive part (recursion through negation: not stratified)",
+    "a call of no function the table holds (the tape's are R15's, the world's R19's)",
+    "a function's call whose arguments no earlier step binds",
 ];
 
 /// A location's word.
@@ -320,9 +348,20 @@ impl<'t> Kf<'t> {
 
     /// Rule `rule`'s argument `i` of step `(k, j)` (the head's: `(-1, -1)`): its term.
     fn arg(&self, m: i64, rule: i64, k: i64, j: i64, i: usize) -> Option<i64> {
+        self.arg_at(m, rule, k, j, i as i64)
+    }
+
+    /// Step `id`'s entry `i`: its argument `i`, but a function's call's last entry its result (argument −1).
+    fn step_arg(&self, names: &[i64; NAMES], m: i64, rule: i64, id: RowId, i: usize) -> Option<i64> {
+        let (k, j) = self.key(id);
+        let last = i + 1 == self.arity(m, rule, k, j);
+        self.arg_at(m, rule, k, j, if last && self.get(STEP, id, 4) == names[N_FN] { -1 } else { i as i64 })
+    }
+
+    fn arg_at(&self, m: i64, rule: i64, k: i64, j: i64, i: i64) -> Option<i64> {
         let mut t = None;
         self.each2(ARG, m, rule, &mut |id| {
-            if t.is_none() && self.get(ARG, id, 2) == k && self.get(ARG, id, 3) == j && self.get(ARG, id, 4) == i as i64 {
+            if t.is_none() && self.get(ARG, id, 2) == k && self.get(ARG, id, 3) == j && self.get(ARG, id, 4) == i {
                 t = Some(self.get(ARG, id, 5));
             }
         });
@@ -361,6 +400,50 @@ fn names_of(bytes: &[u8]) -> [i64; NAMES] {
     core::array::from_fn(|k| i64::from(word::<u32>(bytes, CH_NAMES_AT + 4 * k)))
 }
 
+/// The function a call of the symbol `rel` with `nargs` arguments is, and whether its first two arguments swap: the
+/// first of the chain block's function names that matches (`functions::by_name`'s, by symbol).
+pub fn fn_of(ch: &[u8], rel: i64, nargs: usize) -> Option<(crate::functions::F, bool)> {
+    (0..crate::functions::NAMES).find_map(|k| {
+        let (sym, w) = (word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k), word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4));
+        let (arity, f, swap) = crate::functions::of_word(w)?;
+        (sym != 0 && i64::from(sym) == rel && arity as usize == nargs).then_some((f, swap))
+    })
+}
+
+/// Whether step kind `kind` reads no relation: a comparison or a function's call.
+fn reads_none(names: &[i64; NAMES], kind: i64) -> bool {
+    kind == names[N_CMP] || kind == names[N_FN]
+}
+
+/// A function's argument `i` among a call's: the first two swapped for a function whose call swaps them (`@like`).
+fn perm(i: usize, swap: bool) -> usize {
+    if swap && i < 2 { 1 - i } else { i }
+}
+
+/// A function's step: its function, whether its call swaps its first two arguments, and the pattern it runs by
+/// (`functions::pattern`), its call `rel` of `arity` entries (its arguments, its result last) read by `term` and a
+/// variable's binding by `bound`. `None`: no function, or not yet bound enough.
+fn fn_step(ch: &[u8], rel: i64, arity: usize, term: impl Fn(usize) -> (u32, i64), bound: impl Fn(i64) -> bool) -> Option<(crate::functions::F, bool, crate::functions::Pattern)> {
+    let nargs = arity.checked_sub(1)?;
+    let (f, swap) = fn_of(ch, rel, nargs)?;
+    let (mut mask, mut wild) = (0u8, false);
+    for i in 0..nargs {
+        match term(i) {
+            (TAG_SYM | TAG_NUM, _) => mask |= 1 << perm(i, swap),
+            (TAG_BIND, v) if bound(v) => mask |= 1 << perm(i, swap),
+            (TAG_BIND, _) => {}
+            (TAG_WILD, _) => wild = true,
+            _ => return None,
+        }
+    }
+    let result = match term(nargs) {
+        (TAG_SYM | TAG_NUM, _) => true,
+        (TAG_BIND, v) => bound(v),
+        _ => false,
+    };
+    Some((f, swap, crate::functions::pattern(f, mask, wild, result)?))
+}
+
 /// Which view a step of relation `rel` and `arity` columns reads (`None`: a trace).
 fn view_of(names: &[i64; NAMES], rel: i64, arity: usize) -> Option<u32> {
     (0..VIEWS).find(|&v| names[v] != 0 && names[v] == rel && VIEW_ARITY[v] == arity).map(|v| v as u32)
@@ -395,7 +478,7 @@ fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
     let (mut any, mut doc, mut at) = (false, None, None);
     while let Some(id) = k.next_step(m, rule, at) {
         at = Some(k.key(id));
-        if k.get(STEP, id, 4) == names[N_CMP] {
+        if reads_none(names, k.get(STEP, id, 4)) {
             continue;
         }
         let (sk, sj) = k.key(id);
@@ -414,8 +497,9 @@ fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
     any
 }
 
-/// Rule item `item`'s sizes, and why it is refused where its sizes say so.
-fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
+/// Rule item `item`'s sizes, and why it is refused where its sizes say so (a call of no function the chain block `ch`
+/// names among them: a function's step takes the room of the most entries its function or an inverse of it reads).
+fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], item: usize) -> Measure {
     let Some((m, rule, _)) = rule_of(k, item) else { return Measure::default() };
     let single = single_file(k, names, m, rule);
     let (mut steps, mut cols, mut traces, mut why) = (0usize, 0usize, 0u32, 0u32);
@@ -425,10 +509,18 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
         let (sk, sj) = k.key(id);
         let arity = k.arity(m, rule, sk, sj);
         steps += 1;
-        cols += arity;
         if arity > MAX_ARITY && why == 0 {
             why = WHY_TOO_WIDE;
         }
+        if k.get(STEP, id, 4) == names[N_FN] {
+            match fn_of(ch, k.get(STEP, id, 5), arity.saturating_sub(1)) {
+                Some((f, _)) => cols += crate::functions::entries(f).max(arity),
+                None if why == 0 => why = WHY_FN_UNKNOWN,
+                None => {}
+            }
+            continue;
+        }
+        cols += arity;
         if k.get(STEP, id, 4) == names[N_CMP] {
             continue;
         }
@@ -444,7 +536,7 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
         let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            terms += u32::from(k.get(STEP, id, 4) != names[N_CMP]);
+            terms += u32::from(!reads_none(names, k.get(STEP, id, 4)));
         }
     }
     let head = k.arity(m, rule, -1, -1);
@@ -526,6 +618,11 @@ fn key_steps(k: &Kf<'_>, m: i64, rule: i64) -> ([RowId; MAX_STEPS], usize) {
 fn is_test(k: &Kf<'_>, names: &[i64; NAMES], w: &W<'_>, s: usize, m: i64, rule: i64, id: RowId, single: bool, recheck: bool, head: i64) -> bool {
     let (sk, sj) = k.key(id);
     let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
+    if kind == names[N_FN] {
+        // A function's call: placed as soon as its pattern's places are bound (it tests its result, or binds it).
+        let term = |i: usize| k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t));
+        return fn_step(&w.b[..], rel, k.arity(m, rule, sk, sj), term, |v| w.bound(s, v).is_some()).is_some();
+    }
     let (mut binds, mut wild) = (false, false);
     for i in 0..k.arity(m, rule, sk, sj) {
         let Some((tag, name)) = k.arg(m, rule, sk, sj, i).map(|t| k.term(m, t)) else { return false };
@@ -574,7 +671,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            if k.get(STEP, id, 4) != names[N_CMP] {
+            if !reads_none(names, k.get(STEP, id, 4)) {
                 reads += 1;
                 if c > 0 && reads == c {
                     (term, term_at) = (Some(id), n);
@@ -642,7 +739,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             let test = (0..n as usize).filter(left).find(|&x| lead && is_test(k, names, &w, s, m, rule, keys[x], single, recheck, head));
             test.or_else(|| {
                 let kq = (0..n as usize).find(left)?;
-                let joins = |x: usize| ![names[N_CMP], names[N_NOT]].contains(&k.get(STEP, keys[x], 4));
+                let joins = |x: usize| ![names[N_CMP], names[N_NOT], names[N_FN]].contains(&k.get(STEP, keys[x], 4));
                 match ord {
                     Some(ord) if joins(kq) => ord.iter().map(|&x| x as usize).find(|&x| x < n as usize && left(&x) && joins(x)),
                     _ => Some(kq),
@@ -656,6 +753,13 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let (sk, sj) = k.key(id);
         let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
         let arity = k.arity(m, rule, sk, sj);
+        if kind == names[N_FN] {
+            match lower_fn(k, names, &mut w, s, m, rule, id, width) {
+                Ok((next, wide)) => (s, width) = (next, wide),
+                Err(why) => return why,
+            }
+            continue;
+        }
         let source = p == 0 && term.is_some();
         let side = if term.is_none() || kind == names[N_CMP] {
             SIDE_AFTER
@@ -813,6 +917,66 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     0
 }
 
+/// Function step `id` written at word `s` (`OP_MAP`): its function, forwards or by an inverse (`fn_step`), its
+/// entries the arguments it is called with, then its result: one it binds a frame column it adds (`width`, the next),
+/// at `SRC_VALUE`. Its next word and the frame's width, or why it is refused.
+#[allow(clippy::too_many_arguments)]
+fn lower_fn(k: &Kf<'_>, names: &[i64; NAMES], w: &mut W<'_>, s: usize, m: i64, rule: i64, id: RowId, mut width: u32) -> Result<(usize, u32), u32> {
+    use crate::functions::{Pattern, Src};
+    let (sk, sj) = k.key(id);
+    let (rel, n) = (k.get(STEP, id, 5), k.arity(m, rule, sk, sj));
+    let term = |i: usize| k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t));
+    let Some((f, swap, pat)) = fn_step(&w.b[..], rel, n, term, |v| w.bound(s, v).is_some()) else {
+        return Err(if fn_of(&w.b[..], rel, n.saturating_sub(1)).is_none() { WHY_FN_UNKNOWN } else { WHY_FN_UNBOUND });
+    };
+    let nargs = n - 1;
+    // The function's argument `i`'s term (the call's, its first two swapped where the call swaps them), its result's.
+    let arg = |i: usize| term(perm(i, swap));
+    let (via, srcs, last) = match pat {
+        Pattern::Forward => (f, [Src::Arg(0), Src::Arg(1), Src::Arg(2)], term(nargs)),
+        Pattern::Inverse(inv) => (inv.via, inv.args, arg(inv.binds as usize)),
+    };
+    let nv = via.sig().args.len();
+    for (x, v) in [OP_MAP, rel as u32, nv as u32 + 1, via as u32, sk as u32, sj as u32, NONE32, 0].into_iter().enumerate() {
+        w.set(s + x, v);
+    }
+    let (mut adds, mut mask) = (NONE32, 0u32);
+    for x in 0..=nv {
+        let e = s + STEP_WORDS + COL_WORDS * x;
+        w.set(e, 0);
+        let (tag, val) = match srcs.get(x) {
+            _ if x == nv => last,
+            Some(Src::Arg(i)) => arg(*i as usize),
+            Some(Src::Result) => term(nargs),
+            Some(Src::Empty) | None => (TAG_EMPTY, 0),
+        };
+        let (tag, l) = match tag {
+            TAG_BIND => match w.bound(e, val) {
+                Some(b) => (TAG_READ, w.get(b + 1)),
+                None if x == nv => {
+                    adds = width;
+                    width += 1;
+                    (TAG_BIND, loc(adds, SRC_VALUE, 0))
+                }
+                None => return Err(WHY_FN_UNBOUND),
+            },
+            TAG_WILD if x == nv => (TAG_WILD, 0),
+            TAG_WILD => return Err(WHY_FN_UNBOUND),
+            0 => return Err(WHY_BAD_TERM),
+            other => (other, 0),
+        };
+        if matches!(tag, TAG_READ | TAG_SYM | TAG_NUM | TAG_EMPTY) {
+            mask |= 1 << x;
+        }
+        w.set(e, tag);
+        w.set(e + 1, l);
+        w.set64(e + 2, val);
+    }
+    w.set(s + 6, adds);
+    w.set(s + 7, mask);
+    Ok((s + STEP_WORDS + COL_WORDS * (nv + 1), width))
+}
+
 fn launch<'c, 't>(c: &Ctx<'c, '_, 't>) -> (ChainsP, &'c Table<'t>) {
     (<ChainsP as crate::Params>::read(c.params), c.table)
 }
@@ -837,7 +1001,14 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     for (k, n) in rerail_rr_syntax::tape::KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).enumerate() {
         set_word::<u32>(ch, CH_LSYMS_AT + 4 * k, find(n));
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT] {
+    // The names a call of a function may use, each one's symbol and words (the language's, `intern::write_language`).
+    for (k, (n, arity, f, swap)) in crate::functions::names().enumerate() {
+        set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k, find(n));
+        for (x, v) in crate::functions::name_words(arity, f, swap).into_iter().enumerate() {
+            set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4 + 4 * x, v);
+        }
+    }
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -852,7 +1023,7 @@ fn count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
     let names = names_of(ch);
     for item in tile.items() {
-        let r = measure(&k, &names, item);
+        let r = measure(&k, &names, ch, item);
         let at = CH_ITEMS_AT + ITEM_BYTES * item;
         set_word::<u32>(ch, at, r.words);
         set_word::<u32>(ch, at + 4, r.chains);
@@ -1068,7 +1239,7 @@ fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
                         q = qnext;
                     }
                 }
-                if op != OP_FILTER && op != OP_GIVEN && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
+                if op != OP_FILTER && op != OP_GIVEN && op != OP_MAP && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
                     patterns += 1;
                 }
                 let vars = (0..arity as usize).filter(|&c| matches!(word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c)), TAG_BIND | TAG_SYM | TAG_NUM)).fold(0u32, |m, c| m | 1 << c);
@@ -1149,7 +1320,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let mut filled = [0u32; 4];
         let mut filled_rounds = 0u32;
         let (mut refused, mut first): (u32, Option<(i32, u32, u32)>) = (0, None);
-        let (mut widest, mut unported) = (0u32, 0u32);
+        let (mut widest, mut unported, mut maps) = (0u32, 0u32, 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -1174,6 +1345,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
                 unported += u32::from(port == NONE32 && l == 0);
                 widest = widest.max(word::<u32>(ch, o + 28));
+                maps += maps_in(ch, o);
                 if l == 2 && round_chain(ch, rules, dir, o) {
                     set_word::<u32>(ch, places[l] + 4 * filled_rounds as usize, (chain + x) as u32);
                     filled_rounds += 1;
@@ -1199,6 +1371,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
         set_word::<u32>(ch, CH_UNPORTED_AT, unported);
         set_word::<u32>(ch, CH_ROUNDS_AT, rounds);
+        set_word::<u32>(ch, CH_MAPS_AT, maps);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -1225,6 +1398,17 @@ fn head_of(ch: &[u8], o: usize) -> usize {
     head
 }
 
+/// The chain at byte `o`'s map steps.
+fn maps_in(ch: &[u8], o: usize) -> u32 {
+    let mut s = o + 4 * CHAIN_WORDS;
+    let mut n = 0;
+    for _ in 0..word::<u32>(ch, o + 24) {
+        n += u32::from(word::<u32>(ch, s) == OP_MAP);
+        s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+    }
+    n
+}
+
 fn projects(ch: &[u8], o: usize) -> bool {
     let steps = word::<u32>(ch, o + 24) as usize;
     let mut s = o + 4 * CHAIN_WORDS;
@@ -1239,7 +1423,8 @@ fn projects(ch: &[u8], o: usize) -> bool {
         let (op, arity) = (word::<u32>(ch, s), word::<u32>(ch, s + 8) as usize);
         for c in 0..arity {
             let (tag, name) = entry(s + 4 * (STEP_WORDS + COL_WORDS * c));
-            if (tag == TAG_BIND && !read(name)) || (tag == TAG_WILD && (op == OP_SOURCE || op == OP_JOIN)) {
+            // A function's value is its bound places' (one at most): no projection.
+            if (tag == TAG_BIND && !read(name) && op != OP_MAP) || (tag == TAG_WILD && (op == OP_SOURCE || op == OP_JOIN)) {
                 return true;
             }
         }
@@ -1386,6 +1571,8 @@ pub struct Answer {
     /// The single-file chains, and the chains whose head is no K-form relation.
     pub single: u32,
     pub unported: u32,
+    /// The map steps (`CH_MAPS_AT`).
+    pub maps: u32,
 }
 
 /// The answer a chain block holds.
@@ -1399,6 +1586,7 @@ pub fn answer(ch: &[u8]) -> Answer {
         first: (why != 0).then(|| (i64::from(word::<i32>(ch, CH_MODULE_AT)), i64::from(word::<u32>(ch, CH_RULE_AT)), WHY[why as usize])),
         single: word::<u32>(ch, CH_SINGLE_AT),
         unported: word::<u32>(ch, CH_UNPORTED_AT),
+        maps: word::<u32>(ch, CH_MAPS_AT),
     }
 }
 
@@ -1628,6 +1816,8 @@ pub fn drawn_order(seed: u64, chain: u32) -> Order {
 struct Line<'k, 't> {
     k: &'k Kf<'t>,
     names: &'k [i64; NAMES],
+    /// The chain block: the function names' symbols and words (`fn_of`).
+    ch: &'k [u8],
     table: &'t Table<'t>,
     rels: &'k [u8],
     memo: &'k [u8],
@@ -1668,7 +1858,7 @@ impl Line<'_, '_> {
         self.k.get(STEP, self.keys[x], 5)
     }
     fn joins(&self, x: usize) -> bool {
-        ![self.names[N_CMP], self.names[N_NOT]].contains(&self.kind(x))
+        ![self.names[N_CMP], self.names[N_NOT], self.names[N_FN]].contains(&self.kind(x))
     }
     fn arity(&self, x: usize) -> usize {
         let (sk, sj) = self.k.key(self.keys[x]);
@@ -1676,8 +1866,7 @@ impl Line<'_, '_> {
     }
     /// Step `x`'s column `i`: its tag and value (the UKL's `ch_term` of `ch_arg`).
     fn term(&self, x: usize, i: usize) -> (u32, i64) {
-        let (sk, sj) = self.k.key(self.keys[x]);
-        self.k.arg(self.m, self.rule, sk, sj, i).map_or((0, 0), |t| self.k.term(self.m, t))
+        self.k.step_arg(self.names, self.m, self.rule, self.keys[x], i).map_or((0, 0), |t| self.k.term(self.m, t))
     }
     /// Whether variable `v` is bound once the steps `placed` ran: a step that joins binds its variables; a recheck's
     /// head binds its own.
@@ -1727,6 +1916,16 @@ impl Line<'_, '_> {
     /// variable of it is bound (a test).
     fn cols(&self, x: usize, placed: u64) -> (u32, bool) {
         let (mut mask, mut all) = (0u32, true);
+        if self.kind(x) == self.names[N_FN] {
+            // A function's call: its bound places, and whether its pattern's are (it then runs: a test, or a map).
+            for i in 0..self.arity(x).min(MAX_ARITY) {
+                if matches!(self.term(x, i), (TAG_SYM | TAG_NUM, _)) || matches!(self.term(x, i), (TAG_BIND, v) if self.bound(v, placed)) {
+                    mask |= 1 << i;
+                }
+            }
+            let ready = fn_step(self.ch, self.rel(x), self.arity(x), |i| self.term(x, i), |v| self.bound(v, placed)).is_some();
+            return (mask, ready);
+        }
         for i in 0..self.arity(x).min(MAX_ARITY) {
             match self.term(x, i) {
                 (TAG_SYM | TAG_NUM, _) => mask |= 1 << i,
@@ -1805,7 +2004,7 @@ impl Line<'_, '_> {
     /// the first rule of the sequence that applies (an observed one only with `seen`), at most one for a test. `None`:
     /// not priced.
     fn priced(&self, x: usize, placed: u64, seen: bool) -> Option<Priced> {
-        if !self.joins(x) && self.kind(x) == self.names[N_CMP] {
+        if !self.joins(x) && reads_none(self.names, self.kind(x)) {
             // A comparison reads no relation (it has no entry among the relations bound): fan-out one, or what it
             // passed.
             let (fan, basis) = self.observed(x, self.cols(x, placed).0).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
@@ -2091,7 +2290,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
         let (state, order, kp, price, joins, basis, rows) = {
             let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
-        let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
+        let line = Line { k: &k, names: &names, ch: &*ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
             let first = u64::from(word::<u32>(memo, e + ME_FIRST)).max(1);
             if p.seed != 0 {
                 (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
@@ -2265,7 +2464,7 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             set_word::<u64>(memo, e + ME_RAN, ran);
         }
         let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
-        let line = Line { k: &k, names: &names, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
+        let line = Line { k: &k, names: &names, ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
         let state = word::<u32>(memo, e + ME_STATE);
         let due = if state == PLANNED_NONE {
             // Planned once its change has rows, or a relation it joins has: a plan runs at a step's end, for the next,

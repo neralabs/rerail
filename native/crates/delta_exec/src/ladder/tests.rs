@@ -3,7 +3,7 @@
 
 use super::check::{R0_PROGRAMS, grid_case, laws_against, program_case};
 use super::draw::Rng;
-use super::spec::parse;
+use super::spec::{NoTexts, parse};
 use crate::contract::Bench;
 use crate::sym::Atoms;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +20,7 @@ fn db(rels: &[(&str, &[&[i64]])]) -> super::spec::Db {
 #[test]
 fn the_oracle_joins_counts_filters_and_negates() {
     let p = parse("q(x, z) :- e(x, y), e(y, z).\np(x) :- e(x, y), !f(y, _), x != 2.\nr(x, x) :- e(x, x).\ns(x, y, 7) :- e(x, y), g(_).\n").unwrap();
-    let e = p.eval(&db(&[("e", &[&[1, 2], &[2, 3], &[1, 3], &[3, 3]]), ("f", &[&[3, 0]]), ("g", &[&[5], &[6]])])).unwrap();
+    let e = p.eval(&db(&[("e", &[&[1, 2], &[2, 3], &[1, 3], &[3, 3]]), ("f", &[&[3, 0]]), ("g", &[&[5], &[6]])]), &NoTexts::default()).unwrap();
     assert_eq!(e.rows["q"], rows(&[&[1, 3], &[2, 3], &[3, 3]]));
     // q(1, 3) twice: through 2 and through 3.
     assert_eq!(e.counts["q"], [(vec![1, 3], 2), (vec![2, 3], 1), (vec![3, 3], 1)].into_iter().collect::<BTreeMap<_, _>>());
@@ -41,7 +41,7 @@ fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
     let p = parse("q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n").unwrap();
     // x → 1 → 2 → 3 → 1: a ring entered from 0.
     let input = db(&[("e", &[&[0, 1], &[1, 2], &[2, 3], &[3, 1]])]);
-    let e = p.eval(&input).unwrap();
+    let e = p.eval(&input, &NoTexts::default()).unwrap();
     assert!(p.recursive("q") && !p.counted("q"));
     let l = &e.levels["q"];
     assert_eq!((l[&vec![0, 1]], l[&vec![0, 2]], l[&vec![0, 3]]), (1, 2, 3));
@@ -51,10 +51,10 @@ fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
     after.get_mut("e").unwrap().remove(&vec![0, 1]);
     let mut db_after = e.rows.clone();
     db_after.insert("e".into(), after["e"].clone());
-    assert!(p.witness("q", &[0, 1], 1, &db_after, &e.levels).is_none(), "the ring keeps no support from below");
-    assert!(p.witness("q", &[1, 2], 1, &db_after, &e.levels).is_some(), "e(1, 2) still derives q(1, 2) at level 1");
+    assert!(p.witness("q", &[0, 1], 1, &db_after, &e.levels, &NoTexts::default()).is_none(), "the ring keeps no support from below");
+    assert!(p.witness("q", &[1, 2], 1, &db_after, &e.levels, &NoTexts::default()).is_some(), "e(1, 2) still derives q(1, 2) at level 1");
     // The ring's rows are gone from the program's rows over the inputs after.
-    let gone = p.eval(&after).unwrap();
+    let gone = p.eval(&after, &NoTexts::default()).unwrap();
     assert!(gone.rows["q"].iter().all(|r| r[0] != 0), "nothing reaches from 0");
 }
 
@@ -62,7 +62,7 @@ fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
 #[test]
 fn the_oracle_refuses_a_negation_in_a_cycle() {
     let p = parse("p(x) :- g(x), !q(x, x).\nq(x, x) :- p(x).\n").unwrap();
-    assert!(p.eval(&db(&[("g", &[&[1]])])).unwrap_err().contains("negation"));
+    assert!(p.eval(&db(&[("g", &[&[1]])]), &NoTexts::default()).unwrap_err().contains("negation"));
 }
 
 /// A program's text is the engine's input and the oracle's: printed and parsed, it is the same program.
@@ -109,9 +109,23 @@ fn r1_each_refusal_names_its_reason() {
 }
 
 fn bench() -> (Bench, Atoms) {
-    let mut bench = Bench::new().unwrap();
-    let atoms = Atoms::new(&mut bench.dir);
-    (bench, atoms)
+    super::bench().unwrap_or_else(|e| panic!("a ladder's bench: {e}"))
+}
+
+/// R13: a ladder bench's atoms hold `TEXTS` first, each at `TEXT_FIRST` plus its place, so every drawn value is one of
+/// them, and their copies `COPY` after them, so C8's copy of a state is texts too.
+#[test]
+fn the_ladders_texts_have_their_ids() {
+    let (bench, atoms) = bench();
+    for (k, t) in super::TEXTS.iter().enumerate() {
+        assert_eq!(atoms.find(&bench.dir, t), Some(super::TEXT_FIRST + k as i64), "{t:?}");
+    }
+    for (k, t) in super::TEXTS.iter().enumerate() {
+        let copy = super::copy_text(t);
+        assert!(!super::TEXTS.contains(&copy.as_str()), "{copy:?}: a copy is no text");
+        assert_eq!(atoms.find(&bench.dir, &copy), Some(super::TEXT_FIRST + super::COPY + k as i64), "{copy:?}");
+    }
+    assert!(super::draw::DOMAIN.1 <= super::TEXTS.len() as i64, "every value drawn from R13 a text");
 }
 
 fn r0_over(text: &str) {
@@ -230,20 +244,41 @@ type Hand<'a> = &'a [(&'a str, &'a [&'a [i64]])];
 /// written by hand (`hand`: each output's rows, by name, `p` to `s` and `p#counts` to `s#counts`; one not named holds
 /// none), the oracle held to them; then every checker over the chain, and `edits` over its last state at N and 2N.
 fn named_case(program: &str, chain: &str, edits: &str, hand: &[Hand<'_>]) {
+    let hand: Vec<Vec<(String, Vec<Vec<i64>>)>> = hand.iter().map(|st| st.iter().map(|(n, rs)| (n.to_string(), rs.iter().map(|r| r.to_vec()).collect())).collect()).collect();
+    named_case_by(program, chain, edits, &|_| hand.clone());
+}
+
+/// The hand-written rows of a named case's states (`named_case_by`): each output's, by name.
+type HandRows = Vec<Vec<(String, Vec<Vec<i64>>)>>;
+
+/// A named case's hand-written rows given each text's atom id after the run (`named_case_by`).
+type HandOf<'a> = &'a dyn Fn(&dyn Fn(&str) -> i64) -> HandRows;
+
+/// R13's hand-written states: each output's rows, by name, of values (`V`).
+type TextStates<'a> = &'a [&'a [(&'a str, &'a [&'a [V]])]];
+
+/// `named_case` whose hand-written rows name texts (R13): `hand` gives them, given each text's atom id after the run
+/// (a text the run made: the id it was interned at; none: the case fails). With the bench after the run.
+fn named_case_by(program: &str, chain: &str, edits: &str, hand: HandOf<'_>) -> (Bench, Atoms) {
     let prog = parse(program).unwrap();
     let states = super::draw::states(&super::draw::parse_chain(chain).unwrap());
+    let (mut bench, atoms) = bench();
+    let (compared, k) = super::check::named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{e}"));
+    let texts = super::AtomTexts::of(&bench.dir, atoms);
+    let id = |t: &str| atoms.find(&bench.dir, t).unwrap_or_else(|| panic!("{t:?}: no atom after the run"));
+    let hand = hand(&id);
     assert_eq!(states.len() - 1, hand.len(), "a hand-written state for each step");
     let names: Vec<String> = super::OUTPUTS.iter().map(|o| o.0.to_string()).chain(super::OUTPUTS.iter().map(|o| format!("{}#counts", o.0))).collect();
-    for (k, (live, want)) in states[1..].iter().zip(hand).enumerate() {
-        let got = super::check::expected(&prog, live).unwrap();
+    for (k, (live, want)) in states[1..].iter().zip(&hand).enumerate() {
+        let got = super::check::expected(&prog, live, &texts).unwrap();
         for (name, rows_got) in names.iter().zip(&got) {
-            let w = want.iter().find(|(n, _)| n == name).map_or_else(BTreeSet::new, |(_, rs)| rows(rs));
+            let w: BTreeSet<Vec<i64>> = want.iter().find(|(n, _)| n == name).map_or_else(BTreeSet::new, |(_, rs)| rs.iter().cloned().collect());
             assert_eq!(*rows_got, w, "state {k}: {name}");
         }
     }
-    let (mut bench, atoms) = bench();
-    let (compared, k) = super::check::named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{e}"));
     eprintln!("C8 compared: {compared}; k {k:.2} ({} atoms, the longest body {})", prog.atoms(), prog.longest());
+    drop(texts);
+    (bench, atoms)
 }
 
 /// R1: a projection's counts (a counted head) through an add, a remove and two rewrites: one that keeps the count,
@@ -1066,6 +1101,155 @@ fn r12_grid() {
     grid(12, 16);
 }
 
+/// R13's hand-written rows: each state's outputs, by name, as rows of values (`v`: a number, or a text by `id`); each
+/// counted output's counts (`#counts`) too, every row derived once.
+fn texts_hand(states: TextStates<'_>, id: &dyn Fn(&str) -> i64) -> HandRows {
+    let value = |v: &V| match v {
+        V::N(n) => *n,
+        V::T(t) => id(t),
+    };
+    states
+        .iter()
+        .map(|st| {
+            st.iter()
+                .flat_map(|(n, rs)| {
+                    let rows: Vec<Vec<i64>> = rs.iter().map(|r| r.iter().map(value).collect()).collect();
+                    let counts = rows.iter().map(|r| r.iter().copied().chain([1]).collect()).collect();
+                    [(n.to_string(), rows), (format!("{n}#counts"), counts)]
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A value of a hand-written row (R13): a number, or a text.
+enum V {
+    N(i64),
+    T(&'static str),
+}
+use V::{N, T};
+
+/// The atoms of `bench` named `t`: one, for a text a run made however often it was made, lost and made again.
+fn atoms_named(bench: &Bench, atoms: Atoms, t: &str) -> usize {
+    (1..=i64::from(atoms.count(&bench.dir))).filter(|&v| atoms.name(&bench.dir, v) == t).count()
+}
+
+/// R13: a made text interned by two documents. Documents 1 and 2 each make `"az"` (`"a"` then `"z"`, a text no document
+/// holds) in one step; one goes, the other keeps it; then neither, then one again. One atom of it, whoever made it.
+#[test]
+fn r13_a_made_text_interned_by_two_documents() {
+    let (bench, atoms) = named_case_by(super::check::R13_CASES[0].0, super::check::R13_CASES[0].1, super::check::R13_CASES[0].2, &|id| {
+        texts_hand(
+            &[
+                &[("q", &[&[N(1), T("az")], &[N(2), T("az")], &[N(2), T("bz")]])],
+                &[("q", &[&[N(2), T("az")], &[N(2), T("bz")]])],
+                &[("q", &[&[N(2), T("bz")]])],
+                &[("q", &[&[N(1), T("az")], &[N(2), T("bz")]])],
+            ],
+            id,
+        )
+    });
+    assert_eq!(atoms_named(&bench, atoms, "az"), 1, "one atom of a text two documents made");
+}
+
+/// R13: a text gone and back keeps its atom. `"XA"`, the upper case of `"xa"`, made, its one row gone, then made
+/// again: the rows at the first state and the last name the same atom (C1 holds both to the atoms after the run), and
+/// there is one.
+#[test]
+fn r13_a_text_gone_and_back_keeps_its_atom() {
+    let (bench, atoms) = named_case_by(super::check::R13_CASES[1].0, super::check::R13_CASES[1].1, super::check::R13_CASES[1].2, &|id| {
+        texts_hand(&[&[("q", &[&[N(1), T("XA")], &[N(1), T("B")]])], &[("q", &[&[N(1), T("B")]])], &[("q", &[&[N(1), T("XA")], &[N(1), T("B")]])]], id)
+    });
+    assert_eq!(atoms_named(&bench, atoms, "XA"), 1, "a text gone and back keeps its atom");
+}
+
+/// R13: an arithmetic filter flipped by a rewrite. `q` keeps `e(x, y)` where `y` is `x + 2` (a call tested, both
+/// sides bound), `p` the `x` whose `y * 2` passes 10 (a call bound, then filtered); rewrites move rows in and out of
+/// both.
+#[test]
+fn r13_an_arithmetic_filter_flipped_by_a_rewrite() {
+    named_case(
+        super::check::R13_CASES[2].0,
+        super::check::R13_CASES[2].1,
+        super::check::R13_CASES[2].2,
+        &[
+            &[("q", &[&[1, 3], &[4, 6]]), ("p", &[&[4]]), ("p#counts", &[&[4, 1]])],
+            &[("q", &[&[1, 3], &[2, 4], &[4, 6]]), ("p", &[&[4]]), ("p#counts", &[&[4, 1]])],
+            &[("q", &[&[2, 4], &[4, 6]]), ("p", &[&[1], &[4]]), ("p#counts", &[&[1, 1], &[4, 1]])],
+            &[("q", &[&[2, 4]]), ("p", &[&[1]]), ("p#counts", &[&[1, 1]])],
+        ],
+    );
+}
+
+/// R13: a concatenation run backwards. `q` binds `s`, the text that `"b"` follows to make `t`: the call's inverse (a
+/// suffix taken off), no row where `t` does not end so; rewrites change `t`, and so `s`.
+#[test]
+fn r13_a_concatenation_run_backwards() {
+    named_case_by(super::check::R13_CASES[3].0, super::check::R13_CASES[3].1, super::check::R13_CASES[3].2, &|id| {
+        texts_hand(
+            &[
+                &[("q", &[&[N(1), T("a")], &[N(2), T("x")]])],
+                &[("q", &[&[N(1), T("a")], &[N(2), T("x")], &[N(3), T("ba")]])],
+                &[("q", &[&[N(1), T("ab")], &[N(2), T("x")], &[N(3), T("ba")]])],
+                &[("q", &[&[N(1), T("ab")], &[N(3), T("ba")]])],
+            ],
+            id,
+        )
+    });
+}
+
+/// R13's draw: its grid's programs hold calls of every function, each form among them (a result bound, a result
+/// tested, an operand bound backwards), none in a recursive rule; its chains change keys' texts (`Kind::Retext`).
+#[test]
+fn r13_draws_calls_of_every_form() {
+    use super::spec::{Fun, Lit, Term};
+    let (mut funs, mut forms, mut retexts) = (BTreeSet::new(), BTreeSet::new(), 0);
+    for seed in 0..16 {
+        let (prog, _, _, kinds) = super::check::drawn_case(13, seed);
+        retexts += kinds.iter().filter(|k| **k == super::draw::Kind::Retext).count();
+        for r in &prog.rules {
+            let mut bound: BTreeSet<&str> = BTreeSet::new();
+            for l in &r.body {
+                if let Lit::Atom { args, neg: false, .. } = l {
+                    bound.extend(args.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.as_str()) } else { None }));
+                }
+            }
+            for l in &r.body {
+                if let Lit::Call { f, args, out } = l {
+                    let part = prog.strata().into_iter().find(|p| p.contains(&r.head)).unwrap_or_default();
+                    let reads_own = r.body.iter().any(|l| matches!(l, Lit::Atom { rel, .. } if part.contains(rel)));
+                    assert!(!reads_own, "a call in a recursive rule of {}: {r:?}", r.head);
+                    funs.insert(f.name());
+                    let free = |t: &Term| matches!(t, Term::Var(v) if !bound.contains(v.as_str()));
+                    forms.insert(if args.iter().any(free) {
+                        "backwards"
+                    } else if free(out) {
+                        "bound"
+                    } else {
+                        "tested"
+                    });
+                    for t in args.iter().chain([out]) {
+                        if let Term::Var(v) = t {
+                            bound.insert(v.as_str());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let all: BTreeSet<&str> = Fun::ALL.iter().map(|f| f.name()).collect();
+    assert_eq!(funs, all, "every function called");
+    assert_eq!(forms, ["backwards", "bound", "tested"].into_iter().collect(), "every form of call");
+    assert!(retexts > 0, "a key's text changed");
+}
+
+/// R13's grid: every feature to R12, and calls: arithmetic and texts bound, tested, and run backwards, over values
+/// that are texts, with edits that change a key's text.
+#[test]
+fn r13_grid() {
+    grid(13, 16);
+}
+
 /// The trace mode's sweep (`super::trace`), run by hand: every rung's grid over `RERAIL_LADDER_SEEDS` seeds (16 by
 /// default) and the named programs over 4, each case traced to `RERAIL_LADDER_TRACE`, every broken case gathered, not
 /// the first: then `scripts/check/ladder_trace.py FILE` ranks where the work goes.
@@ -1124,6 +1308,6 @@ fn c8_counts_a_read_by_no_key_as_growth() {
     let (works, amortized, _) = super::check::doubling(&mut bench, atoms, &prog, &base, &edits, "no key").unwrap();
     let (n, n2) = (works[0][1].5, works[1][1].5);
     assert!(n >= 3 && n2 >= n + 3, "g read whole by no key: its 3 rows at N, and the copy's 3 more at 2N: {n}, {n2}");
-    let broke = super::check::guarantees(&prog, &super::check::doubled(&base, &edits), &works, &amortized, true).unwrap_err();
+    let broke = super::check::guarantees(&prog, &super::check::doubled(&base, &edits), &works, &amortized, true, &super::AtomTexts::of(&bench.dir, atoms)).unwrap_err();
     assert!(broke.what.contains(&format!("edit 1 at 2N read {n2} rows of a state by no key")), "{}", broke.what);
 }

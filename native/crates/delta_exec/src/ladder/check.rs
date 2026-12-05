@@ -11,7 +11,7 @@
 //!   the host's bookkeeping of blocks and launches may take the heap, 0736's rule).
 
 use super::draw::{Rng, states};
-use super::spec::Program;
+use super::spec::{Program, Texts};
 use super::{INPUTS, OUTPUTS};
 use crate::contract::{Bench, Chain, Drops, Instance, InPort, apply, harness_on};
 use crate::dir::BlockId;
@@ -32,11 +32,11 @@ fn broken(id: &'static str, what: impl Into<String>) -> Broken {
     Broken { id, what: what.into() }
 }
 
-/// The oracle's outputs over the inputs' live rows `live`, in the schema's output order: each derived relation's
-/// rows, then each counted one's rows with their counts (a set head's counts port is empty).
-pub fn expected(prog: &Program, live: &[Rows]) -> Result<Vec<Rows>, String> {
+/// The oracle's outputs over the inputs' live rows `live`, their values' texts `texts`, in the schema's output order:
+/// each derived relation's rows, then each counted one's rows with their counts (a set head's counts port is empty).
+pub fn expected(prog: &Program, live: &[Rows], texts: &dyn Texts) -> Result<Vec<Rows>, String> {
     let db = INPUTS.iter().zip(live).map(|(&(n, _), rows)| (n.to_string(), rows.clone())).collect();
-    let e = prog.eval(&db)?;
+    let e = prog.eval(&db, texts)?;
     let mut out: Vec<Rows> = OUTPUTS.iter().map(|&(n, _)| e.rows.get(n).cloned().unwrap_or_default()).collect();
     for &(n, _) in &OUTPUTS {
         out.push(e.counts.get(n).map(|c| c.iter().map(|(r, k)| r.iter().copied().chain([*k]).collect()).collect()).unwrap_or_default());
@@ -58,11 +58,11 @@ pub fn laws_against(bench: &mut Bench, atoms: Atoms, engine: &Program, prog: &Pr
     // its undo compose (to the identity, which C4 then holds).
     for (id, chain) in [("C1-C5", chain.clone()), ("C6", super::draw::coalesced(chain, 0)), ("C6", super::draw::coalesced(chain, 1))] {
         let (mut ins, heads) = crate::contract::inputs_with(bench, &shapes, &crate::contract::in_patterns(&op), &chain).map_err(|e| broken("setup", e))?;
-        // C1: the cold run at each state is the oracle's.
+        // C1: the cold run at each state is the oracle's (its texts the atoms' after the run: the texts it made).
         for (k, live) in states(&chain).iter().enumerate() {
-            let want = expected(prog, live).map_err(|e| broken("oracle", e))?;
             let at: Vec<_> = ins.iter().zip(&heads[k]).map(|(t, h)| (t, *h)).collect();
             let got = apply(&op, &mut bench.cx(), &at, &[]).map_err(|e| broken("C1", format!("state {k}: {e}")))?;
+            let want = expected(prog, live, &super::AtomTexts::of(&bench.dir, atoms)).map_err(|e| broken("oracle", e))?;
             if got != want {
                 return Err(broken("C1", format!("state {k} ({id}): the cold run's rows\n  {}\nwant the oracle's\n  {}", show(&got), show(&want))));
             }
@@ -94,7 +94,7 @@ pub fn show(rows: &[Rows]) -> String {
 }
 
 /// The state at the end of `base` (one step from ∅), then the same with a disjoint copy beside it (each value plus
-/// 1000), each followed by `edits` kept to set changes of the base.
+/// `COPY`: a ladder text's atom its copy's, `super::copy_text`), each followed by `edits` kept to set changes of the base.
 pub fn doubled(base: &Chain, edits: &Chain) -> [Chain; 2] {
     let live = states(base).pop().expect("a state");
     let first: Vec<Vec<(Vec<i64>, i32)>> = live.iter().map(|rows| rows.iter().map(|r| (r.clone(), 1)).collect()).collect();
@@ -105,14 +105,14 @@ pub fn doubled(base: &Chain, edits: &Chain) -> [Chain; 2] {
             rows.retain(|(r, d)| if *d > 0 { now[p].insert(r.clone()) } else { now[p].remove(r) });
         }
     }
-    let copy: Vec<Vec<(Vec<i64>, i32)>> = first.iter().map(|rows| rows.iter().map(|(r, d)| (r.iter().map(|v| v + 1000).collect(), *d)).collect()).collect();
+    let copy: Vec<Vec<(Vec<i64>, i32)>> = first.iter().map(|rows| rows.iter().map(|(r, d)| (r.iter().map(|v| v + super::COPY).collect(), *d)).collect()).collect();
     let both: Vec<Vec<(Vec<i64>, i32)>> = first.iter().zip(&copy).map(|(a, b)| a.iter().chain(b).cloned().collect()).collect();
     [first, both].map(|start| std::iter::once(start).chain(edits.iter().cloned()).collect())
 }
 
 /// The oracle's change of every output at each step of `chain` (the rows that came and went, counts' included).
-fn output_changes(prog: &Program, chain: &Chain) -> Result<Vec<usize>, Broken> {
-    let outs: Vec<Vec<Rows>> = states(chain).iter().map(|l| expected(prog, l)).collect::<Result<_, _>>().map_err(|e| broken("oracle", e))?;
+fn output_changes(prog: &Program, chain: &Chain, texts: &dyn Texts) -> Result<Vec<usize>, Broken> {
+    let outs: Vec<Vec<Rows>> = states(chain).iter().map(|l| expected(prog, l, texts)).collect::<Result<_, _>>().map_err(|e| broken("oracle", e))?;
     Ok(outs.windows(2).map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| a.symmetric_difference(b).count()).sum()).collect())
 }
 
@@ -144,17 +144,17 @@ pub fn amortized(ledger: &[crate::dir::PhaseWork]) -> u64 {
 
 /// C8's k over the whole run, its log-structured work amortized: every step's work, the cold run's included, with each
 /// step's log-structured work (`lsm`), over every step's measure.
-pub fn amortized_k(prog: &Program, chain: &Chain, works: &[StepWork], lsm: &[u64]) -> Result<f64, String> {
-    let m: u64 = measures(prog, chain)?.iter().sum();
+pub fn amortized_k(prog: &Program, chain: &Chain, works: &[StepWork], lsm: &[u64], texts: &dyn Texts) -> Result<f64, String> {
+    let m: u64 = measures(prog, chain, texts)?.iter().sum();
     let work: u64 = works.iter().zip(lsm).map(|(w, l)| w.0 + w.1 + w.2 + w.4 + l).sum();
     Ok(work as f64 / m.max(1) as f64)
 }
 
 /// C8 over the whole run: `amortized_k` within `K_PER_ATOM` for each of the program's atoms (where it is keyed).
-fn amortized_holds(prog: &Program, chain: &Chain, works: &[StepWork], lsm: &[u64]) -> Result<(), Broken> {
-    let k = if prog.keyed() { amortized_k(prog, chain, works, lsm).map_err(|e| broken("oracle", e))? } else { 0.0 };
+fn amortized_holds(prog: &Program, chain: &Chain, works: &[StepWork], lsm: &[u64], texts: &dyn Texts) -> Result<(), Broken> {
+    let k = if prog.keyed() { amortized_k(prog, chain, works, lsm, texts).map_err(|e| broken("oracle", e))? } else { 0.0 };
     if k > K_PER_ATOM * prog.atoms() as f64 {
-        let m = measures(prog, chain).map_err(|e| broken("oracle", e))?;
+        let m = measures(prog, chain, texts).map_err(|e| broken("oracle", e))?;
         return Err(broken("C8", format!("the run's k {k:.2}, its log-structured work amortized, past {K_PER_ATOM} for each of the program's {} atoms: (rows read, probes, rows written, rows walked) and log-structured work {:?} over measures {m:?}", prog.atoms(), works.iter().zip(lsm).map(|(w, l)| ((w.0, w.1, w.2, w.4), *l)).collect::<Vec<_>>())));
     }
     Ok(())
@@ -197,7 +197,7 @@ pub type StepWork = (u64, u64, u64, u64, u64, u64);
 pub type Doubled = (Vec<Vec<StepWork>>, Vec<Vec<u64>>, bool);
 
 /// C8's runs and C11: `prog` over the last state of `base`, then over that state and a disjoint copy of it (each value
-/// plus 1000), each followed by the same `edits` (restricted to set changes of the base), each step planned at its end
+/// plus `COPY`), each followed by the same `edits` (restricted to set changes of the base), each step planned at its end
 /// (`planned`); every edit that is not the identity makes its chains' launches for each round its data runs
 /// (`one_line`), reading the host at most once, and the identity launches nothing (C4). Each size's steps' work and
 /// amortized work (`guarantees` checks them), and whether C8 compares the sizes: the program keyed (no edit touches
@@ -208,8 +208,8 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
     let mut ledgers: Vec<Vec<Vec<PhaseRow>>> = Vec::new();
     let mut lsms: Vec<Vec<u64>> = Vec::new();
     for (size, chain) in ["N", "2N"].into_iter().zip(doubled(base, edits)) {
-        changes.push(output_changes(prog, &chain)?);
-        let parts = if super::trace::on() { measure_parts(prog, &chain).map_err(|e| broken("oracle", e))? } else { Vec::new() };
+        changes.push(output_changes(prog, &chain, &super::AtomTexts::of(&bench.dir, atoms))?);
+        let parts = if super::trace::on() { measure_parts(prog, &chain, &super::AtomTexts::of(&bench.dir, atoms)).map_err(|e| broken("oracle", e))? } else { Vec::new() };
         // Lowered a size: its plan (its lines' orders, their memo, the patterns' table) the run's own.
         let op = super::op(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
         let shapes = crate::contract::DeltaOp::ports(&op).ins.into_iter().map(|p| p.shape).collect::<Vec<_>>();
@@ -274,19 +274,19 @@ pub fn scanned(w: &crate::contract::Work) -> u64 {
 /// `K_PER_ATOM` an atom of its measure (|δin| + |δout| + |touched|), where the program is keyed. Amortized: the run's
 /// total, its amortized work included, within the bound of its total measure (`amortized_holds`). And where C8
 /// `compared` (keyed, the oracle's change the same at N and 2N), no growth (P1, AD-028): no edit at 2N reads a row of
-/// the disjoint copy. Every copy value is 1000 past every value of the base, its edits and the program's constants (a
+/// the disjoint copy. Every copy value is `COPY` past every value of the base (a text's, its copy's atom), its edits and the program's constants (a
 /// keyed program writes no head constant a body reads, `Program::keyed`: the copy's derived rows would share it), so a
 /// probe by any key never reaches the copy: only a read of a state by no key does, and the wave counts those rows
 /// (`wave::CD_SCANNED_AT`). The work is not compared between the sizes: a priced plan follows the state's statistics,
 /// so the same edit can take a different keyed order at 2N, at a cost that differs by a few rows and reads nothing of
 /// the copy. C8's k at N.
-pub fn guarantees(prog: &Program, runs: &[Chain], works: &[Vec<StepWork>], amortized: &[Vec<u64>], compared: bool) -> Result<f64, Broken> {
+pub fn guarantees(prog: &Program, runs: &[Chain], works: &[Vec<StepWork>], amortized: &[Vec<u64>], compared: bool, texts: &dyn Texts) -> Result<f64, Broken> {
     let mut at_n = 0.0;
     for (s, size) in ["N", "2N"].into_iter().enumerate() {
-        amortized_holds(prog, &runs[s], &works[s], &amortized[s]).map_err(|b| broken(b.id, format!("at {size}: {}", b.what)))?;
-        let k = if prog.keyed() { k_of(prog, &runs[s], &works[s]).map_err(|e| broken("oracle", e))? } else { 0.0 };
+        amortized_holds(prog, &runs[s], &works[s], &amortized[s], texts).map_err(|b| broken(b.id, format!("at {size}: {}", b.what)))?;
+        let k = if prog.keyed() { k_of(prog, &runs[s], &works[s], texts).map_err(|e| broken("oracle", e))? } else { 0.0 };
         if k > K_PER_ATOM * prog.atoms() as f64 {
-            let m = measures(prog, &runs[s]).map_err(|e| broken("oracle", e))?;
+            let m = measures(prog, &runs[s], texts).map_err(|e| broken("oracle", e))?;
             let each: Vec<String> = works[s].iter().zip(&m).enumerate().skip(1).map(|(i, (w, m))| format!("edit {i}: {:?} over {m}", (w.0, w.1, w.2, w.4))).collect();
             return Err(broken("C8", format!("at {size}: k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms; (rows read, probes, rows written, rows walked): {}", prog.atoms(), each.join("; "))));
         }
@@ -335,22 +335,22 @@ fn planned<P: crate::contract::PortSet>(bench: &mut Bench, op: &crate::wave::Cro
 /// P1's measure of each edit of `chain`: |δin| + |δout| + |touched|, by the oracle. Touched: the rows every derivation
 /// reads (of any relation: a recursive one's own rows too) that reads a row the edit changed, or that is a derivation
 /// in one of the two states only (a negation's flip, a removal's).
-pub fn measures(prog: &Program, chain: &Chain) -> Result<Vec<u64>, String> {
-    Ok(measure_parts(prog, chain)?.into_iter().map(|(e, d, t)| e + d + t).collect())
+pub fn measures(prog: &Program, chain: &Chain, texts: &dyn Texts) -> Result<Vec<u64>, String> {
+    Ok(measure_parts(prog, chain, texts)?.into_iter().map(|(e, d, t)| e + d + t).collect())
 }
 
 /// Each step's measure in its parts: the rows it edits, its output change (δout), and the rows its changed
 /// derivations, and the derivations that read an edited row, read (touched).
-pub fn measure_parts(prog: &Program, chain: &Chain) -> Result<Vec<(u64, u64, u64)>, String> {
+pub fn measure_parts(prog: &Program, chain: &Chain, texts: &dyn Texts) -> Result<Vec<(u64, u64, u64)>, String> {
     let states = states(chain);
     let dbs: Vec<super::spec::Db> = states
         .iter()
         .map(|live| {
             let db = INPUTS.iter().zip(live).map(|(&(n, _), rows)| (n.to_string(), rows.clone())).collect();
-            prog.eval(&db).map(|e| e.rows)
+            prog.eval(&db, texts).map(|e| e.rows)
         })
         .collect::<Result<_, _>>()?;
-    let derivs = |db: &super::spec::Db| -> BTreeSet<super::spec::Derivation> { prog.rules.iter().flat_map(|r| super::spec::derivations(r, db).into_iter().map(|(h, reads)| (std::iter::once(h.len() as i64).chain(h).collect(), reads))).collect() };
+    let derivs = |db: &super::spec::Db| -> BTreeSet<super::spec::Derivation> { prog.rules.iter().flat_map(|r| super::spec::derivations(r, db, texts).into_iter().map(|(h, reads)| (std::iter::once(h.len() as i64).chain(h).collect(), reads))).collect() };
     let mut out = Vec::new();
     for (k, step) in chain.iter().enumerate() {
         let edited: BTreeSet<(String, Vec<i64>)> = step.iter().enumerate().flat_map(|(p, rows)| rows.iter().map(move |(r, _)| (INPUTS[p].0.to_string(), r.clone()))).collect();
@@ -373,8 +373,8 @@ pub fn measure_parts(prog: &Program, chain: &Chain) -> Result<Vec<(u64, u64, u64
 pub const K_PER_ATOM: f64 = 6.5;
 
 /// The largest of each edit's work over its measure (`measures`), past the first step (the state's own from ∅).
-pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, String> {
-    let m = measures(prog, chain)?;
+pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork], texts: &dyn Texts) -> Result<f64, String> {
+    let m = measures(prog, chain, texts)?;
     Ok(works.iter().zip(&m).skip(1).map(|(w, &m)| (w.0 + w.1 + w.2 + w.4) as f64 / m.max(1) as f64).fold(0.0, f64::max))
 }
 
@@ -390,8 +390,9 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
 
 /// Grid case `seed` of rung `rung`, drawn: its program, its chain, the edits doubled for C8, and the chain's kinds.
 pub fn drawn_case(rung: u32, seed: u64) -> (Program, Chain, Chain, Vec<super::draw::Kind>) {
-    let mut rng = Rng::new(seed ^ (u64::from(rung) << 32));
     let f = super::draw::Features::of(rung);
+    let rng = Rng::new(seed ^ (u64::from(rung) << 32));
+    let mut rng = if f.calls { rng.texts() } else { rng };
     // Every other seed draws until its program is keyed, so C8 compares one case in eight at least at every rung (a
     // program with recursion, from R8, is drawn keyed one time in ten; one with negations, a few times in sixteen).
     let prog = loop {
@@ -440,7 +441,7 @@ pub fn case(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain, edit
     }
     laws(bench, atoms, prog, chain).map_err(traced)?;
     let (works, amortized, compared) = doubling(bench, atoms, prog, chain, edits, label).map_err(traced)?;
-    let k = guarantees(prog, &doubled(chain, edits), &works, &amortized, compared).map_err(traced)?;
+    let k = guarantees(prog, &doubled(chain, edits), &works, &amortized, compared, &super::AtomTexts::of(&bench.dir, atoms)).map_err(traced)?;
     Ok((compared, k))
 }
 
@@ -482,9 +483,9 @@ pub fn strata_run_ends(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &
 /// C13 at state `k` (0364): each recursive row's level, as the threaded pipeline holds it, has a witness from below
 /// (a derivation whose rows of its own part are all of lower levels); after the first edit (from ∅) each is the
 /// oracle's cold level.
-fn levels_hold(prog: &Program, k: usize, live: &[Rows], whole: &[Vec<Rows>], producer: &[Option<usize>]) -> Result<(), Broken> {
+fn levels_hold(prog: &Program, k: usize, live: &[Rows], whole: &[Vec<Rows>], producer: &[Option<usize>], texts: &dyn Texts) -> Result<(), Broken> {
     let db = INPUTS.iter().zip(live).map(|(&(n, _), rows)| (n.to_string(), rows.clone())).collect();
-    let e = prog.eval(&db).map_err(|e| broken("oracle", e))?;
+    let e = prog.eval(&db, texts).map_err(|e| broken("oracle", e))?;
     let mut levels: std::collections::BTreeMap<String, std::collections::BTreeMap<Vec<i64>, u32>> = Default::default();
     for (j, &(name, n)) in OUTPUTS.iter().enumerate() {
         if let (Some(t), true) = (producer[j], prog.recursive(name)) {
@@ -496,7 +497,7 @@ fn levels_hold(prog: &Program, k: usize, live: &[Rows], whole: &[Vec<Rows>], pro
             return Err(broken("C13", format!("{name}'s levels after the first edit (from ∅): {rows:?}, want the cold levels {:?}", e.levels[name])));
         }
         for (row, &l) in rows {
-            if l == 0 || prog.witness(name, row, l, &e.rows, &levels).is_none() {
+            if l == 0 || prog.witness(name, row, l, &e.rows, &levels, texts).is_none() {
                 return Err(broken("C13", format!("state {k}: {name}{row:?} at level {l} has no derivation from rows below it ({rows:?})")));
             }
         }
@@ -515,10 +516,12 @@ fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program
     let live = states(chain);
     let n = st.waves.len();
     let mut steps: StagedWork = Vec::new();
+    // Each state's composed outputs and the stages' whole outputs, held to the oracle after the run (its texts the
+    // atoms' then: the texts the run made).
+    let mut seen: Vec<(usize, Vec<Rows>, Vec<Vec<Rows>>)> = Vec::new();
     bench.dir.validate(true);
     super::trace::start();
     let mut check = |k: usize, composed: &[Vec<Rows>], at: &[crate::contract::StageStep], whole: &[Vec<Rows>]| -> Result<(), crate::contract::Broken> {
-        let law = |b: Broken| crate::contract::Broken { law: b.id, step: k, what: b.what };
         let mut got: Vec<Rows> = vec![Rows::new(); 2 * OUTPUTS.len()];
         for (j, p) in st.producer.iter().enumerate() {
             if let Some(t) = *p {
@@ -526,13 +529,7 @@ fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program
                 got[OUTPUTS.len() + j] = composed[t][OUTPUTS.len() + j].clone();
             }
         }
-        let want = expected(prog, &live[k]).map_err(|e| law(broken("oracle", e)))?;
-        if got != want {
-            return Err(law(broken("C1", format!("state {k}: the composed strata's rows\n  {}\nwant the oracle's\n  {}", show(&got), show(&want)))));
-        }
-        if LV {
-            levels_hold(prog, k, &live[k], whole, &st.producer).map_err(law)?;
-        }
+        seen.push((k, got, whole.to_vec()));
         // The steps by the chain's: state 0 is ∅, before its first.
         if k == 0 {
             return Ok(());
@@ -592,6 +589,17 @@ fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program
     let ran = crate::contract::pipeline_laws_with(bench, &mut feed, &vec![Vec::new(); wide.len() + 1], &mut stages, &st.wires, &vec![Vec::new(); n], &mut check, &mut end);
     super::trace::stop();
     bench.dir.validate(false);
+    let texts = super::AtomTexts::of(&bench.dir, atoms);
+    for (k, got, whole) in &seen {
+        let at = |b: Broken| broken(b.id, format!("step {k}: {}", b.what));
+        let want = expected(prog, &live[*k], &texts).map_err(|e| at(broken("oracle", e)))?;
+        if *got != want {
+            return Err(at(broken("C1", format!("state {k}: the composed strata's rows\n  {}\nwant the oracle's\n  {}", show(got), show(&want)))));
+        }
+        if LV {
+            levels_hold(prog, *k, &live[*k], whole, &st.producer, &texts).map_err(at)?;
+        }
+    }
     ran.map_err(|b| broken(b.law, format!("step {}: {}", b.step, b.what)))?;
     // The steps by the chain's: state 0's end (∅) amortizes nothing.
     Ok((steps, ends.get(1..).unwrap_or_default().to_vec()))
@@ -611,11 +619,11 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
     let mut ends: Vec<Vec<u64>> = Vec::new();
     let mut changes = Vec::new();
     for (size, c) in ["N", "2N"].into_iter().zip(&runs) {
-        changes.push(output_changes(prog, c)?);
+        changes.push(output_changes(prog, c, &super::AtomTexts::of(&bench.dir, atoms))?);
         let (staged, ended) = strata_run_ends(bench, atoms, prog, c)?;
         if super::trace::on() {
             // The staged steps are the chain's: step k the edit from state k to k + 1 (as `k_of` reads them).
-            let parts = measure_parts(prog, c).map_err(|e| broken("oracle", e))?;
+            let parts = measure_parts(prog, c, &super::AtomTexts::of(&bench.dir, atoms)).map_err(|e| broken("oracle", e))?;
             for (k, stages) in staged.iter().enumerate() {
                 let rows: Vec<(&crate::contract::Work, u64, &[PhaseRow], u64)> = stages.iter().map(|s| (&s.0, walked(&s.2), s.2.as_slice(), s.3)).collect();
                 super::trace::edit(super::trace::Case { label: case, program: prog }, size, k, &super::trace::change(&c[k]), parts.get(k).copied().unwrap_or_default(), &rows);
@@ -641,7 +649,7 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
     // The stages' work summed a step, and each step's amortized work: its stages' log-structured work and its end's.
     let summed: Vec<Vec<StepWork>> = works.iter().map(|ws| ws.iter().map(|w| w.iter().fold((0, 0, 0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1, a.4 + walked(&s.2), a.5 + scanned(&s.0)))).collect()).collect();
     let amortized: Vec<Vec<u64>> = works.iter().zip(&ends).map(|(ws, e)| ws.iter().enumerate().map(|(k, w)| w.iter().map(|s| s.3).sum::<u64>() + e.get(k).copied().unwrap_or(0)).collect()).collect();
-    let k = guarantees(prog, &runs, &summed, &amortized, compared)?;
+    let k = guarantees(prog, &runs, &summed, &amortized, compared, &super::AtomTexts::of(&bench.dir, atoms))?;
     Ok((compared, k))
 }
 
@@ -663,6 +671,24 @@ pub const R11_PROGRAM: &str = "p(x) :- g(x).\nq(x, y) :- e(x, y), !p(y).\nq(x, z
 /// R12's program: a cross-file join (`e`'s document is its first column, `f`'s its own), a head that projects the
 /// document away (counted), a closure across documents and a negation of another document's rows.
 pub const R12_PROGRAM: &str = "q(x, z) :- e(x, y), f(y, z).\np(y) :- e(_, y).\nr(x, y) :- e(x, y).\nr(x, z) :- r(x, y), e(y, z).\ns(x, y, y) :- f(x, y), !e(y, x).\n";
+
+/// R13's named cases (the *Incremental Primitives* page, §9), each a program, its chain and its edits
+/// (`draw::chain_text`'s form): a made text interned by two documents; a text gone and back keeps its atom; an
+/// arithmetic filter flipped by a rewrite; a concatenation run backwards.
+pub const R13_CASES: [(&str, &str, &str); 4] = [
+    ("q(d, t) :- e(d, a), t = @str_concat(a, \"z\").\n", "+e(1, \"a\") +e(2, \"a\") +e(2, \"b\"); -e(1, \"a\"); -e(2, \"a\"); +e(1, \"a\")", "+e(3, \"a\"); -e(2, \"b\"); +e(2, \"b\") -e(3, \"a\")"),
+    ("q(d, u) :- e(d, a), u = @sql_upper(a).\n", "+e(1, \"xa\") +e(1, \"b\"); -e(1, \"xa\"); +e(1, \"xa\")", "+e(2, \"xa\"); -e(1, \"b\"); -e(2, \"xa\")"),
+    (
+        "q(x, y) :- e(x, y), y = x + 2.\np(x) :- e(x, y), z = y * 2, z > 10.\n",
+        "+e(1, 3) +e(2, 3) +e(4, 6); -e(2, 3) +e(2, 4); -e(1, 3) +e(1, 6); -e(4, 6) +e(4, 5)",
+        "+e(5, 7); -e(1, 6) +e(1, 3); -e(5, 7)",
+    ),
+    (
+        "q(x, s) :- e(x, t), t = @str_concat(s, \"b\").\n",
+        "+e(1, \"ab\") +e(2, \"xb\") +e(3, \"ba\"); -e(3, \"ba\") +e(3, \"bab\"); -e(1, \"ab\") +e(1, \"abb\"); -e(2, \"xb\") +e(2, \"XB\")",
+        "+e(5, \"cb\"); -e(1, \"abb\"); +e(1, \"bb\")",
+    ),
+];
 
 /// P7's heavy key (the *Priced Chain Orders* page, §5a): its program, its chain and its edits (`draw::chain_text`'s
 /// form). `e(1, _)` a hundred rows, `f(1, _)` three: `g(1)` coming binds `x`, and `f`, in `e`'s group, proposes.
@@ -709,7 +735,7 @@ pub fn program_case(bench: &mut Bench, atoms: Atoms, text: &str, seed: u64) -> R
     } else {
         laws(bench, atoms, &prog, &chain).map_err(fail)?;
         let (works, amortized, compared) = doubling(bench, atoms, &prog, &chain, &edits, &label).map_err(fail)?;
-        guarantees(&prog, &doubled(&chain, &edits), &works, &amortized, compared).map_err(fail)?;
+        guarantees(&prog, &doubled(&chain, &edits), &works, &amortized, compared, &super::AtomTexts::of(&bench.dir, atoms)).map_err(fail)?;
         compared
     };
     if prog.keyed() && !compared {
