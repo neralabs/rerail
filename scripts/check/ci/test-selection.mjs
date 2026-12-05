@@ -295,12 +295,18 @@ function unbundled(root, imports, nameOf) {
 
 /**
  * Each code file's import closure (file -> Set): bundles `entries`, then every code file they name by path that is
- * not bundled yet, until none is left.
+ * not bundled yet, until none is left. esbuild's service is a process of its own that keeps its memory after a build,
+ * and a later build starts it again, so it is stopped once the builds end, also when one fails: on Windows, left
+ * running in a test worker, it held about 7 GB beside the next selection's own service.
  */
 async function importClosures(root, entries, nameOf) {
-  const { build } = await import("esbuild");
+  const { build, stop } = await import("esbuild");
   const imports = new Map();
-  for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundle(build, root, pending, imports);
+  try {
+    for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundle(build, root, pending, imports);
+  } finally {
+    await stop();
+  }
   return imports;
 }
 

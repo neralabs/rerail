@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { engineSources, isEngineInput } from "../../../scripts/check/ci/engine-inputs.mjs";
 import { affected, namedPaths, names, outputs, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
 import { fixturesPath } from "../../support/oracles.ts";
@@ -96,6 +96,44 @@ describe("affected", () => {
     expect(affected(tests, graph, ["tools/bitlex/src/z.rs"], SOURCES)).toEqual(["test/b.test.ts"]);
     expect(affected(tests, graph, ["scripts/helper.mjs"], SOURCES)).toEqual(["test/c.test.ts"]);
     expect(affected(tests, graph, ["docs/readme.md"], SOURCES)).toEqual([]);
+  });
+});
+
+describe("the import closures", () => {
+  /**
+   * test-selection.mjs's `closures` over an empty folder, with esbuild's `build` given and a `stop` that records its
+   * calls. The setup files are not in the folder, so they name nothing and one build answers.
+   */
+  async function withEsbuild(build) {
+    const stop = vi.fn(async () => {});
+    vi.doMock("esbuild", () => ({ build, stop }));
+    vi.resetModules();
+    onTestFinished(() => {
+      vi.doUnmock("esbuild");
+      vi.resetModules();
+    });
+    const { closures } = await import("../../../scripts/check/ci/test-selection.mjs");
+    const root = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
+    onTestFinished(() => removeFolderSync(root));
+    return { stop, closures: (entries) => closures(root, entries) };
+  }
+
+  // esbuild's service keeps its memory until it ends: left running in a test worker on Windows, it held about 7 GB
+  // beside the next selection's own service.
+  it("stop esbuild's service once their builds end, and once when a build fails", async () => {
+    const output = { entryPoint: "a.test.ts", inputs: { "a.test.ts": {} }, imports: [] };
+    const build = vi.fn(async () => ({ metafile: { inputs: {}, outputs: { "out/a.test.js": output } } }));
+    const built = await withEsbuild(build);
+    await built.closures(["a.test.ts"]);
+    expect(built.stop).toHaveBeenCalledOnce();
+    expect(built.stop.mock.invocationCallOrder[0]).toBeGreaterThan(Math.max(...build.mock.invocationCallOrder));
+    const failed = await withEsbuild(
+      vi.fn(async () => {
+        throw new Error("The service was stopped");
+      }),
+    );
+    await expect(failed.closures(["a.test.ts"])).rejects.toThrow("The service was stopped");
+    expect(failed.stop).toHaveBeenCalledOnce();
   });
 });
 
