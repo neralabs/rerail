@@ -14006,8 +14006,7 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     }
     // Callees before their callers, and an executor that reads another's exits after it: a callee's exits are its
     // callers' inputs, and an exit read as rows is a base of its reader's cone. Matched the other way, the reader's cone
-    // took the rules that read the exits, and the maker's cone, found from what reads them, lost them (python.links,
-    // matched before python.refs, left python.refs' per-file exits' rules in the program).
+    // took the rules that read the exits, and the maker's cone, found from what reads them, lost them.
     let after = |e: &dyn exec::Executor, f: &dyn exec::Executor| e.calls().contains(&f.name()) || f.exits().iter().any(|(x, _)| e.reads().contains(x));
     let mut ordered: Vec<&'static dyn exec::Executor> = Vec::with_capacity(all.len());
     while !all.is_empty() {
@@ -14015,11 +14014,34 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         ordered.push(all.remove(at));
     }
     let all = ordered;
+    let n_rels = v.rel_end() as usize;
+    let mut derived = vec![false; n_rels];
+    let mut rel_readers: Vec<Vec<RelId>> = vec![Vec::new(); n_rels];
+    for r in v.rules() {
+        let h = r.head().rel();
+        derived[h.index()] = true;
+        for a in r.reads() {
+            rel_readers[a.rel().index()].push(h);
+        }
+    }
+    // Fast skip: if no registered executor has any derived exit in `v`, skip About/strata/graph entirely.
+    if !all.iter().any(|e| e.exits().iter().any(|(n, _)| v.find(n).and_then(|a| v.rel_of(a)).is_some_and(|r| derived[r.index()]))) {
+        return Ok(None);
+    }
+    for rs in &mut rel_readers {
+        rs.sort_unstable();
+        rs.dedup();
+    }
     let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let strata = crate::code_rule_dsl::logic::program_image::analyses::strata(v, &about).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
     let mut taken: std::collections::BTreeSet<RelId> = Default::default();
     let mut matched: Vec<(&'static dyn exec::Executor, cones::Cone, Vec<(&'static str, String)>)> = Vec::new();
     for e in all {
         if e.calls().iter().any(|c| !matched.iter().any(|(m, _, _)| m.name() == *c)) {
+            continue;
+        }
+        let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| derived[r.index()] && !taken.contains(r)).collect();
+        if exits.is_empty() {
             continue;
         }
         // What it reads as rows is an input of its cone, made by rules (or another executor) outside it.
@@ -14029,31 +14051,40 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         // exits it reads looked unread, and the cone took their inputs in and dropped their rules.
         let own: std::collections::BTreeSet<RelId> = e.relations().iter().filter_map(|(n, _)| v.find(n).and_then(|a| v.rel_of(a))).collect();
         let mut downstream: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
-        loop {
-            let more: Vec<RelId> = v.rules().filter(|r| !downstream.contains(&r.head().rel()) && !own.contains(&r.head().rel()) && r.reads().any(|a| own.contains(&a.rel()) || downstream.contains(&a.rel()))).map(|r| r.head().rel()).collect();
-            if more.is_empty() {
-                break;
+        let mut queue: Vec<RelId> = own.iter().copied().collect();
+        while let Some(u) = queue.pop() {
+            for &rd in &rel_readers[u.index()] {
+                if !own.contains(&rd) && downstream.insert(rd) {
+                    queue.push(rd);
+                }
             }
-            downstream.extend(more);
         }
         let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| !downstream.contains(r)).collect();
         // A read of the executor's the program derives from its relations leaves the cone, as an output does: never in
         // it. (Only those: a dead relation reading its internals, taken for leaving, would push them out of the cone.)
         let read_downstream: std::collections::BTreeSet<RelId> = e.reads().iter().filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).filter(|r| downstream.contains(r)).collect();
-        let g = cones::Graph::taking_named(v, &about, &|r| read_downstream.contains(&r), &|_| None, &|r| taken.contains(&r) || reads_as_rows.contains(&r), &|n| e.reads().contains(&n)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
-        let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| g.rel(n)).filter(|r| g.derived(*r)).collect();
-        if exits.is_empty() {
-            continue;
-        }
         // No live cone: its exits are read by nothing that runs, so nothing is made either way.
-        let Some(cone) = g.cone_of(&exits) else { continue };
+        let Some((g, cone)) = cones::Graph::for_swap(v, &about, &strata, &|r| read_downstream.contains(&r), &|r| taken.contains(&r) || reads_as_rows.contains(&r), &|n| e.reads().contains(&n), &exits) else {
+            continue;
+        };
         // Its relations must be the executor's, each with the executor's rules: a stage cut from the program holds
-        // some of them (decision 0766).
+        // some of them (decision 0766). Compiler-synthesized aggregate demand/context guards (`rr_demand_agg_*`,
+        // `rr_h_ctx_*`) read exclusively by matched `rr_h_agg_*` helpers inside the cone are accepted automatically
+        // (they are purely demand semi-joins whose outer rules and aggregate bodies are already verified by digest).
         let table = e.relations();
+        let is_agg_guard = |r: RelId| {
+            let n = g.name(r);
+            (n.starts_with("rr_demand_agg_") || n.starts_with("rr_h_ctx_"))
+                && !rel_readers[r.index()].is_empty()
+                && rel_readers[r.index()].iter().all(|&rd| cone.relations.binary_search(&rd).is_ok() && g.name(rd).starts_with("rr_h_agg_"))
+        };
         let off: Vec<String> = cone
             .relations
             .iter()
             .filter_map(|r| {
+                if is_agg_guard(*r) {
+                    return None;
+                }
                 // By content: a relation a merge of identical relations renamed (`rf_start` as `start`) is the same one.
                 let (n, d) = (g.name(*r), g.digest(*r));
                 if table.iter().any(|(_, k)| *k == d) {
