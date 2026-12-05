@@ -1210,28 +1210,16 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
-        {
+        let (n, live) = {
             let _span = super::profile::span(|| "form rows: held".to_owned());
-            component::retain_cells(self.db, rel, out.cells, vec![b'i'; width])?;
-        }
-        self.native_rels.insert(rel.to_owned());
-        let source = component::derived(self.db, rel).expect("just retained");
-        let stats = {
-            let _span = super::profile::span(|| "form rows: statistics".to_owned());
-            source.statistics().expect("retained relations own their statistics")
+            component::retain_cells_live(self.db, rel, out.cells, vec![b'i'; width])?
         };
-        live_stats(&mut self.model, rel, LiveRel {
-            n: source.len() as i64,
-            delta: source.len() as i64,
-            ndv: stats.iter().map(|s| s.2).collect(),
-            sq: stats.iter().map(|s| s.3).collect(),
-            freq: Vec::new(),
-            keys: Vec::new(),
-            counts: Vec::new(),
-        });
+        self.native_rels.insert(rel.to_owned());
+        let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
+        live_stats(&mut self.model, rel, live);
         let asked = || calls.iter().map(|(c, k)| k.as_ref().map_or("all keys".to_owned(), |k| format!("{} keys asked of column {c}", k.len()))).collect::<Vec<_>>().join(", ");
-        super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), source.len()));
-        Ok(source.len())
+        super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), n));
+        Ok(n)
     }
 
     /// One producer invocation for a completed demand relation; native rows never take a SQL round trip.

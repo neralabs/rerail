@@ -129,6 +129,11 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
         }
     }
     let has_type_alias = source.contains("TypeAlias");
+    // Conservative check: `Literal` / `Annotated` only act as typing constructs when imported from typing/typing_extensions
+    // (and not locally shadowed by `class Literal`/`def Literal` etc.).
+    let has_typing_import = source.contains("typing");
+    let literal_unshadowed = has_typing_import && !source.contains("class Literal") && !source.contains("def Literal");
+    let annotated_unshadowed = has_typing_import && !source.contains("class Annotated") && !source.contains("def Annotated");
     let mut aliased_checked = false;
     let mut callable_aliases: Vec<&str> = Vec::new();
     let mut subscript_aliases: Vec<&str> = Vec::new();
@@ -176,48 +181,105 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
                     return;
                 }
             }
+            // Walk ALL the way up so an enclosing `Literal[...]` (monotonic `TYPING_LITERAL = true`) or `Annotated`
+            // metadata argument or non-typing `call` cancels `type`/`type_parameter` nodes below it.
+            // `state`: None = not yet decided by inner construct; Some(true) = an inner construct enabled
+            // `TYPE_DEFINITION = true`. Any `flags.with(false)` when `state == None` cancels immediately.
+            let mut state: Option<bool> = None;
             let mut prev = sid;
             let mut cur = f.parent(sid);
             while let Some(p) = cur {
                 match dialect.name(f, p) {
                     "type" | "type_alias_statement" | "type_parameter" => {
-                        may = true;
-                        return;
+                        state.get_or_insert(true);
                     }
                     "generic_type" => {
-                        // In `Annotated[T, "meta", ...]`, only the 1st type argument (index 0) is a type definition;
-                        // in `Literal[...]`, no string inside is a type definition.
                         let children = f.children(p);
                         if let Some(&head) = children.first()
+                            && prev != head
                             && let Some(s) = source.get(f.start(head) as usize..f.end(head) as usize)
                         {
                             let ident = last_ident(s);
-                            if ident == "Literal" {
+                            if ident == "Literal" && literal_unshadowed {
+                                // `TYPING_LITERAL = true` is monotonic for the whole subtree.
                                 return;
                             }
-                            if ident == "Annotated"
+                            if ident == "Annotated" && annotated_unshadowed
                                 && let Some(&tp) = children.iter().find(|&&c| dialect.name(f, c) == "type_parameter")
                             {
-                                let first_arg = f.children(tp).into_iter().find(|&c| f.named(c) && dialect.name(f, c) != "comment");
-                                if first_arg.is_some_and(|a| sid >= f.subtree_end(a) || sid < a) {
-                                    return;
+                                let mut args = f.children(tp).into_iter().filter(|&c| f.named(c) && dialect.name(f, c) != "comment");
+                                let first_arg = args.next();
+                                let has_second = args.next().is_some();
+                                if has_second && first_arg.is_some_and(|a| sid >= f.subtree_end(a) || sid < a) {
+                                    // Metadata argument of `Annotated[T, ...]` sets `definition = false`.
+                                    if state.is_none() {
+                                        return;
+                                    }
+                                } else {
+                                    state.get_or_insert(true);
                                 }
+                            } else {
+                                state.get_or_insert(true);
                             }
                         }
-                        may = true;
-                        return;
                     }
                     "assignment" if has_type_alias => {
-                        may = true;
-                        return;
+                        // Only `TypeAlias`-annotated assignments read their RHS as a type definition.
+                        let children = f.children(p);
+                        let has_type_child = children.iter().any(|&c| dialect.name(f, c) == "type");
+                        if has_type_child && children.first().is_none_or(|&lhs| prev != lhs) {
+                            state.get_or_insert(true);
+                        }
                     }
                     "call" => {
-                        if let Some(&func) = f.children(p).first()
+                        let children = f.children(p);
+                        if let Some(&func) = children.first()
+                            && prev != func
                             && let Some(s) = source.get(f.start(func) as usize..f.end(func) as usize)
                         {
                             let ident = last_ident(s);
-                            if TYPING_CALLABLES.contains(&ident) || is_aliased_name(f, ident, true) {
-                                may = true;
+                            let is_alias = is_aliased_name(f, ident, true);
+                            if is_alias {
+                                state.get_or_insert(true);
+                            } else if TYPING_CALLABLES.contains(&ident) {
+                                // Check argument position for callables whose arg 0 is a name or arg >= 1 is a value.
+                                let arg_list = children.iter().copied().find(|&c| dialect.name(f, c) == "argument_list");
+                                let mut non_type_arg = false;
+                                if let Some(al) = arg_list {
+                                    let mut pos_idx = 0usize;
+                                    for arg in f.children(al) {
+                                        if !f.named(arg) || dialect.name(f, arg) == "comment" {
+                                            continue;
+                                        }
+                                        let ak = dialect.name(f, arg);
+                                        if sid >= arg && sid < f.subtree_end(arg) {
+                                            if ak != "keyword_argument" && ak != "dictionary_splat" {
+                                                match ident {
+                                                    "TypeVar" | "NewType" | "NamedTuple" | "TypedDict" | "TypeAliasType" if pos_idx == 0 => {
+                                                        non_type_arg = true;
+                                                    }
+                                                    "cast" | "TypeForm" if pos_idx > 0 => {
+                                                        non_type_arg = true;
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        if ak != "keyword_argument" && ak != "dictionary_splat" {
+                                            pos_idx += 1;
+                                        }
+                                    }
+                                }
+                                if non_type_arg {
+                                    if state.is_none() {
+                                        return;
+                                    }
+                                } else {
+                                    state.get_or_insert(true);
+                                }
+                            } else if state.is_none() {
+                                // Any non-typing call passes `flags.with(false)` to all its arguments (`typedefs.rs:735`).
                                 return;
                             }
                         }
@@ -225,16 +287,14 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
                     "subscript" => {
                         let children = f.children(p);
                         if let Some(&val) = children.first()
+                            && prev != val
                             && let Some(s) = source.get(f.start(val) as usize..f.end(val) as usize)
                         {
                             let ident = last_ident(s);
-                            // `Literal[...]` sets `TYPING_LITERAL = true`: no string inside it is a type definition.
-                            if ident == "Literal" {
+                            if ident == "Literal" && literal_unshadowed {
                                 return;
                             }
-                            if ident == "Annotated" {
-                                // Only the first slice element of `Annotated[T, ...]` is a type definition;
-                                // metadata elements (index >= 1) set `definition = false`.
+                            if ident == "Annotated" && annotated_unshadowed {
                                 let slices: Vec<u32> = children
                                     .iter()
                                     .copied()
@@ -251,17 +311,15 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
                                 };
                                 if let Some(first) = first_elem {
                                     if sid >= f.subtree_end(first) || sid < first {
-                                        return;
+                                        if state.is_none() {
+                                            return;
+                                        }
+                                    } else {
+                                        state.get_or_insert(true);
                                     }
-                                    may = true;
-                                    return;
                                 }
-                            }
-                            if (SUBSCRIPT_MEMBERS.contains(&ident) || is_aliased_name(f, ident, false))
-                                && prev != val
-                            {
-                                may = true;
-                                return;
+                            } else if SUBSCRIPT_MEMBERS.contains(&ident) || is_aliased_name(f, ident, false) {
+                                state.get_or_insert(true);
                             }
                         }
                     }
@@ -269,6 +327,9 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
                 }
                 prev = p;
                 cur = f.parent(p);
+            }
+            if state == Some(true) {
+                may = true;
             }
         });
     }

@@ -3321,38 +3321,69 @@ struct FieldRows {
 
 impl FieldRows {
     fn new(b: &Batch) -> Self {
-        // Count-scatter by field atom in O(N) instead of O(N log N) stable merge sort over ~100k rows,
-        // and fuse `repeated` detection into the single `by_up` sort instead of sorting `(doc, up)` twice.
+        // Count-scatter by field atom in O(N) using a direct per-tag table (zero HashMap lookups per row),
+        // then build `by_up` and `repeated` per `(field, doc)` run without allocating an N-element `keyed` vector.
         let est: usize = (0..b.docs.len()).map(|doc| b.docs[doc].ranks().count(Item::Field) as usize).sum();
         let mut raw_bucket: Vec<u16> = Vec::with_capacity(est);
         let mut raw_at: Vec<[u32; 4]> = Vec::with_capacity(est);
-        let mut bucket_of: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
         let mut atoms: Vec<(i64, u32)> = Vec::new();
+        // Fast direct cache for the active dialect tag's field codes (< 256 in all grammars; fallback HashMap otherwise).
+        let mut cur_tag: u8 = u8::MAX;
+        let mut tag_map: Vec<(u8, [u16; 256])> = Vec::new();
+        let mut active_tbl_idx: usize = 0;
+        let mut fallback_map: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
         for doc in 0..b.docs.len() {
             let p = &b.docs[doc];
             let f = p.f();
             let tag = p.tag();
+            if tag != cur_tag {
+                cur_tag = tag;
+                active_tbl_idx = match tag_map.iter().position(|&(t, _)| t == tag) {
+                    Some(idx) => idx,
+                    None => {
+                        tag_map.push((tag, [u16::MAX; 256]));
+                        tag_map.len() - 1
+                    }
+                };
+            }
+            let tbl = &mut tag_map[active_tbl_idx].1;
+            let doc_u32 = doc as u32;
             for (r, x) in p.ranks().iter(Item::Field) {
                 let l = p.local_of_node(x);
                 if l == NONE {
                     continue;
                 }
                 let up = if l == 0 { NONE } else { p.parent_of_node(x) };
-                let atom = i64::from(field_atom(tag, f.field(x)));
-                let bi = match bucket_of.get(&atom) {
-                    Some(&bi) => {
+                let fc = f.field(x);
+                let bi = if (fc as usize) < 256 {
+                    let slot = &mut tbl[fc as usize];
+                    if *slot != u16::MAX {
+                        let bi = *slot;
                         atoms[bi as usize].1 += 1;
                         bi
-                    }
-                    None => {
+                    } else {
                         let bi = atoms.len() as u16;
-                        bucket_of.insert(atom, bi);
-                        atoms.push((atom, 1));
+                        *slot = bi;
+                        atoms.push((i64::from(field_atom(tag, fc)), 1));
                         bi
+                    }
+                } else {
+                    let atom = i64::from(field_atom(tag, fc));
+                    match fallback_map.get(&atom) {
+                        Some(&bi) => {
+                            atoms[bi as usize].1 += 1;
+                            bi
+                        }
+                        None => {
+                            let bi = atoms.len() as u16;
+                            fallback_map.insert(atom, bi);
+                            atoms.push((atom, 1));
+                            bi
+                        }
                     }
                 };
                 raw_bucket.push(bi);
-                raw_at.push([doc as u32, r, l, up]);
+                raw_at.push([doc_u32, r, l, up]);
             }
         }
         let n = raw_at.len();
@@ -3376,19 +3407,48 @@ impl FieldRows {
             at[*dst as usize] = entry;
             *dst += 1;
         }
-        // Single `(doc, up)` sort per field produces BOTH `by_up` and `repeated` (eliminating the duplicate `ups` sort).
-        let mut keyed: Vec<(u64, u32)> = at.iter().enumerate().map(|(i, e)| ((u64::from(e[0]) << 32) | u64::from(e[3]), i as u32)).collect();
+        // Within each field slice `at[lo..hi]`, `e[0]` (doc) is ALREADY non-decreasing!
+        // Process each `(field, doc)` run independently with a tiny reused scratch buffer, skipping sort when already ordered.
+        let mut by_up: Vec<u32> = (0..n as u32).collect();
         let mut repeated = Vec::new();
+        let mut scratch: Vec<(u32, u32)> = Vec::new();
         for (k, w) in starts.windows(2).enumerate() {
-            let slice = &mut keyed[w[0] as usize..w[1] as usize];
-            if !slice.is_sorted_by_key(|&(key, _)| key) {
-                slice.sort_unstable();
+            let lo = w[0] as usize;
+            let hi = w[1] as usize;
+            let mut is_rep = false;
+            let mut i = lo;
+            while i < hi {
+                let d = at[i][0];
+                let mut j = i + 1;
+                let mut prev_up = at[i][3];
+                let mut sorted = true;
+                while j < hi && at[j][0] == d {
+                    let u = at[j][3];
+                    if u < prev_up {
+                        sorted = false;
+                    } else if u == prev_up && u != NONE {
+                        is_rep = true;
+                    }
+                    prev_up = u;
+                    j += 1;
+                }
+                if !sorted {
+                    scratch.clear();
+                    scratch.extend((i..j).map(|idx| (at[idx][3], idx as u32)));
+                    scratch.sort_unstable();
+                    for (dst, &(_, idx)) in by_up[i..j].iter_mut().zip(&scratch) {
+                        *dst = idx;
+                    }
+                    if !is_rep && scratch.windows(2).any(|p| p[0].0 == p[1].0 && p[0].0 != NONE) {
+                        is_rep = true;
+                    }
+                }
+                i = j;
             }
-            if slice.windows(2).any(|p| p[0].0 == p[1].0 && (p[0].0 as u32) != NONE) {
+            if is_rep {
                 repeated.push(keys[k]);
             }
         }
-        let by_up: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
         FieldRows {
             keys: in_block(&b.block, &keys),
             repeated: in_block(&b.block, &repeated),
