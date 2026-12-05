@@ -77,8 +77,9 @@ const REMOTE_SINK = "the remote sink's machine id, written to its own file and l
   + " (docs/internal-testing.md)";
 
 /**
- * The files a rule leaves out, each with its reason: each moves a file or folder it did not just write, or writes one
- * only for a feature a regular install does not run. Each path names a file in src/, which the check's tests hold.
+ * The files a rule leaves out, each with its reason: each moves a file or folder as it is, whose files it did not write
+ * or wrote through the owner first, or writes one only for a feature a regular install does not run. Each path names a
+ * file in src/, which the check's tests hold.
  */
 export const LEFT_OUT = {
   "file-link": {
@@ -91,8 +92,11 @@ export const LEFT_OUT = {
       + " RERAIL_EXPERIMENTAL_STEER_STRATEGIES (docs/internal-testing.md)",
     "src/cli/setup-cli.ts": "the uninstall moves Rerail's database files into its backup as they are",
     "src/harness/hook-failures.ts": "moves the full hook failure log aside as it is",
-    "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place: a folder, which no helper of the owner places",
-    "src/setup/updater.ts": "moves an installed version's folder and the current link into place: a folder and a link, not a file's text",
+    "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place once replaceFile has written and synced"
+      + " the owner file in it: a folder, which no helper of the owner places",
+    "src/setup/updater.ts": "moves an installed version's folder and the current link into place: npm wrote that"
+      + " version's files and nothing syncs them, so a crash just after the move can leave one empty; no helper of the"
+      + " owner places a folder",
   },
 };
 
