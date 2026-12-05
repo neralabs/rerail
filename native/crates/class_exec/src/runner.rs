@@ -10,8 +10,112 @@
 //! - Publishes only `HeadRole::Exit` heads via `RunAt::publish_exit` zero-copy.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517cc1b727220a95;
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
+            bytes = &bytes[8..];
+        }
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_i64(&mut self, i: i64) {
+        self.write_u64(i as u64);
+    }
+}
+
+type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
+/// Lazy per-cone hash index built on demand when probing an unindexed `HeldView` key so repeated
+/// probes run in O(1) instead of O(N) linear view scans.
+pub enum ViewKeyMap {
+    One { col: usize, map: FxHashMap<i64, Vec<u32>> },
+    Many { cols: Vec<usize>, map: FxHashMap<Vec<i64>, Vec<u32>> },
+}
+
+impl ViewKeyMap {
+    fn matches_cols(&self, key_cols: &[usize]) -> bool {
+        match self {
+            ViewKeyMap::One { col, .. } => key_cols.len() == 1 && key_cols[0] == *col,
+            ViewKeyMap::Many { cols, .. } => cols.as_slice() == key_cols,
+        }
+    }
+
+    fn build(rel: &HeldRel, view: &HeldView, src_cols: &[usize], key_cols: &[usize]) -> Self {
+        let ids_opt = view.ids();
+        let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
+        let mut memo = NO_MEMO;
+        if key_cols.len() == 1 {
+            let col = key_cols[0];
+            let src_col = src_cols[col];
+            let mut map: FxHashMap<i64, Vec<u32>> = FxHashMap::default();
+            map.reserve(count.min(1 << 20));
+            for idx in 0..count {
+                if is_dead(rel, idx as u32) {
+                    continue;
+                }
+                let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
+                let k = view.src.value_memo(src_row, src_col, &mut memo);
+                map.entry(k).or_default().push(idx as u32);
+            }
+            ViewKeyMap::One { col, map }
+        } else {
+            let mut map: FxHashMap<Vec<i64>, Vec<u32>> = FxHashMap::default();
+            map.reserve(count.min(1 << 20));
+            let key_src_cols: Vec<usize> = key_cols.iter().map(|&c| src_cols[c]).collect();
+            let mut key_buf = vec![0i64; key_cols.len()];
+            for idx in 0..count {
+                if is_dead(rel, idx as u32) {
+                    continue;
+                }
+                let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
+                view.src.row_at_memo(src_row, &key_src_cols, &mut key_buf, &mut memo);
+                if let Some(bucket) = map.get_mut(key_buf.as_slice()) {
+                    bucket.push(idx as u32);
+                } else {
+                    map.insert(key_buf.clone(), vec![idx as u32]);
+                }
+            }
+            ViewKeyMap::Many { cols: key_cols.to_vec(), map }
+        }
+    }
+
+    fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
+        match self {
+            ViewKeyMap::One { map, .. } => {
+                if let Some(rows) = map.get(&key_vals[0]) {
+                    matches.extend_from_slice(rows);
+                }
+            }
+            ViewKeyMap::Many { map, .. } => {
+                if let Some(rows) = map.get(key_vals) {
+                    matches.extend_from_slice(rows);
+                }
+            }
+        }
+    }
+}
 
 use rerail_exec::local::{LocalOrder, LocalRel, LocalRels};
 use rerail_exec::pipeline::{
@@ -58,6 +162,8 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     /// Lazy per-input `lying`-run fence arrays (`FENCE = 64` stride over each run's leading column) for fast binary search.
     pub input_lying_fences: Vec<Vec<Vec<i64>>>,
     pub locals: LocalRels,
+    /// Lazy per-input hash indexes for unindexed `HeldView` probes.
+    pub input_view_maps: Vec<Vec<ViewKeyMap>>,
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
@@ -69,8 +175,9 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
         }
         let input_orders = vec![Vec::new(); inputs.len()];
         let input_lying_fences = vec![Vec::new(); inputs.len()];
+        let input_view_maps = (0..inputs.len()).map(|_| Vec::new()).collect();
         let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
-        Ok(ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals })
+        Ok(ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals, input_view_maps })
     }
 }
 
@@ -100,8 +207,9 @@ pub fn run_cone_state<R: RunAt + ?Sized>(
     }
     let input_orders = vec![Vec::new(); inputs.len()];
     let input_lying_fences = vec![Vec::new(); inputs.len()];
+    let input_view_maps = (0..inputs.len()).map(|_| Vec::new()).collect();
     let locals = std::mem::replace(&mut state.locals, LocalRels::for_heads(&[], &[], &[]));
-    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals };
+    let mut ctx = ConeRuntimeCtx { plan, at, inputs, input_orders, input_lying_fences, locals, input_view_maps };
 
     // Whole-cone JIT fast path (only when fresh, no gates/requests).
     if state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
@@ -520,6 +628,85 @@ fn scan_held_view<R: RunAt + ?Sized>(
     let mut lane = 0usize;
     buf.as_chunk_mut().clear();
 
+    // Indexed scan fast path when `consts` constrains an indexed source column on a whole or `eqs`-filtered view.
+    let direct_src = rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
+    if direct_src
+        && !consts.is_empty()
+        && let Some((_, &(vc, lead_val))) = consts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(c, _))| view.src.indexed(src_cols[c]))
+            .min_by_key(|&(_, &(c, _))| view.src.estimated_matches(src_cols[c], false))
+    {
+        let lead_col = src_cols[vc];
+        let mut emit_src_row = |src_row: usize, check_eqs: bool| -> anyhow::Result<()> {
+            if check_eqs && !view.eqs.iter().all(|&(ec, ev)| view.src.value_memo(src_row, ec, &mut memo) == ev) {
+                return Ok(());
+            }
+            view.src.row_at_memo(src_row, &src_cols, &mut row, &mut memo);
+            if !consts.iter().all(|&(c, v)| row[c] == v) {
+                return Ok(());
+            }
+            if !tests.iter().all(|&(a, b)| row[a] == row[b]) {
+                return Ok(());
+            }
+            if let Some(r) = range
+                && !range_match(row[r.col], r, None)
+            {
+                return Ok(());
+            }
+            let chunk = buf.as_chunk_mut();
+            for &(col, slot) in binds {
+                chunk.set(slot, lane, row[col]);
+            }
+            chunk.set_live(lane);
+            lane += 1;
+            if lane == CHUNK {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+                buf.as_chunk_mut().clear();
+                lane = 0;
+            }
+            Ok(())
+        };
+        if !view.eqs.is_empty()
+            && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, &view.eqs)
+        {
+            for r in cands {
+                emit_src_row(r, false)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        let mut cb_err: Option<anyhow::Error> = None;
+        let ran = view.src.lookup_each(lead_col, &[lead_val], &mut |r| {
+            if cb_err.is_none()
+                && let Err(e) = emit_src_row(r, !view.eqs.is_empty())
+            {
+                cb_err = Some(e);
+            }
+        });
+        if ran {
+            if let Some(e) = cb_err {
+                return Err(e);
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        if let Some(cands) = view.src.lookup(lead_col, &[lead_val]) {
+            for r in cands {
+                emit_src_row(r, !view.eqs.is_empty())?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+    }
+
     let ids_opt = view.ids();
     let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
     for idx in 0..count {
@@ -861,10 +1048,12 @@ fn probe_source<R: RunAt + ?Sized>(
             false
         }
         ProbeSrc::Input(inp_idx) => {
-            let rel = &ctx.inputs[inp_idx];
-            if rel.view.is_some() {
-                return probe_held_view(rel, key_cols, key_vals, matches, memo);
+            if ctx.inputs[inp_idx].view.is_some() {
+                let rel = &ctx.inputs[inp_idx];
+                let view_maps = &mut ctx.input_view_maps[inp_idx];
+                return probe_held_view(rel, view_maps, key_cols, key_vals, matches, memo);
             }
+            let rel = &ctx.inputs[inp_idx];
             if key_cols.is_empty() {
                 for id in 0..rel.n as u32 {
                     if !is_dead(rel, id) {
@@ -999,9 +1188,17 @@ fn probe_source<R: RunAt + ?Sized>(
 }
 
 /// Probes a `HeldView` using `vtab::Source` indexed lookups for both whole views and constant-filtered (`eqs`) views
-/// without materializing `view.ids()` or linearly scanning the source. Returns `true` when `matches` holds raw
-/// `view.src` row ids directly, or `false` when `matches` holds view row indices (fallback over `view.ids()`).
-fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches: &mut Vec<u32>, memo: &mut u32) -> bool {
+/// without materializing `view.ids()` or linearly scanning the source, falling back to a lazy O(1) per-cone
+/// `ViewKeyMap` hash index when no source column in `key_cols` is indexed. Returns `true` when `matches` holds raw
+/// `view.src` row ids directly, or `false` when `matches` holds view row indices.
+fn probe_held_view(
+    rel: &HeldRel,
+    view_maps: &mut Vec<ViewKeyMap>,
+    key_cols: &[usize],
+    key_vals: &[i64],
+    matches: &mut Vec<u32>,
+    memo: &mut u32,
+) -> bool {
     let Some(view) = &rel.view else { return false };
     let ncols = view.cols.len();
     let mut sc_stack = [0usize; 8];
@@ -1016,27 +1213,39 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
         &sc_dyn
     };
 
+    if key_cols.is_empty() {
+        let count = view.ids().map_or_else(|| view.src.len(), |ids| ids.len());
+        for idx in 0..count {
+            if !is_dead(rel, idx as u32) {
+                matches.push(idx as u32);
+            }
+        }
+        return false;
+    }
+
     // Fast path: whole view OR constant-filtered view (`!view.eqs.is_empty()`), with no dead rows.
     // Probes `view.src` directly via indexed lookup (`lookup_in` / `lookup_columns` / `lookup_eq` / `lookup_each`),
     // avoiding O(N) `view.ids()` materialization and O(N²) linear scans on `field`/`kind`/`nearest` views.
     let direct_src = rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
-    if direct_src && !key_cols.is_empty() {
-        // Document-kept lookup when eqs are empty.
-        if view.eqs.is_empty()
-            && let Some(dc) = view.src.doc_column()
+    if direct_src {
+        let eqs = &view.eqs;
+        // Document-kept lookup (also applies to eqs-filtered views by checking `eqs` on the narrowed doc candidates).
+        if let Some(dc) = view.src.doc_column()
             && let Some(j) = key_cols.iter().position(|&c| src_cols[c] == dc)
             && let Some(i) = key_cols.iter().position(|&c| view.src.kept_to_doc(src_cols[c]))
             && let Some(cands) = view.src.lookup_in(src_cols[key_cols[i]], &[key_vals[i]], key_vals[j])
         {
             for r in cands {
-                if key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == i || idx == j || view.src.value_memo(r, src_cols[c], memo) == v) {
+                if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev)
+                    && key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == i || idx == j || view.src.value_memo(r, src_cols[c], memo) == v)
+                {
                     matches.push(r as u32);
                 }
             }
             return true;
         }
-        // Multi-column source lookup when eqs are empty.
-        if key_cols.len() > 1 && view.eqs.is_empty() {
+        // Multi-column source lookup (also applies to eqs-filtered views).
+        if key_cols.len() > 1 {
             let mut ksc_stack = [0usize; 8];
             let ksc_dyn: Vec<usize>;
             let ksc: &[usize] = if key_cols.len() <= 8 {
@@ -1050,7 +1259,9 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
             };
             if let Some(cands) = view.src.lookup_columns(ksc, key_vals) {
                 for r in cands {
-                    matches.push(r as u32);
+                    if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev) {
+                        matches.push(r as u32);
+                    }
                 }
                 return true;
             }
@@ -1063,8 +1274,8 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
         {
             let lead_col = src_cols[vc];
             let lead_val = key_vals[ki];
-            if !view.eqs.is_empty()
-                && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, &view.eqs)
+            if !eqs.is_empty()
+                && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, eqs)
             {
                 for r in cands {
                     if key_cols.iter().zip(key_vals).enumerate().all(|(idx, (&c, &v))| idx == ki || view.src.value_memo(r, src_cols[c], memo) == v) {
@@ -1073,7 +1284,6 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
                 }
                 return true;
             }
-            let eqs = &view.eqs;
             let mut ran = false;
             if view.src.lookup_each(lead_col, &[lead_val], &mut |r| {
                 if eqs.iter().all(|&(ec, ev)| view.src.value_memo(r, ec, memo) == ev)
@@ -1100,21 +1310,15 @@ fn probe_held_view(rel: &HeldRel, key_cols: &[usize], key_vals: &[i64], matches:
         }
     }
 
-    let mut row_stack = [0i64; 8];
-    let mut row_dyn = if ncols > 8 { vec![0i64; ncols] } else { Vec::new() };
-    let row: &mut [i64] = if ncols <= 8 { &mut row_stack[..ncols] } else { &mut row_dyn[..ncols] };
-    let ids_opt = view.ids();
-    let count = ids_opt.map_or_else(|| view.src.len(), |ids| ids.len());
-    for idx in 0..count {
-        if is_dead(rel, idx as u32) {
-            continue;
-        }
-        let src_row = ids_opt.map_or(idx, |ids| ids[idx] as usize);
-        view.src.row_at_memo(src_row, src_cols, row, memo);
-        if key_cols.iter().zip(key_vals).all(|(&c, &v)| row[c] == v) {
-            matches.push(idx as u32);
-        }
-    }
+    // Fallback when no source index applies: build a lazy O(1) per-cone hash index on `key_cols` once
+    // instead of scanning the entire view on every probe.
+    let mi = if let Some(pos) = view_maps.iter().position(|m| m.matches_cols(key_cols)) {
+        pos
+    } else {
+        view_maps.push(ViewKeyMap::build(rel, view, src_cols, key_cols));
+        view_maps.len() - 1
+    };
+    view_maps[mi].probe(key_vals, matches);
     false
 }
 

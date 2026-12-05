@@ -130,27 +130,31 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
     }
     let has_type_alias = source.contains("TypeAlias");
     let mut aliased_checked = false;
-    let mut has_typing_alias = false;
-    let mut check_aliased = |f: crate::code_rule_dsl::facts::core::FactsIn<'_>| -> bool {
+    let mut has_callable_alias = false;
+    let mut has_subscript_alias = false;
+    let mut check_aliased = |f: crate::code_rule_dsl::facts::core::FactsIn<'_>, for_call: bool| -> bool {
         if !aliased_checked {
             aliased_checked = true;
             if let Some(ac) = alias_code {
                 f.each_of_kind(kind_atom(tag, ac), &mut |aid| {
-                    if has_typing_alias {
+                    if has_callable_alias && has_subscript_alias {
                         return;
                     }
                     let (a, b) = (f.start(aid) as usize, f.end(aid) as usize);
                     if let Some(seg) = source.get(a..b) {
                         let orig = seg.split_once(" as ").map_or(seg, |(l, _)| l).trim();
                         let last = orig.rsplit('.').next().unwrap_or(orig);
-                        if TYPING_CALLABLES.contains(&last) || SUBSCRIPT_MEMBERS.contains(&last) {
-                            has_typing_alias = true;
+                        if TYPING_CALLABLES.contains(&last) {
+                            has_callable_alias = true;
+                        }
+                        if last != "Literal" && SUBSCRIPT_MEMBERS.contains(&last) {
+                            has_subscript_alias = true;
                         }
                     }
                 });
             }
         }
-        has_typing_alias
+        if for_call { has_callable_alias } else { has_subscript_alias }
     };
 
     let mut may = false;
@@ -181,7 +185,7 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
                                 return;
                             }
                         }
-                        if check_aliased(f) {
+                        if check_aliased(f, true) {
                             may = true;
                             return;
                         }
@@ -189,12 +193,19 @@ fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>
                     "subscript" => {
                         if let Some(&val) = f.children(p).first() {
                             let (a, b) = (f.start(val) as usize, f.end(val) as usize);
-                            if source.get(a..b).is_some_and(|s| SUBSCRIPT_MEMBERS.contains(&last_ident(s))) {
-                                may = true;
-                                return;
+                            if let Some(s) = source.get(a..b) {
+                                let ident = last_ident(s);
+                                // `Literal[...]` sets `TYPING_LITERAL = true`: no string inside it is a type definition.
+                                if ident == "Literal" {
+                                    return;
+                                }
+                                if SUBSCRIPT_MEMBERS.contains(&ident) {
+                                    may = true;
+                                    return;
+                                }
                             }
                         }
-                        if check_aliased(f) {
+                        if check_aliased(f, false) {
                             may = true;
                             return;
                         }

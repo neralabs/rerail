@@ -4396,9 +4396,9 @@ impl<'a> Run<'a, '_> {
         for &m in &cone.strata {
             let scc = super::front::CompAt::of(sccs, m);
             let rules = &by_stratum[m];
-            match self.setfix_spec(&scc, rules)? {
-                Specced::Made(specd) => specs.push(specd.spec),
-                Specced::Ended(_) => {
+            match self.setfix_spec(&scc, rules) {
+                Ok(Specced::Made(specd)) => specs.push(specd.spec),
+                Ok(Specced::Ended(_)) | Err(_) => {
                     ok = false;
                     break;
                 }

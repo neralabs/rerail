@@ -690,9 +690,17 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         if any_named.contains(&q) {
             continue;
         }
-        let qt = syms.text(q).to_owned();
-        let (m, x) = split_dot(&qt);
-        let (m, x) = (syms.sym(m), syms.sym(x));
+        let (m, x) = {
+            let (ms, xs) = split_dot(syms.text(q));
+            if let (Some(m), Some(x)) = (syms.get(ms), syms.get(xs)) {
+                (m, x)
+            } else {
+                scratch.clear();
+                scratch.push_str(syms.text(q));
+                let (ms, xs) = split_dot(&scratch);
+                (syms.sym(ms), syms.sym(xs))
+            }
+        };
         let mut via: Vec<S> = Vec::new();
         for &t in imported.get(&(m, x)).map_or(&[][..], Vec::as_slice) {
             via_import.insert((q, t, h));
@@ -709,8 +717,10 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                 loop {
                     walk.insert((q, p, h));
                     if binder.contains(&p) {
+                        scratch.clear();
+                        scratch.push_str(syms.text(q));
                         let pl = strlen(syms.text(p));
-                        let rest = substr(&qt, pl + 1, strlen(&qt).saturating_sub(pl + 1));
+                        let rest = substr(&scratch, pl + 1, strlen(&scratch).saturating_sub(pl + 1));
                         let rs = syms.sym(&rest);
                         hit.insert((q, p, rs, h));
                         for &t in alias_target.get(&p).map_or(&[][..], Vec::as_slice) {
@@ -721,8 +731,16 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                         }
                         break;
                     }
-                    let pt = syms.text(p).to_owned();
-                    let p2 = syms.sym(split_dot(&pt).0);
+                    let p2 = {
+                        let head = split_dot(syms.text(p)).0;
+                        if let Some(p2) = syms.get(head) {
+                            p2
+                        } else {
+                            scratch.clear();
+                            scratch.push_str(head);
+                            syms.sym(&scratch)
+                        }
+                    };
                     if p2 == p {
                         break;
                     }
@@ -750,8 +768,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
             }
             reach.push(q);
             if !any_named.contains(&q) {
-                let qt = syms.text(q).to_owned();
-                let (m, x) = split_dot(&qt);
+                let (m, x) = split_dot(syms.text(q));
                 if let (Some(m), Some(x)) = (syms.get(m), syms.get(x)) {
                     stack.extend(imported.get(&(m, x)).map_or(&[][..], Vec::as_slice));
                 }
@@ -767,8 +784,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
                 if any_named.contains(&q) {
                     continue;
                 }
-                let qt = syms.text(q).to_owned();
-                let (m, x) = split_dot(&qt);
+                let (m, x) = split_dot(syms.text(q));
                 let (Some(m), Some(x)) = (syms.get(m), syms.get(x)) else { continue };
                 let mut more: Vec<S> = Vec::new();
                 for t in imported.get(&(m, x)).map_or(&[][..], Vec::as_slice) {
@@ -1037,8 +1053,7 @@ fn links(reads: &FxHashMap<&str, Read>, given: &dyn Fn(&str) -> bool, syms: &mut
         if any_named.contains(&q) || !opaque.contains(&q) {
             continue;
         }
-        let qt = syms.text(q).to_owned();
-        let (m, x) = split_dot(&qt);
+        let (m, x) = split_dot(syms.text(q));
         if !syms.get(m).zip(syms.get(x)).is_some_and(|mx| bare_imported.contains(&mx)) {
             open_name.insert(q);
         }
