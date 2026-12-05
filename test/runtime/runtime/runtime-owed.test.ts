@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -175,9 +175,9 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
     get evaluators() {
       return evaluators;
     },
-    /** A steer for `a.ts`, pending for the session's next answer; its rule holds `texts` too (a title, an origin). */
-    steer: async (content = STEER, texts: Readonly<Record<string, string>> = {}) => await delivery!.requestSteer(session.sessionId, "steer", content, {
-      revision: 0, scope: ["a.ts"], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered", ...texts }],
+    /** A steer for `path`, pending for the session's next answer; its rule holds `texts` too (a title, an origin). */
+    steer: async (content = STEER, texts: Readonly<Record<string, string>> = {}, path = "a.ts") => await delivery!.requestSteer(session.sessionId, "steer", content, {
+      revision: 0, scope: [path], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered", ...texts }],
     }),
     /** `path`'s finding, held for the yield's digest (with the experimental digest on), its rule from `source`. */
     hold: async (path = "a.ts", source?: SteerRuleSource) => await delivery!.requestSteer(session.sessionId, "steer", renderSteer([finding(path)]), {
@@ -422,6 +422,70 @@ describe("what a session owes its agent while it is closed", () => {
       expect(ledger).not.toContain("Do not write bad.");
       expect((await owing.prompt("after-restart")).map(delivery => delivery.content)).toEqual([`Move \`const key = "${REDACTED}"\` to the environment.`]);
     } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  // A file named like a token, which the scrub would redact: the ledger keeps where the session reads its name back as
+  // written, so the session opened again finds the file as it saw it, and what it owes there is not stale.
+  it("still owes after a restart the steer of a file whose name holds a token, and keeps its name in the ledger as written", async () => {
+    const owing = await owingSession();
+    try {
+      const path = `${SECRET}.ts`;
+      await writeFile(join(owing.root, path), "export const b = 1;\n");
+      await owing.steer(STEER, {}, path);
+      await owing.reopen();
+      const ledger = await readFile(owing.ledger, "utf8");
+      expect((await owing.prompt("after-restart")).map(delivery => delivery.content)).toEqual([STEER]);
+      expect(ledger).toContain(`"scope":[${JSON.stringify(path)}],"digests":{${JSON.stringify(path)}:`);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  it("still owes after a restart the held finding of a file whose name holds a token, and keeps its name in the ledger as written", async () => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_MISSED_STEER_DIGEST", "1");
+    const owing = await owingSession();
+    try {
+      const path = `${SECRET}.ts`;
+      await writeFile(join(owing.root, path), "export const b = 1;\n");
+      await owing.hold(path);
+      await owing.reopen();
+      const ledger = await readFile(owing.ledger, "utf8");
+      expect(await owing.prompt("after-restart")).toEqual([]);
+      await owing.runtime.codeRulesOpened(owing.session.sessionId);
+      expect((await owing.turnEnd("turn")).map(delivery => delivery.content)).toEqual([renderSteer([finding(path)], { kind: "late" })]);
+      expect(ledger).toContain(`"id":${JSON.stringify(`no-bad:${path}`)}`);
+      expect(ledger).toContain(`"path":${JSON.stringify(path)}`);
+    } finally {
+      await owing.runtime.dispose();
+    }
+  });
+
+  // The session opened again begins a call its ledger held open with the files, folder and preimages the call named, and
+  // checks its edit against them once its result comes.
+  it("begins a call left open across a restart with the file, folder and preimage it named, each holding a token, as written", async () => {
+    const owing = await owingSession();
+    const { session } = owing;
+    const begin = vi.spyOn(CodeRuleBridge.prototype, "begin");
+    try {
+      const name = `${SECRET}.ts`;
+      const file = join(owing.root, name);
+      const cwd = join(owing.root, SECRET);
+      await writeFile(file, "export const b = 1;\n");
+      await mkdir(cwd);
+      await owing.runtime.ingest({
+        kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", cwd,
+        input: { file_path: file, content: BAD }, effect: { kind: "edit", files: [file] },
+      });
+      await owing.reopen();
+      await writeFile(file, BAD);
+      await owing.runtime.ingest({ kind: "result", eventId: "result", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", output: "ok" });
+      const restored = () => begin.mock.calls.filter(([id, , , preimages]) => id === "t1" && preimages !== undefined).map(args => args.slice(1, 5));
+      await waitForCheck(owing, () => expect(restored()).not.toEqual([]));
+      expect(restored()[0]).toEqual([{ kind: "edit", files: [file] }, undefined, { [name]: { text: "export const b = 1;\n" } }, cwd]);
+    } finally {
+      begin.mockRestore();
       await owing.runtime.dispose();
     }
   });

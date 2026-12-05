@@ -1151,11 +1151,14 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     }
   });
 
-  /** Writes `line(token)` as the ledger's one line and expects the scrub to write it with each copy of the token redacted. */
-  async function expectLineRedacted(line: (token: string) => Record<string, unknown>): Promise<void> {
+  /**
+   * Writes `line(token, kept)` as the ledger's one line and expects the scrub to write it with each copy of the token
+   * redacted, and `kept`, a token of another shape where the line names a file or a finding, as written.
+   */
+  async function expectLineRedacted(line: (token: string, kept: string) => Record<string, unknown>): Promise<void> {
     const { ledger, token, live, printed } = await scrubFixture();
     try {
-      const written = JSON.stringify(line(token));
+      const written = JSON.stringify(line(token, ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("")));
       writeFileSync(ledger, `${written}\n`);
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
@@ -1165,26 +1168,74 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(ledger, "utf8")).toBe(after);
+      expect(printed()).toMatch(/Scrubbed 0 lines in 0 session ledgers\b/u);
     } finally {
       live.$client.close();
     }
   }
 
-  // A code-rule call's preimages take their own form; the rest of its line is walked as any line is.
-  it("scrubs a code-rule call's secret under an added key and in its folder, paths and effect, and keeps its preimage's text", async () => {
-    await expectLineRedacted(token => ({
-      type: "policy-call", toolCallId: "c1", toolName: "Bash", paths: [`keys/${token}.txt`], preimagesFrom: "checkout",
+  // A session opened again checks a call that was open by the files and folder its line names, so they are kept as
+  // written; its preimages take their own form, and the rest of its line is walked as any line is.
+  it("keeps as written a code-rule call's folder and paths, scrubs a secret in its command and under an added key, and keeps its preimage's text", async () => {
+    await expectLineRedacted((token, kept) => ({
+      type: "policy-call", toolCallId: "c1", toolName: "Bash", paths: [`keys/${kept}.txt`], preimagesFrom: "checkout",
       preimages: { "a.ts": { text: "export const a = 1;\n", [added]: `key ${token}` } },
-      cwd: `/work/${token}`, effect: { kind: "command", command: `echo ${token} > key.txt`, shell: "posix", background: false },
+      cwd: `/work/${kept}`, effect: { kind: "command", command: `echo ${token} > key.txt`, shell: "posix", background: false },
       [added]: `key ${token}`,
     }));
   });
 
-  it("scrubs a secret in the path that names a code-rule call's preimage, and keeps its text", async () => {
-    await expectLineRedacted(token => ({
-      type: "policy-call", toolCallId: "c1", toolName: "Write", paths: ["a.ts"], preimagesFrom: "checkout",
-      preimages: { [`keys/${token}.txt`]: { text: "export const a = 1;\n" } },
-    }));
+  // The keyed rule redacts each `password=` path below to one marker, with no hash: scrubbed, two files would be one.
+  it("keeps as written the paths of a code-rule call's preimages and of the files its edit wrote, two the scrub makes one among them, and scrubs a secret under an added key", async () => {
+    await expectLineRedacted((token, kept) => {
+      const files = [`keys/${kept}.txt`, ...[1, 2].map(() => `env/password=${randomUUID().replaceAll("-", "")}`)];
+      return {
+        type: "policy-call", toolCallId: "c1", toolName: "Write", paths: files, preimagesFrom: "checkout",
+        preimages: Object.fromEntries(files.map(file => [file, { text: "export const a = 1;\n", [added]: `key ${token}` }])),
+        effect: { kind: "edit", files, [added]: `key ${token}` },
+      };
+    });
+  });
+
+  // A session opened again judges what it owes stale by the files each item names and what each held, and steers on
+  // what identifies a finding (`VIOLATION_IDENTITY`), so they are kept as written. Each identity name holds `kept`.
+  it("keeps as written the files an owed steer and finding name and what identifies the finding, and scrubs a secret in any other string", async () => {
+    await expectLineRedacted((token, kept) => {
+      const file = `keys/${kept}.ts`;
+      const files = [file, ...[1, 2].map(() => `env/password=${randomUUID().replaceAll("-", "")}`)];
+      const digests = Object.fromEntries(files.map(path => [path, "0".repeat(64)]));
+      const delivery = { sessionId: "s1", requested: "steer", mechanism: "additional-context", content: `key ${token}`, ruleIds: [], [added]: `key ${token}` };
+      const span = { startByte: 0, endByte: 5, startLine: 1, startColumn: 1, endLine: 1, endColumn: 6, note: kept };
+      const violation = {
+        id: `v-${kept}`, ruleId: `acme:${kept}`, clauseId: `c-${kept}`, code: `C-${kept}`, mode: `steer ${kept}`, path: file, span,
+        message: `key ${token}`, [added]: `key ${token}`,
+      };
+      return {
+        type: "owed",
+        steers: [{ delivery, scope: files, digests: { ...digests, [`old/${kept}.ts`]: `key ${token}` }, [added]: `key ${token}` }],
+        findings: [{ violation, source: null, scope: [file], digests, [added]: `key ${token}` }],
+        [added]: `key ${token}`,
+      };
+    });
+  });
+
+  // Only a damaged file or a hand edit gives a preimage a read error that is no text. A rewind puts a preimage's text back
+  // as the file, so one that holds a secret is kept as its SHA-256 and size alone, never redacted.
+  it("keeps only the SHA-256 and size of a code-rule call preimage whose text holds a secret, whatever its read error holds", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const text = `const key = "${token}";\n`;
+      const line = { type: "policy-call", toolCallId: "c1", toolName: "Write", paths: ["a.ts"], preimagesFrom: "checkout", preimages: { "a.ts": { text, readError: null } } };
+      writeFileSync(ledger, `${JSON.stringify(line)}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const withheld = { sha256: createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text) };
+      expect(JSON.parse(readFileSync(ledger, "utf8"))).toEqual({ ...line, preimages: { "a.ts": { withheld } } });
+      expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
+    } finally {
+      live.$client.close();
+    }
   });
 
   /**
