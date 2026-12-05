@@ -1591,13 +1591,27 @@ describe("Rerail daemon", () => {
   /** The keywords that only annotate a schema, for which a validator compiles no check. */
   const ANNOTATIONS = new Set(["$schema", "$comment", "title", "description", "examples", "default", "deprecated", "readOnly", "writeOnly"]);
 
+  /** Whether a node is an object with no entries: `{}`, as a schema any value, as named schemas none. */
+  const isEmptyObject = (node: unknown): boolean => isJsonNode(node) && !Array.isArray(node) && Object.keys(node).length === 0;
+
   /**
-   * Whether an output schema's definition is declared open: any object, a schema of type object and no other keyword
-   * but annotations, so none that restricts the object (`properties`, `required`, `additionalProperties`, a `$ref`, a
-   * combinator).
+   * The keywords an object schema may hold that restrict nothing, each with the values at which it restricts nothing:
+   * zod writes `z.looseObject({})` with an empty `properties` and an `additionalProperties` of `{}`.
+   */
+  const UNRESTRICTING: ReadonlyMap<string, (value: unknown) => boolean> = new Map([
+    ["type", (value: unknown) => value === "object"],
+    ["properties", isEmptyObject],
+    ["additionalProperties", (value: unknown) => value === true || isEmptyObject(value)],
+  ]);
+
+  /**
+   * Whether an output schema's definition is declared open: any object, a schema of type object whose other keywords
+   * are annotations or restrict nothing, so none that restricts the object (a `properties` that names a field,
+   * `required`, an `additionalProperties` of `false` or of a schema with a keyword, a `$ref`, a combinator).
    */
   const declaredOpen = (definition: unknown): boolean =>
-    isJsonNode(definition) && definition["type"] === "object" && Object.keys(definition).every(key => key === "type" || ANNOTATIONS.has(key));
+    isJsonNode(definition) && definition["type"] === "object"
+    && Object.entries(definition).every(([key, value]) => ANNOTATIONS.has(key) || UNRESTRICTING.get(key)?.(value) === true);
 
   /** How an output schema's definition of the code rule document declares it: open, written out, or none. */
   const documentDeclared = (definition: unknown): string => (definition === undefined ? "none" : declaredOpen(definition) ? "open" : "written out");
@@ -1613,6 +1627,11 @@ describe("Rerail daemon", () => {
     const answers = Object.values(document.paths).flatMap(path => Object.values(path))
       .map(operation => ({ id: operation.operationId, answer: operation.responses["200"]?.content?.["application/json"]?.schema }));
     return answers.filter(({ answer }) => reachedNames(answer, document.components.schemas, "#/components/schemas/").includes(name)).map(({ id }) => id).sort();
+  }
+
+  /** The tools whose answers hold a code rule, as the OpenAPI document `daemon` serves gives each answer, sorted. */
+  async function codeRuleHolders(daemon: RerailDaemon): Promise<string[]> {
+    return operationsReaching((await getJson<OpenApiDocument>(daemon, "/openapi.json")).body, CODE_RULE);
   }
 
   /** `node` with each `$ref` written as `#`: a part of a schema reads the same whatever its definitions are named. */
@@ -1673,9 +1692,7 @@ describe("Rerail daemon", () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
     const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
-    const { body } = await getJson<OpenApiDocument>(daemon, "/openapi.json");
-    // The tools whose answers hold a code rule, as the OpenAPI document gives each answer.
-    const holders = operationsReaching(body, CODE_RULE);
+    const holders = await codeRuleHolders(daemon);
     const holder = tools.find(tool => holders.includes(tool.name));
     expect(holder).toBeDefined();
     const own = await sdkOwnListing(tools.map(tool => tool.name));
@@ -1709,18 +1726,21 @@ describe("Rerail daemon", () => {
     named || !ANNOTATIONS.has(key) ? schemaNodes(value, !named && NAMED_SCHEMAS.has(key)) : 0;
 
   /**
-   * The schema nodes a validator compiles of a tool's output schema, as the SDK's Ajv compiles it: its body; each
-   * definition the body reaches that holds a `$ref` once, as one function every reference calls; and each one that holds
-   * none once for each reference to it, since Ajv writes such a definition in place at each one (its `inlineRefs`
-   * option, on by default).
+   * The parts of a tool's output schema a validator compiles, as the SDK's Ajv compiles it: its body; each definition
+   * the body reaches that holds a `$ref` once, as one function every reference calls; and each one that holds none once
+   * for each reference to it, since Ajv writes such a definition in place at each one (its `inlineRefs` option, on by
+   * default).
    */
-  function compiledNodes(tool: Tool): number {
+  function compiledParts(tool: Tool): unknown[] {
     const definitions = outputDefinitions(tool);
     const shared = reachedDefinitions(tool).filter(name => refNames(definitions[name], "").length > 0);
     const compiledOnce = [outputBody(tool), ...shared.map(name => definitions[name])];
     const inPlace = compiledOnce.flatMap(node => refNames(node, "#/definitions/")).filter(name => !shared.includes(name));
-    return [...compiledOnce, ...inPlace.map(name => definitions[name])].reduce<number>((nodes, node) => nodes + schemaNodes(node), 0);
+    return [...compiledOnce, ...inPlace.map(name => definitions[name])];
   }
+
+  /** The schema nodes a validator compiles of a tool's output schema: those of each of its {@link compiledParts}. */
+  const compiledNodes = (tool: Tool): number => compiledParts(tool).reduce<number>((nodes, node) => nodes + schemaNodes(node), 0);
 
   /**
    * The most schema nodes one tool's answer check may give a validator to compile. An SDK client compiles a check of
@@ -1733,35 +1753,87 @@ describe("Rerail daemon", () => {
    */
   const ANSWER_CHECK_MAX_NODES = 1_750;
 
-  /** Each tool `daemon` lists with an output schema, and the schema nodes a validator compiles of it. */
-  async function listedChecks(daemon: RerailDaemon): Promise<Array<{ tool: string; nodes: number }>> {
+  /** Each tool `daemon` lists with an output schema. */
+  async function listedOutputs(daemon: RerailDaemon): Promise<Tool[]> {
     const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
-    return tools.filter(tool => tool.outputSchema !== undefined).map(tool => ({ tool: tool.name, nodes: compiledNodes(tool) }));
+    return tools.filter(tool => tool.outputSchema !== undefined);
   }
 
   // What each listed tool gives a client to compile, which no load on the machine changes.
   it("lists every MCP tool's answer check within the schema nodes a client compiles for one", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const checks = await listedChecks(await start());
+    const checks = (await listedOutputs(await start())).map(tool => ({ tool: tool.name, nodes: compiledNodes(tool) }));
     expect(checks.length).toBeGreaterThan(0);
     expect(checks.filter(check => check.nodes > ANSWER_CHECK_MAX_NODES)).toEqual([]);
   });
 
   /**
-   * The most schema nodes all listed tools' answer checks may give a validator to compile together: an SDK client
-   * compiles every one at each listing, whichever tools it then calls. Today's total, as `compiledNodes` counts it, is
-   * 8,293 nodes over the 45 checks the test daemon lists; the budget leaves it a quarter more, as the bound for one
-   * does: about eleven more tools of today's mean size, 184 nodes. With the code rule document written out in the
-   * five rule tools it was 35,643.
+   * One node of a compiled check as the repetition bound reads it: its shape, the text a validator compiles from it
+   * (annotations left out, each `$ref` written as `#`, so a part reads the same whatever its definitions are named);
+   * its schema nodes, as {@link schemaNodes} counts them; and the nodes right below it.
    */
-  const LISTING_MAX_NODES = 10_400;
+  interface CheckNode {
+    readonly shape: string;
+    readonly nodes: number;
+    readonly below: readonly CheckNode[];
+  }
 
-  // What the whole listing gives a client to compile, which the bound for one tool leaves growing with each tool.
-  it("lists all MCP tools' answer checks within the schema nodes a client compiles at each listing", async () => {
+  /** `node` read as a {@link CheckNode}; `named` when `node` maps names to schemas, as {@link schemaNodes} reads it. */
+  function checkNode(node: unknown, named = false): CheckNode {
+    if (!isJsonNode(node)) return { shape: JSON.stringify(node), nodes: 1, below: [] };
+    const entries = Object.entries(node).filter(([key]) => named || !ANNOTATIONS.has(key));
+    const below = entries.map(([key, value]) => checkNode(!named && key === "$ref" ? "#" : value, !named && NAMED_SCHEMAS.has(key)));
+    const [open, close] = Array.isArray(node) ? ["[", "]"] : ["{", "}"];
+    const shape = `${open}${entries.map(([key], index) => `${JSON.stringify(key)}:${below[index]!.shape}`).join(",")}${close}`;
+    return { shape, nodes: below.reduce((nodes, entry) => nodes + entry.nodes, 1), below };
+  }
+
+  /** `node` and every node below it. */
+  const checkNodesOf = (node: CheckNode): CheckNode[] => [node, ...node.below.flatMap(checkNodesOf)];
+
+  /** The nodes of `node` in a part of `least` nodes or more that two checks hold, as `holders` gives the tools by shape. */
+  function repeatedNodes(node: CheckNode, holders: ReadonlyMap<string, ReadonlySet<string>>, least: number): number {
+    if (node.nodes >= least && holders.get(node.shape)!.size > 1) return node.nodes;
+    return node.below.reduce((nodes, below) => nodes + repeatedNodes(below, holders, least), 0);
+  }
+
+  /**
+   * For each of `tools`' answer checks, as {@link compiledParts} gives it, the schema nodes that sit in a part of
+   * `least` nodes or more that another tool's check also holds whole: a client compiles such a part once for each check.
+   */
+  function repeatedAcrossChecks(tools: readonly Tool[], least: number): Array<{ tool: string; repeated: number }> {
+    const checks = tools.map(tool => ({ tool: tool.name, parts: compiledParts(tool).map(part => checkNode(part)) }));
+    const holders = new Map<string, Set<string>>();
+    for (const { tool, parts } of checks) {
+      for (const node of parts.flatMap(checkNodesOf)) holders.set(node.shape, (holders.get(node.shape) ?? new Set<string>()).add(tool));
+    }
+    return checks.map(({ tool, parts }) => ({ tool, repeated: parts.reduce((nodes, part) => nodes + repeatedNodes(part, holders, least), 0) }));
+  }
+
+  /**
+   * The least schema nodes of a part the repetition bound counts. Today the largest part two tools' checks share is a
+   * record both answer, 471 nodes (audit_settings_get's and audit_settings_update's settings). With the code rule
+   * document written out in the five rule tools, each of them held whole five parts of it of 707 to 1,170 nodes.
+   */
+  const REPEATED_PART_MIN_NODES = 500;
+
+  /**
+   * The most schema nodes all listed checks may hold in parts of {@link REPEATED_PART_MIN_NODES} or more that two or
+   * more of them hold whole: what one check may hold ({@link ANSWER_CHECK_MAX_NODES}). Today none. With the code rule
+   * document written out in the five rule tools, 27,437 of the listing's 35,643 nodes. A tool added with records of its
+   * own, or with the records other tools answer today, adds none.
+   */
+  const LISTING_MAX_REPEATED_NODES = ANSWER_CHECK_MAX_NODES;
+
+  // A client compiles each listed check by itself, so a definition written out in several tools' outputs is compiled
+  // once for each: the bound for one tool does not see it, and a bound on all checks together trips on each new tool.
+  it("lists no more nodes in large parts that several MCP tools' answer checks each hold than one check may hold", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const checks = await listedChecks(await start());
+    const checks = repeatedAcrossChecks(await listedOutputs(await start()), REPEATED_PART_MIN_NODES);
     expect(checks.length).toBeGreaterThan(0);
-    expect(checks.reduce((nodes, check) => nodes + check.nodes, 0), `${checks.length} checks`).toBeLessThanOrEqual(LISTING_MAX_NODES);
+    const holding = checks.filter(check => check.repeated > 0);
+    const repeated = holding.reduce((nodes, check) => nodes + check.repeated, 0);
+    expect(repeated, JSON.stringify(holding)).toBeLessThanOrEqual(LISTING_MAX_REPEATED_NODES);
   });
 
   /** The tools whose answers the answers case reads, each holding code rule documents whole. */
@@ -1778,17 +1850,17 @@ describe("Rerail daemon", () => {
    * Copies of `answer`, each with one field of one of its records of a code rule removed or set to a number, and which:
    * a field of the record around the rule, or with `inRule` a field of the rule document itself.
    */
-  function brokenCopies(answer: unknown, inRule: boolean): Array<{ broken: string; mistyped: boolean; copy: unknown }> {
+  function brokenCopies(answer: unknown, inRule: boolean): Array<{ broken: string; copy: unknown }> {
     const target = (record: Record<string, unknown>): Record<string, unknown> => (inRule ? record["rule"] as Record<string, unknown> : record);
     const where = inRule ? "its rule's " : "";
     const changes = codeRuleRecordsIn(answer).flatMap((record, index) => Object.keys(target(record)).flatMap(field => [
-      { broken: `record ${index} without ${where}${field}`, mistyped: false, index, change: (fields: Record<string, unknown>) => Reflect.deleteProperty(fields, field) },
-      { broken: `record ${index} with ${where}${field} 42`, mistyped: true, index, change: (fields: Record<string, unknown>) => Reflect.set(fields, field, 42) },
+      { broken: `record ${index} without ${where}${field}`, index, change: (fields: Record<string, unknown>) => Reflect.deleteProperty(fields, field) },
+      { broken: `record ${index} with ${where}${field} 42`, index, change: (fields: Record<string, unknown>) => Reflect.set(fields, field, 42) },
     ]));
-    return changes.map(({ broken, mistyped, index, change }) => {
+    return changes.map(({ broken, index, change }) => {
       const copy = structuredClone(answer);
       change(target(codeRuleRecordsIn(copy)[index]!));
-      return { broken, mistyped, copy };
+      return { broken, copy };
     });
   }
 
@@ -1830,15 +1902,16 @@ describe("Rerail daemon", () => {
    * in. Once it has listed the tools, the SDK's own client checks each answer that holds structured content against the
    * output schema the daemon listed for its tool, throws for one that fails, and adds each answer it checks to `checked`.
    */
-  async function ruleToolsClient(checked: unknown[] = []): Promise<Client> {
+  async function ruleToolsClient(checked: unknown[] = []): Promise<{ client: Client; daemon: RerailDaemon }> {
     root = await realpath(await mkdtemp(join(tmpdir(), "rerail-daemon-")));
     installJsonPack("complexity", ["complexity-cyclomatic-python"], join(root, "home"));
     startTestRepository(root, join(root, "rerail.sqlite"));
-    return mcpClient(await start(), { [CALLER_CWD_HEADER]: encodeURIComponent(root) }, checked);
+    const daemon = await start();
+    return { client: await mcpClient(daemon, { [CALLER_CWD_HEADER]: encodeURIComponent(root) }, checked), daemon };
   }
 
   it("answers an error in place of a rule tool's answer that holds a broken code rule", async () => {
-    const client = await ruleToolsClient();
+    const { client } = await ruleToolsClient();
     // Every read of a stored or installed code rule parses it, so no handler answers a broken one; here each rule tool's
     // handler stands in for one that does, answering its real answer with one rule's id a number.
     const broken: string[] = [];
@@ -1872,14 +1945,17 @@ describe("Rerail daemon", () => {
 
   it("accepts each rule tool's answer by its listing, refusing what the SDK's own listing refuses but in the rule, which the daemon refuses", async () => {
     const checked: unknown[] = [];
-    const client = await ruleToolsClient(checked);
+    const { client, daemon } = await ruleToolsClient(checked);
     try {
       // As a coding agent's client, which lists the tools before it calls one: the SDK's own client then checks each
       // rule tool's answer against the output schema the daemon lists, and the case's calls throw for one that fails.
       const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool]));
       const answers = await ruleToolAnswers(client);
       expect(checked.length, "answers the SDK's client checked").toBe(ruleToolCalls().length);
-      expect([...listed.values()].filter(tool => CODE_RULE in outputDefinitions(tool)).map(tool => tool.name).sort()).toEqual([...RULE_TOOLS]);
+      // The SDK's client reads the document declared in each tool whose answer holds a code rule, as the OpenAPI
+      // document gives each answer, and in no other.
+      const declaring = [...listed.values()].filter(tool => CODE_RULE in outputDefinitions(tool)).map(tool => tool.name).sort();
+      expect(declaring).toEqual(await codeRuleHolders(daemon));
       const own = await sdkOwnListing(RULE_TOOLS);
       const ownCompiler = new AjvJsonSchemaValidator();
       for (const name of RULE_TOOLS) {
@@ -1894,10 +1970,9 @@ describe("Rerail daemon", () => {
         expect(records.filter(copy => copy.listed !== copy.own), name).toEqual([]);
         // In the rule the listing is open. The daemon checks each answer against the operation's own schema before it
         // sends it (the case that answers an error in place of a broken rule sends one through it), and that schema
-        // refuses each rule field of a wrong type the SDK's own listing refuses; its parse fills in a removed field that
-        // has a default, which the SDK's own listing, written in the output form, requires.
+        // refuses each copy with a rule field removed or of a wrong type that the SDK's own listing refuses.
         const output = operations.find(operation => operation.id === name)!.output;
-        const rules = await Promise.all(brokenCopies(answer, true).filter(({ mistyped }) => mistyped).map(async ({ broken, copy }) =>
+        const rules = await Promise.all(brokenCopies(answer, true).map(async ({ broken, copy }) =>
           ({ broken, own: ownCheck(copy).valid, operation: (await output.safeParseAsync(copy)).success })));
         expect(rules.filter(copy => !copy.own).length, name).toBeGreaterThan(0);
         expect(rules.filter(copy => !copy.own && copy.operation), name).toEqual([]);
