@@ -18,9 +18,8 @@
 //   6. Qualified names: qn, then sym_of (python/names follows re-exports through the phase py_names).
 //   7. Interface (after "==== interface"): what rule files use: scope_node, binding, ref_site, sym_of, annotation,
 //      catches, class_def/class_base (by symbol: class_named)/subclass (by document: `subclass(d, q, b)`), the site_* binding filters.
-//   From layers 1-6, rules may also use: bound_in(s, x) (scope s binds x), swalk(s0, x, s) and walk(n, x, s)
-//   together (the scopes lookup visits from n: its start s0's shared walk, `wstart(n, s0)`, and its own), look(n, x,
-//   s) (the one it lands on), miss(n, x) and builtin_ref(n, x) (nothing in the file
+//   From layers 1-6, rules may also use: bound_in(s, x) (scope s binds x), walk(n, x, s) and look(n, x, s) (the
+//   scopes lookup visits from n, and the one it lands on), miss(n, x) and builtin_ref(n, x) (nothing in the file
 //   binds x), and builtin(x), typing_mod(m), py_keyword(x) (the tables at the end); python/calls also uses
 //   live_def, live_asg, qn and attr_of. The rest of layers 1-6 is internal.
 //
@@ -213,27 +212,8 @@ bound_in(c, x) :- kind(c, "class_definition"), (x = "__qualname__" ; x = "__modu
 // Recursive, but only over the scope chain, so it is short. The negation !bound_in is on a lower stratum.
 // Python detail modelled: a name bound anywhere in a function is local to the whole function (no "use before
 // assignment" check), which is why bound_in ignores statement order.
-// The chain is walked once a (start scope, name), shared by every read of the name that starts there (`swalk`): a
-// name is read about twice from one start (4.9 M reads, 2.3 M pairs over the corpus `all`). A read walks on its own
-// (`walk`) only where the read itself decides a step: a name some scope declares `global` (gbefore, by the read's
-// place), from its start; a read in a class body that binds the name only after it (cls_late, the start only), from
-// the scope above. The two walks seed from the same inputs and neither reads the other, so they run in one wave.
-// swalk(s0, x, s): the lookup of x from start s0 reaches scope s. Its seed's set is the pairs (no relation of them).
-.decl swalk(s0: node, x: symbol, s: node)
-swalk(s, x, s) :- nameref(n, x), wstart(n, s), !tp_ref(n, x), !gbind(_, x, _).
-swalk(s0, x, p) :- swalk(s0, x, s), !bound_in(s, x), scope_up(s, p).
-// slook(s0, x, s): the lookup of x from start s0 lands on s, the chain's one scope that binds x (swalk stops there);
-// smiss(s0, x): it reaches the module, which does not bind x. Each a pair's own, so a read of the pair probes it once
-// (`look`, `miss`) and does not test its chain's every scope again.
-.decl slook(s0: node, x: symbol, s: node)
-slook(s0, x, s) :- swalk(s0, x, s), bound_in(s, x).
-.decl smiss(s0: node, x: symbol)
-smiss(s0, x) :- swalk(s0, x, m), kind(m, "module"), !bound_in(m, x).
-// walk(n, x, s): read n's own lookup of x reaches scope s (the reads above only; every read's chain is its pair's
-// `swalk` and its own `walk` together).
 .decl walk(n: node, x: symbol, s: node)
-walk(n, x, s) :- nameref(n, x), wstart(n, s), !tp_ref(n, x), gbind(_, x, _).
-walk(n, x, p) :- cls_late(n, x, s), !gbind(_, x, _), scope_up(s, p).
+walk(n, x, s) :- nameref(n, x), wstart(n, s), !tp_ref(n, x).
 walk(n, x, p) :- walk(n, x, s), !bound_in(s, x), !gbefore(n, x, s), scope_up(s, p).
 walk(n, x, p) :- walk(n, x, s), cls_late(n, x, s), scope_up(s, p).
 // gbefore(n, x, s): s declares x `global` and binds it before read n. Ruff records that binding in s too (flagged
@@ -328,13 +308,11 @@ tp_doc(d) :- tp_name(o, _), docof(o, d).
 // binds x (not a class binding it late) or declares it global before n. Declared, as a recursion's end is not
 // inferred (decision 0361); the run checks it.
 .layout look key(n)
-look(n, x, s) :- nameref(n, x), wstart(n, s0), !tp_ref(n, x), slook(s0, x, s), !cls_late(n, x, s).
 look(n, x, s) :- walk(n, x, s), bound_in(s, x), !cls_late(n, x, s).
 look(n, x, s) :- walk(n, x, s), !bound_in(s, x), gbefore(n, x, s).
 // Bound nowhere: a builtin, or (a star import, `globals()`) unknown.
 // miss(n, x): the walk reached the module and the module does not bind x either.
 .decl miss(n: node, x: symbol)
-miss(n, x) :- nameref(n, x), wstart(n, s0), !tp_ref(n, x), smiss(s0, x).
 miss(n, x) :- walk(n, x, m), kind(m, "module"), !bound_in(m, x).
 // builtin_ref(n, x): a miss on a known builtin name, in a module with no star import (which might shadow it).
 // e.g. `len(xs)` with no local `len` gives builtin_ref(<len>, "len").
