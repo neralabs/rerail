@@ -6,6 +6,7 @@
 - the build packages (`PACKAGES`) and docker, with the host user in its group, where the user has
   sudo, else through docker (apt in the host's root, from a container) where the user is in its
   group;
+- idle work's slice (CPUWeight=idle, top level) and its daemon's service (README, "Idle work");
 - with sudo, no unattended upgrades (a background apt run is noise in a benchmark);
 - rustup, the toolchain of rust-toolchain.toml with aarch64-apple-darwin's std (the Mac compiles),
   and cargo-nextest at this Mac's version (`setup` records both in `provision.json`);
@@ -25,7 +26,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import farm  # noqa: E402
 
-PACKAGES = "build-essential cmake clang libclang-dev libssl-dev pkg-config git zstd python3"
+SLICE = "rerailidle.slice"  # no dash: a dash in a slice's name nests it in another
+SERVICE = "rerail-farm-idle.service"
+PACKAGES = "build-essential cmake clang libclang-dev libssl-dev pkg-config git git-lfs zstd python3"
 FARM_DIR = "f=${XDG_CACHE_HOME:-$HOME/.cache}/rerail-farm"
 
 
@@ -45,22 +48,24 @@ def script(toolchain, nextest):
 {FARM_DIR}
 r=$HOME/.cargo/bin/rustup
 su=; sudo -n true 2>/dev/null && su=1
+dk=; [ -z "$su" ] && command -v docker >/dev/null 2>&1 && id -nG "$(id -un)" | grep -qw docker && dk=1
+# Root: sudo, else (no sudo, but in the docker group) a privileged container in the host's own
+# namespaces (PID 1's), from the farm's image.
+asroot() {{
+  if [ -n "$su" ]; then sudo -n sh -c "$1"
+  elif [ -n "$dk" ]; then docker run --rm --privileged --pid=host --network host ubuntu:24.04 nsenter -t 1 -m -u -i -n -p sh -c "$1"
+  else return 1; fi
+}}
 if command -v dpkg >/dev/null 2>&1; then
   miss=$(for p in {PACKAGES}; do dpkg -s $p >/dev/null 2>&1 || printf '%s ' $p; done)
   command -v docker >/dev/null 2>&1 || miss="$miss docker.io"
   if [ -n "$miss" ]; then
-    if [ -n "$su" ]; then
-      sudo -n apt-get update -qq >/dev/null 2>&1
-      if sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $miss >/dev/null 2>&1; then echo "installed: $miss"; else echo "FAILED: apt-get install $miss"; fi
-    elif id -nG "$(id -un)" | grep -qw docker; then
-      # No sudo, but docker: apt as root in the host's own root, from a container (the farm's image).
-      if docker run --rm --network host -v /:/host ubuntu:24.04 chroot /host sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $miss" >/dev/null 2>&1; then
-        echo "installed (through docker): $miss"
-      else
-        echo "FAILED: apt-get install $miss (through docker)"
-      fi
-    else
+    if [ -z "$su$dk" ]; then
       echo "MISSING (no sudo, no docker): $miss"
+    elif asroot "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $miss" >/dev/null 2>&1; then
+      echo "installed: $miss"
+    else
+      echo "FAILED: apt-get install $miss"
     fi
   fi
 fi
@@ -69,6 +74,39 @@ if command -v docker >/dev/null 2>&1 && ! id -nG "$(id -un)" | grep -qw docker; 
 fi
 if [ -n "$su" ] && systemctl is-enabled -q unattended-upgrades 2>/dev/null; then
   sudo -n systemctl disable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 && echo "unattended upgrades off"
+fi
+# Idle work's slice and daemon (farm 76; README, "Idle work"): a top-level slice at CPUWeight=idle, so
+# what runs in it gives way to everything else on the machine (each ssh session is a cgroup of its
+# own, and the kernel shares CPU between cgroups before priorities count), and the daemon that starts
+# the jobs' supervisors in it. Stopped within 10 s, so it never holds a shutdown up.
+if [ -d /run/systemd/system ]; then
+  t=$(mktemp -d)
+  printf '[Unit]\nDescription=Rerail farm: idle work, below all other work\n[Slice]\nCPUWeight=idle\n' > $t/{SLICE}
+  cat > $t/{SERVICE} <<UNIT
+[Unit]
+Description=Rerail farm: idle work's daemon
+[Service]
+User=$(id -un)
+Slice={SLICE}
+Nice=19
+Environment=HOME=$HOME
+ExecStart=/bin/sh -c 'while [ ! -f "$f/idle.noindex/farm-agent" ]; do sleep 30; done; exec /usr/bin/python3 "$f/idle.noindex/farm-agent" idle-daemon'
+Restart=always
+RestartSec=30
+KillMode=control-group
+TimeoutStopSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 $t/*; chmod 755 $t
+  if cmp -s $t/{SLICE} /etc/systemd/system/{SLICE} && cmp -s $t/{SERVICE} /etc/systemd/system/{SERVICE} && systemctl is-active -q {SERVICE}; then :
+  elif [ -z "$su$dk" ]; then echo "MISSING (no sudo, no docker): idle work's slice"
+  elif asroot "cp $t/{SLICE} $t/{SERVICE} /etc/systemd/system/ && systemctl daemon-reload && systemctl enable -q {SERVICE} && systemctl restart {SERVICE}" >/dev/null 2>&1; then
+    echo "idle work's slice and daemon installed"
+  else
+    echo "FAILED: idle work's slice and daemon"
+  fi
+  rm -rf $t
 fi
 if [ ! -x $r ]; then
   curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal >/dev/null 2>&1 && echo "installed rustup" || echo "FAILED: rustup"

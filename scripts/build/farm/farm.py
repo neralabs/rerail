@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 75
+VERSION = 76
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -1728,6 +1728,10 @@ def take_lease(host, checkout, hours=None):
         now = time.time()
         new = {"checkout": checkout, "since": held["since"] if held else now, "until": now + hours * 3600}
         write_json(lease_path(host["name"]), new)
+        if not held:
+            # Its idle work stopped at once (farm 76), not at the watcher's next minute.
+            import idle
+            idle.hold_now(host["name"], "leased")
         return new, None
     finally:
         lock.release()

@@ -27,6 +27,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 
 import farm
@@ -762,6 +763,10 @@ def stop(name, why):
         return "in use"
     try:
         update(base["name"], state="stopping", why=why)
+        # Its idle work told (farm 76): at most a few seconds, never waited on beyond that.
+        import idle
+        for h in [base] + [h for h in farm.hosts() if h.get("shares") == base["name"] and farm.host_os(h) != "windows"]:
+            idle.shutdown_notice(h["name"])
         kind(g).stop()
         # Its ssh connections end with it: one kept open to a VM that is gone held a later start's
         # first connections back.
@@ -843,7 +848,13 @@ def watch_once():
 
 
 def watch():
+    placing = None
     while True:
+        # Idle work placed (farm 76) in a thread of its own: its ssh calls never hold a guest's stop back.
+        if placing is None or not placing.is_alive():
+            import idle
+            placing = threading.Thread(target=idle.place_logged, daemon=True)
+            placing.start()
         try:
             watch_once()
         except Exception as e:  # noqa: BLE001 (the watcher keeps going)

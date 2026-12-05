@@ -697,6 +697,8 @@ def host_cache(job, env):
     want = {ROOT + d for d in checkouts} | {os.path.join(TARGETS, hashlib.sha1(d.encode()).hexdigest()[:16]) for d in checkouts}
     if job.get("target"):
         want.add(os.path.join(TARGETS, job["target"]))
+    # Directories of the host's own that are checkouts too (an idle job's source, `idle_start`).
+    want |= set(job.get("host_basedirs", []))
     import fcntl
     with open(SCCACHE_DIRS + ".lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1738,6 +1740,576 @@ def clean(target, source, relax_home):
 # The root is the farm's: made here, never a mount (a mounted root would write through to whatever
 # is mounted).
 os.makedirs(ROOT, exist_ok=True)
+# ---- idle work (farm 76; README, "Idle work"): a registered command that takes only what nobody
+# else wants of this host. `idle-sync` (from the build machine's watcher, every minute) writes each
+# job's wishes and starts its supervisor (`idle-run`, detached, one per job); the supervisor runs
+# the command at the system's lowest priority and freezes or stops it by the rules below, deciding
+# here, every IDLE_TICK seconds, so nothing waits on the link. Everything is under IDLE.
+
+IDLE = os.path.join(FARM, "idle.noindex")
+IDLE_TICK = 2
+# "When there is nothing else to do": frozen while other work takes IDLE_BUSY_CORES or IDLE_BUSY_SHARE
+# of the cores, until IDLE_CALM_SECONDS without. In the idle slice it takes almost no CPU from other
+# work, but it still cost a fixed load on a DGX Spark's 20 cores 15% of its time (5.91-6.17 s against
+# 6.75-6.98 s), the chip's shared power and clocks, as far as can be told (2026-12-05).
+IDLE_BUSY_CORES = 2
+IDLE_BUSY_SHARE = 0.2
+IDLE_CALM_SECONDS = 30
+IDLE_HEADROOM_GB = 4          # free memory kept beyond the job's own `memory_gb`
+IDLE_FREEZE_SECONDS = 120     # frozen this long for memory: stopped, freeing it
+IDLE_STARVED_SECONDS = 600    # used under IDLE_STARVED_SHARE of the host's cores this long: stopped
+# Of all the cores, not one: beside work at nice 10 (a test command's) Linux still gives an idle-class
+# process about 3% of each core (weights 3 against 110), half a core on a 20-core host.
+IDLE_STARVED_SHARE = 0.05
+IDLE_FREE_SECONDS = 300       # after a stop for memory or other work: started again no sooner
+IDLE_GONE_DAYS = 7            # an unregistered job's directory goes this long after
+
+
+def idle_dir(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name or ""):
+        raise ValueError(f"no idle job name: {name!r}")
+    return os.path.join(IDLE, name)
+
+
+def idle_write(path, obj):
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def idle_read(path, default=None):
+    try:
+        return json.load(open(path))
+    except (OSError, ValueError):
+        return default
+
+
+def idle_alive(d):
+    """Whether `d`'s supervisor runs (it holds `lock`)."""
+    import fcntl
+    try:
+        f = open(os.path.join(d, "lock"), "a+")
+    except OSError:
+        return False
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        f.close()
+
+
+def idle_sync(job):
+    """`farm-agent idle-sync`: `job` = {"jobs": [{"name", "want": "run"|"hold"|"gone", "why", "spec"}],
+    "agent": this script's text}. Writes each one's wishes, starts the supervisor of each wanted
+    to run, and prints one JSON line: {name: its state} for every job here."""
+    os.makedirs(IDLE, exist_ok=True)
+    me = os.path.join(IDLE, "farm-agent")
+    try:
+        same = open(me).read() == job["agent"]
+    except OSError:
+        same = False
+    if not same:
+        with open(me + ".tmp", "w") as f:
+            f.write(job["agent"])
+        os.replace(me + ".tmp", me)
+    for j in job["jobs"]:
+        d = idle_dir(j["name"])
+        os.makedirs(os.path.join(d, "work", "out"), exist_ok=True)
+        os.makedirs(os.path.join(d, "work", "in"), exist_ok=True)
+        idle_write(os.path.join(d, "job.json"), {**j, "at": time.time()})
+        if j["want"] != "run":
+            idle_reap(d)
+        if j["want"] == "run":
+            try:
+                os.remove(os.path.join(d, "shutdown"))
+            except OSError:
+                pass
+            if MACOS:
+                if not idle_alive(d):
+                    idle_spawn(me, j["name"])
+            elif not idle_daemon_alive() and not idle_alive(d):
+                # On Linux only the daemon starts a job, in idle work's slice: elsewhere it would be
+                # one more session's cgroup, sharing the CPU equally with each test command's.
+                st = idle_read(os.path.join(d, "state.json"), {})
+                st.update(state="waiting", why=IDLE_NO_SLICE, since=st.get("since") if st.get("why") == IDLE_NO_SLICE else time.time(),
+                          updated=time.time(), pid=None)
+                idle_write(os.path.join(d, "state.json"), st)
+    report = {}
+    import shutil
+    for name in sorted(os.listdir(IDLE)):
+        d = os.path.join(IDLE, name)
+        j = idle_read(os.path.join(d, "job.json"))
+        if not j:
+            continue
+        if j.get("want") == "gone" and not idle_alive(d) and time.time() - j.get("gone_at", j["at"]) > IDLE_GONE_DAYS * 86400:
+            shutil.rmtree(d, ignore_errors=True)
+            continue
+        report[name] = {**idle_read(os.path.join(d, "state.json"), {}), "alive": idle_alive(d)}
+    print(json.dumps(report), flush=True)
+
+
+IDLE_SLICE = "rerailidle.slice"
+IDLE_NO_SLICE = "no idle slice here (scripts/build/farm/provision.py installs it)"
+
+
+def idle_spawn(me, name):
+    """Starts job `name`'s supervisor, detached (it outlives the caller)."""
+    log = open(os.path.join(idle_dir(name), "log"), "a")
+    subprocess.Popen(["/usr/bin/python3", me, "idle-run", name], stdin=subprocess.DEVNULL,
+                     stdout=log, stderr=log, start_new_session=True, close_fds=True)
+
+
+def idle_reap(d):
+    """A job left running with no supervisor (it was killed) while it is not to run: its process
+    group ended (SIGCONT, SIGTERM; the next call SIGKILLs one still there)."""
+    import signal
+    st = idle_read(os.path.join(d, "state.json"), {})
+    pid = st.get("pid")
+    if not pid or idle_alive(d):
+        return
+    try:
+        os.killpg(pid, 0)
+    except OSError:
+        return
+    sigs = (signal.SIGKILL,) if st.get("reaped") else (signal.SIGCONT, signal.SIGTERM)
+    for sig in sigs:
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            pass
+    st.update(reaped=time.time(), state="stopped", why="left without its supervisor: ended")
+    idle_write(os.path.join(d, "state.json"), st)
+
+
+def idle_daemon_alive():
+    """Whether idle work's daemon runs here (its heartbeat, every IDLE_TICK)."""
+    beat = idle_read(os.path.join(IDLE, "daemon.json"), {})
+    return time.time() - beat.get("at", 0) < 6 * IDLE_TICK
+
+
+def idle_daemon():
+    """`farm-agent idle-daemon`: idle work's service on a Linux host (provision.py installs it, in
+    the idle slice): starts the supervisor of each job that is to run, as its child, so in the slice.
+    Starts itself again when its text changes (`idle-sync` writes each new version)."""
+    me = os.path.join(IDLE, "farm-agent")
+    mine = os.stat(me).st_mtime
+    while True:
+        idle_write(os.path.join(IDLE, "daemon.json"), {"pid": os.getpid(), "at": time.time()})
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            pass
+        try:
+            if os.stat(me).st_mtime != mine:
+                os.execv("/usr/bin/python3", ["/usr/bin/python3", me, "idle-daemon"])
+        except OSError:
+            pass
+        for name in sorted(os.listdir(IDLE)):
+            d = os.path.join(IDLE, name)
+            j = idle_read(os.path.join(d, "job.json"))
+            if j and j.get("want") == "run" and not os.path.exists(os.path.join(d, "shutdown")) and not idle_alive(d):
+                idle_spawn(me, name)
+            elif j and os.path.isdir(d):
+                idle_reap(d)
+        time.sleep(IDLE_TICK)
+
+
+def idle_shutdown():
+    """`farm-agent idle-shutdown`: the host stops now. Each job is told (a `shutdown` file in its
+    directory and in its work directory, with the time, and SIGTERM to its processes) and nothing
+    waits for it: the caller stops the host whatever the job does."""
+    import signal
+    if not os.path.isdir(IDLE):
+        return
+    for name in os.listdir(IDLE):
+        d = os.path.join(IDLE, name)
+        if not os.path.isdir(d):
+            continue
+        for p in (os.path.join(d, "shutdown"), os.path.join(d, "work", "shutdown")):
+            try:
+                with open(p, "w") as f:
+                    f.write(f"{time.time()}\n")
+            except OSError:
+                pass
+        pid = idle_read(os.path.join(d, "state.json"), {}).get("pid")
+        if pid:
+            for sig in (signal.SIGCONT, signal.SIGTERM):
+                try:
+                    os.killpg(pid, sig)
+                except OSError:
+                    pass
+
+
+def idle_pull(name, since):
+    """`farm-agent idle-pull NAME SINCE`: a tar (pax) to stdout of the job's `work/out` files written
+    after SINCE (seconds, this host's clock)."""
+    import tarfile
+    out = os.path.join(idle_dir(name), "work", "out")
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as t:
+        for d, _, files in os.walk(out):
+            for f in files:
+                p = os.path.join(d, f)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if st.st_mtime > since and not os.path.islink(p):
+                    try:
+                        t.add(p, os.path.relpath(p, out), recursive=False)
+                    except OSError:
+                        pass
+    sys.stdout.buffer.flush()
+
+
+def idle_push(name):
+    """`farm-agent idle-push NAME`: a tar on the input, after the job line, unpacked into the job's
+    `work/in` (only plain files and directories, only inside it)."""
+    import tarfile
+    dest = os.path.realpath(os.path.join(idle_dir(name), "work", "in"))
+    os.makedirs(dest, exist_ok=True)
+    n = 0
+    with tarfile.open(fileobj=inp, mode="r|") as t:
+        for m in t:
+            p = os.path.realpath(os.path.join(dest, m.name))
+            if not p.startswith(dest + os.sep) or not (m.isfile() or m.isdir()):
+                continue
+            if m.isdir():
+                os.makedirs(p, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            src = t.extractfile(m)
+            with open(p + ".tmp", "wb") as f:
+                while True:
+                    b = src.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+            os.replace(p + ".tmp", p)
+            n += 1
+    print(json.dumps({"files": n}), flush=True)
+
+
+def idle_mem_gb():
+    """Memory available now, as the dashboard's sampler counts it."""
+    if not MACOS:
+        m = {}
+        for line in open("/proc/meminfo"):
+            k, v = line.split(":", 1)
+            m[k] = int(v.split()[0]) * 1024
+        return m.get("MemAvailable", m["MemFree"]) / (1 << 30)
+    text = subprocess.run(["vm_stat"], capture_output=True, text=True).stdout
+    page = int(re.search(r"page size of (\d+)", text).group(1)) if "page size of" in text else 16384
+    v = {k.strip(): int(n) * page for k, n in re.findall(r"^([^:]+):\s+(\d+)\.", text, re.M)}
+    return (v.get("Pages free", 0) + v.get("Pages inactive", 0) + v.get("Pages speculative", 0)
+            + v.get("Pages purgeable", 0)) / (1 << 30)
+
+
+def idle_on_battery():
+    if not MACOS:
+        return False
+    out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+    return "'Battery Power'" in out
+
+
+def idle_cpu(pgid):
+    """(busy seconds of all cores, seconds of the job's process group) so far: their differences
+    over time are the machine's and the job's CPU."""
+    job = 0.0
+    if not MACOS:
+        tick = os.sysconf("SC_CLK_TCK")
+        t = [int(v) for v in open("/proc/stat").readline().split()[1:9]]
+        busy = (sum(t) - t[3] - t[4]) / tick
+        if pgid:
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+                except OSError:
+                    continue
+                if int(f[2]) == pgid:
+                    job += (int(f[11]) + int(f[12])) / tick
+        return busy, job
+    busy = 0.0
+    out = subprocess.run(["ps", "-A", "-o", "pgid=,time="], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        w = line.split()
+        if len(w) != 2:
+            continue
+        parts = w[1].replace("-", ":").split(":")
+        s = 0.0
+        for p in parts:
+            s = s * 60 + float(p)
+        if len(parts) == 4:  # d-hh:mm:ss
+            s = float(parts[0]) * 86400 + float(parts[1]) * 3600 + float(parts[2]) * 60 + float(parts[3])
+        busy += s
+        if pgid and int(w[0]) == pgid:
+            job += s
+    return busy, job
+
+
+def idle_prepare(d, spec, say):
+    """The job's source at `spec["commit"]`, in `d/src` (its own clone, fetched from GitHub here,
+    large files by git-lfs when installed): True, or False and said why."""
+    src = os.path.join(d, "src")
+    git = lambda *a, **kw: subprocess.run(["git", "-C", src, *a], capture_output=True, text=True, **kw)
+    if not os.path.isdir(os.path.join(src, ".git")):
+        os.makedirs(src, exist_ok=True)
+        subprocess.run(["git", "init", "-q", src], check=True, capture_output=True)
+        git("remote", "add", "origin", spec["url"])
+        git("lfs", "install", "--local")
+    git("remote", "set-url", "origin", spec["url"])
+    if git("rev-parse", "HEAD").stdout.strip() == spec["commit"]:
+        return True
+    say(f"fetching {spec['commit'][:10]}")
+    r = git("-c", "protocol.version=2", "fetch", "-q", "--depth=1", "--no-tags", "origin", spec["commit"], timeout=1800)
+    if r.returncode != 0:
+        say(f"fetch failed: {r.stderr.strip()[-300:]}")
+        return False
+    r = git("checkout", "-q", "-f", "FETCH_HEAD", timeout=1800)
+    if r.returncode != 0:
+        say(f"checkout failed: {r.stderr.strip()[-300:]}")
+        return False
+    git("clean", "-q", "-f", "-d", "-x", timeout=600)
+    return True
+
+
+def idle_run(name):
+    """`farm-agent idle-run NAME`, detached: the job's supervisor (one per job: `lock`). Exits once
+    the job is held, gone or the host shuts down, with the command stopped."""
+    import collections, fcntl, shutil, signal
+    d = idle_dir(name)
+    lock = open(os.path.join(d, "lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    if not MACOS and f"/{IDLE_SLICE}/" not in open("/proc/self/cgroup").read():
+        idle_write(os.path.join(d, "state.json"), {"state": "waiting", "why": IDLE_NO_SLICE, "since": time.time(),
+                                                   "updated": time.time(), "pid": None})
+        print(time.strftime("%Y-%m-%d %H:%M:%S ") + "not in idle work's slice: not run", flush=True)
+        return
+    if os.getpriority(os.PRIO_PROCESS, 0) < 10:  # (raised only: the daemon's service runs at 19)
+        os.setpriority(os.PRIO_PROCESS, 0, 10)
+    # ssh's PATH is short: git-lfs (Homebrew's on a Mac), rustup's cargo.
+    os.environ["PATH"] = ":".join([os.path.expanduser("~/.cargo/bin"), "/opt/homebrew/bin", "/usr/local/bin", os.environ.get("PATH", "/usr/bin:/bin")])
+    cores = os.cpu_count() or 1
+
+    def say(text):
+        print(time.strftime("%Y-%m-%d %H:%M:%S ") + text, flush=True)
+
+    st = {"state": "starting", "why": None, "since": time.time(), "pid": None, "commit": None, "exits": []}
+
+    def put(state=None, why=None, **kw):
+        if state and (state != st["state"] or why != st["why"]):
+            say(f"{state}" + (f": {why}" if why else ""))
+            st.update(state=state, why=why, since=time.time())
+        st.update(kw, updated=time.time())
+        idle_write(os.path.join(d, "state.json"), st)
+
+    # A job an earlier supervisor left running (it was killed): ended, as this one starts its own.
+    old = idle_read(os.path.join(d, "state.json"), {}).get("pid")
+    if old:
+        for sig in (signal.SIGCONT, signal.SIGTERM):
+            try:
+                os.killpg(old, sig)
+            except OSError:
+                pass
+        for _ in range(30):
+            try:
+                os.killpg(old, 0)
+            except OSError:
+                break
+            time.sleep(1)
+        else:
+            try:
+                os.killpg(old, signal.SIGKILL)
+            except OSError:
+                pass
+        say(f"ended the job an earlier supervisor left (process group {old})")
+
+    def what(spec):
+        """What the command is: a change of it (commit, command, directory, environment) restarts it."""
+        return json.dumps([spec.get(k) for k in ("commit", "argv", "dir", "env", "url")])
+
+    proc, frozen_at, short_since, target_held = None, None, None, None
+    restart_at, fails, last_busy = 0.0, 0, 0.0
+    samples = collections.deque()  # (time, machine busy s, job s)
+
+    def stop(why):
+        nonlocal proc, frozen_at, short_since, target_held
+        if proc is None:
+            return
+        for sig in (signal.SIGCONT, signal.SIGTERM):
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:
+                pass
+        try:
+            code = proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            code = proc.wait()
+        st["exits"] = (st["exits"] + [{"at": time.time(), "code": code, "why": why}])[-5:]
+        proc, frozen_at, short_since = None, None, None
+        if target_held:
+            target_held.close()
+            target_held = None
+        put("stopped", why, pid=None)
+
+    while True:
+        job = idle_read(os.path.join(d, "job.json"), {})
+        spec = job.get("spec") or {}
+        now = time.time()
+        why_not = None
+        if os.path.exists(os.path.join(d, "shutdown")):
+            why_not = "the host shuts down"
+        elif job.get("want") != "run":
+            why_not = job.get("why") or job.get("want") or "no job"
+        elif idle_on_battery():
+            why_not = "on battery"
+        elif df_free_gb() < spec.get("min_free_gb", 40):
+            why_not = f"under {spec.get('min_free_gb', 40)} GB of disk free"
+        if why_not:
+            stop(why_not)
+            put("held", why_not, pid=None)
+            return
+        if proc is not None and what(spec) != st.get("what"):
+            stop(f"a new commit, {spec.get('commit', '')[:10]}" if spec.get("commit") != st.get("commit") else "its command changed")
+            restart_at = 0
+        busy, mine = idle_cpu(proc.pid if proc else None)
+        samples.append((now, busy, mine))
+        while samples and now - samples[0][0] > IDLE_STARVED_SECONDS + IDLE_TICK:
+            samples.popleft()
+        span = now - samples[0][0] if len(samples) > 1 else 0
+        # The other work's cores over the last tick: the machine's busy time less the job's.
+        other = None
+        if len(samples) > 1 and samples[-1][0] > samples[-2][0]:
+            (t0, b0, m0), (t1, b1, m1) = samples[-2], samples[-1]
+            other = max(0.0, (b1 - b0) - (m1 - m0)) / (t1 - t0)
+        if other is not None and other >= max(IDLE_BUSY_CORES, IDLE_BUSY_SHARE * cores):
+            last_busy = now
+        busy_now = now - last_busy < IDLE_CALM_SECONDS
+        mem, need = idle_mem_gb(), spec.get("memory_gb", 2) + IDLE_HEADROOM_GB
+        if proc is not None:
+            if proc.poll() is not None:
+                code = proc.returncode
+                fails = 0 if code == 0 else fails + 1
+                restart_at = now + min(1800, 60 * 2 ** fails)
+                st["exits"] = (st["exits"] + [{"at": now, "code": code, "why": "exited"}])[-5:]
+                proc, frozen_at, short_since = None, None, None
+                if target_held:
+                    target_held.close()
+                    target_held = None
+                put("waiting", f"exited {code}; again at {time.strftime('%H:%M', time.localtime(restart_at))}", pid=None)
+            elif mem < need or busy_now:
+                if frozen_at is None:
+                    os.killpg(proc.pid, signal.SIGSTOP)
+                    frozen_at = now
+                short_since = (short_since or now) if mem < need else None
+                put("frozen", f"memory short (needs {need:.0f} GB)" if mem < need else "other work runs",
+                    other_cores=round(other or 0, 1), mem_gb=round(mem, 1))
+                if short_since and now - short_since > IDLE_FREEZE_SECONDS:
+                    stop(f"memory short for {IDLE_FREEZE_SECONDS} s ({mem:.1f} GB available, needs {need:.0f})")
+                    restart_at = now + IDLE_FREE_SECONDS
+                elif now - frozen_at > IDLE_STARVED_SECONDS:
+                    stop(f"frozen {IDLE_STARVED_SECONDS // 60} min for other work: stopped, its memory freed")
+                    restart_at = now + IDLE_FREE_SECONDS
+            elif frozen_at is not None:
+                os.killpg(proc.pid, signal.SIGCONT)
+                frozen_at, short_since = None, None
+                samples.clear()
+                put("running", None)
+            elif span >= IDLE_STARVED_SECONDS and (samples[-1][2] - samples[0][2]) < IDLE_STARVED_SHARE * span * cores \
+                    and now - st["since"] >= IDLE_STARVED_SECONDS:
+                stop(f"starved: under {IDLE_STARVED_SHARE:.0%} of the cores for {IDLE_STARVED_SECONDS // 60} min")
+                restart_at = now + IDLE_FREE_SECONDS
+        if proc is None and now >= restart_at and mem >= need and not busy_now:
+            put("preparing", f"commit {spec['commit'][:10]}")
+            if not idle_prepare(d, spec, say):
+                fails += 1
+                restart_at = time.time() + min(1800, 60 * 2 ** fails)
+                put("waiting", "the source could not be had")
+            else:
+                proc, target_held = idle_start(d, name, spec, cores, say)
+                samples.clear()
+                if proc is None:
+                    fails += 1
+                    restart_at = time.time() + min(1800, 60 * 2 ** fails)
+                    put("waiting", "the command did not start")
+                else:
+                    put("running", None, pid=proc.pid, commit=spec["commit"], what=what(spec))
+        elif proc is None and now >= restart_at:
+            put("waiting", f"memory short (needs {need:.0f} GB)" if mem < need else "other work runs",
+                other_cores=round(other or 0, 1), mem_gb=round(mem, 1))
+        else:
+            put()
+        time.sleep(IDLE_TICK)
+
+
+def idle_start(d, name, spec, cores, say):
+    """Starts the job's command at the lowest priority there is: (process, its target's lock)."""
+    import shutil
+    src = os.path.join(d, "src")
+    env = dict(os.environ)
+    env.update(spec.get("env", {}))
+    tmp = os.path.join(d, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    os.makedirs(TARGETS, exist_ok=True)
+    target_name = "idle-" + name
+    held = target_lock(target_name, False)
+    target = os.path.join(TARGETS, target_name)
+    os.makedirs(target, exist_ok=True)
+    open(os.path.join(target, ".used"), "w").close()
+    tag = os.path.join(target, "CACHEDIR.TAG")
+    if not os.path.exists(tag):
+        with open(tag, "w") as f:
+            f.write("Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by the rerail farm.\n")
+    work = os.path.join(d, "work")
+    try:
+        os.remove(os.path.join(work, "shutdown"))
+    except OSError:
+        pass
+    env.update(TMPDIR=tmp + "/", CARGO_TARGET_DIR=target, RERAIL_FARM_IDLE="1", RERAIL_FARM_IDLE_DIR=work,
+               RERAIL_FARM_IDLE_NAME=name, RERAIL_FARM_IDLE_HOST_CORES=str(cores), CARGO_BUILD_JOBS=str(cores),
+               PATH=os.path.expanduser("~/.cargo/bin") + ":/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", ""))
+    try:
+        host_cache({**spec, "target": target_name, "host_basedirs": [src]}, env)
+    except (OSError, subprocess.SubprocessError) as e:
+        say(f"no compile cache: {e}")
+    if MACOS:
+        # No idle class on macOS: below every default-priority thread, on every core.
+        wrap = ["taskpolicy", "-c", "utility", "nice", "-n", "19"]
+    elif shutil.which("chrt") and subprocess.run(["chrt", "--idle", "0", "true"], capture_output=True).returncode == 0:
+        wrap = ["chrt", "--idle", "0"] + (["ionice", "-c", "3"] if shutil.which("ionice") else []) + ["nice", "-n", "19"]
+    else:
+        wrap = ["nice", "-n", "19"]
+    logp = os.path.join(d, "job.log")
+    try:
+        if os.path.getsize(logp) > 50 << 20:
+            os.replace(logp, logp + ".1")
+    except OSError:
+        pass
+    log = open(logp, "a")
+    log.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} {spec['commit'][:10]}: {' '.join(spec['argv'])}\n")
+    log.flush()
+    try:
+        proc = subprocess.Popen(wrap + spec["argv"], cwd=os.path.join(src, spec.get("dir") or "."), env=env,
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    except OSError as e:
+        say(f"not started: {e}")
+        held.close()
+        return None, None
+    return proc, held
+
+
 def unpacked(job):
     """The job with its large texts (`farm.agent_exec`: the cleaner, the GPU guard, the cache's tool)
     decompressed."""
@@ -1767,6 +2339,24 @@ if sys.argv[1:2] == ["fetch"]:
                 break
             sys.stdout.buffer.write(chunk)
     sys.stdout.buffer.flush()
+    os._exit(0)
+if sys.argv[1:2] == ["idle-sync"]:
+    idle_sync(unpacked(json.loads(inp.readline())))
+    os._exit(0)
+if sys.argv[1:2] == ["idle-daemon"]:
+    idle_daemon()
+    os._exit(0)
+if sys.argv[1:2] == ["idle-run"]:
+    idle_run(sys.argv[2])
+    os._exit(0)
+if sys.argv[1:2] == ["idle-shutdown"]:
+    idle_shutdown()
+    os._exit(0)
+if sys.argv[1:2] == ["idle-pull"]:
+    idle_pull(sys.argv[2], float(sys.argv[3]))
+    os._exit(0)
+if sys.argv[1:2] == ["idle-push"]:
+    idle_push(sys.argv[2])
     os._exit(0)
 if sys.argv[1:2] == ["free"]:
     os.setpriority(os.PRIO_PROCESS, 0, 19)

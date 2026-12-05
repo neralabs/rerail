@@ -133,6 +133,7 @@ scripts/build/farm/diagnose [DIR | --all]          # why a checkout's builds mis
 scripts/dev/test-remote -- cargo nextest run --lib --profile gate
 scripts/dev/test-remote -- cargo nextest run --lib -E 'test(/some::filter/)'
 scripts/dev/live-test-remote PACKAGE --lib -- FILTER   # Relax's live loop on a host
+scripts/build/farm/idle register NAME --follow -- COMMAND   # idle work: COMMAND on every host it fits, in what other work leaves
 ```
 
 The hosts differ in speed by up to 7 times, each at its own cores (`status` shows each one's measured
