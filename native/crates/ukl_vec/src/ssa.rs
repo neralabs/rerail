@@ -284,9 +284,10 @@ pub struct Func {
     pub wants: Vec<(u32, u32, Vec<bool>)>,
     /// Its arguments whose being each lane's own its build asked (`Fb::distinct`, of a mask of at most one lane's).
     pub asks: Vec<bool>,
-    /// The functions with a uniform-pointer version it calls with pointers in lanes that may be one (none each lane's
-    /// own: `Fb::distinct`). One no call of which, in any kernel, is such tests nothing (`build_with`'s `apart`).
-    pub same_calls: Vec<u32>,
+    /// Its calls, with pointers in lanes, of functions with a uniform-pointer version: the function, and each argument
+    /// `CALL_LANES_APART` where it is in lanes, each lane's own (`Fb::distinct`), `CALL_LANES_SAME` where in lanes and
+    /// perhaps one (`build_with`'s `apart`).
+    pub same_calls: Vec<(u32, Vec<u8>)>,
     /// The masks of the lanes that have left the function for good (its own `return`'s, a kernel's end: `Fb::exit`),
     /// as built (`one_vars` reads them, before `simplify`): no lane of one runs in it again.
     pub gone: Vec<V>,
@@ -371,6 +372,11 @@ const ALIAS: u64 = 1 << 62;
 const PENDING: u32 = u32::MAX;
 /// `Fb::finish`'s error where a condition a library function's build took as agreed (`Fb::agreed_cond`) has lanes
 /// that differ: the tape nodes, after it, to build again in lanes.
+/// `Func::same_calls`'s marks of an argument: in lanes, each lane's own; in lanes, perhaps one; and, joined over
+/// calls (in the first argument's), a call none of whose pointers in lanes is each lane's own.
+pub const CALL_LANES_APART: u8 = 1;
+pub const CALL_LANES_SAME: u8 = 2;
+pub const CALL_ALL_SAME: u8 = 4;
 /// The most rounds of versions for calls' uniform arguments (`build`'s `sites`).
 const SITE_ROUNDS: usize = 3;
 
@@ -433,7 +439,7 @@ struct Phi {
 /// `data` is the program's constant memory (`Program::data`): a scalar of it a kernel loads is its value. Empty, every
 /// load of it is a load.
 pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool) -> R<Ssa> {
-    build_with(vt, data, names, called, &|_| None, &|_| false, &|_| false)
+    build_with(vt, data, names, called, &|_| None, &|_| false, &|_| None)
 }
 
 /// Of function `f`, built: each mask whether it is whole for the running lanes (each of them or none), as `finish`
@@ -815,9 +821,11 @@ fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out:
 /// `build`, each called function's arguments' uniformity `joined` (by its program's id) where it says: the join of
 /// every kernel's calls of it (`call_uniformity`), so its function is built alike in each of them (a library's). A
 /// function `inside` says (a library's, which the compiler may inline) tests in its version with pointers in lanes
-/// whether they are one, and calls its uniform version then (`Fb::function`), rather than each call; but one `apart`
-/// says (no call of which, in any kernel, passes pointers that may be one: `Func::same_calls`) tests nothing.
-pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool, joined: &dyn Fn(u32) -> Option<Vec<bool>>, inside: &dyn Fn(u32) -> bool, apart: &dyn Fn(u32) -> bool) -> R<Ssa> {
+/// whether they are one, and calls its uniform version then (`Fb::function`), rather than each call. `apart` says how
+/// every kernel's calls of one pass its arguments (`Func::same_calls`' marks, joined): one no call of which passes
+/// pointers in lanes none each lane's own (`CALL_ALL_SAME`) tests nothing; one no call of which passes a pointer in
+/// lanes that may be one keeps those each lane's own in lanes in its uniform-pointer version, which every call calls.
+pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool, joined: &dyn Fn(u32) -> Option<Vec<bool>>, inside: &dyn Fn(u32) -> bool, apart: &dyn Fn(u32) -> Option<Vec<u8>>) -> R<Ssa> {
     let v = View::new(vt);
     let n = v.len();
     let mut exits = vec![false; n];
@@ -878,7 +886,15 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
         }
     }
     let inside: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(_, &b)| inside(v.w(b, 1))).map(|(k, _)| k).collect();
-    let apart: HashSet<usize> = kids.iter().enumerate().skip(1).filter(|&(k, &b)| inside.contains(&k) && apart(v.w(b, 1))).map(|(k, _)| k).collect();
+    let marks: HashMap<usize, Vec<u8>> = kids.iter().enumerate().skip(1).filter(|(k, _)| inside.contains(k)).map(|(k, &b)| (k, apart(v.w(b, 1)).unwrap_or_default())).collect();
+    let apart: HashSet<usize> = marks.iter().filter(|(_, m)| m.iter().all(|&x| x & CALL_ALL_SAME == 0)).map(|(&k, _)| k).collect();
+    // A library function no call of which passes a pointer in lanes that may be one: those it takes in lanes (each
+    // lane's own), in lanes in its uniform version too, which every call then calls (not two versions printed).
+    let kept: HashMap<usize, Vec<bool>> = marks
+        .iter()
+        .filter(|(_, m)| m.iter().all(|&x| x & CALL_LANES_SAME == 0))
+        .map(|(&k, m)| (k, m.iter().map(|&x| x & CALL_LANES_APART != 0).collect()))
+        .collect();
     // Built in rounds: each call that passed a uniform value where its callee takes lanes (`Func::wants`) calls, in
     // the next, a version of the callee taking it uniform (`sites`; one version for each callee and such arguments,
     // `site_uni`), built after the callee's other versions, before their callers. Until no call wants another, or
@@ -929,9 +945,10 @@ pub fn build_with(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called:
             one_entry = u[args.len()];
             distinct_args = u[args.len() + 1..].to_vec();
         } else if at != k {
-            // Its version for calls whose every running lane passes one address: each pointer argument uniform.
+            // Its version for calls whose every running lane passes one address: each pointer argument uniform, but
+            // one only ever each lane's own (`kept`).
             for (a, &(_, m)) in args.iter().enumerate() {
-                if m == M::PTR || m.is_agg() {
+                if (m == M::PTR || m.is_agg()) && !kept.get(&k).is_some_and(|x| x.get(a).copied().unwrap_or(false)) {
                     uni[a] = true;
                 }
             }
@@ -1302,7 +1319,7 @@ struct Fb<'a, 't> {
     /// The arguments `distinct` was asked of (`Func::asks`).
     asks: std::cell::RefCell<Vec<bool>>,
     /// `Func::same_calls`.
-    same_calls: Vec<u32>,
+    same_calls: Vec<(u32, Vec<u8>)>,
     /// `Func::gone`.
     gone: Vec<V>,
     /// The masks of every lane still in the function: the entry's less lanes gone for good (`rejoin`).
@@ -2458,7 +2475,7 @@ impl<'a, 't> Fb<'a, 't> {
                 let mut differ = None;
                 let mut ones = xs.clone();
                 for (a, &(m, shape)) in arg_shapes.iter().enumerate() {
-                    if m != M::PTR || shape != Shape::Lanes {
+                    if m != M::PTR || shape != Shape::Lanes || self.built[one].as_ref().is_some_and(|f| f.args[a].1 != Shape::Uniform) {
                         continue;
                     }
                     let first = self.scalar(xs[a]);
@@ -3724,14 +3741,24 @@ impl<'a, 't> Fb<'a, 't> {
         // A pointer each lane's own (`distinct`): the lanes' pointers are never one where two run. Asked of no
         // argument (`asks`): an answer for this call alone.
         let asked = self.asks.borrow().clone();
-        let apart = lanes.iter().any(|&a| self.distinct(xs[a], &mut ONE_LANE_STEPS.clone()));
+        let own: Vec<bool> = lanes.iter().map(|&a| self.distinct(xs[a], &mut ONE_LANE_STEPS.clone())).collect();
+        let apart = own.iter().any(|&d| d);
         *self.asks.borrow_mut() = asked;
-        if !apart && !lanes.is_empty() && self.uniform.contains_key(&k) {
-            self.same_calls.push(k as u32);
+        if !lanes.is_empty() && self.uniform.contains_key(&k) {
+            let mut marks = vec![0u8; xs.len()];
+            for (&a, &d) in lanes.iter().zip(&own) {
+                marks[a] = if d { CALL_LANES_APART } else { CALL_LANES_SAME };
+            }
+            if !apart && let Some(m) = marks.first_mut() {
+                *m |= CALL_ALL_SAME;
+            }
+            self.same_calls.push((k as u32, marks));
         }
+        // The pointers the uniform version takes in lanes (each lane's own at every call: `build_with`'s `kept`).
+        let kept_lanes = |one: usize| lanes.iter().all(|&a| self.built[one].as_ref().is_some_and(|f| f.args[a].1 != Shape::Uniform));
         let r = match self.uniform.get(&k) {
-            // Each pointer uniform here: the version for it.
-            Some(&one) if lanes.is_empty() => {
+            // Each pointer uniform here, but those it takes in lanes: the version for it.
+            Some(&one) if kept_lanes(one) => {
                 let r = self.call_to(one, &xs, rm, rs, advance);
                 result(self, one);
                 r
