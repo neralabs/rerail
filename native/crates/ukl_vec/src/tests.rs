@@ -210,6 +210,16 @@ fn ran_with(prelude: &str, body: &str) -> Vec<u32> {
     interpreted
 }
 
+/// The Rust at 8 lanes (`rs::kernel`) of a kernel of `body` (`out`, and `lid` the thread's global index).
+fn rust_with(prelude: &str, body: &str) -> String {
+    let text = format!("#include <ukl/backend.h>\n{prelude}\nUKL_DEFINE_KERNEL(t, t_rule, RWBUFFER, uint32_t, out, \"[64]\", GID0, uint32_t, lid, )\n{{\n{body}\n}}\n");
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
+}
+
 /// Each thread's `out[0..64)` from kernel `k` of `p` run over one group of 64 by `exec`.
 fn run_on(p: &super::lower::Program, k: &super::vector::Kernel, exec: super::run::Exec) -> Vec<u32> {
     let mut out = vec![0u32; 64];
@@ -387,6 +397,83 @@ fn a_short_circuit_with_no_effect_reads_only_in_the_lanes_it_runs() {
     let out = ran("    UKL_GLOBAL uint32_t* p = lid < 8u ? out : (UKL_GLOBAL uint32_t*)0;\n    uint32_t r = (lid < 8u && p[lid] == 0u) ? 1u : 2u;\n    uint32_t q = (lid >= 8u || p[lid] == 0u) ? 4u : 8u;\n    out[lid] = r | q;");
     let want: Vec<u32> = (0..64u32).map(|l| if l < 8 { 1 | 4 } else { 2 | 4 }).collect();
     assert_eq!(out, want);
+}
+
+/// `big_trim`'s loop, a function, and a kernel that runs it.
+const TRIM: (&str, &str) = (
+    "typedef struct { uint32_t d[6]; uint32_t n; } Bg;\nUKL_INLINE void trim(UKL_PRIVATE Bg* a) {\n    while (a->n > 0u && a->d[a->n - 1u] == 0u) a->n--;\n}\n",
+    "    Bg b;\n    for (uint32_t k = 0u; k < 6u; k++) b.d[k] = (k + lid) % 3u == 0u ? 5u : 0u;\n    b.n = lid % 7u;\n    trim(&b);\n    out[lid] = b.n;",
+);
+
+/// A `&&` whose second side reads a thread's array at an index only the first side keeps in bounds, in a loop whose
+/// lanes leave apart (`big_trim`'s `a->n > 0u && a->d[a->n - 1u] == 0u`): the read is only the lanes' where the first
+/// side is true, so a lane at `n == 0` never reads element -1.
+#[test]
+fn a_short_circuit_guarding_an_index_reads_only_where_it_holds() {
+    let out = ran_with(TRIM.0, TRIM.1);
+    let want: Vec<u32> = (0..64u32)
+        .map(|l| {
+            let mut n = l % 7;
+            while n > 0 && (n - 1 + l) % 3 != 0 {
+                n -= 1;
+            }
+            n
+        })
+        .collect();
+    assert_eq!(out, want);
+    // Its Rust: the read of each lane's element is under a test that some lane's first side holds, of only those
+    // lanes (a lane at `n == 0` read element -1, and the read's bound check stopped the kernel).
+    let rust = rust_with(TRIM.0, TRIM.1);
+    let read = rust.find("assert!(e < 7)").unwrap_or_else(|| panic!("no read of each lane's element:\n{rust}"));
+    let looped = &rust[rust[..read].rfind("loop {").unwrap()..read];
+    assert!(looped.contains("if any(&"), "the second side read in every lane the loop runs:\n{looped}");
+}
+
+/// A store to a thread's array at `i++` where the index is one value in the lanes that run but kept as each lane's
+/// (`fl_shortest`'s `buf[i++] = '0' + d`, its loop's lanes leaving apart): `i` goes up once a store, and the element
+/// written is the one at its old value.
+#[test]
+fn a_store_at_a_post_increment_in_lanes_steps_once() {
+    const BODY: &str = "    uint32_t buf[8];\n    uint32_t i = 0u;\n    for (uint32_t d = 0u; d < 2u + lid % 5u; d++) buf[i++] = 48u + d + lid;\n    uint32_t r = i;\n    for (uint32_t k = 0u; k < i; k++) r = r * 31u + buf[k];\n    out[lid] = r;";
+    let out = ran(BODY);
+    let want: Vec<u32> = (0..64u32)
+        .map(|l| {
+            let n = 2 + l % 5;
+            (0..n).fold(n, |r, d| r.wrapping_mul(31).wrapping_add(48 + d + l))
+        })
+        .collect();
+    assert_eq!(out, want);
+    // Its Rust: the store's element is the largest running lane's `i` from before the one step (a second evaluation
+    // of the index stepped `i` again and stored at the new value: `fl_shortest`'s digits each after a zero).
+    let rust = rust_with("", BODY);
+    let at = rust.find("maxv_on(&t0, &").unwrap_or_else(|| panic!("no store at the running lanes' index:\n{rust}"));
+    let looped = &rust[rust[..at].rfind("loop {").unwrap()..at];
+    assert_eq!(looped.lines().filter(|l| l.contains("vsubq_u32(")).count(), 1, "`i` stepped other than once before its store:\n{looped}");
+}
+
+/// Stores and updates of a thread's array at `n++`, `n` each lane's (`big_mul_add`'s `a->d[a->n++] = carry`): `n`
+/// goes up once an access, and the element is the one at its old value, in the loads and the stores alike.
+#[test]
+fn a_lanes_store_and_update_at_a_post_increment_step_once() {
+    const BODY: &str = "    uint32_t d[8];\n    for (uint32_t k = 0u; k < 8u; k++) d[k] = k;\n    uint32_t n = lid % 3u;\n    d[n++] = 40u + lid;\n    d[n++] += 100u;\n    uint32_t r = n;\n    for (uint32_t k = 0u; k < 8u; k++) r = r * 31u + d[k];\n    out[lid] = r;";
+    let out = ran(BODY);
+    let want: Vec<u32> = (0..64u32)
+        .map(|l| {
+            let mut d: Vec<u32> = (0..8).collect();
+            let n = (l % 3) as usize;
+            d[n] = 40 + l;
+            d[n + 1] += 100;
+            d.iter().fold(n as u32 + 2, |r, &x| r.wrapping_mul(31).wrapping_add(x))
+        })
+        .collect();
+    assert_eq!(out, want);
+    // Its Rust: two accesses, each its lanes' elements once (the update's load and store the same) and `n` stepped
+    // once (each was evaluated again for its load and its store: the carry stored past a zero, `n` up two).
+    let rust = rust_with("", BODY);
+    let f = rust.split("\nunsafe fn ").find(|f| f.starts_with("b0_")).and_then(|f| f.split("\n}\n").next()).unwrap_or_else(|| panic!("no function:\n{rust}"));
+    assert_eq!(f.matches("assert!(e < 8)").count(), 2, "the lanes' elements made other than once an access:\n{f}");
+    let steps = f.lines().filter(|l| l.trim_start().starts_with('x') && l.contains(" = t") && l.trim_end().ends_with(';') && !l.contains('(')).count();
+    assert_eq!(steps, 2, "`n` stepped other than once an access:\n{f}");
 }
 
 /// A `continue` under nested branches that vary, beside lanes that go on in the body: the lanes that continued

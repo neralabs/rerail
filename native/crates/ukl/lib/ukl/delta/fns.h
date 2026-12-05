@@ -14,6 +14,7 @@
 #pragma once
 #include <ukl/delta/op.h>
 #include <ukl/delta/text.h>
+#include <ukl/delta/unicode.h>
 
 // ---- texts ------------------------------------------------------------------------------------------------------------
 
@@ -1117,6 +1118,186 @@ UKL_RARE bool fl_parse(Ft x, UKL_PRIVATE uint64_t* out) {
     return true;
 }
 
+// ---- Unicode case (`lower`, `convert`) --------------------------------------------------------------------------------
+
+// The twin's tables (`unicode.h`, Rust's `char` and `str`), by number: 0 and 2 a case map's runs (lower, upper; four
+// words each: first, last, delta, stride), 1 and 3 its many-character entries (four: the character, its up to three),
+// 4 to 7 ranges (two words: first, last): Lowercase, Uppercase, Final_Sigma's Case_Ignorable and Cased.
+UKL_INLINE uint32_t uc_word(uint32_t t, uint32_t i) {
+    switch (t) {
+    case 0u: return UC_LOWER_RUNS[i];
+    case 1u: return UC_LOWER_MULTI[i];
+    case 2u: return UC_UPPER_RUNS[i];
+    case 3u: return UC_UPPER_MULTI[i];
+    case 4u: return UC_LOWERCASE[i];
+    case 5u: return UC_UPPERCASE[i];
+    case 6u: return UC_SIGMA_SKIP[i];
+    default: return UC_SIGMA_CASED[i];
+    }
+}
+UKL_INLINE uint32_t uc_count(uint32_t t) {
+    switch (t) {
+    case 0u: return UC_LOWER_RUNS_N;
+    case 1u: return UC_LOWER_MULTI_N;
+    case 2u: return UC_UPPER_RUNS_N;
+    case 3u: return UC_UPPER_MULTI_N;
+    case 4u: return UC_LOWERCASE_N;
+    case 5u: return UC_UPPERCASE_N;
+    case 6u: return UC_SIGMA_SKIP_N;
+    default: return UC_SIGMA_CASED_N;
+    }
+}
+// The first entry of table `t` (`w` words each) whose word `at` is `c` or more.
+UKL_INLINE uint32_t uc_find(uint32_t t, uint32_t w, uint32_t at, uint32_t c) {
+    uint32_t lo = 0u, hi = uc_count(t);
+    while (lo < hi) {
+        uint32_t m = (lo + hi) / 2u;
+        if (uc_word(t, m * w + at) < c) lo = m + 1u;
+        else hi = m;
+    }
+    return lo;
+}
+// Whether `c` lies in one of range table `t`'s ranges.
+UKL_INLINE bool uc_in(uint32_t t, uint32_t c) {
+    uint32_t i = uc_find(t, 2u, 1u, c);
+    return i < uc_count(t) && uc_word(t, 2u * i) <= c;
+}
+// `c`'s upper case (`upper`) or its lower: its one to three characters, made into `o`.
+UKL_INLINE void uc_case(bool upper, uint32_t c, UKL_PRIVATE Fo* o) {
+    uint32_t tm = upper ? 3u : 1u, tr = upper ? 2u : 0u;
+    uint32_t i = uc_find(tm, 4u, 0u, c);
+    if (i < uc_count(tm) && uc_word(tm, 4u * i) == c) {
+        for (uint32_t j = 1u; j < 4u; j++)
+            if (uc_word(tm, 4u * i + j) != 0u) fo_char(o, uc_word(tm, 4u * i + j));
+        return;
+    }
+    uint32_t r = uc_find(tr, 4u, 1u, c);
+    if (r < uc_count(tr)) {
+        uint32_t lo = uc_word(tr, 4u * r);
+        if (lo <= c && (c - lo) % uc_word(tr, 4u * r + 3u) == 0u) {
+            fo_char(o, c + uc_word(tr, 4u * r + 2u));
+            return;
+        }
+    }
+    fo_char(o, c);
+}
+// Whether the first character of `x` from byte `k` (forwards, or backwards from it: `back`) that is not
+// case-ignorable is cased (Final_Sigma's context, as Rust's `str::to_lowercase` reads it).
+UKL_INLINE bool uc_then_cased(Ft x, uint32_t from, bool back) {
+    uint32_t k = from;
+    while (back ? k > 0u : k < x.len) {
+        uint32_t c = back ? ft_char_back(x, &k) : ft_char(x, &k);
+        if (!uc_in(6u, c)) return uc_in(7u, c);
+    }
+    return false;
+}
+// `x.to_lowercase()`: each character's lower case; a capital sigma a final `ς` with a cased letter before it and none
+// after it (case-ignorable characters between skipped), else `σ`.
+UKL_INLINE void uc_lower(Ft x, UKL_PRIVATE Fo* o) {
+    for (uint32_t k = 0u; k < x.len;) {
+        uint32_t at = k, c = ft_char(x, &k);
+        if (c == 0x3A3u) fo_char(o, uc_then_cased(x, at, true) && !uc_then_cased(x, k, false) ? 0x3C2u : 0x3C3u);
+        else uc_case(false, c, o);
+    }
+}
+
+// `convert`'s names: its cases (0-6: lowerCase upperCase capitalize camelCase pascalCase snakeCase kebabCase), then
+// its separators' (7-12: dash underscore dot space slash caseChange), each `UC_NAME_W` characters, 0 past its end.
+#define UC_NAME_W 12u
+UKL_TABLE uint32_t UC_NAMES[13u * UC_NAME_W] = {
+    'l', 'o', 'w', 'e', 'r', 'C', 'a', 's', 'e', 0, 0, 0,  'u', 'p', 'p', 'e', 'r', 'C', 'a', 's', 'e', 0,   0,   0,
+    'c', 'a', 'p', 'i', 't', 'a', 'l', 'i', 'z', 'e', 0, 0, 'c', 'a', 'm', 'e', 'l', 'C', 'a', 's', 'e', 0,   0,   0,
+    'p', 'a', 's', 'c', 'a', 'l', 'C', 'a', 's', 'e', 0, 0, 's', 'n', 'a', 'k', 'e', 'C', 'a', 's', 'e', 0,   0,   0,
+    'k', 'e', 'b', 'a', 'b', 'C', 'a', 's', 'e', 0, 0, 0,  'd', 'a', 's', 'h', 0,   0,   0,   0,   0,   0,   0,   0,
+    'u', 'n', 'd', 'e', 'r', 's', 'c', 'o', 'r', 'e', 0, 0, 'd', 'o', 't', 0,   0,   0,   0,   0,   0,   0,   0,   0,
+    's', 'p', 'a', 'c', 'e', 0, 0, 0, 0, 0, 0, 0,          's', 'l', 'a', 's', 'h', 0,   0,   0,   0,   0,   0,   0,
+    'c', 'a', 's', 'e', 'C', 'h', 'a', 'n', 'g', 'e', 0, 0,
+};
+// Whether `x` is name `k`.
+UKL_INLINE bool uc_named(Ft x, uint32_t k) {
+    for (uint32_t i = 0u; i < UC_NAME_W; i++) {
+        uint32_t w = UC_NAMES[k * UC_NAME_W + i];
+        if (w == 0u) return i == x.len;
+        if (i >= x.len || ft_byte(x, i) != w) return false;
+    }
+    return x.len == UC_NAME_W;
+}
+// The separators `seps` names (a bit each, in `UC_NAMES`' order from 7; all where it names none), comma-separated,
+// each name trimmed.
+UKL_INLINE uint32_t uc_seps(Ft seps) {
+    if (ft_trim(seps, false).len == 0u) return 0x3Fu;
+    uint32_t on = 0u, a = 0u;
+    for (uint32_t k = 0u; k <= seps.len; k++) {
+        if (k < seps.len && ft_byte(seps, k) != ',') continue;
+        Ft p = ft_trim(ft_cut(seps, a, k), false);
+        for (uint32_t j = 0u; j < 6u; j++)
+            if (uc_named(p, 7u + j)) on |= 1u << j;
+        a = k + 1u;
+    }
+    return on;
+}
+UKL_INLINE bool uc_sep(uint32_t on, uint32_t c) {
+    uint32_t j = c == '-' ? 0u : c == '_' ? 1u : c == '.' ? 2u : c == ' ' ? 3u : c == '/' ? 4u : 6u;
+    return j < 6u && (on >> j & 1u) != 0u;
+}
+// A word of `convert`'s case `mode` (3: camel, 4: pascal, 5: snake, 6: kebab), the first or after one.
+UKL_INLINE void uc_word_out(uint32_t mode, Ft w, bool first, UKL_PRIVATE Fo* o) {
+    if (mode == 3u && first) {
+        uc_lower(w, o);
+    } else if (mode == 3u || mode == 4u) {
+        uint32_t k = 0u;
+        uc_case(true, ft_char(w, &k), o);
+        while (k < w.len) uc_case(false, ft_char(w, &k), o);
+    } else {
+        if (!first) fo_byte(o, mode == 5u ? '_' : '-');
+        uc_lower(w, o);
+    }
+}
+// `@convert(s, to, seps)` (the twin's `convert`): `s` in case `to`, its words split at the separators `seps` names and,
+// with `caseChange`, before a capital after a lower-case letter or a digit.
+UKL_INLINE void fn_convert(Ft s, Ft to, Ft seps, UKL_PRIVATE Fo* o) {
+    uint32_t mode = 7u;
+    for (uint32_t k = 0u; k < 7u && mode == 7u; k++)
+        if (uc_named(to, k)) mode = k;
+    if (mode == 0u) {
+        uc_lower(s, o);
+    } else if (mode == 1u) {
+        for (uint32_t k = 0u; k < s.len;) uc_case(true, ft_char(s, &k), o);
+    } else if (mode == 2u) {
+        if (s.len > 0u) {
+            uint32_t k = 0u;
+            uc_case(true, ft_char(s, &k), o);
+            fo_text(o, ft_cut(s, k, s.len));
+        }
+    } else if (mode == 7u) {
+        fo_text(o, s);
+    } else {
+        uint32_t on = uc_seps(seps), start = 0u;
+        bool change = (on >> 5u & 1u) != 0u, prev_lower = false, first = true;
+        for (uint32_t k = 0u; k < s.len;) {
+            uint32_t at = k, c = ft_char(s, &k);
+            if (uc_sep(on, c)) {
+                if (at > start) {
+                    uc_word_out(mode, ft_cut(s, start, at), first, o);
+                    first = false;
+                }
+                start = k;
+                prev_lower = false;
+                continue;
+            }
+            if (change && prev_lower && uc_in(5u, c)) {
+                if (at > start) {
+                    uc_word_out(mode, ft_cut(s, start, at), first, o);
+                    first = false;
+                }
+                start = at;
+            }
+            prev_lower = uc_in(4u, c) || c - '0' < 10u;
+        }
+        if (s.len > start) uc_word_out(mode, ft_cut(s, start, s.len), first, o);
+    }
+}
+
 // ---- the call --------------------------------------------------------------------------------------------------------
 
 // Function `f` of `a` (its signature's kinds, in order): its answer (`FN_NONE`, `FN_NUM` with `*num`, `FN_TEXT` made
@@ -1255,6 +1436,8 @@ UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* 
         return FN_NUM;
     case FN_FLOAT_STR: fl_display(fl_of(n0), o); return FN_TEXT;
     case FN_SHA256: fn_sha256(t0, o); return FN_TEXT;
+    case FN_LOWER: uc_lower(t0, o); return FN_TEXT;
+    case FN_CONVERT: fn_convert(t0, t1, t2, o); return FN_TEXT;
     default: return FN_NONE;
     }
 }

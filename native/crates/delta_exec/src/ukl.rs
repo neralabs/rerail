@@ -95,8 +95,8 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
-    Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck], shape: None },
-    Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls], shape: None },
+    Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck, wave_map_table], shape: None },
+    Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls, intern_made_table], shape: None },
     Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd, wave_retract_rise], shape: None },
     Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
@@ -1477,6 +1477,61 @@ fn calls_rules(dir: &mut Directory) -> Cross {
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
 
+/// The texts every function of the table is called on (`table_rules`): its first text argument any of `TABLE_TEXTS`,
+/// a later one any of the first `TABLE_LATER` of them; likewise its numbers, `TABLE_NUMBERS`.
+const TABLE_TEXTS: [&str; 16] = [
+    "dash", "max-age", "", "a", "maxAge_v2.x/y z", "Straße", "ΣΑΣ ΟΔΟΣ", "İz", "1.5", "-0x1F", "  a b  ", "a.b.c", "ǅungla", "%a_", "😀é'", "abcabc",
+];
+const TABLE_LATER: usize = 6;
+const TABLE_NUMBERS: [i64; 7] = [2, 0, -1, 1, 5, 100, -40];
+
+/// Every function of the table (`rerail_delta_twins::functions`) called forwards: a rule each, `fx(f, a0, a1, a2, r)
+/// :- …, r = @name(a0, …)`, over a delta that adds every argument (`TABLE_TEXTS`' atoms, `TABLE_NUMBERS`), so its map
+/// step calls each function on every one of their combinations; texts made are interned (`intern_made`).
+fn table_rules(dir: &mut Directory) -> Cross {
+    use rerail_delta_twins::functions::{F, Kind};
+    let mut rules = String::new();
+    for f in F::ALL {
+        let sig = f.sig();
+        let args: Vec<String> = (0..sig.args.len()).map(|i| format!("a{i}")).collect();
+        let reads: Vec<String> = sig.args.iter().enumerate().map(|(i, k)| format!("{}{}(a{i})", if *k == Kind::Text { "t" } else { "n" }, if i == 0 { "w" } else { "n" })).collect();
+        let head: Vec<String> = (0..3).map(|i| if i < args.len() { args[i].clone() } else { "0".into() }).collect();
+        rules += &format!("fx({}, {}, r) :- {}, r = @{}({}).\n", *f as u32, head.join(", "), reads.join(", "), sig.name, args.join(", "));
+    }
+    let p = kform_of(dir, &[("table.rerail", &rules)]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    // The vocabulary's texts, interned (not lowered): a document of them, as the ladder's (`ladder::atoms`).
+    let words: String = TABLE_TEXTS.iter().map(|t| format!("text(\"{t}\").\n")).collect();
+    let mut blobs = crate::files::BlobRows::new();
+    let ids = crate::files::doc_of(&cpu, dir, &mut blobs, &words).expect("the words' document");
+    let (s, t) = (blobs.place_now(dir, &ids.source).unwrap().expect("housed"), blobs.place_now(dir, &ids.tape).unwrap().expect("housed"));
+    crate::intern::intern(&cpu, dir, &mut blobs, crate::sym::Atoms(p.atoms), s, t, "words.rerail", "words").expect("the words interned");
+    blobs.commit(&cpu, dir).expect("the words' blobs");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the table's chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).unwrap_or_else(|| panic!("{s:?}: an atom")) as u32;
+    let texts: Vec<Vec<i64>> = TABLE_TEXTS.iter().map(|t| vec![i64::from(sym(dir, t))]).collect();
+    let numbers: Vec<Vec<i64>> = TABLE_NUMBERS.iter().map(|&v| vec![v]).collect();
+    // Each input none before, its rows after.
+    let input = |dir: &mut Directory, rows: &[Vec<i64>]| {
+        let mut t = Trace::new(&cols_shape(1)).expect("a trace").with_roll_up(RollUp::Never);
+        let pairs: Vec<(&[i64], i32)> = rows.iter().map(|r| (&r[..], 1)).collect();
+        (None, Some(push_layer(&cpu, dir, &mut t, &pairs).expect("the after state")))
+    };
+    let (tw, tn) = (input(dir, &texts), input(dir, &texts[..TABLE_LATER]));
+    let (nw, nn) = (input(dir, &numbers), input(dir, &numbers[..TABLE_LATER.min(TABLE_NUMBERS.len())]));
+    let bind = |dir: &Directory, name: &str, (before, after): (Option<crate::dir::BlockId>, Option<crate::dir::BlockId>)| crate::wave::Bind { sym: sym(dir, name), arity: 1, before, after, out: None, docs: None, counts: None };
+    let binds = vec![
+        bind(dir, "tw", tw),
+        bind(dir, "tn", tn),
+        bind(dir, "nw", nw),
+        bind(dir, "nn", nn),
+        crate::wave::Bind { sym: sym(dir, "fx"), arity: 5, before: None, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let shapes: Vec<Shape> = vec![cols_shape(5)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 1 << 16)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
+}
+
 /// `calls_rules`' delta in its recheck: a call's bound result tested.
 fn calls_recheck(dir: &mut Directory) -> Cross {
     Cross { mode: Some(rerail_delta_twins::wave::MODE_RECHECK), ..calls_rules(dir) }
@@ -1494,12 +1549,20 @@ fn wave_map_calls_recheck(dir: &mut Directory) -> Case {
     let x = calls_recheck(dir);
     cross_launch(dir, &crate::wave::MAP, x)
 }
+fn wave_map_table(dir: &mut Directory) -> Case {
+    let x = table_rules(dir);
+    cross_launch(dir, &crate::wave::MAP, x)
+}
 /// `intern_made`'s first launch with a text to intern: single-file over l0's tape; a cross-file delta's.
 fn intern_made_l0(dir: &mut Directory) -> Case {
     wave_launch_of(dir, &crate::intern::INTERN_MADE, &[("bootstrap-l0.rerail", crate::L0)], CALLS_PROBE)
 }
 fn intern_made_calls(dir: &mut Directory) -> Case {
     let x = calls_rules(dir);
+    cross_launch(dir, &crate::intern::INTERN_MADE, x)
+}
+fn intern_made_table(dir: &mut Directory) -> Case {
+    let x = table_rules(dir);
     cross_launch(dir, &crate::intern::INTERN_MADE, x)
 }
 
@@ -3088,6 +3151,41 @@ fn field(f: &str) -> usize {
 }
 
 /// `<ukl/delta/layout.h>`'s text: `layout`'s constants.
+/// `ukl/delta/unicode.h`: the twin's Unicode tables (`rerail_delta_twins::functions::unicode`), as UKL tables of words:
+/// a run four (`first, last, delta` as its bits, `stride`), a many-character entry four (the character, then its up to
+/// three), a range two (inclusive).
+pub fn unicode_h() -> String {
+    use rerail_delta_twins::functions::unicode as u;
+    let mut s = String::from(
+        "// Generated by native/crates/delta_exec/src/ukl.rs (`unicode_h`); do not edit. The twin's Unicode tables\n\
+         // (`rerail_delta_twins::functions::unicode`: Rust's case maps and the properties `str::to_lowercase` reads), as\n\
+         // words. `RERAIL_WRITE_UNICODE=1 cargo test -p rerail-delta-exec --lib ukl::tests::the_unicode_header_is_the_twins`\n\
+         // writes it again.\n#pragma once\n",
+    );
+    let table = |s: &mut String, name: &str, words: Vec<u32>, per: usize| {
+        *s += &format!("#define {name}_N {}u\nUKL_TABLE uint32_t {name}[{}] = {{\n", words.len() / per, words.len().max(1));
+        for line in words.chunks(per * 4) {
+            *s += &format!("    {}\n", line.iter().map(|w| format!("{w:#x}u,")).collect::<Vec<_>>().join(" "));
+        }
+        if words.is_empty() {
+            *s += "    0u,\n";
+        }
+        *s += "};\n";
+    };
+    let runs = |r: &[(u32, u32, i32, u32)]| r.iter().flat_map(|&(a, b, d, k)| [a, b, d as u32, k]).collect::<Vec<u32>>();
+    let multi = |m: &[(u32, [u32; 3])]| m.iter().flat_map(|&(c, t)| [c, t[0], t[1], t[2]]).collect::<Vec<u32>>();
+    let ranges = |r: &[(u32, u32)]| r.iter().flat_map(|&(a, b)| [a, b]).collect::<Vec<u32>>();
+    table(&mut s, "UC_LOWER_RUNS", runs(&u::LOWER_RUNS), 4);
+    table(&mut s, "UC_LOWER_MULTI", multi(&u::LOWER_MULTI), 4);
+    table(&mut s, "UC_UPPER_RUNS", runs(&u::UPPER_RUNS), 4);
+    table(&mut s, "UC_UPPER_MULTI", multi(&u::UPPER_MULTI), 4);
+    table(&mut s, "UC_LOWERCASE", ranges(&u::LOWERCASE), 2);
+    table(&mut s, "UC_UPPERCASE", ranges(&u::UPPERCASE), 2);
+    table(&mut s, "UC_SIGMA_SKIP", ranges(&u::SIGMA_SKIP), 2);
+    table(&mut s, "UC_SIGMA_CASED", ranges(&u::SIGMA_CASED), 2);
+    s
+}
+
 pub fn layout_h() -> String {
     let mut s = String::from(
         "// Generated by native/crates/delta_exec/src/ukl.rs (`layout_h`); do not edit. The block layouts the delta operations'\n\

@@ -114,6 +114,12 @@ functions! {
     FloatStr = "float_str"(Number) -> Text;
     /// The text's SHA-256, in lower-case hex.
     Sha256 = "sha256"(Text) -> Text;
+    /// Rust's `str::to_lowercase`: each character's full lower case (`unicode`), a capital sigma `ς` at a word's end.
+    Lower = "lower"(Text) -> Text;
+    /// `@convert(s, to, seps)`: `s` in case `to` (`lowerCase`, `upperCase`, `capitalize`, `camelCase`, `pascalCase`,
+    /// `snakeCase`, `kebabCase`; any other: `s`), its words split at the separators `seps` names (`dash`,
+    /// `underscore`, `dot`, `space`, `slash`, `caseChange`, comma-separated; `""`: all of them).
+    Convert = "convert"(Text, Text, Text) -> Text;
 }
 
 impl F {
@@ -571,6 +577,14 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
             let _ = write!(out, "{}", float_of(n[0]));
             text
         }
+        F::Lower => {
+            lower_str(t[0], out);
+            text
+        }
+        F::Convert => {
+            convert(t[0], t[1], t[2], out);
+            text
+        }
         F::Sha256 => {
             for b in sha256(t[0].as_bytes()) {
                 let _ = write!(out, "{b:02x}");
@@ -915,6 +929,126 @@ fn sha256(m: &[u8]) -> [u8; 32] {
         d[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
     }
     d
+}
+
+pub mod unicode;
+
+/// Whether `c` lies in one of the inclusive ranges `r` (sorted, apart).
+fn in_ranges(r: &[(u32, u32)], c: char) -> bool {
+    let c = c as u32;
+    r.get(r.partition_point(|&(_, hi)| hi < c)).is_some_and(|&(lo, _)| lo <= c)
+}
+
+/// `c`'s case by a map's `runs` and `multi` (`unicode`'s): its one to three characters, put into `out`.
+fn case_of(runs: &[(u32, u32, i32, u32)], multi: &[(u32, [u32; 3])], c: char, out: &mut Out<'_>) {
+    let x = c as u32;
+    if let Ok(i) = multi.binary_search_by_key(&x, |m| m.0) {
+        for &m in multi[i].1.iter().filter(|&&m| m != 0) {
+            out.push_char(char::from_u32(m).unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        return;
+    }
+    let to = match runs.get(runs.partition_point(|r| r.1 < x)) {
+        Some(&(lo, _, delta, stride)) if lo <= x && (x - lo).is_multiple_of(stride) => char::from_u32(x.wrapping_add_signed(delta)).unwrap_or(char::REPLACEMENT_CHARACTER),
+        _ => c,
+    };
+    out.push_char(to);
+}
+
+/// `c`'s lower case (`char::to_lowercase`), and its upper (`char::to_uppercase`).
+fn lower_char(c: char, out: &mut Out<'_>) {
+    case_of(&unicode::LOWER_RUNS, &unicode::LOWER_MULTI, c, out);
+}
+fn upper_char(c: char, out: &mut Out<'_>) {
+    case_of(&unicode::UPPER_RUNS, &unicode::UPPER_MULTI, c, out);
+}
+
+/// Whether the first of `chars` that is not case-ignorable is cased (Unicode's Final_Sigma context, as Rust reads it).
+fn sigma_then_cased(mut chars: impl Iterator<Item = char>) -> bool {
+    chars.find(|&c| !in_ranges(&unicode::SIGMA_SKIP, c)).is_some_and(|c| in_ranges(&unicode::SIGMA_CASED, c))
+}
+
+/// `s.to_lowercase()`: each character's lower case, and a capital sigma a final `ς` where a cased letter comes before
+/// it and none after it (case-ignorable characters between skipped), else `σ`.
+fn lower_str(s: &str, out: &mut Out<'_>) {
+    for (i, c) in s.char_indices() {
+        if c == 'Σ' {
+            let last = sigma_then_cased(s[..i].chars().rev()) && !sigma_then_cased(s[i + 'Σ'.len_utf8()..].chars());
+            out.push_char(if last { 'ς' } else { 'σ' });
+        } else {
+            lower_char(c, out);
+        }
+    }
+}
+
+/// `@convert(s, to, seps)` (the main engine's `convert`): see `F::Convert`. A word's lower case is the word's
+/// (`lower_str`), a capitalized one's rest each character's.
+fn convert(s: &str, to: &str, seps: &str, out: &mut Out<'_>) {
+    let all = seps.trim().is_empty();
+    let on = |name: &str| all || seps.split(',').any(|x| x.trim() == name);
+    let sep = |c: char| match c {
+        '-' => on("dash"),
+        '_' => on("underscore"),
+        '.' => on("dot"),
+        ' ' => on("space"),
+        '/' => on("slash"),
+        _ => false,
+    };
+    let cap = |w: &str, out: &mut Out<'_>| {
+        let mut c = w.chars();
+        if let Some(f) = c.next() {
+            upper_char(f, out);
+            c.for_each(|c| lower_char(c, out));
+        }
+    };
+    match to {
+        "lowerCase" => lower_str(s, out),
+        "upperCase" => s.chars().for_each(|c| upper_char(c, out)),
+        "capitalize" => {
+            let mut c = s.chars();
+            if let Some(f) = c.next() {
+                upper_char(f, out);
+                out.push_str(c.as_str());
+            }
+        }
+        "camelCase" | "pascalCase" | "snakeCase" | "kebabCase" => {
+            // The words: split at each separator, and before a capital after a lower-case letter or a digit
+            // (`caseChange`); the empty ones dropped.
+            let case_change = on("caseChange");
+            let (mut start, mut prev_lower, mut first) = (0, false, true);
+            let mut word = |w: &str, out: &mut Out<'_>| {
+                if w.is_empty() {
+                    return;
+                }
+                match to {
+                    "camelCase" if first => lower_str(w, out),
+                    "camelCase" | "pascalCase" => cap(w, out),
+                    _ => {
+                        if !first {
+                            out.push_str(if to == "snakeCase" { "_" } else { "-" });
+                        }
+                        lower_str(w, out);
+                    }
+                }
+                first = false;
+            };
+            for (i, c) in s.char_indices() {
+                if sep(c) {
+                    word(&s[start..i], out);
+                    start = i + c.len_utf8();
+                    prev_lower = false;
+                    continue;
+                }
+                if case_change && in_ranges(&unicode::UPPERCASE, c) && prev_lower {
+                    word(&s[start..i], out);
+                    start = i;
+                }
+                prev_lower = in_ranges(&unicode::LOWERCASE, c) || c.is_ascii_digit();
+            }
+            word(&s[start..], out);
+        }
+        _ => out.push_str(s),
+    }
 }
 
 #[cfg(test)]
