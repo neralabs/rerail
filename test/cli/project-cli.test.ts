@@ -1,11 +1,11 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, fdatasyncSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
@@ -14,8 +14,12 @@ import {
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
+import { watchDescriptorSyncs } from "../support/platform/durable-writes.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+
+// node:fs is spied on, as itself, so a case can see the pre-update copy synced before it is put in place.
+vi.mock("node:fs", { spy: true });
 
 /** Set to make `eraseFreedPages` fail as a busy database or a full disk makes it fail. */
 const erase = vi.hoisted(() => ({ failure: undefined as Error | undefined }));
@@ -230,6 +234,54 @@ describe("rerail update", () => {
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
     if (POSIX_MODES) expect(statSync(preUpdateSnapshotPath(path)).mode & 0o777).toBe(0o600);
     expect(vi.mocked(process.stdout.write)).toHaveBeenCalledWith(`Copied ${path} to ${preUpdateSnapshotPath(path)}\n`);
+  });
+
+  // SQLite syncs a VACUUM INTO copy as it commits it, which this watch of node:fs does not see. The copy goes in
+  // through placeFileSync, the one function that puts a file another writer made in place, and that syncs it again.
+  it("syncs the new copy to the disk before it takes the place of the copy from the last version change", async () => {
+    const path = await database();
+    const updater = new FakeUpdater();
+    await updateWithSnapshot(updater, path, "2.0.0");
+    migrate(path);
+    const last = statSync(preUpdateSnapshotPath(path), { bigint: true });
+    const seen = watchDescriptorSyncs([vi.mocked(fsyncSync), vi.mocked(fdatasyncSync)], preUpdateSnapshotPath(path));
+
+    await updateWithSnapshot(updater, path, "3.0.0");
+
+    // A sync of the file the rename then put in place, holding all of the copy, while the last copy still stood there.
+    const placed = statSync(preUpdateSnapshotPath(path), { bigint: true });
+    expect(seen).toContainEqual({ ino: placed.ino, size: placed.size, there: last.ino });
+    expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["after", "before"]);
+  });
+
+  /**
+   * Refuses the next open of a file for writing in place (`r+`, the open that syncs one) with EBUSY, as Windows refuses
+   * a file another program holds; every other open is node:fs's own. Returns how many opens it refused.
+   */
+  async function refuseNextSyncOpen(): Promise<() => number> {
+    const { openSync: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let refused = 0;
+    vi.mocked(openSync).mockImplementation((file, flags, mode) => {
+      if (flags !== "r+" || refused > 0) return open(file, flags, mode);
+      refused += 1;
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${String(file)}'`), { code: "EBUSY" });
+    });
+    onTestFinished(() => {
+      vi.mocked(openSync).mockReset();
+    });
+    return () => refused;
+  }
+
+  // SQLite synced the copy already, so a sync of it that cannot run must not cost the copy.
+  it("keeps the copy when its sync cannot open it, as Windows refuses a file another program holds", async () => {
+    const path = await database();
+    const refused = await refuseNextSyncOpen();
+
+    await updateWithSnapshot(new FakeUpdater(), path, "2.0.0");
+
+    expect(refused()).toBe(1);
+    expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
+    expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
   });
 
   // An update that finds nothing newer, or fails, must not replace the copy taken before the last version change.

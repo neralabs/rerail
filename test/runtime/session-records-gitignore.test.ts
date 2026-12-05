@@ -37,20 +37,11 @@ vi.mock("../../src/engine/storage/private-files.js", async () => {
 });
 
 /**
- * The paths a rename onto is refused, as Windows refuses one another program holds open for the whole retry: EPERM, in
- * the error that names the program to close.
+ * The paths a rename onto is refused, as Windows refuses one another program holds open: EPERM. The refusal is the
+ * system call's, so the writer's own retry and give-up run: on Windows the error that names the program to close,
+ * elsewhere the refusal itself.
  */
 const refusedRenames = vi.hoisted(() => new Set<string>());
-vi.mock("../../src/engine/file-replace.js", async () => {
-  const actual = await vi.importActual<typeof import("../../src/engine/file-replace.js")>("../../src/engine/file-replace.js");
-  return {
-    ...actual,
-    renameWithRetry: async (from: string, to: string, options?: Parameters<typeof actual.renameWithRetry>[2]) => {
-      if (!refusedRenames.has(to)) return await actual.renameWithRetry(from, to, options);
-      throw Object.assign(new Error(`EPERM: Windows refused for 2 s to rename ${from} to ${to}, as another program held one of them open.`), { code: "EPERM" });
-    },
-  };
-});
 
 /** The paths whose lstat names another account as their owner, as it does a file that account wrote. */
 const foreignOwned = vi.hoisted(() => new Set<string>());
@@ -61,6 +52,10 @@ vi.mock("node:fs/promises", async importOriginal => {
     lstat: async (path: Parameters<typeof actual.lstat>[0], options?: Parameters<typeof actual.lstat>[1]) => {
       const stats = await actual.lstat(path, options);
       return foreignOwned.has(String(path)) ? Object.assign(stats, { uid: Number(stats.uid) + 1 }) : stats;
+    },
+    rename: async (from: Parameters<typeof actual.rename>[0], to: Parameters<typeof actual.rename>[1]) => {
+      if (!refusedRenames.has(String(to))) return await actual.rename(from, to);
+      throw Object.assign(new Error(`EPERM: Windows refused for 2 s to rename ${String(from)} to ${String(to)}, as another program held one of them open.`), { code: "EPERM" });
     },
   };
 });

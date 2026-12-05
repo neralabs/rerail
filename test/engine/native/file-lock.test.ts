@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOCKS_DIR, withHomeLock, type LockHolder, type LockRequest } from "../../../src/engine/native/file-lock.js";
 import { loadNativeBinding, type NativeBinding } from "../../../src/engine/native/native.js";
 import { processState } from "../../../src/engine/process-liveness.js";
+import { watchHandleSyncs } from "../../support/platform/durable-writes.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { raceForLock, raceSize, sourceModule } from "../../support/processes/lock-race.js";
@@ -221,6 +222,21 @@ describe("the folder lock, without the engine", () => {
     });
 
     expect(readdirSync(join(home, LOCKS_DIR))).toEqual([]);
+  });
+
+  it("syncs its holder's record to the disk before the rename moves the record's folder in as the lock", async () => {
+    const home = await temporaryHome();
+    const seen = await watchHandleSyncs(home, folderOf(home));
+
+    const placed = await withHomeLock(home, withoutEngine, async () => {
+      const [owner = ""] = readdirSync(folderOf(home));
+      return await stat(join(folderOf(home), owner), { bigint: true });
+    });
+
+    // A sync or a datasync of the owner file the lock's folder then held, holding all of its text, while no lock folder
+    // stood there yet: without it a power cut just after the rename can leave the record empty, and every later taker
+    // then reads the lock as held by an unknown holder and answers busy until a person removes the folder.
+    expect(seen).toContainEqual({ ino: placed.ino, size: placed.size, there: undefined });
   });
 
   it("takes over the lock of a holder whose process is gone", async () => {
