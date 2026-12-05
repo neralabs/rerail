@@ -111,6 +111,20 @@ fn rank_of(stat: StatHash<'_>, v: i64, h: u64) -> u64 {
     crate::code_rule_dsl::logic::bloom::rank(if stat.is_some() { stat_of(stat, v) } else { h })
 }
 
+/// The values `Sketch::add_batch` hashes and counts at a time: its hash arrays stay in the cache.
+const PIECE: usize = 4096;
+
+/// `Sketch::add_batch`'s piece of values and their hashes (`mix`, and the statistics' where the column counts by its
+/// texts'), the hashes kept for its keys, and the place of the piece's first value in the batch.
+#[derive(Default)]
+struct Piece {
+    vs: Vec<i64>,
+    hs: Vec<u64>,
+    ss: Vec<u64>,
+    keyed: Vec<(u64, u64)>,
+    at: usize,
+}
+
 /// A column's values, read in turn where they lie (`Sketch::add_batch`'s).
 pub(super) trait Values {
     fn each(&self, f: impl FnMut(i64));
@@ -190,18 +204,23 @@ impl Sketch {
     /// Values `batch` (its column's rows past those it has) added, as `add` each then `grow`: their counts first,
     /// then their keys, and a filter they would outgrow (its distinct values, as the sketch counts them now, past its
     /// bits) made once at twice them from `all` (every value, theirs too), not written a key at a time first.
+    ///
+    /// A value's hashes are made once (step 3b of the rules' graph page): its filter's (`mix`) and its statistics'
+    /// (its text's, where the column counts so: read once), a piece of `PIECE` values at a time, and the core counts a
+    /// piece from them a part at a time (`add_batch_by`). The keys its filter takes keep both hashes until the counts
+    /// are done; a value's text hash was read twice before, for its counts and again for its rank in the sample.
     pub(super) fn add_batch(&mut self, batch: &impl Values, all: &impl Values, stat: StatHash<'_>) {
         self.counting(stat);
         // The batch's first value its filter takes: none it had before its filter was made (they are in it).
         let mut from = if self.keys.is_some() { 0 } else { usize::MAX };
-        let mut i = 0usize;
+        let mut piece = Piece::default();
         batch.each(|v| {
-            i += 1;
-            if let Some(values) = self.core.add_n_by(v, 1, floor(stat)) {
-                self.start_keys(values, stat);
-                from = i;
+            piece.vs.push(v);
+            if piece.vs.len() == PIECE {
+                self.add_piece(&mut piece, stat, &mut from);
             }
         });
+        self.add_piece(&mut piece, stat, &mut from);
         let Some(keys) = &self.keys else { return };
         let words = Words::len(&**keys);
         if words < bloom::MAX_KEPT_WORDS && self.ndv().saturating_mul(bloom::KEPT_BITS_PER_KEY) > words * 64 {
@@ -215,15 +234,39 @@ impl Sketch {
             self.own_keys = true;
             return;
         }
-        let mut i = 0usize;
-        batch.each(|v| {
-            if i >= from {
-                let h = mix(v);
-                self.add_key(h, rank_of(stat, v, h));
-            }
-            i += 1;
-        });
+        for &(h, s) in &piece.keyed {
+            self.add_key(h, bloom::rank(s));
+        }
         self.grow_from(all);
+    }
+
+    /// The values `piece` holds counted (`add_batch`): their hashes made once, the core's counts from them, and the
+    /// hashes of those past `from` (the first value its filter takes, `add_batch`'s) kept for its keys.
+    fn add_piece(&mut self, piece: &mut Piece, stat: StatHash<'_>, from: &mut usize) {
+        let Piece { vs, hs, ss, keyed, at } = piece;
+        if vs.is_empty() {
+            return;
+        }
+        hs.clear();
+        hs.extend(vs.iter().map(|&v| mix(v)));
+        let by: &[u64] = match stat {
+            Some(s) => {
+                ss.clear();
+                ss.extend(vs.iter().map(|&v| (s.by)(v)));
+                ss
+            }
+            None => hs,
+        };
+        if let Some((i, values)) = self.core.add_batch_by(vs, by, floor(stat)) {
+            self.start_keys(values, stat);
+            *from = *at + i + 1;
+        }
+        if self.keys.is_some() {
+            let first = from.saturating_sub(*at).min(vs.len());
+            keyed.extend(hs[first..].iter().zip(&by[first..]).map(|(&h, &s)| (h, s)));
+        }
+        *at += vs.len();
+        vs.clear();
     }
 
     /// `grow` of values read where they lie.
@@ -313,6 +356,84 @@ impl Sketch {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Step 3b of the rules' graph page: `add_batch` (a piece's hashes made once, the core's counts from them a part
+    /// at a time, the keys' hashes kept) makes the sketch the batch added a value at a time made (that code, kept
+    /// here as the reference): the same core, filter words and sample, by value and by a statistic's hash, in one
+    /// batch or several, across its few values' end and its filter's growth.
+    #[test]
+    fn a_batch_hashed_once_is_the_batch_added_a_value_at_a_time() {
+        struct Vals<'a>(&'a [i64]);
+        impl Values for Vals<'_> {
+            fn each(&self, mut f: impl FnMut(i64)) {
+                for &v in self.0 {
+                    f(v)
+                }
+            }
+        }
+        // `add_batch` as it was before step 3b.
+        fn reference(sk: &mut Sketch, batch: &[i64], all: &[i64], stat: StatHash<'_>) {
+            sk.counting(stat);
+            let mut from = if sk.keys.is_some() { 0 } else { usize::MAX };
+            let mut i = 0usize;
+            for &v in batch {
+                i += 1;
+                if let Some(values) = sk.core.add_n_by(v, 1, floor(stat)) {
+                    sk.start_keys(values, stat);
+                    from = i;
+                }
+            }
+            let Some(keys) = &sk.keys else { return };
+            let words = Words::len(&**keys);
+            if words < bloom::MAX_KEPT_WORDS && sk.ndv().saturating_mul(bloom::KEPT_BITS_PER_KEY) > words * 64 {
+                let made = Kept::new(bloom::kept_words_for(2 * sk.ndv()));
+                for &v in all {
+                    let h = mix(v);
+                    made.add_hashed(h);
+                    sk.sample.offer_ranked(h, rank_of(stat, v, h));
+                }
+                sk.keys = Some(Arc::new(made));
+                sk.own_keys = true;
+                return;
+            }
+            for (i, &v) in batch.iter().enumerate() {
+                if i >= from {
+                    let h = mix(v);
+                    sk.add_key(h, rank_of(stat, v, h));
+                }
+            }
+            sk.grow_from(&Vals(all));
+        }
+        let by = |v: i64| bloom::hash(v.wrapping_mul(31).wrapping_add(7));
+        let owned: crate::code_rule_dsl::logic::join_size::TextHash = Arc::new(by);
+        let cases: [(&str, Vec<i64>); 4] = [
+            ("few values", (0..500).map(|i| i % 20).collect()),
+            ("labels", (0..20_000).map(|i| (i % 3_000) * 293).collect()),
+            ("many", (0..50_000).map(|i| (i % 20_000) * 7_919 + (1 << 40)).collect()),
+            ("runs of a value", (0..20_000).map(|i| i / 7).collect()),
+        ];
+        for (what, all) in &cases {
+            for by_text in [false, true] {
+                let stat = by_text.then_some(Stat { by: &by, owned: &owned });
+                for batches in [1, 3, 9] {
+                    let (mut one, mut hashed) = (Sketch::default(), Sketch::default());
+                    let size = all.len().div_ceil(batches);
+                    let mut end = 0;
+                    for part in all.chunks(size) {
+                        end += part.len();
+                        reference(&mut one, part, &all[..end], stat);
+                        hashed.add_batch(&Vals(part), &Vals(&all[..end]), stat);
+                    }
+                    let at = format!("{what}, by {}, {batches} batches", if by_text { "text" } else { "value" });
+                    assert!(one.core == hashed.core, "{at}: the core");
+                    let words = |s: &Sketch| s.keys.as_ref().map(|k| (0..Words::len(&**k)).map(|i| k.word(i)).collect::<Vec<_>>());
+                    assert_eq!(words(&one), words(&hashed), "{at}: the filter");
+                    assert_eq!(one.sample.hashes(), hashed.sample.hashes(), "{at}: the sample");
+                    assert_eq!((one.ndv(), one.sq()), (hashed.ndv(), hashed.sq()), "{at}: distinct, squares");
+                }
+            }
+        }
+    }
 
     /// Decision 0478 step 6c: a sketch's arrays (registers, counters, exact counts in each form) are block arrays.
     #[test]

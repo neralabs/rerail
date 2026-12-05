@@ -15,6 +15,7 @@
 //! It is the form of a block that leaves its run (kept, journaled, or put in a pinned slab for the GPU), and of
 //! a roll-up: `pack` reads any view, so a base and its delta pack into one full relation.
 
+use rerail_context::CarriedExt;
 use crate::block::Block;
 use crate::col::{Choice, IntCol, IntColW, choose};
 use crate::relation::{Spec, View};
@@ -27,7 +28,7 @@ const PAR_MIN: usize = 1 << 16;
 
 /// `f` for each of `0..k`, in parallel when `par`.
 fn each<T: Send>(par: bool, k: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-    if par { rerail_context::on_cores(|| (0..k).into_par_iter().map(f).collect()) } else { (0..k).map(f).collect() }
+    if par { rerail_context::on_cores(|| (0..k).into_par_iter().carried().map(f).collect()) } else { (0..k).map(f).collect() }
 }
 
 /// `v`'s encoding, its pieces in parallel when `par`.
@@ -36,7 +37,7 @@ fn choose_on(v: &[i64], par: bool) -> Choice {
 }
 
 // The format and its reads: the floor's one definition (`rerail_delta_core::packed`).
-pub use rerail_delta_core::packed::{Col, ColDec, ColForm, FILL, ID_SPLIT, PCol, PIndex, Packed, Probe};
+pub use rerail_delta_core::packed::{Col, ColDec, ColForm, FILL, ID_SPLIT, Levels, PCol, PIndex, Packed, PackedRows, Probe};
 
 /// What packing wrote: its bytes, and each column's encoding and bytes.
 #[derive(Debug)]
@@ -136,6 +137,45 @@ pub trait RowsIn: Sync {
             self.read(c, At::From(0), &mut out[c * n..(c + 1) * n]);
         }
     }
+    /// `columns_into`, saying as it goes how far it has written: `done(out, r)` once every column's rows `..r` are
+    /// in `out`, `r` rising to `n()`. A put reads each chunk then, while it is in cache (`decode_stated`). By default
+    /// once, at the end.
+    fn columns_into_telling(&self, out: &mut [i64], done: &mut dyn FnMut(&[i64], usize)) {
+        self.columns_into(out);
+        done(out, self.n());
+    }
+}
+
+/// `rows` decoded whole into `out` (`RowsIn::columns_into`), with each column's whole form's statistics (`Stats`,
+/// `plan_col`'s first pass) gathered a chunk at a time as the decode writes it, while it is in cache: rows that
+/// stay as they lie (`order_stated`) are planned with no pass over their columns for them. The statistics gathered
+/// are those `sorted_columns` gathers as it lays columns out (its sample's wants, `sampled_want`). `None` (and the
+/// rows decoded alone) for a few rows (`PLAN_FEW`), planned directly.
+pub fn decode_stated(rows: &dyn RowsIn, out: &mut [i64]) -> Option<Vec<crate::col::Stats>> {
+    let (n, a) = (rows.n(), rows.arity());
+    if n <= PLAN_FEW {
+        rows.columns_into(out);
+        return None;
+    }
+    let mut st: Vec<crate::col::Stats> = (0..a)
+        .map(|c| {
+            let (first, last) = (rows.get(0, c), rows.get(n - 1, c));
+            crate::col::Stats::piece(first, last, n, None).wanting(sampled_want(n, first, last, |i, o| rows.read(c, At::From(i), o)))
+        })
+        .collect();
+    // The rows whose statistics are gathered: a chunk's once it is written (the last, short, at the end).
+    let mut pushed = 0;
+    rows.columns_into_telling(out, &mut |out, r| {
+        while pushed < r && (r - pushed >= crate::col::CHUNK || r == n) {
+            let e = (pushed + crate::col::CHUNK).min(r);
+            for (c, st) in st.iter_mut().enumerate() {
+                st.push_chunk(pushed, &out[c * n + pushed..c * n + e]);
+            }
+            pushed = e;
+        }
+    });
+    assert_eq!(pushed, n, "a decode says it wrote every row");
+    Some(st)
 }
 
 /// The rows a chunked read reads (`RowsIn::read`): those from a position on, or those at the positions given (rows
@@ -240,7 +280,10 @@ impl crate::col::Vals for Part<'_> {
         if self.form == Form::Whole {
             return;
         }
-        let mut b = [0i64; crate::col::CHUNK];
+        // Column 0's chunk's buffer cleared as far as the values reach (`buf_of`: a few rows' put cleared 2 KB a
+        // call).
+        let mut raw = rerail_delta_core::flat::encode::buf();
+        let b = rerail_delta_core::flat::encode::buf_of(&mut raw, out.len().min(crate::col::CHUNK));
         for (k, o) in out.chunks_mut(crate::col::CHUNK).enumerate() {
             let b = &mut b[..o.len()];
             if self.relative() {
@@ -412,6 +455,12 @@ fn sampled_want(n: usize, first: i64, last: i64, fill: impl Fn(usize, &mut [i64]
         m += e - a;
     }
     Stats::wants(st.expect("a column of rows has a sample").choice(m).tag)
+}
+
+/// `sampled_want` of a column as it lies.
+#[cfg(test)]
+pub fn sampled_want_of(col: &[i64]) -> u8 {
+    sampled_want(col.len(), col[0], col[col.len() - 1], |i, o| o.copy_from_slice(&col[i..i + o.len()]))
 }
 
 std::thread_local! {
@@ -822,7 +871,7 @@ fn place_at(block: &Block, plan: &Plan, okey: &[u16]) -> *mut Packed {
         return p;
     }
     let write = |(ch, v, d, r): Job| crate::col::write(ch, &v, d, r, &[]);
-    if n * plan.arity >= PAR_MIN { rerail_context::on_cores(|| jobs.into_par_iter().for_each(write)) } else { jobs.into_iter().for_each(write) }
+    if n * plan.arity >= PAR_MIN { rerail_context::on_cores(|| jobs.into_par_iter().carried().for_each(write)) } else { jobs.into_iter().for_each(write) }
     p
 }
 
@@ -838,7 +887,7 @@ pub fn pack(view: &View, spec: &Spec, kind: u32) -> (Block, PackStats) {
                 let cols: &mut [i64] = s.take(n * a);
                 let rows = &view.rel().rows;
                 let read = |(c, out): (usize, &mut [i64])| rows.read_col(c, n as u32, out);
-                if n * a >= PAR_MIN { rerail_context::on_cores(|| cols.par_chunks_mut(n.max(1)).enumerate().for_each(read)) } else { cols.chunks_mut(n.max(1)).enumerate().for_each(read) }
+                if n * a >= PAR_MIN { rerail_context::on_cores(|| cols.par_chunks_mut(n.max(1)).carried().enumerate().for_each(read)) } else { cols.chunks_mut(n.max(1)).enumerate().for_each(read) }
                 (cols, n)
             }
             _ => {
@@ -868,7 +917,7 @@ pub fn pack_open(rel: &crate::relation::Relation, spec: &Spec, kind: u32) -> (Bl
         let raw: &mut [i64] = s.take(n * a);
         let read = |(c, col): (usize, &mut [i64])| rows.read_col(c, n as u32, col);
         if n * a >= PAR_MIN {
-            rerail_context::on_cores(|| raw.par_chunks_mut(n.max(1)).enumerate().for_each(read))
+            rerail_context::on_cores(|| raw.par_chunks_mut(n.max(1)).carried().enumerate().for_each(read))
         } else {
             raw.chunks_mut(n.max(1)).enumerate().for_each(read)
         }
@@ -977,7 +1026,9 @@ fn repeats(s: &Scratch, src: Src<'_>, ids: &[u32], key: &[usize]) -> Vec<bool> {
 
 /// Column `c`'s least and greatest values over `n` rows (`(i64::MAX, i64::MIN)` for none), read a chunk at a time.
 fn col_range(src: Src<'_>, n: usize, c: usize) -> (i64, i64) {
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer cleared as far as the rows reach (`buf_of`: a few rows' put cleared 2 KB a call).
+    let mut raw = rerail_delta_core::flat::encode::buf();
+    let buf = rerail_delta_core::flat::encode::buf_of(&mut raw, n.min(crate::col::CHUNK));
     let (mut lo, mut hi) = (i64::MAX, i64::MIN);
     let mut i = 0;
     while i < n {
@@ -1041,11 +1092,133 @@ pub fn prepare_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, level
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
+    order_src(s, src, n, a, spec, levels, given, laid, par, None).plan(s)
+}
+
+/// `n` rows of `a` columns (`raw`, column-major) put in their order and made distinct as `prepare` puts them, their
+/// encodings not yet chosen (`Ordered::plan`): a small kept put's, packed with others (`kept::KeptW`).
+#[allow(clippy::too_many_arguments)]
+pub fn order<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>) -> Ordered<'s> {
+    order_stated(s, raw, n, a, spec, levels, given, laid, None)
+}
+
+/// `order`, the columns' whole forms' statistics gathered already as they were decoded (`decode_stated`): the plan
+/// takes them where the rows stay as they lie (in order, none dropped), and gathers none.
+#[allow(clippy::too_many_arguments)]
+pub fn order_stated<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, known: Option<Vec<crate::col::Stats>>) -> Ordered<'s> {
+    assert_eq!(raw.len(), n * a);
+    assert!(known.as_ref().is_none_or(|k| k.len() == a), "a column's statistics a column");
+    order_src(s, Src::Cols { raw, n }, n, a, spec, levels, given, laid, false, known)
+}
+
+/// `rows` put in their order as `order` puts columns, read where they lie (`prepare_rows`).
+pub fn order_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>) -> Ordered<'s> {
+    order_src(s, Src::Rows(rows), rows.n(), rows.arity(), spec, levels, given, laid, false, None)
+}
+
+/// Rows each run of which (a small kept put's, `Ordered::col_into`) lies in order `lead` and is distinct already,
+/// planned to be placed as one packed relation (`kept::KeptW`'s small puts, packed together): nothing sorted or
+/// compared, the order recorded `lead`, each column's encoding chosen over all of them.
+pub fn prepare_placed<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, levels: Option<&'s [i64]>, lead: Vec<u16>) -> Prepared<'s> {
+    assert_eq!(raw.len(), n * a);
+    assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
+    Ordered { src: Src::Cols { raw, n }, order: None, m: n, a, lead, levels, whole: None, in_order: true, ticks: [0, 0], indexes: Vec::new(), par: false }.plan(s)
+}
+
+/// Rows put in their order and made distinct (`prepare`'s first steps), their encodings not yet chosen: the rows of
+/// `src` at `order` (all of them in place where `None`), `m` of them.
+pub struct Ordered<'s> {
+    src: Src<'s>,
+    order: Option<&'s [u32]>,
+    m: usize,
+    a: usize,
+    /// The order recorded.
+    lead: Vec<u16>,
+    /// The rows' levels, in their order.
+    levels: Option<&'s [i64]>,
+    /// Each column's whole form's statistics where they were gathered as it was laid out (`sorted_columns`).
+    whole: Option<Vec<crate::col::Stats>>,
+    in_order: bool,
+    /// `Prepared::ticks`' first two.
+    ticks: [u64; 2],
+    /// The spec's indexes.
+    indexes: Vec<Vec<u16>>,
+    par: bool,
+}
+
+impl<'s> Ordered<'s> {
+    /// The rows' count, after duplicates were dropped.
+    pub fn len(&self) -> usize {
+        self.m
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.m == 0
+    }
+
+    /// The rows' columns.
+    pub fn arity(&self) -> usize {
+        self.a
+    }
+
+    /// The order recorded (`Packed::okey`).
+    pub fn lead(&self) -> &[u16] {
+        &self.lead
+    }
+
+    /// Whether its columns' whole forms' statistics were given (`sorted_columns`'s, or a decode's: `decode_stated`).
+    #[cfg(test)]
+    pub fn whole_given(&self) -> bool {
+        self.whole.is_some()
+    }
+
+    /// Whether the rows came in canonical order and distinct, so were not sorted (`Prepared::in_order`).
+    pub fn in_order(&self) -> bool {
+        self.in_order
+    }
+
+    /// The ticks of its order checked and its ranges read, and of its rows sorted and made distinct.
+    pub fn ticks(&self) -> [u64; 2] {
+        self.ticks
+    }
+
+    /// Their levels, in their order.
+    pub fn levels(&self) -> Option<&'s [i64]> {
+        self.levels
+    }
+
+    /// Column `c`'s values in the rows' order into `out` (`len` of them), a chunk at a time.
+    pub fn col_into(&self, c: usize, out: &mut [i64]) {
+        assert_eq!(out.len(), self.m);
+        for (k, o) in out.chunks_mut(crate::col::CHUNK).enumerate() {
+            let at = k * crate::col::CHUNK;
+            match self.order {
+                Some(ids) => self.src.read(c, At::Rows(&ids[at..at + o.len()]), o),
+                None => self.src.read(c, At::From(at), o),
+            }
+        }
+    }
+
+    /// Each column's encoding chosen (`prepare`'s last step).
+    pub fn plan(self, s: &'s Scratch) -> Prepared<'s> {
+        let t = ticks();
+        let spec = Spec { widths: Vec::new(), sort: None, indexes: self.indexes, min_log: 0 };
+        let mut plan = match self.whole {
+            Some(w) => plan(s, self.a, &spec, &self.lead, self.src, self.order, self.m, self.par, Some(&w)),
+            None => plan(s, self.a, &spec, &self.lead, self.src, self.order, self.m, self.par, None),
+        };
+        plan.levels = self.levels.map(|v| (v, choose_on(v, self.par)));
+        Prepared { plan, order: self.lead, in_order: self.in_order, ticks: [self.ticks[0], self.ticks[1], ticks() - t] }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool, known: Option<Vec<crate::col::Stats>>) -> Ordered<'s> {
     assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
     assert!(laid.is_none_or(|l| l.len() as usize == n), "an order recorded for every row");
     if matches!(given, Order::Column | Order::Set | Order::Declared) {
         let laid = laid.filter(|_| given != Order::Declared);
-        return prepare_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, laid, par);
+        return order_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, laid, par, known);
     }
     let t0 = ticks();
     let key = canonical(spec, a);
@@ -1099,10 +1272,8 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
         (Some(order), lv, m)
     };
     let t2 = ticks();
-    let order = recorded(spec, a, given);
-    let mut plan = plan(s, a, spec, &order, src, order_ids, m, par, None);
-    plan.levels = lv.map(|v| (v, choose_on(v, par)));
-    Prepared { plan, order, in_order: in_order && !as_given, ticks: [t1 - t0, t2 - t1, ticks() - t2] }
+    let lead = recorded(spec, a, given);
+    Ordered { src, order: order_ids, m, a, lead, levels: lv, whole: None, in_order: in_order && !as_given, ticks: [t1 - t0, t2 - t1], indexes: spec.indexes.clone(), par }
 }
 
 /// `prepare_src` in `Order::Column`: the rows sorted on the spec's one column unless they lie in its order, or in
@@ -1115,7 +1286,7 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
 /// order recorded (no pass reads whether it is in order); two are merged on it (`sort::merge_runs`), more sorted on
 /// it (`MERGE_RUNS`). Else (runs led by several columns, or by a hash) as with none.
 #[allow(clippy::too_many_arguments)]
-fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
+fn order_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool, known: Option<Vec<crate::col::Stats>>) -> Ordered<'s> {
     let t0 = ticks();
     let led = laid.and_then(led_runs).filter(|(c, ..)| *c < a);
     let sort = led.as_ref().map(|(c, ..)| *c).or_else(|| spec.sort.map(|c| c as usize)).filter(|&c| c < a);
@@ -1165,13 +1336,21 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
         _ => on.map(|c| c as u16).into_iter().collect(),
     };
     // The laid out columns are read in their order (none); else the source through the order.
-    let mut plan = match cols {
-        Some(raw) => plan(s, a, spec, &lead, Src::Cols { raw, n: m }, None, m, par, whole.as_deref()),
-        None => plan(s, a, spec, &lead, src, order, m, par, None),
+    let (src, order, whole) = match cols {
+        Some(raw) => (Src::Cols { raw, n: m }, None, whole),
+        None => (src, order, None),
     };
-    plan.levels = lv.map(|v| (v, choose_on(v, par)));
-    let t3 = ticks();
-    Prepared { plan, order: lead, in_order, ticks: [t1 - t0, t2 - t1, t3 - t2] }
+    // Rows that stay as they lie (in order, none dropped) are the source's: the statistics their decode gathered
+    // (`decode_stated`) are theirs.
+    let whole = whole.or_else(|| known.filter(|_| in_order));
+    Ordered { src, order, m, a, lead, levels: lv, whole, in_order, ticks: [t1 - t0, t2 - t1], indexes: spec.indexes.clone(), par }
+}
+
+/// Whether rows put in order `given` lie as `laid` records them in the order they are put in, so stay as they lie
+/// (one run led by a column: `order_column` sorts none): their decode gathers their statistics (`decode_stated`).
+/// A row a put drops (a continuation's duplicate) leaves them unused.
+pub fn stays_as_laid(given: Order, laid: Option<&crate::order::Laid>) -> bool {
+    matches!(given, Order::Column | Order::Set) && laid.and_then(led_runs).is_some_and(|(_, ends, _)| ends.len() <= 1)
 }
 
 /// `laid`'s runs where each is led by the values of one column, the same for all (none hashed): that column, each
@@ -1227,7 +1406,8 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
     // Runs to merge: as few as `MERGE_RUNS` (a merge's round a pass over every row, slower a pass than a digit's);
     // more are sorted on the column as rows recorded in no order are.
     let merge = lies.filter(|e| e.len() > 1 && e.len() <= MERGE_RUNS);
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(n.min(crate::col::CHUNK));
     // The sort's keys, sorted: the sort column's values less its least, in the rows' new order.
     let mut sorted: Option<&[u64]> = None;
     // Or the rows as words, sorted: each column's least, shift and bits (the levels' last, where given).
@@ -1393,7 +1573,8 @@ fn rows_as_words<'s>(scratch: &'s Scratch, src: Src<'_>, n: usize, a: usize, c: 
         sh += bits;
     }
     let keys: &'s mut [u64] = scratch.take(n);
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(n.min(crate::col::CHUNK));
     for k in std::iter::once(c).chain((0..fields.len()).filter(|&k| k != c)) {
         let (lo, sh, bits) = fields[k];
         if bits == 0 && k != c {
@@ -1509,7 +1690,9 @@ fn dedupe_runs<'s>(scratch: &'s Scratch, a: usize, key: usize, cols: &[i64], n: 
 /// Whether column `c` of `src`'s `n` rows lies in ascending order, read a chunk at a time; stops at the first chunk
 /// out of order.
 fn col_sorted(src: Src<'_>, n: usize, c: usize) -> bool {
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer cleared as far as the rows reach (`buf_of`: a few rows' put cleared 2 KB a call).
+    let mut raw = rerail_delta_core::flat::encode::buf();
+    let buf = rerail_delta_core::flat::encode::buf_of(&mut raw, n.min(crate::col::CHUNK));
     let mut last = i64::MIN;
     let mut i = 0;
     while i < n {
@@ -1541,7 +1724,8 @@ fn distinct_src(scratch: &Scratch, src: Src<'_>, a: usize, want: Option<(usize, 
         None if others => (0..a).filter(|&c| Some(c) != want.map(|w| w.0)).find(|&c| varies(c) && col_sorted(src, m, c)),
         None => None,
     };
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(m.min(crate::col::CHUNK));
     if let Some((c, lo, hi)) = want.filter(|_| on.is_none()) {
         let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
         if m > 1 && bits > 0 {
@@ -1624,7 +1808,8 @@ fn sort_rows<'s>(scratch: &'s Scratch, src: Src<'_>, n: usize, key: &[usize], lo
     runs.push((from, key.len()));
     let keys: &mut [u64] = scratch.take(m);
     let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
-    let mut buf = [0i64; crate::col::CHUNK];
+    // A chunk's buffer from the scratch, as long as the rows (never cleared: a few rows' put cleared 2 KB a call).
+    let buf: &mut [i64] = scratch.take(m.min(crate::col::CHUNK));
     for &(a, b) in runs.iter().rev() {
         // Each column of the run read a chunk of ids at a time, where its rows lie, and shifted into the keys.
         keys.fill(0);

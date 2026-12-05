@@ -889,6 +889,14 @@ pub unsafe fn str_in<'a>(dir: *const u8, id: u32) -> Option<&'a [u8]> {
     }
 }
 
+/// The atoms' hash of a text (the store's tables' key, `rerail_atoms::hash_str`): what `find_through` finds a text's
+/// atom by. A text that is not UTF-8 hashes to 0 (no atom is one).
+#[inline]
+pub fn text_hash(s: &[u8]) -> u64 {
+    use core::hash::BuildHasher;
+    core::str::from_utf8(s).map_or(0, |s| foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(s))
+}
+
 /// The id of string `s`, whose hash (the store's, `hash_str`) is `h`, in the directory at `dir` (its runs resolved
 /// through the host's table), as
 /// the CLIF's `atoms_find` finds it with its caller's compare (the kernels'): each run's table probed from `h`, a slot

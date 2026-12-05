@@ -1758,7 +1758,7 @@ UKL_DEFINE_KERNEL(tier2, json_t2_p2,
 }
 #include <ukl/part2_struct.h>
 
-DEFINE_KERNEL2(tier2, json_t2_s2,
+UKL_DEFINE_KERNEL(tier2, json_t2_s2,
                ARGS,     json_t2_BArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[n]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
@@ -1794,7 +1794,7 @@ DEFINE_KERNEL2(tier2, json_t2_s2,
 // frames each run leaves open) or B (the cells).
 #include <ukl/part2_chunk.h>
 
-DEFINE_KERNEL2(tier2, json_t2_c2,
+UKL_DEFINE_KERNEL(tier2, json_t2_c2,
                ARGS,     json_t2_BArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[n]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",

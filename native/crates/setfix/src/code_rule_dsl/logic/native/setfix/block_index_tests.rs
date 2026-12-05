@@ -163,6 +163,22 @@ fn a_frozen_relations_known_sorted_ranges_are_in_its_block() {
     assert_eq!(rel.sorted.within(&cols, 100, 200), vec![(100, 200)], "read from the block");
 }
 
+/// Rows loaded in order, their record stated into their block (`stated_sorted`), then noted sorted whole (as
+/// `holds_sorted` notes a result): each range is recorded once, and a reader of the record or the block finds one run.
+#[test]
+fn rows_noted_again_as_their_block_records_them_are_recorded_once() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 64;
+    let flat: Vector<i64> = (0..n as i64).flat_map(|id| [id / 8, id]).collect();
+    let mut rel = InRel::of_cells(flat, n, b"ii".to_vec());
+    let r = std::sync::Arc::get_mut(&mut rel).expect("a new relation");
+    assert!(r.sorted.in_block(), "stated into its block");
+    let cols: Vector<usize> = (0..2).collect();
+    r.sorted.note(&r.rows, 2, &cols, 0, n as u32);
+    assert_eq!(rel.runs(), vec![(0, n as u32, vec![0, 1])]);
+    assert!(rel.sorted.in_block(), "nothing of its own");
+}
+
 /// Decision 0478 step 5d: a frozen relation's dead rows are its block relation's (`own_dead`), read there by the CPU,
 /// and its kills delta, the device's dead rows, reads the same words: none copied.
 #[test]
@@ -191,22 +207,41 @@ fn a_frozen_relations_dead_rows_are_its_blocks_and_the_devices() {
     assert_eq!(probed(&rel, 0), (0..n as i64).filter(|id| id % 7 == 0 && id % 5 != 0).collect::<Vec<_>>());
 }
 
+/// `rows(n)` in two parts: half frozen, the rest another relation's appended after them (`append_part`). A tail
+/// written after a frozen segment continues it and reads as one relation (decision 0384 steps 7 and 8); these do not.
+fn two_parts(n: usize) -> std::sync::Arc<InRel> {
+    let k = 2;
+    let mut rows_ = crate::code_rule_dsl::facts::rows::Rows::frozen(k, rows(n / 2), n / 2);
+    let mut rest = crate::code_rule_dsl::facts::rows::Rows::new(k);
+    rest.extend_from_slice(&rows(n)[n..]);
+    rows_.append_part(rest.parts().last().expect("its rows' part").clone());
+    InRel::held(rows_.freeze(n), n, vec![b'i'; 2], rerail_blocks::vector::Vector::new())
+}
+
+/// The Class Executor plan, S3 (the same facts give the same plan): a read's form is chosen by how its rows lie, not
+/// by whether a reader linked their parts already (the device's binding, a build ahead's `in_block`). Rows in two
+/// parts are read through an order (decision 0478 step 5e) both where none linked them and where one did, so the
+/// order planner states their probes alike in two runs whose readers came in another order.
+#[test]
+fn a_reads_form_is_the_same_whichever_reader_linked_its_parts_first() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let unlinked = two_parts(3000);
+    let linked = two_parts(3000);
+    assert!(linked.rows.in_block().is_some() && linked.rows.in_one_block().is_some(), "its parts linked by a reader");
+    assert!(unlinked.rows.in_one_block().is_none(), "its parts not linked");
+    for (rel, what) in [(&unlinked, "unlinked"), (&linked, "linked")] {
+        let ix = rel.index(&[0]);
+        assert!(ix.ordered.is_some() && !ix.blocked(), "{what}: read through an order, not a block hash index");
+    }
+}
+
 /// Decision 0478 step 5e: a derived input's order made at its first probe (one with no block index: its rows in
 /// several parts) is in its last part's block directory, as a frozen relation's are; the probe reads it there.
 #[test]
 fn an_order_made_at_a_probe_is_in_the_blocks_directory() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
-    let n = 3000;
-    let k = 2;
-    // Half the rows frozen, the rest another relation's appended after them (`append_part`): two parts. A tail
-    // written after a frozen segment continues it and reads as one relation (decision 0384 steps 7 and 8).
-    let mut rows_ = crate::code_rule_dsl::facts::rows::Rows::frozen(k, rows(n / 2), n / 2);
-    let mut rest = crate::code_rule_dsl::facts::rows::Rows::new(k);
-    rest.extend_from_slice(&rows(n)[n..]);
-    rows_.append_part(rest.parts().last().expect("its rows' part").clone());
-    let rows_ = rows_.freeze(n);
-    let rel = InRel::held(rows_, n, vec![b'i'; 2], rerail_blocks::vector::Vector::new());
+    let rel = two_parts(3000);
     assert!(rel.rows.in_one_block().is_none(), "two parts");
     let before = rel.rows.last_in_block().unwrap().relation().orders().count();
     let mut got = Vec::new();
@@ -239,6 +274,39 @@ fn an_order_built_ahead_is_the_one_its_probe_reads() {
     rel.probe_each(&[1], &[2000], &mut |row| got.push((row(0), row(1))));
     assert_eq!(got, vec![(2000 % 7, 2000)]);
     assert_eq!(rel.rows.last_in_block().unwrap().relation().orders().count(), before + 1, "the probe made no order: it read the one built ahead");
+}
+
+/// S3 (the Class Executor plan): whether a probe reads by value is its component's open's decision
+/// (`Csr::decide_by_value`), not whether another component's build ahead has run. A probe holding an order reads by
+/// value where its index was built for it (`access::by_value_ahead` builds it first); a probe of any other kind never
+/// does, though one is built after; a probe no open decided finds one at its first probe, as before.
+#[test]
+fn a_probes_read_by_value_is_its_opens_decision() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 700;
+    let index_by_value = |rel: &InRel| rel.in_block().expect("its rows in a block").own_node_rows(0).expect("room");
+    // Its index built, then decided: by value.
+    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let ix = rel.index(&[0]);
+    assert!(ix.ordered.is_some() && ix.by_value_kind(), "a one-column key's held order");
+    index_by_value(&rel);
+    ix.decide_by_value(&rel);
+    assert!(ix.by_value_found(&rel));
+    assert_eq!(ix.by_value(&rel, 3, &mut 0).map(<[u32]>::len), Some(probed(&rel, 3).len()), "its rows by value");
+    // Decided with none built: not by value, though one is built after (another component's build ahead).
+    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let ix = rel.index(&[0]);
+    ix.decide_by_value(&rel);
+    index_by_value(&rel);
+    assert!(!ix.by_value_found(&rel), "as its open decided");
+    assert!(ix.by_value(&rel, 3, &mut 0).is_none(), "and its probe reads otherwise");
+    // A probe holding no order: never by value, its index there or not.
+    let bare = super::Csr::bare(&[0]);
+    bare.decide_by_value(&rel);
+    assert!(!bare.by_value_found(&rel) && bare.by_value(&rel, 3, &mut 0).is_none());
+    // Undecided (a replanned rule's probe): found at its first probe.
+    let fresh = super::Csr::bare(&[0]);
+    assert!(fresh.by_value_found(&rel) && fresh.by_value(&rel, 3, &mut 0).is_some());
 }
 
 /// Decision 0478 step 6: a derived input's value counts and measured statistics are written once in a block, and
@@ -403,6 +471,46 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
     assert_eq!(written.chains.len(), 2, "its first order and the producer's");
 }
 
+/// AD-018 P5 (`serving::Shapes` via `InRel::lying_lead`): freezing a derived relation files the order its rows lie in
+/// (its first, 0, 1, 2), which the search reads as in place for a key it leads. A relation not yet frozen has no shape.
+#[test]
+fn a_keyed_read_files_the_order_its_relations_rows_lie_in() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000i64;
+    let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
+    let mut rel = rels.pop().expect("p");
+    for id in 0..n {
+        rel.push(&[id % 7, id, id % 5]);
+    }
+    let rel = InRel::moved(rel);
+    let _ = rel.name.set("p".to_owned());
+    assert_eq!(rel.lying_lead(), vec![0, 1, 2], "its rows lie in its first order");
+    assert!(!rerail_exec::orders::has_shape("p", 3), "no freeze yet");
+    super::serving::build_at_freeze(&[std::sync::Arc::new(rel)]);
+    assert!(rerail_exec::orders::has_shape("p", 3), "freeze filed its shape");
+}
+
+/// An order's readers over the record's layers (`access::readers_of`): the plans that probed it in any layer, each
+/// once, its rows the last layer's.
+#[test]
+fn an_orders_readers_are_counted_once_across_the_records_layers() {
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    super::access::seed_readers("p", &[1, 2], &[10, 20, 30], 100);
+    let chunk = filed::ChunkFiled::new(filed::snapshot());
+    {
+        let _bound = filed::bind(&chunk);
+        super::access::seed_readers("p", &[1, 2], &[20, 40], 200);
+        super::access::seed_readers("p", &[0], &[50], 200);
+    }
+    let layered = filed::ChunkFiled::new(filed::snapshot().with(&[&*chunk]));
+    let _bound = filed::bind(&layered);
+    let mut got = super::access::readers_of("p");
+    got.sort_unstable();
+    assert_eq!(got, vec![(0b001, 1, 200), (0b110, 4, 200)], "(1, 2)'s readers 10, 20, 30, 40; (0)'s 50");
+    assert!(super::access::readers_of("q").is_empty(), "another relation's none");
+}
+
 /// The design "The Order Planner", P4: a read's form is built ahead of its readers, never at a reader's open. The
 /// first chunk has no record: its reader's open builds today's shape, counted and named as built at its open. Its reads
 /// recorded, the next chunk's freeze builds each read's planned form (`serving::build_at_freeze`, a job a read): an
@@ -482,6 +590,43 @@ fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
         let ix = probe(&third, &[2, 0]);
         assert!(ix.lazy && ix.block_of(&third).is_some(), "the read by [2, 0]: a block hash index, made at its first probe");
     });
+}
+
+/// `serving::read_form` over the run's filed reads (AD-018, `Reads::LAYERED = false`: chunks are absorbed into the
+/// run's single record on `file()`, never read across stratum layers): a key whose earlier chunk recorded no probes
+/// and whose later chunk recorded probes is folded by `Filed::absorb` into one record, so `read_form` plans its form
+/// from the folded counts (`Form::Order` for few probes, `Form::Block` for many), while another relation's reads do
+/// not affect `p`.
+#[test]
+fn written_reads_a_record_in_layers_as_one() {
+    use crate::code_rule_dsl::logic::access::Form;
+    use rerail_prof::code_rule_dsl::logic::profile::filed;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000u64;
+    // The run's record: `p` by (1, 2) with no probes yet, and `q` (another relation) by (1, 2).
+    super::serving::note("p", 3, &[2, 1], 0, 0, false, false, n);
+    super::serving::note("q", 3, &[1, 2], n / 2, n / 2, false, false, n);
+    // A chunk's writes, filed into the run: `p` by (1, 2) probed few times (planned as Order), and by (2, 0) many times (planned as Block).
+    let chunk = filed::ChunkFiled::new(filed::snapshot());
+    {
+        let _bound = filed::bind(&chunk);
+        super::serving::note("p", 3, &[1, 2], n / 100, n / 100, false, false, n);
+        super::serving::note("p", 3, &[2, 0], 10 * n, 10 * n, false, false, n);
+    }
+    chunk.file();
+    let next = filed::ChunkFiled::new(filed::snapshot());
+    let _bound = filed::bind(&next);
+    let layers = filed::read_parts(|base: &[&rerail_exec::orders::Reads], _own: Option<&rerail_exec::orders::Reads>| base.len());
+    assert_eq!(layers, 1, "Reads::LAYERED = false: the run's single absorbed record");
+    let mut rel = super::Rel::new("p", b"iii", &[0, 1, 2]);
+    for id in 0..n as i64 {
+        rel.push(&[id % 7, id, id % 5]);
+    }
+    let rel = InRel::moved(rel);
+    let _ = rel.name.set("p".to_owned());
+    assert_eq!(rel.planned_form(&[1, 2]).map(|(f, _)| f), Some(Form::Order), "the read by (1, 2), its probes in the filed chunk: folded and planned as Order");
+    assert_eq!(rel.planned_form(&[2, 0]).map(|(f, _)| f), Some(Form::Block), "the read by (2, 0), many probes: planned as Block");
+    assert_eq!(rel.planned_form(&[1]), None, "a key never read by p has no record on p");
 }
 
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's
@@ -798,5 +943,49 @@ fn a_wide_keys_probe_taken_apart() {
         println!("pass {pass}: the reader's path (`probe_each_in`): bitmaps {:.1}, order {:.1} (by value: {}) ns a row", (t8 - t7) / n as f64, (t9 - t8) / n as f64, ordered.by_value(&rel, 0, &mut 0).is_some());
         let r = n as f64;
         println!("pass {pass}: walk alone: order {:.1}, bitmap {:.1}; walk and read: order {:.1}, bitmap {:.1}, bitmap's ids as a list {:.1} ns a row ({s})", (t1 - t0) / r, (t2 - t1) / r, (t3 - t2) / r, (t4 - t3) / r, (t6 - t5) / r);
+    }
+}
+
+/// D3c (the sizing page, step 2): a relation's kept statistics are counted where a reader first asks for them, from
+/// its live rows, once: pushed over two waves with rows killed after each, none is counted as its rows come, and the
+/// statistics read are its live rows' (as counting them anew gives). A copy of them made before the read carries none
+/// (its relation's own rows are counted where read); one made after carries the counts, to count on by delta
+/// (decision 0096 step 4).
+#[test]
+fn kept_statistics_are_counted_where_read_from_the_live_rows() {
+    use super::KeptStats;
+    use crate::code_rule_dsl::logic::plan::statkeep::RelStats;
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let names = || vec!["a".to_owned(), "b".to_owned()];
+    let mut rel = super::Rel::new("p", b"ii", &[0, 1]);
+    rel.stats = Some(KeptStats::of(2));
+    for id in 0..400i64 {
+        assert!(rel.push(&[id, id % 13]), "a new row");
+    }
+    rel.set_delta(0, 400);
+    for id in (0..400u32).step_by(7) {
+        assert!(rel.kill_row(id));
+    }
+    for id in 400..700i64 {
+        assert!(rel.push(&[id, id % 13]), "a new row");
+    }
+    rel.set_delta(400, 700);
+    for id in (401..700u32).step_by(11) {
+        assert!(rel.kill_row(id));
+    }
+    assert!(matches!(&rel.stats, Some(KeptStats::Unread { counted, .. }) if counted.get().is_none()), "none counted as its rows came");
+    let before = rel.stats.clone();
+    let rel = InRel::moved(rel);
+    let live: Vec<i64> = (0..700i64).filter(|&id| !(id < 400 && id % 7 == 0) && !(id > 400 && (id - 401) % 11 == 0)).flat_map(|id| [id, id % 13]).collect();
+    let mut want = RelStats::paired(vec!["c0".to_owned(), "c1".to_owned()]);
+    want.delta(&live, &[], 2);
+    let got = rel.kept_stats(names()).expect("its statistics, its live rows all counted");
+    assert_eq!(got.rows(), live.len() as i64 / 2);
+    assert_eq!(got, want.renamed(names()), "the live rows' statistics");
+    assert_eq!(rel.kept_stats(names()), Some(got.clone()), "read again: the same, counted once");
+    assert!(matches!(before, Some(KeptStats::Unread { .. })), "a copy made before the read carries no counts");
+    match rel.stats.clone() {
+        Some(KeptStats::Counted(c)) => assert_eq!(c.renamed(names()), got, "a copy made after carries the counts"),
+        _ => panic!("a copy made after the read carries the counts"),
     }
 }

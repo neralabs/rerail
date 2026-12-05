@@ -3490,11 +3490,13 @@ dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x)
 "#;
     let files = [("a.py", "def f():\n    pass\n\ndef g():\n    pass\n"), ("b.py", "f()\nh()\n")];
     let evaluated = crate::code_rule_dsl::logic::plan::corpus::phases::StagesEvaluated(Some(Default::default()));
-    let (report, rows) = {
+    let (report, rows, cut) = {
         let _counted = crate::code_rule_dsl::logic::profile::bind(evaluated.clone());
-        staged_rows("staged-layers", PROGRAM, &files, "dead")
+        checked_rows("staged-layers", PROGRAM, &files, "dead")
     };
     assert_eq!(rows, [vec!["a.py".to_owned(), "g".to_owned()]], "{rows:?}");
+    // Cut in one pass, the second layer over the first's program, as the loop of whole stages cuts it.
+    assert!(cut.iter().any(|l| l == "2 layers, the same as the loop's"), "the cut checked: {cut:?}");
     let stage_of = |e: &str| report.phase_runs.iter().position(|r| r.name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && r.exports.iter().any(|(x, _)| x == e));
     let (first, second) = (stage_of("defined"), stage_of("called"));
     assert!(first.is_some() && second.is_some() && first != second, "two stages: {:?}", stages(&report));
@@ -3503,6 +3505,38 @@ dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x)
     // its rows as the run made them (`StageMemo`); run again, the 50-file data layer made its first stage's rows twice.
     let counts = evaluated.0.as_ref().expect("bound").lock().clone();
     assert!(counts.len() == 2 && counts.values().all(|&n| n == 1), "each stage evaluated once: {counts:?}");
+}
+
+/// Three layers (decision 0729 rule 4, the one-pass cut): `live` reads a file's definitions of what `called` holds,
+/// which reads a file's calls of what `defined` holds, so each is made by a stage after the last. The second and the
+/// third layers stage over the first layer's program, reading the earlier layers' exports as inputs
+/// (`FileLocal::staging_after`): the cut, its stages' programs and the program left are the loop's, each layer
+/// staged over the program the last left (`RERAIL_CUT_CHECK`), and each split is a whole one (`RERAIL_SPLIT_CHECK`).
+#[test]
+fn three_stage_layers_are_cut_in_one_pass_as_the_loop_cuts_them() {
+    const PROGRAM: &str = r#"
+.decl defined(d: doc, x: symbol) cross_file staged
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl call_of(d: doc, x: symbol)
+call_of(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(_, x), docof(n, d).
+.decl called(d: doc, x: symbol) cross_file staged
+called(d, x) :- call_of(d, x).
+.decl live_def(d: doc, x: symbol)
+live_def(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), called(_, x), docof(n, d).
+.decl live(d: doc, x: symbol) cross_file staged
+live(d, x) :- live_def(d, x).
+.decl dead_call(n: node, p: symbol, x: symbol)
+dead_call(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), !live(_, x), docof(n, d), doc(d, p, _).
+.output dead_call
+"#;
+    let files = [("a.py", "def f():\n    pass\n\ndef g():\n    pass\n"), ("b.py", "f()\nh()\n")];
+    let (report, rows, cut) = checked_rows("staged-three-layers", PROGRAM, &files, "dead_call");
+    assert_eq!(rows, [vec!["b.py".to_owned(), "h".to_owned()]], "{rows:?}");
+    let stage_of = |e: &str| report.phase_runs.iter().position(|r| r.name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && r.exports.iter().any(|(x, _)| x == e));
+    let (first, second, third) = (stage_of("defined"), stage_of("called"), stage_of("live"));
+    assert!(first.is_some() && second.is_some() && third.is_some() && first < second && second < third, "three stages in order: {:?}", stages(&report));
+    assert!(staged(&report, "defined", 2) && staged(&report, "called", 1) && staged(&report, "live", 1), "{:?}", stages(&report));
+    assert!(cut.iter().any(|l| l == "3 layers, the same as the loop's"), "the cut checked: {cut:?}");
 }
 
 /// A native operator inside a stage (`dfs_first_memo`, the data layer's `la_line` over `la_edge`): the stage holds the
@@ -3535,6 +3569,21 @@ tainted(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i,
 /// A run of `program` over `files`, no stratum declined by the native engine (a strict run's stop): its report and
 /// `output`'s rows but their node.
 fn staged_rows(name: &str, program: &str, files: &[(&str, &str)], output: &str) -> (super::Report, Vec<Vec<String>>) {
+    let (report, rows, _) = staged_run(name, program, files, output);
+    (report, rows)
+}
+
+/// `staged_rows` with the one-pass cut checked against the loop of whole stages, and every split against a whole one
+/// (`RERAIL_CUT_CHECK`, `RERAIL_SPLIT_CHECK`, decision 0729 rule 4): a difference fails the run. Its lines: each cut's.
+fn checked_rows(name: &str, program: &str, files: &[(&str, &str)], output: &str) -> (super::Report, Vec<Vec<String>>, Vec<String>) {
+    let _checks = super::switches::set(&[("RERAIL_CUT_CHECK", "1"), ("RERAIL_SPLIT_CHECK", "1")]);
+    // The run resets the profile as it starts; the test's scope keeps its records after (decision 0442).
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    staged_run(name, program, files, output)
+}
+
+/// `staged_rows`, and the one-pass cut's checks' lines (`RERAIL_CUT_CHECK`).
+fn staged_run(name: &str, program: &str, files: &[(&str, &str)], output: &str) -> (super::Report, Vec<Vec<String>>, Vec<String>) {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let _ = std::fs::remove_dir_all(&dir);
     for (path, text) in files {
@@ -3548,13 +3597,14 @@ fn staged_rows(name: &str, program: &str, files: &[(&str, &str)], output: &str) 
     profile::set(true);
     let ran = super::run(program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
     let declined = profile::declined();
+    let cut: Vec<String> = profile::decisions().into_keys().filter(|(title, _)| title.starts_with("the one-pass cut checked")).map(|(_, line)| line).collect();
     profile::set(false);
     let report = ran.unwrap();
     assert!(declined.is_empty(), "no stratum the native engine declined: {declined:?}");
     let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get(output).map(|r| r.shown()).unwrap_or_default().into_iter().map(|r| r[1..].to_vec()).collect();
     rows.sort();
     let _ = std::fs::remove_dir_all(&dir);
-    (report, rows)
+    (report, rows, cut)
 }
 
 /// Whether a stage of `report` exports `rel` with `rows` rows.

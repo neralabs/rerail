@@ -1,4 +1,8 @@
 //! Python's linking of a call graph's names: attributes, bases and the method resolution order
+//!
+//! A name is the graph's id (`LinkNames`): a marker of the summary's (`m.<type>.T.x`, `C.<self>.x`) is found by
+//! walking the name's parents and comparing one segment each, and a derived name (`C.m`, `m.<imported>.x`) is made
+//! as a child of an id, never by formatting and splitting whole texts (design "Reference Graph in One Sweep", 3b).
 
 use super::*;
 
@@ -9,54 +13,91 @@ pub(crate) trait PythonLinks {
     /// gives the attribute, a function or value whose attribute is set at run time (unknown), or a
     /// module whose member this is. A late-bound name (`pkg.C.m^`, `pkg.C.^` for `cls()`) is the
     /// class's and every workspace subclass's.
-    fn link_python(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link;
+    fn link_python(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link;
     fn reference_field(
         &self,
-        class: &Name,
+        class: &LinkId,
         field: &str,
         member: &str,
         hops: u32,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Link;
     fn reference_type_members(
         &self,
-        caller: &Name,
-        aliases: &[(u32, Name)],
+        caller: &LinkId,
+        aliases: &[(u32, LinkId)],
         member: &str,
         hops: u32,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Link;
     /// A late-bound name, `pkg.C.m^` (`self.m()`, `cls.m()`) or `pkg.C.^` (`cls()`): the class's
     /// method (instantiation) and every workspace subclass's. Unknown where a class whose base
     /// no name denotes, which may derive from `C`, defines the method.
-    fn link_late_python(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link;
+    fn link_late_python(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link;
     /// Attribute `attribute` of class `class`, as its method resolution order gives it; unknown
     /// where no workspace class of it defines the attribute (an instance's attribute, one set at
     /// run time, another module's class's).
     fn class_member(
         &self,
-        class: &Name,
+        class: &LinkId,
         attribute: &str,
         hops: u32,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Link;
-    fn reference_bases(&self, class: &Name, followed: &mut Vec<Name>) -> Vec<Name>;
-    fn reference_order(&self, class: &Name, followed: &mut Vec<Name>) -> Vec<Name>;
+    fn reference_bases(&self, class: &LinkId, followed: &mut Vec<LinkId>) -> Vec<LinkId>;
+    fn reference_order(&self, class: &LinkId, followed: &mut Vec<LinkId>) -> Vec<LinkId>;
     fn reference_method(
         &self,
-        order: &[Name],
+        order: &[LinkId],
         attribute: &str,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Option<Link>;
-    fn reference_fq_class(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Option<Name>;
+    fn reference_fq_class(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Option<LinkId>;
+    /// The class `short` names in `module`: imported there, or defined there (`<class>`).
     fn reference_type(
         &self,
-        module: &str,
+        module: LinkId,
         short: &str,
-        family: Family,
         hops: u32,
-        followed: &mut Vec<Name>,
-    ) -> Option<Name>;
+        followed: &mut Vec<LinkId>,
+    ) -> Option<LinkId>;
+}
+
+/// The markers a reference's name may carry, in the order `link_python` reads them.
+const MARKERS: [&str; 6] = ["<type>", "<field>", "<bare>", "<unqualified>", "<self>", "<super>"];
+const TYPE: usize = 0;
+const FIELD: usize = 1;
+const BARE: usize = 2;
+const UNQUALIFIED: usize = 3;
+const SELF: usize = 4;
+const SUPER: usize = 5;
+
+/// Each marker's first occurrence in `name`'s text with a name before and after it, as `text.split_once(".<m>.")`
+/// finds it: one walk up the name's parents.
+fn marks(names: &LinkNames, name: LinkId) -> [Option<LinkId>; 6] {
+    let mut found = [None; 6];
+    for at in names.lineage(name).skip(1) {
+        let segment = names.segment(at);
+        if segment.starts_with('<')
+            && names.parent(at).is_some()
+            && let Some(marker) = MARKERS.iter().position(|marker| *marker == segment)
+        {
+            found[marker] = Some(at);
+        }
+    }
+    found
+}
+
+/// The name before marker `at` of `name`, and the text after it.
+fn split<'n>(names: &'n LinkNames, name: LinkId, at: Option<LinkId>) -> Option<(LinkId, &'n str)> {
+    let at = at?;
+    Some((names.parent(at)?, &names.text(name)[names.text(at).len() + 1..]))
+}
+
+/// `module.<kind>.short` (`kind` a marker segment, `short` one segment or more).
+fn keyed(names: &LinkNames, module: LinkId, kind: &str, short: &str) -> LinkId {
+    let family = names.family(module);
+    names.under(names.child(family, Some(module), kind), short)
 }
 
 impl PythonLinks for Graph {
@@ -65,119 +106,109 @@ impl PythonLinks for Graph {
     /// gives the attribute, a function or value whose attribute is set at run time (unknown), or a
     /// module whose member this is. A late-bound name (`pkg.C.m^`, `pkg.C.^` for `cls()`) is the
     /// class's and every workspace subclass's.
-    fn link_python(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link {
-        if self.references
-            && let Some((module, rest)) = name.text().split_once(".<type>.")
-            && let Some((short, attribute)) = rest.split_once('.')
-        {
-            return self
-                .reference_type(module, short, name.family(), hops, followed)
-                .and_then(|class| {
-                    self.reference_method(
-                        &self.reference_order(&class, followed),
-                        attribute,
+    fn link_python(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
+        let names = &*self.names;
+        let family = names.family(*name);
+        if self.references {
+            let marks = marks(names, *name);
+            if let Some((module, rest)) = split(names, *name, marks[TYPE])
+                && let Some((short, attribute)) = rest.split_once('.')
+            {
+                return self
+                    .reference_type(module, short, hops, followed)
+                    .and_then(|class| {
+                        self.reference_method(
+                            &self.reference_order(&class, followed),
+                            attribute,
+                            followed,
+                        )
+                    })
+                    .unwrap_or_default();
+            }
+            if let Some((class, rest)) = split(names, *name, marks[FIELD])
+                && let Some((field, member)) = rest.split_once('.')
+            {
+                return self.reference_field(&class, field, member, hops + 1, followed);
+            }
+            if marks[UNQUALIFIED].is_none()
+                && let Some((module, rest)) = split(names, *name, marks[BARE])
+                && let Some((short, fallback)) = rest.split_once("=>")
+            {
+                let declared = keyed(names, module, "<declared>", short);
+                followed.push(declared);
+                if let Some(aliases) = self.aliases.get(&declared) {
+                    return self.union(
+                        aliases.iter().map(|(_, target)| *target).collect(),
+                        hops + 1,
                         followed,
-                    )
-                })
-                .unwrap_or_default();
-        }
-        if self.references
-            && let Some((class, rest)) = name.text().split_once(".<field>.")
-            && let Some((field, member)) = rest.split_once('.')
-        {
-            return self.reference_field(
-                &Name::new(name.family(), class),
-                field,
-                member,
-                hops + 1,
-                followed,
-            );
-        }
-        if self.references
-            && !name.text().contains(".<unqualified>.")
-            && let Some((module, rest)) = name.text().split_once(".<bare>.")
-            && let Some((short, fallback)) = rest.split_once("=>")
-        {
-            let declared = Name::new(name.family(), &format!("{module}.<declared>.{short}"));
-            followed.push(declared.clone());
-            if let Some(aliases) = self.aliases.get(&declared) {
-                return self.union(
-                    aliases.iter().map(|(_, target)| target.clone()).collect(),
-                    hops + 1,
-                    followed,
-                );
+                    );
+                }
+                let imported = keyed(names, module, "<imported>", short);
+                followed.push(imported);
+                if let Some(aliases) = self.aliases.get(&imported) {
+                    return self.union(
+                        aliases.iter().map(|(_, target)| *target).collect(),
+                        hops + 1,
+                        followed,
+                    );
+                }
+                return if fallback.is_empty() {
+                    Link::default()
+                } else {
+                    let fallback = names.intern(family, fallback);
+                    followed.push(fallback);
+                    self.link_python(&fallback, hops + 1, followed)
+                };
             }
-            let imported = Name::new(name.family(), &format!("{module}.<imported>.{short}"));
-            followed.push(imported.clone());
-            if let Some(aliases) = self.aliases.get(&imported) {
-                return self.union(
-                    aliases.iter().map(|(_, target)| target.clone()).collect(),
-                    hops + 1,
-                    followed,
-                );
+            if let Some((class, rest)) = split(names, *name, marks[UNQUALIFIED])
+                && let Some((method, fallback)) = rest.split_once("=>")
+            {
+                let own = names.under(class, method);
+                followed.push(own);
+                if self.by_name.get(&own).is_some_and(|definitions| {
+                    definitions.iter().any(|(_, (_, flags))| flags & CLASS == 0)
+                }) {
+                    return self.member(&own, hops + 1, followed).unwrap_or_default();
+                }
+                return if fallback.is_empty() {
+                    Link::default()
+                } else {
+                    let fallback = names.intern(family, fallback);
+                    followed.push(fallback);
+                    self.link_python(&fallback, hops + 1, followed)
+                };
             }
-            return if fallback.is_empty() {
-                Link::default()
-            } else {
-                let fallback = Name::new(name.family(), fallback);
-                followed.push(fallback.clone());
-                self.link_python(&fallback, hops + 1, followed)
-            };
-        }
-        if self.references
-            && let Some((class, rest)) = name.text().split_once(".<unqualified>.")
-            && let Some((method, fallback)) = rest.split_once("=>")
-        {
-            let own = Name::new(name.family(), &format!("{class}.{method}"));
-            followed.push(own.clone());
-            if self.by_name.get(&own).is_some_and(|definitions| {
-                definitions.iter().any(|(_, (_, flags))| flags & CLASS == 0)
-            }) {
-                return self.member(&own, hops + 1, followed).unwrap_or_default();
-            }
-            return if fallback.is_empty() {
-                Link::default()
-            } else {
-                let fallback = Name::new(name.family(), fallback);
-                followed.push(fallback.clone());
-                self.link_python(&fallback, hops + 1, followed)
-            };
-        }
-        if self.references
-            && let Some((class, attribute)) = name.text().split_once(".<self>.")
-        {
-            let class = Name::new(name.family(), class);
-            let order = self.reference_order(&class, followed);
-            if let Some(found) = self.reference_method(&order, attribute, followed) {
-                return found;
-            }
-            // Composition can supply a method to a mixin through a sibling base.
-            for child in self.subclasses.get(&class).into_iter().flatten() {
-                followed.push(child.clone());
-                for co_base in self.reference_bases(child, followed) {
-                    if co_base != class {
-                        let order = self.reference_order(&co_base, followed);
-                        if let Some(found) = self.reference_method(&order, attribute, followed) {
-                            return found;
+            if let Some((class, attribute)) = split(names, *name, marks[SELF]) {
+                let order = self.reference_order(&class, followed);
+                if let Some(found) = self.reference_method(&order, attribute, followed) {
+                    return found;
+                }
+                // Composition can supply a method to a mixin through a sibling base.
+                for child in self.subclasses.get(&class).into_iter().flatten() {
+                    followed.push(*child);
+                    for co_base in self.reference_bases(child, followed) {
+                        if co_base != class {
+                            let order = self.reference_order(&co_base, followed);
+                            if let Some(found) = self.reference_method(&order, attribute, followed) {
+                                return found;
+                            }
                         }
                     }
                 }
+                return Link::default();
             }
-            return Link::default();
+            if let Some((class, attribute)) = split(names, *name, marks[SUPER]) {
+                let order = self.reference_order(&class, followed);
+                return self
+                    .reference_method(&order[1..], attribute, followed)
+                    .unwrap_or_default();
+            }
         }
-        if self.references
-            && let Some((class, attribute)) = name.text().split_once(".<super>.")
-        {
-            let class = Name::new(name.family(), class);
-            let order = self.reference_order(&class, followed);
-            return self
-                .reference_method(&order[1..], attribute, followed)
-                .unwrap_or_default();
-        }
-        if name.text().ends_with('^') {
+        let text = names.text(*name);
+        if text.ends_with('^') {
             if self.references {
-                let declared = name.text().trim_end_matches('^').trim_end_matches('.');
-                return self.link_python(&Name::new(name.family(), declared), hops + 1, followed);
+                let declared = text.trim_end_matches('^').trim_end_matches('.');
+                return self.link_python(&names.intern(family, declared), hops + 1, followed);
             }
             return self.link_late_python(name, hops, followed);
         }
@@ -194,12 +225,12 @@ impl PythonLinks for Graph {
                     open: false,
                 };
             }
-            if let Some((module, short)) = name.text().rsplit_once('.') {
-                let imported = Name::new(name.family(), &format!("{module}.<imported>.{short}"));
-                followed.push(imported.clone());
+            if let Some(module) = names.parent(*name) {
+                let imported = keyed(names, module, "<imported>", names.segment(*name));
+                followed.push(imported);
                 if let Some(aliases) = self.aliases.get(&imported) {
                     return self.union(
-                        aliases.iter().map(|(_, target)| target.clone()).collect(),
+                        aliases.iter().map(|(_, target)| *target).collect(),
                         hops + 1,
                         followed,
                     );
@@ -209,13 +240,14 @@ impl PythonLinks for Graph {
         if let Some(link) = self.member(name, hops, followed) {
             return link;
         }
-        for prefix in name.lineage().skip(1) {
+        for prefix in names.lineage(*name).skip(1) {
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::LinkPrefix, 4, 0);
-            let rest = &name.text()[prefix.text().len()..];
-            if let Some(entries) = self.aliases.get(prefix) {
+            // The text after the prefix and its dot.
+            let rest = &text[names.text(prefix).len() + 1..];
+            if let Some(entries) = self.aliases.get(&prefix) {
                 let targets = entries
                     .iter()
-                    .filter(|(_, target)| target != prefix)
+                    .filter(|(_, target)| *target != prefix)
                     // Declared reexports resolve symbols, not module-valued
                     // attributes. Direct module imports already name their
                     // target before linking; following this prefix would add
@@ -225,40 +257,38 @@ impl PythonLinks for Graph {
                             || !self.modules.contains_key(target)
                             || self.by_name.contains_key(target)
                     })
-                    .map(|(_, target)| {
-                        Name::new(target.family(), &format!("{}{rest}", target.text()))
-                    })
+                    .map(|(_, target)| names.under(*target, rest))
                     .collect::<Vec<_>>();
                 if !targets.is_empty() {
                     return self.union(targets, hops, followed);
                 }
             }
-            if let Some(entries) = self.by_name.get(prefix) {
-                let attribute = &rest[1..];
+            if let Some(entries) = self.by_name.get(&prefix) {
+                let attribute = rest;
                 if self.references
                     && entries.iter().all(|(_, (_, flags))| flags & CLASS != 0)
                     && let Some((field, member)) = attribute.split_once('.')
                 {
-                    return self.reference_field(prefix, field, member, hops + 1, followed);
+                    return self.reference_field(&prefix, field, member, hops + 1, followed);
                 }
                 if !attribute.contains('.')
                     && entries.iter().all(|(_, (_, flags))| flags & CLASS != 0)
                 {
-                    return self.class_member(prefix, attribute, hops, followed);
+                    return self.class_member(&prefix, attribute, hops, followed);
                 }
                 return OPEN_LINK;
             }
-            if self.opaque.contains_key(prefix) {
+            if self.opaque.contains_key(&prefix) {
                 return OPEN_LINK;
             }
-            if let Some(entries) = self.modules.get(prefix) {
+            if let Some(entries) = self.modules.get(&prefix) {
                 // A member of a workspace module that neither a definition, an alias nor another
                 // binding gives: a submodule's. Only a star import can bind it to a definition,
                 // and only an open summary can hide one.
                 let stars = entries
                     .iter()
                     .flat_map(|(_, (stars, _))| stars.iter())
-                    .map(|star| Name::new(star.family(), &format!("{}{rest}", star.text())))
+                    .map(|star| names.under(*star, rest))
                     .collect::<Vec<_>>();
                 let starred = !stars.is_empty();
                 let mut link = self.union(stars, hops, followed);
@@ -273,26 +303,25 @@ impl PythonLinks for Graph {
 
     fn reference_field(
         &self,
-        class: &Name,
+        class: &LinkId,
         field: &str,
         member: &str,
         hops: u32,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Link {
+        let names = &*self.names;
         let order = self.reference_order(class, followed);
-        let names = crate::code_rule_dsl::calls::contracts::get(self.reference_contracts).constructor_names(field);
+        let parameters = crate::code_rule_dsl::calls::contracts::get(self.reference_contracts).constructor_names(field);
         for base in order {
-            if let Some(names) = &names {
-                for parameter in names {
-                    let key = Name::new(
-                        base.family(),
-                        &crate::code_rule_dsl::calls::contracts::parameter_key(base.text(), parameter),
-                    );
-                    followed.push(key.clone());
+            if let Some(parameters) = &parameters {
+                for parameter in parameters {
+                    // `contracts::parameter_key`: `C.<init-parameter>.p`.
+                    let key = keyed(names, base, "<init-parameter>", parameter);
+                    followed.push(key);
                     if let Some(aliases) = self.aliases.get(&key) {
                         if aliases
                             .iter()
-                            .all(|(_, target)| target.text() == crate::code_rule_dsl::calls::contracts::UNANNOTATED)
+                            .all(|(_, target)| names.text(*target) == crate::code_rule_dsl::calls::contracts::UNANNOTATED)
                         {
                             break;
                         }
@@ -300,8 +329,8 @@ impl PythonLinks for Graph {
                     }
                 }
             }
-            let key = Name::new(base.family(), &format!("{}.{field}", base.text()));
-            followed.push(key.clone());
+            let key = names.under(base, field);
+            followed.push(key);
             if let Some(aliases) = self.aliases.get(&key) {
                 return self.reference_type_members(class, aliases, member, hops, followed);
             }
@@ -311,18 +340,19 @@ impl PythonLinks for Graph {
 
     fn reference_type_members(
         &self,
-        caller: &Name,
-        aliases: &[(u32, Name)],
+        caller: &LinkId,
+        aliases: &[(u32, LinkId)],
         member: &str,
         hops: u32,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Link {
+        let names = &*self.names;
         let mut targets = Vec::new();
         for (_, target) in aliases {
-            let class = if let Some(annotation) = target.text().strip_prefix("<annotation>.") {
-                caller.parent().and_then(|module| {
-                    self.reference_type(module.text(), annotation, target.family(), hops, followed)
-                })
+            let class = if let Some(annotation) = names.text(*target).strip_prefix("<annotation>.") {
+                names
+                    .parent(*caller)
+                    .and_then(|module| self.reference_type(module, annotation, hops, followed))
             } else {
                 match self.class_of(target, hops + 1, followed) {
                     Some(Mro::Workspace(class)) => Some(class),
@@ -330,10 +360,7 @@ impl PythonLinks for Graph {
                 }
             };
             if let Some(class) = class {
-                targets.push(Name::new(
-                    class.family(),
-                    &format!("{}.{member}", class.text()),
-                ));
+                targets.push(names.under(class, member));
             }
         }
         self.union(targets, hops + 1, followed)
@@ -342,27 +369,28 @@ impl PythonLinks for Graph {
     /// A late-bound name, `pkg.C.m^` (`self.m()`, `cls.m()`) or `pkg.C.^` (`cls()`): the class's
     /// method (instantiation) and every workspace subclass's. Unknown where a class whose base
     /// no name denotes, which may derive from `C`, defines the method.
-    fn link_late_python(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Link {
-        let Some(class) = name.parent() else {
+    fn link_late_python(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
+        let names = &*self.names;
+        let Some(class) = names.parent(*name) else {
             return OPEN_LINK;
         };
-        let text = name.text();
-        let attribute = &text[class.text().len() + 1..text.len() - 1];
-        let lookup = |class: &Name, followed: &mut Vec<Name>| {
+        let segment = names.segment(*name);
+        let attribute = &segment[..segment.len() - 1];
+        let lookup = |class: &LinkId, followed: &mut Vec<LinkId>| {
             if attribute.is_empty() {
                 self.instantiate(class, hops + 1, followed)
             } else {
                 self.class_member(class, attribute, hops + 1, followed)
             }
         };
-        let mut link = lookup(class, followed);
-        let mut seen = HashSet::from([class.clone()]);
-        let mut pending = vec![class.clone()];
+        let mut link = lookup(&class, followed);
+        let mut seen = HashSet::from([class]);
+        let mut pending = vec![class];
         while let Some(next) = pending.pop() {
             for child in self.subclasses.get(&next).into_iter().flatten() {
-                if seen.insert(child.clone()) {
+                if seen.insert(*child) {
                     link.extend(lookup(child, followed));
-                    pending.push(child.clone());
+                    pending.push(*child);
                 }
             }
         }
@@ -372,15 +400,13 @@ impl PythonLinks for Graph {
             &[attribute]
         };
         for orphan in &self.orphans {
-            followed.push(orphan.clone());
+            followed.push(*orphan);
             link.open |= methods.iter().any(|method| {
-                Name::get(orphan.family(), &format!("{}.{method}", orphan.text())).is_some_and(
-                    |member| {
-                        self.by_name.contains_key(&member)
-                            || self.aliases.contains_key(&member)
-                            || self.opaque.contains_key(&member)
-                    },
-                )
+                names.find_under(*orphan, method).is_some_and(|member| {
+                    self.by_name.contains_key(&member)
+                        || self.aliases.contains_key(&member)
+                        || self.opaque.contains_key(&member)
+                })
             });
         }
         link.defs.sort_unstable_by_key(|def| self.path_order(*def));
@@ -393,10 +419,10 @@ impl PythonLinks for Graph {
     /// run time, another module's class's).
     fn class_member(
         &self,
-        class: &Name,
+        class: &LinkId,
         attribute: &str,
         hops: u32,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Link {
         if self.references {
             let order = self.reference_order(class, followed);
@@ -411,8 +437,8 @@ impl PythonLinks for Graph {
 
     // Declared references use a visited breadth-first hierarchy walk. Alias limits
     // constrain a single name resolution, independently of inheritance depth.
-    fn reference_bases(&self, class: &Name, followed: &mut Vec<Name>) -> Vec<Name> {
-        followed.push(class.clone());
+    fn reference_bases(&self, class: &LinkId, followed: &mut Vec<LinkId>) -> Vec<LinkId> {
+        followed.push(*class);
         self.supers
             .get(class)
             .into_iter()
@@ -427,12 +453,12 @@ impl PythonLinks for Graph {
             .collect()
     }
 
-    fn reference_order(&self, class: &Name, followed: &mut Vec<Name>) -> Vec<Name> {
+    fn reference_order(&self, class: &LinkId, followed: &mut Vec<LinkId>) -> Vec<LinkId> {
         let mut order = Vec::new();
         let mut seen = HashSet::new();
-        let mut pending = VecDeque::from([class.clone()]);
+        let mut pending = VecDeque::from([*class]);
         while let Some(class) = pending.pop_front() {
-            if !seen.insert(class.clone()) {
+            if !seen.insert(class) {
                 continue;
             }
             let bases = self.reference_bases(&class, followed);
@@ -444,13 +470,13 @@ impl PythonLinks for Graph {
 
     fn reference_method(
         &self,
-        order: &[Name],
+        order: &[LinkId],
         attribute: &str,
-        followed: &mut Vec<Name>,
+        followed: &mut Vec<LinkId>,
     ) -> Option<Link> {
         for class in order {
-            let member = Name::new(class.family(), &format!("{}.{attribute}", class.text()));
-            followed.push(member.clone());
+            let member = self.names.under(*class, attribute);
+            followed.push(member);
             if let Some(defs) = self.by_name.get(&member) {
                 let defs: Vec<_> = defs
                     .iter()
@@ -468,20 +494,21 @@ impl PythonLinks for Graph {
         None
     }
 
-    fn reference_fq_class(&self, name: &Name, hops: u32, followed: &mut Vec<Name>) -> Option<Name> {
+    fn reference_fq_class(&self, name: &LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Option<LinkId> {
         if hops > MAX_HOPS {
             return None;
         }
-        followed.push(name.clone());
+        followed.push(*name);
         if let Some(entries) = self.by_name.get(name) {
             return entries
                 .iter()
                 .all(|(_, (_, flags))| flags & CLASS != 0)
-                .then(|| name.clone());
+                .then_some(*name);
         }
-        let (module, short) = name.text().rsplit_once('.')?;
-        let key = Name::new(name.family(), &format!("{module}.<imported>.{short}"));
-        followed.push(key.clone());
+        let names = &*self.names;
+        let module = names.parent(*name)?;
+        let key = keyed(names, module, "<imported>", names.segment(*name));
+        followed.push(key);
         self.aliases
             .get(&key)?
             .iter()
@@ -490,15 +517,14 @@ impl PythonLinks for Graph {
 
     fn reference_type(
         &self,
-        module: &str,
+        module: LinkId,
         short: &str,
-        family: Family,
         hops: u32,
-        followed: &mut Vec<Name>,
-    ) -> Option<Name> {
-        for kind in ["imported", "class"] {
-            let key = Name::new(family, &format!("{module}.<{kind}>.{short}"));
-            followed.push(key.clone());
+        followed: &mut Vec<LinkId>,
+    ) -> Option<LinkId> {
+        for kind in ["<imported>", "<class>"] {
+            let key = keyed(&self.names, module, kind, short);
+            followed.push(key);
             if let Some(aliases) = self.aliases.get(&key)
                 && let Some(class) = aliases
                     .iter()

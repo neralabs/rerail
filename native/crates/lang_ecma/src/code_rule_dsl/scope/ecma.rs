@@ -821,7 +821,7 @@ impl Visitor<'_, '_> {
                     value: value
                         .as_ref()
                         .filter(|_| plain)
-                        .map(|value| NodeRef::of(value)),
+                        .map(NodeRef::of),
                     annotation: self.annotation(&declarator),
                     ..site(Form::Assignment, &declarator)
                 };

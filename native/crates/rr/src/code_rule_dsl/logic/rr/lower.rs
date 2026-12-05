@@ -432,6 +432,36 @@ struct Lowerer {
     stated: usize,
     /// The rules linked as versions so far (`link`), which `prog` does not hold: a `must` or `may` rule's place.
     appended: usize,
+    /// The fields the walk's declarations edit (`decl`), kept here until the walk ends (`state_decl_fields`).
+    decl_fields: DeclFields,
+}
+
+/// The header's fields a walk's declarations edit (`Lowerer::decl`): each read off the header at its first edit, edited
+/// here, and stated on it once the walk ends (`Lowerer::state_decl_fields`). Read and stated again for each declaration
+/// (each column of one), the whole field was decoded and encoded again every time: 3,932 of the lowering's 4,409
+/// samples on the 50-file data layer. Nothing reads them on the header during the walk, and each edit is a set's insert
+/// or a map's (the last one stands), so the fields stated are those the edits one at a time made.
+#[derive(Clone, Default)]
+struct DeclFields {
+    qualifiers: Option<BTreeMap<String, BTreeSet<String>>>,
+    tapes: Option<BTreeMap<String, BTreeSet<usize>>>,
+    column_types: Option<BTreeMap<String, BTreeMap<usize, String>>>,
+    lattice: Option<BTreeMap<String, LatticeDecl>>,
+}
+
+impl DeclFields {
+    fn qualifiers(&mut self, prog: &crate::code_rule_dsl::logic::program_image::Builder<'static>) -> &mut BTreeMap<String, BTreeSet<String>> {
+        self.qualifiers.get_or_insert_with(|| prog.qualifiers())
+    }
+    fn tapes(&mut self, prog: &crate::code_rule_dsl::logic::program_image::Builder<'static>) -> &mut BTreeMap<String, BTreeSet<usize>> {
+        self.tapes.get_or_insert_with(|| prog.tapes())
+    }
+    fn column_types(&mut self, prog: &crate::code_rule_dsl::logic::program_image::Builder<'static>) -> &mut BTreeMap<String, BTreeMap<usize, String>> {
+        self.column_types.get_or_insert_with(|| prog.column_types())
+    }
+    fn lattice(&mut self, prog: &crate::code_rule_dsl::logic::program_image::Builder<'static>) -> &mut BTreeMap<String, LatticeDecl> {
+        self.lattice.get_or_insert_with(|| prog.lattice())
+    }
 }
 
 /// The lowerer's edits of its header (`Lowerer::prog`), on the builder through the fields API (decision 0276 §3): a
@@ -1136,6 +1166,8 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
             }
         }
     }
+    // What the declarations edited, stated once (`DeclFields`).
+    l.state_decl_fields();
     for (rel, rows) in own_facts {
         l.prog.fields().add_facts(&rel, &rows);
     }
@@ -3354,6 +3386,24 @@ impl Lowerer {
         relinked(&v, &rename, &merged)
     }
 
+    /// States on the header the fields the walk's declarations edited (`DeclFields`).
+    fn state_decl_fields(&mut self) {
+        let DeclFields { qualifiers, tapes, column_types, lattice } = std::mem::take(&mut self.decl_fields);
+        let mut f = self.prog.fields();
+        if let Some(q) = qualifiers {
+            f.set_field(Field::Qualifiers(&q));
+        }
+        if let Some(t) = tapes {
+            f.set_field(Field::Tapes(&t));
+        }
+        if let Some(t) = column_types {
+            f.set_field(Field::ColumnTypes(&t));
+        }
+        if let Some(d) = lattice {
+            f.set_field(Field::Lattice(&d));
+        }
+    }
+
     fn decl(&mut self, name: String, cols: Vec<(String, String)>, tail: &[String]) -> Result<(), Error> {
         let mut widen = None;
         let mut words = tail.iter();
@@ -3368,18 +3418,14 @@ impl Lowerer {
                 // relation's, as the qualifiers are, through module images and links: where the whole program is known
                 // (`plan::corpus::link`), one that nothing states is stated empty (decision 0677).
                 "extensible" if self::core::is_core(&name) => {}
-                "extensible" => self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |all| {
-                    all.entry(name.clone()).or_default().insert("extensible".to_owned());
-                }),
+                "extensible" => {
+                    self.decl_fields.qualifiers(&self.prog).entry(name.clone()).or_default().insert("extensible".to_owned());
+                }
                 "widen" => widen = Some(words.next().and_then(|k| k.parse::<u32>().ok()).ok_or_else(|| Error::Syntax(format!("{name}: `widen` needs a count")))?),
                 // What the relation keeps (decision 0099): an override of the planner's choice.
                 q if crate::code_rule_dsl::logic::front::QUALIFIERS.contains(&q) => {
-                    let mut own = BTreeSet::new();
-                    self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |all| {
-                        let mine = all.entry(name.clone()).or_default();
-                        mine.insert(q.to_owned());
-                        own = mine.clone();
-                    });
+                    let own = self.decl_fields.qualifiers(&self.prog).entry(name.clone()).or_default();
+                    own.insert(q.to_owned());
                     for (a, b) in [("inline", "no_inline"), ("magic", "no_magic"), ("inline", "magic"), ("reach", "no_reach")] {
                         if own.contains(a) && own.contains(b) {
                             return Err(Error::Syntax(format!(".decl {name}: `{a}` and `{b}` together")));
@@ -3395,14 +3441,10 @@ impl Lowerer {
         let mut out = Vec::new();
         for (i, (c, t)) in cols.iter().enumerate() {
             if t == "tape" {
-                self.prog.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| {
-                    t.entry(name.clone()).or_default().insert(i);
-                });
+                self.decl_fields.tapes(&self.prog).entry(name.clone()).or_default().insert(i);
             }
             if kept_as_declared(t) {
-                self.prog.edit(|b| b.column_types(), |t| Field::ColumnTypes(t), |types| {
-                    types.entry(name.clone()).or_default().insert(i, t.clone());
-                });
+                self.decl_fields.column_types(&self.prog).entry(name.clone()).or_default().insert(i, t.clone());
             }
             let Some(lattice) = t.strip_suffix("<>") else {
                 out.push((c.clone(), ty(t)));
@@ -3419,12 +3461,10 @@ impl Lowerer {
                 None => return Err(Error::Syntax(format!("{name}: no .lattice {lattice}"))),
             };
             let decl = LatticeDecl { keys: i, ty: column.clone(), merge, widen };
-            self.prog.edit(|b| b.lattice(), |d| Field::Lattice(d), |d| {
-                d.insert(name.clone(), decl);
-            });
+            self.decl_fields.lattice(&self.prog).insert(name.clone(), decl);
             out.push((c.clone(), column));
         }
-        if widen.is_some() && !self.prog.lattice().contains_key(&name) {
+        if widen.is_some() && !self.decl_fields.lattice(&self.prog).contains_key(&name) {
             return Err(Error::Syntax(format!("{name}: `widen` on a relation with no lattice column")));
         }
         self.prog.declare_cols(&name, out);

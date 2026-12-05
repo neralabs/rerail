@@ -161,7 +161,7 @@ impl Flow {
     pub(crate) fn variable_scope(&self, table: &super::ScopeTable, scope: u32, name: &str) -> u32 {
         let mut scope = scope;
         while self.arrows.contains(&scope)
-            && !table.scopes[scope as usize].bindings.contains_key(name)
+            && table.bindings.of(scope, name).is_none()
             && let Some(parent) = table.scopes[scope as usize].parent
         {
             scope = parent;
@@ -463,9 +463,9 @@ impl Visitor<'_, '_> {
                 );
                 binding.name = Some(NodeRef::of(name_node));
                 let scope = self.scope;
-                let index = self.builder.table.scopes[scope as usize]
+                let index = self.builder.table
                     .bindings
-                    .get(name.as_str())
+                    .of(scope, name.as_str())
                     .map_or(0, |c| c.len());
                 self.builder.bind(scope, &name, binding);
                 let id = self.bindings.len() as u32;

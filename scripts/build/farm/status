@@ -82,8 +82,10 @@ def main(argv):
                 print(f"    cpu: {cpu.get('model') or 'a VM (model not shown)'}; vector: {farm.vector_summary(cpu) or '-'} (features)")
             if speed(host["name"], base):
                 print(f"    {speed(host['name'], base)}")
-            if h.get("arrival") and not farm.link_of(host):
-                print(f"    no link: it is reached over its {h['arrival']}; a fall back to WiFi is not caught")
+            if h.get("ok"):
+                print(f"    link: {farm.link_text(h) or 'not measured yet'}"
+                      + (f"; {h['off_link']}" if h.get("off_link") else "")
+                      + ("; this Mac's compiles stay off it" if farm.slow_link(h) else ""))
             if h.get("ok") and h.get("short"):
                 print(f"    short of disk: {h['short']}")
             if h.get("route"):
@@ -93,6 +95,11 @@ def main(argv):
                 print("    a lease host (lease): " + (f"leased to {held['checkout']} until "
                       f"{time.strftime('%H:%M', time.localtime(held['until']))}" if held else
                       f"free: a command naming it takes its lease for {farm.LEASE_HOURS} h"))
+        slow = [host["name"] for host, h in rows if h.get("ok") and farm.slow_link(h)]
+        if slow:
+            print(f"Slow links (under {farm.FAST_MBPS} MB/s): {', '.join(slow)}. A checkout new to one of them is fetched there\n"
+                  "from GitHub, and only what differs from its commit goes over the link. Don't send large trees\n"
+                  "there yourself (--tree, rsync, scp): give the host what is on GitHub to fetch, or pick a host on a fast link.")
         print("A usable host takes commands however busy it is: test-remote sends to a free test slot, and\n"
               "busy CPUs or a load over the cores only order the hosts. Never wait for a host to be idle.")
     sys.exit(0 if any(h.get("ok") for _, h in rows) else 1)

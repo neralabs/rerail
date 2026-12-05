@@ -372,6 +372,13 @@ pub fn device() -> Result<&'static rerail_device::device::Device, String> {
     layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
+/// Whether the device the join programs run on (`layer`) shares plain data between groups within a dispatch
+/// (`rerail_device::device::shares_within_dispatch`): where it does not, a run compiles, lays out and turns as one
+/// that does not share.
+pub fn join_shares_within_dispatch() -> bool {
+    rerail_device::device::shares_within_dispatch()
+}
+
 /// Holds what a queue's work reaches: the block or pooled lease each buffer lies in (by its contents' address), on
 /// the submission's fence, read or written as the work declares (decision 0491 step 2). A buffer of the device's own
 /// (`contents` 0, or memory no block or lease holds) is the device's to keep: its command buffer retains it.

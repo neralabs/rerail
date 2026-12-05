@@ -214,14 +214,29 @@ impl Counts {
     /// Adds `n` rows of value `v` to the exact counts, while they are kept: false when `v` would be value `FEW + 1`
     /// (nothing changed: the writer then ends them, `end_few`, once it has read them). Its one writer only.
     pub fn add_few_n(&self, v: i64, n: i64) -> bool {
+        let mut at = usize::MAX;
+        self.add_few_n_at(v, n, &mut at)
+    }
+
+    /// `add_few_n`, entry `at` (the last value's) tried first, and left the value's: a column's rows in its order
+    /// repeat a value, and the entries are searched in turn. The same counts.
+    pub fn add_few_n_at(&self, v: i64, n: i64, at: &mut usize) -> bool {
         let len = self.len.load(Relaxed);
         if len == PAST {
             return false;
+        }
+        if *at < len as usize {
+            let e = self.few_cell(*at);
+            if e[0].load(Relaxed) == v {
+                e[1].store(e[1].load(Relaxed) + n, Relaxed);
+                return true;
+            }
         }
         for i in 0..len as usize {
             let e = self.few_cell(i);
             if e[0].load(Relaxed) == v {
                 e[1].store(e[1].load(Relaxed) + n, Relaxed);
+                *at = i;
                 return true;
             }
         }
@@ -233,6 +248,7 @@ impl Counts {
         e[1].store(n, Relaxed);
         // Released: a reader that sees the length sees the entry.
         self.len.store(len + 1, std::sync::atomic::Ordering::Release);
+        *at = len as usize;
         true
     }
 
@@ -697,6 +713,105 @@ impl Sketch {
             return Some(ended);
         }
         None
+    }
+
+    /// A row of each of `vs`, in turn, `hs` their hashes for the registers, rank counts and counters (`stat_of`: by
+    /// `stat` where given, else `hash`), each made once by the caller: the sketch `add_n_by` of each would make. The
+    /// exact counts first, value by value: where they end, and where its rank counts start (at most once: past them
+    /// it keeps none). Then the registers, rank cells and counters from the hashes, a part at a time, in two pieces:
+    /// up to that value, the rank counts made there from the exact counts (and the registers from them), then the
+    /// rest. Returns, as `add_n_by` does, the few values held when one of `vs` ended them, with that value's place.
+    pub fn add_batch_by(&mut self, vs: &[i64], hs: &[u64], stat: StatHash<'_>) -> Option<(usize, Vec<i64>)> {
+        assert_eq!(vs.len(), hs.len(), "a hash a value");
+        if vs.is_empty() {
+            return None;
+        }
+        self.own_counts();
+        // The exact counts, as `add_n_by`'s, the rank counts' start left for below: (the value's place, every value
+        // with its rows).
+        let mut ended: Option<(usize, Vec<i64>)> = None;
+        let mut start: Option<(usize, Vec<(i64, u64)>)> = None;
+        let mut at = usize::MAX;
+        for (i, &v) in vs.iter().enumerate() {
+            if let Some(sparse) = &mut self.sparse {
+                if !sparse.add_n(v, 1) {
+                    start = Some((i, sparse.counts().chain([(v, 1)]).collect()));
+                    self.sparse = None;
+                    break;
+                }
+            } else if let Some(dense) = &mut self.dense {
+                if !dense.add_n(v, 1) {
+                    if (0..LABEL_LIMIT).contains(&v) && dense.ndv < SPARSE_LIMIT {
+                        let mut sparse = Sparse::from_counts(&self.room, dense.counts());
+                        sparse.add_n(v, 1);
+                        self.sparse = Some(sparse);
+                        self.dense = None;
+                    } else {
+                        start = Some((i, dense.counts().chain([(v, 1)]).collect()));
+                        self.dense = None;
+                        break;
+                    }
+                }
+            } else if self.counts.few_len().is_some() {
+                if self.counts.add_few_n_at(v, 1, &mut at) {
+                    continue;
+                }
+                let counts = &self.counts;
+                let small = || counts.few().into_iter().flatten();
+                let base = v & !((DENSE_WIDTH as i64) - 1);
+                if stat.is_none() && (0..LABEL_LIMIT).contains(&v) && small().all(|e| e[0] >= base && e[0] - base < DENSE_WIDTH as i64) {
+                    let mut dense = Dense { base, counts: zeros(&self.room, DENSE_WIDTH), ndv: counts.few_live().unwrap_or(0), sq: 0 };
+                    for [x, k] in small() {
+                        dense.counts[(x - base) as usize] = k as u32;
+                        dense.sq += (k as u64).pow(2);
+                    }
+                    dense.add_n(v, 1);
+                    self.dense = Some(dense);
+                } else if (0..LABEL_LIMIT).contains(&v) && small().all(|e| (0..LABEL_LIMIT).contains(&e[0])) {
+                    let mut sparse = Sparse::from_counts(&self.room, small().map(|e| (e[0], e[1] as u64)));
+                    sparse.add_n(v, 1);
+                    self.sparse = Some(sparse);
+                }
+                if self.dense.is_none() && self.sparse.is_none() {
+                    start = Some((i, small().map(|e| (e[0], e[1] as u64)).chain([(v, 1)]).collect()));
+                }
+                ended = Some((i, small().map(|e| e[0]).chain([v]).collect()));
+                self.counts.end_few();
+                if start.is_some() {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        let split = start.as_ref().map_or(vs.len(), |s| s.0 + 1);
+        self.count_hashed(&hs[..split]);
+        if let Some((_, values)) = start {
+            self.start_ranks(values, stat);
+        }
+        self.count_hashed(&hs[split..]);
+        self.rows += vs.len() as u64;
+        ended
+    }
+
+    /// The registers, rank cells (where it keeps them) and counters of a row of each value hashed `hs`, a part at a
+    /// time (`add_batch_by`).
+    fn count_hashed(&mut self, hs: &[u64]) {
+        for &h in hs {
+            let (r, rho) = place(h);
+            if rho > self.registers[r] {
+                self.registers[r] = rho;
+            }
+        }
+        if let Some(ranks) = &mut self.ranks {
+            for &h in hs {
+                let (r, rho) = place(h);
+                ranks[cell(r, rho)] += 1;
+            }
+        }
+        for &h in hs {
+            self.counts.count_n(h, 1);
+        }
     }
 
     /// A row of value `v` taken out, as `add` put it in: in O(1), its few values' registers aside (made again from
@@ -1366,6 +1481,49 @@ mod tests {
         // One value of 50,000 rows dominates: about 2.5e9.
         let sq = skewed.sq() as f64;
         assert!((sq / 2.5e9 - 1.0).abs() < 0.2, "{sq}");
+    }
+
+    /// A batch of rows (`add_batch_by`) makes the sketch its rows added one at a time make, in every form and across
+    /// every change of form a batch can hold (few values to a page, to labels, to rank counts; a page to labels or to
+    /// rank counts; labels to rank counts), by value and by a statistic's hash, and returns the few values it ended
+    /// where the value that ended them is.
+    #[test]
+    fn a_batch_of_rows_is_its_rows_added_one_at_a_time() {
+        let by = |v: i64| hash(v.wrapping_mul(31).wrapping_add(7));
+        let mut cases = forms();
+        cases.extend([
+            ("a page, then labels", (0..900).map(|i| if i < 300 { i % 100 } else { (i % 300) * 5_000 }).collect()),
+            ("a page, then many", (0..900).map(|i| if i < 300 { i % 100 } else { (i << 34) + i }).collect()),
+            ("labels, then many", (0..3_000).map(|i| if i < 1_500 { (i % 900) * 293 } else { (i << 34) + i }).collect()),
+            ("runs of a value", (0..2_000).map(|i| (i / 37) % 50).collect()),
+        ]);
+        for (what, all) in cases {
+            for stat in [None, Some(&by as &dyn Fn(i64) -> u64)] {
+                for pieces in [1, 3, 17] {
+                    let (mut one, mut batch) = (Sketch::new_in(room()), Sketch::new_in(room()));
+                    let mut ended_one = Vec::new();
+                    for (i, &v) in all.iter().enumerate() {
+                        if let Some(e) = one.add_n_by(v, 1, stat) {
+                            ended_one.push((i, e));
+                        }
+                    }
+                    let mut ended_batch = Vec::new();
+                    let size = all.len().div_ceil(pieces);
+                    for (p, part) in all.chunks(size).enumerate() {
+                        let hs: Vec<u64> = part.iter().map(|&v| stat_of(v, hash(v), stat)).collect();
+                        if let Some((i, e)) = batch.add_batch_by(part, &hs, stat) {
+                            ended_batch.push((p * size + i, e));
+                        }
+                    }
+                    let at = format!("{what}, {} hash, {pieces} pieces", if stat.is_some() { "a statistic's" } else { "the value's" });
+                    assert!(one == batch, "{at}: the sketches");
+                    assert_eq!(one.registers(), batch.registers(), "{at}: registers");
+                    assert_eq!((one.rows(), one.ndv(), one.sq()), (batch.rows(), batch.ndv(), batch.sq()), "{at}: rows, distinct, squares");
+                    assert_eq!(one.counts().counters().collect::<Vec<_>>(), batch.counts().counters().collect::<Vec<_>>(), "{at}: counters");
+                    assert_eq!(ended_one, ended_batch, "{at}: the few values ended, and where");
+                }
+            }
+        }
     }
 
     /// A value's rows added at once are its rows added one by one: every part alike.

@@ -183,7 +183,7 @@ fn rust_references_resolve_as_rust_analyzer_resolves_them() {
             continue;
         };
         let found = resolve_index(table, reference, name)
-            .map(|(scope, index)| &table.scopes[scope as usize].bindings[name][index]);
+            .map(|(scope, index)| &table.bindings.of(scope as u32, name).unwrap()[index]);
         let local = locals.get(&(path.to_owned(), symbol.to_owned()));
         let definition = match local {
             Some(local) => local.as_object(),
@@ -268,7 +268,7 @@ fn resolved_at(source: &str, at: usize, name: &str) -> Option<usize> {
         })
         .expect("a recorded reference");
     let (scope, index) = resolve_index(&table, reference, name)?;
-    table.scopes[scope as usize].bindings[name][index]
+    table.bindings.of(scope as u32, name).unwrap()[index]
         .name
         .map(|name| name.start as usize)
 }

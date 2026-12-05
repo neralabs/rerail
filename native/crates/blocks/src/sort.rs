@@ -9,6 +9,7 @@
 //! keys (in parallel, by pieces), and each bucket is then sorted by the rest of its bits on its own, in cache.
 
 /// Bits a digit takes: 2,048 buckets a pass, so a pass's counts stay in L1.
+use rerail_context::CarriedExt;
 const DIGIT: u32 = 11;
 const BUCKETS: usize = 1 << DIGIT;
 /// Keys at most sorted by insertion.
@@ -294,7 +295,7 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
     let pieces = n.div_ceil(PIECE);
     let mut hist = vec![0u32; pieces * nb];
     rerail_context::on_cores(|| {
-        hist.par_chunks_mut(nb).zip(keys.par_chunks(PIECE)).for_each(|(h, ks)| {
+        hist.par_chunks_mut(nb).carried().zip(keys.par_chunks(PIECE).carried()).for_each(|(h, ks)| {
             for &k in ks {
                 h[top(k)] += 1;
             }
@@ -313,7 +314,7 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
     starts.push(n);
     let (kp, ip) = (Shared(tk.as_mut_ptr()), Shared(ti.as_mut_ptr()));
     rerail_context::on_cores(|| {
-        hist.par_chunks_mut(nb).zip(keys.par_chunks(PIECE).zip(ids.par_chunks(PIECE))).for_each(|(h, (ks, is))| {
+        hist.par_chunks_mut(nb).carried().zip(keys.par_chunks(PIECE).carried().zip(ids.par_chunks(PIECE).carried())).for_each(|(h, (ks, is))| {
             for (&k, &id) in ks.iter().zip(is) {
                 let b = top(k);
                 let to = h[b] as usize;
@@ -340,7 +341,7 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
         (k, i, rk, ri) = (b, d, f, h);
     }
     rerail_context::on_cores(|| {
-        parts.into_par_iter().for_each(|(home_k, home_i, sk, si)| {
+        parts.into_par_iter().carried().for_each(|(home_k, home_i, sk, si)| {
             radix_pairs(sk, si, low, home_k, home_i, false);
             home_k.copy_from_slice(sk);
             home_i.copy_from_slice(si);

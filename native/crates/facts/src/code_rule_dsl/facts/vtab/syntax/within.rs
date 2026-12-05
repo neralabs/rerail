@@ -944,6 +944,19 @@ impl Within {
             return run;
         }
         let (doc, local) = self.at(row);
+        self.rows_in(runs, side, doc, local, row)
+    }
+
+    /// `rows` when the caller already located `(doc, local)` from `batch.node`: avoids a redundant `doc_of_row` search.
+    fn rows_at(&self, side: usize, doc: usize, local: u32, row: u32) -> (u32, u32) {
+        let runs = self.runs[side].get_or_init(|| Pairs::new(self.batch.nodes().total().max(1)));
+        if let Some(run) = made_run(runs, row) {
+            return run;
+        }
+        self.rows_in(runs, side, doc, local, row)
+    }
+
+    fn rows_in(&self, runs: &Pairs, side: usize, doc: usize, local: u32, row: u32) -> (u32, u32) {
         let base = self.batch.nodes().at(doc) as u32;
         rerail_blocks::frame::op(|f| {
             let mut others = f.vec::<u32>();
@@ -1173,9 +1186,23 @@ impl Source for Within {
         use rerail_blocks::order::{Laid, Order};
         let mut laid = Laid::no_rows();
         if self.solvable() {
-            let (start, nodes) = (self.starts(), self.batch.nodes());
-            for i in 0..self.batch.docs.len() {
-                laid.push(start[nodes.at(i + 1)] - start[nodes.at(i)], Order::on(0, &[]));
+            if self.solved.get().is_some() {
+                let (start, nodes) = (self.starts(), self.batch.nodes());
+                for i in 0..self.batch.docs.len() {
+                    laid.push(start[nodes.at(i + 1)] - start[nodes.at(i)], Order::on(0, &[]));
+                }
+                return laid;
+            }
+            // Count each document's pairs from its tree without materializing `self.solved()` (as `len()` avoids
+            // solving for a count alone; forcing `solved` also switches `by_outer` on later lookups by `a`).
+            for doc in 0..self.batch.docs.len() {
+                let n = match self.mode {
+                    Mode::Tree => self.batch.docs[doc].places().map(|(_, _, depth)| u32::from(depth)).sum::<u32>(),
+                    Mode::Axis(Axis::Nearest) => self.axis_counts(doc).covered as u32,
+                    Mode::Axis(Axis::Inside) => self.axis_counts(doc).below as u32,
+                    _ => unreachable!(),
+                };
+                laid.push(n, Order::on(0, &[]));
             }
             return laid;
         }
@@ -1316,7 +1343,7 @@ impl Source for Within {
     /// (`lookup_read`'s rows): its starts and rows taken once, each value's node found with the search's hint carried
     /// from value to value. Where the axis is not solved for the batch (its rows made per lookup), each value is
     /// `found` 2: the caller probes it as one row. The other axes have a row an ancestor: no such read.
-    fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], _cursor: &mut super::super::ProbeCursor) -> bool {
+    fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut super::super::ProbeCursor) -> bool {
         if !matches!(self.mode, Mode::Axis(Axis::Nearest)) || column != 0 {
             return false;
         }
@@ -1329,9 +1356,10 @@ impl Source for Within {
             return true;
         }
         let (nodes, start, rows) = (self.batch.nodes(), self.starts(), self.solved_rows());
-        let (k, mut memo) = (reads.len(), 0);
+        let k = reads.len();
+        let memo = &mut cursor.hint[0];
         for (r, &v) in values.iter().enumerate() {
-            let at = self.batch.node(v, &mut memo).map(|(doc, local)| nodes.at(doc) + local as usize);
+            let at = self.batch.node(v, memo).map(|(doc, local)| nodes.at(doc) + local as usize);
             found[r] = match at {
                 Some(row) if start[row] != start[row + 1] => {
                     for (o, &c) in out[r * k..(r + 1) * k].iter_mut().zip(reads) {
@@ -1444,13 +1472,13 @@ impl Source for Within {
                     let mut held = f.vec::<u32>();
                     self.contained(doc, local, &mut held);
                     for &c in held.iter() {
-                        let (from, n) = self.rows(0, (base + c as usize) as u32);
+                        let (from, n) = self.rows_at(0, doc, c, (base + c as usize) as u32);
                         (from as usize..(from + n) as usize).filter(|&r| self.pair(r) & 0xffff_ffff == row as u64).for_each(&mut *each);
                     }
                 });
                 continue;
             }
-            let (start, n) = self.rows(column.min(1), row as u32);
+            let (start, n) = self.rows_at(column.min(1), doc, local, row as u32);
             (start as usize..(start + n) as usize).for_each(&mut *each);
         }
         true
@@ -1689,7 +1717,7 @@ impl NearestChild {
         let (doc, local) = self.axis.batch.node(value, memo)?;
         let r = self.axis.batch.nodes().at(doc) + local as usize;
         if !self.reads_solved() {
-            return self.made_row(r as u32).map(|_| LOOKED_UP + r);
+            return self.made_row_at(doc, local, r as u32).map(|_| LOOKED_UP + r);
         }
         let s = self.starts();
         (s[r] != s[r + 1]).then_some(s[r] as usize)
@@ -1716,7 +1744,22 @@ impl NearestChild {
             0 => {}
             v => return read(v),
         }
-        let made = self.climbed(row);
+        let (doc, local) = self.axis.at(row);
+        let made = self.climbed_at(doc, local);
+        self.keep_made(row, made);
+        made
+    }
+
+    /// `made_row` when the caller already located `(doc, local)`: avoids a redundant `doc_of_row` search.
+    fn made_row_at(&self, doc: usize, local: u32, row: u32) -> Option<(u32, u32, u32)> {
+        let [pairs, fields] = self.made_pairs();
+        let at = pairs.at(row as usize);
+        let read = |v: u64| (v != MADE_NONE).then(|| ((v >> 32) as u32 - 1, v as u32, fields.at(row as usize).load(Ordering::Relaxed) as u32));
+        match at.load(Ordering::Acquire) {
+            0 => {}
+            v => return read(v),
+        }
+        let made = self.climbed_at(doc, local);
         self.keep_made(row, made);
         made
     }
@@ -1747,9 +1790,8 @@ impl NearestChild {
     /// for None), as the solve finds them (`found`): on its tape, a child the projection keeps and that is no member
     /// kept, then every kept node strictly below it, a kept member's subtree passed over below the member. Each one's
     /// row kept (`keep_made`) and given. The CPU join program's descent from `a`, not the batch's solve.
-    fn below_member(&self, a: u32, field: Option<i64>, each: &mut dyn FnMut(u32)) {
+    fn below_member_at(&self, doc: usize, la: u32, a: u32, field: Option<i64>, each: &mut dyn FnMut(u32)) {
         let w = &self.axis;
-        let (doc, la) = w.at(a);
         let p = &w.batch.docs[doc];
         let base = w.batch.nodes().at(doc) as u32;
         let tag = p.tag();
@@ -1815,9 +1857,9 @@ impl NearestChild {
         for &v in values {
             let Some((doc, local)) = self.axis.batch.node(v, &mut memo) else { continue };
             let a = (self.axis.batch.nodes().at(doc) + local as usize) as u32;
-            self.below_member(a, field, &mut |n| {
+            self.below_member_at(doc, local, a, field, &mut |n| {
                 let row = LOOKED_UP + n as usize;
-                if rest.iter().all(|&(c, x)| self.made_value(row, c, &mut crate::code_rule_dsl::facts::vtab::NO_MEMO) == x) {
+                if rest.iter().all(|&(c, x)| self.made_value(row, c, &mut memo) == x) {
                     out.push(row);
                 }
             });
@@ -1829,9 +1871,8 @@ impl NearestChild {
     /// climbed from it as the solve finds them (`found`): on its tape `a` is the nearest strict ancestor of the set
     /// the projection keeps, `c` the tape's child of `a` on the way, kept too. None where `row` is `a`'s child or
     /// has no member above it.
-    fn climbed(&self, row: u32) -> Option<(u32, u32, u32)> {
+    fn climbed_at(&self, doc: usize, local: u32) -> Option<(u32, u32, u32)> {
         let w = &self.axis;
-        let (doc, local) = w.at(row);
         let p = &w.batch.docs[doc];
         let base = w.batch.nodes().at(doc) as u32;
         if let Some(dt) = w.doc_tape(doc) {
@@ -1950,21 +1991,48 @@ impl Source for NearestChild {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
         (column == 1).then(|| self.by_member(&[value], eqs))
     }
+    /// A batch of keys with columns given: by `n` (`rf_in`'s `rr_near_child_fdef(n, g, _, #f)`, a class's probe of a
+    /// chunk's sites) each node's one row (`row_of`, one memo for the batch, its documents in order) where it holds
+    /// `eqs`; by `a`, each member's (`by_member`).
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        match column {
+            0 => {
+                let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+                for (i, &v) in values.iter().enumerate() {
+                    if let Some(r) = self.row_of(v, &mut memo)
+                        && eqs.iter().all(|&(c, x)| self.value_memo(r, c, &mut memo) == x)
+                    {
+                        each(i, r);
+                    }
+                }
+                true
+            }
+            1 => {
+                for (i, &v) in values.iter().enumerate() {
+                    for &r in self.by_member(&[v], eqs).iter() {
+                        each(i, r);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
     /// A batch of nodes by `n`, each one's row (at most one, solved for the batch) read: `rf_in`'s
     /// `rr_near_child_fdef(n, g, _, body)` of each site read inside `rf_site`'s scan program, not a step of its own.
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
-        let _ = cursor;
         if column != 0 {
             return false;
         }
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
         let k = reads.len();
-        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        let memo = &mut cursor.hint[0];
         for (i, &v) in values.iter().enumerate() {
-            match self.row_of(v, &mut memo) {
+            match self.row_of(v, memo) {
                 Some(row) => {
                     found[i] = 1;
-                    self.row_at(row, reads, &mut out[i * k..(i + 1) * k]);
+                    self.row_at_memo(row, reads, &mut out[i * k..(i + 1) * k], memo);
                 }
                 None => found[i] = 0,
             }
@@ -1972,16 +2040,21 @@ impl Source for NearestChild {
         true
     }
     fn value(&self, row: usize, column: usize) -> i64 {
+        self.value_memo(row, column, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO })
+    }
+    fn value_memo(&self, row: usize, column: usize, memo: &mut u32) -> i64 {
         if row >= LOOKED_UP {
-            return self.made_value(row, column, &mut crate::code_rule_dsl::facts::vtab::NO_MEMO);
+            return self.made_value(row, column, memo);
         }
         self.solved().rows.get(row as u32, column)
     }
     fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+        self.row_at_memo(row, columns, out, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO });
+    }
+    fn row_at_memo(&self, row: usize, columns: &[usize], out: &mut [i64], memo: &mut u32) {
         if row >= LOOKED_UP {
-            let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
             for (o, &c) in out.iter_mut().zip(columns) {
-                *o = self.made_value(row, c, &mut memo);
+                *o = self.made_value(row, c, memo);
             }
             return;
         }

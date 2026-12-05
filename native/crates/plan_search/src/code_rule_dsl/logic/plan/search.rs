@@ -1267,6 +1267,32 @@ thread_local! {
     /// A job's keys planned (profiled, `RunPlans::planned_now`), kept as its plans are and taken into the run's as
     /// it ends: written to the run's, every plan of every job took the run's lock exclusively.
     static OWN_PLANNED: std::cell::RefCell<Option<rustc_hash::FxHashSet<PlanKey>>> = const { std::cell::RefCell::new(None) };
+    /// True while planning speculatively (e.g. `try_run_fused_cone`, where downstream cone strata are planned before
+    /// upstream cone heads exist): all plan writes stay in a temporary `OWN_PLANS` map and are discarded on exit,
+    /// never mutating `RunPlans::kept`, `ChunkView`, or `RunPlans::ran`.
+    static SPECULATIVE_PLANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with speculative plan isolation: reads see the current run/view plans as usual, while any plan created,
+/// re-priced, or cleared stays thread-local and is discarded when `f` returns.
+pub fn with_speculative_plans<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard {
+        prev_flag: bool,
+        prev_own: Option<rustc_hash::FxHashMap<PlanKey, Kept>>,
+        prev_planned: Option<rustc_hash::FxHashSet<PlanKey>>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SPECULATIVE_PLANS.with(|s| s.set(self.prev_flag));
+            OWN_PLANS.with(|o| *o.borrow_mut() = self.prev_own.take());
+            OWN_PLANNED.with(|o| *o.borrow_mut() = self.prev_planned.take());
+        }
+    }
+    let prev_flag = SPECULATIVE_PLANS.with(|s| s.replace(true));
+    let prev_own = OWN_PLANS.with(|o| o.borrow_mut().replace(rustc_hash::FxHashMap::default()));
+    let prev_planned = OWN_PLANNED.with(|o| o.borrow_mut().replace(rustc_hash::FxHashSet::default()));
+    let _guard = Guard { prev_flag, prev_own, prev_planned };
+    f()
 }
 
 /// The plan kept for `key` (`RunPlans::find`), this thread's job's first: `None` outside a corpus run.
@@ -1303,6 +1329,14 @@ fn with_ran_of(run: &RunPlans, key: &PlanKey, mut kept: Kept, old: Option<(&[Ste
 /// Clears what `key`'s line did when it last ran (decision 0123 §7: a kept order mispriced is searched, and the new
 /// plan is not held to the old work until its line runs again), in this thread's job's plan and the run's entry.
 pub fn plans_forget_ran(shared: &SharedPlans, key: &PlanKey) {
+    if SPECULATIVE_PLANS.with(|s| s.get()) {
+        OWN_PLANS.with(|o| {
+            if let Some(k) = o.borrow_mut().as_mut().and_then(|m| m.get_mut(key)) {
+                k.5 = None;
+            }
+        });
+        return;
+    }
     shared.run.ran.lock().insert(*key, None);
     OWN_PLANS.with(|o| {
         if let Some(k) = o.borrow_mut().as_mut().and_then(|m| m.get_mut(key)) {
@@ -1328,6 +1362,14 @@ pub fn plans_get(key: &PlanKey) -> Option<Kept> {
 /// by every job at once; a new key or a new order in this thread's job's plans (published as it ends), else published
 /// now.
 pub fn plans_put(shared: &SharedPlans, key: PlanKey, kept: Kept) {
+    if SPECULATIVE_PLANS.with(|s| s.get()) {
+        OWN_PLANS.with(|o| {
+            if let Some(m) = o.borrow_mut().as_mut() {
+                m.insert(key, kept);
+            }
+        });
+        return;
+    }
     let kept = OWN_PLANS.with(|o| match o.borrow_mut().as_mut() {
         Some(m) if m.contains_key(&key) => {
             let kept = with_ran_of(shared, &key, kept, m.get(&key).map(|k| (&*k.0, k.5)));
@@ -1361,6 +1403,17 @@ pub fn plans_put(shared: &SharedPlans, key: PlanKey, kept: Kept) {
 /// Each is a write of its own field, the last writer's: concurrent chunks run the same rules, and one cell for both,
 /// changed by compare-and-swap, retried and copied the entry under that contention (2,774 samples of a cold run).
 pub fn plans_learnt(key: &PlanKey, learnt: Learnt) {
+    if SPECULATIVE_PLANS.with(|s| s.get()) {
+        OWN_PLANS.with(|o| {
+            if let Some(k) = o.borrow_mut().as_mut().and_then(|m| m.get_mut(key)) {
+                match learnt {
+                    Learnt::Priced(priced) => k.4 = Some(priced),
+                    Learnt::Ran(work) => k.5 = Some(work),
+                }
+            }
+        });
+        return;
+    }
     with_plans(|p| {
         let Some(shared) = p.as_ref() else { return };
         let ran = matches!(learnt, Learnt::Ran(_));
@@ -4509,8 +4562,18 @@ impl Model {
             id: Option<table::RelId>,
             /// Each column's, read when first asked: a re-price reads only the columns its order binds.
             cols: Vec<std::cell::OnceCell<Col>>,
+            /// The relation's document column and its columns of nodes (`doc_fixed`), where it has both.
+            doc: Option<(usize, Vector<usize>)>,
         }
         impl AtomCols {
+            /// The document column, where `cols` binds it and a column of a node too: every node lies in one document,
+            /// so the node's binding fixes it, and it is no second key of the binding (look's `wstart_rr_dk($rr_dk, $n,
+            /// $s0)` by `$rr_dk` and `$s0` was priced at a scope's reads over the chunk's 58 documents: 1.5 rows a
+            /// binding for 22 to 95, and the order from the bindings out at a 58th of what it ran).
+            fn doc_fixed(&self, cols: &[usize]) -> Option<usize> {
+                let (d, nodes) = self.doc.as_ref()?;
+                (cols.contains(d) && nodes.iter().any(|c| cols.contains(c))).then_some(*d)
+            }
             fn col(&self, c: usize, b: &Body<'_>, i: usize, m: &Model) -> &Col {
                 self.cols[c].get_or_init(|| {
                     let rel = b.rel(b.atom(i).expect("an atom"));
@@ -4561,7 +4624,13 @@ impl Model {
                     eprintln!("column tables: {} made, {} relations, {} relations with their constants", g.0, g.1.as_ref().map_or(0, |s| s.len()), g.2.as_ref().map_or(0, |s| s.len()));
                 }
             }
-            AtomCols { card: self.card(rel), input: self.is_input(pf, rel), id: table::find(rel), cols: (0..args.len()).map(|_| std::cell::OnceCell::new()).collect() }
+            // A relation's document column (decision 0729 rule 2's keyed forms, `docof`'s, `node`'s) and its declared
+            // columns of nodes.
+            let doc = crate::code_rule_dsl::logic::front::document_column(rel).and_then(|d| {
+                let nodes: Vector<usize> = pf.columns(rel)?.iter().enumerate().filter(|&(c, (_, t))| c != d && *t == "node").map(|(c, _)| c).collect();
+                (!nodes.is_empty()).then_some((d, nodes))
+            });
+            AtomCols { card: self.card(rel), input: self.is_input(pf, rel), id: table::find(rel), cols: (0..args.len()).map(|_| std::cell::OnceCell::new()).collect(), doc }
         };
         let atom_cols: std::cell::RefCell<Vec<Option<std::rc::Rc<AtomCols>>>> = std::cell::RefCell::new(vec![None; b.len()]);
         let cols_at = |i: usize| -> std::rc::Rc<AtomCols> {
@@ -4839,69 +4908,46 @@ impl Model {
                 }
                 t.col(c, b, i, self).fan
             };
-            // Functional dependency (`$node -> $doc`): a document column (`docof($n, $d)` in the rule body, or column 0
-            // of a `_rr_dk` file-local relation alongside any `node`-typed column) is uniquely determined by the node.
-            // Symmetrically, probing `docof($n, $d)` when a `_rr_dk` atom in the rule already ties `$d` to `$n` has
-            // selectivity 1.0 (not `1 / ndv($doc)` = 0.01). Without both directions, `_rr_dk` probes are underestimated
-            // by `ndv($doc)` (134x on chunk), or `docof($n, $d)` is mispriced as a phantom 99% filter.
-            let is_node_col_of = |r: &str, c2: usize| pf.decl(r).and_then(|d| d.cols().nth(c2)).is_some_and(|(_, ty)| pf.v.text(ty) == "node");
-            let docof_cols = |r: &str| -> Option<(usize, usize)> {
-                if let Some(&rerail_section::Tuple2(nc, dc)) = self.docof.get(r) {
-                    Some((nc as usize, dc as usize))
-                } else if r == "docof" {
-                    Some((0, 1))
-                } else {
-                    None
-                }
-            };
-            let fd_determined = |c: usize| -> bool {
-                let TermRef::Var(vd) = args[c] else { return false };
-                cols.iter().any(|&c2| {
-                    if c2 == c { return false; }
-                    let TermRef::Var(vn) = args[c2] else { return false };
-                    if vn == vd { return false; }
-                    if c == 0 && rel.ends_with("_rr_dk") && is_node_col_of(rel, c2) {
-                        return true;
-                    }
-                    // Probing `docof($n, $d)` when both `$n` and `$d` are already tied by a `_rr_dk` atom in `b`.
-                    if docof_cols(rel) == Some((c2, c))
-                        && (0..b.len()).any(|j| {
+            // The document column a bound node fixes neither leads nor divides (`doc_fixed`, plus any column tied
+            // to a bound node by a positive `docof($n, $d)` atom in the rule body).
+            let fixed_doc = t.doc_fixed(&cols).or_else(|| {
+                cols.iter().copied().find(|&c| {
+                    let TermRef::Var(vd) = args[c] else { return false };
+                    cols.iter().any(|&c2| {
+                        if c2 == c { return false; }
+                        let TermRef::Var(vn) = args[c2] else { return false };
+                        vn != vd && (0..b.len()).any(|j| {
                             if j == i { return false; }
                             let Some(d) = b.plain_atom(j) else { return false };
-                            let drel = b.rel(d);
-                            if d.neg() || !drel.ends_with("_rr_dk") { return false; }
+                            if d.neg() { return false; }
+                            let Some((nc, dc)) = self.docof.get(b.rel(d)).map(|&rerail_section::Tuple2(nc, dc)| (nc as usize, dc as usize))
+                                .or_else(|| (b.rel(d) == "docof").then_some((0, 1))) else { return false };
                             let dargs = b.args(j);
-                            matches!(dargs.first(), Some(TermRef::Var(y)) if *y == vd)
-                                && dargs.iter().enumerate().skip(1).any(|(k, t)| matches!(t, TermRef::Var(x) if *x == vn) && is_node_col_of(drel, k))
+                            matches!(dargs.get(nc), Some(TermRef::Var(x)) if *x == vn)
+                                && matches!(dargs.get(dc), Some(TermRef::Var(y)) if *y == vd)
                         })
-                    {
-                        return true;
-                    }
-                    (0..b.len()).any(|j| {
-                        if j == i { return false; }
-                        let Some(d) = b.plain_atom(j) else { return false };
-                        if d.neg() { return false; }
-                        let Some((nc, dc)) = docof_cols(b.rel(d)) else { return false };
-                        let dargs = b.args(j);
-                        matches!(dargs.get(nc), Some(TermRef::Var(x)) if *x == vn)
-                            && matches!(dargs.get(dc), Some(TermRef::Var(y)) if *y == vd)
                     })
                 })
-            };
-            let free_cols: Vec<usize> = cols.iter().copied().filter(|&c| !fd_determined(c)).collect();
-            let eff_cols: &[usize] = if free_cols.is_empty() { &cols } else { &free_cols };
-            let mut first = eff_cols[0];
-            for &c in &eff_cols[1..] {
+            });
+            let keys: Vector<usize> = cols.iter().copied().filter(|&c| Some(c) != fixed_doc).collect();
+            let mut first = keys[0];
+            for &c in &keys[1..] {
                 if postings(c) < postings(first) {
                     first = c;
                 }
             }
+            // A node's rows are among its document's: the probe returns at most a document's rows, the fixed column's
+            // own postings, whatever the node columns' statistics say. Unmeasured, a derived relation's column has one
+            // value (`ndv_or_default`), every row a binding: `rf_top_rr_dk($rr_dk, $g, $t)` by `$g` was priced at all
+            // of its estimated 951 K rows, `rf_owner` at 35 M and `rf_bind` at 55 M against 25 K, and `rf_fn_read`
+            // was inlined on it. Taken before the lead's, so the basis shown is the lead's.
+            let doc_rows = fixed_doc.map(|d| postings(d));
             let mut rows = postings(first);
             // A constant's share of the rows where its postings are counted, else one value's share: a hot value is
             // not one of `ndv`. `pv($o, 218, $k)` by `$k`, 644 rows a value, was priced at 92 a binding (`218` one
             // of 7 values) where it holds 43% of the rows: 382 were read, and the plan probed it before `icall`.
             let card = t.card;
-            for &c in eff_cols {
+            for &c in &keys {
                 if c != first {
                     match t.col(c, b, i, self).counted {
                         Some(f) if card > 0.0 => rows *= (f / card).min(1.0),
@@ -4937,9 +4983,12 @@ impl Model {
                 }
                 vars.iter().all(|v| reached.contains(*v) || pinned.contains(*v))
             };
-            if eff_cols.len() >= 2 && cols.len() < args.len() && eff_cols.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
-                let combinations = eff_cols.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
+            if keys.len() >= 2 && cols.len() < args.len() && keys.iter().all(|&c| b.constant(args[c]).is_none()) && card > 0.0 && joined_by_placed() {
+                let combinations = keys.iter().map(|&c| t.col(c, b, i, self).ndv1).product::<f64>().clamp(1.0, card);
                 rows = rows.max(card / combinations);
+            }
+            if let Some(most) = doc_rows {
+                rows = rows.min(most);
             }
             // A relation probed by a value an earlier step bound: a column's fanout
             // is the rows per value it holds (`fan`), so a probe is priced as if it always hits. Most do not where
@@ -4951,7 +5000,8 @@ impl Model {
             // by its constant filters. This also applies to restrictive inputs outside the recursive component.
             {
                 let mut hit = 1.0f64;
-                for &c in &cols {
+                // The document column a bound node fixes hits where the node does (`doc_fixed`).
+                for &c in &keys {
                     let TermRef::Var(v) = args[c] else { continue };
                     if c == first && misses_counted.get() >> c.min(63) & 1 != 0 { continue }
                     // A column holds no more distinct values than its relation's rows: where its own are not measured,
@@ -5303,13 +5353,19 @@ impl Model {
                     placed |= 1 << i;
                 }
                 if b.is_join(l) {
-                    if tail.is_none() && head_vars.is_subset(&bound) {
-                        tail = Some((work, rows));
-                    }
+                    let head_bound = head_vars.is_subset(&bound);
+                    let live = bound.minus(&pinned);
+                    let crossed = !live.is_empty() && b.vars(l).is_disjoint(&live);
                     let (w, out, mode) = step_all(l, rows, &bound).ok_or_else(|| Error::Plan("a kept step cannot run".into()))?;
                     *candidates += 1;
+                    let (prev_work, prev_rows) = (work, rows);
                     work += w;
                     rows = out;
+                    if crossed && (tail.is_some() || head_bound) {
+                        tail = Some((work, rows));
+                    } else if tail.is_none() && head_bound {
+                        tail = Some((prev_work, prev_rows));
+                    }
                     order.push(Step { at: s.at, mode });
                 } else {
                     if !b.ready(l, &bound) {
@@ -5418,14 +5474,20 @@ impl Model {
                     }
                 }
                 let Some((i, w, out, mode)) = best else { break };
-                if tail.is_none() && head_vars.is_subset(&bound) {
-                    tail = Some((work, rows));
-                }
+                let head_bound = head_vars.is_subset(&bound);
+                let live = bound.minus(&pinned);
+                let crossed = !live.is_empty() && b.vars(joins[i]).is_disjoint(&live);
+                let (prev_work, prev_rows) = (work, rows);
                 order.push(Step { at: joins[i], mode });
                 bound.extend(b.vars(joins[i]));
                 let (closed, filtered) = close(&mut order, out, &mut bound, &mut rest);
                 rows = closed;
                 work += w + filtered;
+                if crossed && (tail.is_some() || head_bound) {
+                    tail = Some((work, rows));
+                } else if tail.is_none() && head_bound {
+                    tail = Some((prev_work, prev_rows));
+                }
                 done |= 1 << i;
             }
             (done == full_mask).then_some((witnessed(work, tail, rows), rows, order, bound, rest))
@@ -5678,6 +5740,8 @@ impl Model {
         // available of that relation, by their columns as a mask, with their prices (found once a search).
         // `RERAIL_ORDER_PRICES=off` (a measurement aid) prices none: on `all` these prices cost instructions +0.8% to
         // +1.7% for the same rows (decision 0706 step 5's record).
+        // Derived inputs' probes are priced separately by AD-018 P5 (`probe_cost` / `read_work`, below), never here,
+        // so derived probes are not double-priced.
         let priced_orders = super::super::native::setfix::access::order_prices();
         let orders: Vec<Option<(f64, Vec<(u64, f64)>)>> = joins
             .iter()
@@ -5688,8 +5752,7 @@ impl Model {
                     return None;
                 }
                 use rerail_logic_core::code_rule_dsl::logic::access::{Kind, build_ns};
-                let of = super::super::native::setfix::access::orders_of(rel);
-                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), of))
+                Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), super::super::native::setfix::access::orders_of(rel)))
             })
             .collect();
         let order_cost = |i: usize, bound: u128| -> f64 {
@@ -5778,7 +5841,10 @@ impl Model {
                     // with it (7.1 M rows where 2,455 came), where `kind` first and `doc_role` probed by `@doc` was
                     // as cheap as priced. A cross product multiplies rows no row of the relations it follows vouched
                     // for: priced from a search's rows at least, it is taken only where it is cheap even so.
-                    let crossed = prev != 0 && jmask[i] & *bound == 0;
+                    // A recheck (`Body::with_head_bound`, `pre_bits != 0`) already has its head's variables bound at
+                    // `prev == 0`: a first join sharing none with them is a cross product over every recheck candidate
+                    // and must not be discounted by `witnessed` as if it were a witness of the head.
+                    let crossed = (prev != 0 || pre_bits != 0) && jmask[i] & *bound == 0;
                     let left = if crossed && from.unfounded { from.rows.max(SEARCH_WORK) } else { from.rows };
                     let p = price(i, *bound);
                     let by = match p { Price::Atom(_, _, by, _) => by, _ => "" };
@@ -6869,7 +6935,7 @@ pub fn by_shift(db: &Connection) -> bool {
 /// with what `prev` joined (`bound`), a connected step remains, and `i` or such a step has no size of its own
 /// (`no_size`, by join). `jmask`: each join's variables as bits.
 pub fn unfounded_cross(i: usize, prev: u64, bound: u128, jmask: &[u128], no_size: u64) -> bool {
-    if prev == 0 || jmask[i] & bound != 0 {
+    if (prev == 0 && bound == 0) || jmask[i] & bound != 0 {
         return false;
     }
     let mut connected = 0u64;

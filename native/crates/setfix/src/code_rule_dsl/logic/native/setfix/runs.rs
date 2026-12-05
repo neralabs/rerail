@@ -274,6 +274,14 @@ impl Sorted {
             return;
         }
         debug_assert!((lo + 1..hi).all(|id| cmp_ids(data, k, cols, id - 1, id).is_le()), "rows {lo}..{hi} said sorted on {cols:?} are not");
+        // Rows its block's record holds already in an order implying this one (a relation's rows stated as loaded,
+        // then noted sorted whole): nothing to add.
+        if self.own.is_empty()
+            && let Some(p) = &self.base
+            && p.rel().known().iter().any(|kn| kn.lo <= lo && hi <= kn.hi && implies(&kn.cols[..kn.ncols as usize].iter().map(|&c| usize::from(c)).collect::<Vec<_>>(), cols))
+        {
+            return;
+        }
         // Rows recorded already (pushed one at a time, each in the relation's order) whose writer now says their
         // order: its record replaces theirs.
         while let Some(last) = self.own.last_mut() {
@@ -296,6 +304,20 @@ impl Sorted {
             return;
         }
         self.own.push((lo, hi, cols.into()));
+    }
+
+    /// Rows `lo..hi` recorded as they lie, their writer having put them in no order (a device's lot it could not
+    /// sort): a run on `cols` where a row falls below the one before it (AD-015, as `Laid::stated` records a loader's).
+    /// Read, never sorted.
+    pub(super) fn note_as_they_lie<D: RowData + ?Sized>(&mut self, data: &D, k: usize, cols: &[usize], lo: u32, hi: u32) {
+        let mut r0 = lo;
+        for id in lo + 1..hi {
+            if cmp_ids(data, k, cols, id - 1, id).is_gt() {
+                self.note(data, k, cols, r0, id);
+                r0 = id;
+            }
+        }
+        self.note(data, k, cols, r0, hi);
     }
 
     /// Every range, `base`'s then `own`'s, each given to `f` (lo, hi, its columns) until it says to stop.
@@ -2045,6 +2067,25 @@ impl Index {
     /// Runs held (`runs`), under its accessor's name for readers outside the index.
     pub(super) fn runs_held(&self) -> usize {
         self.runs.len()
+    }
+    /// Its one run a probe reads (`runs_of`: wave `delta`'s, or all), as a key-led order's run lies for a class's
+    /// probe (`join_site::Run`): its ids, fences and prints where they lie. None where it reads several runs or none,
+    /// or its order leads with a hash (a hash-led order's is no key-led one).
+    pub(super) fn key_led_run(&self, delta: Option<u32>) -> Option<rerail_join_classes::parts::Run<'_>> {
+        use rerail_join_classes::parts as site;
+        if self.hashed > 0 {
+            return None;
+        }
+        let mut of = self.runs.iter().filter(|(_, w)| delta.is_none_or(|d| d == *w));
+        let (run, _) = of.next()?;
+        if of.next().is_some() {
+            return None;
+        }
+        let ids = match &run.ids {
+            Ids::List(v) => site::Ids::List(&v[..]),
+            &Ids::Rows(lo, hi) => site::Ids::Rows(lo, hi),
+        };
+        Some(site::Run { ids, fences: &run.fences[..], prints: &run.prints[..], printed: self.printed })
     }
     /// The key columns its prints are of (0: none).
     pub(super) fn printed_cols(&self) -> usize {

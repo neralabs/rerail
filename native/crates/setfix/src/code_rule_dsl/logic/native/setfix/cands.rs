@@ -48,7 +48,15 @@ impl<'a> Rows<'a> {
             // a second match on, as `View::find_read` keeps them.
             let mut list = last.spare.take().filter(|l| Arc::strong_count(l) == 1);
             let (mut first, mut n, mut hit) = (None, 0usize, false);
+            // Its rows as the source lists them, checked where the run checks (`check_listed`): ascending.
+            let (listed, mut prev) = (last.settings().listed, None::<u32>);
             let read = s.view.read_each(&s, need, &mut last.cursor, &mut |id, vals| {
+                if listed {
+                    if let Some(p) = prev && id < p {
+                        listing_violated(s.view.of().unwrap_or("?view"), "lookup_read_at", p, id);
+                    }
+                    prev = Some(id);
+                }
                 n += 1;
                 if n == 1 {
                     first = Some((id, vals));
@@ -74,6 +82,9 @@ impl<'a> Rows<'a> {
                 last.spare = list;
                 let mut ids = last.ids();
                 s.view.find_keyed_into(s.cols, &s.key[..s.len], s.lead, Arc::get_mut(&mut ids).expect("the step's own list"));
+                if listed {
+                    check_listed(s.view, "lookup", None, ids.iter().copied());
+                }
                 hit = ids.iter().any(|&id| f(id, self.row_need(id, need)));
                 if let Some((_, q)) = &mut last.memo { Probed::put(q, Probed::Ids(ids), &mut last.spare_ids); }
                 return hit;
@@ -115,6 +126,22 @@ impl<'a> Rows<'a> {
     #[inline]
     pub(super) fn dead(self, id: u32) -> bool {
         match self { Rows::In(r) => is_dead(&r.dead, id), Rows::Comp(r) => r.dead(id), Rows::Source(_) => false }
+    }
+}
+
+/// A view's source's rows `ids` as its lookup `read` listed them, checked against the order the `Source` interface
+/// states for them (`ProbeSettings::listed`, `RERAIL_ORDER_VERIFY`; the Class Executor plan, §4): ascending, or where
+/// `by` is a source column (a range lookup by value, `RangeListing::Value`), on its values, ties ascending. A row out
+/// of that order is a violation (`listing_violated`), said once.
+pub(super) fn check_listed(v: &View, read: &str, by: Option<usize>, ids: impl IntoIterator<Item = u32>) {
+    let mut last: Option<(i64, u32)> = None;
+    for r in ids {
+        let k = by.map_or(0, |c| v.src.value(r as usize, c));
+        if let Some(l) = last && (k, r) < l {
+            listing_violated(v.of().unwrap_or("?view"), read, l.1, r);
+            return;
+        }
+        last = Some((k, r));
     }
 }
 
@@ -421,13 +448,25 @@ fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64
                     return (Rows::Source(v), Cands::Range(0, u32::from(h)));
                 }
                 let rows = v.src.lookup_all(&eq[..ix.cols.len()]).unwrap_or_default();
+                if settings.listed {
+                    check_listed(v, "lookup_all", None, rows.iter().map(|&r| r as u32));
+                }
                 (Rows::Source(v), Cands::Owned(rows.into_iter().map(|r| r as u32).collect()))
             }
             else if ix.sorted && let Some(v) = &rel.view {
                 // From where the last probe of this step was (`hints`, unused by a source otherwise): probes
                 // in the column's order are a merge over it (decision 0456 K7).
                 let (c, k) = (v.cols[ix.cols[ix.lead]], key[ix.lead]);
-                (Rows::Source(v), match v.src.sorted_range_at(c, k, &mut hints[0]) { Some(r) => Cands::Range(r.start, r.end), None => Cands::Slice(v.src.sorted_rows(c, k).unwrap_or(&[])) })
+                (Rows::Source(v), match v.src.sorted_range_at(c, k, &mut hints[0]) {
+                    Some(r) => Cands::Range(r.start, r.end),
+                    None => {
+                        let rows = v.src.sorted_rows(c, k).unwrap_or(&[]);
+                        if settings.listed {
+                            check_listed(v, "sorted_rows", None, rows.iter().copied());
+                        }
+                        Cands::Slice(rows)
+                    }
+                })
             }
             else if ix.source && let Some(v) = &rel.view {
                 // A membership step's test (`Step::Atom`'s `exact`: every key column, nothing read): whether a row has
@@ -436,7 +475,8 @@ fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64
                 if stream && need == 0 && v.keys_tested(&ix.cols) {
                     let found = v.tests_keys(&ix.cols, key, ix.lead, &mut last.cursor).unwrap_or_else(|| {
                         let mut hit = false;
-                        v.each_keyed(&ix.cols, key, ix.lead, &mut |r| hit = hit || ix.cols.iter().zip(key).all(|(&c, &k)| v.src.value(r as usize, v.cols[c]) == k));
+                        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+                        v.each_keyed(&ix.cols, key, ix.lead, &mut |r| hit = hit || ix.cols.iter().zip(key).all(|(&c, &k)| v.src.value_memo(r as usize, v.cols[c], &mut memo) == k));
                         hit
                     });
                     return (Rows::Source(v), Cands::Range(0, u32::from(found)));
@@ -464,10 +504,18 @@ fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64
                         }
                         let read = v.find_read(&ix.cols, key, ix.lead, need, &mut last.cursor, &mut last.spare);
                         let p = match read {
-                            Some(rows) => Probed::Read(rows, need),
+                            Some(rows) => {
+                                if let (true, Found::Many(list)) = (settings.listed, &rows) {
+                                    check_listed(v, "lookup_read_at", None, list.iter().map(|&(r, _)| r));
+                                }
+                                Probed::Read(rows, need)
+                            }
                             None => {
                                 let mut ids = last.ids();
                                 v.find_keyed_into(&ix.cols, key, ix.lead, Arc::get_mut(&mut ids).expect("the step's own list"));
+                                if settings.listed {
+                                    check_listed(v, "lookup", None, ids.iter().copied());
+                                }
                                 Probed::Ids(ids)
                             }
                         };
@@ -516,7 +564,8 @@ fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64
 
 /// A first scan's rows `lo..hi` of an input, those whose column `c` lies in the range: where they are in `c`'s
 /// order, two searches; where the input is a view whose source reads a range of that column (`range_lookup`, the
-/// node views' own column), the source's rows in it. No row outside it is walked; the comparisons stay as filters.
+/// node views' own column), the source's rows in it, listed as its `range_indexed` states (`listing_of`). No row
+/// outside it is walked; the comparisons stay as filters.
 /// `rr_ann_node(n) :- kind(n, _), n >= a, n < b` read all of `kind` (4.46 M rows) for the annotations' 2,454.
 pub(super) fn scan_within<'a>(rows: Rows<'a>, lo: u32, hi: u32, within: Within) -> (Rows<'a>, Cands<'a>) {
     let (Some((c, a, b)), Rows::In(r)) = (within, rows) else { return (rows, Cands::Range(lo, hi)) };
@@ -534,9 +583,13 @@ pub(super) fn scan_within<'a>(rows: Rows<'a>, lo: u32, hi: u32, within: Within) 
         && let Some(v) = &r.view
         && v.ids.is_none()
         && v.eqs.is_empty()
-        && v.src.range_indexed(v.cols[c])
+        && let Some(listing) = v.src.range_indexed(v.cols[c])
         && let Some(ids) = v.src.range_lookup(v.cols[c], a, b)
     {
+        if cfg!(debug_assertions) || order_verify() {
+            let by = (listing == crate::code_rule_dsl::facts::vtab::RangeListing::Value).then_some(v.cols[c]);
+            check_listed(v, "range_lookup", by, ids.iter().map(|&i| i as u32));
+        }
         return (Rows::Source(v), Cands::Owned(ids.into_iter().map(|i| i as u32).collect()));
     }
     (rows, Cands::Range(lo, hi))
@@ -552,12 +605,19 @@ pub(super) struct Asked {
     last: LastProbe,
     /// Measured (`repeats_on`): its step's asks against its earlier ones (`KeysSeen`).
     keys_seen: Option<Box<KeysSeen>>,
+    /// Whether repeats are measured (`repeats_on`), read at its first test: it is asked for every row.
+    repeats: Option<bool>,
 }
 
 impl Asked {
+    /// `repeats_on`, read once.
+    fn repeats(&mut self) -> bool {
+        *self.repeats.get_or_insert_with(repeats_on)
+    }
+
     /// Measured (`repeats_on`): its step's `KeysSeen`, made at its first ask (`step`, one of `j`'s steps).
     fn measured(&mut self, j: &JoinRule, step: &Step) -> Option<&mut KeysSeen> {
-        if !repeats_on() { return None }
+        if !self.repeats() { return None }
         if self.keys_seen.is_none() {
             self.keys_seen = j.steps.iter().position(|s| std::ptr::eq(s, step)).and_then(|at| KeysSeen::of(j, at));
         }
@@ -581,7 +641,7 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
     }
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
-    if repeats_on() {
+    if asked.repeats() {
         let key = std::mem::take(&mut asked.key);
         if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
         asked.key = key;
@@ -626,7 +686,7 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
 /// step has no such read: the caller asks row by row.
 pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>, asked: &mut Asked) -> Option<(u64, u64)> {
     let Step::Atom { src: Src::In(rel, ix), keys, tests, binds, neg } = step else { return None };
-    asked.measured(j, step);
+    if let Some(ks) = asked.measured(j, step) { ks.chunk() }
     // A test of a bound node against a constant (`kind(n, K)`) over a view: its bit in the bits the source built
     // ahead, as a row's test reads it (`value_bits_test`, decision 0723 step 1), no row of the view read.
     if j.src_in(rel, ix).0.view.is_some()
@@ -878,7 +938,7 @@ pub(super) fn look(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], aske
     };
     asked.key.clear();
     asked.key.extend(keys.iter().map(|&(_, k)| val(k)));
-    if repeats_on() {
+    if asked.repeats() {
         let key = std::mem::take(&mut asked.key);
         if let Some(ks) = asked.measured(j, step) { ks.key(&key) }
         asked.key = key;

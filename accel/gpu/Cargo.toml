@@ -48,3 +48,5 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-cli
 [dev-dependencies]
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
 rerail-accel-gpu = { path = ".", features = ["test-hooks"] }
+# The rolling cache's layout, for a pass's test of the caches it turns (`Pass::use_cache`).
+rerail-reads = { path = "../../native/crates/reads" }

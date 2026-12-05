@@ -1,5 +1,6 @@
 //! Moved from `matcher.rs` by the crate split (tools/cratify/moves.tsv).
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::*;
 
@@ -512,7 +513,7 @@ fn apart<'a>(
         let _sweep = crate::code_rule_dsl::prof::Stage::start("labels.sweep");
         let budget = crate::code_rule_dsl::transducer::packed::WorkBudget::current();
         let given = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            tapes.par_iter().zip(sets.par_iter_mut()).enumerate().map(|(at, (tape, sets))| {
+            tapes.par_iter().carried().zip(sets.par_iter_mut().carried()).enumerate().map(|(at, (tape, sets))| {
                 let levels = levels
                     .iter()
                     .map(|level| {

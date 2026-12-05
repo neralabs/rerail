@@ -454,13 +454,11 @@ impl<'t, 'r, D: Doc> Walk<'t, 'r, '_, '_, D> {
         let Some((scope, _)) = self.table.resolve_lexical_index(&reference, &name) else {
             return;
         };
-        let Some((key, _)) = self.table.scopes[scope as usize]
-            .bindings
-            .get_key_value(name.as_ref())
+        let Some(key) = self.table.bindings.names.id(name.as_ref()).filter(|&id| self.table.bindings.of_id(scope, id).is_some()).map(|id| self.table.bindings.names.text(id))
         else {
             return;
         };
-        let key = (scope, key.as_ref());
+        let key = (scope, key);
         let parent = self.parent_skipping(node, &["parenthesized_expression"]);
         // ESTree has no parentheses: `(a) += 1` assigns to `a` itself.
         let assignment_left = |(index, _): &(usize, Node<'r, D>), kinds: &[&str]| {
@@ -629,7 +627,7 @@ impl<'t, 'r, D: Doc> Walk<'t, 'r, '_, '_, D> {
     }
 
     fn name(&mut self, key: Key<'t>, index: usize, node: &Node<'r, D>) {
-        let binding = &self.table.scopes[key.0 as usize].bindings[key.1][index];
+        let binding = &self.table.bindings.of(key.0, key.1).expect("a bound name")[index];
         let scope_kind = self.table.scopes[key.0 as usize].kind;
         let site = binding.site.node.and_then(|site| {
             self.ancestors.iter().rposition(|ancestor| {
@@ -1153,8 +1151,8 @@ pub(super) fn build<'r, D: Doc>(
 ) -> Result<Built, BuildError> {
     let text = root.text();
     let mut names = Vec::new();
-    for (scope_index, scope) in table.scopes.iter().enumerate() {
-        for (name, bindings) in &scope.bindings {
+    for scope_index in 0..table.scopes.len() {
+        for (name, bindings) in table.bindings.in_scope(scope_index as u32) {
             for (index, binding) in bindings.iter().enumerate() {
                 steps.take()?;
                 if let Some(node) = binding.name {
@@ -1162,7 +1160,7 @@ pub(super) fn build<'r, D: Doc>(
                         start: node.start as usize,
                         end: node.end as usize,
                         kind: node.kind,
-                        key: (scope_index as u32, name.as_ref()),
+                        key: (scope_index as u32, name),
                         index,
                     });
                 }
@@ -1216,11 +1214,11 @@ pub(super) fn build<'r, D: Doc>(
     }
     let mut facts = Vec::with_capacity(table.scopes.len());
     let mut occurrences = HashMap::new();
-    for (scope_index, scope) in table.scopes.iter().enumerate() {
-        let mut per_name = HashMap::with_capacity(scope.bindings.len());
-        for (name, bindings) in &scope.bindings {
+    for (scope_index, _) in table.scopes.iter().enumerate() {
+        let mut per_name = HashMap::with_capacity(table.bindings.in_scope(scope_index as u32).count());
+        for (name, bindings) in table.bindings.in_scope(scope_index as u32) {
             steps.take()?;
-            let key = (scope_index as u32, name.as_ref());
+            let key = (scope_index as u32, name);
             let variable = variables.remove(&key).unwrap_or_default();
             let mut variable = variable;
             variable.refs.sort_by_key(|reference| reference.start);
@@ -1242,10 +1240,10 @@ pub(super) fn build<'r, D: Doc>(
                 anchor: anchor(table, scope_index as u32, bindings, &variable),
                 references: variable.refs.len() as u32,
             };
-            per_name.insert(name.clone(), vec![fact; bindings.len()]);
+            per_name.insert(Box::<str>::from(name), vec![fact; bindings.len()]);
             let mut found = std::mem::take(&mut variable.occurrences);
             found.sort_by_key(|node| (node.start, node.end));
-            occurrences.insert((scope_index as u32, name.clone()), found);
+            occurrences.insert((scope_index as u32, Box::<str>::from(name)), found);
         }
         facts.push(per_name);
     }

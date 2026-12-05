@@ -1708,7 +1708,7 @@ fn a_utility_may_hold_calls_but_no_seed_may_reach_one() {
 fn persisted_summary_bytes_keep_python_and_php_names_unversioned() {
     let summary = |family, text| Summary {
         module: None,
-        names: vec![Name::new(family, text)],
+        names: crate::code_rule_dsl::calls::summary::SummaryNames::from_texts(family, [text]),
         defs: vec![],
         edges: vec![],
         references: vec![],

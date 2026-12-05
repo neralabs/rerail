@@ -185,4 +185,20 @@ impl Strings {
     pub fn parts(&self) -> (&[u8], &[u32], &Table) {
         (&self.bytes, &self.ends, &self.table)
     }
+    /// The table of an image's regions (`parts`, as `Encoder::finish` wrote them), its hashes made again: what
+    /// interning its texts in id order makes, which is how the image's table was made, without a lookup and an insert
+    /// a text (`Encoder::with_ids_of`, each derivation's first step: 5% of the 50-file data layer's main thread).
+    pub fn of_parts(bytes: &[u8], ends: &[u32], buckets: &[[u64; 8]], over: &[[u64; 8]], level: u32, split: u32) -> Strings {
+        let mut start = 0;
+        let hashes: Vector<u64> = ends
+            .iter()
+            .map(|&e| {
+                let h = hash(&bytes[start..e as usize]);
+                start = e as usize;
+                h
+            })
+            .collect();
+        let table = Table { buckets: buckets.iter().copied().collect(), over: over.iter().copied().collect(), level, split, count: ends.len() as u64 };
+        Strings { bytes: bytes.to_vec(), ends: ends.iter().copied().collect(), hashes, table }
+    }
 }

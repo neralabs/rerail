@@ -614,7 +614,7 @@ fn a_layered_sources_chunk_reads_with_values_admitted_are_its_one_rows() {
 /// A layered axis with values admitted (a base made on lookup) answers its solve over the batch and the values'
 /// batches (`in_block_made`) only where a whole read made it: asked first, it makes none (the CPU's classes asked it of
 /// every view they read, a chunk at a time, and solved `within` over every value's batch: 1.7 s on `all`, never read);
-/// made by a whole read (`in_block`), the same block is answered.
+/// made by a whole read (`in_block_whole`, 42e4d6c684: `in_block` makes none either), the same block is answered.
 #[test]
 fn a_layered_axis_answers_its_solve_only_where_a_read_made_it() {
     use crate::code_rule_dsl::facts::nearest::Binding;
@@ -633,7 +633,8 @@ fn a_layered_axis_answers_its_solve_only_where_a_read_made_it() {
         let layered = super::values::Layered::new(name, Arc::clone(s), Arc::clone(&values));
         assert!(layered.in_block_made().is_none(), "{name}: asked first, no solve");
         assert!(layered.in_block_made().is_none(), "{name}: asking made none");
-        let Some(whole) = layered.in_block() else { continue };
+        assert!(layered.in_block().is_none(), "{name}: `in_block` makes none");
+        let Some(whole) = layered.in_block_whole() else { continue };
         let answered = layered.in_block_made().unwrap_or_else(|| panic!("{name}: the solve a whole read made"));
         assert_eq!((answered.rows, answered.at), (whole.rows, whole.at), "{name}: the block the whole read made");
         made += 1;
@@ -2709,7 +2710,11 @@ fn a_solved_axis_reads_a_nodes_rows_as_it_finds_them() {
                 }
             }
         }
-        assert!(!source.lookup_read(1, id, &[0], &mut |_, _| ()), "{name}: by `a`, the solve's rows are searched as before");
+        // By `a`, the rows `lookup` gives, read as found (91edf65158): each with its `n`.
+        let want: Vec<(usize, i64)> = source.lookup(1, &[id]).unwrap().into_iter().map(|row| (row, source.value(row, 0))).collect();
+        let mut got = Vec::new();
+        assert!(source.lookup_read(1, id, &[0], &mut |row, v| got.push((row, v[0]))), "{name}: by `a`, read as found");
+        assert_eq!(got, want, "{name}: by `a`, `lookup`'s rows");
     }
 }
 

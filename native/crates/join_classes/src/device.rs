@@ -130,11 +130,12 @@ pub struct ClassPart {
     /// The blocks it reads, named among the launch's bound blocks (`UKL_BLOCKS`, decision 0749; `Slots`): a part's
     /// relation's block's descriptor (`blk`); the emit's head's block's (`hblk`) and its held rows' (`hheld`), and the
     /// references of the atoms' directory's root, the automata's block and the rolling cache (0 none). Set by the run
-    /// (`named_blocks`), not its caller.
+    /// (`named_blocks`), not its caller. `flink`: the offset in `blk` of its relation's chain's far link (decision 0353
+    /// step 6, `RuleRun::fars`, `<ukl/rel_far.h>`), its far base's block bound among the launch's; 0 none.
     pub blk: u32,
     pub hblk: u32,
     pub hheld: u32,
-    pub blk_pad: u32,
+    pub flink: u32,
     pub atoms_ref: u64,
     pub autos_ref: u64,
     pub kept_ref: u64,
@@ -215,6 +216,8 @@ pub(crate) const CPT_DOT: u32 = 2;
 pub(crate) const CPT_BETWEEN: u32 = 3;
 pub(crate) const CPT_REPLACE: u32 = 4;
 pub(crate) const CPT_DIGITS: u32 = 5;
+pub(crate) const CPT_LASTDOT_BEFORE: u32 = 6;
+pub(crate) const CPT_LASTDOT_AFTER: u32 = 7;
 /// `tfound`: found, `NO_ATOM` where no atom is (`ClassPart::or_none`), not no row.
 pub(crate) const CPT_FOUND_OR_NONE: u32 = 2;
 /// A text operand's kind (`CPO_*`, `text::Opnd`'s): a symbol, a cat (not dotted, dotted), a made text, none.
@@ -299,7 +302,9 @@ mod ctl {
     pub const QP_WANT: usize = 2;
     pub const QP_SHORT: usize = 3;
     /// A queue item's longs: the slots, then a candidate's place.
-    pub const ITEM: usize = crate::class::SLOTS + 1;
+    /// Must match `CP_SLOTS` (`16u`) and `CP_ITEM` (`CP_SLOTS + 1u`) in `parts.uglykl`.
+    pub const ITEM: usize = crate::class::DEVICE_SLOTS + 1;
+    const _: () = assert!(crate::class::DEVICE_SLOTS == 16, "DEVICE_SLOTS must match CP_SLOTS in parts.uglykl");
     /// A threadgroup's threads (`JOIN_TG`).
     pub const TG: usize = 256;
 }
@@ -330,7 +335,7 @@ impl ClassPart {
     /// A value's read (a slot of the binding, or a constant among the record's).
     fn val(&mut self, n: &mut usize, v: Val) -> Result<u32, &'static str> {
         match v {
-            Val::Slot(k) if k >= crate::class::SLOTS => Err("a slot past a class's"),
+            Val::Slot(k) if k >= crate::class::DEVICE_SLOTS => Err("a slot past a class's"),
             Val::Slot(k) => Ok(SLOT << 30 | k as u32),
             Val::Const(c) => Ok(CONST << 30 | self.konst(n, c)?),
         }
@@ -361,7 +366,7 @@ impl ClassPart {
     pub fn made_text(x: Opnd, make: Make, to: usize, found: bool) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a made text into a slot past a class's");
         }
         let (m, y, z) = match make {
@@ -369,6 +374,7 @@ impl ClassPart {
             Make::Cat { dot, y } => (if dot { CPT_DOT } else { CPT_CAT }, Some(y), None),
             Make::Between { y, z } => (CPT_BETWEEN, Some(y), Some(z)),
             Make::LitReplace { y, z } => (CPT_REPLACE, Some(y), Some(z)),
+            Make::LastDot { after } => (if after { CPT_LASTDOT_AFTER } else { CPT_LASTDOT_BEFORE }, None, None),
             Make::Digits { n: num, width } => {
                 p.opnd(&mut n, 0, None)?;
                 p.opnd(&mut n, 2, None)?;
@@ -434,7 +440,7 @@ impl ClassPart {
     pub fn func_text(f: TextFn, x: Opnd, y: Option<Opnd>, n0: Option<Val>, n1: Option<Val>, to: usize, found: bool, test: bool, kept: Option<(u32, Val)>) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         p.opnd(&mut n, 0, Some(x))?;
@@ -456,7 +462,7 @@ impl ClassPart {
     pub fn func_num(f: NumFn, x: Opnd, y: Option<Opnd>, to: usize, test: bool) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         p.opnd(&mut n, 0, Some(x))?;
@@ -623,7 +629,7 @@ impl ClassPart {
         if by.len() > 16 {
             return Err("a string join ordered by more columns than a part's record holds");
         }
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         let mut n = 0;
@@ -758,7 +764,7 @@ impl ClassPart {
     /// Its head's made texts, in slots `slots` (`cp_head_texts`): each the atom it is, else one value a content in the
     /// launch's arena, which the host names (`StratumRan::arena`).
     pub fn head_texts(mut self, slots: &[usize]) -> Result<ClassPart, &'static str> {
-        if slots.len() > 12 || slots.iter().any(|&s| s >= crate::class::SLOTS) {
+        if slots.len() > crate::class::DEVICE_SLOTS || slots.iter().any(|&s| s >= crate::class::DEVICE_SLOTS) {
             return Err("more made texts in a head than an emit's record holds");
         }
         for (k, &x) in slots.iter().enumerate() {
@@ -772,7 +778,7 @@ impl ClassPart {
     pub fn emit_of(rel: u64, cols: &[Val]) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if cols.len() > crate::class::SLOTS {
+        if cols.len() > crate::class::DEVICE_SLOTS {
             return Err("more columns than an emit's queue item holds");
         }
         p.rel = rel;
@@ -839,7 +845,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), fars: Vec::new(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -850,6 +856,11 @@ pub struct RuleRun<'a> {
     pub chain: &'a [&'a str],
     pub parts: &'a [ClassPart],
     pub blocks: Vec<&'a Block>,
+    /// The far base of each of `blocks`' relations' chains (decision 0353 step 6: rows that continue another block's,
+    /// as an export's parts do), at its place: the block it lies in, bound among the launch's, and the offset of the
+    /// chain's far link in the relation's block (`<ukl/rel_far.h>`); none past its end, or where its chain lies in its
+    /// own block.
+    pub fars: Vec<Option<(&'a Block, u32)>>,
     pub head: usize,
     /// Its queues' first room, guessed (the planner's estimate of a stage's rows): at least its scan's rows.
     pub guess: usize,
@@ -932,6 +943,7 @@ mod ix {
     pub const MARKS: usize = 8;
     pub const DN: usize = 9;
     pub const TILES: usize = 10;
+    pub const FLINK: usize = 11;
     pub const KEY: usize = 12;
     pub const DONE: usize = 24;
     pub const DIGITS: usize = 4;
@@ -1002,10 +1014,15 @@ fn encode_indexes(rules: &[&RuleRun<'_>], bufs: &[Vec<rerail_device::device::Buf
     for (k, r) in rules.iter().enumerate() {
         for b in r.indexes {
             let buf = bufs[k].get(b.block).ok_or("an index build in a block its rule does not read")?;
-            let (words, rest) = ix::of(b)?;
+            // Its relation's far base's block (`RuleRun::fars`), its own bound again where it has none.
+            let far_of = r.fars.get(b.block).copied().flatten();
+            let far = far_of.map(|f| f.0.device_buffer(rerail_accel_gpu::gpu::join::device()?)).transpose()?;
+            let far = far.as_ref().unwrap_or(buf);
+            let (mut words, rest) = ix::of(b)?;
+            words[ix::FLINK] = far_of.map_or(0, |f| f.1);
             let bytes: Vec<u8> = words.iter().flat_map(|x| x.to_le_bytes()).collect();
             let words = Held::of(bytes.iter().copied())?;
-            let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(buf, 0), (&words.buffer, 0)];
+            let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(buf, 0), (far, 0), (&words.buffer, 0)];
             bound.extend(rest.iter().map(|b| (&b.buffer, 0)));
             go(&pipe, &bound, &words.buffer, &ix::grids(0));
             held.push(words);
@@ -1212,10 +1229,12 @@ fn ref_of(b: &Block, at: usize) -> Result<u64, String> {
 /// rows its head holds.
 #[cfg(feature = "device")]
 fn named_blocks(parts: &mut [ClassPart], r: &RuleRun<'_>, head: &Block, held: &Block) -> Result<(), String> {
-    let mut blocks = r.blocks.iter();
+    let mut blocks = r.blocks.iter().enumerate();
     for (p, n) in parts.iter_mut().zip(r.chain) {
         if reads_block(n) && !p.is_view() {
-            p.blk = desc_of(blocks.next().ok_or("a part that reads a block of no block")?)?;
+            let (k, b) = blocks.next().ok_or("a part that reads a block of no block")?;
+            p.blk = desc_of(b)?;
+            p.flink = r.fars.get(k).copied().flatten().map_or(0, |f| f.1);
         }
     }
     let emit = parts.last_mut().ok_or("a rule of no emit")?;
@@ -1242,7 +1261,7 @@ fn slots_of(rules: &[&RuleRun<'_>], heads: &[HeadRun<'_>], pass: &rerail_accel_g
     rules.iter().map(|r| {
         let h = heads.get(r.head).ok_or("a rule of no head")?;
         let mut all: Vec<rerail_device::device::Buffer> = Vec::new();
-        for b in r.blocks.iter().copied().chain([h.block, h.held.unwrap_or(h.block)]).chain(r.automata).chain(r.kept.map(|k| k.0)).chain(r.screens.iter().copied()) {
+        for b in r.blocks.iter().copied().chain(r.fars.iter().copied().flatten().map(|f| f.0)).chain([h.block, h.held.unwrap_or(h.block)]).chain(r.automata).chain(r.kept.map(|k| k.0)).chain(r.screens.iter().copied()) {
             all.push(b.device_buffer(device)?);
         }
         if let Some(a) = r.atoms {
@@ -1307,7 +1326,7 @@ pub struct HeadRun<'a> {
 
 /// The most probes a chain into a lattice head has: its phases one a probe, its distinct one and the merge
 /// (`cp_lat_merge`), within the control words' 8 (`CTL_DONE`'s).
-pub const LATTICE_PROBES: usize = 5;
+pub const LATTICE_PROBES: usize = rerail_join_gen::LATTICE_PROBES;
 
 /// A lattice head's fold (the program's `LatCode`): its code (0 min, 1 max, 2 flat, 3 shortlex_min, its values
 /// texts), its top, and the changes past which min's or max's value widens to its top.
@@ -1356,6 +1375,36 @@ pub struct StratumRan {
 pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<StratumRan, String> {
     let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
     Launch::new(rules, heads)?.run(rules, heads)
+}
+
+/// A head's rows sorted into its first order `order` where they lie in `block` (`parts.uglykl`'s `class_sort`, as a
+/// launch sorts a head it makes), in a pass of its own: a head whose rules make texts, once the host has named them
+/// (`name_class_texts`), its launch having had no values of them to sort by. Whether they now lie in it: false where
+/// `order` is more columns than a sort's record holds, or its key needs more than 64 bits.
+#[cfg(feature = "device")]
+pub fn sort_head(block: &Block, rel: &Relation, order: &[u32]) -> Result<bool, String> {
+    use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
+    if order.is_empty() || order.len() > sw::COLS {
+        return Ok(false);
+    }
+    let device = rerail_accel_gpu::gpu::join::device()?;
+    let pipe = pipeline("class_sort", "class_sort", || round_source("CLASS_SORT"))?;
+    let rows = u32::try_from(offset(block, rel) + 40).map_err(|_| "a head's rows past 4 GB of its block")?;
+    let bytes: Vec<u8> = sw::words(rows, order, None, &[]).iter().flat_map(|x| x.to_le_bytes()).collect();
+    let words = Held::of(bytes.iter().copied())?;
+    let rest = sw::buffers(rel.rows.reserved() as usize)?;
+    let none = Held::zeroed(64)?;
+    let hb = block.device_buffer(device)?;
+    let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(&hb, 0), (&words.buffer, 0)];
+    bound.extend(rest.iter().map(|b| (&b.buffer, 0)));
+    // No rounds' words or maps: a stratum's head.
+    bound.extend([(&none.buffer, 0), (&none.buffer, 0)]);
+    let pass = Pass::new()?;
+    pass.chain_on(&pipe, &bound, &[], &words.buffer, &sw::grids(0));
+    pass.commit_wait()?;
+    // SAFETY: the pass is done; the buffer holds the sort's `sw::WORDS` words.
+    let w = unsafe { std::slice::from_raw_parts(words.buffer.contents().cast::<u32>(), sw::WORDS) };
+    Ok(w[sw::SORTED] == 1)
 }
 
 /// A stratum's run on the device (`run_stratum`), launch after launch: what its rules make ready once (each rule's
@@ -1475,7 +1524,7 @@ impl Launch {
         let mut preps = Vec::with_capacity(rules.len());
         for r in rules {
             let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
-            let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
+            let i = crate::classes::KERNELS.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
             if parts.len() != chain.len() + 1 {
                 return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
             }
@@ -1864,7 +1913,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     let mut preps = Vec::with_capacity(all.len());
     for r in &all {
         let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
-        let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
+        let i = crate::classes::KERNELS.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
         if parts.len() != chain.len() + 1 {
             return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
         }
@@ -2400,7 +2449,8 @@ pub fn offset(block: &Block, rel: &Relation) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parts::{EmitSetup, FilterSetup, Out, ProbeSetup, ScanSetup};
+    use crate::parts::over::{probe, probe_binding, scan as scan_of};
+    use crate::parts::{EmitSetup, FilterSetup, Group, OneRun, Out};
     use crate::{Anti, Filter, Join, Probe, Scan, Semi};
     use rerail_blocks::block::kind;
     use rerail_blocks::relation::{RelW, RelationW, Spec};
@@ -2494,11 +2544,11 @@ mod tests {
         let from: usize = std::env::var("RERAIL_CLASS_COMPILE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         // A chain of the device's parts alone has a kernel (`join-lab gen-classes`' `DEVICE_PARTS`).
         let has = |i: usize| include_str!("classes.uglykl").contains(&format!("#ifdef CLASS_{i}\n"));
-        let failed: Vec<String> = (from..crate::classes::BUILT.len())
+        let failed: Vec<String> = (from..crate::classes::KERNELS.len())
             .filter(|&i| has(i))
-            .filter_map(|i| class_pipe(i, None).err().map(|e| format!("class {i} {:?}: {e}", crate::classes::BUILT[i])))
+            .filter_map(|i| class_pipe(i, None).err().map(|e| format!("class {i} {:?}: {e}", crate::classes::KERNELS[i])))
             .collect();
-        assert!(failed.is_empty(), "{} of {} kernels did not compile:\n{}", failed.len(), (from..crate::classes::BUILT.len()).filter(|&i| has(i)).count(), failed.join("\n"));
+        assert!(failed.is_empty(), "{} of {} kernels did not compile:\n{}", failed.len(), (from..crate::classes::KERNELS.len()).filter(|&i| has(i)).count(), failed.join("\n"));
     }
 
     #[test]
@@ -2508,6 +2558,204 @@ mod tests {
         }
         closure_rounds(40, 1..=1);
         closure_rounds(220, 3..=6);
+    }
+
+    /// Decision 0353 step 6: a relation whose first rows lie in another block (a link and its far base, as an export's
+    /// parts are: each batch's rows in its own block) is read whole by the classes, through the far block bound beside
+    /// its own (`RuleRun::fars`, `ClassPart::bfar`): a probe of it, through an index the launch builds over the chain
+    /// (`class_index`), finds every row, the far base's as the link's own.
+    /// Each block made first, so the far base lies below the link's block and above it (the kernel names it by block
+    /// and offset, never by its distance).
+    #[test]
+    fn a_probe_of_a_relation_through_its_far_base_finds_every_row() {
+        if !gpu() {
+            return;
+        }
+        probe_through_far_base(true);
+        probe_through_far_base(false);
+    }
+
+    /// The index a launch builds (`class_index`) over 80,000 rows shaped as idc's `inventory_start` (ids ascending
+    /// with gaps, about 1% of them twice), probed by each distinct id (`T(x, y) :- Q(x), L(x, y)`), 20 launches:
+    /// every launch finds every row. idc_dbg's `last_start` on Metal lost 1 to 23 keys of one row each.
+    #[test]
+    fn an_index_the_classes_build_finds_every_row_each_launch() {
+        if !gpu() {
+            return;
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut rows, mut id) = (Vec::new(), 1_000i64);
+        // `RERAIL_INDEX_ROWS`: a file of rows (two integers a line, idc's captured `inventory_start`) in their place.
+        if let Some(path) = std::env::var_os("RERAIL_INDEX_ROWS") {
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                rows.extend(line.split(' ').map(|v| v.parse::<i64>().unwrap()));
+            }
+        } else {
+            for i in 0..80_000i64 {
+                if i % 100 != 99 {
+                    id += 1 + (next() % 12) as i64;
+                }
+                rows.extend([id, i]);
+            }
+        }
+        let n = (rows.len() / 2) as u32;
+        let mut keys: Vec<i64> = rows.iter().step_by(2).copied().collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut want: Vec<Vec<i64>> = rows.chunks(2).map(<[i64]>::to_vec).collect();
+        want.sort_unstable();
+        want.dedup();
+        let mut lost = Vec::new();
+        for launch in 0..20 {
+            let lb = Block::anon(kind::FACTS, 16 << 20);
+            let l = relation(&lb, 2, &rows, false);
+            let qb = Block::anon(kind::FACTS, 16 << 20);
+            let q = relation(&qb, 1, &keys, false);
+            let tb = Block::anon(kind::FACTS, 16 << 20);
+            let t = head(&tb, 2);
+            // SAFETY: one thread; the rows are written.
+            let room = unsafe { l.try_reserve_index_from(&lb, &[0], 0, n) }.expect("room");
+            let builds = [IndexBuild { block: 1, rel: offset(&lb, l) as u32, first: 0, n, key: vec![0], mask: room.mask as u32, offs: room.offs as u32, rows: room.rows as u32, marks: room.marks as u32 }];
+            let col = |c| Bind::Read(Read { src: Src::Col(c), doc: false });
+            let bind = |c: usize, slot: usize| RowProg { binds: vec![(col(c), slot)], ..RowProg::default() };
+            let parts = [
+                ClassPart::scan(offset(&qb, q), &[0], &bind(0, 0)).unwrap(),
+                ClassPart::probe(offset(&lb, l), room.index, &[(Val::Slot(0), 0)], &[1], &bind(1, 1)).unwrap(),
+                ClassPart::emit(offset(&tb, t), &[0, 1]).unwrap(),
+            ];
+            let rule = RuleRun { chain: &["Scan", "Probe"], parts: &parts, blocks: vec![&qb, &lb], fars: vec![None, None], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &builds, screens: Vec::new(), views: None };
+            run_stratum(&[rule], &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let got = device_rows(t, 2);
+            if got != want {
+                let missing: Vec<&Vec<i64>> = want.iter().filter(|r| got.binary_search(r).is_err()).take(4).collect();
+                lost.push(format!("launch {launch}: {} rows of {}, missing {missing:?}", got.len(), want.len()));
+            }
+        }
+        assert!(lost.is_empty(), "launches that lost rows: {lost:?}");
+    }
+
+    /// idc's `last_start` as its class runs it (`Scan, Agg, Emit`: `m(x, v) :- l(x, _), v = max t : { l(x, t) }`) over
+    /// 80,000 rows shaped as its `inventory_start` (ids ascending with gaps, about 1% twice; `RERAIL_INDEX_ROWS`: a file
+    /// of rows, two integers a line, in their place), its index on the key built in the launch or by the host before
+    /// it: 20 launches each, each every key's greatest value. On the M5 the aggregate's walk lost the match at a
+    /// bucket's last place, a different few keys each launch (`cp_agg`).
+    #[test]
+    fn a_keys_greatest_value_each_launch_is_every_keys() {
+        if !gpu() {
+            return;
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut rows = Vec::new();
+        if let Some(path) = std::env::var_os("RERAIL_INDEX_ROWS") {
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                rows.extend(line.split(' ').map(|v| v.parse::<i64>().unwrap()));
+            }
+        } else {
+            let mut id = 1_000i64;
+            for i in 0..80_000i64 {
+                if i % 100 != 99 {
+                    id += 1 + (next() % 12) as i64;
+                }
+                rows.extend([id, (next() % 100_000) as i64 + i]);
+            }
+        }
+        let n = (rows.len() / 2) as u32;
+        let mut most = std::collections::BTreeMap::new();
+        for r in rows.chunks(2) {
+            let m = most.entry(r[0]).or_insert(r[1]);
+            *m = (*m).max(r[1]);
+        }
+        let want: Vec<Vec<i64>> = most.into_iter().map(|(k, v)| vec![k, v]).collect();
+        let mut lost = Vec::new();
+        for built in [true, false] {
+            for launch in 0..20 {
+                let lb = Block::anon(kind::FACTS, 16 << 20);
+                let l = relation(&lb, 2, &rows, !built);
+                let tb = Block::anon(kind::FACTS, 16 << 20);
+                let t = head(&tb, 2);
+                let mut builds = Vec::new();
+                let index = if built {
+                    // SAFETY: one thread; the rows are written.
+                    let room = unsafe { l.try_reserve_index_from(&lb, &[0], 0, n) }.expect("room");
+                    builds.push(IndexBuild { block: 1, rel: offset(&lb, l) as u32, first: 0, n, key: vec![0], mask: room.mask as u32, offs: room.offs as u32, rows: room.rows as u32, marks: room.marks as u32 });
+                    room.index
+                } else {
+                    0
+                };
+                let scan = RowProg { binds: vec![(Bind::Read(Read { src: Src::Col(0), doc: false }), 0)], ..RowProg::default() };
+                let parts = [
+                    ClassPart::scan(offset(&lb, l), &[0], &scan).unwrap(),
+                    ClassPart::agg(offset(&lb, l), index, &[(Val::Slot(0), 0)], &[1], &RowProg::default(), 3, Some(1), true, 1).unwrap(),
+                    ClassPart::emit(offset(&tb, t), &[0, 1]).unwrap(),
+                ];
+                let rule = RuleRun { chain: &["Scan", "Agg"], parts: &parts, blocks: vec![&lb, &lb], fars: vec![None, None], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &builds, screens: Vec::new(), views: None };
+                run_stratum(&[rule], &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+                let got = device_rows(t, 2);
+                if got != want {
+                    // Each wrong key's greatest row: its place in its bucket, of the bucket's places.
+                    let ix = l.index_at(index);
+                    let (ixr, ixo) = (ix.rows.as_slice(), ix.offs.as_slice());
+                    let at: Vec<String> = want.iter().filter(|r| got.binary_search(r).is_err()).take(8).map(|r| {
+                        let row = (0..n as usize).filter(|&i| rows[2 * i] == r[0]).max_by_key(|&i| rows[2 * i + 1]).unwrap() as u32;
+                        let place = ixr.iter().position(|&x| x == row).unwrap();
+                        let k = ixo.windows(2).position(|w| (w[0] as usize) <= place && place < w[1] as usize).unwrap();
+                        format!("{r:?} at {} of {}", place - ixo[k] as usize, ixo[k + 1] - ixo[k])
+                    }).collect();
+                    lost.push(format!("index built {}, launch {launch}: {} rows of {}, wrong {at:?}", if built { "in the launch" } else { "by the host" }, got.len(), want.len()));
+                }
+            }
+        }
+        assert!(lost.is_empty(), "launches that lost rows: {lost:?}");
+    }
+
+    fn probe_through_far_base(far_first: bool) {
+        let (n, k) = (3_000i64, 1_800usize);
+        let rows: Vec<i64> = (0..n).flat_map(|i| [i, i % 97]).collect();
+        // The far base, in a block of its own; the link's own rows past it, in another.
+        let (ab, lb) = if far_first {
+            let ab = Block::anon(kind::FACTS, 16 << 20);
+            (ab, Block::anon(kind::FACTS, 16 << 20))
+        } else {
+            let lb = Block::anon(kind::FACTS, 16 << 20);
+            (Block::anon(kind::FACTS, 16 << 20), lb)
+        };
+        let a = relation(&ab, 2, &rows[..2 * k], false);
+        let own = relation(&lb, 2, &rows[2 * k..], false);
+        let spec = Spec { widths: vec![8; 2], sort: None, indexes: Vec::new(), min_log: 4 };
+        let l = Relation::try_link(&lb, &spec, Some((&ab, a)), k as u32, own, n as u32 - k as u32).expect("a link to its far base");
+        assert_eq!(l.len_all(), n as u32, "the chain's rows");
+        let qb = Block::anon(kind::FACTS, 16 << 20);
+        let q = relation(&qb, 1, &(0..n).collect::<Vec<_>>(), false);
+        let tb = Block::anon(kind::FACTS, 16 << 20);
+        let t = head(&tb, 2);
+        // SAFETY: one thread; the chain's rows are written.
+        let room = unsafe { l.try_reserve_index_from(&lb, &[0], 0, n as u32) }.expect("room");
+        let builds = [IndexBuild { block: 1, rel: offset(&lb, l) as u32, first: 0, n: n as u32, key: vec![0], mask: room.mask as u32, offs: room.offs as u32, rows: room.rows as u32, marks: room.marks as u32 }];
+        let col = |c| Bind::Read(Read { src: Src::Col(c), doc: false });
+        let bind = |c: usize, slot: usize| RowProg { binds: vec![(col(c), slot)], ..RowProg::default() };
+        // T(x, y) :- Q(x), L(x, y).
+        let parts = [
+            ClassPart::scan(offset(&qb, q), &[0], &bind(0, 0)).unwrap(),
+            ClassPart::probe(offset(&lb, l), room.index, &[(Val::Slot(0), 0)], &[1], &bind(1, 1)).unwrap(),
+            ClassPart::emit(offset(&tb, t), &[0, 1]).unwrap(),
+        ];
+        let rule = RuleRun { chain: &["Scan", "Probe"], parts: &parts, blocks: vec![&qb, &lb], fars: vec![None, Some((&ab, offset(&lb, l) as u32))], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &builds, screens: Vec::new(), views: None };
+        let ran = run_stratum(&[rule], &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+        let want: Vec<Vec<i64>> = (0..n).map(|i| vec![i, i % 97]).collect();
+        assert_eq!(device_rows(t, 2), want, "every row of the chain, its far base's first (far block made first: {far_first})");
+        assert_eq!(ran.rows, vec![n as u32]);
     }
 
     /// The closure of a path of `n` edges with a skip of 3 every 5 nodes, run in rounds of `launches`.
@@ -2549,10 +2797,10 @@ mod tests {
             ClassPart::emit(ta, &[0, 2]).unwrap(),
         ];
         let chain: &[&str] = &["Scan", "Probe"];
-        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }];
+        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], fars: Vec::new(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }];
         let deltas = [
-            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None },
-            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None },
+            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], fars: Vec::new(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None },
+            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], fars: Vec::new(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None },
         ];
         let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true, None).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
@@ -2630,7 +2878,7 @@ mod tests {
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
             // The test binds its chain's first block, unread (`reads_block`: a function's block is its string join's).
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab, &ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab, &ab], fars: Vec::new(), head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];
@@ -2683,13 +2931,13 @@ mod tests {
 
     /// The store's hash of a text (`rerail_atoms::hash_str`'s), the one its atoms' tables are keyed by.
     fn store_hash(b: &[u8]) -> u64 {
-        use std::hash::BuildHasher;
-        foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(std::str::from_utf8(b).expect("a text"))
+        rerail_blocks::atoms::text_hash(b)
     }
 
     /// The text parts on the device (`MadeText`, `TextIs`, `TextOp`, a site of atoms' ids): each case's rows the CPU
     /// class's over the same block and atoms, texts made of symbols (one no atom is: no text), cats dotted and not,
-    /// found among the atoms, a number's digits, a text between two, a replacement, comparisons and a set's test; each
+    /// found among the atoms, a number's digits, a text between two, a replacement, a split at the last ".",
+    /// comparisons and a set's test; each
     /// case's text parts keep some rows and drop others (the kernel's own counts).
     #[test]
     fn texts_made_and_compared_on_the_device_are_the_cpus() {
@@ -2713,7 +2961,7 @@ mod tests {
         let n = 4_000i64;
         let rows: Vec<i64> = (0..n).flat_map(|i| [i, 1 + i % 14, 1 + (i / 14) % 14, (i % 41) - 20]).collect();
         let a = relation(&ab, 4, &rows, false);
-        let scan = || ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2), (3, 3)]);
+        let scan = || scan_of(a, &[(0, 0), (1, 1), (2, 2), (3, 3)]);
         let binds = RowProg { binds: (0..4).map(|i| (Bind::Read(Read { src: Src::Col(i), doc: false }), i)).collect(), ..RowProg::default() };
         let (x, y, num) = (Val::Slot(1), Val::Slot(2), Val::Slot(3));
         let k = |s: &str| Val::Const(id(s));
@@ -2726,22 +2974,26 @@ mod tests {
             ("y no prefix of between", Opnd::Sym(x), Make::Between { y: Opnd::Sym(k("a")), z: Opnd::Sym(k("a")) }, false, Some((Opnd::Sym(y), Opnd::Made(Val::Slot(4)), 1, false, false)), vec![0, 2]),
             ("found replace", Opnd::Sym(x), Make::LitReplace { y: Opnd::Sym(k("-")), z: Opnd::Sym(y) }, true, None, vec![0, 4]),
             ("a set's suffix", Opnd::Sym(x), Make::Copy, false, Some((Opnd::Sym(k("a\u{1f}b.a")), Opnd::Cat(x, y, true), 2, true, true)), vec![0, 1, 2]),
+            // `split_dot`'s parts (`Make::LastDot`), each compared with "a": before the last "." ("" where none), after it
+            // (the name where none).
+            ("before the last dot is a", Opnd::Sym(x), Make::LastDot { after: false }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(k("a")), 0, true, false)), vec![0, 1, 2]),
+            ("after the last dot is a", Opnd::Sym(x), Make::LastDot { after: true }, false, Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(k("a")), 0, true, false)), vec![0, 1, 2]),
         ];
         for (what, mx, make, found, cmp, slots) in cases {
             let out = Out::new(slots.len(), 16);
             let emit = EmitSetup { slots: slots.clone(), out: &out };
             let book = Book::of_ids();
             let made = MadeTextSetup::new(atoms, book.clone(), mx, make, 4);
-            let made = if found { made.found(store_hash) } else { made };
+            let made = if found { made.found() } else { made };
             match cmp {
-                None => Join::<(Scan, MadeText, crate::Emit)>::run::<5>(&scan(), &made, &emit),
+                None => Join::<(Scan<OneRun>, MadeText, crate::Emit)>::run::<5>(&scan(), &made, &emit),
                 Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(yy), 0, keep, false)) => {
                     let is = TextIsSetup::new(atoms, 4, 4, yy, 0, keep).of_book(book.clone());
-                    Join::<(Scan, MadeText, crate::TextIs, crate::Emit)>::run::<5>(&scan(), &made, &is, &emit)
+                    Join::<(Scan<OneRun>, MadeText, crate::TextIs, crate::Emit)>::run::<5>(&scan(), &made, &is, &emit)
                 }
                 Some((cx, cy, op, keep, split)) => {
                     let t = TextOpSetup { atoms, book: book.clone(), x: cx, y: cy, op, keep, split, host: false, unheld: Default::default() };
-                    Join::<(Scan, MadeText, TextOp, crate::Emit)>::run::<5>(&scan(), &made, &t, &emit)
+                    Join::<(Scan<OneRun>, MadeText, TextOp, crate::Emit)>::run::<5>(&scan(), &made, &t, &emit)
                 }
             }
             let want = cpu_rows(&out);
@@ -2757,7 +3009,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], fars: Vec::new(), head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];
@@ -2777,7 +3029,7 @@ mod tests {
         let a = base(&ab, 5_000);
         let out = Out::new(2, 16);
         let filter = FilterSetup::new(three_and_less());
-        Join::<(Scan, Filter, crate::Emit)>::run::<3>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &filter, &EmitSetup { slots: vec![0, 2], out: &out });
+        Join::<(Scan<OneRun>, Filter, crate::Emit)>::run::<3>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &filter, &EmitSetup { slots: vec![0, 2], out: &out });
         let want = cpu_rows(&out);
         assert!(!want.is_empty());
         let hb = Block::anon(kind::FACTS, 16 << 20);
@@ -2813,11 +3065,11 @@ mod tests {
         let db = Block::anon(kind::FACTS, 16 << 20);
         let d = relation(&db, 2, &[12, 0, 199, 0, 401, 1], true);
         let out = Out::new(3, 16);
-        let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
-        let p1 = ProbeSetup::<5>::binding(b, 0, vec![(Val::Slot(1), 0)], &[(1, 3)]);
-        let p2 = ProbeSetup::<5>::binding(c, 0, vec![(Val::Slot(3), 0)], &[(1, 4)]);
-        let anti = ProbeSetup::<5>::binding(d, 0, vec![(Val::Slot(4), 0)], &[]);
-        Join::<(Scan, Probe, Probe, Anti, crate::Emit)>::run::<5>(&scan, &p1, &p2, &anti, &EmitSetup { slots: vec![0, 3, 4], out: &out });
+        let scan = scan_of(a, &[(0, 0), (1, 1), (2, 2)]);
+        let p1 = probe_binding::<5>(b, 0, vec![(Val::Slot(1), 0)], &[(1, 3)]);
+        let p2 = probe_binding::<5>(c, 0, vec![(Val::Slot(3), 0)], &[(1, 4)]);
+        let anti = probe_binding::<5>(d, 0, vec![(Val::Slot(4), 0)], &[]);
+        Join::<(Scan<OneRun>, Probe<Group>, Probe<Group>, Anti<Group>, crate::Emit)>::run::<5>(&scan, &p1, &p2, &anti, &EmitSetup { slots: vec![0, 3, 4], out: &out });
         let want = cpu_rows(&out);
         assert!(want.len() > 1_000);
         let hb = Block::anon(kind::FACTS, 64 << 20);
@@ -2854,8 +3106,8 @@ mod tests {
         let e = relation(&eb, 2, &[3, 9, 5, 9, 3, 8], true);
         let out = Out::new(3, 16);
         let filter = FilterSetup::new(three_and_less());
-        let semi = ProbeSetup::<3>::binding(e, 0, vec![(Val::Slot(1), 0)], &[]);
-        Join::<(Scan, Semi, Filter, crate::Emit)>::run::<3>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &semi, &filter, &EmitSetup { slots: vec![0, 1, 2], out: &out });
+        let semi = probe_binding::<3>(e, 0, vec![(Val::Slot(1), 0)], &[]);
+        Join::<(Scan<OneRun>, Semi<Group>, Filter, crate::Emit)>::run::<3>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &semi, &filter, &EmitSetup { slots: vec![0, 1, 2], out: &out });
         let want = cpu_rows(&out);
         assert!(!want.is_empty());
         let hb = Block::anon(kind::FACTS, 16 << 20);
@@ -2891,8 +3143,8 @@ mod tests {
         for (kind, bind, slot) in [(0, true, 3), (1, true, 3), (2, true, 3), (3, true, 3), (0, false, 2)] {
             let col = (kind != 0).then_some(1);
             let out = Out::new(2, 16);
-            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None, folds: Default::default() };
-            Join::<(Scan, crate::parts::Agg, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
+            let agg = crate::parts::AggSetup { probe: probe::<4>(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None, folds: Default::default() };
+            Join::<(Scan<OneRun>, crate::parts::Agg<Group>, crate::Emit)>::run::<4>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
             let want = cpu_rows(&out);
             assert!(!want.is_empty(), "fold {kind}");
             let hb = Block::anon(kind::FACTS, 16 << 20);
@@ -2922,8 +3174,8 @@ mod tests {
         let a = base(&ab, 5_000);
         let out = Out::new(2, 16);
         let read = |s| Read { src: Src::Slot(s), doc: false };
-        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)], docs: None };
-        Join::<(Scan, crate::Map, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &map, &EmitSetup { slots: vec![1, 3], out: &out });
+        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)] };
+        Join::<(Scan<OneRun>, crate::Map, crate::Emit)>::run::<4>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &map, &EmitSetup { slots: vec![1, 3], out: &out });
         assert_eq!(out.len(), 5_000);
         let held_rows = [0, 0, 1, 1, 2, 2, 6, 4, 9, 9];
         let gb = Block::anon(kind::FACTS, 16 << 20);

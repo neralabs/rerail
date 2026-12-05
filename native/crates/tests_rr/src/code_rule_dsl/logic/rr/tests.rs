@@ -5300,6 +5300,29 @@ fn a_program_adds_only_to_extensible_library_relations() {
     super::read_text(open).unwrap().lower_version(false).expect("cmp_same_ask is extensible");
 }
 
+/// A module's declarations state their fields on its header (`Lowerer::decl`, kept until the walk ends): each one's
+/// qualifiers, tape columns, kept column types and lattice, a later declaration's beside the earlier ones'. Two
+/// qualifiers that refuse each other on one relation are refused, and `widen` on a relation of no lattice column.
+#[test]
+fn a_modules_declarations_state_their_fields() {
+    let text = ".decl a(x: symbol, t: tape) no_inline\n.decl b(d: doc, n: min<>) widen 3\n.decl c(x: symbol) extensible no_magic\n.decl out(x: symbol)\nout(x) :- a(x, _), c(x).\nout(x) :- b(_, n), c(x), n > 0.\n.output out\n";
+    let v = super::read_text(text).unwrap().lower_version(false).unwrap();
+    let qualifiers = ProgramFields::qualifiers(&*v);
+    assert_eq!(qualifiers.get("a").map(|q| q.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["no_inline"]), "{qualifiers:?}");
+    assert_eq!(qualifiers.get("c").map(|q| q.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["extensible", "no_magic"]), "{qualifiers:?}");
+    assert_eq!(ProgramFields::tapes(&*v).get("a").map(|c| c.iter().copied().collect::<Vec<_>>()), Some(vec![1]));
+    assert_eq!(ProgramFields::column_types(&*v).get("b").and_then(|c| c.get(&0)).map(String::as_str), Some("doc"));
+    let lattice = ProgramFields::lattice(&*v);
+    let b = lattice.get("b").expect("b's lattice");
+    assert_eq!((b.keys, b.ty.as_str(), b.widen), (1, "min", Some(3)), "{lattice:?}");
+    let both = ".decl a(x: symbol) inline no_inline\n.decl out(x: symbol)\nout(x) :- a(x).\n.output out\n";
+    let refused = super::read_text(both).unwrap().lower_version(false).expect_err("inline and no_inline");
+    assert!(refused.to_string().contains("`inline` and `no_inline` together"), "{refused}");
+    let widened = ".decl a(x: symbol) widen 2\n.decl out(x: symbol)\nout(x) :- a(x).\n.output out\n";
+    let refused = super::read_text(widened).unwrap().lower_version(false).expect_err("widen with no lattice column");
+    assert!(refused.to_string().contains("`widen` on a relation with no lattice column"), "{refused}");
+}
+
 /// Decision 0275: a text's header is kept under its bytes with the library files its includes read, and found again:
 /// the header found is the header read, and another text's is its own.
 #[test]
@@ -5801,6 +5824,36 @@ fn a_doc_keyed_recursions_nearest_is_read_from_its_near_end() {
     assert!(recursive.iter().all(|x| x.contains("rr_near0_rr_dk($rr_dk,") && !x.contains("nearest") && !x.contains("def_rr_dk(")), "the recursion reads the helper: {recursive:#?}");
 }
 
+/// A join shape directive on doc-keyed relations is on their keyed forms (`doc_key::DocKey`): its head, the literal it
+/// holds back and the one it waits after are renamed as their rules are. Before, a `.shape` on a per-file relation
+/// named rules the keyed program no longer had, and held nothing (scopes' `.shape swalk bound s0, x` in `look`).
+#[test]
+fn a_shape_on_doc_keyed_relations_is_on_their_keyed_forms() {
+    let src = concat!(
+        "#include \"python/compare.rerail\"\n",
+        ".decl dk(k: symbol)\ndk(\"function_definition\"). dk(\"class_definition\").\n",
+        ".decl def(f: node, x: symbol)\n.decl qn(f: node, q: symbol)\n",
+        ".output qn\n",
+        "def(f, x) :- kind(f, k), dk(k), field(f, \"name\", n), text(n, x).\n",
+        "qn(f, x) :- def(f, x), !nearest(f, _, dk).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), qn(s, p), q = @concat(p, \".\", x).\n",
+        ".shape qn after def\n",
+    );
+    let files = super::read_text(src).unwrap().files().expect("a modular text");
+    let library = super::lower_library(&files, None).unwrap();
+    let scoped = library.scoped(&files);
+    let lowered = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
+    let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("shapes, doc keyed", lowered);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::DocKey);
+    let (v, _) = p.finish().unwrap();
+    let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
+    assert!(rules.iter().any(|x| x.starts_with("qn_rr_dk(")), "DocKey keyed qn: {rules:#?}");
+    let shapes = ProgramFields::shapes(&*v);
+    let s = shapes.iter().find(|s| s.text.contains("qn after def")).unwrap_or_else(|| panic!("the directive kept: {shapes:#?}"));
+    assert_eq!((s.head.as_str(), s.lit.as_str()), ("qn_rr_dk", "qn_rr_dk"), "{s:?}");
+    assert!(matches!(&s.wait, crate::code_rule_dsl::logic::front::ShapeWait::After(a) if a == "def_rr_dk"), "{s:?}");
+}
+
 /// The same recursion keyed by its document first (decision 0729 rule 2, `doc_key::DocKey`, which runs before
 /// `NearEnds` as a program is prepared): every keyed atom of a rule reads one document variable, `rr_dk`, the
 /// recursive atom's too, and that shared column is no read of the recursion's. The near end's part is still made once,
@@ -6153,7 +6206,7 @@ fn layouts_are_carried_with_the_program() {
     assert_eq!(layouts.get("child"), Some(child), "{:?}", layouts.keys().collect::<Vec<_>>());
 }
 
-/// A program's cones (decision 0765): `cone_of` takes every relation that reaches the exits and nothing leaving the
+/// A program's cones (decision 0766): `cone_of` takes every relation that reaches the exits and nothing leaving the
 /// program but through them; a second reader of an inner relation moves the boundary (that relation is an input, and
 /// what feeds only it leaves); the post-dominator groups find the same two-exit cone, with the cone holding it as
 /// its parent and the cone it reads called.

@@ -26,11 +26,12 @@ impl PythonUsage for Usage {
         let mut facts: Vec<HashMap<Box<str>, Vec<Facts>>> = table
             .scopes
             .iter()
-            .map(|scope| {
-                scope
+            .enumerate()
+            .map(|(scope, _)| {
+                table
                     .bindings
-                    .iter()
-                    .map(|(name, bindings)| (name.clone(), vec![Facts::default(); bindings.len()]))
+                    .in_scope(scope as u32)
+                    .map(|(name, bindings)| (name.into(), vec![Facts::default(); bindings.len()]))
                     .collect()
             })
             .collect();
@@ -76,7 +77,7 @@ impl PythonUsage for Usage {
                 read.nested += u32::from(reference.scope != scope);
                 // An `except` name inherits only the reads made before it (below); a read after
                 // its handler may resolve to the binding before it.
-                let chain = &table.scopes[scope as usize].bindings[name.as_ref()];
+                let chain = table.bindings.of(scope, name.as_ref()).expect("a resolved name is bound");
                 if chain[index + 1..]
                     .iter()
                     .any(|binding| binding.until.is_some())
@@ -98,7 +99,7 @@ impl PythonUsage for Usage {
         }
         let exports = dunder_all(table, root, steps)?;
         for (_, _, name) in &exports.entries {
-            if let Some(bindings) = table.scopes[0].bindings.get(name.as_str())
+            if let Some(bindings) = table.bindings.of(0, name.as_str())
                 && let Some(last) = facts[0]
                     .get_mut(name.as_str())
                     .and_then(|facts| facts.get_mut(bindings.len() - 1))
@@ -106,9 +107,9 @@ impl PythonUsage for Usage {
                 last.reads += 1;
             }
         }
-        for (scope_index, scope) in table.scopes.iter().enumerate() {
+        for scope_index in 0..table.scopes.len() {
             let module = scope_index == 0;
-            for (name, bindings) in &scope.bindings {
+            for (name, bindings) in table.bindings.in_scope(scope_index as u32) {
                 steps.take()?;
                 let chain = facts[scope_index]
                     .get_mut(name)
@@ -123,7 +124,7 @@ impl PythonUsage for Usage {
                             // name gets the reads made before its handler, not those after it,
                             // which resolve to the binding before it.
                             let early = positions
-                                .get(&(scope_index as u32, Cow::Borrowed(name.as_ref()), index - 1))
+                                .get(&(scope_index as u32, Cow::Borrowed(name), index - 1))
                                 .into_iter()
                                 .flatten()
                                 .filter(|(at, _)| at.is_some_and(|at| at < binding.offset));
@@ -149,7 +150,7 @@ impl PythonUsage for Usage {
                     own.nested_use = known(nested, unknown);
                     own.referenced = known(own.reads > 0, unknown);
                     own.exported = if binding.explicit_export
-                        || (module && exports.names.contains(name.as_ref()))
+                        || (module && exports.names.contains(name))
                     {
                         Some(true)
                     } else if module && !exports.complete {

@@ -12,6 +12,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("mldb/builtin/cpu/ukl/ukl_cpu_shim.h", include_str!("../mldb/builtin/cpu/ukl/ukl_cpu_shim.h")),
     ("mldb/builtin/opencl/ukl/ukl_opencl_shim.h", include_str!("../mldb/builtin/opencl/ukl/ukl_opencl_shim.h")),
     ("mldb/builtin/vec/ukl/ukl_vec_shim.h", include_str!("../mldb/builtin/vec/ukl/ukl_vec_shim.h")),
+    ("mldb/builtin/webgpu/ukl/ukl_webgpu_shim.h", include_str!("../mldb/builtin/webgpu/ukl/ukl_webgpu_shim.h")),
 ];
 
 /// The library's headers, by the name a kernel includes them by (`#include <ukl/memory.h>`), each after the ones it
@@ -64,6 +65,9 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The flat layer's working forms in place (*Flat Views and Lifecycles* step 7: `rerail_delta_core::flat`).
     ("ukl/flat.h", include_str!("../lib/ukl/flat.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
+    // A message, the one form a thread or a group hands data to another in (fenced words, or tagged atomic words
+    // on WebGPU).
+    ("ukl/msg.h", include_str!("../lib/ukl/msg.h")),
     // The blocks a launch binds, and a reference resolved against them (decision 0749).
     ("ukl/blocks.h", include_str!("../lib/ukl/blocks.h")),
     // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
@@ -87,6 +91,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The other reads written once in CLIF (decision 0310), as `rerail_clif::ukl` writes them: generated, held here
     // so that every kernel finds them as it finds the rest of the library (`rerail-clif`'s tests write them again).
     ("ukl/reads/relation.h", include_str!("../lib/ukl/reads/relation.h")),
+    // A relation read through its chain's far link (decision 0353 step 6), its base resolved among the bound blocks.
+    ("ukl/rel_far.h", include_str!("../lib/ukl/rel_far.h")),
     ("ukl/reads/ids.h", include_str!("../lib/ukl/reads/ids.h")),
     ("ukl/reads/lines.h", include_str!("../lib/ukl/reads/lines.h")),
     ("ukl/reads/codes.h", include_str!("../lib/ukl/reads/codes.h")),

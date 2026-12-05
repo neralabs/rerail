@@ -1,0 +1,27 @@
+[package]
+name = "rerail-exec"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The planning and execution interface below setfix (the Class Executor plan, §3): the executors' traits, the plan they read, and the spec and arrives it is made of."
+
+[dependencies]
+rerail-blocks = { path = "../blocks" }
+rerail-reads = { path = "../reads" }
+rerail-section = { path = "../section" }
+# A read's priced form (AD-018, `access::Form`).
+rerail-logic-core = { path = "../logic_core", default-features = false }
+# A class's read form, its head's write (`Emit`) and why a chain has none (`Unfit`): plain data, no dependencies.
+rerail-join-forms = { path = "../join_forms" }
+# A part's row program as its record holds it (`rule::fuse::record_prog`): plain data, no dependencies but the chunk's.
+rerail-jp-rowprog = { path = "../jp_rowprog" }
+# The run's record of its reads (a filed record), its settings and its profile's decisions (the order planner's).
+rerail-prof = { path = "../prof" }
+# An analysis's decisions, as the profile records them (`rule::analyse`).
+serde_json = "1.0"
+# A run's errors, as the planner's (`Prepared::run`, `RunAt::done`).
+anyhow = "1"
+# A binding's loads by SQL and the attached schema's tables (`plan_at::held`), as logic_core reads them.
+rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
+# The planner's records keyed by name (`Frozen`, `Shapes`).
+rustc-hash = "=2.1.3"

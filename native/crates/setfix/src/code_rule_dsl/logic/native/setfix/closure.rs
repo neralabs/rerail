@@ -268,8 +268,9 @@ fn rest_join_to(rest: Vec<Made>, out: Vec<Term>, nslots: usize, bound: &[usize],
         one: Vec::new(),
     };
     let drafted = plan.encode();
-    plan.probes = super::probes(&drafted.steps, &drafted.out);
-    plan.ranges = super::ranges_from(&drafted.steps, bound);
+    let p = super::rowcode::plain(&drafted);
+    plan.probes = rerail_exec::rule::analyse::probes(&p.steps, &drafted.out);
+    plan.ranges = rerail_exec::rule::analyse::ranges_from(&p.steps, bound);
     let mut j = JoinRule::encoded(plan.encode());
     // The component's node cells (decision 0724 §9): a rest reads its cells' documents as its join did.
     j.cells = cells.clone();
@@ -709,6 +710,7 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                         ends_from.push(i);
                     }
                 }
+                None if alive.is_empty() => {}
                 None => {
                     // Every row alive at once (`run_join_batch`), its rows in the rows' order, each noted with the
                     // frontier row it came from (a span a row alive).

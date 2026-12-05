@@ -1062,6 +1062,41 @@ named(t) :- node(_, a, "identifier", _, _), text(a, t), docof(a, d), node(_, b, 
     assert!(!parts.base.iter().any(|b| b == "text" || b == "docof"), "the cross part reads no base relation: {:?}", parts.base);
 }
 
+/// Two node groups of one document joined by a value are one group when the document is named by a variable equal to
+/// the other's (`import_binding_rr_dk($rr_dk, l, s, "*"), …, docof(n, d), …, $rr_dk = $d`: a staged relation read at
+/// its document column, decision 0729 RR326). `tsx_names`' `tx_ask`: a namespace import's alias `l` and a member's
+/// object of that text in the same file. Taken as two files' groups, neither was pushed, and the member's nodes were
+/// read in the cross part (decision 0677).
+#[test]
+fn a_document_named_by_an_equal_variable_joins_its_node_groups() {
+    let text = r#"
+.decl doc(d: number, path: symbol, module: symbol)
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl field(p: node, f: symbol, c: node)
+.decl text(n: node, s: symbol)
+.decl docof(n: node, d: number)
+.input doc, node, field, text, docof
+.decl imp(d: doc, l: symbol, s: symbol)
+imp(d, l, s) :- node(d, i, "import", _, _), field(i, "alias", a), text(a, l), field(i, "source", c), text(c, s).
+.decl target(d: number, s: symbol, t: symbol)
+target(d, s, t) :- imp(d, _, s), t = cat(s, ".ts").
+.decl ask(d: number, t: symbol, x: symbol)
+ask(d, t, x) :- imp(e, l, s), target(d, s, t), node(_, n, "member", _, _), docof(n, d), field(n, "object", o), text(o, l),
+    field(n, "property", r), text(r, x), e = d.
+.output ask
+"#;
+    let v = crossing(read(text), &["target", "ask"]);
+    let shown = v.show_rule(rules_of(&v, "ask")[0]);
+    assert!(shown.contains(" = "), "the document stays an equality, as the lowering writes it: {shown}");
+    let (v, made) = pushed(v);
+    let ask = rules_of(&v, "ask");
+    assert_eq!(ask.len(), 1);
+    let read = reads(&v, ask[0]);
+    assert!(read.iter().all(|r| r == "target" || made.contains(r)), "the import and the member are pushed together: {}", v.show_rule(ask[0]));
+    let parts = programs_of(Arc::clone(&v)).unwrap();
+    assert!(!parts.base.iter().any(|b| b == "node" || b == "field" || b == "text" || b == "docof"), "the cross part reads no base relation: {:?}", parts.base);
+}
+
 /// A bound of an id's range, as lowering writes it (`$d < 1610612736`, `$n < 6917529027641081856`), goes with the
 /// pushed join: every row of the right kind of id passes it, so it hands on no node or document that the reader needs
 /// for nothing else (decision 0677; eager-resolve's `er_dirty` handed its def and document to the cross part).
@@ -1516,6 +1551,41 @@ fn the_split_of_a_version_is_maintained_across_an_edit() {
     let fresh = Version::open(out.fold().unwrap().base_bytes().unwrap()).unwrap();
     let whole = split_of(&fresh);
     assert_eq!(*after, *whole, "the maintained split is a whole split's");
+}
+
+/// A lowering helper is placed by its source, the relation whose rule the lowering made it of, found through its
+/// readers, and by whether that one is declared `cross_file` (`lowered`). An edit of a reader, kept or taken out,
+/// splits the helper again (decision 0385, 2026-12-03): carried with only its own rules and reads keyed, the split kept
+/// the data layer's `rr_h_agg` helpers cross-file once their `cross_file` reader was a stage's, and differed from a
+/// whole split.
+#[test]
+fn a_helpers_place_is_split_again_when_its_sources_cross_file_changes() {
+    use crate::code_rule_dsl::logic::program_image::manager::VersionAnalyses as _;
+    let mut text = String::from(
+        ".decl kind(n: node, k: number)\n.input kind\n\
+         .decl hit(n: node)\nhit(n) :- kind(n, 3).\n\
+         .decl hitk(d: doc, k: number)\nhitk(d, k) :- node(d, n, _, _, _), kind(n, k).\n\
+         .decl rr_h_agg_1(d: doc, k: number)\nrr_h_agg_1(d, k) :- hitk(d, k).\n\
+         .decl hits(c: number) cross_file\nhits(c) :- c = count : { rr_h_agg_1(_, _) }.\nhits(c) :- c = count : { hitk(_, _) }.\n\
+         .decl zper(d: doc, k: number)\nzper(d, k) :- rr_h_agg_1(d, k).\n.output hit, hits, zper\n",
+    );
+    for k in 0..6 {
+        text.push_str(&format!(".decl other{k}(n: node)\nother{k}(n) :- kind(n, {k}).\n.output other{k}\n"));
+    }
+    // The helper as the lowering names one, read by the relation it was made of.
+    let v = crossing(read(&text), &["hits"]);
+    let before = split_of(&v);
+    assert!(!before.local.contains("rr_h_agg_1"), "made of a relation declared `cross_file`: {:?}", before.causes.get("rr_h_agg_1"));
+    // `hits`' rule reading the helper taken out: its source is `zper`, per file. No rule of the helper changed, nor
+    // what it reads.
+    let mut b = Builder::on(&v);
+    b.retain(|r| v.rel_name(r.head().rel()) != "hits" || !r.reads().any(|a| v.rel_name(a.rel()) == "rr_h_agg_1"));
+    let (after_v, _) = b.finish().unwrap();
+    let after = manager::carried::<FileLocal>(&v, &after_v).unwrap();
+    assert_eq!(after_v.analyses().computed("file-local split"), 0, "carried, not split whole");
+    assert!(after.local.contains("rr_h_agg_1"), "its source no longer `cross_file`: {:?}", after.causes.get("rr_h_agg_1"));
+    let fresh = Version::open(after_v.fold().unwrap().base_bytes().unwrap()).unwrap();
+    assert_eq!(*after, *split_of(&fresh), "the carried split is a whole split's");
 }
 
 /// Rows located on the version (`Locate`): each export with no location column derived as `<r>_at(d, …)`, its

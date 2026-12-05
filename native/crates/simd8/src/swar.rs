@@ -110,6 +110,29 @@ fn tail(src: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(w)
 }
 
+/// Whether every byte of `src` is printable ASCII past the space (0x21 to 0x7f): a text with no whitespace to
+/// collapse and nothing multibyte, 8 bytes a step. A byte at or below 0x20, or past 0x7f, is flagged, exactly:
+/// `(b & 0x7f) + 0x5f` reaches 0x80 just where `b & 0x7f` is 0x21 or more, and never carries into the next byte.
+#[inline]
+pub fn all_graphic(src: &[u8]) -> bool {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let (mut i, mut bad) = (0, 0u64);
+    while i + 8 <= src.len() {
+        let w = load8(src, i);
+        bad |= (!((w & LOW) + 0x5f5f_5f5f_5f5f_5f5f) | w) & HIGH;
+        i += 8;
+    }
+    if i < src.len() {
+        // The tail's missing bytes read as `!` (0x21), which passes.
+        let n = src.len() - i;
+        let fill = !((1u64 << (8 * n)) - 1) & 0x2121_2121_2121_2121;
+        let w = load8(src, i) | fill;
+        bad |= (!((w & LOW) + 0x5f5f_5f5f_5f5f_5f5f) | w) & HIGH;
+    }
+    bad == 0
+}
+
 /// Whether the first `n` bytes of `w` (`n` up to 8; byte 0 the lowest) are all ASCII digits: a
 /// number's digits tested 8 at a time.
 #[inline(always)]
@@ -127,6 +150,20 @@ pub fn digits(w: u64, n: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_graphic_is_each_bytes_test() {
+        for len in 0..20 {
+            for at in 0..len {
+                for b in [0u8, 0x09, 0x20, 0x21, 0x41, 0x7e, 0x7f, 0x80, 0xc3, 0xff] {
+                    let mut s = vec![b'a'; len];
+                    s[at] = b;
+                    assert_eq!(all_graphic(&s), s.iter().all(|&c| (0x21..=0x7f).contains(&c)), "{len} {at} {b:#x}");
+                }
+            }
+            assert!(all_graphic(&vec![b'z'; len]));
+        }
+    }
 
     #[test]
     fn digits_against_each_byte() {

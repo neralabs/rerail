@@ -11,6 +11,7 @@
 //! A file read with `parse_file_version` has `core.rerail` before it, included or not. An included file's `.output`s are its own,
 //! not the program's: they are left out (`python/calls.rerail`'s).
 
+use super::profile::CarriedExt;
 #[allow(unused_imports)]
 use rerail_blocks::vector::Vector;
 use rerail_store::Canonical as _;
@@ -553,7 +554,7 @@ pub fn modules_of(srcs: &[&str]) -> Vec<Result<Option<Modules>, Error>> {
     // The caller's context on each job's thread (its observer and store, a test's own), as the corpus's reads carry it.
     let carry = super::run_state::Carry::here();
     super::profile::on_cores(|| {
-        srcs.par_iter()
+        srcs.par_iter().carried()
             .map(|src| {
                 let _in = carry.enter();
                 modules(src)

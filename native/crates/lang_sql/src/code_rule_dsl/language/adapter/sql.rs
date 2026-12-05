@@ -153,7 +153,7 @@ impl ScopeRules for Sql {
             .sql
             .as_deref()?
             .resolved(reference.start, reference.end)?;
-        table.scopes[scope as usize].bindings.get(name)?.get(index)
+        table.bindings.of(scope, name)?.get(index)
     }
 
     /// A relation carries no value.
@@ -176,9 +176,9 @@ impl ScopeRules for Sql {
             .sql
             .as_deref()?
             .resolved(reference.start, reference.end)?;
-        let single = table.scopes[scope as usize]
+        let single = table
             .bindings
-            .get(key)
+            .of(scope, key)
             .is_some_and(|chain| chain.len() == 1);
         Self::binding(table, reference, name).filter(|_| !lookup.only || single)
     }

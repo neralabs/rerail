@@ -11,6 +11,16 @@ use rerail_blocks::vector::Vector;
 use rerail_clif::ids::NONE;
 use std::sync::Arc;
 
+/// What a form is asked for in the run's cross part, where no batch is (decision 0766: a cross-file cone's executor):
+/// the relations it reads, every file's rows (as the run holds them, in their declared order), its words, the texts of
+/// symbols those relations hold, and the values the run's executors made (by key), kept for the run's other forms.
+pub struct CrossFormCall<'a> {
+    pub reads: &'a [Arc<dyn crate::code_rule_dsl::facts::vtab::Source>],
+    pub args: &'a [&'a str],
+    pub texts: &'a dyn Fn(&[i64]) -> Result<Vec<String>, String>,
+    pub values: &'a mut Vec<(String, Arc<dyn std::any::Any + Send + Sync>)>,
+}
+
 /// What a form is asked for: the batch, the keyed column's values asked (`None`: every row), the relations it reads
 /// (as the run holds them, in their declared order), its words, and the texts of symbols those relations hold.
 pub struct FormCall<'a> {
@@ -85,6 +95,11 @@ pub trait Form: Send + Sync {
     fn keyed(&self) -> &'static [usize];
     /// Its rows for `call`, keyed by column `column` where `call.keys` is given.
     fn rows(&self, call: &FormCall<'_>, column: usize, out: &mut FormRows) -> Result<(), String>;
+    /// Its rows in the run's cross part, over no batch (`CrossFormCall`): `None` for a form that reads a batch, every
+    /// one but a cross-file executor's exit (`cones::Executor::cross`).
+    fn cross_rows(&self, _call: &mut CrossFormCall<'_>, _out: &mut FormRows) -> Option<Result<(), String>> {
+        None
+    }
 }
 
 /// The forms, the tape's then the languages' (`install_forms`), registered once at boot.

@@ -22,7 +22,7 @@
 //! their strata's own CPU from the run's profile, every thread's.
 
 use super::write_files;
-use crate::code_rule_dsl::calls::{self, closure::Graph, names::Name};
+use crate::code_rule_dsl::calls::{self, closure::Graph};
 use crate::code_rule_dsl::language::{Family, GrammarDialect};
 use crate::code_rule_dsl::model::{FileInput, package_marker_directory, python_module_in};
 use crate::code_rule_dsl::scope::{Access, ScopeKind, ScopeTable};
@@ -191,8 +191,8 @@ pub(super) fn w_side(files: &[(String, String)]) -> Side {
     // What each `name`-form reference links to, and whether it is open.
     let names: BTreeSet<String> = ref_names.into_iter().filter(|n| calls::closure::reference_via(n) == "name").collect();
     for text in names {
-        let Some(name) = Name::get(Family::Python, &text) else { continue };
-        let (defs, open) = graph.link_of(&name);
+        let Some(name) = graph.names.get(Family::Python, &text) else { continue };
+        let (defs, open) = graph.link_of(name);
         for d in defs.iter() {
             let (p, s) = site(*d);
             rows.entry("link").or_default().insert(row([text.clone(), p, s]));

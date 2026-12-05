@@ -81,6 +81,10 @@ fn install_with(ids: Option<BuildIds>) {
 /// input's (`input_columns`) and cannot name the syntax table that registers the families.
 fn register_family_columns() {
     facts::core::FAMILY_COLUMNS.register("rerail-facts (the syntax table's families)", facts::vtab::syntax::family_columns);
+    // Format 17's writer lays each tape's E list from its language's node path tables (TS-001).
+    rerail_tape_format::f16::g17::set_e_planner(facts::vtab::syntax::paths::e_plan);
+    // The granules' plan, for format 17's writer's granule list (TS-002).
+    rerail_tape_format::f16::g17::set_g_planner(facts::vtab::syntax::granules::g_plan);
 }
 
 pub fn install_languages(tests: bool) {
@@ -199,7 +203,7 @@ pub fn install_languages(tests: bool) {
     facts::vtab::install_node_tables(vec![facts::vtab::python::register]);
     // The languages' Rust forms of node functions, with the tape's (Python's points-to terms).
     facts::vtab::syntax::forms::install_forms(facts::vtab::syntax::python_forms::FORMS.to_vec());
-    // The languages' cone executors (decision 0765): Rust in place of a cone's rules, where a program's cone has its key.
+    // The languages' cone executors (decision 0766): Rust in place of a cone's rules, where a program's cone has its key.
     for e in facts::vtab::syntax::python_cones::EXECUTORS {
         facts::vtab::syntax::cones::register(*e);
     }

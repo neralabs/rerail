@@ -62,8 +62,8 @@ fn php_bindings_and_occurrences_agree_with_php_parser() {
         .expect("table builds");
         let usage = Usage::build(&table, &root.root(), usize::MAX, &|| false).expect("usage");
         let mut rerail = BTreeMap::<u64, Variable>::new();
-        for (index, scope) in table.scopes.iter().enumerate() {
-            for (name, bindings) in &scope.bindings {
+        for index in 0..table.scopes.len() {
+            for (name, bindings) in table.bindings.in_scope(index as u32) {
                 let sites: Vec<_> = bindings
                     .iter()
                     .map(|binding| {
@@ -253,8 +253,8 @@ fn php_flow_agrees_with_traced_runs() {
             .expect("a PHP flow");
         // Each binding by its name node's start: its scope, and its index among the scope's.
         let mut starts = BTreeMap::new();
-        for (scope, owner) in table.scopes.iter().enumerate() {
-            for (name, chain) in &owner.bindings {
+        for scope in 0..table.scopes.len() {
+            for (name, chain) in table.bindings.in_scope(scope as u32) {
                 for (index, binding) in chain.iter().enumerate() {
                     let start = u64::from(binding.name.expect("a name node").start);
                     starts.insert(start, (scope as u32, name.clone(), index));
@@ -278,7 +278,7 @@ fn php_flow_agrees_with_traced_runs() {
                 .bindings
                 .iter()
                 .map(|&(scope, index)| {
-                    let binding = &table.scopes[scope as usize].bindings[name][index];
+                    let binding = &table.bindings.of(scope as u32, name).unwrap()[index];
                     i64::from(binding.name.expect("a name node").start)
                 })
                 .collect();

@@ -165,3 +165,21 @@ the CPU (8.7 s against 10.3 s process CPU).
   indexes: a view kind is a view not in a block), `NodeText`, the other `Func` forms (Unicode lower, the regex
   replacement and extraction, `StrJoin`); lattice heads of recursive components; recursive heads of made texts; the generator named from `setfix::join_shape_parts`; the index builds (`ix_*`) out of
   `join_stages.uglykl`; then the program deleted.
+- 2026-12-02, a chain's far base read by block and offset (decision 0353 step 6 on the device): a relation whose
+  first rows lie in another block (`Rows::links`: an export's first batch's rows, or a kept relation; `Part::far_link`:
+  an index beside a full directory) has one far link, in its own block, which names its base by the base's block's
+  descriptor and offset (`try_link` fills `base_block`, as `try_continue_far` does for a trace's layer, and
+  `base_block_at`, the block's first byte's offset in the memory its descriptor names: a lease of a region begins
+  inside it). Every device read of such a relation reads the link (`<ukl/rel_far.h>`): ids below its `base_rows` are
+  the base's, read from its block's first byte (`ukl_far_block`, resolved among the launch's bound blocks, `ukl_ref`)
+  at its offset there (`ukl_far_off`), the rest its own block's; each read the generated `clif_rel_get`, its far
+  argument 0. A read from the base's descriptor's own address read nothing of the chunks below it in its block (their
+  offsets wrap in 32 bits): the first 496 rows of a 3,000-row base. The kernels had passed `clif_rel_get` the two blocks' address difference, which its reads hold in 32
+  bits: a far block below or 4 GB past the relation's read the relation's own block, and `all`'s cross-file
+  `export_names` lost its first batch's rows on Metal (2,307 rows of 7,798; 16,039 findings of 14,668). The batch
+  stages (`RelB`, `Job::rf`/`wf` now the link's reference), the classes (`ClassPart::flink`, `RuleRun::fars`, the far
+  block bound among the launch's; `class_index`'s `IW_FLINK`) and the column statistics (`StatCol::Device::link`)
+  read it so. Tests: `join_classes`' `a_probe_of_a_relation_through_its_far_base_finds_every_row` (the far block made
+  before and after the link's), `rerail-clif`'s `rel_far_offsets_are_the_relations`, `device_metal`'s
+  `the_device_reads_a_chain_through_its_far_base` and `an_index_past_a_full_directory_goes_in_a_block_beside`. `all`
+  on Metal: 14,668 findings, every relation's rows the CPU's.

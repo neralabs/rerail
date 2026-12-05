@@ -271,10 +271,12 @@ fn an_answers_rows_are_recorded_in_the_order_its_answerer_gave_them() {
 /// A walk's head rows arrive in the order its plan derives (`arrives::of_join`) from the order its scan's rows lie in,
 /// and the walk checks each row it makes against it (debug builds, `OrderCheck`): rows read in order on `[0, 1]` and
 /// turned (`head v1 v0`) come in order on the head's `[1, 0]`. A probe after the scan, its bindings put in order by
-/// its key a batch at a time (the keyed batch, E5), makes rows in order on the key, then the scan's order.
+/// its key a batch at a time (the keyed batch, E5), makes rows in order on the key, then the scan's order. The check
+/// on in any build (`OrderVerified`): a release build checks only under `RERAIL_ORDER_VERIFY`.
 #[test]
 fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
     use crate::code_rule_dsl::logic::plan::arrives::{Arrives, of_join};
+    let _verified = super::OrderVerified::on();
     with_join_classes(false, || {
         let db = connection();
         let n = 3000usize;
@@ -296,6 +298,47 @@ fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
             close(&db, name).unwrap();
         }
     });
+}
+
+/// A seed run from its level's pairs (`level::prefetch`) enters its walk at the third step: the pairs bind the first
+/// two. The second step's keyed batch never runs there, and its row program takes in none of the third's, so the
+/// third's keyed batch puts the bindings in order by its own key, and the plan of the head's order counts it
+/// (`regroups_from`). Counted from the first step, the second's program said the third's batch absorbed, the plan
+/// modelled no regroup, and the head's rows broke the order recorded for them (`reach_edges` over `all`, where
+/// `flow0`'s walk searching it by fences missed rows). Each head row is checked against its plan's order
+/// (`OrderVerified`: a debug build stops at one out of it), and the head holds the rows of the walk without pairs.
+#[test]
+fn a_seed_from_its_levels_pairs_plans_its_head_from_the_step_it_enters_at() {
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    let _verified = super::OrderVerified::on();
+    let n = 6000i64;
+    // The scan in order on its first column, its second scrambled; two rows on the right a lead value (a probe, not
+    // a lookup of one row), and one row of the last atom a pair of the two (its key's value in no order of the lead).
+    let lead: Vector<i64> = (0..n).flat_map(|i| [i, (i * 7919) % n]).collect();
+    let right: Vector<i64> = (0..n).flat_map(|i| [i, 0, i, 1]).collect();
+    let last: Vector<i64> = (0..n).flat_map(|v| [v, 0, 2 * v + 100_000, v, 1, 2 * v + 100_001]).collect();
+    let body = format!("pos r:{} v0 v1\npos r:{} v0 v2\npos r:{} v1 v2 v3\nhead v0 v3", hex("pp_lead"), hex("pp_right"), hex("pp_last"));
+    let rows = |paired: bool| -> Vec<[i64; 2]> {
+        with_join_classes(false, || {
+            let db = connection();
+            adopt(&db, "pp_lead", InRel::from_flat_in_order(lead.clone(), n as usize, b"ii".to_vec(), &[0, 1]));
+            adopt(&db, "pp_right", InRel::from_flat_in_order(right.clone(), 2 * n as usize, b"ii".to_vec(), &[0, 1]));
+            adopt(&db, "pp_last", InRel::from_flat(last.clone(), 2 * n as usize, b"iii".to_vec()));
+            open(&db, &format!("name pp\nrel pp ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+            set_budgets(&db, "pp", &[(0, Some(1 << 40))]).unwrap();
+            if paired {
+                assert_eq!(prefetch_joins(&db, &[super::spec::JoinSpec::parse(&body).unwrap().encode()]).unwrap(), 1, "the batch sent");
+            }
+            let used = level_counts().1;
+            run(&db, "pp", 0).unwrap();
+            assert_eq!(level_counts().1 - used, u64::from(paired), "run from its pairs where they were sent");
+            close(&db, "pp").unwrap();
+            live(&held(&db, "pp").expect("the head"))
+        })
+    };
+    let want: Vec<[i64; 2]> = (0..n).flat_map(|i| { let v = (i * 7919) % n; [[i, 2 * v + 100_000], [i, 2 * v + 100_001]] }).collect();
+    assert_eq!(rows(false), want, "walked: the head's rows, in order");
+    assert_eq!(rows(true), want, "from its pairs: the same rows, in order");
 }
 
 /// A head whose plan's order covers its first order (AD-010) is settled with no row put in order: each walk's rows a

@@ -1,4 +1,4 @@
-//! Cone executors (decision 0765): Rust that makes a cone's exits (`program_image::cones`) in place of its rules. A
+//! Cone executors (decision 0766): Rust that makes a cone's exits (`program_image::cones`) in place of its rules. A
 //! run whose program holds a cone with an executor's key reads the executor's exits as forms (`.form EXIT
 //! cone.NAME.EXIT reads …`, `forms::form`), and the cone's other relations are not made: no rows, no symbols
 //! interned, no store entries.
@@ -9,7 +9,7 @@
 //! rows between them. The rules stay the cone's definition and its executor's tests' oracle.
 
 use super::Batch;
-use super::forms::{Form, FormCall, FormRows};
+use super::forms::{CrossFormCall, Form, FormCall, FormRows};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -18,11 +18,17 @@ use std::sync::Arc;
 pub struct ExecCall<'a> {
     pub call: &'a FormCall<'a>,
     names: &'a [&'a str],
+    owner: &'static str,
+    caller: Option<&'static str>,
 }
 
 impl ExecCall<'_> {
     pub fn batch(&self) -> &Batch {
         self.call.batch
+    }
+    /// Name of the executor that invoked this one via `ExecCall::value`, or `None` when invoked directly for an exit.
+    pub fn caller(&self) -> Option<&'static str> {
+        self.caller
     }
     /// Relation `name` of the executor's `reads`.
     pub fn read(&self, name: &str) -> Result<&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, String> {
@@ -38,7 +44,22 @@ impl ExecCall<'_> {
     /// read before: a cone that calls another reads it so, typed. `None` for a value of another type.
     pub fn value<T: Any + Send + Sync>(&self, name: &str) -> Result<Option<Arc<T>>, String> {
         let e = executor(name).ok_or_else(|| format!("no cone executor {name}"))?;
-        Ok(value_in(e, self.call, self.names)?.downcast::<T>().ok())
+        Ok(value_in(e, self.call, self.names, Some(self.owner))?.downcast::<T>().ok())
+    }
+}
+
+/// What a cross-file executor is given: its reads, every file's rows, by its names of them, and their symbols' texts.
+pub struct CrossCall<'a> {
+    pub reads: &'a [Arc<dyn crate::code_rule_dsl::facts::vtab::Source>],
+    names: &'a [&'a str],
+    pub texts: &'a dyn Fn(&[i64]) -> Result<Vec<String>, String>,
+}
+
+impl CrossCall<'_> {
+    /// Relation `name` of the executor's `reads`, where the program gives it.
+    pub fn read_opt(&self, name: &str) -> Option<&Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
+        let at = self.names.iter().position(|n| *n == name)?;
+        self.reads.get(at)
     }
 }
 
@@ -66,6 +87,19 @@ pub trait Executor: Send + Sync {
     /// The executors whose values it reads (`ExecCall::value`): each one's exits it reads are its inputs.
     fn calls(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Whether its cone is cross-file: it runs in the run's cross part over every file's rows and no batch
+    /// (`run_cross`, `rows_cross`), not over a batch (`run`, `rows`).
+    fn cross(&self) -> bool {
+        false
+    }
+    /// A cross-file executor's value: made once a run (each of the run's forms of its exits reads it).
+    fn run_cross(&self, _call: &CrossCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+        Err(format!("cone executor {}: no cross part", self.name()))
+    }
+    /// A cross-file executor's exit `exit`'s rows, read off its value.
+    fn rows_cross(&self, _value: &(dyn Any + Send + Sync), _exit: usize, _out: &mut FormRows) -> Result<(), String> {
+        Err(format!("cone executor {}: no cross part", self.name()))
     }
     /// The batch's value.
     fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String>;
@@ -135,7 +169,7 @@ pub fn all_reads(e: &dyn Executor) -> Result<Vec<&'static str>, String> {
 
 /// `e`'s value over `call`'s batch, `call`'s reads named `names` (the form's `args`: the executor's names of them):
 /// made once a batch, given those of its own reads and its callees' the form reads.
-fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str]) -> Result<Arc<dyn Any + Send + Sync>, String> {
+fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str], caller: Option<&'static str>) -> Result<Arc<dyn Any + Send + Sync>, String> {
     // The reads this program gives it: a stage cut from a program gives some (`ExecCall::read_opt`), and a value made
     // without one is another value. A stage that makes a staged relation the executor reads (`rf_module_alias`) runs it
     // without that read; a later stage reading the staged copy, on the same batch, runs it again with it.
@@ -148,10 +182,87 @@ fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str]) -> Re
         }
     }
     let key = format!("{} {}", e.name(), mine.join(" "));
-    call.batch.cone_value(&key, || {
+    call.batch.cone_value(&key, || held(e, call.batch, &mine, &reads, || {
         let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
-        e.run(&ExecCall { call: &sub, names: &mine })
-    })
+        e.run(&ExecCall { call: &sub, names: &mine, owner: e.name(), caller })
+    }))
+}
+
+/// A value kept for the run (`held`): the executor's, over documents of a digest (`docs_digest`), atoms from a table,
+/// made with reads each of a name and a digest of its rows (`rows_digest`).
+struct Held {
+    executor: &'static str,
+    atoms: Arc<dyn crate::content_store::AtomTable>,
+    docs: [u8; 32],
+    reads: Vec<(String, [u8; 32])>,
+    value: Arc<std::sync::OnceLock<Result<Arc<dyn Any + Send + Sync>, String>>>,
+    used: u64,
+}
+
+/// The values kept, at most `HELD_MAX`, the least lately used dropped first.
+static HELD: std::sync::Mutex<(Vec<Held>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
+const HELD_MAX: usize = 4096;
+
+/// `e`'s value over `batch`'s documents with reads `names` (`reads`' rows), kept for the run: each program the stage cut
+/// makes runs over its own batches, and a stage holding part of an executor's cone made the value again (python.refs
+/// three times a batch over the dead-code program, 19 s of its 24). A value made with reads that hold every one of
+/// these alike (by name and rows) is this one: a read the program here does not give is one no exit read here needs.
+/// The key is the documents as they are (`made::same_input`'s key, digest, path and tag) and the atom table the read
+/// symbols are of, so another run's documents or store make another value.
+fn held(e: &'static dyn Executor, batch: &Batch, names: &[&str], reads: &[Arc<dyn crate::code_rule_dsl::facts::vtab::Source>], make: impl FnOnce() -> Result<Arc<dyn Any + Send + Sync>, String>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+    let docs = docs_digest(batch);
+    let given: Vec<(String, [u8; 32])> = names.iter().zip(reads).map(|(n, r)| ((*n).to_owned(), rows_digest(r.as_ref()))).collect();
+    let cell = {
+        let mut all = HELD.lock().unwrap_or_else(|p| p.into_inner());
+        all.1 += 1;
+        let now = all.1;
+        let found = all.0.iter_mut().find(|h| h.executor == e.name() && h.docs == docs && Arc::ptr_eq(&h.atoms, &batch.atoms) && given.iter().all(|g| h.reads.contains(g)));
+        match found {
+            Some(h) => {
+                h.used = now;
+                h.value.clone()
+            }
+            None => {
+                if all.0.len() >= HELD_MAX
+                    && let Some(at) = all.0.iter().enumerate().min_by_key(|(_, h)| h.used).map(|(i, _)| i)
+                {
+                    all.0.swap_remove(at);
+                }
+                let value = Arc::new(std::sync::OnceLock::new());
+                all.0.push(Held { executor: e.name(), atoms: Arc::clone(&batch.atoms), docs, reads: given, value: value.clone(), used: now });
+                value
+            }
+        }
+    };
+    crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0766)", || format!("{}: {} with {}", e.name(), if cell.get().is_some() { "held" } else { "made" }, names.join(" ")));
+    cell.get_or_init(make).clone()
+}
+
+/// The batch's documents as `made::same_input` compares them: each one's key, digest, path and tag, in order.
+fn docs_digest(batch: &Batch) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    for i in 0..batch.docs.len() {
+        h.update(batch.docs.key(i).to_le_bytes());
+        h.update(batch.docs.digest(i));
+        h.update(batch.docs.path(i).as_bytes());
+        h.update([0, batch.docs.tag(i)]);
+    }
+    h.finalize().into()
+}
+
+/// A read's rows, in order.
+fn rows_digest(r: &dyn crate::code_rule_dsl::facts::vtab::Source) -> [u8; 32] {
+    use sha2::Digest as _;
+    let w = r.columns().len();
+    let mut h = sha2::Sha256::new();
+    h.update((w as u64).to_le_bytes());
+    for i in 0..r.len() {
+        for c in 0..w {
+            h.update(r.value(i, c).to_le_bytes());
+        }
+    }
+    h.finalize().into()
 }
 
 /// One exit of an executor, as a form.
@@ -175,7 +286,22 @@ impl Form for Exit {
         &[]
     }
     fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
-        let value = value_in(self.e, call, call.args)?;
+        let value = value_in(self.e, call, call.args, None)?;
         self.e.rows(call.batch, &*value, self.exit, out)
+    }
+    fn cross_rows(&self, call: &mut CrossFormCall<'_>, out: &mut FormRows) -> Option<Result<(), String>> {
+        if !self.e.cross() {
+            return None;
+        }
+        // One value a run, whichever exit asks first: keyed by the executor and the reads it was given.
+        let key = format!("{} {}", self.e.name(), call.args.join(" "));
+        let value = match call.values.iter().find(|(k, _)| *k == key) {
+            Some((_, v)) => Ok(v.clone()),
+            None => {
+                crate::code_rule_dsl::logic::profile::decision("cone values kept for the run (decision 0766)", || format!("{}: made with {}", self.e.name(), call.args.join(" ")));
+                self.e.run_cross(&CrossCall { reads: call.reads, names: call.args, texts: call.texts }).inspect(|v| call.values.push((key, v.clone())))
+            }
+        };
+        Some(value.and_then(|v| self.e.rows_cross(&*v, self.exit, out)))
     }
 }

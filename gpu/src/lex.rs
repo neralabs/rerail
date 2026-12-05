@@ -15,6 +15,7 @@
 
 use crate::Pod;
 use crate::kernels::{Program, alloc, launch};
+use crate::device::msg_words as msg;
 
 /// What the device's passes take from a grammar: its generated programs and the constants emitted beside them (a
 /// grammar's crate's, as `rerail_json_aot`'s).
@@ -446,11 +447,12 @@ impl Lexer {
 
     pub fn fin_lay(&self, kept: &mut Kept, most: usize, region: usize) -> Fin {
         let most = most.max(1);
-        // A tree's nodes of `n` leaves (`UKL_PH_NODES`).
+        // A tree's nodes of `n` leaves (`UKL_PH_NODES`), each a message of its width (`<ukl/phases_run.h>`): the blocks'
+        // five words, the pieces' one. A leaf's sum is its thread's own words: no sums laid out (word 1 unused).
         let nodes = |n: usize| 2 * n + 40;
-        let (tbv, tzv) = (FIN_H, FIN_H + 5 * nodes(most) + 10 * most);
-        let (tbs, tzs) = (FIN_H + 5 * nodes(most), tzv + nodes(4 * most));
-        let words = tzs + 8 * most;
+        let (tbv, tbs) = (FIN_H, 0);
+        let (tzv, tzs) = (tbv + msg(5 * nodes(most)), 0);
+        let words = tzv + msg(nodes(4 * most));
         let ms = nodes(4 * most);
         let zroom = region + 9 * 4 * most + 256;
         let pool = kept.get("the finish's pool", 4 * words);
@@ -544,7 +546,7 @@ impl Lexer {
     /// The long records' state's words (`<ukl/lex_pool.h>`): its header, each chunk's eight, each long record's work,
     /// the pieces' summaries (two places a chunk), the shared records' list (a word a record at most).
     fn long_state_words(&self, chunks: usize, longs: usize) -> usize {
-        16 + 8 * chunks + (LONG_WORK_WORDS + 1) * longs + 2 * self.grammar.long_sum_words * chunks
+        16 + 8 * chunks + (LONG_WORK_WORDS + 1) * longs + msg(2 * self.grammar.long_sum_words * chunks)
     }
 
     /// Tier 1, the token pass and the long pass of the file `buf` (`n` bytes, padded), in buffers `kept` holds; the
@@ -643,7 +645,7 @@ impl Lexer {
                 // SAFETY: the pool holds the file's header at its place; no launch runs.
                 let pool = unsafe { std::slice::from_raw_parts_mut(blk.contents().cast::<u8>().add(a[1] as usize).cast::<u32>(), 32) };
                 let tn = 2 * chunks + 64;
-                let (om, os) = (32, 32 + tn);
+                let (om, os) = (32, 32 + msg(tn));
                 let op = os + span * sw * chunks;
                 pool[..6].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, os as u32, om as u32, op as u32]);
                 pool[6..32].fill(0);
@@ -673,7 +675,7 @@ impl Lexer {
                 let off = if n >= 3 && buf.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
                 let work = 16 + 8 * chunks;
                 let sums = work + LONG_WORK_WORDS * lr;
-                let list = sums + 2 * g.long_sum_words * chunks;
+                let list = sums + msg(2 * g.long_sum_words * chunks);
                 let form = u32::from(self.long_group(chunks));
                 h.copy_from_slice(&[self.long_size(), off, 0, 0, lr as u32, list as u32, (per * lb) as u32, form, 0, n as u32, work as u32, 0, sums as u32, g.lane_escaped, g.lane_inside, 0]);
             }
@@ -1169,10 +1171,10 @@ impl Lexes {
 }
 
 /// Where B's area starts in a file's pool (words): after the header, the maps' tree, the spans' words and the counts'
-/// tree (`<ukl/lex_pool.h>`'s `UKL_LEX_B`).
+/// tree (`<ukl/lex_pool.h>`'s `UKL_LEX_B`), each tree's node a message (`<ukl/lex_run.h>`).
 fn b_at(chunks: usize, sw: usize, k: usize) -> usize {
     let tn = 2 * chunks + 64;
-    32 + tn + (k + 2) * sw * chunks + k * tn + 64
+    32 + msg(tn) + (k + 2) * sw * chunks + msg(k * tn) + 64
 }
 
 /// B's area's words (`<ukl/brackets.h>`): its chunks' tree (`B_W` words a node), each span's `B_SW` words, the kinds

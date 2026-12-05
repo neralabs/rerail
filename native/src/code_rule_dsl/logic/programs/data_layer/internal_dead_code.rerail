@@ -389,10 +389,13 @@ flowd(o, c) :- flowd(n, c), base_edges(o, n, _).
 flowd(b, c) :- flowd(n, c), base_edges(n, b, _), b != c.
 flow0(m) :- flowd(n, c), flow_dispatch(c, pn), declarations(n, _, _, cn, _, cm, _), dead_traits(m, _, _, pn, _, cm, _),
     decl_class(m, cn).
-// A class's methods are read by their name and module, then tested for the class: walked from the class
-// (`decl_class` first), each class walked to read all its methods to test each one's name against flow_dispatch,
-// 0.36 s against 0.12 s on idc_tree_new. flow_dispatch is a relation of the rule's own recursion, with no
-// statistics when the order is chosen (decision 0137).
+// A class's methods are read by their name and module, then tested for the class. The planner's own order reads
+// `decl_class` by the class's name first, then searches `dead_traits` (655 K rows) once for each method: fewer rows
+// (1.14 M through its steps, against 1.76 M), but 473 K searches by 23 K keys, a method's search repeated once per
+// reach of its class. Each repeat comes far from the search before it and misses cache, 158 ns a binding. Read by
+// (name, module), the keys repeat next to each other and the searches stay in cache, 20 ns a binding: 29 ms of step CPU
+// against 83 ms over the corpus. The planner's estimates are close once it has observed the fanouts (it replans
+// between chunks); no estimate of rows sees how often a step's keys repeat, so the order is held here (decision 0137).
 .shape decl_class bound m
 .decl reachable(symbol: symbol) cross_file
 reachable(s) :- flow0(s).

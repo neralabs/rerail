@@ -808,7 +808,7 @@ impl Builder<'_> {
         self.retain_settings_with(&|key, _| keep(key))
     }
     /// Keeps the settings whose key and text `keep` takes, as `retain_settings`: the cone swap drops the `.form` of a
-    /// relation its executor makes (decision 0765).
+    /// relation its executor makes (decision 0766).
     pub(in crate::code_rule_dsl::logic::program_image) fn retain_settings_with(&mut self, keep: &dyn Fn(&str, &str) -> bool) {
         let rows = self.about_rows("setting");
         let n = rows.len();

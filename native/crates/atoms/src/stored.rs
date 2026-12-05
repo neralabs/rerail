@@ -94,6 +94,20 @@ fn checked<T>(v: T, tag_of: impl Fn(&T) -> u64, tag: u64, path: &Path) -> StoreR
     Ok(v)
 }
 
+/// The view `Stored::hash_near` found last: ids `from..to` are its (none, at first).
+#[derive(Clone, Copy)]
+pub struct Near {
+    from: Sym,
+    to: Sym,
+    at: usize,
+}
+
+impl Default for Near {
+    fn default() -> Self {
+        Near { from: 1, to: 0, at: 0 }
+    }
+}
+
 /// The store's chain, as this process maps it.
 #[derive(Default)]
 pub struct Stored {
@@ -203,6 +217,22 @@ impl Stored {
 
     pub fn hash(&self, id: Sym) -> Option<u64> {
         self.at(id)?.hash(id)
+    }
+
+    /// `hash`, the view found for the last id asked kept in `near` (its index, and the ids `at` finds it for: its first
+    /// to the next view's first): a column's ids come in runs within a block, and finding the view for each was a
+    /// search a value (`Interner::with_hashes`, 1.0 s of the rules' reference graph over all, 2026-12-03).
+    pub fn hash_near(&self, id: Sym, near: &std::cell::Cell<Near>) -> Option<u64> {
+        let Near { from, to, at } = near.get();
+        let at = if from <= id && id < to {
+            at
+        } else {
+            let at = self.views.partition_point(|(_, v)| v.first() <= id).checked_sub(1)?;
+            let to = self.views.get(at + 1).map_or(Sym::MAX, |(_, v)| v.first());
+            near.set(Near { from: self.views[at].1.first(), to, at });
+            at
+        };
+        self.views[at].1.hash(id)
     }
 
     /// The id of `s` (its hash `h`) among the ids read: each block's table probed, the newest first.
