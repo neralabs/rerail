@@ -461,6 +461,7 @@ Parallels keep what the guest has touched), so a guest runs only while the farm 
   then WSL's VM (`wsl --shutdown`, the farm account's own VM; the PC's user's WSL is apart). A
   guest found running that the farm did not start (by hand, with `gcloud`, from another session)
   is left running: it is whoever started it's to stop, and the farm takes commands there meanwhile.
+  `guests adopt NAME` makes it the farm's: stopped once idle, like one the farm started.
 
 Its entry: `"guest": {"on": "local" or the ssh name of its machine, "kind": "lima" | "orb" |
 "parallels" | "wsl" | "gce", "vm": its name}`, and the optional `cpus`, `memory_gb`, `memory_fraction`,
