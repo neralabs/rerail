@@ -1,10 +1,12 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
+import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
 import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
 import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bridge.js";
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
+import { replaceFile } from "../engine/file-replace.js";
 import type { ContentItem, ContentMetadata, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
 import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
 import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
@@ -20,17 +22,18 @@ import type { LedgerEntry } from "./runtime.js";
 export type RecordFolder = "records" | "session" | "held";
 
 /** A store's disk form: the value as every writer of the store and `rerail scrub` write it; `value` itself when nothing changes. */
-type DiskForm = <Value>(value: Value) => Value;
+type DiskForm = (value: unknown) => unknown;
 
-/**
- * The mark of a store this module made, each one in `SESSION_RECORD_STORES`. No other module can name it, so `tsc`
- * fails a store made elsewhere, whose files `rerail scrub` would never read, wherever a store is taken
- * (`appendRecordLine`, `writeRecord`). Nothing reads it.
- */
-const listedStore: unique symbol = Symbol("a store of SESSION_RECORD_STORES");
+/** The type mark of a listed store. TypeScript drops protected members from a spread. */
+class ListedStore {
+  declare protected readonly listedStore: true;
+}
 
-interface StoreFile {
-  readonly [listedStore]: true;
+function listed<Store extends object>(store: Store): Store & ListedStore {
+  return Object.assign(new ListedStore(), store);
+}
+
+interface StoreFile extends ListedStore {
   readonly folder: RecordFolder;
   /** The file's name, or, in the held-steers folder, how its name ends after its session's digest. */
   readonly file: string;
@@ -48,6 +51,7 @@ export interface LineStore extends StoreFile {
 export interface WholeStore extends StoreFile {
   readonly kind: "whole";
   readonly form: DiskForm;
+  readonly syncBeforeRename?: true;
 }
 
 /**
@@ -162,11 +166,10 @@ const LEDGER_LINE_FORMS: ReadonlyMap<string, LineForm> = new Map<string, LineFor
  * (`owedLineForDisk`). The session keeps the original in memory, so matching and steers see it. `line` itself when
  * nothing changes.
  */
-function ledgerLineForDisk<Line>(line: Line): Line {
+function ledgerLineForDisk(line: unknown): unknown {
   if (!isRecord(line)) return scrubValue(line);
-  // Each form gives back a line of the type it was given, with every key it held.
   const form = typeof line.type === "string" ? LEDGER_LINE_FORMS.get(line.type) : undefined;
-  return (form === undefined ? scrubValue(line) : form(line)) as Line;
+  return form === undefined ? scrubValue(line) : form(line);
 }
 
 /**
@@ -243,9 +246,9 @@ const WATERMARK_KEPT: ReadonlySet<keyof Watermark> = new Set(["namespace", "key"
  * A line of a session's `watermarks.jsonl` as its store writes it: each assignment's id and target and its watermark's
  * namespace, key and owner as written, every other string scrubbed (a mark's value and provenance among them).
  */
-function watermarksLineForDisk<Line>(line: Line): Line {
+function watermarksLineForDisk(line: unknown): unknown {
   if (!isRecord(line)) return scrubValue(line);
-  return withValues(scrubValueBut(line, WATERMARKS_LINE_KEPT), { assignments: listForDisk(line.assignments, assignmentForDisk) }) as Line;
+  return withValues(scrubValueBut(line, WATERMARKS_LINE_KEPT), { assignments: listForDisk(line.assignments, assignmentForDisk) });
 }
 
 /** One watermark assignment as `watermarksLineForDisk` keeps it. */
@@ -283,69 +286,82 @@ function withValues(record: Readonly<Record<string, unknown>>, values: Readonly<
   return changed.length === 0 ? record : { ...record, ...Object.fromEntries(changed) };
 }
 
+export const CursorToolCallsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
+export type KeptCall = z.infer<typeof CursorToolCallsSchema>[number];
+
+export const CursorTranscriptStateSchema = z.object({
+  path: z.string().nullable(),
+  offset: z.number().int().nonnegative(),
+  latestAssistantText: z.string(),
+  nativeTextMode: z.boolean(),
+}).strict();
+export type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
+
 /** What Cursor's tool-call file keeps of each call as written: the digest of its tool and input, and Cursor's id for it. */
-const TOOL_CALL_KEPT: ReadonlySet<string> = new Set(["key", "toolUseId"]);
+const TOOL_CALL_KEPT: ReadonlySet<keyof KeptCall> = new Set(["key", "toolUseId"] satisfies Array<keyof KeptCall>);
 /**
  * What Cursor's transcript mark keeps as written: the transcript's path, which the next hook compares with Cursor's,
  * and the agent's last reply, which the hook that reads the turn's end gives as its text for the rules that check it
  * there, and which Cursor keeps in its own transcript file (docs/threat-model.md).
  */
-const TRANSCRIPT_MARK_KEPT: ReadonlySet<string> = new Set(["path", "latestAssistantText"]);
+const TRANSCRIPT_MARK_KEPT: ReadonlySet<keyof CursorTranscriptState> = new Set(
+  ["path", "latestAssistantText"] satisfies Array<keyof CursorTranscriptState>,
+);
 
 /** The session ledger, `<session>/events.jsonl` (`ledgerLineForDisk`). */
-export const SESSION_LEDGER: LineStore = {
-  [listedStore]: true, kind: "lines", folder: "session", file: "events.jsonl", noun: "session ledger", form: ledgerLineForDisk,
-};
+export const SESSION_LEDGER: LineStore = listed({
+  kind: "lines", folder: "session", file: "events.jsonl", noun: "session ledger", form: ledgerLineForDisk,
+});
 /** The session's watermark assignments, a line for each revision (`watermarksLineForDisk`). */
-export const WATERMARKS: LineStore = {
-  [listedStore]: true, kind: "lines", folder: "session", file: "watermarks.jsonl", noun: "watermarks file", form: watermarksLineForDisk,
-};
+export const WATERMARKS: LineStore = listed({
+  kind: "lines", folder: "session", file: "watermarks.jsonl", noun: "watermarks file", form: watermarksLineForDisk,
+});
 /**
  * The steers a hook holds for its agent's next context event: each one as the ledger stores a delivery
  * (`deliveryForDisk`), every other string scrubbed. The hook keeps the original, so a steer delivered now carries its
  * text whole; one held for a later event goes out as it was written here.
  */
-export const HELD_STEERS: WholeStore = {
-  [listedStore]: true, kind: "whole", folder: "held", file: ".json", noun: "held steer file",
-  form: <Value>(steers: Value) => listForDisk(steers, deliveryForDisk) as Value,
-};
+export const HELD_STEERS: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json", noun: "held steer file",
+  form: (steers: unknown) => listForDisk(steers, deliveryForDisk),
+});
 /** That a Cursor cloud session's start was sent, and the session-start note it still owes the model: every string scrubbed. */
-export const CURSOR_CLOUD_START: WholeStore = {
-  [listedStore]: true, kind: "whole", folder: "held", file: ".json.cloud-start", noun: "Cursor cloud start file", form: scrubValue,
-};
+export const CURSOR_CLOUD_START: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json.cloud-start", noun: "Cursor cloud start file", form: scrubValue<unknown>,
+});
 /** The ids of Codex's shell patch calls waiting for their result, kept as written; anything else in the list scrubbed. */
-export const CODEX_PATCH_CALLS: WholeStore = {
-  [listedStore]: true, kind: "whole", folder: "held", file: ".patches", noun: "Codex patch call file",
-  form: <Value>(calls: Value) => listForDisk(calls, id => (typeof id === "string" ? id : scrubValue(id))) as Value,
-};
+export const CODEX_PATCH_CALLS: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".patches", noun: "Codex patch call file",
+  form: (calls: unknown) => listForDisk(calls, id => (typeof id === "string" ? id : scrubValue(id))),
+});
 /** A Cursor session's open tool calls: each call's `TOOL_CALL_KEPT` as written, every other string scrubbed. */
-export const CURSOR_TOOL_CALLS: WholeStore = {
-  [listedStore]: true, kind: "whole", folder: "held", file: ".json.calls", noun: "Cursor tool call file",
-  form: <Value>(calls: Value) => listForDisk(calls, call => keptForDisk(call, TOOL_CALL_KEPT)) as Value,
-};
+export const CURSOR_TOOL_CALLS: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json.calls", noun: "Cursor tool call file",
+  form: (calls: unknown) => listForDisk(calls, call => keptForDisk(call, TOOL_CALL_KEPT)),
+});
 /**
  * How far a hook read a Cursor session's transcript: what `TRANSCRIPT_MARK_KEPT` names as written, every other string
- * scrubbed.
+ * scrubbed. Syncs before the rename so a crash after it does not leave a partial mark.
  */
-export const CURSOR_TRANSCRIPT_MARK: WholeStore = {
-  [listedStore]: true, kind: "whole", folder: "held", file: ".json.transcript", noun: "Cursor transcript mark",
-  form: <Value>(mark: Value) => keptForDisk(mark, TRANSCRIPT_MARK_KEPT) as Value,
-};
+export const CURSOR_TRANSCRIPT_MARK: WholeStore = listed({
+  kind: "whole", folder: "held", file: ".json.transcript", noun: "Cursor transcript mark",
+  form: (mark: unknown) => keptForDisk(mark, TRANSCRIPT_MARK_KEPT),
+  syncBeforeRename: true,
+});
 /** That a Claude Code session started a command in the background: the file's being there is the record. */
-export const CLAUDE_BACKGROUND_MARK: FixedStore = {
-  [listedStore]: true, kind: "fixed", folder: "held", file: ".json.background", noun: "Claude Code background mark", text: "",
-};
+export const CLAUDE_BACKGROUND_MARK: FixedStore = listed({
+  kind: "fixed", folder: "held", file: ".json.background", noun: "Claude Code background mark", text: "",
+});
 /** The records folder's `.gitignore`, `*`: every account recording there may read it, so it is `0644`. */
-export const RECORDS_GITIGNORE: FixedStore = {
-  [listedStore]: true, kind: "fixed", folder: "records", file: ".gitignore", noun: "records .gitignore",
+export const RECORDS_GITIGNORE: FixedStore = listed({
+  kind: "fixed", folder: "records", file: ".gitignore", noun: "records .gitignore",
   text: "# Created by Rerail: session records stay out of Git.\n*\n", mode: 0o644,
-};
+});
 
 /**
- * Every kind of file a session's records hold. Each is written only here, in its disk form, through `ledger-paths`
- * (the check `session-records` of `scripts/check/check-owned-builtins.mjs` refuses a call of either anywhere else, and
- * `tsc` a store made anywhere else: `listedStore`), and `rerail scrub` scrubs each file of each store this list names
- * with the same form.
+ * The stores a session's writers and `rerail scrub` share. The `session-records` check keeps calls to the ledger
+ * file writers in this module. TypeScript rejects fresh literals and spreads as stores: they lack `ListedStore`'s
+ * protected mark.
  */
 export const SESSION_RECORD_STORES: readonly RecordStore[] = [
   SESSION_LEDGER, WATERMARKS, HELD_STEERS, CURSOR_CLOUD_START, CODEX_PATCH_CALLS, CURSOR_TOOL_CALLS, CURSOR_TRANSCRIPT_MARK,
@@ -387,9 +403,16 @@ async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
   }
 }
 
-/** Replaces the file of `store` at `path` whole with `value` in the store's form (`writeLedgerFile`). */
+/** Replaces the file at `path` with the store's disk form, syncing first if the store requires it. */
 export async function writeRecord(store: WholeStore, path: string, value: unknown): Promise<void> {
-  await writeLedgerFile(path, dirname(path), JSON.stringify(store.form(value)));
+  const text = JSON.stringify(store.form(value));
+  const directory = dirname(path);
+  if (store.syncBeforeRename) {
+    await makeLedgerFolder(directory);
+    await replaceFile(path, text, { mode: 0o600 });
+  } else {
+    await writeLedgerFile(path, directory, text);
+  }
 }
 
 /** Writes the file of `store` at `path` whole with the store's own text (`writeLedgerFile`). */

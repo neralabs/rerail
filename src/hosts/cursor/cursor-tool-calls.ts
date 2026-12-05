@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
-import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
 import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { CURSOR_TOOL_CALLS, writeRecord } from "../../runtime/session-records.js";
+import { CURSOR_TOOL_CALLS, CursorToolCallsSchema, writeRecord, type KeptCall } from "../../runtime/session-records.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 
 /**
@@ -13,8 +12,6 @@ import type { HookInput } from "../../harness/hook-adapter.js";
  * each call's id under its tool and input. A call leaves it when its result or failure arrives.
  */
 const CALLS_SUFFIX = ".calls";
-const callsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
-type KeptCall = z.infer<typeof callsSchema>[number];
 
 /** How many open calls the file keeps: calls whose end never came (interrupted ones) fall out of it. */
 const KEPT_CALLS = 64;
@@ -36,7 +33,7 @@ async function readCalls(pending: string): Promise<KeptCall[]> {
   const text = await readLedgerFile(`${pending}${CALLS_SUFFIX}`, dirname(pending));
   if (text === undefined) return [];
   try {
-    return callsSchema.parse(JSON.parse(text));
+    return CursorToolCallsSchema.parse(JSON.parse(text));
   } catch {
     return [];
   }

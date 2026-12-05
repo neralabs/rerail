@@ -5,17 +5,7 @@ import { createHash } from "node:crypto";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
 import { recordHookFailure } from "../../harness/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { CURSOR_TRANSCRIPT_MARK, writeRecord } from "../../runtime/session-records.js";
-
-const CursorTranscriptStateSchema = z
-  .object({
-    path: z.string().nullable(),
-    offset: z.number().int().nonnegative(),
-    latestAssistantText: z.string(),
-    nativeTextMode: z.boolean(),
-  })
-  .strict();
-type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
+import { CURSOR_TRANSCRIPT_MARK, CursorTranscriptStateSchema, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
 
 const TranscriptPartSchema = z
   .object({
