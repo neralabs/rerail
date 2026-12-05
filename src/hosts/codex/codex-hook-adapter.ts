@@ -1,7 +1,8 @@
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { answeredFacts, hookText, type AdapterDelivery, type RerailEventLoop } from "../../engine/adapter-contract.js";
-import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { heldList, readHeldList } from "../../harness/held-file.js";
 import { codexHookEvents, shellPatchCall, shellPatchResults } from "./codex-event-adapter.js";
 import {
   deliveryConflicts,
@@ -64,11 +65,21 @@ export function codexHookOutput(hook: string, deliveries: readonly HeldDelivery[
   return steerHookOutput(hook, deliveries, CONTEXT_EVENTS, steerLines, note);
 }
 
-/** The ids of the shell patch calls waiting in `path` for their result (`shellPatchCall`). */
+/**
+ * The session's shell patch calls waiting for their result. A call whose result no hook sends ends with the agent's
+ * turn, as a call with no result does.
+ */
+const WAITING_PATCHES = heldList(
+  "where Rerail holds Codex's shell patch calls until a later hook sends their results",
+  "the calls it held end with the agent's turn",
+);
+
+/**
+ * The ids of the shell patch calls waiting in `path` for their result (`shellPatchCall`); a file that does not parse
+ * holds none (`readHeldList`). The hook's name is not passed down to these reads, so the log names the hook `unknown`.
+ */
 async function openPatches(path: string): Promise<string[]> {
-  const text = await readLedgerFile(path, dirname(path));
-  const parsed: unknown = text === undefined ? [] : JSON.parse(text);
-  return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  return (await readHeldList(path, WAITING_PATCHES, "unknown")).filter((id): id is string => typeof id === "string");
 }
 
 /** Adds `ids` to the shell patch calls waiting in `path`, each once; with none left, the file goes. */

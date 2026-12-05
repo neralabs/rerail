@@ -26,7 +26,7 @@ import {
   type HookInput,
   type HookOutput,
 } from "../../src/harness/hook-adapter.js";
-import type { HookOptions } from "../../src/harness/hook-host.js";
+import { runHostHook, type HookOptions } from "../../src/harness/hook-host.js";
 import { HOOK_FAILURES_FILE } from "../../src/harness/hook-failures.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
@@ -332,6 +332,28 @@ describe("hook steers", () => {
 });
 
 describe("hook host durable state", () => {
+  // A parser's message quotes the text it could not parse, which can be a file's: a hook that throws one logs the
+  // parser's kind in fixed words, and any other error by its message.
+  it("logs a hook that failed on text that does not parse without that text, and any other failure by its message", async () => {
+    const root = await temporaryDirectory();
+    const failing = (fail: () => unknown) => runHostHook("codex", root, "session-1", false, hookOptions(root), async () => {
+      fail();
+      return {};
+    }, "PreToolUse");
+    await expect(failing(() => JSON.parse(`#${HELD_MARK}`))).rejects.toThrow(SyntaxError);
+    await expect(failing(() => {
+      throw new Error("the daemon went away");
+    })).rejects.toThrow("the daemon went away");
+
+    const log = await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8");
+    const failures = log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as { event: string; reason: string });
+    expect(failures.map(({ event, reason }) => ({ event, reason }))).toEqual([
+      { event: "PreToolUse", reason: "SyntaxError: Rerail read a text that does not parse; the parser's message is left out, since it quotes that text" },
+      { event: "PreToolUse", reason: "the daemon went away" },
+    ]);
+    expect(log).not.toContain(HELD_MARK.slice(0, 6));
+  });
+
   it("preserves queued deliveries across appends until the receiving hook consumes them", async () => {
     const root = await temporaryDirectory();
     const path = pendingPath(root, "claude-code", "session-1");
