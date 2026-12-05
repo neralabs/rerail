@@ -10,7 +10,8 @@
  * codes too, not EEXIST, while another process deletes one of that name: `nameTaken` reads them as the name being taken.
  *
  * Each helper that puts a file in place syncs it to the disk first: a rename or link can reach the disk before the
- * file's text, so a power cut or an operating system crash just after it could leave the file empty or cut short. To
+ * file's text, so a power cut or an operating system crash just after it could leave the file empty or cut short. Only
+ * `replaceFile` given `sync: false` skips it, for the session records a hook rewrites while its coding agent waits. To
  * make text the whole of a file, use `replaceFile` or `replaceFileSync`; to make a file only where no file is there, so
  * that two processes making it at once agree on one text, `linkNewFileSync`; to put in place a file another writer
  * made, such as SQLite's `VACUUM INTO`, `placeFileSync`. Each removes its new file when a step fails.
@@ -139,6 +140,12 @@ export function renameWithRetrySync(from: string, to: string, options: RenameSyn
 export interface ReplaceFileOptions extends RenameOptions {
   /** The file's permission bits, set exactly: the umask does not narrow them. Windows keeps only the read-only bit. */
   mode: number;
+  /**
+   * `false` puts the new file in place without syncing it, so a power cut or an operating system crash just after the
+   * rename can leave `path` empty or cut short. Only session records take it (`npm run check:owned-builtins`): a hook
+   * rewrites them while its coding agent waits, and the sync added 5.5 ms to a hook's median on a Linux test machine.
+   */
+  sync?: false;
 }
 
 export interface ReplaceFileSyncOptions extends RenameSyncOptions {
@@ -186,17 +193,17 @@ function writeNewFileSync(path: string, text: string, mode: number): void {
  * the old file is never removed first. The text goes to a new file beside `path`, which {@link renameWithRetry} then
  * moves over it, so a file another program holds on Windows is retried and the give-up says what held it. The new file
  * is synced to the disk before the rename: without it a power cut or an operating system crash just after the rename
- * can leave `path` empty or cut short, as the rename may reach the disk before the text. When any step fails the new
- * file is removed, the old one stays, and the error is the step's. The folder must exist.
+ * can leave `path` empty or cut short, as the rename may reach the disk before the text; `sync: false` skips it. When
+ * any step fails the new file is removed, the old one stays, and the error is the step's. The folder must exist.
  */
 export async function replaceFile(path: string, text: string, options: ReplaceFileOptions): Promise<void> {
-  const { mode, ...renameOptions } = options;
+  const { mode, sync, ...renameOptions } = options;
   const sidecar = sidecarOf(path);
   try {
     const handle = await open(sidecar, "wx", mode);
     try {
       await handle.writeFile(text, "utf8");
-      await handle.sync();
+      if (sync !== false) await handle.sync();
       await handle.chmod(mode);
     } finally {
       await handle.close();

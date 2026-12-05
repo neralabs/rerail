@@ -131,6 +131,23 @@ describe("check-owned-builtins", () => {
     expect(problems[1].message).toContain(rule("file-link").owner);
   });
 
+  it("flags replaceFile told not to sync outside ledger-paths.ts, and options it cannot read", () => {
+    const problems = ownedBuiltinProblems([
+      { path: "src/runtime/a.ts", text: 'import { replaceFile } from "../engine/file-replace.js";\nawait replaceFile("x", "1", { mode: 0o600, sync: false });\n' },
+      { path: "src/engine/b.ts", text: 'import * as files from "./file-replace.js";\nconst options = { mode: 0o600 };\nawait files.replaceFile("x", "1", options);\n' },
+      { path: "src/cli/c.ts", text: 'const { replaceFile: write } = await import("../engine/file-replace");\nawait write("x", "1", { mode: 0o600, ...unsynced });\n' },
+    ]);
+    expect(rules(problems)).toEqual(["src/runtime/a.ts:2:unsynced-replace", "src/engine/b.ts:3:unsynced-replace", "src/cli/c.ts:2:unsynced-replace"]);
+    expect(problems[0].message).toContain(rule("unsynced-replace").owner);
+  });
+
+  it("allows replaceFile told not to sync in ledger-paths.ts, and any replaceFile that syncs", () => {
+    expect(ownedBuiltinProblems([
+      { path: rule("unsynced-replace").owner, text: 'import { replaceFile } from "../file-replace.js";\nawait replaceFile("x", "1", { mode: 0o600, sync: false });\n' },
+      { path: "src/runtime/a.ts", text: 'import { replaceFile } from "../engine/file-replace.js";\nawait replaceFile("x", "1", { mode: 0o600 });\n' },
+    ])).toEqual([]);
+  });
+
   it("leaves out only the files its table names, each a file in src/ with its reason", () => {
     const root = fileURLToPath(new URL("../../../", import.meta.url));
     for (const [id, files] of Object.entries(LEFT_OUT)) {

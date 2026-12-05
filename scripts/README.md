@@ -12,8 +12,9 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   the Node built-ins only one module in `src/` may use, each in the module that makes it safe on Windows: child
   processes through `src/engine/child-process.ts`, which hides their windows and starts a program only by its
   absolute path; renames and links through `src/engine/file-replace.ts`, which retries a rename while another process
-  holds the file and syncs a file to the disk before it puts the file in place, and its own `renameWithRetry` outside
-  the files the check's `LEFT_OUT` table names; in the modules that key records by a checkout path, realpath through
+  holds the file and syncs a file to the disk before it puts the file in place (session records alone skip the sync,
+  in `src/engine/storage/ledger-paths.ts`), and its own `renameWithRetry` outside the files the check's `LEFT_OUT`
+  table names; in the modules that key records by a checkout path, realpath through
   `src/engine/catalog/checkout-control.ts`, which spells a Windows path as Git does; and `O_NOFOLLOW` through
   `src/engine/no-follow.ts`, which refuses a symlink on Windows too), the folder removal check
   (`check-folder-removal.mjs`: tests remove the folders they make only through `test/support/platform/remove-folder.ts`,

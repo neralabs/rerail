@@ -1,6 +1,6 @@
-// A session record Rerail replaces whole, such as a session's held steers, is synced to the disk before it takes the old
-// record's place: without the sync, a power cut or system crash just after the rename can leave the record empty or cut
-// short, as the rename may reach the disk before the text.
+// A session record Rerail replaces whole, such as a session's held steers, takes the old record's place by one rename of
+// a new file and is not synced first: a hook writes it while its coding agent waits, and a sync there added 5.5 ms to a
+// hook's median on a Linux test machine.
 import { mkdir, mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,7 @@ async function scratch(): Promise<string> {
 }
 
 describe("writeLedgerFile", () => {
-  it("syncs a session record's new text to the disk before the rename puts it in the old record's place", async () => {
+  it("puts a session record's new text in the old record's place whole, with no sync for the hook to wait for", async () => {
     const root = await scratch();
     const folder = join(root, "sessions", "claude-code-pending");
     const record = join(folder, "held-steers.json");
@@ -34,11 +34,10 @@ describe("writeLedgerFile", () => {
 
     await writeLedgerFile(record, folder, steers);
 
-    // A sync or a datasync of the file the rename then put at the record's path, holding all of the new text, while the
-    // old record still stood there.
-    const placed = await stat(record, { bigint: true });
-    expect(seen).toContainEqual({ ino: placed.ino, size: BigInt(Buffer.byteLength(steers)), there: old.ino });
+    // A new file took the old record's place, and no sync or datasync ran on the way.
+    expect((await stat(record, { bigint: true })).ino).not.toBe(old.ino);
     expect(await readFile(record, "utf8")).toBe(steers);
+    expect(seen).toEqual([]);
   });
 
   it("keeps a session record 0600 under a umask that clears the owner's read bit, so Rerail can still read it", async ({ skip }) => {

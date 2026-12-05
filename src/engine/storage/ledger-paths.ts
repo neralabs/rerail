@@ -264,13 +264,16 @@ export async function readLedgerLines(path: string, directory: string, onLine: (
 }
 
 /**
- * Replaces a session record file whole with `replaceFile`: written to a new file beside it, synced to the disk, then
- * renamed over it, so a symlink at its name is replaced, never followed, and a reader never sees half of it. Without
- * the sync, a power cut or system crash just after the rename can leave the record empty or cut short, as the rename
- * may reach the disk before the text. Creates its folder as `makeLedgerFolder` does. The file gets `mode`, `0600`
- * unless given, set whole whatever the umask.
+ * Replaces a session record file whole with `replaceFile`: written to a new file beside it, then renamed over it, so a
+ * symlink at its name is replaced, never followed, and a reader never sees half of it. Creates its folder as
+ * `makeLedgerFolder` does. The file gets `mode`, `0600` unless given, set whole whatever the umask.
+ *
+ * The new file is not synced to the disk first, so a power cut or system crash just after the rename can leave the
+ * record empty or cut short, as the rename may reach the disk before the text. A hook writes these records (held
+ * steers, Codex's waiting patch calls, Cursor's open tool calls) while its coding agent waits, and the sync added 5.5 ms
+ * to a hook's median on a Linux test machine, more than a hook may wait.
  */
 export async function writeLedgerFile(path: string, directory: string, text: string, mode = 0o600): Promise<void> {
   await makeLedgerFolder(directory);
-  await replaceFile(path, text, { mode });
+  await replaceFile(path, text, { mode, sync: false });
 }

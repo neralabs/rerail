@@ -1,1 +1,0 @@
-A power cut or crash just after Rerail writes one of its files no longer leaves that file empty or cut short: session records such as held steers, the clone's id file, which Rerail then refused, and the copy of the database `rerail update` keeps. Rerail now syncs each to the disk before it puts the file in place.

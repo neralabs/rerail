@@ -17,7 +17,7 @@ import {
   replaceFile,
   replaceFileSync,
 } from "../../src/engine/file-replace.js";
-import { watchDescriptorSyncs } from "../support/platform/durable-writes.js";
+import { watchDescriptorSyncs, watchHandleSyncs } from "../support/platform/durable-writes.js";
 import { REMOVAL_RETRIES, removeFolder } from "../support/platform/remove-folder.js";
 
 vi.mock("node:fs", { spy: true });
@@ -198,6 +198,19 @@ describe("replacing a file after a crash", () => {
 
     expect(steps).toEqual(["sync", "rename"]);
     expect(await readFile(target, "utf8")).toBe("{\"port\":1}\n");
+  });
+
+  it("puts the new file in place whole and unsynced when replaceFile is told sync: false, as session records are", async () => {
+    const root = await scratch();
+    const target = join(root, "held-steers.json");
+    await writeFile(target, "[]");
+    const seen = await watchHandleSyncs(root, target);
+    const steers = "[{\"content\":\"Log through the repository's logger.\"}]";
+
+    await replaceFile(target, steers, { mode: 0o600, sync: false });
+
+    expect(seen).toEqual([]);
+    expect(await readFile(target, "utf8")).toBe(steers);
   });
 
   it("syncs the new file before replaceFileSync renames it over the old one", async () => {

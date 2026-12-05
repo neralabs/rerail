@@ -23,7 +23,11 @@
 //                   files LEFT_OUT names. A writer that opens its own new file and hands it to them puts it in place
 //                   unsynced, as session records were: writeLedgerFile kept its own copy of replaceFile's write, and
 //                   the copy missed the sync replaceFile gained. Each helper of the owner that puts a file in place
-//                   syncs it first.
+//                   syncs it first, unless a caller unsynced-replace allows says not to.
+//   unsynced-replace  replaceFile given its sync option, anywhere in src/ but ledger-paths.ts, or given options the
+//                   check cannot read. The option puts a file in place unsynced. Session records alone take it: a
+//                   hook rewrites them while its coding agent waits, and a sync there added 5.5 ms to a hook's median
+//                   on a Linux test machine, more than a hook may wait.
 //   checkout-paths  realpath and realpathSync of node:fs, in the modules that key records by a checkout path or look
 //                   a caller's folder up in its checkout (KEYED). On Windows the JS realpath keeps the caller's
 //                   spelling (`c:\work\app`, VS Code's, or 8.3 short names, `C:\Users\RUNNER~1`) while Git prints
@@ -106,7 +110,8 @@ const outside = id => path => inSrc(path) && !Object.hasOwn(LEFT_OUT[id], path);
 /**
  * One owned built-in: `names` are dotted paths inside each of `modules` (`constants.O_NOFOLLOW`); without them every
  * value use of the module is the owner's. With `options`, reaching the names is free and only a call of one given any of
- * those options is the owner's. `covers` picks the files the rule reads, the owner aside.
+ * those options is the owner's, in its argument `optionsAt` (1, the second, unless given). `covers` picks the files the
+ * rule reads, the owner aside.
  */
 export const RULES = [
   {
@@ -140,6 +145,16 @@ export const RULES = [
     names: ["renameWithRetry", "renameWithRetrySync"],
     covers: outside("file-place"),
     message: "puts a file in place with renameWithRetry, which syncs nothing; write it with src/engine/file-replace.ts's replaceFile, replaceFileSync or linkNewFileSync, or place a file another writer made with placeFileSync, each of which syncs it first; a move of what this file did not just write goes in LEFT_OUT with its reason",
+  },
+  {
+    id: "unsynced-replace",
+    owner: "src/engine/storage/ledger-paths.ts",
+    modules: [FILE_REPLACE],
+    names: ["replaceFile"],
+    options: ["sync"],
+    optionsAt: 2,
+    covers: inSrc,
+    message: "passes sync to replaceFile, which then puts the file in place unsynced; only src/engine/storage/ledger-paths.ts may, for the session records a hook rewrites while its coding agent waits",
   },
   {
     id: "checkout-paths",
@@ -510,7 +525,7 @@ class Walk {
     const reach = this.resolve(call.expression);
     if (reach === undefined) return;
     for (const rule of this.optionRules) {
-      if (reaches(rule, reach) && optionsSet(call.arguments[1], rule.options)) this.report(call, rule);
+      if (reaches(rule, reach) && optionsSet(call.arguments[rule.optionsAt ?? 1], rule.options)) this.report(call, rule);
     }
   }
 
